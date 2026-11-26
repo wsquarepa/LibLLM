@@ -1,6 +1,6 @@
 # Configuration
 
-Configuration lives in `<data_dir>/config.toml`. The default data directory is `~/.local/share/libllm/`.
+Configuration lives in `<data_dir>/config.toml`. The default data directory is `~/.local/share/adamantine/`. Versions before 4.0 used `~/.local/share/libllm/`; on first run Adamantine Chat moves that directory to the new name once, and stops with an error naming both paths if both exist. A directory chosen with `--data` is never moved.
 
 Edit the file directly while Adamantine Chat is not running.
 

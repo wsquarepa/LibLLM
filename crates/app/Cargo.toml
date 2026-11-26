@@ -13,6 +13,7 @@ adamantine-storage.workspace = true
 adamantine-protocol.workspace = true
 adamantine-backup.workspace = true
 anyhow.workspace = true
+blake3.workspace = true
 rusqlite.workspace = true
 time.workspace = true
 tokio.workspace = true

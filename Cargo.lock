@@ -60,6 +60,7 @@ dependencies = [
  "adamantine-protocol",
  "adamantine-storage",
  "anyhow",
+ "blake3",
  "rusqlite",
  "tempfile",
  "thiserror 2.0.18",

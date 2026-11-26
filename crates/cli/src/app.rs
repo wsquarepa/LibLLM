@@ -1,5 +1,6 @@
 //! Application entry point and startup orchestration for the Adamantine Chat client.
 
+use adamantine_app::data_dir_migration::{self, DataDirMigrationError, MigrationOutcome};
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_core::character;
 use adamantine_core::preset;
@@ -31,6 +32,8 @@ use zeroize::Zeroizing;
 
 use cli::Args;
 use session::{Message, Role, SaveMode};
+
+const DEV_DEFAULT_DATA_DIR_ENV: &str = "ADAMANTINE_DEV_DEFAULT_DATA_DIR";
 
 pub async fn run() -> anyhow::Result<()> {
     adamantine_protocol::crypto_provider::install_default_crypto_provider();
@@ -78,7 +81,8 @@ pub async fn run() -> anyhow::Result<()> {
 
     {
         const CHANNEL: &str = env!("ADAMANTINE_CHANNEL");
-        if CHANNEL == "unknown" && args.data.is_none() {
+        let opt_in = std::env::var(DEV_DEFAULT_DATA_DIR_ENV).ok();
+        if dev_build_refuses_default_data_dir(CHANNEL, args.data.is_some(), opt_in.as_deref()) {
             let default_data_dir = adamantine_config::data_dir();
             execute!(
                 io::stderr(),
@@ -96,6 +100,10 @@ pub async fn run() -> anyhow::Result<()> {
             )?;
             std::process::exit(1);
         }
+    }
+
+    if args.data.is_none() {
+        migrate_default_data_dir()?;
     }
 
     let writes_data = writes_data(&args, debug_action, crate::interactive::is_interactive());
@@ -498,6 +506,37 @@ fn redact_cli_args(args: impl IntoIterator<Item = String>) -> String {
         .join(" ")
 }
 
+/// Moves the 3.x default data directory to its 4.x name. Must run before anything else
+/// reads the default data directory. A writer-lock conflict is returned as
+/// `WriterLockError` so `main` maps it to the writer-lock exit code.
+fn migrate_default_data_dir() -> Result<()> {
+    let old = adamantine_config::legacy_default_data_dir();
+    let new = adamantine_config::default_data_dir();
+    match data_dir_migration::migrate(&old, &new) {
+        Ok(MigrationOutcome::Moved) => {
+            eprintln!(
+                "Moved data directory from {} to {}",
+                old.display(),
+                new.display()
+            );
+            Ok(())
+        }
+        Ok(MigrationOutcome::NotNeeded) => Ok(()),
+        Err(DataDirMigrationError::Lock(error)) => Err(error.into()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Release builds have no gate; a dev build (channel `unknown`) refuses the platform
+/// default data directory unless `ADAMANTINE_DEV_DEFAULT_DATA_DIR` is exactly `1`.
+fn dev_build_refuses_default_data_dir(
+    channel: &str,
+    data_given: bool,
+    opt_in: Option<&str>,
+) -> bool {
+    channel == "unknown" && !data_given && opt_in != Some("1")
+}
+
 /// Only an explicit `--data` directory is validated; the default directory must stay
 /// reachable for writers and recovery even when it holds only partial state.
 fn prepare_data_dir(
@@ -773,6 +812,28 @@ mod tests {
     use adamantine_app::writer_lock::WriterLockError;
 
     use super::*;
+
+    #[test]
+    fn dev_gate_opens_only_for_data_flag_or_exact_opt_in() {
+        assert!(dev_build_refuses_default_data_dir("unknown", false, None));
+        assert!(dev_build_refuses_default_data_dir(
+            "unknown",
+            false,
+            Some("true")
+        ));
+        assert!(dev_build_refuses_default_data_dir(
+            "unknown",
+            false,
+            Some("")
+        ));
+        assert!(!dev_build_refuses_default_data_dir(
+            "unknown",
+            false,
+            Some("1")
+        ));
+        assert!(!dev_build_refuses_default_data_dir("unknown", true, None));
+        assert!(!dev_build_refuses_default_data_dir("stable", false, None));
+    }
 
     #[cfg(target_os = "linux")]
     fn check_ephemeral_default_directory(test_name: &str, with_plaintext_database: bool) {

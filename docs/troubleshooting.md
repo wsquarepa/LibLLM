@@ -143,3 +143,5 @@ Run it with an explicit data directory:
 ./target/release/client --data ./dev-data -m "hello"
 ./target/debug/client --data ./dev-data --no-encrypt -m "hello"
 ```
+
+To run a dev build against your real default data directory on purpose, set `ADAMANTINE_DEV_DEFAULT_DATA_DIR=1`; the one-time move of the old `libllm` data directory then applies to that build too.

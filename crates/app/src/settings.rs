@@ -9,6 +9,7 @@
 use adamantine_config::ConfigError;
 use adamantine_core::config::{Auth, AuthKind, AuthOverrides, CliOverrides, Config, resolve_auth};
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
+use adamantine_protocol::client::validate_header_name;
 use thiserror::Error;
 
 use crate::config::EffectiveConnectionConfig;
@@ -127,12 +128,28 @@ pub struct EffectiveSettings {
     pub auth: AuthSettings,
     pub sampling: SamplingSettings,
     connection: EffectiveConnectionConfig,
+    saved_secret: bool,
 }
 
 impl EffectiveSettings {
     /// What a request client is built from.
     pub fn connection(&self) -> &EffectiveConnectionConfig {
         &self.connection
+    }
+
+    /// Whether `config.toml` holds a non-empty password, token or secret value. Switching the
+    /// authentication mode deletes it, so a caller confirms with the user first.
+    pub fn holds_saved_secret(&self) -> bool {
+        self.saved_secret
+    }
+}
+
+fn saved_secret(auth: &Auth) -> String {
+    match auth {
+        Auth::None => String::new(),
+        Auth::Basic { password, .. } => password.clone(),
+        Auth::Bearer { token } => token.clone(),
+        Auth::Header { value, .. } | Auth::Query { value, .. } => value.clone(),
     }
 }
 
@@ -304,6 +321,7 @@ pub fn effective_settings(
         auth: auth_settings(&connection, cli, env),
         sampling: sampling_settings(file, &cli.sampling),
         connection,
+        saved_secret: !saved_secret(&file.auth).is_empty(),
     }
 }
 
@@ -442,7 +460,16 @@ fn set_auth_field(auth: &mut Auth, change: SettingChange) -> Result<(), Settings
         (Auth::Basic { username, .. }, SettingChange::BasicUsername(v)) => *username = v,
         (Auth::Basic { password, .. }, SettingChange::BasicPassword(v)) => *password = v,
         (Auth::Bearer { token }, SettingChange::BearerToken(v)) => *token = v,
-        (Auth::Header { name, .. }, SettingChange::HeaderName(v)) => *name = v,
+        (Auth::Header { name, .. }, SettingChange::HeaderName(v)) => {
+            // An empty name is an entry in progress; the request refuses it until it is filled.
+            if !v.is_empty() {
+                validate_header_name(&v).map_err(|error| SettingsWriteError::Invalid {
+                    field,
+                    reason: error.to_string(),
+                })?;
+            }
+            *name = v;
+        }
         (Auth::Header { value, .. }, SettingChange::HeaderValue(v)) => *value = v,
         (Auth::Query { name, .. }, SettingChange::QueryName(v)) => *name = v,
         (Auth::Query { value, .. }, SettingChange::QueryValue(v)) => *value = v,
@@ -848,6 +875,74 @@ mod tests {
             std::fs::read_to_string(adamantine_config::config_path()).unwrap(),
             "tls_skip_verify = nope\n"
         );
+    }
+
+    #[test]
+    fn a_saved_secret_is_reported_only_when_the_file_holds_one() {
+        let with = |auth: Auth| {
+            let cfg = Config {
+                auth,
+                ..Config::default()
+            };
+            effective_settings(&cfg, &Environment::default(), &CliOverrides::default())
+                .holds_saved_secret()
+        };
+
+        assert!(with(Auth::Bearer {
+            token: "t".to_owned()
+        }));
+        assert!(with(Auth::Basic {
+            username: String::new(),
+            password: "p".to_owned()
+        }));
+        assert!(!with(Auth::Bearer {
+            token: String::new()
+        }));
+        assert!(!with(Auth::Basic {
+            username: "ann".to_owned(),
+            password: String::new()
+        }));
+        assert!(!with(Auth::None));
+    }
+
+    #[test]
+    fn an_invalid_header_name_is_refused_and_an_empty_one_is_kept_as_in_progress() {
+        let _dir = isolated_data_dir();
+        let cfg = Config {
+            auth: Auth::Header {
+                name: String::new(),
+                value: String::new(),
+            },
+            ..Config::default()
+        };
+        adamantine_config::save(&cfg).unwrap();
+        let before = std::fs::read_to_string(adamantine_config::config_path()).unwrap();
+        let write = |name: &str| {
+            write_settings(
+                &Environment::default(),
+                &CliOverrides::default(),
+                &[SettingChange::HeaderName(name.to_owned())],
+            )
+        };
+
+        let error = write("bad name").unwrap_err();
+
+        assert!(
+            matches!(
+                &error,
+                SettingsWriteError::Invalid {
+                    field: "auth.header_name",
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(adamantine_config::config_path()).unwrap(),
+            before
+        );
+        write("X-Api-Key").unwrap();
+        write("").unwrap();
     }
 
     #[test]

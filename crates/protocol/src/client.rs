@@ -54,6 +54,13 @@ pub fn apply_auth(
     }
 }
 
+/// Checks that `name` can be sent as an HTTP header name.
+pub fn validate_header_name(name: &str) -> std::result::Result<(), AuthError> {
+    HeaderName::from_bytes(name.as_bytes())
+        .map(drop)
+        .map_err(AuthError::InvalidHeaderName)
+}
+
 pub fn validate_auth(auth: &Auth) -> std::result::Result<(), AuthError> {
     match auth {
         Auth::None => Ok(()),

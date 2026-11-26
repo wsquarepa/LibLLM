@@ -14,10 +14,11 @@ use gpui::{
     KeyBinding, ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
     Window, actions, div, px,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariant};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, StyledExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Selectable as _, StyledExt as _, WindowExt as _, h_flex,
+    v_flex,
 };
 
 use crate::form::{CommitInput, field_row};
@@ -35,6 +36,7 @@ pub const SETTINGS_SELECTOR: &str = "settings-view";
 pub const CLOSE_SELECTOR: &str = "settings-close";
 pub const TEST_CONNECTION_SELECTOR: &str = "settings-test-connection";
 pub const CONNECTION_RESULT_SELECTOR: &str = "settings-connection-result";
+pub const SWITCH_AUTH_DIALOG_SELECTOR: &str = "settings-switch-auth-dialog";
 pub const TLS_SELECTOR: &str = "settings-tls-skip-verify";
 
 const AUTH_KINDS: [AuthKind; 5] = [
@@ -262,6 +264,7 @@ pub struct SettingsView {
     theme_mode: ThemeMode,
     error: Option<SharedString>,
     test: ConnectionTest,
+    pending_auth_switch: Option<String>,
     focus_handle: FocusHandle,
 }
 
@@ -296,12 +299,18 @@ impl SettingsView {
             theme_mode: ThemeMode::default(),
             error: None,
             test: ConnectionTest::Idle,
+            pending_auth_switch: None,
             focus_handle: cx.focus_handle(),
         }
     }
 
     pub fn connection_test(&self) -> &ConnectionTest {
         &self.test
+    }
+
+    /// The warning the mode-switch confirmation currently shows.
+    pub fn pending_auth_switch(&self) -> Option<&str> {
+        self.pending_auth_switch.as_deref()
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -373,6 +382,61 @@ impl SettingsView {
         cx.emit(SettingsEvent::Change(field.change(text)));
     }
 
+    /// Switching the mode deletes the saved credentials of the old one, so when there are any it
+    /// first asks. Cancelling leaves the file and the mode untouched.
+    fn choose_auth_mode(&mut self, kind: AuthKind, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = &self.effective else {
+            return;
+        };
+        let current = settings.auth.kind.value;
+        if kind == current {
+            return;
+        }
+        if !settings.holds_saved_secret() {
+            self.emit_change(SettingChange::AuthKind(kind), cx);
+            return;
+        }
+        let message = format!(
+            "The saved {} credentials will be deleted. Switch to {} anyway?",
+            auth_label(current),
+            auth_label(kind)
+        );
+        let this = cx.entity().downgrade();
+        let confirmed = this.clone();
+        self.pending_auth_switch = Some(message.clone());
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let confirmed = confirmed.clone();
+            let closed = this.clone();
+            alert
+                .title("Delete saved credentials")
+                .description(
+                    div()
+                        .debug_selector(|| SWITCH_AUTH_DIALOG_SELECTOR.to_owned())
+                        .child(message.clone()),
+                )
+                .confirm()
+                .ok_text("Switch and delete")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    confirmed
+                        .update(cx, |view, cx| {
+                            view.emit_change(SettingChange::AuthKind(kind), cx);
+                        })
+                        .ok();
+                    true
+                })
+                .on_close(move |_, _, cx| {
+                    closed
+                        .update(cx, |view, cx| {
+                            view.pending_auth_switch = None;
+                            cx.notify();
+                        })
+                        .ok();
+                })
+        });
+        cx.notify();
+    }
+
     fn emit_change(&mut self, change: SettingChange, cx: &mut Context<Self>) {
         cx.emit(SettingsEvent::Change(change));
     }
@@ -387,8 +451,8 @@ impl SettingsView {
                         .label(auth_label(kind))
                         .selected(settings.auth.kind.value == kind)
                         .disabled(locked)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.emit_change(SettingChange::AuthKind(kind), cx);
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.choose_auth_mode(kind, window, cx);
                         })),
                 )
         });

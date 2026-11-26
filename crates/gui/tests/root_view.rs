@@ -1979,3 +1979,111 @@ async fn an_unreadable_sampling_value_is_refused_and_the_old_one_kept(cx: &mut T
     );
     assert_eq!(saved_config().sampling.top_p, None);
 }
+
+fn open_with_saved_auth(
+    cx: &mut TestAppContext,
+    auth: Auth,
+) -> (Entity<AppView>, VisualTestContext) {
+    let startup = plaintext_startup();
+    adamantine_config::save(&Config {
+        auth,
+        ..Config::default()
+    })
+    .expect("config is saved");
+    let (window, view) = open_app_in(cx, Config::default(), startup, Environment::default());
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    open_settings(&mut visual);
+    (view, visual)
+}
+
+fn saved_config_text() -> String {
+    std::fs::read_to_string(adamantine_config::config_path()).expect("config.toml is readable")
+}
+
+#[gpui::test]
+async fn cancelling_a_mode_switch_keeps_the_saved_credentials(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let bearer = Auth::Bearer {
+        token: BEARER_TOKEN.to_owned(),
+    };
+    let (view, mut visual) = open_with_saved_auth(cx, bearer.clone());
+    let before = saved_config_text();
+
+    click(&mut visual, auth_mode_selector(AuthKind::None));
+
+    assert!(dialog_open(&mut visual), "the switch asks first");
+    assert_eq!(saved_config_text(), before);
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    assert!(!dialog_open(&mut visual));
+    assert_eq!(saved_config_text(), before);
+    assert_eq!(saved_config().auth, bearer);
+    assert!(rendered(&mut visual, Field::BearerToken.selector()).is_some());
+    let settings = settings_view(&view, &visual);
+    let shown = settings.read_with(&visual, |s, cx| s.field(Field::BearerToken, cx));
+    assert_eq!(shown.value, BEARER_TOKEN);
+}
+
+#[gpui::test]
+async fn confirming_a_mode_switch_deletes_the_saved_credentials(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_with_saved_auth(
+        cx,
+        Auth::Bearer {
+            token: BEARER_TOKEN.to_owned(),
+        },
+    );
+    let settings = settings_view(&view, &visual);
+
+    click(&mut visual, auth_mode_selector(AuthKind::None));
+    assert!(dialog_open(&mut visual));
+    let warning = settings
+        .read_with(&visual, |s, _| s.pending_auth_switch().map(str::to_owned))
+        .expect("the dialog names what is lost");
+    assert!(warning.contains("Bearer"), "{warning}");
+    confirm_dialog(&mut visual);
+
+    assert!(!dialog_open(&mut visual));
+    assert_eq!(saved_config().auth, Auth::None);
+    assert_eq!(rendered(&mut visual, Field::BearerToken.selector()), None);
+}
+
+#[gpui::test]
+async fn switching_away_from_a_mode_without_secrets_is_immediate(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_with_saved_auth(
+        cx,
+        Auth::Bearer {
+            token: String::new(),
+        },
+    );
+
+    click(&mut visual, auth_mode_selector(AuthKind::Basic));
+
+    assert!(!dialog_open(&mut visual));
+    assert_eq!(saved_config().auth.kind(), AuthKind::Basic);
+}
+
+#[gpui::test]
+async fn an_invalid_header_name_is_refused_inline_and_not_saved(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_with_saved_auth(
+        cx,
+        Auth::Header {
+            name: String::new(),
+            value: String::new(),
+        },
+    );
+    let before = saved_config_text();
+
+    type_into(&mut visual, Field::HeaderName.selector(), "bad name");
+
+    let settings = settings_view(&view, &visual);
+    let error = settings
+        .read_with(&visual, |s, _| s.error().map(str::to_owned))
+        .expect("the refusal is shown");
+    assert!(error.contains("auth.header_name"), "{error}");
+    assert_eq!(saved_config_text(), before);
+}

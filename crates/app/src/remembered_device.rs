@@ -1,0 +1,337 @@
+//! The remembered device: an opt-in entry in the operating system's credential store that holds
+//! the key set of one data directory, so launching skips the passkey.
+//!
+//! The entry never holds the passkey. It lives under the service name [`SERVICE`], in an account
+//! named by the lowercase hex SHA-256 of the canonical data directory path (as the UTF-8 bytes
+//! of its display string), and its value has this layout (format version 1):
+//!
+//! | bytes | content                                                        |
+//! |-------|----------------------------------------------------------------|
+//! | 1     | format version, `1`                                            |
+//! | 4     | length of the path in bytes, big endian                        |
+//! | n     | the canonical data directory path, UTF-8                       |
+//! | 32    | SHA-256 of the directory's salt                                |
+//! | 64    | the key set: database key then backup key ([`KeySet::to_bytes`]) |
+//!
+//! Binding the entry to the path and the salt hash means a moved directory or a re-salted one
+//! (what a passkey change leaves behind) is refused as [`RememberedDeviceError::Stale`] instead
+//! of being tried. A stale entry is left in place until the user forgets it or remembers again.
+//!
+//! On Linux the entry is as safe as the login session: any process the user runs can ask Secret
+//! Service for it.
+
+use std::collections::HashMap;
+use std::fmt::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use adamantine_core::crypto::{CryptoError, KEY_SET_BYTES, KeySet, SALT_LEN};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use zeroize::Zeroizing;
+
+use crate::data_dir::{self, Database, UnlockError};
+
+/// The service name every entry is stored under.
+pub const SERVICE: &str = "dev.wsquarepa.Adamantine";
+
+const FORMAT_VERSION: u8 = 1;
+const PATH_LENGTH_BYTES: usize = 4;
+const HASH_BYTES: usize = 32;
+const HEADER_BYTES: usize = 1 + PATH_LENGTH_BYTES;
+
+/// A credential store that could not do what was asked. The message is shown to the user.
+#[derive(Debug, Error)]
+#[error("{message}")]
+pub struct CredentialStoreError {
+    pub message: String,
+}
+
+/// Somewhere to keep one secret per account. Implementations: [`OsCredentialStore`] and, for
+/// tests, [`InMemoryCredentialStore`].
+pub trait CredentialStore: Send + Sync + fmt::Debug {
+    /// The secret of `account`, or `None` when there is none.
+    fn get(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, CredentialStoreError>;
+
+    /// Stores `secret`, replacing any earlier one.
+    fn set(&self, account: &str, secret: &[u8]) -> Result<(), CredentialStoreError>;
+
+    /// Removes the secret of `account`. Succeeds when there is none.
+    fn delete(&self, account: &str) -> Result<(), CredentialStoreError>;
+}
+
+#[derive(Debug, Error)]
+pub enum RememberedDeviceError {
+    /// The entry does not fit this directory, or cannot be read. The reason is shown to the user.
+    #[error("Remembered device not used: {reason}")]
+    Stale { reason: String },
+    /// The operating system's store could not be reached, for example without a Secret Service
+    /// or with a locked keychain.
+    #[error("Remembered device not used: the system credential store is unavailable: {message}")]
+    Unavailable { message: String },
+    #[error("cannot resolve the data directory {}: {source}", .path.display())]
+    DataDir {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(transparent)]
+    Unlock(UnlockError),
+}
+
+fn unavailable(error: CredentialStoreError) -> RememberedDeviceError {
+    RememberedDeviceError::Unavailable {
+        message: error.message,
+    }
+}
+
+fn stale(reason: impl Into<String>) -> RememberedDeviceError {
+    RememberedDeviceError::Stale {
+        reason: reason.into(),
+    }
+}
+
+/// The directory an entry is bound to: its canonical path and the account derived from it.
+struct Binding {
+    path: String,
+    account: String,
+}
+
+impl Binding {
+    fn of(data_dir: &Path) -> Result<Self, RememberedDeviceError> {
+        let canonical =
+            data_dir
+                .canonicalize()
+                .map_err(|source| RememberedDeviceError::DataDir {
+                    path: data_dir.to_path_buf(),
+                    source,
+                })?;
+        let path = canonical.display().to_string();
+        Ok(Self {
+            account: hex(&Sha256::digest(path.as_bytes())),
+            path,
+        })
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        // Writing to a String cannot fail.
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
+}
+
+/// The account name of the entry for `data_dir`. Errors with [`RememberedDeviceError::DataDir`]
+/// when the directory cannot be canonicalised.
+pub fn account(data_dir: &Path) -> Result<String, RememberedDeviceError> {
+    Ok(Binding::of(data_dir)?.account)
+}
+
+fn encode(binding: &Binding, salt: &[u8; SALT_LEN], keys: &KeySet) -> Zeroizing<Vec<u8>> {
+    let path = binding.path.as_bytes();
+    let mut bytes = Zeroizing::new(Vec::with_capacity(
+        HEADER_BYTES + path.len() + HASH_BYTES + KEY_SET_BYTES,
+    ));
+    bytes.push(FORMAT_VERSION);
+    // A path longer than u32::MAX bytes cannot exist on any supported platform.
+    bytes.extend_from_slice(&u32::try_from(path.len()).unwrap_or(u32::MAX).to_be_bytes());
+    bytes.extend_from_slice(path);
+    bytes.extend_from_slice(&Sha256::digest(salt));
+    bytes.extend_from_slice(&*keys.to_bytes());
+    bytes
+}
+
+fn decode(
+    bytes: &[u8],
+    binding: &Binding,
+    salt: &[u8; SALT_LEN],
+) -> Result<KeySet, RememberedDeviceError> {
+    let Some((&version, rest)) = bytes.split_first() else {
+        return Err(stale("the entry is empty"));
+    };
+    if version != FORMAT_VERSION {
+        return Err(stale(format!(
+            "the entry has an unknown format version ({version})"
+        )));
+    }
+    let Some((length, rest)) = rest.split_first_chunk::<PATH_LENGTH_BYTES>() else {
+        return Err(stale("the entry is truncated"));
+    };
+    let path_length = usize::try_from(u32::from_be_bytes(*length)).unwrap_or(usize::MAX);
+    if rest.len().checked_sub(HASH_BYTES + KEY_SET_BYTES) != Some(path_length) {
+        return Err(stale("the entry is truncated or has extra data"));
+    }
+    let (path, rest) = rest.split_at(path_length);
+    let (salt_hash, keys) = rest.split_at(HASH_BYTES);
+    let Ok(path) = std::str::from_utf8(path) else {
+        return Err(stale("the entry's data directory is not valid text"));
+    };
+    if path != binding.path {
+        return Err(stale(format!(
+            "it was remembered for {path}, not {}",
+            binding.path
+        )));
+    }
+    if salt_hash != Sha256::digest(salt).as_slice() {
+        return Err(stale(
+            "the data directory's salt changed after the device was remembered",
+        ));
+    }
+    KeySet::from_bytes(keys).map_err(|error: CryptoError| stale(error.to_string()))
+}
+
+/// Stores `keys` for `data_dir`, whose salt is `salt`, replacing any entry already there.
+pub fn remember(
+    store: &dyn CredentialStore,
+    data_dir: &Path,
+    salt: &[u8; SALT_LEN],
+    keys: &KeySet,
+) -> Result<(), RememberedDeviceError> {
+    let binding = Binding::of(data_dir)?;
+    store
+        .set(&binding.account, &encode(&binding, salt, keys))
+        .map_err(unavailable)
+}
+
+/// Deletes the entry for `data_dir`. Succeeds when there is none.
+pub fn forget(store: &dyn CredentialStore, data_dir: &Path) -> Result<(), RememberedDeviceError> {
+    store
+        .delete(&Binding::of(data_dir)?.account)
+        .map_err(unavailable)
+}
+
+/// The key set remembered for `data_dir`, or `None` when nothing was remembered.
+///
+/// Errors with [`RememberedDeviceError::Stale`] for an entry bound to another path or salt, of
+/// an unknown version, or that does not decode; and with [`RememberedDeviceError::Unavailable`]
+/// when the store cannot be read.
+pub fn recall(
+    store: &dyn CredentialStore,
+    data_dir: &Path,
+    salt: &[u8; SALT_LEN],
+) -> Result<Option<KeySet>, RememberedDeviceError> {
+    let binding = Binding::of(data_dir)?;
+    store
+        .get(&binding.account)
+        .map_err(unavailable)?
+        .map(|bytes| decode(&bytes, &binding, salt))
+        .transpose()
+}
+
+/// Opens the encrypted directory `path` with the remembered key set, with no Argon2. `None` when
+/// nothing was remembered. Blocks on the credential store, so call it off the UI thread.
+///
+/// A key set that decodes but does not open the database is [`RememberedDeviceError::Stale`].
+pub fn unlock(
+    store: &dyn CredentialStore,
+    path: &Path,
+) -> Result<Option<(Database, KeySet)>, RememberedDeviceError> {
+    let salt = data_dir::read_salt(path)
+        .map_err(|error| RememberedDeviceError::Unlock(UnlockError::Directory(error)))?;
+    let Some(keys) = recall(store, path, &salt)? else {
+        return Ok(None);
+    };
+    match data_dir::unlock_with_keys(path, keys) {
+        Ok(unlocked) => Ok(Some(unlocked)),
+        Err(UnlockError::WrongPasskey) => {
+            Err(stale("the remembered keys do not open this database"))
+        }
+        Err(error) => Err(RememberedDeviceError::Unlock(error)),
+    }
+}
+
+fn os_error(operation: &str, error: &keyring::Error) -> CredentialStoreError {
+    CredentialStoreError {
+        message: format!("could not {operation}: {error}"),
+    }
+}
+
+/// Secret Service on Linux (GNOME Keyring, KWallet), Keychain on macOS and Credential Manager on
+/// Windows.
+#[derive(Debug, Default)]
+pub struct OsCredentialStore;
+
+impl OsCredentialStore {
+    fn entry(account: &str, operation: &str) -> Result<keyring::Entry, CredentialStoreError> {
+        keyring::Entry::new(SERVICE, account).map_err(|error| os_error(operation, &error))
+    }
+}
+
+impl CredentialStore for OsCredentialStore {
+    fn get(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, CredentialStoreError> {
+        match Self::entry(account, "open the entry")?.get_secret() {
+            Ok(secret) => Ok(Some(Zeroizing::new(secret))),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(os_error("read the entry", &error)),
+        }
+    }
+
+    fn set(&self, account: &str, secret: &[u8]) -> Result<(), CredentialStoreError> {
+        Self::entry(account, "open the entry")?
+            .set_secret(secret)
+            .map_err(|error| os_error("store the entry", &error))
+    }
+
+    fn delete(&self, account: &str) -> Result<(), CredentialStoreError> {
+        match Self::entry(account, "open the entry")?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(os_error("delete the entry", &error)),
+        }
+    }
+}
+
+/// A store that keeps its entries in memory, for tests. [`InMemoryCredentialStore::unavailable`]
+/// makes every call fail the way an unreachable Secret Service does.
+#[derive(Debug, Default)]
+pub struct InMemoryCredentialStore {
+    entries: Mutex<HashMap<String, Vec<u8>>>,
+    unavailable: Option<String>,
+}
+
+impl InMemoryCredentialStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A store whose every operation fails with `message`.
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self {
+            entries: Mutex::default(),
+            unavailable: Some(message.into()),
+        }
+    }
+
+    fn entries(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, HashMap<String, Vec<u8>>>, CredentialStoreError> {
+        match &self.unavailable {
+            Some(message) => Err(CredentialStoreError {
+                message: message.clone(),
+            }),
+            None => Ok(self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)),
+        }
+    }
+}
+
+impl CredentialStore for InMemoryCredentialStore {
+    fn get(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, CredentialStoreError> {
+        Ok(self
+            .entries()?
+            .get(account)
+            .map(|secret| Zeroizing::new(secret.clone())))
+    }
+
+    fn set(&self, account: &str, secret: &[u8]) -> Result<(), CredentialStoreError> {
+        self.entries()?.insert(account.to_owned(), secret.to_vec());
+        Ok(())
+    }
+
+    fn delete(&self, account: &str) -> Result<(), CredentialStoreError> {
+        self.entries()?.remove(account);
+        Ok(())
+    }
+}

@@ -234,6 +234,27 @@ pub fn unlock(path: &Path, passkey: Zeroizing<String>) -> Result<(Database, KeyS
     }
 }
 
+/// The salt of the encrypted directory `path`, which binds a remembered device to it.
+pub fn read_salt(path: &Path) -> Result<[u8; SALT_LEN], DataDirError> {
+    require_state(path, DataDirState::Encrypted)?;
+    Ok(crypto::load_or_create_salt(&path.join(SALT_FILE))?)
+}
+
+/// Opens the encrypted database of `path` with keys that were derived earlier, so no Argon2 runs.
+///
+/// Errors with [`UnlockError::WrongPasskey`] when the keys do not decrypt the database.
+pub fn unlock_with_keys(path: &Path, keys: KeySet) -> Result<(Database, KeySet), UnlockError> {
+    require_state(path, DataDirState::Encrypted)?;
+    match Database::open(&path.join(DATABASE_FILE), Some(keys.db_key())) {
+        Ok(database) => Ok((database, keys)),
+        Err(error) if is_not_a_database(&error) => Err(UnlockError::WrongPasskey),
+        Err(source) => Err(UnlockError::Storage {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
 /// Creates the salt and an encrypted database in a first-run directory. Slow by design (Argon2):
 /// call it off the UI thread. A failure part-way removes what it created, so the directory is
 /// a first run again instead of a refused half-finished set-up.

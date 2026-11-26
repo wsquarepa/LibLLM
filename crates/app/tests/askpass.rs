@@ -17,10 +17,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use adamantine_app::askpass::{AskpassError, PROMPT_ENV, run_askpass};
-use adamantine_app::data_dir::set_up_passkey;
+use adamantine_app::data_dir::{read_salt, set_up_passkey};
 use adamantine_app::passkey_sources::{
-    AutomaticUnlockError, PasskeySource, passkey_sources, unlock_automatically,
+    AutomaticUnlockError, AutomaticUnlockFailure, KeySource, key_sources, unlock_automatically,
 };
+use adamantine_app::remembered_device::{CredentialStore, InMemoryCredentialStore, remember};
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 static SPAWN_GUARD: Mutex<()> = Mutex::new(());
@@ -156,24 +158,23 @@ fn encrypted_dir() -> tempfile::TempDir {
     dir
 }
 
-fn unlock_with(program: &Path, data: &Path) -> Option<Result<(), AutomaticUnlockError>> {
-    unlock_automatically(data, &passkey_sources(Some(program))).map(|result| result.map(|_| ()))
+fn unlock_with(program: &Path, data: &Path) -> Option<Result<(), AutomaticUnlockFailure>> {
+    unlock_automatically(data, &key_sources(None, Some(program))).map(|result| result.map(|_| ()))
 }
 
 #[test]
 fn without_an_askpass_program_there_are_no_sources() {
-    assert!(passkey_sources(None).is_empty());
+    assert!(key_sources(None, None).is_empty());
     let data = encrypted_dir();
     assert!(unlock_automatically(data.path(), &[]).is_none());
 }
 
 #[test]
 fn the_askpass_program_is_the_source() {
-    assert_eq!(
-        passkey_sources(Some(Path::new("/bin/pw"))),
-        vec![PasskeySource::Askpass {
-            program: PathBuf::from("/bin/pw")
-        }]
+    let sources = key_sources(None, Some(Path::new("/bin/pw")));
+    assert!(
+        matches!(sources.as_slice(), [KeySource::Askpass { program }] if program == Path::new("/bin/pw")),
+        "{sources:?}"
     );
 }
 
@@ -195,7 +196,10 @@ fn a_wrong_askpass_passkey_is_reported_as_wrong() {
     let Some(Err(error)) = unlock_with(&program, data.path()) else {
         panic!("a wrong passkey unlocked the directory");
     };
-    assert!(matches!(error, AutomaticUnlockError::WrongPasskey));
+    assert!(matches!(
+        error.errors(),
+        [AutomaticUnlockError::WrongPasskey]
+    ));
     assert_eq!(error.to_string(), "Askpass passkey was wrong");
 }
 
@@ -211,4 +215,81 @@ fn a_failing_askpass_program_is_reported_with_its_message() {
     let message = error.to_string();
     assert!(message.starts_with("Askpass program failed: "), "{message}");
     assert!(message.contains("vault is locked"), "{message}");
+}
+fn remembering_store(data: &Path) -> Arc<dyn CredentialStore> {
+    let (_database, keys) =
+        adamantine_app::data_dir::unlock(data, Zeroizing::new(PASSKEY.to_owned())).unwrap();
+    let store = InMemoryCredentialStore::new();
+    remember(&store, data, &read_salt(data).unwrap(), &keys).unwrap();
+    Arc::new(store)
+}
+
+#[test]
+fn a_remembered_device_unlocks_before_askpass_is_run() {
+    let _guard = serialized();
+    let data = encrypted_dir();
+    let tools = tempfile::tempdir().unwrap();
+    let ran = tools.path().join("ran");
+    let program = askpass_printing(tools.path(), &format!("touch '{}'\nexit 1", ran.display()));
+    let sources = key_sources(Some(remembering_store(data.path())), Some(&program));
+
+    assert!(matches!(
+        unlock_automatically(data.path(), &sources),
+        Some(Ok(_))
+    ));
+
+    assert!(
+        !ran.exists(),
+        "askpass ran although the remembered device unlocked"
+    );
+}
+
+#[test]
+fn an_unavailable_credential_store_does_not_block_askpass() {
+    let _guard = serialized();
+    let data = encrypted_dir();
+    let tools = tempfile::tempdir().unwrap();
+    let program = askpass_printing(tools.path(), &format!("echo '{PASSKEY}'"));
+    let store: Arc<dyn CredentialStore> =
+        Arc::new(InMemoryCredentialStore::unavailable("no Secret Service"));
+
+    let sources = key_sources(Some(Arc::clone(&store)), Some(&program));
+    assert!(matches!(
+        unlock_automatically(data.path(), &sources),
+        Some(Ok(_))
+    ));
+
+    let failing = askpass_printing(tools.path(), "exit 1");
+    let Some(Err(failure)) =
+        unlock_automatically(data.path(), &key_sources(Some(store), Some(&failing)))
+    else {
+        panic!("nothing unlocked the directory");
+    };
+    let message = failure.to_string();
+    assert_eq!(failure.errors().len(), 2, "{message}");
+    assert!(message.contains("no Secret Service"), "{message}");
+    assert!(message.contains("Askpass program failed"), "{message}");
+}
+
+#[test]
+fn a_stale_entry_is_skipped_for_askpass() {
+    let _guard = serialized();
+    let data = encrypted_dir();
+    let tools = tempfile::tempdir().unwrap();
+    let program = askpass_printing(tools.path(), &format!("echo '{PASSKEY}'"));
+    let store = remembering_store(data.path());
+    std::fs::write(data.path().join(".salt"), [9u8; 16]).unwrap();
+
+    let Some(Err(failure)) =
+        unlock_automatically(data.path(), &key_sources(Some(store), Some(&program)))
+    else {
+        panic!("a re-salted directory still unlocked");
+    };
+
+    assert!(
+        failure
+            .to_string()
+            .starts_with("Remembered device not used: "),
+        "{failure}"
+    );
 }

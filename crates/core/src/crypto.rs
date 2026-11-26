@@ -49,6 +49,9 @@ pub enum CryptoError {
     /// The salt file disappeared between a concurrent create and the re-read.
     #[error("salt file vanished after concurrent create: {path}")]
     SaltVanished { path: PathBuf },
+    /// Serialized key-set bytes are not exactly `KEY_SET_BYTES` long.
+    #[error("invalid key set length: expected {expected} bytes, got {actual}")]
+    InvalidKeySetLength { expected: usize, actual: usize },
     /// Argon2id key derivation failed.
     #[error("key derivation failed: {0}")]
     KeyDerivation(argon2::Error),
@@ -72,6 +75,9 @@ pub enum CryptoError {
 }
 
 pub const SALT_LEN: usize = 16;
+
+/// Length of a serialized [`KeySet`]: the database key followed by the backup key.
+pub const KEY_SET_BYTES: usize = 64;
 
 #[cfg(not(any(test, feature = "test-support")))]
 const ARGON2_MEM_KIB: u32 = 65536;
@@ -164,6 +170,31 @@ impl KeySet {
 
     pub fn backup_key(&self) -> &[u8; 32] {
         &self.backup
+    }
+
+    /// The database key followed by the backup key, for the remembered-device entry. The result
+    /// zeroizes on drop.
+    pub fn to_bytes(&self) -> Zeroizing<[u8; KEY_SET_BYTES]> {
+        let mut bytes = Zeroizing::new([0u8; KEY_SET_BYTES]);
+        bytes[..32].copy_from_slice(&self.db.bytes);
+        bytes[32..].copy_from_slice(self.backup.as_ref());
+        bytes
+    }
+
+    /// Rebuilds a key set from [`KeySet::to_bytes`] output. Errors with
+    /// [`CryptoError::InvalidKeySetLength`] unless `bytes` is exactly `KEY_SET_BYTES` long.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
+        if bytes.len() != KEY_SET_BYTES {
+            return Err(CryptoError::InvalidKeySetLength {
+                expected: KEY_SET_BYTES,
+                actual: bytes.len(),
+            });
+        }
+        let mut db = DerivedKey { bytes: [0u8; 32] };
+        db.bytes.copy_from_slice(&bytes[..32]);
+        let mut backup = Zeroizing::new([0u8; 32]);
+        backup.copy_from_slice(&bytes[32..]);
+        Ok(Self { db, backup })
     }
 }
 
@@ -476,6 +507,28 @@ mod tests {
 
         let on_disk = std::fs::read(&salt_path).expect("read salt");
         assert_eq!(on_disk, vec![1u8; SALT_LEN], "winner's salt must survive");
+    }
+
+    #[test]
+    fn a_key_set_round_trips_through_its_bytes() {
+        let salt = [7u8; SALT_LEN];
+        let keys = derive_key_set(Zeroizing::new("passkey".to_owned()), &salt).expect("keys");
+
+        let restored = KeySet::from_bytes(&*keys.to_bytes()).expect("restored");
+
+        assert_eq!(restored.db_key().as_bytes(), keys.db_key().as_bytes());
+        assert_eq!(restored.backup_key(), keys.backup_key());
+    }
+
+    #[test]
+    fn key_set_bytes_of_the_wrong_length_are_refused() {
+        let error = KeySet::from_bytes(&[0u8; KEY_SET_BYTES - 1])
+            .err()
+            .expect("refused");
+        assert!(matches!(
+            error,
+            CryptoError::InvalidKeySetLength { expected: KEY_SET_BYTES, actual } if actual == KEY_SET_BYTES - 1
+        ));
     }
 
     #[test]

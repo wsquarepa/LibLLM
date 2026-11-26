@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use adamantine_app::askpass::{self, ARCHIVED_PASSKEY_PROMPT, PASSKEY_PROMPT};
 pub(crate) use adamantine_app::data_dir_validation::validate_before_lock as validate_data_dir_before_lock;
 pub use adamantine_app::data_dir_validation::{is_adamantine_data_dir, validate_data_dir};
-use adamantine_app::passkey_sources::{obtain_passkey, passkey_sources};
+use adamantine_app::passkey_sources::{key_sources, obtain_passkey};
 use adamantine_app::unlock::{KeySet, derive_key_set};
 use adamantine_core::crypto;
 use anyhow::{Context, Result};
@@ -58,7 +58,7 @@ pub(crate) fn askpass_configured() -> bool {
 /// An askpass failure is an error; it never falls back to the terminal prompt.
 pub(crate) fn read_passkey(kind: PasskeyKind) -> Result<Zeroizing<String>> {
     if let Some(outcome) =
-        obtain_passkey(&passkey_sources(askpass_program()), kind.askpass_prompt())
+        obtain_passkey(&key_sources(None, askpass_program()), kind.askpass_prompt())
     {
         return outcome.with_context(|| {
             format!(

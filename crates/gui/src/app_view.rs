@@ -9,7 +9,7 @@ use std::time::Duration;
 use adamantine_app::data_dir::{
     self, DataDirError, DataDirState, Database, OpenedDataDir, UnlockError,
 };
-use adamantine_app::passkey_sources::{self, PasskeySource};
+use adamantine_app::passkey_sources::{self, KeySource};
 use adamantine_app::probes::{self, ConnectionReport, StartupEvent};
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
 use adamantine_app::settings::{self, EffectiveSettings, Environment, SettingChange};
@@ -374,7 +374,7 @@ impl AppView {
                 let askpass = cx
                     .try_global::<AskpassProgram>()
                     .and_then(|program| program.0.clone());
-                let sources = passkey_sources::passkey_sources(askpass.as_deref());
+                let sources = passkey_sources::key_sources(None, askpass.as_deref());
                 let screen = cx.new(|cx| UnlockScreen::new(window, cx));
                 self._screen_subscription = Some(cx.subscribe_in(
                     &screen,
@@ -680,7 +680,7 @@ impl AppView {
         &mut self,
         screen: &Entity<UnlockScreen>,
         path: PathBuf,
-        sources: Vec<PasskeySource>,
+        sources: Vec<KeySource>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

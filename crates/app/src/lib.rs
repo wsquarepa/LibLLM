@@ -12,6 +12,7 @@ pub mod file_summarizer;
 pub mod passkey_sources;
 pub mod probes;
 pub mod prompt;
+pub mod remembered_device;
 pub mod search;
 pub mod sessions;
 pub mod sessions_store;

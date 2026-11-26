@@ -202,15 +202,27 @@ fn take_back_notice(recording_error: &str, deleted: Result<(), String>) -> Devic
     }
 }
 
-/// Reads the stored session `id` and renders its visible branch as the chat shows it.
+/// Reads the stored session `id` and renders its visible branch as the chat shows it. A card or
+/// persona that exists but cannot be read leaves the messages' macros as stored; the second value
+/// is then the error, for the chat to show.
 fn load_open_session(
     db: &Database,
     id: String,
     display: &DisplaySettings,
-) -> Result<OpenSession, SessionStoreError> {
+) -> Result<(OpenSession, Option<String>), SessionStoreError> {
     let session = sessions_store::open_session(db, &id)?;
-    let shown = shown_branch(&session, Some(db), display)?;
-    Ok(OpenSession {
+    let (names, names_error) = match RoleNames::of(&session, Some(db)) {
+        Ok(names) => (names, None),
+        Err(error) => {
+            tracing::error!(session_id = %id, error = %error, "app_view.session_names");
+            (
+                None,
+                Some(format!("The names in this chat could not be read: {error}")),
+            )
+        }
+    };
+    let shown = shown_branch(&session, names.as_ref(), display);
+    let open = OpenSession {
         id,
         chosen: Chosen {
             character: session.character.clone(),
@@ -218,8 +230,9 @@ fn load_open_session(
         },
         message_count: session.tree.node_count(),
         messages: visible_messages(&session, shown),
-        names: RoleNames::of(&session, Some(db))?,
-    })
+        names,
+    };
+    Ok((open, names_error))
 }
 
 /// The notice for sources that were tried and not used before one worked.
@@ -965,9 +978,13 @@ impl AppView {
         sessions: Vec<SessionSummary>,
         cx: &mut Context<Self>,
     ) {
+        let mut names_error = None;
         self.open = match (id, self.session.database.as_ref()) {
             (Some(id), Some(db)) => match load_open_session(db, id, &self.display) {
-                Ok(open) => Some(open),
+                Ok((open, error)) => {
+                    names_error = error;
+                    Some(open)
+                }
                 Err(error) => {
                     self.report_session_error("open", &error, cx);
                     None
@@ -979,6 +996,10 @@ impl AppView {
         self.settings.set_last_session(remembered.as_deref());
         self.settings.flush();
         self.publish_sessions(sessions, cx);
+        if let Some(message) = names_error {
+            self.chat
+                .update(cx, |chat, cx| chat.show_error(message, cx));
+        }
     }
 
     fn publish_sessions(&mut self, sessions: Vec<SessionSummary>, cx: &mut Context<Self>) {

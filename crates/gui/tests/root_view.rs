@@ -4290,6 +4290,11 @@ async fn when_the_characters_cannot_be_listed_the_pickers_follow_the_open_sessio
         Some(Some("ada-lovelace".to_owned()))
     );
     assert!(roles_error(&view, &visual).is_some());
+    assert!(
+        chat_error(&view, &visual).is_some_and(|error| error.contains("could not be read")),
+        "the unreadable card is reported in the chat instead of its slug standing in: {:?}",
+        chat_error(&view, &visual)
+    );
     click(&mut visual, CHARACTER_PICKER_SELECTOR);
     assert!(
         rendered(&mut visual, leak(character_option_selector(None))).is_none(),

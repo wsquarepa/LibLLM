@@ -12,8 +12,6 @@ use adamantine_core::preset::{ReasoningPreset, resolve_reasoning_preset};
 use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile_rules};
 use adamantine_core::session::{Role, Session};
 use adamantine_core::thought::split_first_think_block;
-use adamantine_storage::DbError;
-use adamantine_storage::db::Database;
 
 use crate::prompt::RoleNames;
 
@@ -92,20 +90,19 @@ pub struct ShownMessage {
     pub text: String,
 }
 
-/// The session's visible branch as the chat shows it, in order. Errors when the session's card
-/// or persona exists but cannot be read (see [`RoleNames::of`]).
+/// The session's visible branch as the chat shows it, in order, with `names` (see
+/// [`RoleNames::of`]) filling its macros.
 pub fn shown_branch(
     session: &Session,
-    db: Option<&Database>,
+    names: Option<&RoleNames>,
     display: &DisplaySettings,
-) -> Result<Vec<ShownMessage>, DbError> {
-    let names = RoleNames::of(session, db)?;
-    Ok(session
+) -> Vec<ShownMessage> {
+    session
         .tree
         .branch_path()
         .into_iter()
-        .map(|message| display.shown(message.role, &message.content, names.as_ref()))
-        .collect())
+        .map(|message| display.shown(message.role, &message.content, names))
+        .collect()
 }
 
 fn split_reasoning(content: String, preset: Option<&ReasoningPreset>) -> ShownMessage {
@@ -167,9 +164,8 @@ mod tests {
     }
 
     fn shown(session: &Session, display: &DisplaySettings) -> ShownMessage {
-        shown_branch(session, None, display)
-            .expect("no database, nothing to read")
-            .remove(0)
+        let names = RoleNames::of(session, None).expect("without a database nothing is read");
+        shown_branch(session, names.as_ref(), display).remove(0)
     }
 
     /// The 3.x test `display_rule_does_not_mutate_stored_content`, run through the branch the chat

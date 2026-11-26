@@ -12,7 +12,7 @@ use adamantine_core::config::{AuthKind, ThemeMode};
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, actions,
-    div, px,
+    div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariant};
 use gpui_component::checkbox::Checkbox;
@@ -22,10 +22,10 @@ use gpui_component::{
 };
 
 use crate::form::{CommitInput, field_row};
+use crate::keyboard::SETTINGS_CONTEXT;
+use crate::theme;
 
 actions!(adamantine_settings, [CloseSettings]);
-
-const KEY_CONTEXT: &str = "SettingsView";
 
 pub const SETTINGS_SELECTOR: &str = "settings-view";
 pub const CLOSE_SELECTOR: &str = "settings-close";
@@ -519,11 +519,10 @@ impl Render for SettingsView {
             .id("settings-view")
             .role(gpui::Role::Form)
             .aria_label("Settings")
-            .key_context(KEY_CONTEXT)
+            .key_context(SETTINGS_CONTEXT)
             .track_focus(&self.focus_handle)
-            .border_2()
-            .border_color(gpui::transparent_black())
-            .focus(|style| style.border_color(cx.theme().ring))
+            .map(|element| theme::focus_ring(element, false, cx))
+            .focus(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(|_, _: &CloseSettings, _, cx| cx.emit(SettingsEvent::Close)))
             .size_full()
             .overflow_y_scroll()

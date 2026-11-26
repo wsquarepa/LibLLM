@@ -43,6 +43,7 @@ use adamantine_gui::device_notice::{
     DISMISS_SELECTOR as DEVICE_DISMISS_SELECTOR, NOTICE_SELECTOR as DEVICE_NOTICE_SELECTOR,
 };
 use adamantine_gui::inspector::SamplingField;
+use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, INSPECTOR_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::passkey_dialog::{
@@ -6232,12 +6233,7 @@ async fn pane_shortcuts_move_focus_and_expand_collapsed_panes(cx: &mut TestAppCo
     config.window.sidebar_collapsed = true;
     config.window.inspector_collapsed = true;
     let (view, mut visual) = open_visual_app_with_config(cx, config, plaintext_startup());
-    let keys = if cfg!(target_os = "macos") {
-        ["cmd-1", "cmd-2", "cmd-3", "cmd-4"]
-    } else {
-        ["ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4"]
-    };
-    for (index, key) in keys.into_iter().enumerate() {
+    for (index, key) in PANE_FOCUS_KEYS.into_iter().enumerate() {
         let before = visual.update(|window, cx| window.focused(cx));
         visual.simulate_keystrokes(key);
         visual.run_until_parked();
@@ -6280,11 +6276,7 @@ async fn sidebar_arrows_select_without_opening_and_enter_opens_the_focused_row(
             .collect::<Vec<_>>()
     });
     let originally_open = open_id(&view, &visual);
-    visual.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-1"
-    } else {
-        "ctrl-1"
-    });
+    visual.simulate_keystrokes(PANE_FOCUS_KEYS[0]);
     visual.simulate_keystrokes("down down");
     visual.run_until_parked();
     assert_eq!(open_id(&view, &visual), originally_open);
@@ -6315,11 +6307,6 @@ async fn keyboard_only_unlock_create_send_stop_retry_and_switch_branches(cx: &mu
     let _data_dir = isolated_data_dir();
     let startup = encrypted_dir_startup();
     let (view, mut visual) = open_chatting(cx, &format!("{}/v1", server.uri()), startup);
-    let pane_keys = if cfg!(target_os = "macos") {
-        ["cmd-1", "cmd-2", "cmd-3", "cmd-4"]
-    } else {
-        ["ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4"]
-    };
 
     assert!(rendered(&mut visual, UNLOCK_SELECTOR).is_some());
     visual.simulate_input(PASSKEY);
@@ -6336,14 +6323,14 @@ async fn keyboard_only_unlock_create_send_stop_retry_and_switch_branches(cx: &mu
     assert!(open_id(&view, &visual).is_some());
     assert!(shown_texts(&view, &visual).is_empty());
 
-    visual.simulate_keystrokes(pane_keys[2]);
+    visual.simulate_keystrokes(PANE_FOCUS_KEYS[2]);
     visual.simulate_input("Tell a story");
     press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "A partial reply");
     assert!(rendered(&mut visual, STOP_SELECTOR).is_some());
     assert_eq!(shown_texts(&view, &visual), ["Tell a story"]);
 
-    visual.simulate_keystrokes(pane_keys[3]);
+    visual.simulate_keystrokes(PANE_FOCUS_KEYS[3]);
     visual.simulate_keystrokes("escape");
     wait_for_idle_chat(&view, &mut visual);
     assert_eq!(
@@ -6353,7 +6340,7 @@ async fn keyboard_only_unlock_create_send_stop_retry_and_switch_branches(cx: &mu
     assert!(rendered(&mut visual, SEND_SELECTOR).is_some());
     assert_eq!(rendered(&mut visual, STOP_SELECTOR), None);
 
-    visual.simulate_keystrokes(pane_keys[1]);
+    visual.simulate_keystrokes(PANE_FOCUS_KEYS[1]);
     visual.simulate_keystrokes("down down tab");
     activate_focused(&mut visual);
     wait_for_idle_chat(&view, &mut visual);
@@ -6366,7 +6353,7 @@ async fn keyboard_only_unlock_create_send_stop_retry_and_switch_branches(cx: &mu
         [None, Some("2/2".to_owned())]
     );
 
-    visual.simulate_keystrokes(pane_keys[1]);
+    visual.simulate_keystrokes(PANE_FOCUS_KEYS[1]);
     visual.simulate_keystrokes("down down tab");
     activate_focused(&mut visual);
     assert_eq!(
@@ -6378,7 +6365,7 @@ async fn keyboard_only_unlock_create_send_stop_retry_and_switch_branches(cx: &mu
         [None, Some("1/2".to_owned())]
     );
 
-    visual.simulate_keystrokes(pane_keys[1]);
+    visual.simulate_keystrokes(PANE_FOCUS_KEYS[1]);
     visual.simulate_keystrokes("up tab");
     let space = Keystroke {
         modifiers: Modifiers::none(),
@@ -6410,12 +6397,7 @@ async fn message_actions_are_reachable_by_tab_and_enter(cx: &mut TestAppContext)
         reasoning_config(),
         &[(Role::User, "Why?"), (Role::Assistant, THINKING_REPLY)],
     );
-    let messages_key = if cfg!(target_os = "macos") {
-        "cmd-2"
-    } else {
-        "ctrl-2"
-    };
-    visual.simulate_keystrokes(messages_key);
+    visual.simulate_keystrokes(PANE_FOCUS_KEYS[1]);
     visual.simulate_keystrokes("down down tab tab");
     activate_focused(&mut visual);
     assert_eq!(
@@ -6425,7 +6407,7 @@ async fn message_actions_are_reachable_by_tab_and_enter(cx: &mut TestAppContext)
     visual.simulate_keystrokes("escape");
     assert!(!chat_value(&view, &visual, |chat, _| chat.is_editing()));
 
-    visual.simulate_keystrokes(messages_key);
+    visual.simulate_keystrokes(PANE_FOCUS_KEYS[1]);
     visual.simulate_keystrokes("up tab tab tab");
     activate_focused(&mut visual);
     assert_eq!(raw_text(&view, &visual, 1).as_deref(), Some(THINKING_REPLY));
@@ -6450,11 +6432,7 @@ async fn keyboard_rename_keeps_focus_and_delete_asks_before_removing_the_session
     let _data_dir = isolated_data_dir();
     let (startup, _) = seeded_startup(&[("Original name", 0)]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    visual.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-1"
-    } else {
-        "ctrl-1"
-    });
+    visual.simulate_keystrokes(PANE_FOCUS_KEYS[0]);
     visual.simulate_keystrokes("down f2");
     assert!(is_renaming(&view, &visual));
     visual.simulate_keystrokes(if cfg!(target_os = "macos") {
@@ -6478,11 +6456,7 @@ async fn keyboard_rename_keeps_focus_and_delete_asks_before_removing_the_session
     visual.simulate_keystrokes("enter");
     visual.run_until_parked();
     assert!(listed_names(&view, &visual).is_empty());
-    visual.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-3"
-    } else {
-        "ctrl-3"
-    });
+    visual.simulate_keystrokes(PANE_FOCUS_KEYS[2]);
     visual.run_until_parked();
     visual.update(|window, cx| {
         assert!(
@@ -6500,11 +6474,7 @@ async fn keyboard_message_cursor_keeps_its_row_in_view(cx: &mut TestAppContext) 
     let _data_dir = isolated_data_dir();
     let messages = vec![(Role::User, "A message to navigate"); 40];
     let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &messages);
-    visual.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-2"
-    } else {
-        "ctrl-2"
-    });
+    visual.simulate_keystrokes(PANE_FOCUS_KEYS[1]);
     visual.simulate_keystrokes("down");
     visual.run_until_parked();
     let viewport = rendered(&mut visual, MESSAGE_LIST_SELECTOR).expect("messages are visible");

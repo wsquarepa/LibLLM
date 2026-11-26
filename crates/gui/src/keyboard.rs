@@ -9,6 +9,19 @@ use crate::app_view::{
 };
 use crate::settings_view::CloseSettings;
 
+pub(crate) const APP_CONTEXT: &str = "AppView";
+pub(crate) const SETTINGS_CONTEXT: &str = "SettingsView";
+pub(crate) const MESSAGES_CONTEXT: &str = "ChatMessages";
+pub(crate) const SIDEBAR_CONTEXT: &str = "Sidebar";
+pub(crate) const SESSION_ROW_CONTEXT: &str = "SessionRow";
+
+/// Sidebar, messages, composer and inspector focus shortcuts, in that order.
+pub const PANE_FOCUS_KEYS: [&str; 4] = if cfg!(target_os = "macos") {
+    ["cmd-1", "cmd-2", "cmd-3", "cmd-4"]
+} else {
+    ["ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4"]
+};
+
 actions!(
     adamantine_keyboard,
     [
@@ -25,30 +38,25 @@ actions!(
 );
 
 pub(crate) fn bind_keys(cx: &mut App) {
-    let pane_keys = if cfg!(target_os = "macos") {
-        ["cmd-1", "cmd-2", "cmd-3", "cmd-4"]
-    } else {
-        ["ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4"]
-    };
     cx.bind_keys([
-        KeyBinding::new(pane_keys[0], FocusSidebar, Some("AppView")),
-        KeyBinding::new(pane_keys[1], FocusMessages, Some("AppView")),
-        KeyBinding::new(pane_keys[2], FocusComposer, Some("AppView")),
-        KeyBinding::new(pane_keys[3], FocusInspector, Some("AppView")),
-        KeyBinding::new(TOGGLE_SIDEBAR_KEYS, ToggleSidebar, Some("AppView")),
-        KeyBinding::new(TOGGLE_INSPECTOR_KEYS, ToggleInspector, Some("AppView")),
-        KeyBinding::new(OPEN_SETTINGS_KEYS, OpenSettings, Some("AppView")),
-        KeyBinding::new(OPEN_PALETTE_KEYS, OpenPalette, Some("AppView")),
-        KeyBinding::new("escape", Escape, Some("AppView")),
-        KeyBinding::new("escape", CloseSettings, Some("SettingsView")),
-        KeyBinding::new("up", PreviousItem, Some("ChatMessages")),
-        KeyBinding::new("down", NextItem, Some("ChatMessages")),
-        KeyBinding::new("up", PreviousItem, Some("Sidebar")),
-        KeyBinding::new("down", NextItem, Some("Sidebar")),
-        KeyBinding::new("enter", ActivateItem, Some("SessionRow")),
-        KeyBinding::new("space", ActivateItem, Some("SessionRow")),
-        KeyBinding::new("f2", RenameSession, Some("SessionRow")),
-        KeyBinding::new("delete", DeleteSession, Some("SessionRow")),
+        KeyBinding::new(PANE_FOCUS_KEYS[0], FocusSidebar, Some(APP_CONTEXT)),
+        KeyBinding::new(PANE_FOCUS_KEYS[1], FocusMessages, Some(APP_CONTEXT)),
+        KeyBinding::new(PANE_FOCUS_KEYS[2], FocusComposer, Some(APP_CONTEXT)),
+        KeyBinding::new(PANE_FOCUS_KEYS[3], FocusInspector, Some(APP_CONTEXT)),
+        KeyBinding::new(TOGGLE_SIDEBAR_KEYS, ToggleSidebar, Some(APP_CONTEXT)),
+        KeyBinding::new(TOGGLE_INSPECTOR_KEYS, ToggleInspector, Some(APP_CONTEXT)),
+        KeyBinding::new(OPEN_SETTINGS_KEYS, OpenSettings, Some(APP_CONTEXT)),
+        KeyBinding::new(OPEN_PALETTE_KEYS, OpenPalette, Some(APP_CONTEXT)),
+        KeyBinding::new("escape", Escape, Some(APP_CONTEXT)),
+        KeyBinding::new("escape", CloseSettings, Some(SETTINGS_CONTEXT)),
+        KeyBinding::new("up", PreviousItem, Some(MESSAGES_CONTEXT)),
+        KeyBinding::new("down", NextItem, Some(MESSAGES_CONTEXT)),
+        KeyBinding::new("up", PreviousItem, Some(SIDEBAR_CONTEXT)),
+        KeyBinding::new("down", NextItem, Some(SIDEBAR_CONTEXT)),
+        KeyBinding::new("enter", ActivateItem, Some(SESSION_ROW_CONTEXT)),
+        KeyBinding::new("space", ActivateItem, Some(SESSION_ROW_CONTEXT)),
+        KeyBinding::new("f2", RenameSession, Some(SESSION_ROW_CONTEXT)),
+        KeyBinding::new("delete", DeleteSession, Some(SESSION_ROW_CONTEXT)),
     ]);
 }
 
@@ -78,4 +86,37 @@ pub(crate) fn cursor_index(
         (None, CursorDirection::Next) => 0,
         (None, CursorDirection::Previous) => last,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CursorDirection::{Next, Previous},
+        cursor_index,
+    };
+
+    #[test]
+    fn cursor_navigation_handles_empty_lists_initial_selection_and_boundaries() {
+        let cases = [
+            (None, 0, Next, None),
+            (None, 0, Previous, None),
+            (None, 1, Next, Some(0)),
+            (None, 1, Previous, Some(0)),
+            (Some(0), 1, Next, Some(0)),
+            (Some(0), 1, Previous, Some(0)),
+            (None, 3, Next, Some(0)),
+            (None, 3, Previous, Some(2)),
+            (Some(1), 3, Next, Some(2)),
+            (Some(1), 3, Previous, Some(0)),
+            (Some(2), 3, Next, Some(2)),
+            (Some(0), 3, Previous, Some(0)),
+        ];
+        for (current, count, direction, expected) in cases {
+            assert_eq!(
+                cursor_index(current, count, direction),
+                expected,
+                "current={current:?}, count={count}"
+            );
+        }
+    }
 }

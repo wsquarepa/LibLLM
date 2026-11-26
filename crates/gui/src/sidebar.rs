@@ -23,10 +23,11 @@ use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, v_flex};
 
 use crate::keyboard::{
     ActivateItem, CursorDirection, DeleteSession, NextItem, PreviousItem, RenameSession,
-    cursor_index,
+    SESSION_ROW_CONTEXT, SIDEBAR_CONTEXT, cursor_index,
 };
 
 use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR, pane};
+use crate::theme;
 
 pub const NEW_CHAT_SELECTOR: &str = "new-chat-button";
 pub const NEW_CHAT_WITH_CHARACTER_SELECTOR: &str = "new-chat-with-character-button";
@@ -354,7 +355,9 @@ impl Sidebar {
             .role(gpui::Role::ListItem)
             .aria_label(summary.name.clone())
             .aria_selected(is_open)
-            .when(rename_input.is_none(), |row| row.key_context("SessionRow"))
+            .when(rename_input.is_none(), |row| {
+                row.key_context(SESSION_ROW_CONTEXT)
+            })
             .track_focus(focus)
             .tab_stop(true)
             .on_action(cx.listener(move |sidebar, _: &ActivateItem, _, cx| {
@@ -376,9 +379,8 @@ impl Sidebar {
                 row.bg(cx.theme().sidebar_accent)
                     .text_color(cx.theme().sidebar_accent_foreground)
             })
-            .border_2()
-            .border_color(gpui::transparent_black())
-            .focus(|style| style.border_color(cx.theme().ring))
+            .map(|element| theme::focus_ring(element, false, cx))
+            .focus(|style| theme::focus_ring(style, true, cx))
             .when(rename_input.is_none(), |row| {
                 row.cursor_pointer()
                     .hover(|row| row.bg(cx.theme().sidebar_accent))
@@ -494,7 +496,7 @@ impl Render for Sidebar {
             .id("sidebar-pane")
             .role(gpui::Role::Navigation)
             .aria_label(SIDEBAR_HEADING)
-            .key_context("Sidebar")
+            .key_context(SIDEBAR_CONTEXT)
             .on_action(cx.listener(|sidebar, _: &PreviousItem, window, cx| {
                 sidebar.move_selection(CursorDirection::Previous, window, cx);
             }))
@@ -504,9 +506,8 @@ impl Render for Sidebar {
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)
             .track_focus(&self.focus_handle)
-            .border_2()
-            .border_color(gpui::transparent_black())
-            .focus(|style| style.border_color(cx.theme().ring))
+            .map(|element| theme::focus_ring(element, false, cx))
+            .focus(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(|sidebar, _: &Escape, window, cx| {
                 sidebar.cancel_rename(window, cx);
             }))

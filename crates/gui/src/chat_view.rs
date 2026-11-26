@@ -35,10 +35,11 @@ use gpui_component::{
 };
 
 use crate::command_suggestions::{Acceptance, Suggestions};
-use crate::keyboard::{CursorDirection, NextItem, PreviousItem, cursor_index};
+use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_index};
 use crate::line_breaks::keep_line_breaks;
 use crate::links::open_link;
 use crate::panes::{CHAT_HEADING, CHAT_SELECTOR, pane};
+use crate::theme;
 use crate::tokio_bridge;
 
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
@@ -1366,12 +1367,13 @@ impl ChatView {
                     .debug_selector(|| body_selector(index))
                     .child(
                         TextView::new(body_state)
-                            .border_2()
-                            .border_color(gpui::transparent_black())
-                            .when(
-                                body_state.read(cx).focus_handle().is_focused(window),
-                                |text| text.border_color(cx.theme().ring),
-                            )
+                            .map(|text| {
+                                theme::focus_ring(
+                                    text,
+                                    body_state.read(cx).focus_handle().is_focused(window),
+                                    cx,
+                                )
+                            })
                             .on_link_click(open_link),
                     )
                     .into_any_element(),
@@ -1477,11 +1479,9 @@ impl ChatView {
             .flex_shrink_0()
             .role(gpui::Role::Article)
             .aria_label(self.message_label(message.role))
-            .aria_value(message.text.clone())
             .track_focus(&self.message_focus[index])
-            .border_2()
-            .border_color(gpui::transparent_black())
-            .focus(|style| style.border_color(cx.theme().ring))
+            .map(|element| theme::focus_ring(element, false, cx))
+            .focus(|style| theme::focus_ring(style, true, cx))
             .rounded(cx.theme().radius)
             .p_1()
             .debug_selector(|| message_selector(index))
@@ -1599,11 +1599,6 @@ impl ChatView {
             .flex_shrink_0()
             .role(gpui::Role::Article)
             .aria_label(self.message_label(role))
-            .aria_value(
-                self.draft_shown
-                    .as_ref()
-                    .map_or_else(String::new, |draft| draft.text.clone()),
-            )
             .debug_selector(|| selector)
             .gap_1()
             .child(
@@ -1619,10 +1614,12 @@ impl ChatView {
                     .debug_selector(|| DRAFT_BODY_SELECTOR.to_owned())
                     .child(
                         TextView::new(body)
-                            .border_2()
-                            .border_color(gpui::transparent_black())
-                            .when(body.read(cx).focus_handle().is_focused(window), |text| {
-                                text.border_color(cx.theme().ring)
+                            .map(|text| {
+                                theme::focus_ring(
+                                    text,
+                                    body.read(cx).focus_handle().is_focused(window),
+                                    cx,
+                                )
                             })
                             .on_link_click(open_link),
                     ),
@@ -1654,11 +1651,10 @@ impl Render for ChatView {
             .role(gpui::Role::Log)
             .aria_label("Messages")
             .track_focus(&self.focus_handle)
-            .key_context("ChatMessages")
+            .key_context(MESSAGES_CONTEXT)
             .tab_stop(true)
-            .border_2()
-            .border_color(gpui::transparent_black())
-            .focus(|style| style.border_color(cx.theme().ring))
+            .map(|element| theme::focus_ring(element, false, cx))
+            .focus(|style| theme::focus_ring(style, true, cx))
             .rounded(cx.theme().radius)
             .gap_3()
             .p_1()

@@ -45,7 +45,9 @@ use tokio::sync::mpsc;
 use crate::chat_view::{ChatMessage, ChatView, ChatViewEvent, ShownSession, visible_messages};
 use crate::device_notice::{self, DeviceNotice};
 use crate::inspector::SamplingEvent;
-use crate::keyboard::{FocusComposer, FocusInspector, FocusMessages, FocusSidebar, Pane};
+use crate::keyboard::{
+    APP_CONTEXT, FocusComposer, FocusInspector, FocusMessages, FocusSidebar, Pane,
+};
 use crate::launch::{self, Failure, Opened, Startup, Target};
 use crate::palette;
 use crate::panes::InspectorPane;
@@ -73,7 +75,6 @@ actions!(
     ]
 );
 
-const KEY_CONTEXT: &str = "AppView";
 /// `KeyBinding::new` takes explicit modifiers, so the platform's primary modifier is chosen here.
 pub const TOGGLE_SIDEBAR_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-b"
@@ -1292,12 +1293,13 @@ impl AppView {
                     let chosen = chosen.clone();
                     body.child(
                         Command::new(&palette)
-                            .border_2()
-                            .border_color(gpui::transparent_black())
-                            .when(
-                                palette.read(cx).focus_handle(cx).is_focused(window),
-                                |command| command.border_color(cx.theme().ring),
-                            )
+                            .map(|command| {
+                                theme::focus_ring(
+                                    command,
+                                    palette.read(cx).focus_handle(cx).is_focused(window),
+                                    cx,
+                                )
+                            })
                             .items(palette::items())
                             .placeholder("Type a command")
                             .on_confirm(move |index, window, cx| {
@@ -1980,7 +1982,7 @@ impl Render for AppView {
             .id("app-view")
             .role(gpui::Role::Group)
             .aria_label("Adamantine Chat")
-            .key_context(KEY_CONTEXT)
+            .key_context(APP_CONTEXT)
             .on_action(cx.listener(|view, _: &FocusSidebar, window, cx| {
                 view.focus_pane(Pane::Sidebar, window, cx);
             }))

@@ -4,11 +4,13 @@
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ParentElement, Render, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _,
 };
 use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
 
 use crate::inspector::SamplingEditor;
 use crate::role_pickers::RolePickers;
+use crate::theme;
 
 pub const SIDEBAR_HEADING: &str = "Sidebar";
 pub const CHAT_HEADING: &str = "Chat";
@@ -65,9 +67,8 @@ impl Render for InspectorPane {
             .role(gpui::Role::Region)
             .aria_label(INSPECTOR_HEADING)
             .track_focus(&self.focus_handle)
-            .border_2()
-            .border_color(gpui::transparent_black())
-            .focus(|style| style.border_color(cx.theme().ring))
+            .map(|element| theme::focus_ring(element, false, cx))
+            .focus(|style| theme::focus_ring(style, true, cx))
             .overflow_y_scroll()
             .gap_4()
             .bg(cx.theme().sidebar)

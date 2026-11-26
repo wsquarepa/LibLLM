@@ -56,7 +56,7 @@ use gpui::{
     Bounds, Entity, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, WindowHandle, point, px, size,
 };
-use gpui::{MouseDownEvent, MouseUpEvent};
+use gpui::{KeyDownEvent, Keystroke, MouseDownEvent, MouseUpEvent};
 use gpui_component::{Root, Theme, ThemeMode as ToolkitThemeMode, WindowExt as _};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -2874,6 +2874,22 @@ fn focus_composer(visual: &mut VisualTestContext) {
     click(visual, COMPOSER_SELECTOR);
 }
 
+/// Presses Enter as a Linux or Windows platform delivers it, which is without a character.
+/// `simulate_keystrokes("enter")` has GPUI synthesise the character "\n" and, because a
+/// composer set to send on Enter lets the key press go on, insert it into the text. No platform
+/// does that: macOS routes an unhandled Return to the keybinding path, not to text insertion.
+fn press_enter(visual: &mut VisualTestContext) {
+    visual.simulate_event(KeyDownEvent {
+        keystroke: Keystroke {
+            modifiers: Modifiers::none(),
+            key: "enter".to_owned(),
+            key_char: None,
+        },
+        is_held: false,
+        prefer_character_input: false,
+    });
+}
+
 fn type_message(visual: &mut VisualTestContext, text: &str) {
     focus_composer(visual);
     visual.simulate_input(text);
@@ -2929,7 +2945,7 @@ async fn a_streamed_reply_appears_as_it_arrives_and_is_stored(cx: &mut TestAppCo
     let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[]);
 
     type_message(&mut visual, "Say hello");
-    visual.simulate_keystrokes("enter");
+    press_enter(&mut visual);
     visual.run_until_parked();
 
     assert!(is_generating(&view, &visual));
@@ -2974,7 +2990,7 @@ async fn stopping_mid_stream_keeps_the_partial_reply_as_a_branch(cx: &mut TestAp
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[]);
     type_message(&mut visual, "Tell a story");
-    visual.simulate_keystrokes("enter");
+    press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "Once upon a time");
 
     click(&mut visual, STOP_SELECTOR);
@@ -2999,7 +3015,7 @@ async fn escape_stops_generation(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[]);
     type_message(&mut visual, "Go on");
-    visual.simulate_keystrokes("enter");
+    press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "Partial");
 
     visual.simulate_keystrokes("escape");
@@ -3028,7 +3044,7 @@ async fn a_server_error_is_shown_under_the_messages_with_url_and_status(cx: &mut
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     type_message(&mut visual, "Will this work?");
 
-    visual.simulate_keystrokes("enter");
+    press_enter(&mut visual);
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
 
     let error = chat_error(&view, &visual).expect("an error is shown");
@@ -3072,7 +3088,7 @@ async fn a_failure_before_the_server_answers_names_the_url_and_offers_a_retry(
     let (view, mut visual, id) = open_chat(cx, &api_url, &[]);
     type_message(&mut visual, "Anyone home?");
 
-    visual.simulate_keystrokes("enter");
+    press_enter(&mut visual);
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
 
     let error = chat_error(&view, &visual).expect("an error is shown");
@@ -3111,7 +3127,7 @@ async fn retrying_a_failed_reply_answers_the_stored_message_without_sending_it_a
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     type_message(&mut visual, "Are you up?");
-    visual.simulate_keystrokes("enter");
+    press_enter(&mut visual);
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
     assert!(chat_value(&view, &visual, |chat, _| chat.can_retry()));
 
@@ -3153,7 +3169,7 @@ async fn switching_sessions_mid_generation_keeps_the_partial_reply_in_the_first(
     let (view, mut visual) = open_visual_app_with_config(cx, chat_config(&stream.api_url), startup);
     assert_eq!(open_id(&view, &visual), Some(ids[1].clone()));
     type_message(&mut visual, "Please answer");
-    visual.simulate_keystrokes("enter");
+    press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "Half of an answer");
 
     click_row(&mut visual, &ids[0]);
@@ -3178,6 +3194,31 @@ async fn switching_sessions_mid_generation_keeps_the_partial_reply_in_the_first(
     wait_until(&mut visual, |_| stream.client_left());
     click_row(&mut visual, &ids[1]);
     assert_eq!(shown_messages(&view, &visual).len(), 2);
+}
+
+#[gpui::test]
+async fn a_message_is_stored_exactly_as_typed_including_its_outer_whitespace(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_completions(
+        &runtime,
+        &server,
+        ResponseTemplate::new(200).set_body_string(sse_body(&["ok"])),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+
+    type_message(&mut visual, "  indented code:\n    x = 1  ");
+    press_enter(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        stored_messages(&id)[0],
+        (Role::User, "  indented code:\n    x = 1  ".to_owned())
+    );
 }
 
 #[gpui::test]
@@ -3206,7 +3247,7 @@ async fn shift_enter_adds_a_line_and_enter_sends_every_line(cx: &mut TestAppCont
         "shift-enter does not send"
     );
 
-    visual.simulate_keystrokes("enter");
+    press_enter(&mut visual);
     wait_for_idle_chat(&view, &mut visual);
     wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
 
@@ -3255,7 +3296,7 @@ async fn the_list_follows_new_text_only_while_it_is_at_the_bottom(cx: &mut TestA
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
     type_message(&mut visual, "Write a lot");
-    visual.simulate_keystrokes("enter");
+    press_enter(&mut visual);
     wait_until(&mut visual, |visual| {
         draft(&view, visual).is_some_and(|text| text.contains("line 119"))
     });

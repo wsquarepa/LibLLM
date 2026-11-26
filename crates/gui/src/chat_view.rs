@@ -286,10 +286,8 @@ impl ChatView {
         if self.generation.is_some() || self.shown.is_none() || self.context.is_none() {
             return;
         }
-        // The Enter that sends can also put its newline in the text before this runs, and trailing
-        // whitespace means nothing in a message.
-        let text = self.composer.read(cx).value().trim_end().to_owned();
-        if text.is_empty() {
+        let text = self.composer.read(cx).value().to_string();
+        if text.trim().is_empty() {
             return;
         }
         self.composer

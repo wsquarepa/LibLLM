@@ -2,6 +2,7 @@
 //!
 //! Depends on domain and infrastructure crates; UI and terminal dependencies belong in callers.
 
+pub mod askpass;
 pub mod build_info;
 pub mod config;
 pub mod data_dir;

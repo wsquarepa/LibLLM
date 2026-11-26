@@ -7,9 +7,12 @@ use adamantine_app::data_dir::{
     self, DEV_DEFAULT_DATA_DIR_ENV, DataDirError, OpenedDataDir, dev_build_refuses_default_data_dir,
 };
 use adamantine_app::data_dir_migration;
+use adamantine_app::writer_lock::WriterLockError;
 use adamantine_config::ConfigError;
 use adamantine_core::config::Config;
 use clap::Parser;
+
+use crate::single_instance;
 
 /// Build channel; developer builds have none. Set at compile time by the release pipeline.
 const CHANNEL: &str = match option_env!("ADAMANTINE_CHANNEL") {
@@ -48,6 +51,9 @@ impl Failure {
 pub enum Startup {
     Ready(OpenedDataDir),
     Failed(Failure),
+    /// Another instance of the app holds the directory and was asked to focus its window, so
+    /// this process has nothing to show and exits.
+    FocusedRunningInstance,
 }
 
 /// What the first window opens with.
@@ -57,11 +63,21 @@ pub struct Launch {
     pub startup: Startup,
 }
 
-/// Opens the lock on `data_dir`, or explains why not.
+/// Takes the lock on `data_dir`. When another process holds it, first asks a running instance of
+/// the app to focus its window; only if none answers (the holder is a CLI writer, or a stale
+/// socket) is the held lock reported as a failure.
 pub fn acquire(data_dir: &Path) -> Startup {
     match data_dir::open_data_dir(data_dir) {
         Ok(opened) => Startup::Ready(opened),
         Err(error) => {
+            if matches!(error, DataDirError::Lock(WriterLockError::Held { .. })) {
+                match single_instance::request_focus(data_dir) {
+                    Ok(()) => return Startup::FocusedRunningInstance,
+                    Err(refusal) => {
+                        tracing::info!(error = %refusal, "launch.focus_unavailable");
+                    }
+                }
+            }
             let retry_dir = matches!(error, DataDirError::Lock(_)).then(|| data_dir.to_path_buf());
             Startup::Failed(Failure {
                 message: error.to_string(),
@@ -187,5 +203,26 @@ mod tests {
 
         drop(holder);
         assert!(matches!(acquire(dir.path()), Startup::Ready(_)));
+    }
+
+    #[test]
+    fn a_directory_held_by_a_running_app_is_handed_a_focus_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let _holder = WriterLock::acquire(dir.path()).unwrap();
+        let mut requests = crate::single_instance::listen(dir.path()).unwrap();
+
+        assert!(matches!(
+            acquire(dir.path()),
+            Startup::FocusedRunningInstance
+        ));
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let request = runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(10), requests.recv()).await
+        });
+        assert_eq!(request.unwrap(), Some(()));
     }
 }

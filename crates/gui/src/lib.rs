@@ -8,6 +8,7 @@ pub mod launch;
 pub mod panes;
 pub mod screens;
 pub mod settings;
+pub mod single_instance;
 pub mod startup;
 pub mod theme;
 pub mod tokio_bridge;

@@ -665,3 +665,22 @@ async fn a_view_without_the_lock_does_not_write_the_config(cx: &mut TestAppConte
 
     assert!(!adamantine_config::config_path().exists());
 }
+
+#[gpui::test]
+async fn a_second_launch_focus_request_activates_the_window(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, _view) = open_app(cx, Config::default());
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.deactivate_window();
+    assert_eq!(visual.update(|_, cx| cx.active_window()), None);
+
+    let dir = adamantine_config::data_dir();
+    assert!(matches!(
+        launch::acquire(&dir),
+        Startup::FocusedRunningInstance
+    ));
+
+    wait_until(&mut visual, |visual| {
+        visual.update(|_, cx| cx.active_window()) == Some(window.into())
+    });
+}

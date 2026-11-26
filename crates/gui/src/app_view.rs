@@ -28,6 +28,7 @@ use crate::screens::{
     ErrorScreen, FirstRunScreen, ScreenEvent, UnlockScreen, WRONG_PASSKEY_MESSAGE,
 };
 use crate::settings::Settings;
+use crate::single_instance;
 use crate::theme;
 use crate::tokio_bridge;
 
@@ -115,6 +116,7 @@ pub struct AppView {
     pending_geometry_save: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     _screen_subscription: Option<Subscription>,
+    _focus_requests: Option<Task<()>>,
 }
 
 impl AppView {
@@ -163,6 +165,7 @@ impl AppView {
             pending_geometry_save: None,
             _subscriptions: subscriptions,
             _screen_subscription: None,
+            _focus_requests: None,
         };
         view.start(startup, window, cx);
         view
@@ -190,7 +193,34 @@ impl AppView {
         match startup {
             Startup::Ready(directory) => self.begin(directory, window, cx),
             Startup::Failed(failure) => self.show_failure(failure, window, cx),
+            Startup::FocusedRunningInstance => cx.quit(),
         }
+    }
+
+    /// Brings this window to the front whenever a second launch asks. Not being able to listen
+    /// costs only that convenience, so it is logged and the app carries on.
+    fn serve_focus_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.data_dir().map(Path::to_path_buf) else {
+            return;
+        };
+        let mut requests = match single_instance::listen(&path) {
+            Ok(requests) => requests,
+            Err(error) => {
+                tracing::warn!(error = %error, "app_view.single_instance");
+                return;
+            }
+        };
+        self._focus_requests = Some(cx.spawn_in(window, async move |this, cx| {
+            while requests.recv().await.is_some() {
+                let alive = this.update_in(cx, |_, window, cx| {
+                    window.activate_window();
+                    cx.activate(true);
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        }));
     }
 
     /// Takes the opened directory and shows the screen its kind calls for. A plaintext directory
@@ -201,6 +231,7 @@ impl AppView {
         let state = directory.state();
         let path = directory.path().to_path_buf();
         self.session.directory = Some(directory);
+        self.serve_focus_requests(window, cx);
         match state {
             DataDirState::FirstRun => {
                 let screen = cx.new(|cx| FirstRunScreen::new(window, cx));

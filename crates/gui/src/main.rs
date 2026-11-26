@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use adamantine_gui::launch::{self, Args};
+use adamantine_gui::launch::{self, Args, Startup};
 use adamantine_gui::startup;
 use clap::Parser as _;
 use tracing_subscriber::EnvFilter;
@@ -35,6 +35,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if matches!(launch.startup, Startup::FocusedRunningInstance) {
+        return ExitCode::SUCCESS;
+    }
     let failed = Rc::new(Cell::new(false));
     let launch_failed = Rc::clone(&failed);
     gpui_platform::application().run(move |cx| {

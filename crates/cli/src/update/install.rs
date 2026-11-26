@@ -6,11 +6,27 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 
 use adamantine_app::update_check::{
-    Asset, DEFAULT_API_BASE, REPO, Release, fetch_release, fetch_releases, parse_release_hash,
-    parse_version_tag,
+    Asset, CommitComparison, DEFAULT_API_BASE, REPO, Release, compare_commit, fetch_release,
+    fetch_releases, parse_release_hash, parse_version_tag,
 };
 
 use super::{CHANNEL, TARGET};
+
+/// Whether the running binary is `release`. Commits are compared when the release records one.
+/// A stable release made for an existing tag records a branch name instead, so a stable build
+/// counts as that release when its version matches (`version_matches`).
+fn is_running_build(
+    running_commit: &str,
+    channel: &str,
+    release: &Release,
+    version_matches: bool,
+) -> bool {
+    match compare_commit(running_commit, release) {
+        CommitComparison::Same => true,
+        CommitComparison::Different => false,
+        CommitComparison::Unknown => channel == "stable" && version_matches,
+    }
+}
 
 pub(super) fn find_asset(release: &Release) -> Result<&Asset> {
     let expected_name = if cfg!(target_os = "windows") {
@@ -113,24 +129,27 @@ pub(super) async fn update_stable(client: &reqwest::Client) -> Result<()> {
 
     let asset = find_asset(&release)?;
 
-    if let Some(body) = &release.body
-        && let Some(remote_hash) = parse_release_hash(body)
-    {
-        let current_hash = adamantine_app::build_info::COMMIT;
-        if current_hash != "unknown" && current_hash == remote_hash {
-            tracing::info!(
-                channel = "stable",
-                tag = release.tag_name.as_str(),
-                result = "skipped",
-                reason = "up_to_date",
-                "update.check"
-            );
-            println!(
-                "Already up to date ({} commit {current_hash}).",
-                release.tag_name
-            );
-            return Ok(());
-        }
+    let version_matches = parse_version_tag(&release.tag_name)
+        .is_some_and(|version| version.to_string() == env!("CARGO_PKG_VERSION"));
+    if is_running_build(
+        adamantine_app::build_info::COMMIT,
+        CHANNEL,
+        &release,
+        version_matches,
+    ) {
+        tracing::info!(
+            channel = "stable",
+            tag = release.tag_name.as_str(),
+            result = "skipped",
+            reason = "up_to_date",
+            "update.check"
+        );
+        println!(
+            "Already up to date ({} commit {}).",
+            release.tag_name,
+            adamantine_app::build_info::COMMIT
+        );
+        return Ok(());
     }
 
     let expected_name = &asset.name;
@@ -160,20 +179,24 @@ pub(super) async fn update_to_tag(client: &reqwest::Client, tag: &str) -> Result
     };
 
     if installed_tag.as_deref() == Some(tag)
-        && let Some(body) = &release.body
-        && let Some(remote_hash) = parse_release_hash(body)
+        && is_running_build(
+            adamantine_app::build_info::COMMIT,
+            CHANNEL,
+            &release,
+            parse_version_tag(tag).is_some(),
+        )
     {
-        let current_hash = adamantine_app::build_info::COMMIT;
-        if current_hash != "unknown" && current_hash == remote_hash {
-            tracing::info!(
-                tag = tag,
-                result = "skipped",
-                reason = "up_to_date",
-                "update.check"
-            );
-            println!("Already up to date on '{tag}' (commit {current_hash}).");
-            return Ok(());
-        }
+        tracing::info!(
+            tag = tag,
+            result = "skipped",
+            reason = "up_to_date",
+            "update.check"
+        );
+        println!(
+            "Already up to date on '{tag}' (commit {}).",
+            adamantine_app::build_info::COMMIT
+        );
+        return Ok(());
     }
 
     let expected_name = &asset.name;
@@ -302,5 +325,46 @@ pub(super) fn confirm_downgrade(target: &str, yes: bool) -> Result<bool> {
             );
             Ok(confirmed)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release_targeting(target_commitish: &str) -> Release {
+        serde_json::from_value(serde_json::json!({
+            "tag_name": "v4.0.0",
+            "html_url": "https://example.com/release",
+            "target_commitish": target_commitish,
+            "body": null,
+            "assets": [],
+        }))
+        .expect("release parses")
+    }
+
+    fn full_sha(prefix: &str) -> String {
+        format!("{prefix}{}", "0".repeat(40 - prefix.len()))
+    }
+
+    #[test]
+    fn a_release_created_from_the_running_commit_is_the_running_build() {
+        let release = release_targeting(&full_sha("1234567"));
+        assert!(is_running_build("1234567", "preview", &release, false));
+        assert!(is_running_build("12345670", "preview", &release, false));
+    }
+
+    #[test]
+    fn a_release_created_from_another_commit_is_not_the_running_build_even_at_the_same_version() {
+        let release = release_targeting(&full_sha("1234567"));
+        assert!(!is_running_build("7654321", "stable", &release, true));
+    }
+
+    #[test]
+    fn a_stable_release_made_for_a_tag_is_matched_by_version() {
+        let release = release_targeting("master");
+        assert!(is_running_build("7654321", "stable", &release, true));
+        assert!(!is_running_build("7654321", "stable", &release, false));
+        assert!(!is_running_build("7654321", "preview", &release, true));
     }
 }

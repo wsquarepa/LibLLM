@@ -1252,6 +1252,7 @@ fn stable_release(version: &str) -> serde_json::Value {
     json!({
         "tag_name": format!("v{version}"),
         "html_url": release_url(version),
+        "target_commitish": "master",
         "body": "",
         "assets": [],
         "prerelease": false,

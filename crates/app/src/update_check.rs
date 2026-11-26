@@ -17,11 +17,15 @@ const USER_AGENT: &str = "admc-updater";
 const RELEASES_PER_PAGE: u32 = 100;
 const STABLE_CHANNEL: &str = "stable";
 const MIN_COMMIT_HASH_LEN: usize = 7;
+const FULL_SHA_MIN_LEN: usize = 40;
 
 #[derive(Deserialize)]
 pub struct Release {
     pub tag_name: String,
     pub html_url: String,
+    /// What the release was created from. CI creates preview and branch releases with the full
+    /// commit SHA; a release made for an existing tag names a branch instead.
+    pub target_commitish: String,
     pub body: Option<String>,
     pub assets: Vec<Asset>,
     #[serde(default)]
@@ -48,6 +52,35 @@ pub fn parse_release_hash(body: &str) -> Option<&str> {
     let hash = &after[..end];
     (hash.len() >= MIN_COMMIT_HASH_LEN && hash.chars().all(|c| c.is_ascii_hexdigit()))
         .then_some(hash)
+}
+
+/// How a build's commit relates to the commit a release was created from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitComparison {
+    Same,
+    Different,
+    /// The build has no usable commit, or the release was not created from a commit SHA.
+    Unknown,
+}
+
+fn is_hex(text: &str) -> bool {
+    text.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Compares the running build's (abbreviated) commit with the release's `target_commitish`.
+/// The notes' hashes are not used: they omit `chore(release):` commits, so a build made at a
+/// version bump finds its parent there, and their abbreviation length can differ from the
+/// build's.
+pub fn compare_commit(running_commit: &str, release: &Release) -> CommitComparison {
+    let target = release.target_commitish.to_ascii_lowercase();
+    let running = running_commit.to_ascii_lowercase();
+    let target_is_sha = target.len() >= FULL_SHA_MIN_LEN && is_hex(&target);
+    let running_is_commit = running.len() >= MIN_COMMIT_HASH_LEN && is_hex(&running);
+    match (target_is_sha, running_is_commit) {
+        (true, true) if target.starts_with(&running) => CommitComparison::Same,
+        (true, true) => CommitComparison::Different,
+        _ => CommitComparison::Unknown,
+    }
 }
 
 fn github_token() -> Option<String> {
@@ -193,8 +226,8 @@ pub struct UpdateCheck {
     pub channel: String,
     /// Semantic version of the running build; compared against stable releases.
     pub version: String,
-    /// Commit of the running build; compared against the commit a preview or branch release
-    /// was built from.
+    /// Commit of the running build (as abbreviated by git); compared against the commit a preview
+    /// or branch release was created from.
     pub commit: String,
 }
 
@@ -233,19 +266,17 @@ pub enum UpdateCheckError {
         #[source]
         source: semver::Error,
     },
-    #[error("release {tag:?} names no commit in its notes, so it cannot be compared to this build")]
-    UnreadableReleaseBody { tag: String },
 }
 
 /// Finds the release newer than the running build on its channel, if any. The stable channel
 /// follows the highest stable version tag; a preview or branch channel follows the release
-/// tagged with the channel name and counts as newer when it was built from another commit.
+/// tagged with the channel name and counts as newer when it was created from another commit;
+/// when the commits cannot be compared (see [`CommitComparison::Unknown`]) nothing is reported.
 /// Developer builds have no channel, so no request is made and nothing is newer. Never
 /// downloads or installs.
 ///
 /// Returns [`UpdateCheckError::Lookup`] when the API cannot be reached or answers with an error,
-/// [`UpdateCheckError::InvalidRunningVersion`] when a stable build's version does not parse,
-/// and [`UpdateCheckError::UnreadableReleaseBody`] when a channel release names no commit.
+/// and [`UpdateCheckError::InvalidRunningVersion`] when a stable build's version does not parse.
 pub async fn check_for_update(
     check: &UpdateCheck,
 ) -> Result<Option<NewerRelease>, UpdateCheckError> {
@@ -256,7 +287,7 @@ pub async fn check_for_update(
     if check.channel == STABLE_CHANNEL {
         newer_stable(&releases, &check.version)
     } else {
-        newer_on_channel(&releases, &check.channel, &check.commit)
+        Ok(newer_on_channel(&releases, &check.channel, &check.commit))
     }
 }
 
@@ -298,24 +329,18 @@ fn newer_on_channel(
     releases: &[Release],
     channel: &str,
     running_commit: &str,
-) -> Result<Option<NewerRelease>, UpdateCheckError> {
-    let Some(release) = releases
+) -> Option<NewerRelease> {
+    let release = releases
         .iter()
-        .find(|release| release.prerelease && release.tag_name == channel)
-    else {
-        return Ok(None);
-    };
-    let hash = release
-        .body
-        .as_deref()
-        .and_then(parse_release_hash)
-        .ok_or_else(|| UpdateCheckError::UnreadableReleaseBody {
-            tag: release.tag_name.clone(),
-        })?;
-    Ok((hash != running_commit).then(|| NewerRelease {
-        version: format!("{} ({hash})", release.tag_name),
+        .find(|release| release.prerelease && release.tag_name == channel)?;
+    if compare_commit(running_commit, release) != CommitComparison::Different {
+        return None;
+    }
+    let short = &release.target_commitish[..MIN_COMMIT_HASH_LEN];
+    Some(NewerRelease {
+        version: format!("{} ({short})", release.tag_name),
         html_url: release.html_url.clone(),
-    }))
+    })
 }
 
 #[cfg(test)]
@@ -325,10 +350,17 @@ mod tests {
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    const MASTER: &str = "master";
+
     fn release(tag: &str, prerelease: bool, body: &str) -> Value {
+        release_at(tag, prerelease, body, MASTER)
+    }
+
+    fn release_at(tag: &str, prerelease: bool, body: &str, target_commitish: &str) -> Value {
         json!({
             "tag_name": tag,
             "html_url": format!("https://github.com/{REPO}/releases/tag/{tag}"),
+            "target_commitish": target_commitish,
             "body": body,
             "assets": [],
             "prerelease": prerelease,
@@ -337,6 +369,11 @@ mod tests {
 
     fn bulleted(hash: &str) -> String {
         format!("Changes:\n\n- [{hash}](https://github.com/x/y/commit/{hash}) feat: thing\n")
+    }
+
+    /// The full SHA CI passes to `gh release create --target`.
+    fn full_sha(prefix: &str) -> String {
+        format!("{prefix}{}", "0".repeat(40 - prefix.len()))
     }
 
     async fn serve(releases: Vec<Value>) -> MockServer {
@@ -401,7 +438,7 @@ mod tests {
         let server = serve(vec![
             release("v4.0.0", false, ""),
             release("v9.0.0", true, ""),
-            release("preview", true, &bulleted("1234567")),
+            release_at("preview", true, "", &full_sha("1234567")),
             release("stable", true, ""),
         ])
         .await;
@@ -415,7 +452,7 @@ mod tests {
     async fn a_preview_release_built_from_another_commit_is_newer() {
         let server = serve(vec![
             release("v4.0.0", false, ""),
-            release("preview", true, &bulleted("1234567")),
+            release_at("preview", true, "", &full_sha("1234567")),
         ])
         .await;
 
@@ -433,7 +470,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_preview_release_built_from_the_running_commit_is_not_newer() {
-        let server = serve(vec![release("preview", true, &bulleted("1234567"))]).await;
+        let server = serve(vec![release_at("preview", true, "", &full_sha("1234567"))]).await;
 
         let newer = check_for_update(&check(&server, "preview", "4.0.0", "1234567")).await;
 
@@ -441,10 +478,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_running_commit_matches_whatever_abbreviation_length_it_was_built_with() {
+        let server = serve(vec![release_at("preview", true, "", &full_sha("1234567a"))]).await;
+
+        let seven = check_for_update(&check(&server, "preview", "4.0.0", "1234567")).await;
+        let eight = check_for_update(&check(&server, "preview", "4.0.0", "1234567a")).await;
+
+        assert_eq!(seven.expect("lookup succeeds"), None);
+        assert_eq!(eight.expect("lookup succeeds"), None);
+    }
+
+    #[tokio::test]
+    async fn the_notes_listing_the_parent_of_a_version_bump_do_not_make_the_build_newer() {
+        // The notes omit `chore(release):` commits, so a build made at the bump commit finds its
+        // parent's hash there; the release's target is still the build's own commit.
+        let server = serve(vec![release_at(
+            "preview",
+            true,
+            &bulleted("131bd10"),
+            &full_sha("f78155c"),
+        )])
+        .await;
+
+        let newer = check_for_update(&check(&server, "preview", "4.0.0", "f78155c")).await;
+
+        assert_eq!(newer.expect("lookup succeeds"), None);
+    }
+
+    #[tokio::test]
     async fn a_branch_channel_follows_the_release_tagged_with_its_name() {
         let server = serve(vec![
-            release("preview", true, &bulleted("1111111")),
-            release("feat/foo", true, &bulleted("2222222")),
+            release_at("preview", true, "", &full_sha("1111111")),
+            release_at("feat/foo", true, "", &full_sha("2222222")),
         ])
         .await;
 
@@ -466,15 +531,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_channel_release_without_a_commit_is_an_error() {
-        let server = serve(vec![release("preview", true, "no links here")]).await;
+    async fn a_channel_release_targeting_a_branch_name_is_not_reported() {
+        let server = serve(vec![release_at(
+            "preview",
+            true,
+            &bulleted("1234567"),
+            MASTER,
+        )])
+        .await;
 
-        let result = check_for_update(&check(&server, "preview", "4.0.0", "abc1234")).await;
+        let newer = check_for_update(&check(&server, "preview", "4.0.0", "abc1234")).await;
 
-        assert!(matches!(
-            result,
-            Err(UpdateCheckError::UnreadableReleaseBody { ref tag }) if tag == "preview"
-        ));
+        assert_eq!(newer.expect("lookup succeeds"), None);
+    }
+
+    #[test]
+    fn comparing_a_commit_to_a_release_distinguishes_same_different_and_unknown() {
+        let parsed = |target: &str| -> Release {
+            serde_json::from_value(release_at("preview", true, "", target)).expect("release parses")
+        };
+        let target = parsed(&full_sha("1234567"));
+
+        assert_eq!(compare_commit("1234567", &target), CommitComparison::Same);
+        assert_eq!(
+            compare_commit("7654321", &target),
+            CommitComparison::Different
+        );
+        assert_eq!(
+            compare_commit("unknown", &target),
+            CommitComparison::Unknown
+        );
+        assert_eq!(compare_commit("", &target), CommitComparison::Unknown);
+        assert_eq!(
+            compare_commit("1234567", &parsed(MASTER)),
+            CommitComparison::Unknown
+        );
     }
 
     #[tokio::test]

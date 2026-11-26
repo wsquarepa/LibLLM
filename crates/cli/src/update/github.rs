@@ -125,6 +125,7 @@ mod tests {
         Release {
             tag_name: tag.to_string(),
             html_url: String::new(),
+            target_commitish: String::new(),
             body: None,
             assets: Vec::new(),
             prerelease,

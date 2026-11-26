@@ -88,7 +88,7 @@ For every backend below:
 - [ ] Opt-in: before remembering, a fresh directory shows no credential-store note at all (even with no Secret Service running); after remembering, `config.toml` holds `[unlock] remember_device = true`, and after forgetting it holds `false`.
 - [ ] Remember: unlock with "Remember on this device" checked. The entry appears in the store's own viewer (service `dev.wsquarepa.Adamantine`, the account is a 64-character hex string).
 - [ ] Relaunch: the app opens straight into the layout with no passkey prompt, and `admc --data <dir> search x` (no `--passkey`) also runs without asking.
-- [ ] Forget: dispatch "Forget this device" (the action; the settings button arrives with the settings view), see the confirmation, and relaunch: the unlock screen asks for the passkey and the entry is gone from the store's viewer.
+- [ ] Forget: open Settings, press "Forget this device" (shown only while a device is remembered), see the confirmation, and relaunch: the unlock screen asks for the passkey and the entry is gone from the store's viewer.
 - [ ] Stale: remember again, then edit `<dir>/.salt` (or move the directory and point a copy of the entry at it); the unlock screen shows "Remembered device not used: ..." and typing the passkey still works.
 - [ ] Passkey change: there is no passkey-change command in 4.0. When one is added it must call `remembered_device::forget`; check then that the entry disappears.
 - [ ] The checkbox note matches the platform: on Linux "Any program you run can read the remembered keys from the system keyring."; on macOS and Windows a line naming Keychain or Credential Manager.

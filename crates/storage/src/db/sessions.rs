@@ -705,6 +705,38 @@ pub fn rename_session(conn: &Connection, id: &str, name: &str) -> Result<()> {
     })
 }
 
+fn replace_message(conn: &Connection, session_id: &str, node: &Node) -> Result<()> {
+    conn.execute(
+        "DELETE FROM messages WHERE session_id = ?1 AND id = ?2",
+        params![session_id, node.id as i64],
+    )
+    .map_err(|source| DbError::Query {
+        context: "failed to delete message before upsert".to_owned(),
+        source,
+    })?;
+    conn.execute(
+        "INSERT INTO messages (id, session_id, parent_id, preferred_child_id, role, content, timestamp, thought_seconds, speaker_slug, pre_turn_action_points)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            node.id as i64,
+            session_id,
+            node.parent.map(|p| p as i64),
+            Option::<i64>::None,
+            node.message.role.to_string(),
+            node.message.content,
+            node.message.timestamp,
+            node.message.thought_seconds.map(i64::from),
+            node.message.speaker,
+            node.message.pre_turn_action_points,
+        ],
+    )
+    .map_err(|source| DbError::Query {
+        context: "failed to insert message during upsert".to_owned(),
+        source,
+    })?;
+    Ok(())
+}
+
 pub fn upsert_message(conn: &mut Connection, session_id: &str, node: &Node) -> Result<()> {
     let node_id = node.id;
     let role = node.message.role.to_string();
@@ -721,34 +753,7 @@ pub fn upsert_message(conn: &mut Connection, session_id: &str, node: &Node) -> R
                 context: "failed to open savepoint for upsert_message".to_owned(),
                 source,
             })?;
-            sp.execute(
-                "DELETE FROM messages WHERE session_id = ?1 AND id = ?2",
-                params![session_id, node.id as i64],
-            )
-            .map_err(|source| DbError::Query {
-                context: "failed to delete message before upsert".to_owned(),
-                source,
-            })?;
-            sp.execute(
-                "INSERT INTO messages (id, session_id, parent_id, preferred_child_id, role, content, timestamp, thought_seconds, speaker_slug, pre_turn_action_points)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    node.id as i64,
-                    session_id,
-                    node.parent.map(|p| p as i64),
-                    Option::<i64>::None,
-                    node.message.role.to_string(),
-                    node.message.content,
-                    node.message.timestamp,
-                    node.message.thought_seconds.map(i64::from),
-                    node.message.speaker,
-                    node.message.pre_turn_action_points,
-                ],
-            )
-            .map_err(|source| DbError::Query {
-                context: "failed to insert message during upsert".to_owned(),
-                source,
-            })?;
+            replace_message(&sp, session_id, node)?;
             sp.commit().map_err(|source| DbError::Query {
                 context: "failed to commit upsert_message savepoint".to_owned(),
                 source,
@@ -756,6 +761,24 @@ pub fn upsert_message(conn: &mut Connection, session_id: &str, node: &Node) -> R
             Ok(())
         }
     )
+}
+
+/// Stores `node`, makes it the preferred child of its parent, and makes it the session head, as
+/// one transaction so that a failure in any step leaves the session as it was.
+pub fn append_node(conn: &mut Connection, session_id: &str, node: &Node) -> Result<()> {
+    let tx = conn.transaction().map_err(|source| DbError::Query {
+        context: "failed to open transaction for append_node".to_owned(),
+        source,
+    })?;
+    replace_message(&tx, session_id, node)?;
+    if let Some(parent) = node.parent {
+        update_preferred_child(&tx, session_id, parent, node.id)?;
+    }
+    update_head(&tx, session_id, Some(node.id))?;
+    tx.commit().map_err(|source| DbError::Query {
+        context: "failed to commit append_node".to_owned(),
+        source,
+    })
 }
 
 pub fn update_head(conn: &Connection, session_id: &str, head_id: Option<NodeId>) -> Result<()> {
@@ -902,6 +925,57 @@ mod tests {
         let loaded = load_session(&conn, "sess-neg").unwrap();
         let node1 = loaded.tree.node(1).unwrap();
         assert_eq!(node1.message.thought_seconds, None);
+    }
+
+    fn reply_node(parent: NodeId) -> Node {
+        Node {
+            id: 2,
+            parent: Some(parent),
+            children: Vec::new(),
+            message: Message {
+                role: Role::Assistant,
+                content: "Second answer".to_owned(),
+                timestamp: "2026-01-01T00:00:02Z".to_owned(),
+                thought_seconds: None,
+                speaker: None,
+                pre_turn_action_points: None,
+            },
+        }
+    }
+
+    #[test]
+    fn append_node_stores_the_node_the_branch_choice_and_the_head_together() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess-append", &make_session_with_messages()).unwrap();
+
+        append_node(&mut conn, "sess-append", &reply_node(0)).unwrap();
+
+        let loaded = load_session(&conn, "sess-append").unwrap();
+        assert_eq!(loaded.tree.head(), Some(2));
+        assert_eq!(
+            loaded.tree.node(2).unwrap().message.content,
+            "Second answer"
+        );
+        assert_eq!(loaded.tree.node(0).unwrap().children, vec![1, 2]);
+    }
+
+    #[test]
+    fn append_node_failing_on_the_head_leaves_no_node_and_no_branch_choice() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess-append", &make_session_with_messages()).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_head BEFORE UPDATE OF head_id ON sessions
+             BEGIN SELECT RAISE(ABORT, 'injected head failure'); END;",
+        )
+        .unwrap();
+
+        let error = append_node(&mut conn, "sess-append", &reply_node(0)).unwrap_err();
+
+        assert!(error.to_string().contains("head"), "{error}");
+        let loaded = load_session(&conn, "sess-append").unwrap();
+        assert_eq!(loaded.tree.head(), Some(1));
+        assert_eq!(loaded.tree.node_count(), 2);
+        assert_eq!(loaded.tree.node(0).unwrap().children, vec![1]);
     }
 
     #[test]

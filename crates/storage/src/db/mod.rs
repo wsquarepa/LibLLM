@@ -203,6 +203,12 @@ impl Database {
         sessions::upsert_message(&mut self.conn, session_id, node)
     }
 
+    /// Stores `node` as the new head of the session and as the preferred child of its parent, all
+    /// or nothing.
+    pub fn append_node(&mut self, session_id: &str, node: &Node) -> Result<()> {
+        sessions::append_node(&mut self.conn, session_id, node)
+    }
+
     pub fn update_head(&self, session_id: &str, head_id: Option<NodeId>) -> Result<()> {
         sessions::update_head(&self.conn, session_id, head_id)
     }

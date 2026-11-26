@@ -246,11 +246,7 @@ fn append_message(
         children: Vec::new(),
         message,
     };
-    db.upsert_message(session_id, &node)?;
-    if let Some(parent) = parent {
-        db.update_preferred_child(session_id, parent, id)?;
-    }
-    db.update_head(session_id, session.tree.head())?;
+    db.append_node(session_id, &node)?;
     Ok(id)
 }
 

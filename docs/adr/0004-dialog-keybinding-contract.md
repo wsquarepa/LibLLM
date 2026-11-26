@@ -1,5 +1,7 @@
 # One keybinding contract for every dialog
 
+Superseded by ADR-0006: the terminal UI this governed is removed in 4.0.
+
 Every dialog handler under `crates/tui/src/dialogs/` follows the same key contract so users never relearn navigation per dialog. Diverging is a review-blocking issue; a dialog that cannot conform is recorded under Exceptions here.
 
 | Key              | Action                                                                                       |

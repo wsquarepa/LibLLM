@@ -1,0 +1,3 @@
+# A headless CLI ships beside the desktop app
+
+Adamantine Chat ships two binaries over one shared application crate: `adamantine`, the GPUI desktop app, and `admc`, a headless CLI that keeps every 3.x subcommand, flag and exit code. The CLI exists for machines without a display and for scripting; every user-facing CLI feature also gets a GUI surface, except `db sql` and `db shell`, which stay CLI-only because a raw SQL console in a GUI is an easy way to corrupt data. One binary acting as both GUI and CLI was rejected: Windows separates the console and GUI subsystems, and launching a CLI from inside a macOS app bundle is awkward.

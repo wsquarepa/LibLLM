@@ -268,10 +268,6 @@ pub enum BackupError {
     },
 
     // ---- crypto errors ----
-    /// Argon2id key derivation for the backup key failed.
-    #[error("key derivation failed: {0}")]
-    KeyDerivation(argon2::Error),
-
     /// XChaCha20-Poly1305 encryption failed.
     #[error("encryption failed: {0}")]
     Encrypt(chacha20poly1305::Error),

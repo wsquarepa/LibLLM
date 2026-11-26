@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use libllm_core::crypto::KeySet;
+
 use crate::error::Result;
 use crate::index::{FingerprintField, open_index};
 
@@ -17,18 +19,19 @@ pub struct VerifyResult {
 /// `file_hash`. When `full_replay` is true, each entry's chain is also replayed end-to-end and
 /// the resulting plaintext is hashed against the stored `plaintext_hash`.
 ///
-/// `passkey` is required when backups were stored encrypted. Entries whose chain files are already
-/// reported as missing or corrupted are skipped during replay (they were caught in the hash phase).
+/// Encrypted replay requires `keys`; archived chains additionally require `archived_keys`.
+/// Entries with missing or corrupted files are skipped during replay. Integrity failures
+/// are collected in the result; index loading and migration failures return an error.
 pub fn verify_chain(
     data_dir: &Path,
-    passkey: Option<&str>,
-    archived_passkey: Option<&str>,
+    keys: Option<&KeySet>,
+    archived_keys: Option<&KeySet>,
     full_replay: bool,
 ) -> Result<VerifyResult> {
     let backups_dir = data_dir.join("backups");
     let index_path = backups_dir.join("index.json");
-    let backup_key = crate::crypto::resolve_backup_key(data_dir, passkey)?;
-    let index = open_index(&index_path, backup_key.as_ref())?;
+    let backup_key = crate::crypto::resolve_backup_key(keys);
+    let index = open_index(&index_path, backup_key)?;
 
     let mut result = VerifyResult {
         checked_count: 0,
@@ -85,10 +88,8 @@ pub fn verify_chain(
         return Ok(result);
     }
 
-    let current_fp = backup_key
-        .as_ref()
-        .map(crate::crypto::compute_kek_fingerprint);
-    let archived_key = crate::crypto::resolve_backup_key(data_dir, archived_passkey)?;
+    let current_fp = backup_key.map(crate::crypto::compute_kek_fingerprint);
+    let archived_key = crate::crypto::resolve_backup_key(archived_keys);
 
     for entry in &index.entries {
         let Ok(chain) = index.chain_to(&entry.id) else {
@@ -101,12 +102,12 @@ pub fn verify_chain(
         }
 
         let chain_root = chain[0];
-        let effective_kek: Option<[u8; 32]> = match &chain_root.kek_fingerprint {
+        let effective_kek: Option<&[u8; 32]> = match &chain_root.kek_fingerprint {
             None => backup_key,
             Some(FingerprintField::Known(fp)) if Some(fp) == current_fp.as_ref() => backup_key,
             Some(_) if backup_key.is_none() => backup_key,
             Some(other) => {
-                if archived_passkey.is_none() {
+                if archived_keys.is_none() {
                     let msg = match other {
                         FingerprintField::Known(fp) => format!(
                             "chain {} is archived under passkey fingerprint {fp}; \
@@ -126,7 +127,7 @@ pub fn verify_chain(
             }
         };
 
-        let replay_result = crate::restore::replay_chain(&backups_dir, &chain, &effective_kek);
+        let replay_result = crate::restore::replay_chain(&backups_dir, &chain, effective_kek);
         match replay_result {
             Err(e) => {
                 result

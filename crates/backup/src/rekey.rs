@@ -1,3 +1,4 @@
+use libllm_core::crypto::KeySet;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -61,14 +62,16 @@ pub fn delete_journal(backups_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Rewrap all active chains from old_kek to new_kek, stage a sidecar copy of
-/// the current index, and write both the new index and the journal. Does NOT
-/// rekey the database — the caller must do that next, then call finalize_rekey.
+/// Rewraps active chains between key sets, stages the old index, and writes a rekey journal.
+/// The caller must rekey the database next, then call `finalize_rekey`, or `rollback_rekey`
+/// if the database rekey fails. Returns an error if index, header, or journal I/O fails.
 #[expect(
     clippy::expect_used,
     reason = "rewrapped entries were read from this index and no entry is removed in between"
 )]
-pub fn prepare_rekey(data_dir: &Path, old_kek: &[u8; 32], new_kek: &[u8; 32]) -> Result<()> {
+pub fn prepare_rekey(data_dir: &Path, old_keys: &KeySet, new_keys: &KeySet) -> Result<()> {
+    let old_kek = old_keys.backup_key();
+    let new_kek = new_keys.backup_key();
     let backups_dir = data_dir.join("backups");
     if !backups_dir.exists() {
         return Ok(());
@@ -312,12 +315,13 @@ pub fn recover_journal_if_present(data_dir: &Path, current_kek: Option<&[u8; 32]
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::{encrypt_payload, resolve_backup_key};
+    use crate::crypto::encrypt_payload;
     use crate::format::decode_base_blob;
     use crate::hash::hash_bytes;
     use crate::index::{
         BackupEntry, BackupIndex, SCHEMA_VERSION, backup_filename, save_index as save_idx,
     };
+    use crate::test_support::key_set;
     use chrono::Utc;
     use tempfile::TempDir;
 
@@ -325,9 +329,7 @@ mod tests {
     fn make_populated(data_dir: &Path, passkey: &str) -> ([u8; 32], [u8; 32], String) {
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
-        let kek = resolve_backup_key(data_dir, Some(passkey))
-            .unwrap()
-            .unwrap();
+        let kek = *key_set(data_dir, passkey).backup_key();
         let dek = [42u8; 32];
         let id = "20260421T020000.000Z".to_string();
         let filename = backup_filename(&id, BackupType::Base);
@@ -364,9 +366,7 @@ mod tests {
     ) -> ([u8; 32], [u8; 32], String, String) {
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
-        let kek = resolve_backup_key(data_dir, Some(passkey))
-            .unwrap()
-            .unwrap();
+        let kek = *key_set(data_dir, passkey).backup_key();
         let dek = [7u8; 32];
 
         let base_plain = b"base-database-bytes";
@@ -426,12 +426,15 @@ mod tests {
     #[test]
     fn rekey_rewraps_active_chain_and_creates_journal_sidecar() {
         let tmp = TempDir::new().unwrap();
-        let (old_kek, dek, _id) = make_populated(tmp.path(), "old-pw");
-        let new_kek = resolve_backup_key(tmp.path(), Some("new-pw"))
-            .unwrap()
-            .unwrap();
+        let (_old_kek, dek, _id) = make_populated(tmp.path(), "old-pw");
+        let new_kek = *key_set(tmp.path(), "new-pw").backup_key();
 
-        prepare_rekey(tmp.path(), &old_kek, &new_kek).unwrap();
+        prepare_rekey(
+            tmp.path(),
+            &key_set(tmp.path(), "old-pw"),
+            &key_set(tmp.path(), "new-pw"),
+        )
+        .unwrap();
 
         let backups_dir = tmp.path().join("backups");
         assert!(journal_path(&backups_dir).exists());
@@ -457,14 +460,13 @@ mod tests {
         // writing the journal or sidecar.
         let tmp = TempDir::new().unwrap();
         let _ = make_populated(tmp.path(), "old-pw");
-        let wrong_kek = resolve_backup_key(tmp.path(), Some("wrong"))
-            .unwrap()
-            .unwrap();
-        let new_kek = resolve_backup_key(tmp.path(), Some("new-pw"))
-            .unwrap()
-            .unwrap();
 
-        prepare_rekey(tmp.path(), &wrong_kek, &new_kek).unwrap();
+        prepare_rekey(
+            tmp.path(),
+            &key_set(tmp.path(), "wrong"),
+            &key_set(tmp.path(), "new-pw"),
+        )
+        .unwrap();
         assert!(!journal_path(&tmp.path().join("backups")).exists());
         assert!(!sidecar_path(&tmp.path().join("backups")).exists());
     }
@@ -472,11 +474,14 @@ mod tests {
     #[test]
     fn recover_cleanup_when_current_matches_new_fp() {
         let tmp = TempDir::new().unwrap();
-        let (old_kek, _dek, _id) = make_populated(tmp.path(), "old-pw");
-        let new_kek = resolve_backup_key(tmp.path(), Some("new-pw"))
-            .unwrap()
-            .unwrap();
-        prepare_rekey(tmp.path(), &old_kek, &new_kek).unwrap();
+        let (_old_kek, _dek, _id) = make_populated(tmp.path(), "old-pw");
+        let new_kek = *key_set(tmp.path(), "new-pw").backup_key();
+        prepare_rekey(
+            tmp.path(),
+            &key_set(tmp.path(), "old-pw"),
+            &key_set(tmp.path(), "new-pw"),
+        )
+        .unwrap();
         recover_journal_if_present(tmp.path(), Some(&new_kek)).unwrap();
         let backups_dir = tmp.path().join("backups");
         assert!(!journal_path(&backups_dir).exists());
@@ -488,10 +493,13 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let (old_kek, dek, id) = make_populated(tmp.path(), "old-pw");
         let pre = std::fs::read(tmp.path().join("backups/index.json")).unwrap();
-        let new_kek = resolve_backup_key(tmp.path(), Some("new-pw"))
-            .unwrap()
-            .unwrap();
-        prepare_rekey(tmp.path(), &old_kek, &new_kek).unwrap();
+        let new_kek = *key_set(tmp.path(), "new-pw").backup_key();
+        prepare_rekey(
+            tmp.path(),
+            &key_set(tmp.path(), "old-pw"),
+            &key_set(tmp.path(), "new-pw"),
+        )
+        .unwrap();
         recover_journal_if_present(tmp.path(), Some(&old_kek)).unwrap();
         let backups_dir = tmp.path().join("backups");
         assert!(!journal_path(&backups_dir).exists());
@@ -530,10 +538,13 @@ mod tests {
     fn rollback_after_prepare_restores_base_and_diff_with_old_kek() {
         let tmp = TempDir::new().unwrap();
         let (old_kek, _dek, base_id, diff_id) = make_populated_with_diff(tmp.path(), "old-pw");
-        let new_kek = resolve_backup_key(tmp.path(), Some("new-pw"))
-            .unwrap()
-            .unwrap();
-        prepare_rekey(tmp.path(), &old_kek, &new_kek).unwrap();
+        let new_kek = *key_set(tmp.path(), "new-pw").backup_key();
+        prepare_rekey(
+            tmp.path(),
+            &key_set(tmp.path(), "old-pw"),
+            &key_set(tmp.path(), "new-pw"),
+        )
+        .unwrap();
         // Direct rollback (same path as failed db.rekey), not only journal recovery.
         rollback_rekey(tmp.path()).unwrap();
 
@@ -542,13 +553,13 @@ mod tests {
         let base_chain = index.chain_to(&base_id).unwrap();
         let diff_chain = index.chain_to(&diff_id).unwrap();
         let restored_base =
-            crate::restore::replay_chain(&backups_dir, &base_chain, &Some(old_kek)).unwrap();
+            crate::restore::replay_chain(&backups_dir, &base_chain, Some(&old_kek)).unwrap();
         let restored_diff =
-            crate::restore::replay_chain(&backups_dir, &diff_chain, &Some(old_kek)).unwrap();
+            crate::restore::replay_chain(&backups_dir, &diff_chain, Some(&old_kek)).unwrap();
         assert_eq!(restored_base, b"base-database-bytes");
         assert_eq!(restored_diff, b"base-database-bytes-with-diff");
         assert!(
-            crate::restore::replay_chain(&backups_dir, &base_chain, &Some(new_kek)).is_err(),
+            crate::restore::replay_chain(&backups_dir, &base_chain, Some(&new_kek)).is_err(),
             "abandoned new KEK must not restore after rollback"
         );
     }
@@ -556,14 +567,14 @@ mod tests {
     #[test]
     fn recover_errors_when_current_matches_neither() {
         let tmp = TempDir::new().unwrap();
-        let (old_kek, _dek, _id) = make_populated(tmp.path(), "old-pw");
-        let new_kek = resolve_backup_key(tmp.path(), Some("new-pw"))
-            .unwrap()
-            .unwrap();
-        let other_kek = resolve_backup_key(tmp.path(), Some("other"))
-            .unwrap()
-            .unwrap();
-        prepare_rekey(tmp.path(), &old_kek, &new_kek).unwrap();
+        let (_old_kek, _dek, _id) = make_populated(tmp.path(), "old-pw");
+        let other_kek = *key_set(tmp.path(), "other").backup_key();
+        prepare_rekey(
+            tmp.path(),
+            &key_set(tmp.path(), "old-pw"),
+            &key_set(tmp.path(), "new-pw"),
+        )
+        .unwrap();
         let err = recover_journal_if_present(tmp.path(), Some(&other_kek)).unwrap_err();
         assert!(err.to_string().contains("matches neither"));
     }
@@ -572,9 +583,7 @@ mod tests {
     fn prepare_rekey_rewrites_base_headers_so_old_kek_cannot_unwrap() {
         let tmp = TempDir::new().unwrap();
         let (old_kek, dek, base_id, diff_id) = make_populated_with_diff(tmp.path(), "old-pw");
-        let new_kek = resolve_backup_key(tmp.path(), Some("new-pw"))
-            .unwrap()
-            .unwrap();
+        let new_kek = *key_set(tmp.path(), "new-pw").backup_key();
 
         let backups_dir = tmp.path().join("backups");
         let pre_index = crate::index::load_index(&backups_dir.join("index.json")).unwrap();
@@ -584,7 +593,12 @@ mod tests {
         let pre_diff = pre_index.find_entry(&diff_id).unwrap();
         let pre_diff_bytes = std::fs::read(backups_dir.join(&pre_diff.filename)).unwrap();
 
-        prepare_rekey(tmp.path(), &old_kek, &new_kek).unwrap();
+        prepare_rekey(
+            tmp.path(),
+            &key_set(tmp.path(), "old-pw"),
+            &key_set(tmp.path(), "new-pw"),
+        )
+        .unwrap();
 
         let post_index = crate::index::load_index(&backups_dir.join("index.json")).unwrap();
         let post_base = post_index.find_entry(&base_id).unwrap();
@@ -624,17 +638,17 @@ mod tests {
         let base_chain = post_index.chain_to(&base_id).unwrap();
         let diff_chain = post_index.chain_to(&diff_id).unwrap();
         assert!(
-            crate::restore::replay_chain(&backups_dir, &base_chain, &Some(old_kek)).is_err(),
+            crate::restore::replay_chain(&backups_dir, &base_chain, Some(&old_kek)).is_err(),
             "replay base with old KEK must fail after rekey"
         );
         assert!(
-            crate::restore::replay_chain(&backups_dir, &diff_chain, &Some(old_kek)).is_err(),
+            crate::restore::replay_chain(&backups_dir, &diff_chain, Some(&old_kek)).is_err(),
             "replay diff with old KEK must fail after rekey"
         );
         let restored_base =
-            crate::restore::replay_chain(&backups_dir, &base_chain, &Some(new_kek)).unwrap();
+            crate::restore::replay_chain(&backups_dir, &base_chain, Some(&new_kek)).unwrap();
         let restored_diff =
-            crate::restore::replay_chain(&backups_dir, &diff_chain, &Some(new_kek)).unwrap();
+            crate::restore::replay_chain(&backups_dir, &diff_chain, Some(&new_kek)).unwrap();
         assert_eq!(restored_base, b"base-database-bytes");
         assert_eq!(restored_diff, b"base-database-bytes-with-diff");
     }

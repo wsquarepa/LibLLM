@@ -24,13 +24,30 @@ use chrono::Utc;
 use clap::{CommandFactory, Parser};
 use crossterm::execute;
 use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
+use libllm_app::unlock::KeySet;
+use zeroize::Zeroizing;
 
 use cli::Args;
 use session::{Message, Role, SaveMode};
 
 pub async fn run() -> anyhow::Result<()> {
     libllm_protocol::crypto_provider::install_default_crypto_provider();
-    let args = Args::parse();
+    let mut args = Args::parse();
+    let passkey = args.passkey.take().map(Zeroizing::new);
+    let archived_passkey = match args.command.as_mut() {
+        Some(cli::Command::Recover {
+            command:
+                Some(
+                    cli::RecoverCommand::Verify {
+                        archived_passkey, ..
+                    }
+                    | cli::RecoverCommand::Restore {
+                        archived_passkey, ..
+                    },
+                ),
+        }) => archived_passkey.take().map(Zeroizing::new),
+        _ => None,
+    };
 
     if args.version {
         println!("{}", crate::version::LONG);
@@ -88,7 +105,7 @@ pub async fn run() -> anyhow::Result<()> {
             if is_encrypted_dir && args.no_encrypt {
                 anyhow::bail!("Data directory is encrypted; --no-encrypt cannot be used with it.");
             }
-            if !is_encrypted_dir && args.passkey.is_some() {
+            if !is_encrypted_dir && passkey.is_some() {
                 anyhow::bail!("Data directory is not encrypted; --passkey cannot be used with it.");
             }
         }
@@ -99,7 +116,7 @@ pub async fn run() -> anyhow::Result<()> {
         return debug_trigger_destroy_all();
     }
 
-    let cli_args_joined = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
+    let cli_args_joined = redact_cli_args(std::env::args().skip(1));
     let build = diagnostics::BuildInfo {
         version: env!("CARGO_PKG_VERSION"),
         channel: env!("LIBLLM_CHANNEL"),
@@ -134,12 +151,12 @@ pub async fn run() -> anyhow::Result<()> {
             .as_deref()
             .map(std::path::Path::to_path_buf)
             .unwrap_or_else(libllm_config::data_dir);
-        let passkey = resolve_recover_passkey(&args, &data_dir)?;
-        return recover::run(&data_dir, passkey.as_deref(), command.as_ref());
+        let keys = resolve_recover_keys(&args, &data_dir, passkey)?;
+        return recover::run(&data_dir, keys.as_ref(), command.as_ref(), archived_passkey);
     }
 
     if let Some(cli::Command::Db { command }) = &args.command {
-        return cli::db::dispatch(&args, command);
+        return cli::db::dispatch(&args, passkey, command);
     }
 
     if let Some(cli::Command::Search {
@@ -149,22 +166,37 @@ pub async fn run() -> anyhow::Result<()> {
         full,
     }) = &args.command
     {
-        return cli::search::dispatch(&args, query, *limit, *json, *full);
+        return cli::search::dispatch(&args, passkey, query, *limit, *json, *full);
     }
 
     libllm_config::migrate_config();
 
-    legacy_migration::check_and_run_migration(args.no_encrypt, args.passkey.as_deref()).await?;
+    legacy_migration::check_and_run_migration(
+        args.no_encrypt,
+        passkey.as_deref().map(String::as_str),
+    )
+    .await?;
 
     if let Some(cli::Command::Import { files, kind }) = &args.command {
-        let db = resolve_edit_db(&args)?;
+        let db = resolve_edit_db(&args, passkey)?;
         return import::handle_import_command(files, kind.as_deref(), &db);
     }
 
     if let Some(cli::Command::Edit { kind, name }) = &args.command {
-        let db = resolve_edit_db(&args)?;
+        let db = resolve_edit_db(&args, passkey)?;
         return edit::handle_edit_command(kind, name, &db);
     }
+
+    let keys = if args.no_encrypt {
+        drop(passkey);
+        None
+    } else {
+        passkey
+            .map(|passkey| {
+                validation::resolve_derived_key(&libllm_config::data_dir(), Some(passkey))
+            })
+            .transpose()?
+    };
 
     let cfg = {
         let _span = tracing::info_span!("startup.phase", phase = "config_load").entered();
@@ -214,7 +246,7 @@ pub async fn run() -> anyhow::Result<()> {
         tracing::Level::INFO,
         "startup.phase",
         phase = "resolve_session" ;
-        { resolve_session(&args) }
+        { resolve_session(&args, keys.as_ref()) }
     )?;
 
     session.template = Some(instruct_preset.name.clone());
@@ -447,16 +479,34 @@ pub async fn run() -> anyhow::Result<()> {
             eprintln!("Session: {id}");
         }
 
-        try_backup(
-            &libllm_config::data_dir(),
-            args.passkey.as_deref(),
-            &cfg.backup,
-        );
+        try_backup(&libllm_config::data_dir(), keys.as_ref(), &cfg.backup);
 
         return Ok(());
     }
 
     Ok(())
+}
+
+fn redact_cli_args(args: impl IntoIterator<Item = String>) -> String {
+    let mut redact_next = false;
+    args.into_iter()
+        .map(|arg| {
+            let arg = Zeroizing::new(arg);
+            if redact_next {
+                redact_next = false;
+                return "[REDACTED]".to_owned();
+            }
+            if matches!(arg.as_str(), "--passkey" | "--archived-passkey") {
+                redact_next = true;
+            } else if let Some((name, _)) = arg.split_once('=')
+                && matches!(name, "--passkey" | "--archived-passkey")
+            {
+                return format!("{name}=[REDACTED]");
+            }
+            arg.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn infer_run_mode(args: &Args) -> &'static str {
@@ -480,7 +530,7 @@ fn infer_run_mode(args: &Args) -> &'static str {
 
 type ResolvedSession = (session::Session, SaveMode, Option<Database>);
 
-fn resolve_session(args: &Args) -> Result<ResolvedSession> {
+fn resolve_session(args: &Args, keys: Option<&KeySet>) -> Result<ResolvedSession> {
     if args.message.is_some() && args.data.is_none() {
         return Ok((session::Session::default(), SaveMode::None, None));
     }
@@ -508,10 +558,9 @@ fn resolve_session(args: &Args) -> Result<ResolvedSession> {
         ));
     }
 
-    if let Some(ref passkey) = args.passkey {
-        let (_, key) = validation::resolve_derived_key(&data_dir, Some(passkey.as_str()))?;
-        let db =
-            Database::open(&db_path, Some(&key)).context("Wrong passkey (or corrupt database).")?;
+    if let Some(keys) = keys {
+        let db = Database::open(&db_path, Some(keys.db_key()))
+            .context("Wrong passkey (or corrupt database).")?;
         db.ensure_builtin_prompts()?;
         preset::ensure_default_presets(
             &libllm_config::instruct_presets_dir(),
@@ -559,20 +608,21 @@ fn resolve_character(char_arg: &str, db: Option<&Database>) -> Result<character:
     anyhow::bail!("Character not found: {char_arg}");
 }
 
-/// Resolves the passkey to use for the `recover` subcommand.
-///
-/// Returns `None` for plaintext data directories (`--no-encrypt` or empty dir with no `.salt` and
-/// no `data.db`), honours `--passkey` / `LIBLLM_PASSKEY` when present, and otherwise prompts on
-/// the controlling terminal. Refuses to proceed when `data.db` exists but `.salt` is missing
-/// unless `--no-encrypt` is explicit: that combination would silently restore plaintext backups
-/// over a potentially-encrypted database. Fails with a clear message when the directory is
-/// encrypted but no passkey can be obtained (non-interactive invocation without the flag/env var).
-fn resolve_recover_passkey(args: &Args, data_dir: &std::path::Path) -> Result<Option<String>> {
+/// Resolves recovery keys without creating a missing salt for an existing database.
+/// Errors for a missing salt, unavailable noninteractive passkey, or failed derivation.
+fn resolve_recover_keys(
+    args: &Args,
+    data_dir: &std::path::Path,
+    passkey: Option<Zeroizing<String>>,
+) -> Result<Option<KeySet>> {
     if args.no_encrypt {
         return Ok(None);
     }
-    if let Some(pk) = &args.passkey {
-        return Ok(Some(pk.clone()));
+    if let Some(passkey) = passkey {
+        return Ok(Some(validation::resolve_derived_key(
+            data_dir,
+            Some(passkey),
+        )?));
     }
     if !data_dir.join(".salt").exists() {
         if data_dir.join("data.db").exists() {
@@ -591,14 +641,18 @@ fn resolve_recover_passkey(args: &Args, data_dir: &std::path::Path) -> Result<Op
         );
     }
     eprint!("Passkey: ");
-    let entered = rpassword::read_password().context("failed to read interactive passkey")?;
+    let entered =
+        Zeroizing::new(rpassword::read_password().context("failed to read interactive passkey")?);
     if entered.is_empty() {
         anyhow::bail!("no passkey provided");
     }
-    Ok(Some(entered))
+    Ok(Some(validation::resolve_derived_key(
+        data_dir,
+        Some(entered),
+    )?))
 }
 
-fn resolve_edit_db(args: &Args) -> Result<Database> {
+fn resolve_edit_db(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Database> {
     let data_dir = libllm_config::data_dir();
     let db_path = data_dir.join("data.db");
 
@@ -606,13 +660,13 @@ fn resolve_edit_db(args: &Args) -> Result<Database> {
         return Ok(Database::open(&db_path, None)?);
     }
 
-    let (_, key) = validation::resolve_derived_key(&data_dir, args.passkey.as_deref())?;
-    Database::open(&db_path, Some(&key)).context("Wrong passkey (or corrupt database).")
+    let keys = validation::resolve_derived_key(&data_dir, passkey)?;
+    Database::open(&db_path, Some(keys.db_key())).context("Wrong passkey (or corrupt database).")
 }
 
 fn try_backup(
     data_dir: &std::path::Path,
-    passkey: Option<&str>,
+    keys: Option<&KeySet>,
     config: &libllm_core::config::BackupConfig,
 ) {
     if !config.enabled {
@@ -623,11 +677,11 @@ fn try_backup(
         return;
     }
 
-    if passkey.is_none() && data_dir.join(".salt").exists() {
+    if keys.is_none() && data_dir.join(".salt").exists() {
         return;
     }
 
-    if let Err(err) = libllm_backup::snapshot::create_snapshot(data_dir, passkey, config) {
+    if let Err(err) = libllm_backup::snapshot::create_snapshot(data_dir, keys, config) {
         eprintln!("Warning: backup failed: {err}");
     }
 }

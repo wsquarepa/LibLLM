@@ -37,7 +37,8 @@ pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
         }
     }
 
-    if let Err(err) = wal_liveness_check(&ctx.db_path, ctx.key.as_ref()) {
+    if let Err(err) = wal_liveness_check(&ctx.db_path, ctx.keys.as_ref().map(|keys| keys.db_key()))
+    {
         eprintln!("{err:#}");
         std::process::exit(exit::WAL_LIVENESS);
     }
@@ -51,12 +52,8 @@ pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
             rebase_threshold_percent: 50,
             rebase_hard_ceiling: 10,
         };
-        libllm_backup::snapshot::create_snapshot(
-            &ctx.data_dir,
-            ctx.passkey.as_deref(),
-            &backup_config,
-        )
-        .context("mandatory pre-import backup failed; refusing to proceed")?;
+        libllm_backup::snapshot::create_snapshot(&ctx.data_dir, ctx.keys.as_ref(), &backup_config)
+            .context("mandatory pre-import backup failed; refusing to proceed")?;
     }
 
     let tmp_path = append_suffix(&ctx.db_path, ".import.tmp");
@@ -65,7 +62,8 @@ pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
             .with_context(|| format!("failed to remove stale tmp file: {}", tmp_path.display()))?;
     }
 
-    let build_result = build_replacement(&tmp_path, path, ctx.key.as_ref());
+    let build_result =
+        build_replacement(&tmp_path, path, ctx.keys.as_ref().map(|keys| keys.db_key()));
     if let Err(err) = build_result {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(err);

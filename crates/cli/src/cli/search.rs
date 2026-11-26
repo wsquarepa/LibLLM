@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use libllm_storage::db::Database;
 use libllm_storage::search::{self, query as search_query, strip_terminal_controls};
 use time::format_description::well_known::Rfc3339;
+use zeroize::Zeroizing;
 
 use crate::cli::Args;
 use crate::validation;
@@ -13,9 +14,16 @@ use crate::validation;
 const HIGHLIGHT_OPEN: char = '\u{1}';
 const HIGHLIGHT_CLOSE: char = '\u{2}';
 
-pub fn dispatch(args: &Args, query: &str, limit: usize, json: bool, full: bool) -> Result<()> {
+pub fn dispatch(
+    args: &Args,
+    passkey: Option<Zeroizing<String>>,
+    query: &str,
+    limit: usize,
+    json: bool,
+    full: bool,
+) -> Result<()> {
     libllm_storage::db::suppress_sqlcipher_log();
-    let db = open_db(args)?;
+    let db = open_db(args, passkey)?;
     let compiled = match search_query::compile(query, &db) {
         Ok(c) => c,
         Err(err) => {
@@ -33,18 +41,18 @@ pub fn dispatch(args: &Args, query: &str, limit: usize, json: bool, full: bool) 
     Ok(())
 }
 
-fn open_db(args: &Args) -> Result<Database> {
+fn open_db(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Database> {
     let data_dir = args.data.clone().unwrap_or_else(libllm_config::data_dir);
     let db_path = data_dir.join("data.db");
 
     let key = if args.no_encrypt {
         None
     } else {
-        let (_, key) = validation::resolve_derived_key(&data_dir, args.passkey.as_deref())?;
+        let key = validation::resolve_derived_key(&data_dir, passkey)?;
         Some(key)
     };
 
-    let db = Database::open(&db_path, key.as_ref())?;
+    let db = Database::open(&db_path, key.as_ref().map(|keys| keys.db_key()))?;
     db.execute_batch("PRAGMA query_only = ON;")
         .context("failed to engage query_only mode")?;
     Ok(db)

@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use libllm_core::crypto::{self, DerivedKey};
+use libllm_app::unlock::{KeySet, derive_key_set};
+use libllm_core::crypto;
+use zeroize::Zeroizing;
 
 /// Check whether a non-empty directory looks like a libllm data directory.
 ///
@@ -89,22 +91,21 @@ pub fn validate_data_dir(data_path: &Path, no_encrypt: bool) -> Result<bool> {
     })
 }
 
-/// Resolves the database key for `data_dir`: uses `passkey` when given, otherwise prompts
-/// for it on stderr, then loads or creates the salt under `data_dir` and derives the key.
-/// Returns the passkey alongside the key. Errors when the prompt cannot be read or the salt
-/// cannot be loaded or created.
+/// Consumes a supplied passkey or prompts on stderr, then derives both data-directory keys.
+/// Errors when the prompt cannot be read, the salt cannot be loaded, or derivation fails.
 pub(crate) fn resolve_derived_key(
     data_dir: &Path,
-    passkey: Option<&str>,
-) -> Result<(String, DerivedKey)> {
+    passkey: Option<Zeroizing<String>>,
+) -> Result<KeySet> {
     let passkey = match passkey {
-        Some(pk) => pk.to_owned(),
+        Some(passkey) => passkey,
         None => {
             eprint!("Passkey: ");
-            rpassword::read_password().context("failed to read interactive passkey")?
+            Zeroizing::new(
+                rpassword::read_password().context("failed to read interactive passkey")?,
+            )
         }
     };
     let salt = crypto::load_or_create_salt(&data_dir.join(".salt"))?;
-    let key = crypto::derive_key(&passkey, &salt)?;
-    Ok((passkey, key))
+    Ok(derive_key_set(passkey, &salt)?)
 }

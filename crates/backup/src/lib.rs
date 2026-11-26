@@ -16,3 +16,6 @@ pub mod verify;
 
 pub use error::BackupError;
 pub use libllm_core::config::BackupConfig;
+
+#[cfg(test)]
+mod test_support;

@@ -25,7 +25,7 @@ pub fn run(ctx: &DbContext, write: bool, format: &str, query: &str) -> Result<()
     let format = Format::parse(format)
         .with_context(|| format!("unknown format: {format} (expected: table, pipe, csv, json)"))?;
 
-    let db = Database::open(&ctx.db_path, ctx.key.as_ref())?;
+    let db = Database::open(&ctx.db_path, ctx.keys.as_ref().map(|keys| keys.db_key()))?;
     if !write {
         db.execute_batch("PRAGMA query_only = ON;")
             .context("failed to engage query_only mode")?;

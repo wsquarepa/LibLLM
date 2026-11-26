@@ -571,3 +571,48 @@ fn note_top_without_note_rejected() {
     let result = Args::try_parse_from(["libllm", "--note-top"]);
     assert!(result.is_err(), "--note-top requires --note");
 }
+
+#[test]
+fn debug_log_redacts_current_and_archived_passkeys() {
+    for equals_form in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let log = dir.path().join("debug.log");
+        let mut command = std::process::Command::new(common::client_bin());
+        command
+            .env_remove("LIBLLM_PASSKEY")
+            .env_remove("LIBLLM_ARCHIVED_PASSKEY");
+        command
+            .arg("--data")
+            .arg(&data_dir)
+            .arg("--debug")
+            .arg(&log);
+        if equals_form {
+            command.arg("--passkey=current-secret");
+        } else {
+            command.args(["--passkey", "current-secret"]);
+        }
+        command.args(["recover", "verify"]);
+        if equals_form {
+            command.arg("--archived-passkey=archived-secret");
+        } else {
+            command.args(["--archived-passkey", "archived-secret"]);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let contents = std::fs::read_to_string(log).unwrap();
+        assert!(
+            !contents.contains("current-secret"),
+            "current passkey leaked into diagnostics"
+        );
+        assert!(
+            !contents.contains("archived-secret"),
+            "archived passkey leaked into diagnostics"
+        );
+        assert!(contents.contains("recover verify"));
+    }
+}

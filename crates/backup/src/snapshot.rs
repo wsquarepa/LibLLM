@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use chrono::Utc;
+use libllm_core::crypto::KeySet;
 use rand::Rng;
 
 use crate::BackupConfig;
@@ -22,7 +23,7 @@ use crate::index::{
 )]
 pub fn create_snapshot(
     data_dir: &Path,
-    passkey: Option<&str>,
+    keys: Option<&KeySet>,
     config: &BackupConfig,
 ) -> Result<()> {
     let db_path = data_dir.join("data.db");
@@ -30,27 +31,18 @@ pub fn create_snapshot(
     std::fs::create_dir_all(&backups_dir).map_err(BackupError::CreateBackupsDir)?;
 
     let index_path = backups_dir.join("index.json");
-    let backup_key = crate::crypto::resolve_backup_key(data_dir, passkey)?;
-    let mut index = open_index(&index_path, backup_key.as_ref())?;
-    let db_key: Option<libllm_core::crypto::DerivedKey> = match passkey {
-        Some(pk) => {
-            let salt = libllm_core::crypto::load_or_create_salt(&data_dir.join(".salt"))
-                .map_err(BackupError::LibllmCrypto)?;
-            Some(libllm_core::crypto::derive_key(pk, &salt).map_err(BackupError::LibllmCrypto)?)
-        }
-        None => None,
-    };
+    let backup_key = crate::crypto::resolve_backup_key(keys);
+    let mut index = open_index(&index_path, backup_key)?;
+    let db_key = keys.map(KeySet::db_key);
 
-    let kek_fingerprint = backup_key
-        .as_ref()
-        .map(crate::crypto::compute_kek_fingerprint);
+    let kek_fingerprint = backup_key.map(crate::crypto::compute_kek_fingerprint);
 
-    let existing_chain_dek: Option<[u8; 32]> = match (&backup_key, index.latest_base()) {
+    let existing_chain_dek: Option<[u8; 32]> = match (backup_key, index.latest_base()) {
         (Some(kek), Some(_)) => Some(resolve_chain_dek(&index, kek)?),
         _ => None,
     };
 
-    let plaintext = crate::export::export_plaintext_db(&db_path, db_key.as_ref())?;
+    let plaintext = crate::export::export_plaintext_db(&db_path, db_key)?;
     let plaintext_hash = crate::hash::hash_bytes(&plaintext);
 
     let (backup_type, compressed) = build_payload(
@@ -65,7 +57,7 @@ pub fn create_snapshot(
         Option<[u8; 32]>,
         Option<WrappedDek>,
         Option<FingerprintField>,
-    ) = match (&backup_key, &backup_type) {
+    ) = match (backup_key, &backup_type) {
         (Some(kek), BackupType::Base) => {
             let dek = crate::crypto::generate_dek();
             let wrapped = crate::crypto::wrap_dek(&dek, kek)?;
@@ -238,14 +230,14 @@ fn build_payload(
 /// - **No header, KEK decrypt fails (type-2 orphaned, index lost):** skips with an
 ///   honest warning; the DEK is gone with the lost index and cannot be recovered.
 ///
-/// When `passkey` is `None`, all encrypted entries are skipped with a warning.
+/// When `keys` is `None`, all encrypted entries are skipped with a warning.
 #[expect(
     clippy::expect_used,
     reason = "backup_key is Some on that path: the None case continued above"
 )]
 pub fn rebuild_index(
     backups_dir: &Path,
-    passkey: Option<&str>,
+    keys: Option<&KeySet>,
 ) -> Result<(BackupIndex, Vec<String>)> {
     let data_dir = backups_dir
         .parent()
@@ -253,7 +245,7 @@ pub fn rebuild_index(
             path: backups_dir.to_owned(),
         })?;
 
-    let backup_key = crate::crypto::resolve_backup_key(data_dir, passkey)?;
+    let backup_key = crate::crypto::resolve_backup_key(keys);
     let dir_is_encrypted = data_dir.join(".salt").exists();
 
     let mut file_entries: Vec<(std::time::SystemTime, String, String, BackupType)> = Vec::new();
@@ -325,9 +317,8 @@ pub fn rebuild_index(
                             warnings.push(msg);
                             continue;
                         }
-                        let kek = backup_key
-                            .as_ref()
-                            .expect("backup_key is Some: None case continued above");
+                        let kek =
+                            backup_key.expect("backup_key is Some: None case continued above");
 
                         if let Some((wrapped, payload)) =
                             crate::format::decode_base_blob(&file_bytes)
@@ -521,7 +512,7 @@ pub fn rebuild_index(
                     // After alignment, both branches decompress the patch and apply it
                     // over the base so the index records the real plaintext hash/size.
                     let compressed_patch: Vec<u8> = if dir_is_encrypted {
-                        let Some(kek) = backup_key.as_ref() else {
+                        let Some(kek) = backup_key else {
                             let msg = format!(
                                 "skipping {filename}: encrypted backup requires a passkey to rebuild DEK"
                             );
@@ -610,7 +601,7 @@ pub fn rebuild_index(
                     let base_plaintext = match crate::restore::replay_chain(
                         backups_dir,
                         &chain_refs,
-                        &backup_key,
+                        backup_key,
                     ) {
                         Ok(p) => p,
                         Err(e) => {
@@ -691,6 +682,7 @@ fn resolve_chain_dek(index: &BackupIndex, kek: &[u8; 32]) -> Result<[u8; 32]> {
 mod tests {
     use super::*;
     use crate::index::{self, BackupType};
+    use crate::test_support::key_set;
 
     fn setup_test_db(dir: &std::path::Path) -> std::path::PathBuf {
         let db_path = dir.join("data.db");
@@ -879,8 +871,8 @@ mod tests {
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
 
-        // Pre-create the salt so resolve_backup_key succeeds without needing a DB.
-        let _ = crate::crypto::resolve_backup_key(data_dir, Some("pw")).unwrap();
+        // Preserve the encrypted-directory marker before scanning foreign backup bytes.
+        let _ = key_set(data_dir, "pw");
 
         // Drop an encrypted-looking base file with no corresponding index.
         // The 128 bytes of zeros are not valid XChaCha20-Poly1305 ciphertext.
@@ -888,7 +880,7 @@ mod tests {
         let filename = crate::index::backup_filename(&id, BackupType::Base);
         libllm_core::crypto::write_atomic(&backups_dir.join(&filename), &[0u8; 128]).unwrap();
 
-        let (idx, warnings) = rebuild_index(&backups_dir, Some("pw")).unwrap();
+        let (idx, warnings) = rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();
 
         assert_eq!(idx.version, crate::index::SCHEMA_VERSION);
         assert!(
@@ -914,9 +906,7 @@ mod tests {
         // KEK alone. rebuild_index is designed for the pre-v2 (v1) format where files were
         // encrypted directly with the KEK; the same scenario v2 migration handles. We
         // simulate that here by encrypting files directly with the KEK.
-        let kek = crate::crypto::resolve_backup_key(data_dir, Some("pw"))
-            .unwrap()
-            .unwrap();
+        let kek = *key_set(data_dir, "pw").backup_key();
 
         let base_id = "20260530T000000.000Z".to_string();
         let diff_id = "20260530T000001.000Z".to_string();
@@ -949,7 +939,8 @@ mod tests {
             .set_modified(base_mtime)
             .unwrap();
 
-        let (rebuilt, warnings) = rebuild_index(&backups_dir, Some("pw")).unwrap();
+        let (rebuilt, warnings) =
+            rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();
 
         assert!(
             warnings.is_empty(),
@@ -1032,9 +1023,7 @@ mod tests {
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
 
-        let kek = crate::crypto::resolve_backup_key(data_dir, Some("pw"))
-            .unwrap()
-            .unwrap();
+        let kek = *key_set(data_dir, "pw").backup_key();
 
         // Valid SQLite payloads so restore_to_point can sqlcipher_export after hash check.
         let base_db = tempfile::NamedTempFile::new().unwrap();
@@ -1086,7 +1075,8 @@ mod tests {
             .set_modified(base_mtime)
             .unwrap();
 
-        let (rebuilt, warnings) = rebuild_index(&backups_dir, Some("pw")).unwrap();
+        let (rebuilt, warnings) =
+            rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();
         assert!(
             warnings.is_empty(),
             "expected no warnings, got: {warnings:?}"
@@ -1118,7 +1108,7 @@ mod tests {
 
         // Persist the rebuilt index and exercise the full restore path (hash check included).
         crate::index::save_index(&backups_dir.join("index.json"), &rebuilt).unwrap();
-        crate::restore::restore_to_point(data_dir, &diff_id, Some("pw"), None)
+        crate::restore::restore_to_point(data_dir, &diff_id, Some(&key_set(data_dir, "pw")), None)
             .expect("restore_to_point must succeed when rebuilt hashes match plaintext");
 
         let salt = libllm_core::crypto::load_or_create_salt(&data_dir.join(".salt")).unwrap();
@@ -1146,7 +1136,7 @@ mod tests {
         setup_encrypted_test_db(data_dir, "pw");
         let config = BackupConfig::default();
 
-        create_snapshot(data_dir, Some("pw"), &config).unwrap();
+        create_snapshot(data_dir, Some(&key_set(data_dir, "pw")), &config).unwrap();
 
         let backups_dir = data_dir.join("backups");
         std::fs::remove_file(backups_dir.join("index.json")).unwrap();
@@ -1253,7 +1243,7 @@ mod tests {
         setup_encrypted_test_db(data_dir, "pw");
         let config = BackupConfig::default();
 
-        create_snapshot(data_dir, Some("pw"), &config).unwrap();
+        create_snapshot(data_dir, Some(&key_set(data_dir, "pw")), &config).unwrap();
 
         let backups_dir = data_dir.join("backups");
         let index = crate::index::load_index(&backups_dir.join("index.json")).unwrap();
@@ -1299,12 +1289,13 @@ mod tests {
         let data_dir = dir.path();
         setup_encrypted_test_db(data_dir, "pw");
         let config = BackupConfig::default();
-        create_snapshot(data_dir, Some("pw"), &config).unwrap();
+        create_snapshot(data_dir, Some(&key_set(data_dir, "pw")), &config).unwrap();
 
         let backups_dir = data_dir.join("backups");
         std::fs::remove_file(backups_dir.join("index.json")).unwrap();
 
-        let (rebuilt, warnings) = rebuild_index(&backups_dir, Some("pw")).unwrap();
+        let (rebuilt, warnings) =
+            rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();
 
         let base = rebuilt
             .entries
@@ -1329,7 +1320,7 @@ mod tests {
     fn rebuild_index_type2_without_index_reports_dek_unavailable() {
         let dir = tempfile::TempDir::new().unwrap();
         let data_dir = dir.path();
-        let _ = crate::crypto::resolve_backup_key(data_dir, Some("pw")).unwrap();
+        let _ = key_set(data_dir, "pw");
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
 
@@ -1340,7 +1331,8 @@ mod tests {
         let filename = crate::index::backup_filename(&id, BackupType::Base);
         libllm_core::crypto::write_atomic(&backups_dir.join(&filename), &payload).unwrap();
 
-        let (rebuilt, warnings) = rebuild_index(&backups_dir, Some("pw")).unwrap();
+        let (rebuilt, warnings) =
+            rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();
 
         assert!(
             rebuilt.entries.is_empty(),
@@ -1356,9 +1348,7 @@ mod tests {
     fn rebuild_then_restore_upgrades_legacy_base() {
         let dir = tempfile::TempDir::new().unwrap();
         let data_dir = dir.path();
-        let kek = crate::crypto::resolve_backup_key(data_dir, Some("pw"))
-            .unwrap()
-            .unwrap();
+        let kek = *key_set(data_dir, "pw").backup_key();
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
 
@@ -1369,7 +1359,8 @@ mod tests {
         let filename = crate::index::backup_filename(&id, BackupType::Base);
         libllm_core::crypto::write_atomic(&backups_dir.join(&filename), &blob).unwrap();
 
-        let (rebuilt, warnings) = rebuild_index(&backups_dir, Some("pw")).unwrap();
+        let (rebuilt, warnings) =
+            rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();
         assert!(
             !warnings.iter().any(|w| w.contains("DEK unavailable")),
             "legacy base must be upgraded, not reported unrecoverable: {warnings:?}"
@@ -1380,7 +1371,7 @@ mod tests {
             .find(|e| e.entry_type == BackupType::Base)
             .expect("legacy base recovered");
         let chain = rebuilt.chain_to(&base.id).unwrap();
-        let restored = crate::restore::replay_chain(&backups_dir, &chain, &Some(kek)).unwrap();
+        let restored = crate::restore::replay_chain(&backups_dir, &chain, Some(&kek)).unwrap();
         assert_eq!(
             restored, plaintext,
             "upgraded legacy base must restore to the original bytes"

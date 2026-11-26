@@ -5,6 +5,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use clap::CommandFactory;
+use libllm_app::unlock::KeySet;
+use zeroize::Zeroizing;
 
 use libllm_backup::index::{BackupType, load_index, open_index};
 use libllm_backup::restore::restore_to_point;
@@ -27,7 +29,12 @@ fn format_size(bytes: u64) -> String {
     }
 }
 
-pub fn run(data_dir: &Path, passkey: Option<&str>, command: Option<&RecoverCommand>) -> Result<()> {
+pub fn run(
+    data_dir: &Path,
+    keys: Option<&KeySet>,
+    command: Option<&RecoverCommand>,
+    archived_passkey: Option<Zeroizing<String>>,
+) -> Result<()> {
     let interactive = crate::interactive::is_interactive();
     let subcommand = match command {
         Some(RecoverCommand::List) => "list",
@@ -37,20 +44,17 @@ pub fn run(data_dir: &Path, passkey: Option<&str>, command: Option<&RecoverComma
         None if interactive => "interactive",
         None => "help",
     };
-    tracing::info!(phase = "start", subcommand = subcommand, data_dir = %data_dir.display(), has_passkey = passkey.is_some(), interactive = interactive, "recover.run");
+    tracing::info!(phase = "start", subcommand = subcommand, data_dir = %data_dir.display(), has_passkey = keys.is_some(), interactive = interactive, "recover.run");
     match command {
-        Some(RecoverCommand::List) => cmd_list(data_dir, passkey),
-        Some(RecoverCommand::Verify {
-            full,
-            archived_passkey,
-        }) => cmd_verify(data_dir, passkey, archived_passkey.as_deref(), *full),
-        Some(RecoverCommand::Restore {
-            id,
-            yes,
-            archived_passkey,
-        }) => cmd_restore(data_dir, passkey, id, *yes, archived_passkey.as_deref()),
-        Some(RecoverCommand::RebuildIndex) => cmd_rebuild_index(data_dir, passkey, interactive),
-        None if interactive => run_interactive_menu(data_dir, passkey),
+        Some(RecoverCommand::List) => cmd_list(data_dir, keys),
+        Some(RecoverCommand::Verify { full, .. }) => {
+            cmd_verify(data_dir, keys, archived_passkey, *full)
+        }
+        Some(RecoverCommand::Restore { id, yes, .. }) => {
+            cmd_restore(data_dir, keys, id, *yes, archived_passkey)
+        }
+        Some(RecoverCommand::RebuildIndex) => cmd_rebuild_index(data_dir, keys, interactive),
+        None if interactive => run_interactive_menu(data_dir, keys),
         None => print_recover_help(),
     }
 }
@@ -66,7 +70,7 @@ fn print_recover_help() -> Result<()> {
     Ok(())
 }
 
-fn run_interactive_menu(data_dir: &Path, passkey: Option<&str>) -> Result<()> {
+fn run_interactive_menu(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     tracing::debug!(phase = "start", "recover.interactive");
     const ITEMS: &[&str] = &[
         "Restore from backup",
@@ -91,22 +95,22 @@ fn run_interactive_menu(data_dir: &Path, passkey: Option<&str>) -> Result<()> {
 
         match index {
             0 => {
-                if let Err(err) = interactive_restore(data_dir, passkey) {
+                if let Err(err) = interactive_restore(data_dir, keys) {
                     eprintln!("error: {err}");
                 }
             }
             1 => {
-                if let Err(err) = cmd_verify(data_dir, passkey, None, false) {
+                if let Err(err) = cmd_verify(data_dir, keys, None, false) {
                     eprintln!("error: {err}");
                 }
             }
             2 => {
-                if let Err(err) = cmd_verify(data_dir, passkey, None, true) {
+                if let Err(err) = cmd_verify(data_dir, keys, None, true) {
                     eprintln!("error: {err}");
                 }
             }
             3 => {
-                if let Err(err) = cmd_rebuild_index(data_dir, passkey, true) {
+                if let Err(err) = cmd_rebuild_index(data_dir, keys, true) {
                     eprintln!("error: {err}");
                 }
             }
@@ -121,10 +125,10 @@ fn run_interactive_menu(data_dir: &Path, passkey: Option<&str>) -> Result<()> {
     }
 }
 
-fn interactive_restore(data_dir: &Path, passkey: Option<&str>) -> Result<()> {
+fn interactive_restore(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     let index_path = data_dir.join("backups").join("index.json");
-    let backup_key = libllm_backup::crypto::resolve_backup_key(data_dir, passkey)?;
-    let index = open_index(&index_path, backup_key.as_ref())?;
+    let backup_key = libllm_backup::crypto::resolve_backup_key(keys);
+    let index = open_index(&index_path, backup_key)?;
 
     if index.entries.is_empty() {
         println!("No backup points found.");
@@ -132,9 +136,7 @@ fn interactive_restore(data_dir: &Path, passkey: Option<&str>) -> Result<()> {
     }
 
     let now = chrono::Utc::now();
-    let current_fp = backup_key
-        .as_ref()
-        .map(libllm_backup::crypto::compute_kek_fingerprint);
+    let current_fp = backup_key.map(libllm_backup::crypto::compute_kek_fingerprint);
 
     let display_order: Vec<usize> = (0..index.entries.len()).rev().collect();
     let rows: Vec<String> = display_order
@@ -179,20 +181,8 @@ fn interactive_restore(data_dir: &Path, passkey: Option<&str>) -> Result<()> {
     let status = fingerprint_status(root, current_fp.as_deref());
     let status_detail = match &status {
         FingerprintStatus::Current => "current passkey".to_string(),
-        FingerprintStatus::Archived(fp) => {
-            format!(
-                "ARCHIVED -- passkey fingerprint: {fp}\n\
-                 Restore will refuse unless you re-run non-interactively:\n\
-                 libllm recover restore {} --archived-passkey <the-archived-passkey>",
-                entry.id
-            )
-        }
-        FingerprintStatus::ArchivedUnknown => format!(
-            "ARCHIVED -- fingerprint unknown (rebuilt from a foreign backup).\n\
-             Restore will refuse unless you re-run non-interactively:\n\
-             libllm recover restore {} --archived-passkey <the-archived-passkey>",
-            entry.id
-        ),
+        FingerprintStatus::Archived(fp) => format!("archived, passkey fingerprint: {fp}"),
+        FingerprintStatus::ArchivedUnknown => "archived, fingerprint unknown".to_string(),
         FingerprintStatus::Unencrypted => "unencrypted chain".to_string(),
     };
 
@@ -209,19 +199,6 @@ fn interactive_restore(data_dir: &Path, passkey: Option<&str>) -> Result<()> {
     println!("Status:           {status_detail}");
     println!();
 
-    let archived = matches!(
-        &status,
-        FingerprintStatus::Archived(_) | FingerprintStatus::ArchivedUnknown
-    );
-
-    if archived {
-        println!(
-            "This chain is archived. Re-run non-interactively with \
-             --archived-passkey to restore."
-        );
-        return Ok(());
-    }
-
     let prompt = format!(
         "Restore to '{}'? This overwrites the live database.",
         entry.id
@@ -231,6 +208,12 @@ fn interactive_restore(data_dir: &Path, passkey: Option<&str>) -> Result<()> {
         return Ok(());
     };
 
+    let archived_keys = match status {
+        FingerprintStatus::Archived(_) | FingerprintStatus::ArchivedUnknown => {
+            resolve_archived_keys(data_dir, None)?
+        }
+        _ => None,
+    };
     let entry_type_str = entry.entry_type.to_string();
     libllm_core::timed_result!(
         tracing::Level::INFO,
@@ -241,7 +224,7 @@ fn interactive_restore(data_dir: &Path, passkey: Option<&str>) -> Result<()> {
         stored_size = entry.stored_size,
         encrypted = entry.encrypted,
         source = "interactive" ;
-        { restore_to_point(data_dir, &entry.id, passkey, None)}
+        { restore_to_point(data_dir, &entry.id, keys, archived_keys.as_ref())}
     )?;
 
     println!("Restore to '{}' completed successfully.", entry.id);
@@ -288,10 +271,10 @@ fn fingerprint_status<'a>(
     }
 }
 
-fn cmd_list(data_dir: &Path, passkey: Option<&str>) -> Result<()> {
+fn cmd_list(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     let index_path = data_dir.join("backups").join("index.json");
-    let kek = libllm_backup::crypto::resolve_backup_key(data_dir, passkey)?;
-    let index = open_index(&index_path, kek.as_ref())?;
+    let kek = libllm_backup::crypto::resolve_backup_key(keys);
+    let index = open_index(&index_path, kek)?;
     tracing::info!(
         result = "ok",
         entry_count = index.entries.len(),
@@ -303,9 +286,7 @@ fn cmd_list(data_dir: &Path, passkey: Option<&str>) -> Result<()> {
         return Ok(());
     }
 
-    let current_fp = kek
-        .as_ref()
-        .map(libllm_backup::crypto::compute_kek_fingerprint);
+    let current_fp = kek.map(libllm_backup::crypto::compute_kek_fingerprint);
 
     println!(
         "{:<20} {:<6} {:<12} {:<12} {:<10} {:<26} Status",
@@ -338,15 +319,21 @@ fn cmd_list(data_dir: &Path, passkey: Option<&str>) -> Result<()> {
 
 fn cmd_verify(
     data_dir: &Path,
-    passkey: Option<&str>,
-    archived_passkey: Option<&str>,
+    keys: Option<&KeySet>,
+    archived_passkey: Option<Zeroizing<String>>,
     full: bool,
 ) -> Result<()> {
+    let archived_keys = if full && needs_archived_keys(data_dir, keys)? {
+        resolve_archived_keys(data_dir, archived_passkey)?
+    } else {
+        drop(archived_passkey);
+        None
+    };
     let result = libllm_core::timed_result!(
         tracing::Level::INFO,
         "recover.verify",
         full = full ;
-        { verify_chain(data_dir, passkey, archived_passkey, full)}
+        { verify_chain(data_dir, keys, archived_keys.as_ref(), full)}
     )?;
     tracing::info!(
         phase = "summary",
@@ -375,22 +362,20 @@ fn cmd_verify(
 
 fn cmd_restore(
     data_dir: &Path,
-    passkey: Option<&str>,
+    keys: Option<&KeySet>,
     id: &str,
     yes: bool,
-    archived_passkey: Option<&str>,
+    archived_passkey: Option<Zeroizing<String>>,
 ) -> Result<()> {
     let index_path = data_dir.join("backups").join("index.json");
-    let kek = libllm_backup::crypto::resolve_backup_key(data_dir, passkey)?;
-    let index = open_index(&index_path, kek.as_ref())?;
+    let kek = libllm_backup::crypto::resolve_backup_key(keys);
+    let index = open_index(&index_path, kek)?;
 
     let entry = index
         .find_entry(id)
         .with_context(|| format!("backup id not found: {id}"))?;
 
-    let current_fp = kek
-        .as_ref()
-        .map(libllm_backup::crypto::compute_kek_fingerprint);
+    let current_fp = kek.map(libllm_backup::crypto::compute_kek_fingerprint);
     let root = chain_root_for(&index, entry);
     let status = match fingerprint_status(root, current_fp.as_deref()) {
         FingerprintStatus::Current => "current".to_string(),
@@ -430,6 +415,15 @@ fn cmd_restore(
         }
     }
 
+    let archived_keys = match fingerprint_status(root, current_fp.as_deref()) {
+        FingerprintStatus::Archived(_) | FingerprintStatus::ArchivedUnknown => {
+            resolve_archived_keys(data_dir, archived_passkey)?
+        }
+        _ => {
+            drop(archived_passkey);
+            None
+        }
+    };
     let entry_type_str = entry.entry_type.to_string();
     libllm_core::timed_result!(
         tracing::Level::INFO,
@@ -439,13 +433,13 @@ fn cmd_restore(
         plaintext_size = entry.plaintext_size,
         stored_size = entry.stored_size,
         encrypted = entry.encrypted ;
-        { restore_to_point(data_dir, id, passkey, archived_passkey)}
+        { restore_to_point(data_dir, id, keys, archived_keys.as_ref())}
     )?;
     println!("Restore to '{id}' completed successfully.");
     Ok(())
 }
 
-fn cmd_rebuild_index(data_dir: &Path, passkey: Option<&str>, interactive: bool) -> Result<()> {
+fn cmd_rebuild_index(data_dir: &Path, keys: Option<&KeySet>, interactive: bool) -> Result<()> {
     libllm_core::timed_result!(tracing::Level::INFO, "recover.rebuild_index", ; {
         let backups_dir = data_dir.join("backups");
 
@@ -456,8 +450,8 @@ fn cmd_rebuild_index(data_dir: &Path, passkey: Option<&str>, interactive: bool) 
         let (rebuilt, warnings) = libllm_core::timed_result!(
             tracing::Level::INFO,
             "recover.resolve_backup_index",
-            has_passkey = passkey.is_some() ;
-            { rebuild_index(&backups_dir, passkey) }
+            has_passkey = keys.is_some() ;
+            { rebuild_index(&backups_dir, keys) }
         )?;
 
         for warning in &warnings {
@@ -533,4 +527,34 @@ fn cmd_rebuild_index(data_dir: &Path, passkey: Option<&str>, interactive: bool) 
         println!("Rebuilt index with {} entry/entries.", rebuilt.entries.len());
         Ok(())
     })
+}
+
+fn needs_archived_keys(data_dir: &Path, keys: Option<&KeySet>) -> Result<bool> {
+    let kek = libllm_backup::crypto::resolve_backup_key(keys);
+    let current_fp = kek.map(libllm_backup::crypto::compute_kek_fingerprint);
+    let index = open_index(&data_dir.join("backups/index.json"), kek)?;
+    Ok(index.entries.iter().any(|entry| {
+        matches!(
+            fingerprint_status(chain_root_for(&index, entry), current_fp.as_deref()),
+            FingerprintStatus::Archived(_) | FingerprintStatus::ArchivedUnknown
+        )
+    }))
+}
+
+fn resolve_archived_keys(
+    data_dir: &Path,
+    passkey: Option<Zeroizing<String>>,
+) -> Result<Option<KeySet>> {
+    let passkey = match passkey {
+        Some(passkey) => passkey,
+        None if crate::interactive::is_interactive() => {
+            eprint!("Archived passkey: ");
+            Zeroizing::new(rpassword::read_password().context("failed to read archived passkey")?)
+        }
+        None => return Ok(None),
+    };
+    Ok(Some(crate::validation::resolve_derived_key(
+        data_dir,
+        Some(passkey),
+    )?))
 }

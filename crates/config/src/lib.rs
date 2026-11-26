@@ -49,6 +49,9 @@ pub enum ConfigError {
     },
 }
 
+/// Directory name appended to the platform data directory when no override is set.
+pub const DATA_DIR_NAME: &str = "libllm";
+
 #[cfg(not(feature = "test-support"))]
 static DATA_DIR_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
@@ -82,7 +85,7 @@ pub fn data_dir() -> PathBuf {
     DATA_DIR_OVERRIDE.get().cloned().unwrap_or_else(|| {
         dirs::data_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("libllm")
+            .join(DATA_DIR_NAME)
     })
 }
 
@@ -92,7 +95,7 @@ pub fn data_dir() -> PathBuf {
         cell.borrow().clone().unwrap_or_else(|| {
             dirs::data_dir()
                 .unwrap_or_else(|| PathBuf::from("."))
-                .join("libllm")
+                .join(DATA_DIR_NAME)
         })
     })
 }

@@ -991,6 +991,10 @@ fn pre_rename_passkey_variable_is_not_read() {
         !output.status.success(),
         "LIBLLM_PASSKEY alone must not unlock the data directory: stderr={stderr}"
     );
+    assert!(
+        stderr.to_lowercase().contains("passkey"),
+        "failure must be about the missing passkey: stderr={stderr}"
+    );
 
     let control = Command::new(client_bin())
         .env("ADAMANTINE_PASSKEY", "test-passkey")

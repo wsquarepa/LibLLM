@@ -787,7 +787,7 @@ mod tests {
             return;
         }
         let sandbox = tempfile::tempdir().unwrap();
-        let data_dir = sandbox.path().join("adamantine");
+        let data_dir = sandbox.path().join(adamantine_config::DATA_DIR_NAME);
         std::fs::create_dir(&data_dir).unwrap();
         let db_path = data_dir.join("data.db");
         let before = if with_plaintext_database {

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Adamantine Chat
+Comment=Chat with local LLMs through a llama.cpp completions server
+Exec=adamantine
+Icon=dev.wsquarepa.Adamantine
+Categories=Network;Chat;Utility;
+StartupWMClass=dev.wsquarepa.Adamantine
+Terminal=false

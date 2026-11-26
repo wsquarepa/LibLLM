@@ -3346,7 +3346,7 @@ async fn a_message_is_stored_exactly_as_typed_including_its_outer_whitespace(
 }
 
 #[gpui::test]
-async fn switching_sessions_before_the_generation_has_started_stops_it_without_a_reply(
+async fn switching_sessions_right_after_sending_stops_the_request_and_stores_no_reply(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");

@@ -1,65 +1,75 @@
-//! The desktop app's copy of `config.toml`, and the write-back of the settings the app owns.
+//! The desktop app's copy of the settings it owns, and their write-back to `config.toml`.
 
 use adamantine_config::ConfigError;
-use adamantine_core::config::{Config, ThemeMode, WindowConfig};
+use adamantine_core::config::{AppearanceConfig, Config, ThemeMode, WindowConfig};
 
-/// Holds the config loaded at startup and writes it back when the app changes a setting.
+/// Holds the `[window]` and `[appearance]` settings loaded at startup and writes them back
+/// when the app changes them.
 ///
 /// Edits only change memory and mark the store dirty; [`Settings::flush`] writes. That lets a
-/// caller coalesce a burst of edits (a window drag) into one write. Writes go through
-/// `adamantine_config::save`, which resolves the data directory on the calling thread, so flush
-/// from the GPUI foreground thread. The file is small, so the write is done inline.
+/// caller coalesce a burst of edits (a window drag) into one write. Every other section of
+/// `config.toml` belongs to someone else (hand edits, `admc`), so a flush re-reads the file and
+/// replaces only the two owned sections. Writes go through `adamantine_config`, which resolves
+/// the data directory on the calling thread, so flush from the GPUI foreground thread. The file
+/// is small, so the write is done inline.
 pub struct Settings {
-    config: Config,
+    window: WindowConfig,
+    appearance: AppearanceConfig,
     dirty: bool,
 }
 
 impl Settings {
     pub fn new(config: Config) -> Self {
         Self {
-            config,
+            window: config.window,
+            appearance: config.appearance,
             dirty: false,
         }
     }
 
     pub fn window(&self) -> &WindowConfig {
-        &self.config.window
+        &self.window
     }
 
     pub fn theme_mode(&self) -> ThemeMode {
-        self.config.appearance.theme_mode
+        self.appearance.theme_mode
     }
 
     /// Applies `change` to the window settings. Returns whether anything changed.
     pub fn edit_window(&mut self, change: impl FnOnce(&mut WindowConfig)) -> bool {
-        let before = self.config.window.clone();
-        change(&mut self.config.window);
-        let changed = self.config.window != before;
+        let before = self.window.clone();
+        change(&mut self.window);
+        let changed = self.window != before;
         self.dirty |= changed;
         changed
     }
 
     /// Returns whether the mode changed.
     pub fn set_theme_mode(&mut self, mode: ThemeMode) -> bool {
-        let changed = self.config.appearance.theme_mode != mode;
-        self.config.appearance.theme_mode = mode;
+        let changed = self.appearance.theme_mode != mode;
+        self.appearance.theme_mode = mode;
         self.dirty |= changed;
         changed
     }
 
-    /// Writes the config if an edit is pending. A failed write is logged, not raised: losing a
-    /// window position must not take the app down, and the next change retries.
+    /// Writes the pending edits. A failure is logged, not raised: losing a window position must
+    /// not take the app down. The edits stay pending, so the next flush retries them.
     pub fn flush(&mut self) {
         if !self.dirty {
             return;
         }
-        self.dirty = false;
-        if let Err(error) = self.save() {
-            tracing::error!(error = %error, "settings.save");
+        match self.write() {
+            Ok(()) => self.dirty = false,
+            Err(error) => tracing::error!(error = %error, "settings.save"),
         }
     }
 
-    fn save(&self) -> Result<(), ConfigError> {
-        adamantine_config::save(&self.config)
+    /// Fails without writing when the file on disk cannot be loaded (for example the user broke
+    /// it while the app ran): saving then would replace their file with defaults.
+    fn write(&self) -> Result<(), ConfigError> {
+        let mut config = adamantine_config::load()?;
+        config.window = self.window.clone();
+        config.appearance = self.appearance.clone();
+        adamantine_config::save(&config)
     }
 }

@@ -11,11 +11,12 @@ use adamantine_gui::app_view::{
     AppView, BackendState, ModelStatus, TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS,
     ToggleInspector, ToggleSidebar,
 };
+use adamantine_gui::panes::{CHAT_SELECTOR, INSPECTOR_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::startup::{APP_ID, WINDOW_TITLE, init, open_main_window, window_options};
 use adamantine_protocol::client::ApiClient;
 use gpui::{
-    Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle, point, px,
-    size,
+    Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext,
+    WindowHandle, point, px, size,
 };
 use gpui_component::{Root, Theme, ThemeMode as ToolkitThemeMode};
 use serde_json::json;
@@ -132,35 +133,72 @@ fn saved_config() -> Config {
     adamantine_config::load().expect("saved config loads")
 }
 
+fn open_visual_app(
+    cx: &mut TestAppContext,
+    config: Config,
+) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
+    let (window, view) = open_app(cx, config);
+    let visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    (window, view, visual)
+}
+
+fn rendered(visual: &mut VisualTestContext, selector: &'static str) -> Option<Bounds<Pixels>> {
+    visual.debug_bounds(selector)
+}
+
 #[gpui::test]
-async fn collapsing_the_sidebar_changes_view_state_and_is_saved(cx: &mut TestAppContext) {
+async fn the_three_panes_render_left_to_right(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (window, view) = open_app(cx, Config::default());
-    assert!(!view.read_with(cx, |view, _| view.sidebar_collapsed()));
+    let (_window, _view, mut visual) = open_visual_app(cx, Config::default());
 
-    cx.dispatch_action(window.into(), ToggleSidebar);
+    let sidebar = rendered(&mut visual, SIDEBAR_SELECTOR).expect("the sidebar renders");
+    let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
+    let inspector = rendered(&mut visual, INSPECTOR_SELECTOR).expect("the inspector renders");
 
-    assert!(view.read_with(cx, |view, _| view.sidebar_collapsed()));
-    assert!(!view.read_with(cx, |view, _| view.inspector_collapsed()));
+    assert!(sidebar.origin.x < chat.origin.x && chat.origin.x < inspector.origin.x);
+    assert_eq!(sidebar.size.width, px(260.));
+    assert_eq!(inspector.size.width, px(320.));
+    assert!(chat.size.width > px(0.));
+}
+
+#[gpui::test]
+async fn collapsing_the_sidebar_hides_it_and_is_saved(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_window, view, mut visual) = open_visual_app(cx, Config::default());
+    let chat_before = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
+
+    visual.dispatch_action(ToggleSidebar);
+    visual.run_until_parked();
+
+    assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
+    assert!(rendered(&mut visual, INSPECTOR_SELECTOR).is_some());
+    let chat_after = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
+    assert!(chat_after.size.width > chat_before.size.width);
     let saved = saved_config().window;
     assert!(saved.sidebar_collapsed);
     assert!(!saved.inspector_collapsed);
 
-    cx.dispatch_action(window.into(), ToggleSidebar);
+    visual.dispatch_action(ToggleSidebar);
+    visual.run_until_parked();
 
-    assert!(!view.read_with(cx, |view, _| view.sidebar_collapsed()));
+    assert!(!view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
     assert!(!saved_config().window.sidebar_collapsed);
 }
 
 #[gpui::test]
-async fn collapsing_the_inspector_changes_view_state_and_is_saved(cx: &mut TestAppContext) {
+async fn collapsing_the_inspector_hides_it_and_is_saved(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (window, view) = open_app(cx, Config::default());
+    let (_window, view, mut visual) = open_visual_app(cx, Config::default());
 
-    cx.dispatch_action(window.into(), ToggleInspector);
+    visual.dispatch_action(ToggleInspector);
+    visual.run_until_parked();
 
-    assert!(view.read_with(cx, |view, _| view.inspector_collapsed()));
-    assert!(!view.read_with(cx, |view, _| view.sidebar_collapsed()));
+    assert!(view.read_with(&visual, |view, _| view.inspector_collapsed()));
+    assert_eq!(rendered(&mut visual, INSPECTOR_SELECTOR), None);
+    assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
     let saved = saved_config().window;
     assert!(saved.inspector_collapsed);
     assert!(!saved.sidebar_collapsed);
@@ -185,10 +223,13 @@ async fn saved_collapsed_panes_are_restored_on_launch(cx: &mut TestAppContext) {
     config.window.sidebar_collapsed = true;
     config.window.inspector_collapsed = true;
 
-    let (_window, view) = open_app(cx, config);
+    let (_window, view, mut visual) = open_visual_app(cx, config);
 
-    assert!(view.read_with(cx, |view, _| view.sidebar_collapsed()));
-    assert!(view.read_with(cx, |view, _| view.inspector_collapsed()));
+    assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(view.read_with(&visual, |view, _| view.inspector_collapsed()));
+    assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, INSPECTOR_SELECTOR), None);
+    assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
 }
 
 #[gpui::test]
@@ -285,4 +326,61 @@ async fn system_mode_adopts_the_window_appearance(cx: &mut TestAppContext) {
     // The headless platform's windows report a light appearance.
     assert_eq!(active_theme(cx), ToolkitThemeMode::Light);
     assert_eq!(saved_config().appearance.theme_mode, ThemeMode::System);
+}
+
+const HAND_EDITED_API_URL: &str = "http://hand-edited.test/v1";
+
+fn hand_edit_api_url() {
+    std::fs::write(
+        adamantine_config::config_path(),
+        format!("api_url = \"{HAND_EDITED_API_URL}\"\n"),
+    )
+    .expect("config.toml is writable");
+}
+
+#[gpui::test]
+async fn saving_a_pane_toggle_keeps_edits_made_to_other_sections_while_running(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (window, _view) = open_app(cx, Config::default());
+    hand_edit_api_url();
+
+    cx.dispatch_action(window.into(), ToggleSidebar);
+
+    let saved = saved_config();
+    assert!(saved.window.sidebar_collapsed);
+    assert_eq!(saved.api_url.as_deref(), Some(HAND_EDITED_API_URL));
+}
+
+#[gpui::test]
+async fn saving_geometry_keeps_edits_made_to_other_sections_while_running(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, _view) = open_app(cx, Config::default());
+    hand_edit_api_url();
+
+    cx.simulate_window_resize(window.into(), size(px(1000.), px(700.)));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+
+    let saved = saved_config();
+    assert_eq!(saved.window.width, 1000.0);
+    assert_eq!(saved.api_url.as_deref(), Some(HAND_EDITED_API_URL));
+}
+
+#[gpui::test]
+async fn a_config_file_broken_while_running_is_not_overwritten(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, view) = open_app(cx, Config::default());
+    let broken = "tls_skip_verify = nope\n";
+    std::fs::write(adamantine_config::config_path(), broken).expect("config.toml is writable");
+
+    cx.dispatch_action(window.into(), ToggleSidebar);
+
+    assert!(view.read_with(cx, |view, _| view.sidebar_collapsed()));
+    assert_eq!(
+        std::fs::read_to_string(adamantine_config::config_path()).expect("config.toml is readable"),
+        broken
+    );
 }

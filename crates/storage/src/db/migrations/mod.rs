@@ -10,6 +10,7 @@
 mod v1;
 mod v10;
 mod v11;
+mod v12;
 mod v2;
 mod v3;
 mod v4;
@@ -23,7 +24,7 @@ use rusqlite::Connection;
 
 use crate::error::{DbError, Result};
 
-pub const CURRENT_VERSION: i64 = 11;
+pub const CURRENT_VERSION: i64 = 12;
 
 type Migration = fn(&Connection) -> Result<()>;
 
@@ -39,6 +40,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (9, v9::migrate),
     (10, v10::migrate),
     (11, v11::migrate),
+    (12, v12::migrate),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {
@@ -639,6 +641,47 @@ mod tests {
         assert_eq!(version, super::CURRENT_VERSION);
         assert_author_note_columns(&conn, "sessions");
         assert_author_note_columns(&conn, "characters");
+    }
+
+    #[test]
+    fn v12_adds_a_null_custom_name_and_leaves_existing_sessions_listing_unchanged() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations_through(&conn, 11);
+        conn.execute(
+            "INSERT INTO sessions (id, display_name, character, created_at, updated_at)
+             VALUES ('old', 'Aria', 'aria', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        run_migrations(&conn).unwrap();
+
+        let custom: Option<String> = conn
+            .query_row(
+                "SELECT custom_name FROM sessions WHERE id = 'old'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(custom, None);
+        let listed = super::super::sessions::list_sessions(&conn).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].display_name, "Aria");
+        assert_eq!(listed[0].character.as_deref(), Some("aria"));
+    }
+
+    /// Applies and stamps migrations 1 through `version`, as an older build would have left them.
+    fn run_migrations_through(conn: &Connection, version: i64) {
+        conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
+            .unwrap();
+        for (target, migrate) in super::MIGRATIONS.iter().filter(|(v, _)| *v <= version) {
+            migrate(conn).unwrap();
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                rusqlite::params![target],
+            )
+            .unwrap();
+        }
     }
 
     #[test]

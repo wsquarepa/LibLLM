@@ -316,8 +316,8 @@ pub fn ids_matching_display_name(conn: &Connection, substring: &str) -> Result<V
     let mut stmt = conn
         .prepare(
             "SELECT id FROM sessions \
-             WHERE display_name IS NOT NULL \
-               AND display_name LIKE '%' || ?1 || '%' ESCAPE '\\' COLLATE NOCASE \
+             WHERE (display_name LIKE '%' || ?1 || '%' ESCAPE '\\' COLLATE NOCASE) \
+                OR (custom_name LIKE '%' || ?1 || '%' ESCAPE '\\' COLLATE NOCASE) \
              ORDER BY id",
         )
         .map_err(|source| DbError::Query {
@@ -626,7 +626,7 @@ pub fn list_sessions(conn: &Connection) -> Result<Vec<SessionListEntry>> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.session.list", ; {
         let mut stmt = conn
             .prepare(
-                "SELECT s.id, s.display_name, s.updated_at,
+                "SELECT s.id, COALESCE(s.custom_name, s.display_name), s.updated_at,
                         COUNT(m.id) AS message_count, s.character
                  FROM sessions s
                  LEFT JOIN messages m ON m.session_id = s.id
@@ -685,12 +685,13 @@ pub fn delete_session(conn: &Connection, id: &str) -> Result<()> {
     })
 }
 
-/// Sets the session's display name without touching its activity time.
+/// Sets the name the user chose for the session, which saves never overwrite and which takes
+/// the place of the derived display name in listings and searches. Leaves the activity time alone.
 pub fn rename_session(conn: &Connection, id: &str, name: &str) -> Result<()> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.session.rename", session_id = id ; {
         let affected = conn
             .execute(
-                "UPDATE sessions SET display_name = ?1 WHERE id = ?2",
+                "UPDATE sessions SET custom_name = ?1 WHERE id = ?2",
                 params![name, id],
             )
             .map_err(|source| DbError::Query {
@@ -1119,6 +1120,51 @@ mod tests {
             .collect();
 
         assert_eq!(ids, ["third", "second", "first"]);
+    }
+
+    #[test]
+    fn a_renamed_session_keeps_its_name_across_saves() {
+        let mut conn = setup_db();
+        let mut session = make_session_with_messages();
+        insert_session(&mut conn, "sess", &session).unwrap();
+        rename_session(&conn, "sess", "Planning").unwrap();
+
+        session.character = Some("OtherChar".to_owned());
+        save_session(&mut conn, "sess", &session).unwrap();
+
+        let entry = list_sessions(&conn).unwrap().remove(0);
+        assert_eq!(entry.display_name, "Planning");
+        assert_eq!(entry.character.as_deref(), Some("OtherChar"));
+    }
+
+    #[test]
+    fn an_unrenamed_session_still_follows_its_character() {
+        let mut conn = setup_db();
+        let mut session = make_session_with_messages();
+        insert_session(&mut conn, "sess", &session).unwrap();
+
+        session.character = Some("OtherChar".to_owned());
+        save_session(&mut conn, "sess", &session).unwrap();
+
+        assert_eq!(list_sessions(&conn).unwrap()[0].display_name, "OtherChar");
+    }
+
+    #[test]
+    fn name_lookup_matches_the_custom_and_the_derived_name() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess", &make_session_with_messages()).unwrap();
+        rename_session(&conn, "sess", "Planning").unwrap();
+
+        assert_eq!(ids_matching_display_name(&conn, "plann").unwrap(), ["sess"]);
+        assert_eq!(
+            ids_matching_display_name(&conn, "testchar").unwrap(),
+            ["sess"]
+        );
+        assert!(
+            ids_matching_display_name(&conn, "nothing")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

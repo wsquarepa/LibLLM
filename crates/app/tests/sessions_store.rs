@@ -113,6 +113,18 @@ fn renaming_trims_and_persists() {
 }
 
 #[test]
+fn a_rename_survives_the_session_being_saved_again() {
+    let (_dir, mut db) = database();
+    let id = create_session(&mut db).unwrap();
+    rename_session(&db, &id, "Kept").unwrap();
+
+    let session = open_session(&db, &id).unwrap();
+    db.save_session(&id, &session).unwrap();
+
+    assert_eq!(list_sessions(&db).unwrap()[0].name, "Kept");
+}
+
+#[test]
 fn renaming_to_nothing_is_refused_and_changes_nothing() {
     let (_dir, mut db) = database();
     let id = create_session(&mut db).unwrap();

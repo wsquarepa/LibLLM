@@ -59,7 +59,7 @@ fn run(
 ) -> Result<Vec<SearchHit>, SearchError> {
     let mut sql = String::from(
         "SELECT m.session_id, \
-                s.display_name, \
+                COALESCE(s.custom_name, s.display_name), \
                 m.id, \
                 m.role, \
                 m.timestamp, \
@@ -235,6 +235,24 @@ mod executor_tests {
         let hits = search(&db, &q, DEFAULT_MAX_HITS).unwrap();
         assert_eq!(hits.len(), 2);
         assert!(hits.iter().all(|h| h.session_id == "s1"));
+    }
+
+    #[test]
+    fn a_renamed_session_is_found_and_shown_by_its_custom_name() {
+        let (db, _file) = seed();
+        db.rename_session("s1", "Quarterly review").unwrap();
+
+        let by_custom = query::compile("session:quarterly redact", &db).unwrap();
+        let hits = search(&db, &by_custom, DEFAULT_MAX_HITS).unwrap();
+        assert!(!hits.is_empty());
+        assert!(hits.iter().all(|h| h.session_id == "s1"));
+        assert!(
+            hits.iter()
+                .all(|h| h.session_display_name == "Quarterly review")
+        );
+
+        let by_derived = query::compile("session:feature redact", &db).unwrap();
+        assert_eq!(search(&db, &by_derived, DEFAULT_MAX_HITS).unwrap().len(), 2);
     }
 
     #[test]

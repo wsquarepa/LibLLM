@@ -8,6 +8,7 @@ url='https://github.com/wsquarepa/Adamantine'
 license=('GPL-3.0-only')
 depends=('gcc-libs' 'glibc' 'fontconfig' 'freetype2' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader' 'wayland')
 makedepends=('alsa-lib' 'cargo' 'perl' 'pkgconf')
+options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 

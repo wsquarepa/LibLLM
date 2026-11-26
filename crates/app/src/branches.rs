@@ -97,8 +97,8 @@ pub fn switch_branch(
 ///
 /// The prompt is the branch from the first message down to that user message, wherever the
 /// session's head is, and the head moves to the new reply once it is stored. Events and storage
-/// order are those of [`chat::send`]. Errors with [`ChatError::NotRetryable`] when the message is
-/// not an assistant reply to a user message, plus the errors of [`chat::retry`].
+/// order are those of [`crate::chat::send`]. Errors with [`ChatError::NotRetryable`] when the message is
+/// not an assistant reply to a user message, plus the errors of [`crate::chat::retry`].
 pub fn retry_reply(
     ctx: &ChatContext,
     session_id: &str,
@@ -130,7 +130,7 @@ pub fn retry_reply(
 
 /// Stores `new_text` as a sibling of the message `node_id`, which stays as it was.
 ///
-/// An edited user message is then answered, as [`chat::send`] does, and an edited reply is only
+/// An edited user message is then answered, as [`crate::chat::send`] does, and an edited reply is only
 /// stored. The new message takes over everything of the old one but its text, and becomes the
 /// head. Errors with [`ChatError::EmptyMessage`] for a blank text, [`ChatError::NotEditable`] for
 /// a message that is neither the user's nor the assistant's, plus the errors of [`retry_reply`].

@@ -161,6 +161,26 @@ fn migrate_default_data_dir() -> Result<(), data_dir_migration::DataDirMigration
     .map(|_| ())
 }
 
+/// The error screen for a `config.toml` that `adamantine_config::load` refused: the error names
+/// the file, and the fix is added.
+fn config_failure(error: &ConfigError) -> Failure {
+    let fix = match error {
+        ConfigError::RemovedKeys { .. } => "Edit the file as described, then start the app again.",
+        ConfigError::Parse { .. } => {
+            "Correct the file, or move it aside to start from the defaults, then start the app again."
+        }
+        ConfigError::Read { .. } => "Make the file readable, then start the app again.",
+        ConfigError::DataDirAlreadySet
+        | ConfigError::CreateDataDir { .. }
+        | ConfigError::Serialize(_)
+        | ConfigError::Write { .. } => "Fix the problem, then start the app again.",
+    };
+    tracing::error!(error = %error, "launch.config");
+    Failure::fatal(format!(
+        "{error}\n\n{fix} The app has not changed the file."
+    ))
+}
+
 fn failed_launch(failure: Failure) -> Launch {
     Launch {
         config: Config::default(),
@@ -170,8 +190,9 @@ fn failed_launch(failure: Failure) -> Launch {
 
 /// Runs the launch order: gate, data directory choice, migration, config, lock.
 ///
-/// A broken `config.toml` is an error: starting on defaults would let the app overwrite the
-/// user's file. Everything else that can go wrong is shown on the error screen.
+/// A `config.toml` that does not load is shown on the error screen with how to fix it, and the
+/// app goes no further: starting on defaults would let it overwrite the user's file. Errors only
+/// when the data directory cannot be set or created.
 pub fn prepare(
     args: &Args,
     channel: &str,
@@ -198,7 +219,10 @@ pub fn prepare(
         }
     };
     adamantine_config::ensure_dirs()?;
-    let config = adamantine_config::load()?;
+    let config = match adamantine_config::load() {
+        Ok(config) => config,
+        Err(error) => return Ok(failed_launch(config_failure(&error))),
+    };
     let startup = acquire(&target);
     Ok(Launch { config, startup })
 }
@@ -245,6 +269,74 @@ mod tests {
         };
         assert_eq!(opened.directory.path(), dir.path());
         assert_eq!(opened.directory.state(), DataDirState::FirstRun);
+    }
+
+    /// A directory a first launch has set up and released again.
+    fn set_up_directory() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        drop(prepare(&explicit(&dir), "unknown", None).unwrap());
+        dir
+    }
+
+    fn explicit(dir: &tempfile::TempDir) -> Args {
+        Args {
+            data: Some(dir.path().to_path_buf()),
+        }
+    }
+
+    /// Writes `contents` as the directory's `config.toml`, launches, and returns the failure the
+    /// error screen shows and the path of the file.
+    fn launch_with_config(contents: &str) -> (super::Failure, std::path::PathBuf) {
+        let dir = set_up_directory();
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(&config_path, contents).unwrap();
+
+        let launch = prepare(&explicit(&dir), "unknown", None)
+            .expect("a config that does not load opens the error screen");
+
+        let Startup::Failed(failure) = launch.startup else {
+            panic!("the app started on a config that does not load");
+        };
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            contents,
+            "the file is left as the user wrote it"
+        );
+        (failure, config_path)
+    }
+
+    #[test]
+    fn a_config_with_removed_keys_opens_the_error_screen_naming_the_keys_to_delete() {
+        let (failure, config_path) = launch_with_config("theme = \"dark\"\n");
+
+        assert!(
+            failure.message.contains(&config_path.display().to_string()),
+            "{}",
+            failure.message
+        );
+        assert!(
+            failure.message.contains("'theme'") && failure.message.contains("delete it"),
+            "{}",
+            failure.message
+        );
+        assert_eq!(failure.retry, None);
+    }
+
+    #[test]
+    fn a_config_that_does_not_parse_opens_the_error_screen_with_its_position_and_the_fix() {
+        let (failure, config_path) = launch_with_config("[api\n");
+
+        assert!(
+            failure.message.contains(&config_path.display().to_string()),
+            "{}",
+            failure.message
+        );
+        assert!(failure.message.contains("line 1"), "{}", failure.message);
+        assert!(
+            failure.message.contains("Correct the file"),
+            "{}",
+            failure.message
+        );
     }
 
     #[test]

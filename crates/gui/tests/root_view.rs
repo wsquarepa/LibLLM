@@ -858,26 +858,37 @@ async fn a_view_without_the_lock_does_not_write_the_config(cx: &mut TestAppConte
     assert!(!adamantine_config::config_path().exists());
 }
 
+/// The focus requests are fed from the test thread, not from the real socket: a socket listener
+/// is an OS thread, and waking a task from it while GPUI's test executor does not allow parking
+/// panics as non-deterministic. The socket itself is covered by `single_instance` and `launch`.
 #[gpui::test]
 async fn a_second_launch_focus_request_activates_the_window(cx: &mut TestAppContext) {
     // The listener thread wakes the view's task from outside the test executor, at a moment the
     // test cannot predict.
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (window, _view) = open_app(cx, Config::default());
+    let Startup::Ready(mut opened) =
+        launch::acquire(&Target::explicit(adamantine_config::data_dir()))
+    else {
+        panic!("the directory was not opened");
+    };
+    let (requests, receiver) = tokio::sync::mpsc::unbounded_channel();
+    opened.focus_requests = Some(receiver);
+    let (window, _view) = open_app_with(cx, Config::default(), Startup::Ready(opened));
     let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
     visual.deactivate_window();
     assert_eq!(visual.update(|_, cx| cx.active_window()), None);
 
-    let dir = adamantine_config::data_dir();
-    assert!(matches!(
-        launch::acquire(&Target::explicit(&dir)),
-        Startup::FocusedRunningInstance
-    ));
+    requests
+        .send(())
+        .expect("the view listens for focus requests");
+    visual.run_until_parked();
 
-    wait_until(&mut visual, |visual| {
-        visual.update(|_, cx| cx.active_window()) == Some(window.into())
-    });
+    assert_eq!(
+        visual.update(|_, cx| cx.active_window()),
+        Some(window.into())
+    );
 }
 
 /// Every entry under `dir` with its contents, to prove a refused directory was not touched.

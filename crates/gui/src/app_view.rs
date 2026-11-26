@@ -1223,6 +1223,10 @@ impl AppView {
             }
             Err(error) => {
                 tracing::error!(error = %error, "app_view.settings_load");
+                if self.client.is_none() {
+                    self.chat
+                        .update(cx, |chat, cx| chat.disconnect(error.to_string(), cx));
+                }
                 self.show_settings_error(error.to_string(), cx);
             }
         }

@@ -18,7 +18,7 @@ use gpui::{
 };
 use gpui_component::button::Button;
 use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
-use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 
 use crate::panes::{CHAT_HEADING, CHAT_SELECTOR, pane};
 use crate::tokio_bridge;
@@ -30,6 +30,7 @@ pub const RETRY_SELECTOR: &str = "chat-retry";
 pub const SEND_SELECTOR: &str = "chat-send";
 pub const STOP_SELECTOR: &str = "chat-stop";
 pub const CHAT_ERROR_SELECTOR: &str = "chat-error";
+pub const UNAVAILABLE_SELECTOR: &str = "chat-unavailable";
 pub const TOKEN_ESTIMATE_SELECTOR: &str = "chat-token-estimate";
 
 /// Names a message row's root element so headless tests can find where it was laid out.
@@ -153,6 +154,8 @@ pub struct ChatView {
     draft: Option<String>,
     reasoning: String,
     error: Option<SharedString>,
+    /// Why nothing can be sent, while the settings the chat needs are not loaded.
+    unavailable: Option<SharedString>,
     /// Whether the failure left a stored message that a retry can answer.
     can_retry: bool,
     composer: Entity<TextareaState>,
@@ -191,6 +194,7 @@ impl ChatView {
             draft: None,
             reasoning: String::new(),
             error: None,
+            unavailable: None,
             can_retry: false,
             composer,
             focus_handle: cx.focus_handle(),
@@ -232,6 +236,11 @@ impl ChatView {
         self.error.as_deref()
     }
 
+    /// Why sending is unavailable, shown under the messages until the settings load.
+    pub fn unavailable(&self) -> Option<&str> {
+        self.unavailable.as_deref()
+    }
+
     /// Whether the error shown offers a retry of the reply.
     pub fn can_retry(&self) -> bool {
         self.can_retry
@@ -261,6 +270,16 @@ impl ChatView {
     /// Where replies are requested from. Without one nothing can be sent.
     pub fn connect(&mut self, context: Option<ChatContext>, cx: &mut Context<Self>) {
         self.context = context;
+        self.unavailable = None;
+        self.estimator = None;
+        cx.notify();
+    }
+
+    /// Takes the connection away and shows `reason` under the messages until the next
+    /// [`ChatView::connect`].
+    pub fn disconnect(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.context = None;
+        self.unavailable = Some(reason.into());
         self.estimator = None;
         cx.notify();
     }
@@ -576,6 +595,7 @@ impl Render for ChatView {
                     }),
             );
 
+        let unavailable = self.unavailable.clone();
         let action = if generating {
             div().debug_selector(|| STOP_SELECTOR.to_owned()).child(
                 Button::new("chat-stop")
@@ -586,6 +606,7 @@ impl Render for ChatView {
             div().debug_selector(|| SEND_SELECTOR.to_owned()).child(
                 Button::new("chat-send")
                     .label("Send")
+                    .disabled(self.unavailable.is_some())
                     .on_click(cx.listener(|view, _, window, cx| view.send_draft(window, cx))),
             )
         };
@@ -607,6 +628,14 @@ impl Render for ChatView {
                 pane.child(div().font_medium().child(shown.name.clone()))
             })
             .child(list)
+            .when_some(unavailable, |pane, reason| {
+                pane.child(
+                    div()
+                        .debug_selector(|| UNAVAILABLE_SELECTOR.to_owned())
+                        .text_color(cx.theme().danger)
+                        .child(reason),
+                )
+            })
             .child(
                 v_flex()
                     .gap_1()

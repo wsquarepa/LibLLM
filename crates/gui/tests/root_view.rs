@@ -28,7 +28,8 @@ use adamantine_gui::app_view::{
 };
 use adamantine_gui::chat_view::{
     CHAT_ERROR_SELECTOR, COMPOSER_SELECTOR, ChatView, DRAFT_SELECTOR, MESSAGE_LIST_SELECTOR,
-    RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR, TOKEN_ESTIMATE_SELECTOR, message_selector,
+    RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR, TOKEN_ESTIMATE_SELECTOR, UNAVAILABLE_SELECTOR,
+    message_selector,
 };
 use adamantine_gui::device_notice::{
     DISMISS_SELECTOR as DEVICE_DISMISS_SELECTOR, NOTICE_SELECTOR as DEVICE_NOTICE_SELECTOR,
@@ -3111,6 +3112,61 @@ async fn a_failure_before_the_server_answers_names_the_url_and_offers_a_retry(
         [(Role::User, "Anyone home?".to_owned())]
     );
     assert!(rendered(&mut visual, RETRY_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn a_chat_without_loaded_settings_says_why_it_cannot_send_and_keeps_the_text(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_completions(
+        &runtime,
+        &server,
+        ResponseTemplate::new(200).set_body_string(sse_body(&["ok"])),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Chat", 0)]);
+    std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
+        .expect("config.toml is writable");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    type_message(&mut visual, "Anyone home?");
+    press_enter(&mut visual);
+    click(&mut visual, SEND_SELECTOR);
+
+    let note = chat_value(&view, &visual, |chat, _| {
+        chat.unavailable().map(str::to_owned)
+    })
+    .expect("the chat says why it cannot send");
+    assert!(note.contains("config.toml"), "{note}");
+    assert!(note.contains("failed to parse"), "{note}");
+    assert!(rendered(&mut visual, UNAVAILABLE_SELECTOR).is_some());
+    assert_eq!(composer_text(&view, &visual), "Anyone home?");
+    assert_eq!(stored_messages(&ids[0]), Vec::new());
+    assert!(
+        runtime
+            .block_on(server.received_requests())
+            .expect("requests are recorded")
+            .iter()
+            .all(|request| request.url.path() != "/v1/completions"),
+        "nothing was sent"
+    );
+
+    adamantine_config::save(&Config {
+        api_url: Some(mock_backend_url(&server)),
+        ..Config::default()
+    })
+    .expect("config is saved");
+    open_settings(&mut visual);
+    click(&mut visual, CLOSE_SELECTOR);
+
+    assert_eq!(rendered(&mut visual, UNAVAILABLE_SELECTOR), None);
+    focus_composer(&mut visual);
+    press_enter(&mut visual);
+    wait_until(&mut visual, |_| stored_messages(&ids[0]).len() == 2);
+    assert_eq!(composer_text(&view, &visual), "");
 }
 
 #[gpui::test]

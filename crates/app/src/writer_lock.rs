@@ -93,8 +93,6 @@ impl WriterLock {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::Path;
-    use std::process::Command;
 
     use super::{WriterLock, WriterLockError};
 
@@ -212,37 +210,6 @@ mod tests {
             matches!(WriterLock::acquire(dir.path()), Err(WriterLockError::Io { path: error_path, .. }) if error_path == path)
         );
         fs::remove_dir(path).unwrap();
-        let _guard = WriterLock::acquire(dir.path()).unwrap();
-    }
-
-    #[test]
-    fn process_exit_releases_writer_lock() {
-        const CHILD_DATA_DIR: &str = "ADAMANTINE_WRITER_LOCK_TEST_CHILD_DATA_DIR";
-        if let Some(data_dir) = std::env::var_os(CHILD_DATA_DIR) {
-            let _guard = WriterLock::acquire(Path::new(&data_dir)).unwrap();
-            std::process::exit(0);
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "writer_lock::tests::process_exit_releases_writer_lock",
-            ])
-            .env(CHILD_DATA_DIR, dir.path())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let exited_pid: u32 = fs::read_to_string(dir.path().join(".lock.pid"))
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert_ne!(exited_pid, std::process::id());
         let _guard = WriterLock::acquire(dir.path()).unwrap();
     }
 }

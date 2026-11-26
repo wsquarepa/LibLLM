@@ -43,6 +43,10 @@ use adamantine_gui::device_notice::{
 use adamantine_gui::inspector::SamplingField;
 use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, INSPECTOR_SELECTOR, SIDEBAR_SELECTOR};
+use adamantine_gui::passkey_dialog::{
+    CANCEL_PASSKEY_SELECTOR, CHANGE_PASSKEY_SELECTOR, PASSKEY_DIALOG_ERROR_SELECTOR,
+    PASSKEY_DIALOG_SELECTOR,
+};
 use adamantine_gui::role_pickers::{
     CHARACTER_PICKER_SELECTOR, Chosen, PERSONA_PICKER_SELECTOR, character_option_selector,
     persona_option_selector,
@@ -5757,4 +5761,262 @@ async fn slash_quit_closes_the_window_and_saves_the_settings(cx: &mut TestAppCon
         "the window is closed"
     );
     assert!(saved_config().window.sidebar_collapsed);
+}
+
+const NEW_PASSKEY: &str = "anentirelydifferentpasskey";
+
+fn unlock_with_typed_passkey(view: &Entity<AppView>, visual: &mut VisualTestContext, typed: &str) {
+    visual.simulate_input(typed);
+    visual.simulate_keystrokes("enter");
+    wait_until(visual, |visual| is_idle(view, visual));
+}
+
+#[cfg(unix)]
+fn relaunch_with_askpass(
+    cx: &mut TestAppContext,
+    tools: &TempDir,
+    name: &str,
+    answer: &str,
+) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let program = tools.path().join(name);
+    std::fs::write(&program, format!("#!/bin/sh\necho '{answer}'\n"))
+        .expect("askpass script is written");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+        .expect("askpass script is executable");
+    let startup = launch::acquire(&Target::explicit(adamantine_config::data_dir()));
+    let (window, view) = open_app_with_askpass(cx, saved_config(), startup, Some(program));
+    let visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    (window, view, visual)
+}
+
+fn passkey_form(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Entity<adamantine_gui::passkey_dialog::PasskeyDialog> {
+    view.read_with(visual, |view, _| {
+        view.passkey_dialog()
+            .cloned()
+            .expect("the passkey dialog is open")
+    })
+}
+
+fn passkey_dialog_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    passkey_form(view, visual).read_with(visual, |form, _| form.error().map(str::to_owned))
+}
+
+/// Opens the dialog with `/passkey` and types the three entries into it, without submitting.
+fn fill_passkey_dialog(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    current: &str,
+    new: &str,
+    confirmation: &str,
+) {
+    submit(visual, "/passkey");
+    assert!(dialog_open(visual), "the dialog is open");
+    assert!(rendered(visual, PASSKEY_DIALOG_SELECTOR).is_some());
+    let form = passkey_form(view, visual);
+    type_into_focus(visual, current);
+    for (handle, text) in [
+        (form.read_with(visual, |form, cx| form.new_focus(cx)), new),
+        (
+            form.read_with(visual, |form, cx| form.confirmation_focus(cx)),
+            confirmation,
+        ),
+    ] {
+        visual.update(|window, cx| window.focus(&handle, cx));
+        type_into_focus(visual, text);
+    }
+}
+
+fn type_into_focus(visual: &mut VisualTestContext, text: &str) {
+    visual.simulate_input(text);
+    visual.run_until_parked();
+}
+
+/// Presses "Change passkey" and waits until the dialog has closed or refused.
+fn submit_passkey_dialog(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    let form = passkey_form(view, visual);
+    click(visual, CHANGE_PASSKEY_SELECTOR);
+    wait_until(visual, |visual| {
+        view.read_with(visual, |view, _| view.passkey_dialog().is_none())
+            || !form.read_with(visual, |form, _| form.is_busy())
+    });
+}
+
+#[gpui::test]
+#[cfg(unix)]
+async fn changing_the_passkey_from_the_dialog_is_what_the_next_launch_asks_for(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (window, view) = open_app_with(cx, Config::default(), encrypted_dir_startup());
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    assert!(showing_layout(&view, &visual));
+
+    fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+    submit_passkey_dialog(&view, &mut visual);
+
+    assert!(!dialog_open(&mut visual), "the dialog closes");
+    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+    close_app(window, view, visual, cx);
+
+    let tools = tempfile::tempdir().expect("askpass dir");
+    let (window, view, mut visual) = relaunch_with_askpass(cx, &tools, "old", PASSKEY);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    assert_eq!(
+        unlock_error(&view, &visual).as_deref(),
+        Some("Askpass passkey was wrong"),
+        "the old passkey is refused"
+    );
+    close_app(window, view, visual, cx);
+
+    let (_window, view, mut visual) = relaunch_with_askpass(cx, &tools, "new", NEW_PASSKEY);
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
+}
+
+#[gpui::test]
+async fn the_chat_keeps_working_with_the_new_keys_after_the_passkey_changes(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) =
+        open_chatting(cx, &format!("{}/v1", server.uri()), encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    click(&mut visual, NEW_CHAT_SELECTOR);
+    fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+    submit_passkey_dialog(&view, &mut visual);
+    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+
+    send_message(&view, &mut visual, "After the change");
+
+    assert_eq!(chat_error(&view, &visual), None);
+    assert_eq!(
+        shown_messages(&view, &visual),
+        [
+            (Role::User, "After the change".to_owned()),
+            (Role::Assistant, "ok".to_owned())
+        ]
+    );
+    let id = open_id(&view, &visual).expect("a session is open");
+    drop(visual);
+    drop(view);
+    cx.update(|_| ());
+    let (db, _keys) =
+        adamantine_app::data_dir::unlock(&adamantine_config::data_dir(), passkey(NEW_PASSKEY))
+            .expect("the new passkey unlocks");
+    let stored = sessions_store::open_session(&db, &id).expect("the session opens");
+    assert_eq!(
+        stored.tree.nodes().len(),
+        2,
+        "both messages are stored under the new key"
+    );
+}
+
+#[gpui::test]
+async fn a_wrong_current_passkey_or_mismatched_confirmation_is_refused_in_the_dialog(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+
+    fill_passkey_dialog(
+        &view,
+        &mut visual,
+        "not the passkey",
+        NEW_PASSKEY,
+        NEW_PASSKEY,
+    );
+    submit_passkey_dialog(&view, &mut visual);
+    assert_eq!(
+        passkey_dialog_error(&view, &visual).as_deref(),
+        Some("the current passkey is wrong")
+    );
+    assert!(dialog_open(&mut visual), "the dialog stays open");
+    assert!(rendered(&mut visual, PASSKEY_DIALOG_ERROR_SELECTOR).is_some());
+
+    let form = passkey_form(&view, &visual);
+    for (handle, text) in [
+        (
+            form.read_with(&visual, |form, cx| form.current_focus(cx)),
+            PASSKEY,
+        ),
+        (
+            form.read_with(&visual, |form, cx| form.new_focus(cx)),
+            NEW_PASSKEY,
+        ),
+        (
+            form.read_with(&visual, |form, cx| form.confirmation_focus(cx)),
+            "different",
+        ),
+    ] {
+        visual.update(|window, cx| window.focus(&handle, cx));
+        type_into_focus(&mut visual, text);
+    }
+    click(&mut visual, CHANGE_PASSKEY_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        passkey_dialog_error(&view, visual).as_deref() == Some("The passkeys do not match")
+    });
+
+    assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
+    click(&mut visual, CANCEL_PASSKEY_SELECTOR);
+    assert!(!dialog_open(&mut visual), "cancel closes the dialog");
+    drop(visual);
+    drop(view);
+    cx.update(|_| ());
+    assert!(
+        adamantine_app::data_dir::unlock(&adamantine_config::data_dir(), passkey(PASSKEY)).is_ok(),
+        "the old passkey still unlocks"
+    );
+}
+
+#[gpui::test]
+async fn changing_the_passkey_forgets_the_remembered_device(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let (window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_remembering(&view, &mut visual);
+    assert!(remembered_entry_exists(&store));
+    assert!(saved_config().unlock.remember_device);
+    close_app(window, view, visual, cx);
+    let (_window, view, mut visual) = relaunch_with_store(cx, &store);
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+
+    fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+    submit_passkey_dialog(&view, &mut visual);
+
+    assert!(!remembered_entry_exists(&store));
+    assert!(!saved_config().unlock.remember_device);
+    let notice = view.read_with(&visual, |view, _| view.device_notice().cloned());
+    assert!(
+        notice.is_some_and(|notice| !notice.failed && notice.text.contains("passkey is changed")),
+        "the user is told"
+    );
+}
+
+#[gpui::test]
+async fn a_directory_without_a_passkey_says_it_is_not_encrypted(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+
+    submit(&mut visual, "/passkey");
+
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some("This data directory is not encrypted, so there is no passkey to change.")
+    );
+    assert!(!dialog_open(&mut visual));
+    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
 }

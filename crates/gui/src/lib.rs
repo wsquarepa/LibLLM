@@ -14,6 +14,7 @@ pub mod line_breaks;
 pub mod links;
 pub mod notice_bar;
 pub mod panes;
+pub mod passkey_dialog;
 pub mod role_pickers;
 pub mod screens;
 pub mod settings;

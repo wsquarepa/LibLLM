@@ -55,21 +55,34 @@ pub enum ScreenEvent {
 
 /// Why two passkey entries cannot be accepted as a new passkey.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PasskeyProblem {
+pub(crate) enum PasskeyProblem {
     Empty,
     Mismatch,
 }
 
 impl PasskeyProblem {
-    fn message(self) -> &'static str {
+    pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Empty => "Enter a passkey",
             Self::Mismatch => "The passkeys do not match",
         }
     }
+
+    /// The field that has to be corrected: the passkey itself when it is empty, otherwise the
+    /// confirmation.
+    pub(crate) fn field<'a>(
+        self,
+        passkey: &'a Entity<InputState>,
+        confirmation: &'a Entity<InputState>,
+    ) -> &'a Entity<InputState> {
+        match self {
+            Self::Empty => passkey,
+            Self::Mismatch => confirmation,
+        }
+    }
 }
 
-fn check_new_passkey(passkey: &str, confirmation: &str) -> Result<(), PasskeyProblem> {
+pub(crate) fn check_new_passkey(passkey: &str, confirmation: &str) -> Result<(), PasskeyProblem> {
     if passkey.is_empty() {
         Err(PasskeyProblem::Empty)
     } else if passkey != confirmation {
@@ -79,7 +92,7 @@ fn check_new_passkey(passkey: &str, confirmation: &str) -> Result<(), PasskeyPro
     }
 }
 
-fn passkey_input(
+pub(crate) fn passkey_input(
     placeholder: &'static str,
     window: &mut Window,
     cx: &mut Context<impl Sized + 'static>,
@@ -92,7 +105,7 @@ fn passkey_input(
 }
 
 /// Moves the typed passkey out of `input` into a zeroizing string and clears the field.
-fn take_text(
+pub(crate) fn take_text(
     input: &Entity<InputState>,
     window: &mut Window,
     cx: &mut gpui::App,
@@ -374,10 +387,7 @@ impl FirstRunScreen {
         let confirmation = Zeroizing::new(self.confirmation.read(cx).text().to_string());
         if let Err(problem) = check_new_passkey(&passkey, &confirmation) {
             self.error = Some(problem.message().into());
-            let field = match problem {
-                PasskeyProblem::Empty => &self.passkey,
-                PasskeyProblem::Mismatch => &self.confirmation,
-            };
+            let field = problem.field(&self.passkey, &self.confirmation);
             field.update(cx, |state, cx| state.focus(window, cx));
             cx.notify();
             return None;

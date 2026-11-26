@@ -12,8 +12,9 @@
 //! | `/character` | shows the inspector and focuses its character picker |
 //! | `/persona` | shows the inspector and focuses its persona picker |
 //! | `/config` | opens the settings |
+//! | `/passkey` | opens the change-passkey dialog |
 //! | `/quit` | closes the window |
-//! | everything else (`/system`, `/continue`, `/passkey`, `/chat`, `/note`, `/worldbook`, `/export`, `/macro`, `/next`, `/regex`, `/report`) | says it is not available yet |
+//! | everything else (`/system`, `/continue`, `/chat`, `/note`, `/worldbook`, `/export`, `/macro`, `/next`, `/regex`, `/report`) | says it is not available yet |
 //!
 //! `/continue` is in the last group because the chat operations cannot continue a stored reply.
 
@@ -27,6 +28,7 @@ pub enum Action {
     Character,
     Persona,
     Config,
+    Passkey,
     Quit,
 }
 
@@ -39,6 +41,7 @@ pub fn action_for(command: &CommandInfo) -> Option<Action> {
         "/character" => Some(Action::Character),
         "/persona" => Some(Action::Persona),
         "/config" => Some(Action::Config),
+        "/passkey" => Some(Action::Passkey),
         "/quit" => Some(Action::Quit),
         _ => None,
     }

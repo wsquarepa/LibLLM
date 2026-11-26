@@ -16,6 +16,12 @@ pub enum SessionStoreError {
     EmptyName,
     #[error("session not found: {id}")]
     NotFound { id: String },
+    #[error("character not found: {slug}")]
+    CharacterNotFound { slug: String },
+    #[error("persona not found: {slug}")]
+    PersonaNotFound { slug: String },
+    #[error("session {id} is a group chat, which one character would replace")]
+    GroupSession { id: String },
     #[error("session storage failed: {0}")]
     Storage(#[source] DbError),
 }
@@ -24,6 +30,8 @@ impl From<DbError> for SessionStoreError {
     fn from(error: DbError) -> Self {
         match error {
             DbError::SessionNotFound { id } => Self::NotFound { id },
+            DbError::CharacterNotFound { slug } => Self::CharacterNotFound { slug },
+            DbError::PersonaNotFound { slug } => Self::PersonaNotFound { slug },
             other => Self::Storage(other),
         }
     }

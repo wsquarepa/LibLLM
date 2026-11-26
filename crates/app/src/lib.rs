@@ -4,6 +4,7 @@
 
 pub mod askpass;
 pub mod build_info;
+pub mod characters;
 pub mod chat;
 pub mod config;
 pub mod data_dir;

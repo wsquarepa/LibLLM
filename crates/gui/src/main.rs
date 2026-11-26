@@ -4,8 +4,9 @@ use std::cell::Cell;
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use adamantine_core::config::Config;
+use adamantine_gui::launch::{self, Args};
 use adamantine_gui::startup;
+use clap::Parser as _;
 use tracing_subscriber::EnvFilter;
 
 const LOG_FILTER_ENV: &str = "ADAMANTINE_LOG";
@@ -22,18 +23,13 @@ fn init_tracing() -> Result<(), String> {
         .map_err(|error| format!("failed to initialise logging: {error}"))
 }
 
-fn load_config() -> Result<Config, String> {
-    adamantine_config::ensure_dirs().map_err(|error| error.to_string())?;
-    adamantine_config::load().map_err(|error| error.to_string())
-}
-
 fn main() -> ExitCode {
     if let Err(error) = init_tracing() {
         eprintln!("adamantine: {error}");
         return ExitCode::FAILURE;
     }
-    let config = match load_config() {
-        Ok(config) => config,
+    let launch = match launch::prepare_from_environment(&Args::parse()) {
+        Ok(launch) => launch,
         Err(error) => {
             eprintln!("adamantine: {error}");
             return ExitCode::FAILURE;
@@ -48,7 +44,7 @@ fn main() -> ExitCode {
             cx.quit();
             return;
         }
-        if let Err(error) = startup::open_main_window(cx, config) {
+        if let Err(error) = startup::open_main_window(cx, launch.config, launch.startup) {
             eprintln!("adamantine: failed to open the main window: {error:#}");
             launch_failed.set(true);
             cx.quit();

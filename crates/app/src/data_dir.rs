@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use adamantine_core::crypto::{self, CryptoError, KeySet, SALT_LEN};
 use adamantine_storage::DbError;
-use adamantine_storage::db::Database;
+pub use adamantine_storage::db::Database;
 use rusqlite::ErrorCode;
 use thiserror::Error;
 use zeroize::Zeroizing;

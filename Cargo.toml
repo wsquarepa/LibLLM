@@ -42,6 +42,7 @@ gpui-pre = "=0.3.14"
 gpui-pre-platform = "=0.3.14"
 hkdf = "0.13"
 infer = "0.19"
+interprocess = "2"
 lru = "0.18"
 minijinja = { version = "2", default-features = false, features = ["builtins", "serde", "fuel"] }
 pdf-extract = "0.10"

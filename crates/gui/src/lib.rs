@@ -4,7 +4,9 @@
 //! logic lives here.
 
 pub mod app_view;
+pub mod launch;
 pub mod panes;
+pub mod screens;
 pub mod settings;
 pub mod startup;
 pub mod theme;

@@ -6,12 +6,21 @@
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
+use std::time::Duration;
+
+use adamantine_app::data_dir::{DataDirState, open_data_dir, set_up_passkey, set_up_plaintext};
+use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::config::{Auth, Config, ThemeMode};
 use adamantine_gui::app_view::{
-    AppView, BackendState, ModelStatus, TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS,
+    AppView, BackendState, ModelStatus, Screen, TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS,
     ToggleInspector, ToggleSidebar,
 };
+use adamantine_gui::launch::{self, Startup};
 use adamantine_gui::panes::{CHAT_SELECTOR, INSPECTOR_SELECTOR, SIDEBAR_SELECTOR};
+use adamantine_gui::screens::{
+    ERROR_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_SELECTOR, ScreenEvent,
+    UNLOCK_ERROR_SELECTOR, UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE,
+};
 use adamantine_gui::startup::{APP_ID, WINDOW_TITLE, init, open_main_window, window_options};
 use adamantine_protocol::client::ApiClient;
 use gpui::{
@@ -33,10 +42,25 @@ fn isolated_data_dir() -> TempDir {
     dir
 }
 
+/// A start-up whose directory is plaintext, so the view goes straight to the layout.
+fn plaintext_startup() -> Startup {
+    let dir = adamantine_config::data_dir();
+    set_up_plaintext(&dir).expect("plaintext database is created");
+    Startup::Ready(open_data_dir(&dir).expect("data dir opens"))
+}
+
 fn open_app(cx: &mut TestAppContext, config: Config) -> (WindowHandle<Root>, Entity<AppView>) {
+    open_app_with(cx, config, plaintext_startup())
+}
+
+fn open_app_with(
+    cx: &mut TestAppContext,
+    config: Config,
+    startup: Startup,
+) -> (WindowHandle<Root>, Entity<AppView>) {
     cx.update(|cx| init(cx).expect("GUI initialises"));
     let window = cx
-        .update(|cx| open_main_window(cx, config))
+        .update(|cx| open_main_window(cx, config, startup))
         .expect("main window opens");
     let view = window
         .read_with(cx, |root: &Root, _| {
@@ -383,4 +407,261 @@ async fn a_config_file_broken_while_running_is_not_overwritten(cx: &mut TestAppC
         std::fs::read_to_string(adamantine_config::config_path()).expect("config.toml is readable"),
         broken
     );
+}
+
+const PASSKEY: &str = "correct horse battery staple";
+const WAIT_STEP: Duration = Duration::from_millis(5);
+const WAIT_STEPS: u32 = 2000;
+
+fn passkey(text: &str) -> zeroize::Zeroizing<String> {
+    zeroize::Zeroizing::new(text.to_owned())
+}
+
+fn open_visual_app_with(
+    cx: &mut TestAppContext,
+    startup: Startup,
+) -> (Entity<AppView>, VisualTestContext) {
+    let (window, view) = open_app_with(cx, Config::default(), startup);
+    let visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    (view, visual)
+}
+
+/// Key derivation and database work run on the GUI's tokio runtime, so their completion is
+/// awaited by polling with real sleeps while the test executor is allowed to park.
+fn wait_until(
+    visual: &mut VisualTestContext,
+    mut done: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    visual.executor().allow_parking();
+    for _ in 0..WAIT_STEPS {
+        visual.run_until_parked();
+        if done(visual) {
+            return;
+        }
+        std::thread::sleep(WAIT_STEP);
+    }
+    panic!("the view did not settle within {WAIT_STEPS} polls");
+}
+
+fn is_idle(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
+    !view.read_with(visual, |view, cx| view.is_busy(cx))
+}
+
+fn encrypted_dir_startup() -> Startup {
+    let dir = adamantine_config::data_dir();
+    set_up_passkey(&dir, passkey(PASSKEY)).expect("encrypted database is created");
+    Startup::Ready(open_data_dir(&dir).expect("data dir opens"))
+}
+
+fn first_run_startup() -> Startup {
+    Startup::Ready(open_data_dir(&adamantine_config::data_dir()).expect("data dir opens"))
+}
+
+fn unlock_screen(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Entity<adamantine_gui::screens::UnlockScreen> {
+    view.read_with(visual, |view, _| match view.screen() {
+        Screen::Unlock(screen) => screen.clone(),
+        _ => panic!("the unlock screen is not showing"),
+    })
+}
+
+fn first_run_screen(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Entity<adamantine_gui::screens::FirstRunScreen> {
+    view.read_with(visual, |view, _| match view.screen() {
+        Screen::FirstRun(screen) => screen.clone(),
+        _ => panic!("the first-run screen is not showing"),
+    })
+}
+
+fn showing_layout(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
+    view.read_with(visual, |view, _| matches!(view.screen(), Screen::Main))
+}
+
+#[gpui::test]
+async fn a_plaintext_directory_opens_straight_into_the_layout(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+
+    assert!(showing_layout(&view, &visual));
+    assert!(view.read_with(&visual, |view, _| view.database().is_some()));
+    assert!(view.read_with(&visual, |view, _| view.keys().is_none()));
+    assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn a_wrong_passkey_is_refused_inline_and_a_retry_unlocks(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
+    assert!(rendered(&mut visual, UNLOCK_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, CHAT_SELECTOR), None);
+    let screen = unlock_screen(&view, &visual);
+
+    visual.simulate_input("not the passkey");
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+
+    assert_eq!(
+        screen.read_with(&visual, |screen, _| screen.error().map(str::to_owned)),
+        Some(WRONG_PASSKEY_MESSAGE.to_owned())
+    );
+    assert!(rendered(&mut visual, UNLOCK_ERROR_SELECTOR).is_some());
+    assert!(!showing_layout(&view, &visual));
+    let focus = screen.read_with(&visual, |screen, cx| screen.passkey_focus(cx));
+    assert!(
+        visual.update(|window, _| focus.is_focused(window)),
+        "the passkey field keeps focus"
+    );
+
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+
+    assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
+    assert!(view.read_with(&visual, |view, _| view.database().is_some()));
+    assert_eq!(rendered(&mut visual, UNLOCK_SELECTOR), None);
+    assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn first_run_passkey_setup_creates_an_encrypted_directory_and_opens_the_layout(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, first_run_startup());
+    assert!(rendered(&mut visual, FIRST_RUN_SELECTOR).is_some());
+    let screen = first_run_screen(&view, &visual);
+
+    visual.simulate_input(PASSKEY);
+    let confirmation = screen.read_with(&visual, |screen, cx| screen.confirmation_focus(cx));
+    visual.update(|window, cx| confirmation.focus(window, cx));
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+
+    let dir = adamantine_config::data_dir();
+    assert!(dir.join(".salt").is_file());
+    assert!(dir.join("data.db").is_file());
+    assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
+    assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+    drop(visual);
+    drop(view);
+    assert_eq!(
+        adamantine_app::data_dir::classify(&dir).expect("directory is consistent"),
+        DataDirState::Encrypted
+    );
+}
+
+#[gpui::test]
+async fn first_run_refuses_mismatched_passkeys(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, first_run_startup());
+    let screen = first_run_screen(&view, &visual);
+
+    visual.simulate_input(PASSKEY);
+    let confirmation = screen.read_with(&visual, |screen, cx| screen.confirmation_focus(cx));
+    visual.update(|window, cx| confirmation.focus(window, cx));
+    visual.simulate_input("something else");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+
+    assert!(rendered(&mut visual, FIRST_RUN_ERROR_SELECTOR).is_some());
+    assert_eq!(
+        screen.read_with(&visual, |screen, _| screen.error().map(str::to_owned)),
+        Some("The passkeys do not match".to_owned())
+    );
+    assert!(!adamantine_config::data_dir().join(".salt").exists());
+    assert!(!showing_layout(&view, &visual));
+}
+
+#[gpui::test]
+async fn first_run_can_go_without_encryption(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, first_run_startup());
+    let screen = first_run_screen(&view, &visual);
+
+    screen.update(&mut visual, |_, cx| cx.emit(ScreenEvent::UsePlaintext));
+    visual.run_until_parked();
+
+    let dir = adamantine_config::data_dir();
+    assert!(showing_layout(&view, &visual));
+    assert!(dir.join("data.db").is_file());
+    assert!(!dir.join(".salt").exists());
+    assert!(view.read_with(&visual, |view, _| view.keys().is_none()));
+}
+
+#[gpui::test]
+async fn the_open_view_holds_the_writer_lock(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, _visual) = open_visual_app_with(cx, plaintext_startup());
+    let dir = adamantine_config::data_dir();
+
+    assert!(matches!(
+        WriterLock::acquire(&dir),
+        Err(WriterLockError::Held { pid: Some(pid), .. }) if pid == std::process::id()
+    ));
+}
+
+fn held_dir_startup(dir: &std::path::Path) -> (Startup, WriterLock) {
+    let holder = WriterLock::acquire(dir).expect("the holder takes the lock");
+    (launch::acquire(dir), holder)
+}
+
+#[gpui::test]
+async fn a_held_directory_shows_the_holder_and_a_retry_succeeds_once_released(
+    cx: &mut TestAppContext,
+) {
+    let data_dir = isolated_data_dir();
+    let (startup, holder) = held_dir_startup(data_dir.path());
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    assert!(rendered(&mut visual, ERROR_SELECTOR).is_some());
+    let screen = view.read_with(&visual, |view, _| match view.screen() {
+        Screen::Error(screen) => screen.clone(),
+        _ => panic!("the error screen is not showing"),
+    });
+    let (message, can_retry) = screen.read_with(&visual, |screen, _| {
+        (screen.message().to_owned(), screen.can_retry())
+    });
+    assert!(
+        message.contains(&format!("pid {}", std::process::id())),
+        "{message}"
+    );
+    assert!(can_retry);
+    screen.update(&mut visual, |_, cx| cx.emit(ScreenEvent::Retry));
+    visual.run_until_parked();
+    assert!(view.read_with(&visual, |view, _| matches!(view.screen(), Screen::Error(_))));
+
+    drop(holder);
+    let screen = view.read_with(&visual, |view, _| match view.screen() {
+        Screen::Error(screen) => screen.clone(),
+        _ => panic!("the error screen is not showing"),
+    });
+    screen.update(&mut visual, |_, cx| cx.emit(ScreenEvent::Retry));
+    visual.run_until_parked();
+
+    assert!(first_run_screen_is_showing(&view, &visual));
+}
+
+fn first_run_screen_is_showing(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
+    view.read_with(visual, |view, _| {
+        matches!(view.screen(), Screen::FirstRun(_))
+    })
+}
+
+#[gpui::test]
+async fn a_view_without_the_lock_does_not_write_the_config(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (startup, _holder) = held_dir_startup(data_dir.path());
+    let (window, _view) = open_app_with(cx, Config::default(), startup);
+
+    cx.simulate_window_resize(window.into(), size(px(1000.), px(700.)));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+
+    assert!(!adamantine_config::config_path().exists());
 }

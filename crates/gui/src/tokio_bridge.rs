@@ -35,6 +35,21 @@ pub fn init(cx: &mut App) -> Result<(), TokioBridgeError> {
     Ok(())
 }
 
+/// Runs the blocking `work` on the GUI's tokio runtime and returns a future for its output. For
+/// CPU-heavy or blocking application calls, such as passkey derivation, that must stay off the
+/// GPUI foreground. Same detach and panic behaviour as [`spawn`].
+pub fn spawn_blocking<F, T>(
+    cx: &App,
+    work: F,
+) -> impl Future<Output = Result<T, TokioBridgeError>> + use<F, T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let handle = cx.global::<TokioRuntime>().0.handle().spawn_blocking(work);
+    async move { handle.await.map_err(TokioBridgeError::Task) }
+}
+
 /// Spawns `future` on the GUI's tokio runtime and returns a future for its output.
 ///
 /// The returned future does not borrow `cx`. Dropping it detaches the spawned work rather than

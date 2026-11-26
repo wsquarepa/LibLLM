@@ -8,6 +8,7 @@ use gpui::{
 use gpui_component::Root;
 
 use crate::app_view::{self, AppView};
+use crate::launch::Startup;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 pub const WINDOW_TITLE: &str = "Adamantine Chat";
@@ -65,12 +66,16 @@ pub fn init(cx: &mut App) -> Result<(), TokioBridgeError> {
     tokio_bridge::init(cx)
 }
 
-/// Opens the main window for `config`. The toolkit requires its `Root` as the window's root
-/// view; the app's own view is the `Root`'s content.
-pub fn open_main_window(cx: &mut App, config: Config) -> gpui::Result<WindowHandle<Root>> {
+/// Opens the main window for `config`, showing the screen `startup` calls for. The toolkit
+/// requires its `Root` as the window's root view; the app's own view is the `Root`'s content.
+pub fn open_main_window(
+    cx: &mut App,
+    config: Config,
+    startup: Startup,
+) -> gpui::Result<WindowHandle<Root>> {
     let options = window_options(&config.window, cx);
     cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| AppView::new(config, window, cx));
+        let view = cx.new(|cx| AppView::new(config, startup, window, cx));
         cx.new(|cx| Root::new(view, window, cx))
     })
 }

@@ -16,6 +16,7 @@ pub struct Settings {
     window: WindowConfig,
     appearance: AppearanceConfig,
     dirty: bool,
+    writes_allowed: bool,
 }
 
 impl Settings {
@@ -24,7 +25,15 @@ impl Settings {
             window: config.window,
             appearance: config.appearance,
             dirty: false,
+            writes_allowed: false,
         }
+    }
+
+    /// Lets `flush` write. Only the process that holds the data directory's writer lock may
+    /// write its `config.toml`, so this starts off and is turned on once the lock is held. Edits
+    /// made before then stay pending and are written by the first flush after.
+    pub fn allow_writes(&mut self) {
+        self.writes_allowed = true;
     }
 
     pub fn window(&self) -> &WindowConfig {
@@ -55,7 +64,7 @@ impl Settings {
     /// Writes the pending edits. A failure is logged, not raised: losing a window position must
     /// not take the app down. The edits stay pending, so the next flush retries them.
     pub fn flush(&mut self) {
-        if !self.dirty {
+        if !self.dirty || !self.writes_allowed {
             return;
         }
         match self.write() {

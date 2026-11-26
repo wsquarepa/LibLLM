@@ -1,15 +1,20 @@
-//! The root view: the three-pane layout, its persisted state, and the connection to the
-//! application crate's backend probes.
+//! The root view: the screens that open the data directory, then the three-pane layout, its
+//! persisted state, and the connection to the application crate's backend probes.
 
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use adamantine_app::data_dir::{
+    self, DataDirError, DataDirState, Database, OpenedDataDir, UnlockError,
+};
 use adamantine_app::probes::{self, StartupEvent};
+use adamantine_app::unlock::KeySet;
 use adamantine_core::config::{Config, ThemeMode};
 use adamantine_protocol::client::ApiClient;
 use gpui::{
-    App, Context, Entity, FocusHandle, IntoElement, KeyBinding, Pixels, Render, Subscription, Task,
-    Window, WindowBounds, actions, div, prelude::*, px,
+    AnyElement, App, Context, Entity, FocusHandle, IntoElement, KeyBinding, Pixels, Render,
+    Subscription, Task, Window, WindowBounds, actions, div, prelude::*, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::resizable::{
@@ -17,7 +22,11 @@ use gpui_component::resizable::{
 };
 use tokio::sync::mpsc;
 
+use crate::launch::{self, Failure, Startup};
 use crate::panes::{ChatPane, InspectorPane, SidebarPane};
+use crate::screens::{
+    ErrorScreen, FirstRunScreen, ScreenEvent, UnlockScreen, WRONG_PASSKEY_MESSAGE,
+};
 use crate::settings::Settings;
 use crate::theme;
 use crate::tokio_bridge;
@@ -75,7 +84,27 @@ pub struct BackendState {
     pub context_size: Option<usize>,
 }
 
+/// What the window shows. The first three come before the layout and need the user.
+pub enum Screen {
+    FirstRun(Entity<FirstRunScreen>),
+    Unlock(Entity<UnlockScreen>),
+    Error(Entity<ErrorScreen>),
+    Main,
+}
+
+/// The directory this process has open: its writer lock, and once past the unlock screen, the
+/// database and (for an encrypted directory) the keys. The lock is held as long as this lives.
+#[derive(Default)]
+struct Session {
+    directory: Option<OpenedDataDir>,
+    database: Option<Database>,
+    keys: Option<KeySet>,
+}
+
 pub struct AppView {
+    screen: Screen,
+    session: Session,
+    retry_dir: Option<PathBuf>,
     backend: BackendState,
     settings: Settings,
     focus_handle: FocusHandle,
@@ -85,10 +114,16 @@ pub struct AppView {
     inspector: Entity<InspectorPane>,
     pending_geometry_save: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+    _screen_subscription: Option<Subscription>,
 }
 
 impl AppView {
-    pub fn new(config: Config, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        config: Config,
+        startup: Startup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let panes = cx.new(|_| ResizableState::default());
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -114,7 +149,10 @@ impl AppView {
         theme::apply(config.appearance.theme_mode, window, cx);
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
-        Self {
+        let mut view = Self {
+            screen: Screen::Main,
+            session: Session::default(),
+            retry_dir: None,
             backend: BackendState::default(),
             settings: Settings::new(config),
             focus_handle,
@@ -124,6 +162,224 @@ impl AppView {
             inspector: cx.new(|_| InspectorPane),
             pending_geometry_save: None,
             _subscriptions: subscriptions,
+            _screen_subscription: None,
+        };
+        view.start(startup, window, cx);
+        view
+    }
+
+    pub fn screen(&self) -> &Screen {
+        &self.screen
+    }
+
+    /// The open database, once the directory is unlocked or was plaintext.
+    pub fn database(&self) -> Option<&Database> {
+        self.session.database.as_ref()
+    }
+
+    /// The keys of an unlocked encrypted directory.
+    pub fn keys(&self) -> Option<&KeySet> {
+        self.session.keys.as_ref()
+    }
+
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.session.directory.as_ref().map(OpenedDataDir::path)
+    }
+
+    fn start(&mut self, startup: Startup, window: &mut Window, cx: &mut Context<Self>) {
+        match startup {
+            Startup::Ready(directory) => self.begin(directory, window, cx),
+            Startup::Failed(failure) => self.show_failure(failure, window, cx),
+        }
+    }
+
+    /// Takes the opened directory and shows the screen its kind calls for. A plaintext directory
+    /// goes straight to the layout.
+    fn begin(&mut self, directory: OpenedDataDir, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.allow_writes();
+        self.settings.flush();
+        let state = directory.state();
+        let path = directory.path().to_path_buf();
+        self.session.directory = Some(directory);
+        match state {
+            DataDirState::FirstRun => {
+                let screen = cx.new(|cx| FirstRunScreen::new(window, cx));
+                self._screen_subscription = Some(cx.subscribe_in(
+                    &screen,
+                    window,
+                    |view, screen, event: &ScreenEvent, window, cx| {
+                        view.first_run_event(screen, *event, window, cx);
+                    },
+                ));
+                self.screen = Screen::FirstRun(screen);
+            }
+            DataDirState::Encrypted => {
+                let screen = cx.new(|cx| UnlockScreen::new(window, cx));
+                self._screen_subscription = Some(cx.subscribe_in(
+                    &screen,
+                    window,
+                    |view, screen, event: &ScreenEvent, window, cx| {
+                        if *event == ScreenEvent::Unlock {
+                            view.submit_unlock(screen, window, cx);
+                        }
+                    },
+                ));
+                self.screen = Screen::Unlock(screen);
+            }
+            DataDirState::Plaintext => match data_dir::open_plaintext(&path) {
+                Ok(database) => self.show_layout(database, None, window, cx),
+                Err(error) => self.show_failure(Failure::fatal(error.to_string()), window, cx),
+            },
+        }
+        cx.notify();
+    }
+
+    fn show_failure(&mut self, failure: Failure, window: &mut Window, cx: &mut Context<Self>) {
+        let can_retry = failure.retry_dir.is_some();
+        self.retry_dir = failure.retry_dir;
+        let screen = cx.new(|_| ErrorScreen::new(failure.message, can_retry));
+        self._screen_subscription = Some(cx.subscribe_in(
+            &screen,
+            window,
+            |view, _, event: &ScreenEvent, window, cx| {
+                if *event == ScreenEvent::Retry {
+                    view.retry(window, cx);
+                }
+            },
+        ));
+        self.screen = Screen::Error(screen);
+        cx.notify();
+    }
+
+    fn show_layout(
+        &mut self,
+        database: Database,
+        keys: Option<KeySet>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.session.database = Some(database);
+        self.session.keys = keys;
+        self._screen_subscription = None;
+        self.screen = Screen::Main;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// Tries to take the data directory again after a failure the user can wait out.
+    fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dir) = self.retry_dir.clone() {
+            let startup = launch::acquire(&dir);
+            self.start(startup, window, cx);
+        }
+    }
+
+    fn submit_unlock(
+        &mut self,
+        screen: &Entity<UnlockScreen>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.data_dir().map(Path::to_path_buf) else {
+            return;
+        };
+        let passkey = screen.update(cx, |screen, cx| screen.take_passkey(window, cx));
+        let work = tokio_bridge::spawn_blocking(cx, move || data_dir::unlock(&path, passkey));
+        let screen = screen.downgrade();
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = match work.await {
+                Ok(result) => result.map_err(|error| match error {
+                    UnlockError::WrongPasskey => WRONG_PASSKEY_MESSAGE.to_owned(),
+                    other => other.to_string(),
+                }),
+                Err(error) => Err(error.to_string()),
+            };
+            this.update_in(cx, |view, window, cx| match outcome {
+                Ok((database, keys)) => view.show_layout(database, Some(keys), window, cx),
+                Err(message) => {
+                    screen
+                        .update(cx, |screen, cx| screen.fail(message, window, cx))
+                        .ok();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn first_run_event(
+        &mut self,
+        screen: &Entity<FirstRunScreen>,
+        event: ScreenEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ScreenEvent::SetPasskey => self.submit_new_passkey(screen, window, cx),
+            ScreenEvent::UsePlaintext => self.use_plaintext(screen, window, cx),
+            ScreenEvent::Unlock | ScreenEvent::Retry => {}
+        }
+    }
+
+    fn submit_new_passkey(
+        &mut self,
+        screen: &Entity<FirstRunScreen>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.data_dir().map(Path::to_path_buf) else {
+            return;
+        };
+        let Some(passkey) = screen.update(cx, |screen, cx| screen.take_new_passkey(window, cx))
+        else {
+            return;
+        };
+        let work =
+            tokio_bridge::spawn_blocking(cx, move || data_dir::set_up_passkey(&path, passkey));
+        let screen = screen.downgrade();
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = match work.await {
+                Ok(result) => result.map_err(|error: DataDirError| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            this.update_in(cx, |view, window, cx| match outcome {
+                Ok((database, keys)) => view.show_layout(database, Some(keys), window, cx),
+                Err(message) => {
+                    screen
+                        .update(cx, |screen, cx| screen.fail(message, window, cx))
+                        .ok();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Creating an empty plaintext database does no key derivation, so it runs inline.
+    fn use_plaintext(
+        &mut self,
+        screen: &Entity<FirstRunScreen>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.data_dir().map(Path::to_path_buf) else {
+            return;
+        };
+        screen.update(cx, |screen, cx| screen.begin_plaintext(cx));
+        match data_dir::set_up_plaintext(&path) {
+            Ok(database) => self.show_layout(database, None, window, cx),
+            Err(error) => screen.update(cx, |screen, cx| {
+                screen.fail(error.to_string(), window, cx);
+            }),
+        }
+    }
+
+    /// Whether a passkey is being derived or a database created.
+    pub fn is_busy(&self, cx: &App) -> bool {
+        match &self.screen {
+            Screen::FirstRun(screen) => screen.read(cx).is_busy(),
+            Screen::Unlock(screen) => screen.read(cx).is_busy(),
+            Screen::Error(_) | Screen::Main => false,
         }
     }
 
@@ -158,6 +414,9 @@ impl AppView {
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.screen, Screen::Main) {
+            return;
+        }
         self.settings
             .edit_window(|window| window.sidebar_collapsed = !window.sidebar_collapsed);
         self.settings.flush();
@@ -165,6 +424,9 @@ impl AppView {
     }
 
     pub fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.screen, Screen::Main) {
+            return;
+        }
         self.settings
             .edit_window(|window| window.inspector_collapsed = !window.inspector_collapsed);
         self.settings.flush();
@@ -264,8 +526,8 @@ impl AppView {
     }
 }
 
-impl Render for AppView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl AppView {
+    fn render_layout(&self) -> AnyElement {
         let layout = self.settings.window();
         let sidebar = resizable_panel()
             .size(px(layout.sidebar_width))
@@ -282,6 +544,23 @@ impl Render for AppView {
             .fixed()
             .visible(!layout.inspector_collapsed)
             .child(self.inspector.clone());
+        h_resizable("main-panes")
+            .with_state(&self.panes)
+            .child(sidebar)
+            .child(chat)
+            .child(inspector)
+            .into_any_element()
+    }
+}
+
+impl Render for AppView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = match &self.screen {
+            Screen::FirstRun(screen) => screen.clone().into_any_element(),
+            Screen::Unlock(screen) => screen.clone().into_any_element(),
+            Screen::Error(screen) => screen.clone().into_any_element(),
+            Screen::Main => self.render_layout(),
+        };
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -290,12 +569,6 @@ impl Render for AppView {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(
-                h_resizable("main-panes")
-                    .with_state(&self.panes)
-                    .child(sidebar)
-                    .child(chat)
-                    .child(inspector),
-            )
+            .child(content)
     }
 }

@@ -85,6 +85,32 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     })
 }
 
+/// The schema version stamped in `conn`, 0 for a database no migration has run on. Reads only.
+pub fn schema_version(conn: &Connection) -> Result<i64> {
+    let has_table: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|source| DbError::Query {
+            context: "failed to look for the schema_version table".to_owned(),
+            source,
+        })?;
+    if !has_table {
+        return Ok(0);
+    }
+    conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(|source| DbError::Query {
+        context: "failed to read schema version".to_owned(),
+        source,
+    })
+}
+
 fn stamp_version(conn: &Connection, version: i64) -> Result<()> {
     conn.execute(
         "INSERT INTO schema_version (version) VALUES (?1)",
@@ -669,6 +695,51 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].display_name, "Aria");
         assert_eq!(listed[0].character.as_deref(), Some("aria"));
+    }
+
+    #[test]
+    fn opening_an_older_schema_for_reading_refuses_and_leaves_it_unmigrated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.db");
+        run_migrations_through(&Connection::open(&path).unwrap(), 11);
+
+        let error = crate::db::Database::open_for_reading(&path, None)
+            .err()
+            .expect("an older schema is refused");
+
+        assert!(
+            matches!(
+                error,
+                crate::error::DbError::SchemaOutdated {
+                    found: 11,
+                    current: CURRENT_VERSION,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert!(
+            error.to_string().contains("run any writing admc command"),
+            "{error}"
+        );
+        let version: i64 = Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(version, 11, "reading must not migrate");
+    }
+
+    #[test]
+    fn opening_a_current_schema_for_reading_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.db");
+        drop(crate::db::Database::open(&path, None).unwrap());
+
+        let db = crate::db::Database::open_for_reading(&path, None).expect("current schema opens");
+
+        assert!(db.list_sessions().unwrap().is_empty());
     }
 
     /// Applies and stamps migrations 1 through `version`, as an older build would have left them.

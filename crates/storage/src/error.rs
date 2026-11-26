@@ -1,5 +1,7 @@
 //! Typed error type for the storage layer.
 
+use std::path::PathBuf;
+
 /// All errors produced by the storage layer.
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -50,6 +52,18 @@ pub enum DbError {
     /// System time is before the Unix epoch (should never happen on any reasonable system).
     #[error("system time before Unix epoch")]
     SystemTimeBeforeEpoch,
+
+    /// A database opened for reading has an older schema than this build, and only a writer, which
+    /// holds the data directory's lock, may migrate it.
+    #[error(
+        "the database {} has schema version {found}, older than this build's {current}; run any writing admc command or open the desktop app once to upgrade it",
+        path.display()
+    )]
+    SchemaOutdated {
+        path: PathBuf,
+        found: i64,
+        current: i64,
+    },
 
     /// A file I/O operation failed (e.g. chmod, WAL sidecar permissions).
     #[error("{context}: {source}")]

@@ -80,6 +80,65 @@ fn query_slug_name_pairs(
         .map_err(DbError::Sqlite)
 }
 
+/// Opens the connection at `path` with the key, WAL journaling, owner-only file permissions and
+/// foreign keys that every database handle uses. The schema is left as it is.
+fn connect(path: &Path, key: Option<&DerivedKey>) -> Result<Connection> {
+    let conn = Connection::open(path).map_err(|source| DbError::Query {
+        context: format!("failed to open database: {}", path.display()),
+        source,
+    })?;
+
+    adamantine_core::crypto::chmod_0600(path).map_err(|source| DbError::Io {
+        context: format!("failed to restrict permissions: {}", path.display()),
+        source,
+    })?;
+
+    if let Some(key) = key {
+        conn.execute_batch(&key.key_pragma())
+            .map_err(|source| DbError::Query {
+                context: "failed to set database encryption key".to_owned(),
+                source,
+            })?;
+    }
+
+    conn.execute_batch("PRAGMA journal_mode = WAL;")
+        .map_err(|source| DbError::Query {
+            context: "failed to enable WAL mode".to_owned(),
+            source,
+        })?;
+
+    let path_wal = {
+        let mut s = path.as_os_str().to_owned();
+        s.push("-wal");
+        std::path::PathBuf::from(s)
+    };
+    let path_shm = {
+        let mut s = path.as_os_str().to_owned();
+        s.push("-shm");
+        std::path::PathBuf::from(s)
+    };
+    if path_wal.exists() {
+        adamantine_core::crypto::chmod_0600(&path_wal).map_err(|source| DbError::Io {
+            context: format!("failed to restrict permissions: {}", path_wal.display()),
+            source,
+        })?;
+    }
+    if path_shm.exists() {
+        adamantine_core::crypto::chmod_0600(&path_shm).map_err(|source| DbError::Io {
+            context: format!("failed to restrict permissions: {}", path_shm.display()),
+            source,
+        })?;
+    }
+
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(|source| DbError::Query {
+            context: "failed to enable foreign keys".to_owned(),
+            source,
+        })?;
+
+    Ok(conn)
+}
+
 /// Result set returned by `Database::execute_query`.
 pub struct QueryRows {
     pub headers: Vec<String>,
@@ -92,6 +151,8 @@ pub struct Database {
 }
 
 impl Database {
+    /// Opens the database at `path`, creating it when missing, and migrates its schema to
+    /// [`CURRENT_VERSION`]. Only a writer, which holds the data directory's lock, may call this.
     pub fn open(path: &Path, key: Option<&DerivedKey>) -> Result<Self> {
         suppress_sqlcipher_log();
         let encrypted = key.is_some();
@@ -102,69 +163,35 @@ impl Database {
             path = path_str.as_str(),
             encrypted = encrypted
             ; {
-                let conn = Connection::open(path)
-                    .map_err(|source| DbError::Query {
-                        context: format!("failed to open database: {}", path.display()),
-                        source,
-                    })?;
-
-                adamantine_core::crypto::chmod_0600(path)
-                    .map_err(|source| DbError::Io {
-                        context: format!("failed to restrict permissions: {}", path.display()),
-                        source,
-                    })?;
-
-                if let Some(key) = key {
-                    conn.execute_batch(&key.key_pragma())
-                        .map_err(|source| DbError::Query {
-                            context: "failed to set database encryption key".to_owned(),
-                            source,
-                        })?;
-                }
-
-                conn.execute_batch("PRAGMA journal_mode = WAL;")
-                    .map_err(|source| DbError::Query {
-                        context: "failed to enable WAL mode".to_owned(),
-                        source,
-                    })?;
-
-                let path_wal = {
-                    let mut s = path.as_os_str().to_owned();
-                    s.push("-wal");
-                    std::path::PathBuf::from(s)
-                };
-                let path_shm = {
-                    let mut s = path.as_os_str().to_owned();
-                    s.push("-shm");
-                    std::path::PathBuf::from(s)
-                };
-                if path_wal.exists() {
-                    adamantine_core::crypto::chmod_0600(&path_wal).map_err(|source| DbError::Io {
-                        context: format!(
-                            "failed to restrict permissions: {}",
-                            path_wal.display()
-                        ),
-                        source,
-                    })?;
-                }
-                if path_shm.exists() {
-                    adamantine_core::crypto::chmod_0600(&path_shm).map_err(|source| DbError::Io {
-                        context: format!(
-                            "failed to restrict permissions: {}",
-                            path_shm.display()
-                        ),
-                        source,
-                    })?;
-                }
-
-                conn.execute_batch("PRAGMA foreign_keys = ON;")
-                    .map_err(|source| DbError::Query {
-                        context: "failed to enable foreign keys".to_owned(),
-                        source,
-                    })?;
-
+                let conn = connect(path, key)?;
                 migrations::run_migrations(&conn)?;
+                Ok(Self { conn })
+            }
+        )
+    }
 
+    /// Opens the database at `path` for a command that holds no writer lock, which must not
+    /// migrate: the schema is never changed. Errors with [`DbError::SchemaOutdated`] when the
+    /// schema is older than [`CURRENT_VERSION`], plus the errors of [`Database::open`].
+    pub fn open_for_reading(path: &Path, key: Option<&DerivedKey>) -> Result<Self> {
+        suppress_sqlcipher_log();
+        let encrypted = key.is_some();
+        let path_str = path.display().to_string();
+        adamantine_core::timed_result!(
+            tracing::Level::INFO,
+            "db.open_for_reading",
+            path = path_str.as_str(),
+            encrypted = encrypted
+            ; {
+                let conn = connect(path, key)?;
+                let found = migrations::schema_version(&conn)?;
+                if found < CURRENT_VERSION {
+                    return Err(DbError::SchemaOutdated {
+                        path: path.to_path_buf(),
+                        found,
+                        current: CURRENT_VERSION,
+                    });
+                }
                 Ok(Self { conn })
             }
         )

@@ -1,16 +1,28 @@
 use adamantine_app::writer_lock::WriterLockError;
+use adamantine_cli::cli::db::exit;
+use adamantine_storage::DbError;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let result = adamantine_cli::app::run().await;
-    if let Err(error) = &result
-        && matches!(
+    if let Err(error) = &result {
+        let code = if matches!(
             error.downcast_ref::<WriterLockError>(),
             Some(WriterLockError::Held { .. })
-        )
-    {
-        eprintln!("{error}");
-        std::process::exit(adamantine_cli::cli::db::exit::WRITER_LOCK);
+        ) {
+            Some(exit::WRITER_LOCK)
+        } else if matches!(
+            error.downcast_ref::<DbError>(),
+            Some(DbError::SchemaOutdated { .. })
+        ) {
+            Some(exit::SCHEMA_OUTDATED)
+        } else {
+            None
+        };
+        if let Some(code) = code {
+            eprintln!("{error}");
+            std::process::exit(code);
+        }
     }
     result
 }

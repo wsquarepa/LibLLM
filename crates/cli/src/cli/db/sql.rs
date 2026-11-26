@@ -25,7 +25,13 @@ pub fn run(ctx: &DbContext, write: bool, format: &str, query: &str) -> Result<()
     let format = Format::parse(format)
         .with_context(|| format!("unknown format: {format} (expected: table, pipe, csv, json)"))?;
 
-    let db = Database::open(&ctx.db_path, ctx.keys.as_ref().map(|keys| keys.db_key()))?;
+    let key = ctx.keys.as_ref().map(|keys| keys.db_key());
+    // Only --write holds the writer lock, which migrating the schema needs.
+    let db = if write {
+        Database::open(&ctx.db_path, key)?
+    } else {
+        Database::open_for_reading(&ctx.db_path, key)?
+    };
     if !write {
         db.execute_batch("PRAGMA query_only = ON;")
             .context("failed to engage query_only mode")?;

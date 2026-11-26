@@ -78,6 +78,10 @@ Wait for that process to finish or stop it before retrying. Read-only commands s
 
 The lock is held on the empty file `<data_dir>/.lock`; its holder's pid is published atomically in `<data_dir>/.lock.pid`. Do not delete `.lock`: removing it can let two writers use different lock files. The OS releases the lock when a process exits, so a stale pid in the sidecar does not block a new writer.
 
+## Database Schema Is Older Than This Build
+
+A read-only command (`search`, `db sql`, `db shell` and `db dump` without `--write`) exits with code `5` when the database was last written by an older build. Read-only commands hold no writer lock, so they never upgrade the schema. Run any writing `admc` command (for example `admc -d <dir> -m "hi"` or `admc import`) or open the desktop app once, then retry.
+
 ## Update Problems
 
 Check the installed version:

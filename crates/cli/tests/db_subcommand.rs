@@ -54,6 +54,64 @@ fn import_rejects_schema_version_mismatch() {
     );
 }
 
+/// Rewinds the unencrypted database at `db_path` to schema v11, as a 3.x build left it.
+fn rewind_to_schema_v11(db_path: &std::path::Path) {
+    drop(Database::open(db_path, None).expect("database is created"));
+    rusqlite::Connection::open(db_path)
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM schema_version WHERE version = 12; \
+             ALTER TABLE sessions DROP COLUMN custom_name;",
+        )
+        .unwrap();
+}
+
+fn schema_version(db_path: &std::path::Path) -> i64 {
+    rusqlite::Connection::open(db_path)
+        .unwrap()
+        .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+#[test]
+fn read_only_commands_refuse_an_older_schema_and_leave_it_unmigrated() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path();
+    let db_path = data_dir.join("data.db");
+    rewind_to_schema_v11(&db_path);
+    let dump_path = dir.path().join("copy.db");
+    let commands: [&[&str]; 4] = [
+        &["search", "alice"],
+        &["db", "sql", "SELECT 1;"],
+        &["db", "dump", "--yes", dump_path.to_str().unwrap()],
+        &["db", "shell"],
+    ];
+
+    for command in commands {
+        let output = Command::new(client_bin())
+            .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt"])
+            .args(command)
+            .stdin(Stdio::null())
+            .output()
+            .expect("spawn client");
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(5), "{command:?}: {stderr}");
+        assert!(
+            stderr.contains("run any writing admc command or open the desktop app"),
+            "{command:?}: {stderr}"
+        );
+        assert_eq!(
+            schema_version(&db_path),
+            11,
+            "{command:?} migrated the schema"
+        );
+    }
+    assert!(!dump_path.exists());
+}
+
 #[test]
 fn import_round_trip_unencrypted() {
     let dir = common::temp_dir();

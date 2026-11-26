@@ -25,7 +25,8 @@ pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
     }
 
     let result = (|| -> Result<()> {
-        let db = Database::open(&ctx.db_path, ctx.keys.as_ref().map(|keys| keys.db_key()))?;
+        let db =
+            Database::open_for_reading(&ctx.db_path, ctx.keys.as_ref().map(|keys| keys.db_key()))?;
         let tmp_str = tmp_path.to_str().context(
             "tmp path contains non-UTF-8 bytes; SQLCipher ATTACH requires a valid string path",
         )?;

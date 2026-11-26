@@ -56,7 +56,7 @@ fn open_db(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Database> 
         Some(key)
     };
 
-    let db = Database::open(&db_path, key.as_ref().map(|keys| keys.db_key()))?;
+    let db = Database::open_for_reading(&db_path, key.as_ref().map(|keys| keys.db_key()))?;
     db.execute_batch("PRAGMA query_only = ON;")
         .context("failed to engage query_only mode")?;
     Ok(db)

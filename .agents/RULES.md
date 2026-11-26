@@ -8,7 +8,7 @@ Adamantine Chat is a Rust CLI chat client for the llama.cpp completions API, org
 
 ## Build and Test
 
-`cargo xtask ci` is the one command for the full verification suite. It runs, in order and stopping at the first failure: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo doc --workspace --no-deps`. CI runs the same checks on every push and PR.
+`cargo xtask ci` is the one command for the full verification suite. It runs, in order and stopping at the first failure: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo doc --workspace --no-deps`. CI runs the same suite on Linux (with GPUI's system libraries installed) for every push and PR to `nextgen` and `master`, plus release-mode builds of both binaries on macOS and Windows.
 
 Every step is teed live to your terminal and to a single timestamped log (`<tempdir>/adamantine-ci-<date>-<time>-<rand>.log`). The path is printed at the start (`xtask ci: logging to …`) and again on success. Re-running the suite just to see its output burns 1-to-5 minutes of CPU; re-read that log instead.
 

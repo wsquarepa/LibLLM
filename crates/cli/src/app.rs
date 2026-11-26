@@ -187,17 +187,6 @@ pub async fn run() -> anyhow::Result<()> {
         return edit::handle_edit_command(kind, name, &db);
     }
 
-    let keys = if args.no_encrypt {
-        drop(passkey);
-        None
-    } else {
-        passkey
-            .map(|passkey| {
-                validation::resolve_derived_key(&libllm_config::data_dir(), Some(passkey))
-            })
-            .transpose()?
-    };
-
     let cfg = {
         let _span = tracing::info_span!("startup.phase", phase = "config_load").entered();
         libllm_config::load()
@@ -242,11 +231,11 @@ pub async fn run() -> anyhow::Result<()> {
         .with_overrides(&cfg.sampling)
         .with_overrides(&args.sampling_overrides());
 
-    let (mut session, mut save_mode, mut db) = libllm_core::timed_result!(
+    let (mut session, mut save_mode, mut db, keys) = libllm_core::timed_result!(
         tracing::Level::INFO,
         "startup.phase",
         phase = "resolve_session" ;
-        { resolve_session(&args, keys.as_ref()) }
+        { resolve_session(&args, passkey) }
     )?;
 
     session.template = Some(instruct_preset.name.clone());
@@ -528,11 +517,11 @@ fn infer_run_mode(args: &Args) -> &'static str {
     }
 }
 
-type ResolvedSession = (session::Session, SaveMode, Option<Database>);
+type ResolvedSession = (session::Session, SaveMode, Option<Database>, Option<KeySet>);
 
-fn resolve_session(args: &Args, keys: Option<&KeySet>) -> Result<ResolvedSession> {
+fn resolve_session(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<ResolvedSession> {
     if args.message.is_some() && args.data.is_none() {
-        return Ok((session::Session::default(), SaveMode::None, None));
+        return Ok((session::Session::default(), SaveMode::None, None, None));
     }
 
     let data_dir = libllm_config::data_dir();
@@ -549,16 +538,23 @@ fn resolve_session(args: &Args, keys: Option<&KeySet>) -> Result<ResolvedSession
         let id = session::generate_session_id();
         if let Some(ref uuid) = args.continue_session {
             let session = db.load_session(uuid)?;
-            return Ok((session, SaveMode::Database { id: uuid.clone() }, Some(db)));
+            return Ok((
+                session,
+                SaveMode::Database { id: uuid.clone() },
+                Some(db),
+                None,
+            ));
         }
         return Ok((
             session::Session::default(),
             SaveMode::Database { id },
             Some(db),
+            None,
         ));
     }
 
-    if let Some(keys) = keys {
+    if let Some(passkey) = passkey {
+        let keys = validation::resolve_derived_key(&data_dir, Some(passkey))?;
         let db = Database::open(&db_path, Some(keys.db_key()))
             .context("Wrong passkey (or corrupt database).")?;
         db.ensure_builtin_prompts()?;
@@ -570,12 +566,18 @@ fn resolve_session(args: &Args, keys: Option<&KeySet>) -> Result<ResolvedSession
         let id = session::generate_session_id();
         if let Some(ref uuid) = args.continue_session {
             let session = db.load_session(uuid)?;
-            return Ok((session, SaveMode::Database { id: uuid.clone() }, Some(db)));
+            return Ok((
+                session,
+                SaveMode::Database { id: uuid.clone() },
+                Some(db),
+                Some(keys),
+            ));
         }
         return Ok((
             session::Session::default(),
             SaveMode::Database { id },
             Some(db),
+            Some(keys),
         ));
     }
 
@@ -583,6 +585,7 @@ fn resolve_session(args: &Args, keys: Option<&KeySet>) -> Result<ResolvedSession
     Ok((
         session::Session::default(),
         SaveMode::PendingPasskey { id },
+        None,
         None,
     ))
 }
@@ -706,6 +709,76 @@ fn debug_trigger_destroy_all() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    fn check_ephemeral_default_directory(test_name: &str, with_plaintext_database: bool) {
+        if std::env::var_os("LIBLLM_TEST_EPHEMERAL_CHILD").is_some() {
+            let args = Args::parse_from(["libllm", "-m", "hi"]);
+            let (_, save_mode, db, keys) =
+                resolve_session(&args, Some(Zeroizing::new("unused-test-passkey".into())))
+                    .expect("ephemeral session must not attempt salt handling");
+            assert!(matches!(save_mode, SaveMode::None));
+            assert!(db.is_none());
+            assert!(keys.is_none());
+            return;
+        }
+        let sandbox = tempfile::tempdir().unwrap();
+        let data_dir = sandbox.path().join("libllm");
+        std::fs::create_dir(&data_dir).unwrap();
+        let db_path = data_dir.join("data.db");
+        let before = if with_plaintext_database {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch("CREATE TABLE existing (value TEXT);")
+                .unwrap();
+            drop(conn);
+            Some(std::fs::read(&db_path).unwrap())
+        } else {
+            None
+        };
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name])
+            .env("LIBLLM_TEST_EPHEMERAL_CHILD", "1")
+            .env("XDG_DATA_HOME", sandbox.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stdout: {} stderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+            "subprocess did not execute the selected regression test"
+        );
+        assert!(
+            !data_dir.join(".salt").exists(),
+            "ephemeral session created a salt in the default data directory"
+        );
+        if let Some(before) = before {
+            assert_eq!(std::fs::read(db_path).unwrap(), before);
+        } else {
+            assert!(!db_path.exists());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ephemeral_session_with_passkey_leaves_empty_default_directory_without_salt() {
+        check_ephemeral_default_directory(
+            "app::tests::ephemeral_session_with_passkey_leaves_empty_default_directory_without_salt",
+            false,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ephemeral_session_with_passkey_leaves_plaintext_default_database_without_salt() {
+        check_ephemeral_default_directory(
+            "app::tests::ephemeral_session_with_passkey_leaves_plaintext_default_database_without_salt",
+            true,
+        );
+    }
 
     #[test]
     fn try_backup_skips_when_encrypted_and_no_passkey() {

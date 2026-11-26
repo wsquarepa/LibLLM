@@ -867,7 +867,10 @@ mod tests {
     #[test]
     fn default_data_directory_rebuilds_index_when_database_is_lost() {
         let dir = tempfile::tempdir().unwrap();
-        libllm_core::crypto::load_or_create_salt(&dir.path().join(".salt")).unwrap();
+        let salt = libllm_core::crypto::load_or_create_salt(&dir.path().join(".salt")).unwrap();
+        let keys =
+            libllm_app::unlock::derive_key_set(Zeroizing::new("test-passkey".to_owned()), &salt)
+                .unwrap();
         std::fs::create_dir(dir.path().join("backups")).unwrap();
         let args = Args::try_parse_from(["libllm", "recover", "rebuild-index"]).unwrap();
 
@@ -876,8 +879,9 @@ mod tests {
             .expect("writer lock");
         recover::run(
             dir.path(),
-            Some("test-passkey"),
+            Some(&keys),
             Some(&cli::RecoverCommand::RebuildIndex),
+            None,
         )
         .unwrap();
 

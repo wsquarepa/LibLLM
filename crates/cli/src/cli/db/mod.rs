@@ -13,7 +13,6 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use libllm_app::unlock::KeySet;
-use libllm_core::crypto::DerivedKey;
 use zeroize::Zeroizing;
 
 use crate::cli::{Args, DbSubcommand};

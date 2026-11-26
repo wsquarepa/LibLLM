@@ -1,6 +1,7 @@
 //! Legacy file-based storage detection and migration utility download.
 
 use crate::update;
+use crate::validation::{self, PasskeyKind};
 use adamantine_app::data_dir_validation::legacy_dir_count;
 use anyhow::{Context, Result};
 use std::io::{self, IsTerminal, Write};
@@ -42,6 +43,13 @@ pub async fn check_and_run_migration(no_encrypt: bool, passkey: Option<&str>) ->
         return Ok(());
     }
 
+    let askpass_passkey = if !no_encrypt && passkey.is_none() && validation::askpass_configured() {
+        Some(validation::read_passkey(PasskeyKind::Current)?)
+    } else {
+        None
+    };
+    let passkey = passkey.or(askpass_passkey.as_ref().map(|passkey| passkey.as_str()));
+
     if !no_encrypt && passkey.is_none() {
         tracing::warn!(
             phase = "check",
@@ -52,7 +60,7 @@ pub async fn check_and_run_migration(no_encrypt: bool, passkey: Option<&str>) ->
         anyhow::bail!(
             "legacy data detected but no encryption choice was provided; \
              pass --no-encrypt to migrate as plaintext, or --passkey \
-             (or set ADAMANTINE_PASSKEY) to migrate as encrypted"
+             (or set ADAMANTINE_PASSKEY or ADAMANTINE_ASKPASS) to migrate as encrypted"
         );
     }
 

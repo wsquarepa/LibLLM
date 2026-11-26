@@ -659,3 +659,74 @@ fn recover_restore_with_passkey_holds_writer_lock_and_removes_sidecars() {
         ]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn recover_verify_asks_askpass_for_the_current_and_the_archived_passkey() {
+    let dir_b = common::temp_dir();
+    let data_dir_b = dir_b.path();
+    let salt = adamantine_core::crypto::load_or_create_salt(&data_dir_b.join(".salt"))
+        .expect("create dir_b salt");
+    let key_b = adamantine_core::crypto::derive_key("pw-b", &salt).expect("derive dir_b key");
+    drop(Database::open(&data_dir_b.join("data.db"), Some(&key_b)).expect("open dir_b db"));
+
+    // The archived chain was written under an earlier passkey; the salt does not change.
+    let dir_a = common::temp_dir();
+    let data_dir_a = dir_a.path();
+    let key_a =
+        adamantine_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw-a".into()), &salt)
+            .expect("derive dir_a key");
+    drop(Database::open(&data_dir_a.join("data.db"), Some(key_a.db_key())).expect("open dir_a db"));
+    create_snapshot(data_dir_a, Some(&key_a), &BackupConfig::default()).expect("snapshot dir_a");
+
+    let backups_b = data_dir_b.join("backups");
+    std::fs::create_dir_all(&backups_b).expect("create dir_b backups");
+    for entry in std::fs::read_dir(data_dir_a.join("backups")).expect("read dir_a backups") {
+        let src = entry.expect("read dir_a entry").path();
+        std::fs::copy(&src, backups_b.join(src.file_name().unwrap())).expect("copy backup file");
+    }
+
+    let tools = common::temp_dir();
+    let prompt_log = tools.path().join("prompts");
+    let askpass = common::askpass_script(
+        tools.path(),
+        &format!(
+            "echo \"$ADAMANTINE_ASKPASS_PROMPT\" >> '{}'\n\
+             case \"$ADAMANTINE_ASKPASS_PROMPT\" in *archived*) echo pw-a;; *) echo pw-b;; esac",
+            prompt_log.display()
+        ),
+    );
+
+    let output = Command::new(client_bin())
+        .env("ADAMANTINE_ASKPASS", &askpass)
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env_remove("ADAMANTINE_ARCHIVED_PASSKEY")
+        .stdin(std::process::Stdio::null())
+        .args([
+            "-d",
+            data_dir_b.to_str().unwrap(),
+            "recover",
+            "verify",
+            "--full",
+        ])
+        .output()
+        .expect("spawn verify");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("passkey: "),
+        "terminal was prompted: {stderr}"
+    );
+    let prompts = std::fs::read_to_string(prompt_log).expect("askpass ran");
+    assert!(
+        prompts
+            .lines()
+            .any(|line| line.contains("archived passkey")),
+        "{prompts}"
+    );
+    assert!(
+        prompts.lines().any(|line| !line.contains("archived")),
+        "{prompts}"
+    );
+}

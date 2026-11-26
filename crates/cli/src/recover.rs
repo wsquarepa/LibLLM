@@ -15,6 +15,7 @@ use adamantine_backup::verify::verify_chain;
 
 use crate::cli::RecoverCommand;
 use crate::time::format_relative;
+use crate::validation;
 
 fn format_size(bytes: u64) -> String {
     const KB: u64 = 1024;
@@ -551,9 +552,8 @@ fn resolve_archived_keys(
 ) -> Result<Option<KeySet>> {
     let passkey = match passkey {
         Some(passkey) => passkey,
-        None if crate::interactive::is_interactive() => {
-            eprint!("Archived passkey: ");
-            Zeroizing::new(rpassword::read_password().context("failed to read archived passkey")?)
+        None if validation::askpass_configured() || crate::interactive::is_interactive() => {
+            validation::read_passkey(validation::PasskeyKind::Archived)?
         }
         None => return Ok(None),
     };

@@ -1008,3 +1008,114 @@ fn pre_rename_passkey_variable_is_not_read() {
         String::from_utf8_lossy(&control.stderr)
     );
 }
+
+#[cfg(unix)]
+fn encrypted_dir_with_askpass_env() -> tempfile::TempDir {
+    let dir = common::temp_dir();
+    let key = common::test_key(dir.path());
+    drop(Database::open(&dir.path().join("data.db"), Some(&key)).expect("open enc"));
+    dir
+}
+
+/// Runs `db sql` against `data_dir` with no passkey given, so only askpass can supply one.
+/// Stdin is null: a terminal prompt could not be answered, and would show in stderr.
+#[cfg(unix)]
+fn sql_with_askpass(data_dir: &std::path::Path, askpass: &std::path::Path) -> std::process::Output {
+    Command::new(client_bin())
+        .env("ADAMANTINE_ASKPASS", askpass)
+        .env_remove("ADAMANTINE_PASSKEY")
+        .stdin(Stdio::null())
+        .args(["-d", data_dir.to_str().unwrap(), "db", "sql", "SELECT 1;"])
+        .output()
+        .expect("spawn sql")
+}
+
+#[cfg(unix)]
+#[test]
+fn askpass_supplies_the_passkey_without_a_terminal_prompt() {
+    let dir = encrypted_dir_with_askpass_env();
+    let tools = common::temp_dir();
+    let prompt_log = tools.path().join("prompt");
+    let askpass = common::askpass_script(
+        tools.path(),
+        &format!(
+            "printf '%s' \"$ADAMANTINE_ASKPASS_PROMPT\" > '{}'\necho test-passkey",
+            prompt_log.display()
+        ),
+    );
+
+    let output = sql_with_askpass(dir.path(), &askpass);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("Passkey:"),
+        "terminal was prompted: {stderr}"
+    );
+    let prompt = std::fs::read_to_string(prompt_log).expect("askpass ran");
+    assert!(prompt.to_lowercase().contains("passkey"), "{prompt}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_given_passkey_outranks_askpass() {
+    let dir = encrypted_dir_with_askpass_env();
+    let tools = common::temp_dir();
+    let askpass = common::askpass_script(tools.path(), "exit 9");
+
+    let output = Command::new(client_bin())
+        .env("ADAMANTINE_ASKPASS", &askpass)
+        .env("ADAMANTINE_PASSKEY", "test-passkey")
+        .stdin(Stdio::null())
+        .args(["-d", dir.path().to_str().unwrap(), "db", "sql", "SELECT 1;"])
+        .output()
+        .expect("spawn sql");
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_askpass_exits_with_its_status_and_stderr_and_never_prompts() {
+    let dir = encrypted_dir_with_askpass_env();
+    let tools = common::temp_dir();
+    let askpass = common::askpass_script(
+        tools.path(),
+        "echo 'vault is locked' >&2\necho leaked\nexit 5",
+    );
+
+    let output = sql_with_askpass(dir.path(), &askpass);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "stderr: {stderr}");
+    assert!(stderr.contains("exit status: 5"), "{stderr}");
+    assert!(stderr.contains("vault is locked"), "{stderr}");
+    assert!(
+        !stderr.contains("Passkey:"),
+        "terminal was prompted: {stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_askpass_that_prints_nothing_exits_with_an_error_and_never_prompts() {
+    let dir = encrypted_dir_with_askpass_env();
+    let tools = common::temp_dir();
+    let askpass = common::askpass_script(tools.path(), "echo 'no such item' >&2");
+
+    let output = sql_with_askpass(dir.path(), &askpass);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "stderr: {stderr}");
+    assert!(stderr.contains("empty passkey"), "{stderr}");
+    assert!(stderr.contains("exit status: 0"), "{stderr}");
+    assert!(stderr.contains("no such item"), "{stderr}");
+    assert!(
+        !stderr.contains("Passkey:"),
+        "terminal was prompted: {stderr}"
+    );
+}

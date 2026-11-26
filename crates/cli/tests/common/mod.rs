@@ -133,6 +133,19 @@ pub fn client_bin() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_BIN_EXE_admc"))
 }
 
+/// Writes an executable `/bin/sh` script named `askpass` into `dir` for use as
+/// `ADAMANTINE_ASKPASS` and returns its path.
+#[cfg(unix)]
+pub fn askpass_script(dir: &Path, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = dir.join("askpass");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("failed to write askpass script");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .expect("failed to make askpass script executable");
+    path
+}
+
 /// Start a mock LLM server that returns a successful `/completions` response
 /// containing `summary_text` in the `choices[0].text` field.
 pub async fn start_mock_summarize_server(summary_text: &str) -> MockServer {

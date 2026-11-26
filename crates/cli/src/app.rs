@@ -37,6 +37,7 @@ use session::{Message, Role, SaveMode};
 pub async fn run() -> anyhow::Result<()> {
     adamantine_protocol::crypto_provider::install_default_crypto_provider();
     let mut args = Args::parse();
+    validation::init_askpass_from_env();
     let passkey = args.passkey.take().map(Zeroizing::new);
     let archived_passkey = match args.command.as_mut() {
         Some(cli::Command::Recover {
@@ -637,6 +638,12 @@ fn resolve_session(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Re
         ));
     }
 
+    let passkey = match passkey {
+        None if args.data.is_some() && validation::askpass_configured() => {
+            Some(validation::read_passkey(validation::PasskeyKind::Current)?)
+        }
+        given => given,
+    };
     if let Some(passkey) = passkey {
         let keys = validation::resolve_derived_key(&data_dir, Some(passkey))?;
         let db = Database::open(&db_path, Some(keys.db_key()))
@@ -721,15 +728,16 @@ fn resolve_recover_keys(
         }
         return Ok(None);
     }
+    if validation::askpass_configured() {
+        return Ok(Some(validation::resolve_derived_key(data_dir, None)?));
+    }
     if !crate::interactive::is_interactive() {
         anyhow::bail!(
             "data directory is encrypted but no passkey was provided; \
-             pass --passkey or set ADAMANTINE_PASSKEY"
+             pass --passkey or set ADAMANTINE_PASSKEY or ADAMANTINE_ASKPASS"
         );
     }
-    eprint!("Passkey: ");
-    let entered =
-        Zeroizing::new(rpassword::read_password().context("failed to read interactive passkey")?);
+    let entered = validation::read_passkey(validation::PasskeyKind::Current)?;
     if entered.is_empty() {
         anyhow::bail!("no passkey provided");
     }

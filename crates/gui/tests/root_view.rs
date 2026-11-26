@@ -780,3 +780,51 @@ async fn a_legacy_file_directory_is_refused_with_the_migration_instruction(
     assert!(!legacy.path().join("data.db").exists());
     assert!(sessions.join("one.json").exists());
 }
+
+#[gpui::test]
+async fn an_abandoned_first_run_leaves_only_housekeeping_files_and_can_be_relaunched(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let launched = launch_with_data_flag(dir.path());
+    let (window, view) = open_app_with(cx, launched.config, launched.startup);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, FIRST_RUN_SELECTOR).is_some());
+
+    visual.simulate_resize(size(px(1000.), px(700.)));
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(visual.simulate_close());
+    window
+        .update(&mut visual, |_, window, _| window.remove_window())
+        .expect("window is open");
+    visual.run_until_parked();
+    drop(visual);
+    drop(view);
+    // A dropped entity is only released, and its writer lock with it, when the app flushes
+    // effects, which an update does.
+    cx.update(|_| ());
+
+    let names: Vec<String> = std::fs::read_dir(dir.path())
+        .expect("directory is readable")
+        .map(|entry| {
+            entry
+                .expect("entry is readable")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    for name in &names {
+        assert!(
+            [".lock", ".lock.pid", ".gui.sock"].contains(&name.as_str()),
+            "unexpected file {name} in {names:?}"
+        );
+    }
+    let relaunched = launch_with_data_flag(dir.path());
+    let Startup::Ready(opened) = relaunched.startup else {
+        panic!("the relaunch was refused: {:?}", relaunched.startup);
+    };
+    assert_eq!(opened.directory.state(), DataDirState::FirstRun);
+}

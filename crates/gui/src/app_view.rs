@@ -223,8 +223,6 @@ impl AppView {
             directory,
             focus_requests,
         } = opened;
-        self.settings.allow_writes();
-        self.settings.flush();
         let state = directory.state();
         let path = directory.path().to_path_buf();
         self.session.directory = Some(directory);
@@ -290,6 +288,8 @@ impl AppView {
     ) {
         self.session.database = Some(database);
         self.session.keys = keys;
+        self.settings.allow_writes();
+        self.settings.flush();
         self._screen_subscription = None;
         self.screen = Screen::Main;
         window.focus(&self.focus_handle, cx);

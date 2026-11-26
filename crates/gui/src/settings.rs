@@ -29,9 +29,11 @@ impl Settings {
         }
     }
 
-    /// Lets `flush` write. Only the process that holds the data directory's writer lock may
-    /// write its `config.toml`, so this starts off and is turned on once the lock is held. Edits
-    /// made before then stay pending and are written by the first flush after.
+    /// Lets `flush` write. Nothing but the lock files may be written into a data directory
+    /// before it is set up or unlocked, or an abandoned first run would leave a `config.toml`
+    /// that the next launch takes for a foreign directory. So this starts off and is turned on
+    /// once the session is open. Edits made before then stay pending and are written by the
+    /// first flush after.
     pub fn allow_writes(&mut self) {
         self.writes_allowed = true;
     }

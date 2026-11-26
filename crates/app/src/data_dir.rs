@@ -52,10 +52,10 @@ pub enum DataDirError {
         source: io::Error,
     },
     #[error(
-        "{} holds data in the 3.x file format; run admc once on it (with --passkey, or --no-encrypt for a plaintext directory) to migrate it, then start this app again",
+        "{} holds data in the 3.x file format; run `{command}` once (with --passkey, or --no-encrypt for a plaintext directory) to migrate it, then start this app again",
         .path.display()
     )]
-    LegacyData { path: PathBuf },
+    LegacyData { path: PathBuf, command: String },
     #[error("failed to inspect {}: {source}", .path.display())]
     Inspect {
         path: PathBuf,
@@ -172,6 +172,7 @@ pub fn classify(path: &Path) -> Result<DataDirState, DataDirError> {
     if !has_database && has_legacy_data(path) {
         return Err(DataDirError::LegacyData {
             path: path.to_path_buf(),
+            command: migration_command(path, &adamantine_config::default_data_dir()),
         });
     }
     match (has_database, has_salt) {
@@ -181,6 +182,15 @@ pub fn classify(path: &Path) -> Result<DataDirState, DataDirError> {
         (false, true) => Err(DataDirError::SaltWithoutDatabase {
             path: path.to_path_buf(),
         }),
+    }
+}
+
+/// The CLI invocation that migrates `path`: plain `admc` only reaches the platform default.
+fn migration_command(path: &Path, default: &Path) -> String {
+    if path == default {
+        "admc".to_owned()
+    } else {
+        format!("admc --data {}", path.display())
     }
 }
 
@@ -305,8 +315,8 @@ mod tests {
 
     use super::{
         DataDirError, DataDirState, UnlockError, classify, dev_build_refuses_default_data_dir,
-        discard_partial_setup, open_data_dir, open_plaintext, set_up_passkey, set_up_plaintext,
-        unlock,
+        discard_partial_setup, migration_command, open_data_dir, open_plaintext, set_up_passkey,
+        set_up_plaintext, unlock,
     };
     use crate::writer_lock::{WriterLock, WriterLockError};
 
@@ -323,6 +333,16 @@ mod tests {
     }
 
     #[test]
+    fn the_migration_command_names_the_directory_unless_it_is_the_default() {
+        let default = std::path::Path::new("/data/adamantine");
+        assert_eq!(migration_command(default, default), "admc");
+        assert_eq!(
+            migration_command(std::path::Path::new("/elsewhere/chat"), default),
+            "admc --data /elsewhere/chat"
+        );
+    }
+
+    #[test]
     fn plaintext_legacy_files_are_refused_with_the_migration_instruction() {
         let dir = tempfile::tempdir().unwrap();
         populate_legacy_sessions(dir.path());
@@ -335,7 +355,10 @@ mod tests {
             message.contains(&dir.path().display().to_string()),
             "{message}"
         );
-        assert!(message.contains("admc"), "{message}");
+        assert!(
+            message.contains(&format!("admc --data {}", dir.path().display())),
+            "{message}"
+        );
     }
 
     #[test]

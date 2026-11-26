@@ -508,7 +508,10 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
+    use adamantine_core::character::CharacterCard;
     use adamantine_core::config::Auth;
+    use adamantine_core::persona::PersonaFile;
+    use adamantine_core::preset::resolve_template_preset;
     use serde_json::json;
     use tempfile::TempDir;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -736,6 +739,61 @@ mod tests {
         let session = stored(&store);
         assert_eq!(session.tree.node_count(), 4);
         assert_eq!(session.tree.branch_path().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn the_prompt_of_a_character_session_carries_the_card_the_greeting_and_the_persona() {
+        let mut store = store();
+        let card = CharacterCard {
+            name: "Ada Lovelace".to_owned(),
+            description: "{{char}} is a mathematician who writes to {{user}}.".to_owned(),
+            first_mes: "Good day, {{user}}.".to_owned(),
+            ..CharacterCard::default()
+        };
+        store.reader.insert_character("ada-lovelace", &card).expect("card is stored");
+        store
+            .reader
+            .insert_persona(
+                "charles",
+                &PersonaFile {
+                    name: "Charles".to_owned(),
+                    persona: "An inventor of engines.".to_owned(),
+                },
+            )
+            .expect("persona is stored");
+        let template = resolve_template_preset("Default", Path::new("no-such-dir"));
+        let session_id = sessions_store::create_session_with(
+            &mut store.reader,
+            Some("ada-lovelace"),
+            Some("charles"),
+            &template,
+        )
+        .expect("session is created");
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"]))).await;
+        let ctx = context(&store, &api_url(&server));
+
+        let mut generation =
+            send(&ctx, &session_id, "How are you?", StopHandle::default()).expect("send starts");
+        all_events(&mut generation).await;
+
+        let requests = server
+            .received_requests()
+            .await
+            .expect("requests are recorded");
+        let body: serde_json::Value =
+            serde_json::from_slice(&requests[0].body).expect("request body is JSON");
+        let prompt = body["prompt"].as_str().expect("prompt is text");
+        assert!(
+            prompt.contains("Ada Lovelace is a mathematician who writes to Charles."),
+            "prompt: {prompt}"
+        );
+        assert!(
+            prompt.contains("The user's name is Charles. An inventor of engines."),
+            "prompt: {prompt}"
+        );
+        assert!(prompt.contains("Good day, Charles."), "prompt: {prompt}");
+        assert!(prompt.contains("How are you?"), "prompt: {prompt}");
     }
 
     #[tokio::test]

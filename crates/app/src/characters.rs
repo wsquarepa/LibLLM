@@ -180,7 +180,7 @@ fn short_description(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use adamantine_core::character::slugify;
     use adamantine_core::group_chat::CharacterAttachment;
     use adamantine_core::session::Session;

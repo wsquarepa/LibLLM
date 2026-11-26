@@ -3,11 +3,14 @@
 
 use std::collections::HashMap;
 
+use adamantine_core::group_chat::CharacterAttachment;
+use adamantine_core::preset::ContextPreset;
 use adamantine_core::session::{Session, generate_session_id};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use thiserror::Error;
 
+use crate::characters::{binding_for, greeting, require_character, require_persona};
 use crate::sessions::format_relative_age;
 
 #[derive(Debug, Error)]
@@ -107,6 +110,41 @@ pub fn create_session(db: &mut Database) -> Result<String, SessionStoreError> {
     Ok(id)
 }
 
+/// Stores a session and returns its id. With a character it starts from the card's greeting
+/// (with `{{char}}` and `{{user}}` filled in), takes the card's system prompt through
+/// `template`, and is listed under the card's name. `character` and `persona` are slugs.
+///
+/// Errors with [`SessionStoreError::CharacterNotFound`] or [`SessionStoreError::PersonaNotFound`]
+/// for an unknown slug, in which case nothing is stored.
+pub fn create_session_with(
+    db: &mut Database,
+    character: Option<&str>,
+    persona: Option<&str>,
+    template: &ContextPreset,
+) -> Result<String, SessionStoreError> {
+    let persona_file = persona.map(|slug| require_persona(db, slug)).transpose()?;
+    let card = character
+        .map(|slug| require_character(db, slug).map(|card| (slug, card)))
+        .transpose()?;
+    let mut session = Session {
+        persona: persona.map(str::to_owned),
+        ..Session::default()
+    };
+    let id = generate_session_id();
+    let Some((slug, card)) = card else {
+        db.insert_session(&id, &session)?;
+        return Ok(id);
+    };
+    session.character = Some(slug.to_owned());
+    session.characters = vec![CharacterAttachment::new(slug.to_owned())];
+    session.system_prompt = Some(binding_for(slug, &card, template).system_prompt);
+    if let Some(greeting) = greeting(&card, persona_file.as_ref()) {
+        session.tree.push(None, greeting);
+    }
+    db.insert_session_as(&id, &session, &card.name)?;
+    Ok(id)
+}
+
 /// Renames the session to `name` with surrounding whitespace removed.
 pub fn rename_session(db: &Database, id: &str, name: &str) -> Result<(), SessionStoreError> {
     let name = name.trim();
@@ -131,9 +169,12 @@ pub fn open_session(db: &Database, id: &str) -> Result<Session, SessionStoreErro
 
 #[cfg(test)]
 mod tests {
+    use adamantine_core::preset::resolve_template_preset;
+    use adamantine_core::session::Role;
     use time::macros::datetime;
 
     use super::*;
+    use crate::characters::tests::{database, import_card, import_persona};
 
     fn summary(last_activity: &str) -> SessionSummary {
         SessionSummary {
@@ -142,6 +183,102 @@ mod tests {
             character: None,
             last_activity: last_activity.to_owned(),
         }
+    }
+
+    fn template() -> ContextPreset {
+        resolve_template_preset("Default", std::path::Path::new("no-such-dir"))
+    }
+
+    #[test]
+    fn a_session_with_a_character_starts_from_its_greeting_and_is_named_after_it() {
+        let (_dir, mut db) = database();
+        let slug = import_card(
+            &db,
+            "Ada Lovelace",
+            "A mathematician.",
+            "I am {{char}}. Welcome, {{user}}!",
+        );
+        let persona = import_persona(&db, "Charles", "A friend.");
+
+        let id = create_session_with(&mut db, Some(&slug), Some(&persona), &template())
+            .expect("session is created");
+
+        let stored = open_session(&db, &id).expect("session opens");
+        let messages: Vec<(Role, String)> = stored
+            .tree
+            .branch_path()
+            .into_iter()
+            .map(|m| (m.role, m.content.clone()))
+            .collect();
+        assert_eq!(
+            messages,
+            [(
+                Role::Assistant,
+                "I am Ada Lovelace. Welcome, Charles!".to_owned()
+            )]
+        );
+        assert_eq!(stored.character.as_deref(), Some("ada-lovelace"));
+        assert_eq!(stored.persona.as_deref(), Some("charles"));
+        assert!(
+            stored
+                .system_prompt
+                .expect("a system prompt is stored")
+                .contains("A mathematician.")
+        );
+        let listed = list_sessions(&db).expect("listing works");
+        assert_eq!(listed[0].name, "Ada Lovelace");
+        assert_eq!(listed[0].character.as_deref(), Some("Ada Lovelace"));
+    }
+
+    #[test]
+    fn without_a_persona_the_greeting_addresses_the_user_generically() {
+        let (_dir, mut db) = database();
+        let slug = import_card(&db, "Ada", "", "Hello, {{user}}.");
+
+        let id = create_session_with(&mut db, Some(&slug), None, &template())
+            .expect("session is created");
+
+        let stored = open_session(&db, &id).expect("session opens");
+        assert_eq!(stored.tree.branch_path()[0].content, "Hello, User.");
+        assert_eq!(stored.persona, None);
+    }
+
+    #[test]
+    fn a_card_without_a_greeting_starts_empty() {
+        let (_dir, mut db) = database();
+        let slug = import_card(&db, "Ada", "", "");
+
+        let id = create_session_with(&mut db, Some(&slug), None, &template())
+            .expect("session is created");
+
+        assert_eq!(open_session(&db, &id).expect("opens").tree.node_count(), 0);
+    }
+
+    #[test]
+    fn a_session_with_neither_character_nor_persona_is_blank() {
+        let (_dir, mut db) = database();
+
+        let id = create_session_with(&mut db, None, None, &template()).expect("session is created");
+
+        let stored = open_session(&db, &id).expect("session opens");
+        assert_eq!(stored.tree.node_count(), 0);
+        assert_eq!(stored.character, None);
+        assert_eq!(list_sessions(&db).expect("listing works")[0].name, "Assistant");
+    }
+
+    #[test]
+    fn an_unknown_character_or_persona_creates_no_session() {
+        let (_dir, mut db) = database();
+        let slug = import_card(&db, "Ada", "", "Hi");
+
+        let character = create_session_with(&mut db, Some("ghost"), None, &template())
+            .expect_err("an unknown card is refused");
+        let persona = create_session_with(&mut db, Some(&slug), Some("ghost"), &template())
+            .expect_err("an unknown persona is refused");
+
+        assert!(matches!(character, SessionStoreError::CharacterNotFound { .. }));
+        assert!(matches!(persona, SessionStoreError::PersonaNotFound { .. }));
+        assert!(list_sessions(&db).expect("listing works").is_empty());
     }
 
     #[test]

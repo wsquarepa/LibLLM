@@ -7,26 +7,31 @@
 )]
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_app::data_dir::{
     DEV_CHANNEL, DataDirState, Database, set_up_passkey, set_up_plaintext,
 };
 use adamantine_app::probes::ConnectionReport;
+use adamantine_app::remembered_device::{self, CredentialStore, InMemoryCredentialStore};
 use adamantine_app::sessions_store::{self, SessionSummary};
 use adamantine_app::settings::Environment;
 use adamantine_app::update_check::{NewerRelease, REPO, UpdateCheck};
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::config::{Auth, AuthKind, Config, ThemeMode};
 use adamantine_gui::app_view::{
-    AppView, BackendState, ModelStatus, OPEN_SETTINGS_KEYS, Screen, TOGGLE_INSPECTOR_KEYS,
-    TOGGLE_SIDEBAR_KEYS, ToggleInspector, ToggleSidebar, UpdateStatus, set_askpass_program,
+    AppView, BackendState, ForgetThisDevice, ModelStatus, OPEN_SETTINGS_KEYS, Screen,
+    TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS, ToggleInspector, ToggleSidebar, UpdateStatus,
+    set_askpass_program, set_credential_store,
 };
+use adamantine_gui::device_notice::NOTICE_SELECTOR as DEVICE_NOTICE_SELECTOR;
 use adamantine_gui::inspector::SamplingField;
 use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, INSPECTOR_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::screens::{
-    ERROR_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_SELECTOR, ScreenEvent,
+    ERROR_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_SELECTOR, REMEMBER_NOTE,
+    REMEMBER_NOTE_SELECTOR, REMEMBER_SELECTOR, ScreenEvent, TYPE_PASSKEY_SELECTOR,
     UNLOCK_ERROR_SELECTOR, UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE,
 };
 use adamantine_gui::settings_view::{
@@ -94,6 +99,7 @@ fn open_app_with(
         dev_update_check(),
         None,
         Environment::default(),
+        None,
     )
 }
 
@@ -110,6 +116,7 @@ fn open_app_with_askpass(
         dev_update_check(),
         askpass,
         Environment::default(),
+        None,
     )
 }
 
@@ -126,6 +133,7 @@ fn open_app_checking(
         update_check,
         None,
         Environment::default(),
+        None,
     )
 }
 
@@ -135,7 +143,15 @@ fn open_app_in(
     startup: Startup,
     environment: Environment,
 ) -> (WindowHandle<Root>, Entity<AppView>) {
-    open_app_configured(cx, config, startup, dev_update_check(), None, environment)
+    open_app_configured(
+        cx,
+        config,
+        startup,
+        dev_update_check(),
+        None,
+        environment,
+        None,
+    )
 }
 
 fn open_app_configured(
@@ -145,10 +161,14 @@ fn open_app_configured(
     update_check: UpdateCheck,
     askpass: Option<PathBuf>,
     environment: Environment,
+    store: Option<Arc<dyn CredentialStore>>,
 ) -> (WindowHandle<Root>, Entity<AppView>) {
     cx.update(|cx| {
         init(cx).expect("GUI initialises");
         set_askpass_program(cx, askpass);
+        if let Some(store) = store {
+            set_credential_store(cx, store);
+        }
     });
     let window = cx
         .update(|cx| open_main_window(cx, config, startup, update_check, environment))
@@ -2097,4 +2117,323 @@ async fn an_invalid_header_name_is_refused_inline_and_not_saved(cx: &mut TestApp
         .expect("the refusal is shown");
     assert!(error.contains("auth.header_name"), "{error}");
     assert_eq!(saved_config_text(), before);
+}
+
+fn in_memory_store() -> Arc<InMemoryCredentialStore> {
+    Arc::new(InMemoryCredentialStore::new())
+}
+
+fn open_with_store(
+    cx: &mut TestAppContext,
+    startup: Startup,
+    store: &Arc<InMemoryCredentialStore>,
+    askpass: Option<PathBuf>,
+) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
+    let store: Arc<dyn CredentialStore> = store.clone();
+    let (window, view) = open_app_configured(
+        cx,
+        Config::default(),
+        startup,
+        dev_update_check(),
+        askpass,
+        Environment::default(),
+        Some(store),
+    );
+    let visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    (window, view, visual)
+}
+
+fn relaunch_with_store(
+    cx: &mut TestAppContext,
+    store: &Arc<InMemoryCredentialStore>,
+) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
+    let startup = launch::acquire(&Target::explicit(adamantine_config::data_dir()));
+    open_with_store(cx, startup, store, None)
+}
+
+fn remembered_account() -> String {
+    remembered_device::account(&adamantine_config::data_dir()).expect("the directory resolves")
+}
+
+fn remembered_entry_exists(store: &InMemoryCredentialStore) -> bool {
+    store
+        .get(&remembered_account())
+        .expect("the store answers")
+        .is_some()
+}
+
+/// Unlocks with the typed passkey while "Remember on this device" is checked.
+fn unlock_remembering(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    click(visual, REMEMBER_SELECTOR);
+    assert!(unlock_screen(view, visual).read_with(visual, |screen, _| screen.remember()));
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    wait_until(visual, |visual| showing_layout(view, visual));
+}
+
+#[gpui::test]
+async fn the_unlock_screen_offers_to_remember_the_device_and_says_what_that_stores(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let (_window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+
+    assert!(rendered(&mut visual, REMEMBER_SELECTOR).is_some());
+    assert!(rendered(&mut visual, REMEMBER_NOTE_SELECTOR).is_some());
+    assert!(!unlock_screen(&view, &visual).read_with(&visual, |screen, _| screen.remember()));
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            REMEMBER_NOTE,
+            "Any program you run can read the remembered keys from the system keyring."
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_screen_without_a_credential_store_does_not_offer_to_remember(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
+
+    assert!(rendered(&mut visual, UNLOCK_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, REMEMBER_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn unlocking_without_the_checkbox_remembers_nothing(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let (_window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+
+    assert!(!remembered_entry_exists(&store));
+}
+
+#[gpui::test]
+async fn remembering_on_unlock_lets_the_next_launch_open_straight_into_the_layout(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let (window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_remembering(&view, &mut visual);
+    assert!(remembered_entry_exists(&store));
+    close_app(window, view, visual, cx);
+
+    let (_window, view, mut visual) = relaunch_with_store(cx, &store);
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+
+    assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
+    assert!(view.read_with(&visual, |view, _| view.database().is_some()));
+    assert_eq!(rendered(&mut visual, UNLOCK_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn remembering_on_first_run_lets_the_next_launch_open_straight_into_the_layout(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let (window, view, mut visual) = open_with_store(cx, first_run_startup(), &store, None);
+    assert!(rendered(&mut visual, REMEMBER_NOTE_SELECTOR).is_some());
+    let screen = first_run_screen(&view, &visual);
+    click(&mut visual, REMEMBER_SELECTOR);
+    assert!(screen.read_with(&visual, |screen, _| screen.remember()));
+    let passkey_field = screen.read_with(&visual, |screen, cx| screen.passkey_focus(cx));
+    visual.update(|window, cx| passkey_field.focus(window, cx));
+    visual.simulate_input(PASSKEY);
+    let confirmation = screen.read_with(&visual, |screen, cx| screen.confirmation_focus(cx));
+    visual.update(|window, cx| confirmation.focus(window, cx));
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    assert!(remembered_entry_exists(&store));
+    close_app(window, view, visual, cx);
+
+    let (_window, view, mut visual) = relaunch_with_store(cx, &store);
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+
+    assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
+}
+
+#[gpui::test]
+async fn a_stale_entry_shows_its_reason_on_the_unlock_screen_and_typing_still_works(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let startup = encrypted_dir_startup();
+    store
+        .set(&remembered_account(), &[2])
+        .expect("the entry is written");
+    let (_window, view, mut visual) = open_with_store(cx, startup, &store, None);
+
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+
+    let note = unlock_error(&view, &visual).expect("the unlock screen names the reason");
+    assert!(note.starts_with("Remembered device not used: "), "{note}");
+    assert!(note.contains("unknown format version (2)"), "{note}");
+    assert!(rendered(&mut visual, UNLOCK_ERROR_SELECTOR).is_some());
+    assert!(!showing_layout(&view, &visual));
+    assert!(
+        remembered_entry_exists(&store),
+        "the stale entry is left in place"
+    );
+
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+}
+
+#[gpui::test]
+async fn an_unavailable_credential_store_is_reported_and_typing_still_works(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let store: Arc<InMemoryCredentialStore> =
+        Arc::new(InMemoryCredentialStore::unavailable("no Secret Service"));
+    let (_window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+
+    let note = unlock_error(&view, &visual).expect("the unlock screen names the reason");
+    assert!(note.contains("unavailable"), "{note}");
+    assert!(note.contains("no Secret Service"), "{note}");
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+}
+
+#[gpui::test]
+async fn forgetting_this_device_deletes_the_entry_and_the_next_launch_asks_for_the_passkey(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let (window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_remembering(&view, &mut visual);
+    assert!(remembered_entry_exists(&store));
+
+    visual.dispatch_action(ForgetThisDevice);
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.device_notice().is_some())
+    });
+
+    let notice = view.read_with(&visual, |view, _| view.device_notice().cloned());
+    let notice = notice.expect("the confirmation is shown");
+    assert!(!notice.failed);
+    assert!(notice.text.contains("forgotten"), "{}", notice.text);
+    assert!(rendered(&mut visual, DEVICE_NOTICE_SELECTOR).is_some());
+    assert!(!remembered_entry_exists(&store));
+    close_app(window, view, visual, cx);
+
+    let (_window, view, mut visual) = relaunch_with_store(cx, &store);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+
+    assert!(rendered(&mut visual, UNLOCK_SELECTOR).is_some());
+    assert!(!showing_layout(&view, &visual));
+    assert_eq!(unlock_error(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_remembered_device_that_cannot_be_saved_says_so_after_unlocking(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let store: Arc<InMemoryCredentialStore> =
+        Arc::new(InMemoryCredentialStore::unavailable("keychain locked"));
+    let (_window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+
+    unlock_remembering(&view, &mut visual);
+
+    let notice = view
+        .read_with(&visual, |view, _| view.device_notice().cloned())
+        .expect("the failure is shown");
+    assert!(notice.failed);
+    assert!(notice.text.contains("keychain locked"), "{}", notice.text);
+    assert!(rendered(&mut visual, DEVICE_NOTICE_SELECTOR).is_some());
+}
+
+/// An askpass program that waits for `release` to exist, then runs the shell `after`.
+#[cfg(unix)]
+fn hung_askpass(after: &str) -> (PathBuf, PathBuf, TempDir) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tools = tempfile::tempdir().expect("askpass dir");
+    let program = tools.path().join("askpass");
+    let release = tools.path().join("release");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.02; done\n{after}\n",
+            release.display()
+        ),
+    )
+    .expect("askpass script is written");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+        .expect("askpass script is executable");
+    (program, release, tools)
+}
+
+#[cfg(unix)]
+async fn type_instead_of_a_hung_askpass(late_result: &str, cx: &mut TestAppContext) {
+    // The askpass program finishes on the tokio runtime while the test sleeps, so the executor
+    // must expect a wake from another thread before it happens.
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (program, release, _tools) = hung_askpass(late_result);
+    let (_window, view) = open_app_with_askpass(
+        cx,
+        Config::default(),
+        encrypted_dir_startup(),
+        Some(program),
+    );
+    let mut visual = VisualTestContext::from_window(_window.into(), cx);
+    visual.run_until_parked();
+    assert!(view.read_with(&visual, |view, cx| view.is_busy(cx)));
+
+    click(&mut visual, TYPE_PASSKEY_SELECTOR);
+
+    assert!(is_idle(&view, &mut visual));
+    assert_eq!(rendered(&mut visual, TYPE_PASSKEY_SELECTOR), None);
+    let screen = unlock_screen(&view, &visual);
+    let focus = screen.read_with(&visual, |screen, cx| screen.passkey_focus(cx));
+    assert!(visual.update(|window, _| focus.is_focused(window)));
+
+    std::fs::write(&release, "").expect("the askpass program is released");
+    std::thread::sleep(Duration::from_millis(300));
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    assert_eq!(
+        unlock_error(&view, &visual),
+        None,
+        "the late result is ignored"
+    );
+    assert!(!showing_layout(&view, &visual));
+
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn the_user_can_type_instead_of_waiting_for_a_hung_askpass_and_its_late_failure_is_ignored(
+    cx: &mut TestAppContext,
+) {
+    type_instead_of_a_hung_askpass("echo 'too late' >&2\nexit 1", cx).await;
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_hung_askpass_that_answers_after_the_user_typed_instead_does_not_unlock_behind_them(
+    cx: &mut TestAppContext,
+) {
+    type_instead_of_a_hung_askpass(&format!("echo '{PASSKEY}'"), cx).await;
 }

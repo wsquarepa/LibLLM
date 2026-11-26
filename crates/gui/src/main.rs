@@ -3,8 +3,10 @@
 use std::cell::Cell;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use adamantine_app::askpass;
+use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::settings::Environment;
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_gui::app_view;
@@ -53,6 +55,7 @@ fn main() -> ExitCode {
             return;
         }
         app_view::set_askpass_program(cx, askpass);
+        app_view::set_credential_store(cx, Arc::new(OsCredentialStore));
         if let Err(error) = startup::open_main_window(
             cx,
             launch.config,

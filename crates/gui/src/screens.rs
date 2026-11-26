@@ -10,6 +10,7 @@ use gpui::{
     px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 use zeroize::Zeroizing;
@@ -19,6 +20,19 @@ pub const UNLOCK_ERROR_SELECTOR: &str = "unlock-error";
 pub const FIRST_RUN_SELECTOR: &str = "first-run-screen";
 pub const FIRST_RUN_ERROR_SELECTOR: &str = "first-run-error";
 pub const ERROR_SELECTOR: &str = "error-screen";
+pub const REMEMBER_SELECTOR: &str = "remember-device";
+pub const REMEMBER_NOTE_SELECTOR: &str = "remember-device-note";
+pub const TYPE_PASSKEY_SELECTOR: &str = "type-passkey-instead";
+
+pub const REMEMBER_LABEL: &str = "Remember on this device";
+/// Where the remembered keys go and who can read them, which differs by platform.
+pub const REMEMBER_NOTE: &str = if cfg!(target_os = "linux") {
+    "Any program you run can read the remembered keys from the system keyring."
+} else if cfg!(target_os = "macos") {
+    "The keys are stored in Keychain."
+} else {
+    "The keys are stored in Credential Manager."
+};
 
 pub const WRONG_PASSKEY_MESSAGE: &str = "Wrong passkey";
 pub const PLAINTEXT_WARNING: &str =
@@ -34,6 +48,8 @@ pub enum ScreenEvent {
     SetPasskey,
     /// The first-run screen chose to go without encryption.
     UsePlaintext,
+    /// The unlock screen gave up waiting for a passkey source and let the user type.
+    TypePasskey,
     Retry,
 }
 
@@ -86,6 +102,31 @@ fn take_text(
     text
 }
 
+/// The "Remember on this device" checkbox and the note on what it stores. `toggle` flips the state.
+fn remember_option(
+    checked: bool,
+    toggle: impl Fn(&mut Window, &mut gpui::App) + 'static,
+    cx: &gpui::App,
+) -> gpui::Div {
+    v_flex()
+        .gap_1()
+        .child(
+            div().debug_selector(|| REMEMBER_SELECTOR.to_owned()).child(
+                Checkbox::new("remember-device")
+                    .label(REMEMBER_LABEL)
+                    .checked(checked)
+                    .on_click(move |_, window, cx| toggle(window, cx)),
+            ),
+        )
+        .child(
+            div()
+                .debug_selector(|| REMEMBER_NOTE_SELECTOR.to_owned())
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(REMEMBER_NOTE),
+        )
+}
+
 fn error_line(message: Option<&SharedString>, selector: &'static str, cx: &gpui::App) -> gpui::Div {
     let line = div().debug_selector(|| selector.to_owned()).min_h(px(20.));
     match message {
@@ -108,12 +149,18 @@ pub struct UnlockScreen {
     passkey: Entity<InputState>,
     error: Option<SharedString>,
     busy: bool,
+    /// A passkey source other than the field is being asked, so the field waits and the user can
+    /// give up on the source.
+    waiting_on_source: bool,
+    can_remember: bool,
+    remember: bool,
 }
 
 impl EventEmitter<ScreenEvent> for UnlockScreen {}
 
 impl UnlockScreen {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `can_remember` is whether a credential store exists to offer "Remember on this device".
+    pub fn new(can_remember: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let passkey = passkey_input("Passkey", window, cx);
         cx.subscribe_in(&passkey, window, |screen, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -126,6 +173,9 @@ impl UnlockScreen {
             passkey,
             error: None,
             busy: false,
+            waiting_on_source: false,
+            can_remember,
+            remember: false,
         }
     }
 
@@ -135,6 +185,11 @@ impl UnlockScreen {
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// Whether "Remember on this device" is checked.
+    pub fn remember(&self) -> bool {
+        self.can_remember && self.remember
     }
 
     pub fn passkey_focus(&self, cx: &gpui::App) -> FocusHandle {
@@ -147,10 +202,28 @@ impl UnlockScreen {
         }
     }
 
-    /// Shows the screen as busy while a passkey is obtained without the user typing it.
+    /// Shows the screen as busy while the keys are obtained without the user typing a passkey.
     pub fn begin_automatic_unlock(&mut self, cx: &mut Context<Self>) {
         self.busy = true;
+        self.waiting_on_source = true;
         self.error = None;
+        cx.notify();
+    }
+
+    /// Stops waiting for the passkey sources and lets the user type, for a source that hangs.
+    fn type_passkey_instead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = false;
+        self.waiting_on_source = false;
+        self.passkey.update(cx, |state, cx| state.focus(window, cx));
+        cx.emit(ScreenEvent::TypePasskey);
+        cx.notify();
+    }
+
+    /// Leaves the busy state without a message, for sources that had nothing to offer.
+    pub fn end_automatic_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = false;
+        self.waiting_on_source = false;
+        self.passkey.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
@@ -161,6 +234,7 @@ impl UnlockScreen {
         cx: &mut Context<Self>,
     ) -> Zeroizing<String> {
         self.busy = true;
+        self.waiting_on_source = false;
         self.error = None;
         cx.notify();
         take_text(&self.passkey, window, cx)
@@ -174,6 +248,7 @@ impl UnlockScreen {
         cx: &mut Context<Self>,
     ) {
         self.busy = false;
+        self.waiting_on_source = false;
         self.error = Some(message.into());
         self.passkey.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
@@ -182,7 +257,8 @@ impl UnlockScreen {
 
 impl Render for UnlockScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        centred_form(UNLOCK_SELECTOR, cx).child(
+        let this = cx.weak_entity();
+        let form =
             v_flex()
                 .w(FORM_WIDTH)
                 .gap_3()
@@ -192,7 +268,20 @@ impl Render for UnlockScreen {
                         .font_semibold()
                         .child("Unlock Adamantine Chat"),
                 )
-                .child(Input::new(&self.passkey))
+                .child(Input::new(&self.passkey).disabled(self.waiting_on_source))
+                .children(self.can_remember.then(|| {
+                    remember_option(
+                        self.remember,
+                        move |_, cx| {
+                            this.update(cx, |screen, cx| {
+                                screen.remember = !screen.remember;
+                                cx.notify();
+                            })
+                            .ok();
+                        },
+                        cx,
+                    )
+                }))
                 .child(error_line(self.error.as_ref(), UNLOCK_ERROR_SELECTOR, cx))
                 .child(
                     Button::new("unlock")
@@ -201,8 +290,16 @@ impl Render for UnlockScreen {
                         .loading(self.busy)
                         .disabled(self.busy)
                         .on_click(cx.listener(|screen, _, _, cx| screen.submit_requested(cx))),
-                ),
-        )
+                )
+                .children(self.waiting_on_source.then(|| {
+                    Button::new("type-passkey")
+                        .debug_selector(|| TYPE_PASSKEY_SELECTOR.to_owned())
+                        .label("Type passkey instead")
+                        .on_click(cx.listener(|screen, _, window, cx| {
+                            screen.type_passkey_instead(window, cx)
+                        }))
+                }));
+        centred_form(UNLOCK_SELECTOR, cx).child(form)
     }
 }
 
@@ -211,12 +308,15 @@ pub struct FirstRunScreen {
     confirmation: Entity<InputState>,
     error: Option<SharedString>,
     busy: bool,
+    can_remember: bool,
+    remember: bool,
 }
 
 impl EventEmitter<ScreenEvent> for FirstRunScreen {}
 
 impl FirstRunScreen {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `can_remember` is whether a credential store exists to offer "Remember on this device".
+    pub fn new(can_remember: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let passkey = passkey_input("Passkey", window, cx);
         let confirmation = passkey_input("Confirm passkey", window, cx);
         for input in [&passkey, &confirmation] {
@@ -233,6 +333,8 @@ impl FirstRunScreen {
             confirmation,
             error: None,
             busy: false,
+            can_remember,
+            remember: false,
         }
     }
 
@@ -242,6 +344,11 @@ impl FirstRunScreen {
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// Whether "Remember on this device" is checked.
+    pub fn remember(&self) -> bool {
+        self.can_remember && self.remember
     }
 
     pub fn passkey_focus(&self, cx: &gpui::App) -> FocusHandle {
@@ -313,6 +420,7 @@ impl FirstRunScreen {
 
 impl Render for FirstRunScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
         centred_form(FIRST_RUN_SELECTOR, cx).child(
             v_flex()
                 .w(FORM_WIDTH)
@@ -328,6 +436,19 @@ impl Render for FirstRunScreen {
                 )
                 .child(Input::new(&self.passkey))
                 .child(Input::new(&self.confirmation))
+                .children(self.can_remember.then(|| {
+                    remember_option(
+                        self.remember,
+                        move |_, cx| {
+                            this.update(cx, |screen, cx| {
+                                screen.remember = !screen.remember;
+                                cx.notify();
+                            })
+                            .ok();
+                        },
+                        cx,
+                    )
+                }))
                 .child(error_line(
                     self.error.as_ref(),
                     FIRST_RUN_ERROR_SELECTOR,

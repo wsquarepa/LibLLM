@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_app::data_dir::{
@@ -11,6 +12,7 @@ use adamantine_app::data_dir::{
 };
 use adamantine_app::passkey_sources::{self, KeySource};
 use adamantine_app::probes::{self, ConnectionReport, StartupEvent};
+use adamantine_app::remembered_device::{self, CredentialStore};
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
 use adamantine_app::settings::{self, EffectiveSettings, Environment, SettingChange};
 use adamantine_app::unlock::KeySet;
@@ -28,6 +30,7 @@ use gpui_component::resizable::{
 use gpui_component::{ActiveTheme as _, v_flex};
 use tokio::sync::mpsc;
 
+use crate::device_notice::{self, DeviceNotice};
 use crate::inspector::SamplingEvent;
 use crate::launch::{self, Failure, Opened, Startup, Target};
 use crate::panes::{ChatPane, InspectorPane, ShownSession};
@@ -41,7 +44,15 @@ use crate::theme;
 use crate::tokio_bridge;
 use crate::update_notice;
 
-actions!(adamantine, [ToggleSidebar, ToggleInspector, OpenSettings]);
+actions!(
+    adamantine,
+    [
+        ToggleSidebar,
+        ToggleInspector,
+        OpenSettings,
+        ForgetThisDevice
+    ]
+);
 
 const KEY_CONTEXT: &str = "AppView";
 /// `KeyBinding::new` takes explicit modifiers, so the platform's primary modifier is chosen here.
@@ -85,6 +96,49 @@ impl Global for AskpassProgram {}
 /// Records the askpass program to try before the unlock screen. Call before opening the window.
 pub fn set_askpass_program(cx: &mut App, program: Option<PathBuf>) {
     cx.set_global(AskpassProgram(program));
+}
+
+/// The credential store that holds the remembered device. A GPUI global for the same reasons as
+/// the askpass program; `main` installs the operating system's, tests an in-memory one.
+struct InstalledCredentialStore(Arc<dyn CredentialStore>);
+
+impl Global for InstalledCredentialStore {}
+
+/// Installs the store the remembered device lives in. Without one the app offers no "Remember on
+/// this device". Call before opening the window.
+pub fn set_credential_store(cx: &mut App, store: Arc<dyn CredentialStore>) {
+    cx.set_global(InstalledCredentialStore(store));
+}
+
+fn credential_store(cx: &App) -> Option<Arc<dyn CredentialStore>> {
+    cx.try_global::<InstalledCredentialStore>()
+        .map(|installed| Arc::clone(&installed.0))
+}
+
+/// The directory's keys and database once a source unlocked it, and what to tell the user about
+/// remembering them.
+struct Unlocked {
+    database: Database,
+    keys: KeySet,
+    notice: Option<DeviceNotice>,
+}
+
+enum UnlockOutcome {
+    Unlocked(Unlocked),
+    /// No source had anything to offer, so the user types.
+    NothingOffered,
+    Failed(String),
+}
+
+/// Stores `keys` in `store` when the user asked for it; the notice reports a failure.
+fn remember_if_asked(
+    store: Option<&dyn CredentialStore>,
+    path: &Path,
+    keys: &KeySet,
+) -> Option<DeviceNotice> {
+    remembered_device::remember_directory(store?, path, keys)
+        .err()
+        .map(|error| DeviceNotice::failure(format!("Could not remember this device. {error}")))
 }
 
 /// Binds the pane toggles: ctrl-b (cmd-b on macOS) for the sidebar and ctrl-alt-b (cmd-alt-b)
@@ -170,6 +224,9 @@ pub struct AppView {
     effective: Option<EffectiveSettings>,
     client: Option<ApiClient>,
     settings_view: Option<Entity<SettingsView>>,
+    device_notice: Option<DeviceNotice>,
+    /// Counts the unlock attempts started, so the result of one the user gave up on is ignored.
+    unlock_attempt: u64,
     focus_handle: FocusHandle,
     panes: Entity<ResizableState>,
     open: Option<OpenSession>,
@@ -249,6 +306,8 @@ impl AppView {
             effective: None,
             client: None,
             settings_view: None,
+            device_notice: None,
+            unlock_attempt: 0,
             focus_handle,
             panes,
             open: None,
@@ -360,7 +419,8 @@ impl AppView {
         }
         match state {
             DataDirState::FirstRun => {
-                let screen = cx.new(|cx| FirstRunScreen::new(window, cx));
+                let can_remember = credential_store(cx).is_some();
+                let screen = cx.new(|cx| FirstRunScreen::new(can_remember, window, cx));
                 self._screen_subscription = Some(cx.subscribe_in(
                     &screen,
                     window,
@@ -374,15 +434,16 @@ impl AppView {
                 let askpass = cx
                     .try_global::<AskpassProgram>()
                     .and_then(|program| program.0.clone());
-                let sources = passkey_sources::key_sources(None, askpass.as_deref());
-                let screen = cx.new(|cx| UnlockScreen::new(window, cx));
+                let store = credential_store(cx);
+                let sources = passkey_sources::key_sources(store.clone(), askpass.as_deref());
+                let screen = cx.new(|cx| UnlockScreen::new(store.is_some(), window, cx));
                 self._screen_subscription = Some(cx.subscribe_in(
                     &screen,
                     window,
-                    |view, screen, event: &ScreenEvent, window, cx| {
-                        if *event == ScreenEvent::Unlock {
-                            view.submit_unlock(screen, window, cx);
-                        }
+                    |view, screen, event: &ScreenEvent, window, cx| match event {
+                        ScreenEvent::Unlock => view.submit_unlock(screen, window, cx),
+                        ScreenEvent::TypePasskey => view.unlock_attempt += 1,
+                        _ => {}
                     },
                 ));
                 self.screen = Screen::Unlock(screen.clone());
@@ -656,17 +717,28 @@ impl AppView {
         let Some(path) = self.data_dir().map(Path::to_path_buf) else {
             return;
         };
+        let store = credential_store(cx).filter(|_| screen.read(cx).remember());
         let passkey = screen.update(cx, |screen, cx| screen.take_passkey(window, cx));
-        let work = tokio_bridge::spawn_blocking(cx, move || data_dir::unlock(&path, passkey));
+        let work = tokio_bridge::spawn_blocking(cx, move || {
+            data_dir::unlock(&path, passkey).map(|(database, keys)| {
+                let notice = remember_if_asked(store.as_deref(), &path, &keys);
+                Unlocked {
+                    database,
+                    keys,
+                    notice,
+                }
+            })
+        });
         self.finish_unlock(
             screen,
             async move {
                 match work.await {
-                    Ok(result) => result.map_err(|error| match error {
-                        UnlockError::WrongPasskey => WRONG_PASSKEY_MESSAGE.to_owned(),
-                        other => other.to_string(),
-                    }),
-                    Err(error) => Err(error.to_string()),
+                    Ok(Ok(unlocked)) => UnlockOutcome::Unlocked(unlocked),
+                    Ok(Err(UnlockError::WrongPasskey)) => {
+                        UnlockOutcome::Failed(WRONG_PASSKEY_MESSAGE.to_owned())
+                    }
+                    Ok(Err(error)) => UnlockOutcome::Failed(error.to_string()),
+                    Err(error) => UnlockOutcome::Failed(error.to_string()),
                 }
             },
             window,
@@ -674,8 +746,9 @@ impl AppView {
         );
     }
 
-    /// Gets the passkey from the configured sources and unlocks with it while the unlock screen
-    /// shows as busy. A source that fails leaves the screen with the reason, ready for typing.
+    /// Gets the keys from the configured sources (the remembered device, then askpass) and
+    /// unlocks with them while the unlock screen shows as busy. Sources that fail leave the
+    /// screen with the reasons, ready for typing.
     fn unlock_automatically(
         &mut self,
         screen: &Entity<UnlockScreen>,
@@ -692,9 +765,14 @@ impl AppView {
             screen,
             async move {
                 match work.await {
-                    Ok(Some(result)) => result.map_err(|error| error.to_string()),
-                    Ok(None) => Err("no passkey source is configured".to_owned()),
-                    Err(error) => Err(error.to_string()),
+                    Ok(Some(Ok((database, keys)))) => UnlockOutcome::Unlocked(Unlocked {
+                        database,
+                        keys,
+                        notice: None,
+                    }),
+                    Ok(Some(Err(failure))) => UnlockOutcome::Failed(failure.to_string()),
+                    Ok(None) => UnlockOutcome::NothingOffered,
+                    Err(error) => UnlockOutcome::Failed(error.to_string()),
                 }
             },
             window,
@@ -703,28 +781,52 @@ impl AppView {
     }
 
     /// Opens the layout once `outcome` yields the database and keys, or shows its message on
-    /// the unlock screen.
+    /// the unlock screen. An outcome that arrives after the user gave up on its attempt, or
+    /// started another, is dropped.
     fn finish_unlock(
         &mut self,
         screen: &Entity<UnlockScreen>,
-        outcome: impl Future<Output = Result<(Database, KeySet), String>> + 'static,
+        outcome: impl Future<Output = UnlockOutcome> + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.unlock_attempt += 1;
+        let attempt = self.unlock_attempt;
         let screen = screen.downgrade();
         cx.spawn_in(window, async move |this, cx| {
             let outcome = outcome.await;
-            this.update_in(cx, |view, window, cx| match outcome {
-                Ok((database, keys)) => view.show_layout(database, Some(keys), window, cx),
-                Err(message) => {
-                    screen
-                        .update(cx, |screen, cx| screen.fail(message, window, cx))
-                        .ok();
+            this.update_in(cx, |view, window, cx| {
+                if view.unlock_attempt != attempt {
+                    return;
+                }
+                match outcome {
+                    UnlockOutcome::Unlocked(unlocked) => view.open_unlocked(unlocked, window, cx),
+                    UnlockOutcome::NothingOffered => {
+                        screen
+                            .update(cx, |screen, cx| screen.end_automatic_unlock(window, cx))
+                            .ok();
+                    }
+                    UnlockOutcome::Failed(message) => {
+                        screen
+                            .update(cx, |screen, cx| screen.fail(message, window, cx))
+                            .ok();
+                    }
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    fn open_unlocked(&mut self, unlocked: Unlocked, window: &mut Window, cx: &mut Context<Self>) {
+        let Unlocked {
+            database,
+            keys,
+            notice,
+        } = unlocked;
+        self.show_layout(database, Some(keys), window, cx);
+        self.device_notice = notice;
+        cx.notify();
     }
 
     fn first_run_event(
@@ -737,7 +839,7 @@ impl AppView {
         match event {
             ScreenEvent::SetPasskey => self.submit_new_passkey(screen, window, cx),
             ScreenEvent::UsePlaintext => self.use_plaintext(screen, window, cx),
-            ScreenEvent::Unlock | ScreenEvent::Retry => {}
+            ScreenEvent::Unlock | ScreenEvent::TypePasskey | ScreenEvent::Retry => {}
         }
     }
 
@@ -750,12 +852,21 @@ impl AppView {
         let Some(path) = self.data_dir().map(Path::to_path_buf) else {
             return;
         };
+        let store = credential_store(cx).filter(|_| screen.read(cx).remember());
         let Some(passkey) = screen.update(cx, |screen, cx| screen.take_new_passkey(window, cx))
         else {
             return;
         };
-        let work =
-            tokio_bridge::spawn_blocking(cx, move || data_dir::set_up_passkey(&path, passkey));
+        let work = tokio_bridge::spawn_blocking(cx, move || {
+            data_dir::set_up_passkey(&path, passkey).map(|(database, keys)| {
+                let notice = remember_if_asked(store.as_deref(), &path, &keys);
+                Unlocked {
+                    database,
+                    keys,
+                    notice,
+                }
+            })
+        });
         let screen = screen.downgrade();
         cx.spawn_in(window, async move |this, cx| {
             let outcome = match work.await {
@@ -763,7 +874,7 @@ impl AppView {
                 Err(error) => Err(error.to_string()),
             };
             this.update_in(cx, |view, window, cx| match outcome {
-                Ok((database, keys)) => view.show_layout(database, Some(keys), window, cx),
+                Ok(unlocked) => view.open_unlocked(unlocked, window, cx),
                 Err(message) => {
                     screen
                         .update(cx, |screen, cx| screen.fail(message, window, cx))
@@ -792,6 +903,47 @@ impl AppView {
                 screen.fail(error.to_string(), window, cx);
             }),
         }
+    }
+
+    /// What happened to the remembered device that the user has not dismissed yet.
+    pub fn device_notice(&self) -> Option<&DeviceNotice> {
+        self.device_notice.as_ref()
+    }
+
+    pub fn dismiss_device_notice(&mut self, cx: &mut Context<Self>) {
+        self.device_notice = None;
+        cx.notify();
+    }
+
+    /// Deletes the remembered device's entry for this directory and says so.
+    fn forget_this_device(&mut self, cx: &mut Context<Self>) {
+        let (Some(store), Some(path)) =
+            (credential_store(cx), self.data_dir().map(Path::to_path_buf))
+        else {
+            return;
+        };
+        let work = tokio_bridge::spawn_blocking(cx, move || {
+            remembered_device::forget(store.as_ref(), &path)
+        });
+        cx.spawn(async move |this, cx| {
+            let notice = match work.await {
+                Ok(Ok(())) => DeviceNotice::info(
+                    "This device is forgotten. The passkey is needed to unlock next time.",
+                ),
+                Ok(Err(error)) => {
+                    DeviceNotice::failure(format!("Could not forget this device. {error}"))
+                }
+                Err(error) => {
+                    DeviceNotice::failure(format!("Could not forget this device. {error}"))
+                }
+            };
+            this.update(cx, |view, cx| {
+                view.device_notice = Some(notice);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Whether a passkey is being derived or a database created.
@@ -1161,9 +1313,19 @@ impl Render for AppView {
             .on_action(cx.listener(|view, _: &OpenSettings, window, cx| {
                 view.open_settings(window, cx);
             }))
+            .on_action(cx.listener(|view, _: &ForgetThisDevice, _, cx| view.forget_this_device(cx)))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(content)
+            .child(
+                v_flex()
+                    .size_full()
+                    .children(
+                        self.device_notice
+                            .as_ref()
+                            .map(|notice| device_notice::render(notice, cx)),
+                    )
+                    .child(div().flex_1().min_h_0().child(content)),
+            )
     }
 }

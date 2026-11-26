@@ -219,6 +219,20 @@ pub fn recall(
         .transpose()
 }
 
+fn salt_of(path: &Path) -> Result<[u8; SALT_LEN], RememberedDeviceError> {
+    data_dir::read_salt(path)
+        .map_err(|error| RememberedDeviceError::Unlock(UnlockError::Directory(error)))
+}
+
+/// [`remember`] for the unlocked encrypted directory `path`, whose salt it reads itself.
+pub fn remember_directory(
+    store: &dyn CredentialStore,
+    path: &Path,
+    keys: &KeySet,
+) -> Result<(), RememberedDeviceError> {
+    remember(store, path, &salt_of(path)?, keys)
+}
+
 /// Opens the encrypted directory `path` with the remembered key set, with no Argon2. `None` when
 /// nothing was remembered. Blocks on the credential store, so call it off the UI thread.
 ///
@@ -227,9 +241,7 @@ pub fn unlock(
     store: &dyn CredentialStore,
     path: &Path,
 ) -> Result<Option<(Database, KeySet)>, RememberedDeviceError> {
-    let salt = data_dir::read_salt(path)
-        .map_err(|error| RememberedDeviceError::Unlock(UnlockError::Directory(error)))?;
-    let Some(keys) = recall(store, path, &salt)? else {
+    let Some(keys) = recall(store, path, &salt_of(path)?)? else {
         return Ok(None);
     };
     match data_dir::unlock_with_keys(path, keys) {

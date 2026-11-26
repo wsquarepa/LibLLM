@@ -1,6 +1,6 @@
 # Adamantine Chat
 
-A CLI chat client for local LLMs. Adamantine Chat focuses on text-completions APIs, branching conversations, encrypted local storage, character cards, worldbooks, and script-friendly CLI usage.
+A desktop app and CLI chat client for local LLMs. Adamantine Chat focuses on text-completions APIs, branching conversations, encrypted local storage, character cards, worldbooks, and script-friendly CLI usage.
 
 ## Install
 
@@ -17,9 +17,9 @@ Adamantine Chat requires a running llama.cpp-compatible server exposing an OpenA
 > [!NOTE]
 > Adamantine Chat uses the text completions endpoint. It does not support `/v1/chat/completions`.
 
-The desktop app is coming in 4.0; the CLI remains available.
+Start the desktop app with `adamantine` (or "Adamantine Chat" in your launcher) and set the server URL in its settings. The headless `admc` CLI shares the same data directory, so a chat started in one can be continued from the other.
 
-Use another server URL with either form:
+With the CLI, use another server URL with either form:
 
 ```sh
 admc --api-url http://localhost:8080/v1 -m "hello"
@@ -55,9 +55,9 @@ admc db sql "SELECT slug, name FROM personas;"
 
 - **Branching conversations:** retry or edit messages without losing older responses.
 - **Local-first storage:** sessions, characters, personas, worldbooks, and prompts stay in your local data directory.
-- **Encrypted storage:** saved CLI sessions use a passkey-protected local database with `--passkey`, or plaintext with `--no-encrypt`.
+- **Encrypted storage:** sessions use a passkey-protected local database, unlocked in the desktop app or with `--passkey`, or plaintext with `--no-encrypt`.
 - **Character and group chats:** attach one or more character cards, use personas, and steer multi-character sessions.
-- **Backup and recovery:** automatic versioned backups with configurable retention; restore any snapshot with `admc recover`.
+- **Backup and recovery:** automatic versioned backups, taken after every saved `admc` session and when the desktop app's window closes, with configurable retention; restore any snapshot with `admc recover`.
 - **Direct database access:** inspect, repair, or export your data with `admc db sql`, `admc db shell`, and `admc db dump`.
 - **Script-friendly workflow:** use `admc -m` for one-off prompts and saved conversations.
 

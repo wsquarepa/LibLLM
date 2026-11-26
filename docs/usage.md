@@ -1,6 +1,6 @@
 # Usage Guide
 
-The desktop app is coming in 4.0; the CLI remains available.
+This guide covers the desktop app (`adamantine`) and the headless CLI (`admc`). Both use the same data directory.
 
 ## Keyboard shortcuts
 

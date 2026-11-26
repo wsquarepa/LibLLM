@@ -1,6 +1,6 @@
 # CLI Reference
 
-The desktop app is coming in 4.0; the CLI remains available.
+This page covers `admc`, the headless CLI. The desktop app (`adamantine`) shares its data directory; see the [Usage Guide](usage.md).
 
 Run `admc --help` for the exact help text for your installed version.
 

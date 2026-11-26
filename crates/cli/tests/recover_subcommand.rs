@@ -548,3 +548,112 @@ fn recover_rebuild_index_recovers_encrypted_backup_end_to_end() {
         "the type-3 base must be recovered from its header"
     );
 }
+
+#[test]
+fn recover_restore_with_passkey_holds_writer_lock_and_removes_sidecars() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path();
+    let db_path = data_dir.join("data.db");
+    let wal_path = data_dir.join("data.db-wal");
+    let shm_path = data_dir.join("data.db-shm");
+    let salt =
+        libllm_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
+    let keys = libllm_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
+        .expect("derive key set");
+    {
+        let db = Database::open(&db_path, Some(keys.db_key())).expect("open encrypted db");
+        db.insert_persona(
+            "alice",
+            &PersonaFile {
+                name: "alice".to_owned(),
+                persona: "curious".to_owned(),
+            },
+        )
+        .expect("insert alice");
+    }
+    create_snapshot(data_dir, Some(&keys), &BackupConfig::default()).expect("snapshot");
+    let snapshot_id = load_index(&data_dir.join("backups").join("index.json"))
+        .expect("load index")
+        .entries[0]
+        .id
+        .clone();
+
+    let live = Database::open(&db_path, Some(keys.db_key())).expect("reopen encrypted db");
+    live.insert_persona(
+        "bob",
+        &PersonaFile {
+            name: "bob".to_owned(),
+            persona: "wise".to_owned(),
+        },
+    )
+    .expect("insert bob into the live wal");
+    let db_bytes = std::fs::read(&db_path).expect("read live db");
+    let wal_bytes = std::fs::read(&wal_path).expect("live wal exists");
+    assert!(!wal_bytes.is_empty(), "bob must live only in the wal");
+    assert!(shm_path.exists());
+
+    let restore = || {
+        Command::new(client_bin())
+            .args([
+                "-d",
+                data_dir.to_str().unwrap(),
+                "recover",
+                "restore",
+                &snapshot_id,
+                "--yes",
+            ])
+            .env("LIBLLM_PASSKEY", "pw")
+            .output()
+            .expect("spawn restore")
+    };
+
+    let guard = libllm_app::writer_lock::WriterLock::acquire(data_dir).expect("hold writer lock");
+    let refused = restore();
+    assert_eq!(
+        refused.status.code(),
+        Some(4),
+        "stderr: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert_eq!(std::fs::read(&db_path).unwrap(), db_bytes);
+    assert_eq!(std::fs::read(&wal_path).unwrap(), wal_bytes);
+    assert!(shm_path.exists());
+    assert!(!data_dir.join("pre_restore").exists());
+    drop(guard);
+
+    let restored = restore();
+    assert!(
+        restored.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    assert!(!wal_path.exists(), "stale wal must be removed");
+    assert!(!shm_path.exists(), "stale shm must be removed");
+    drop(live);
+
+    let safety_files = std::fs::read_dir(data_dir.join("pre_restore"))
+        .expect("pre_restore dir")
+        .map(|entry| entry.expect("pre_restore entry").path())
+        .collect::<Vec<_>>();
+    let safety_db = safety_files
+        .iter()
+        .find(|path| path.extension().is_some_and(|ext| ext == "db"))
+        .expect("safety db");
+    let mut safety_wal = safety_db.as_os_str().to_owned();
+    safety_wal.push("-wal");
+    assert_eq!(std::fs::read(&safety_wal).unwrap(), wal_bytes);
+
+    let db = Database::open(&db_path, Some(keys.db_key())).expect("open restored db with key");
+    assert_eq!(
+        db.list_personas().expect("list restored personas"),
+        vec![("alice".to_owned(), "alice".to_owned())]
+    );
+    let safety = Database::open(safety_db, Some(keys.db_key())).expect("open safety db");
+    assert_eq!(
+        safety.list_personas().expect("list safety personas"),
+        vec![
+            ("alice".to_owned(), "alice".to_owned()),
+            ("bob".to_owned(), "bob".to_owned()),
+        ]
+    );
+}

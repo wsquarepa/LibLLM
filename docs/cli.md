@@ -53,6 +53,24 @@ ADAMANTINE_AUTH_QUERY_VALUE=secret admc --auth-type query --auth-query-name api_
 
 CLI flags override matching `config.toml` values for that run.
 
+## Passkey From A Program
+
+Set `ADAMANTINE_ASKPASS` to the path of an executable that prints the passkey to stdout, so the passkey never appears in shell history or a process listing:
+
+```sh
+ADAMANTINE_ASKPASS=~/bin/adamantine-pass admc -d ./project-data -m "hello"
+```
+
+where `adamantine-pass` is a one-line script such as `#!/bin/sh` followed by `op read "op://Personal/Adamantine/passkey"` (1Password) or `pass show adamantine`.
+
+- The program is run with no arguments, with stdin closed, and with the prompt text in `ADAMANTINE_ASKPASS_PROMPT` (`Adamantine Chat passkey`, or `Adamantine Chat archived passkey` when an archived passkey is wanted).
+- The passkey is stdout minus one trailing newline (and the carriage return before it); spaces and everything else are kept. The output must be UTF-8.
+- A non-zero exit, empty output, or a program that cannot be started is an error that reports the exit status and the program's stderr, and `admc` exits non-zero.
+- The passkey is looked up in this order: `--passkey` or `ADAMANTINE_PASSKEY`, then the askpass program, then a prompt on the terminal. With `ADAMANTINE_ASKPASS` set, `admc` never prompts on the terminal; `ADAMANTINE_ARCHIVED_PASSKEY` and `--archived-passkey` likewise outrank askpass for the archived passkey.
+- An empty `ADAMANTINE_ASKPASS` counts as unset. The value is a single path; use a wrapper script to pass arguments.
+
+The `adamantine` desktop app reads the same variable. For an encrypted data directory it runs the program before showing the unlock screen and opens straight into the app when the passkey works. If the program fails, prints nothing, or prints a wrong passkey, the unlock screen appears with a note naming the reason.
+
 ## One-Off And Persistent Messages
 
 ```sh

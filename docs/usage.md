@@ -24,6 +24,8 @@ admc -d ./project-data --no-encrypt --continue <session-id> -m "Now explain it t
 
 The first command prints the session ID to stderr.
 
+For an encrypted data directory in scripts, `ADAMANTINE_ASKPASS` can name a program that prints the passkey instead of passing `--passkey`; see [CLI Reference](cli.md#passkey-from-a-program).
+
 ## Characters And Personas
 
 Character cards define the assistant character. Personas define the user identity.

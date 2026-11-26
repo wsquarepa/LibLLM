@@ -28,7 +28,7 @@ Useful files and directories:
 
 ## Encryption
 
-Use `--passkey` or `ADAMANTINE_PASSKEY` for encrypted saved CLI sessions.
+Use `--passkey` or `ADAMANTINE_PASSKEY` for encrypted saved CLI sessions, or `ADAMANTINE_ASKPASS` to fetch the passkey from a program such as a password-manager CLI; see [CLI Reference](cli.md#passkey-from-a-program).
 
 Use plaintext storage only when you explicitly want it:
 

@@ -1,0 +1,358 @@
+//! The sidebar: the stored sessions with their character and last activity, and the controls to
+//! create, open, rename and delete them.
+//!
+//! The view owns what it displays and reports what the user asked for as a [`SidebarEvent`].
+//! [`AppView`](crate::app_view::AppView) owns the database, does the work and then calls
+//! [`Sidebar::show`] with the result. Rows are plain elements, not a virtual list, so a very long
+//! session history renders every row; switch to `gpui_component::list` if that ever measures slow.
+
+use adamantine_app::sessions_store::SessionSummary;
+use gpui::{
+    AnyElement, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_component::button::{Button, ButtonVariant};
+use gpui_component::input::{Escape, Input, InputEvent, InputState};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, v_flex};
+
+use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR, pane};
+
+pub const NEW_CHAT_SELECTOR: &str = "new-chat-button";
+pub const RENAME_INPUT_SELECTOR: &str = "rename-input";
+pub const DELETE_DIALOG_SELECTOR: &str = "delete-dialog";
+
+/// Names a session row's root element so headless tests can find where it was laid out.
+pub fn row_selector(id: &str) -> String {
+    format!("session-row-{id}")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SidebarEvent {
+    NewChat,
+    Open(String),
+    Rename { id: String, name: String },
+    Delete(String),
+}
+
+struct Renaming {
+    id: String,
+    input: Entity<InputState>,
+    _commit_on_enter: Subscription,
+}
+
+pub struct Sidebar {
+    sessions: Vec<SessionSummary>,
+    open: Option<String>,
+    renaming: Option<Renaming>,
+    pending_delete: Option<SessionSummary>,
+    error: Option<SharedString>,
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<SidebarEvent> for Sidebar {}
+
+impl Sidebar {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            sessions: Vec::new(),
+            open: None,
+            renaming: None,
+            pending_delete: None,
+            error: None,
+            focus_handle: cx.focus_handle(),
+        }
+    }
+
+    pub fn sessions(&self) -> &[SessionSummary] {
+        &self.sessions
+    }
+
+    pub fn open_id(&self) -> Option<&str> {
+        self.open.as_deref()
+    }
+
+    pub fn is_renaming(&self) -> bool {
+        self.renaming.is_some()
+    }
+
+    /// The session a delete confirmation is currently asking about.
+    pub fn pending_delete(&self) -> Option<&SessionSummary> {
+        self.pending_delete.as_ref()
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Replaces the listed sessions and which one is open. A rename of a session that is no
+    /// longer listed is dropped.
+    pub fn show(
+        &mut self,
+        sessions: Vec<SessionSummary>,
+        open: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sessions = sessions;
+        self.open = open;
+        let renamed_session_is_gone = self
+            .renaming
+            .as_ref()
+            .is_some_and(|renaming| !self.sessions.iter().any(|s| s.id == renaming.id));
+        if renamed_session_is_gone {
+            self.renaming = None;
+        }
+        cx.notify();
+    }
+
+    /// Shows why the last request failed.
+    pub fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.error = Some(message.into());
+        cx.notify();
+    }
+
+    /// Ends a rename the application accepted.
+    pub fn finish_rename(&mut self, cx: &mut Context<Self>) {
+        self.renaming = None;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn select(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.renaming = None;
+        self.error = None;
+        cx.emit(SidebarEvent::Open(id.to_owned()));
+        cx.notify();
+    }
+
+    /// Replaces the row's name with an input holding it. Enter commits and Escape cancels.
+    pub fn begin_rename(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .renaming
+            .as_ref()
+            .is_some_and(|renaming| renaming.id == id)
+        {
+            return;
+        }
+        let Some(name) = self
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.name.clone())
+        else {
+            return;
+        };
+        let input = cx.new(|cx| InputState::new(window, cx));
+        input.update(cx, |state, cx| {
+            state.set_value(name, window, cx);
+            state.focus(window, cx);
+        });
+        let commit_on_enter =
+            cx.subscribe_in(&input, window, |sidebar, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    sidebar.commit_rename(cx);
+                }
+            });
+        self.error = None;
+        self.renaming = Some(Renaming {
+            id: id.to_owned(),
+            input,
+            _commit_on_enter: commit_on_enter,
+        });
+        cx.notify();
+    }
+
+    fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(renaming) = &self.renaming else {
+            return;
+        };
+        let name = renaming.input.read(cx).text().to_string();
+        cx.emit(SidebarEvent::Rename {
+            id: renaming.id.clone(),
+            name,
+        });
+    }
+
+    fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.renaming.take().is_some() {
+            self.error = None;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    /// Opens a confirmation dialog naming the session. Nothing is deleted until it is confirmed.
+    pub fn request_delete(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(summary) = self.sessions.iter().find(|s| s.id == id).cloned() else {
+            return;
+        };
+        let message = format!(
+            "Delete \"{}\"? Its messages are removed for good.",
+            summary.name
+        );
+        let this = cx.entity().downgrade();
+        let id = summary.id.clone();
+        self.pending_delete = Some(summary);
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let confirmed = this.clone();
+            let closed = this.clone();
+            let id = id.clone();
+            alert
+                .title("Delete session")
+                .description(
+                    div()
+                        .debug_selector(|| DELETE_DIALOG_SELECTOR.to_owned())
+                        .child(message.clone()),
+                )
+                .confirm()
+                .ok_text("Delete")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    confirmed
+                        .update(cx, |_, cx| cx.emit(SidebarEvent::Delete(id.clone())))
+                        .ok();
+                    true
+                })
+                .on_close(move |_, _, cx| {
+                    closed
+                        .update(cx, |sidebar, cx| {
+                            sidebar.pending_delete = None;
+                            cx.notify();
+                        })
+                        .ok();
+                })
+        });
+        cx.notify();
+    }
+
+    fn render_row(
+        &self,
+        index: usize,
+        summary: &SessionSummary,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = summary.id.clone();
+        let is_open = self.open.as_deref() == Some(id.as_str());
+        let rename_input = self
+            .renaming
+            .as_ref()
+            .filter(|renaming| renaming.id == id)
+            .map(|renaming| renaming.input.clone());
+        let details = match &summary.character {
+            Some(character) => format!("{character} · {}", summary.age_label()),
+            None => summary.age_label(),
+        };
+        let this = cx.entity().downgrade();
+        let rename_target = id.clone();
+        let delete_target = id.clone();
+        let click_target = id.clone();
+        let element_id: ElementId = SharedString::from(format!("session-{index}-{id}")).into();
+
+        let heading = match &rename_input {
+            Some(input) => div()
+                .debug_selector(|| RENAME_INPUT_SELECTOR.to_owned())
+                .child(Input::new(input))
+                .into_any_element(),
+            None => div()
+                .font_medium()
+                .truncate()
+                .child(summary.name.clone())
+                .into_any_element(),
+        };
+
+        div()
+            .id(element_id)
+            .debug_selector(|| row_selector(&id))
+            .w_full()
+            .px_2()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .when(is_open, |row| {
+                row.bg(cx.theme().sidebar_accent)
+                    .text_color(cx.theme().sidebar_accent_foreground)
+            })
+            .when(rename_input.is_none(), |row| {
+                row.cursor_pointer()
+                    .hover(|row| row.bg(cx.theme().sidebar_accent))
+                    .on_click(cx.listener(move |sidebar, event: &ClickEvent, window, cx| {
+                        if event.click_count() >= 2 {
+                            sidebar.begin_rename(&click_target, window, cx);
+                        } else {
+                            sidebar.select(&click_target, cx);
+                        }
+                    }))
+            })
+            .child(
+                v_flex()
+                    .child(heading)
+                    .child(div().text_xs().truncate().child(details)),
+            )
+            .context_menu(move |menu, _, _| {
+                let rename = {
+                    let this = this.clone();
+                    let id = rename_target.clone();
+                    PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
+                        this.update(cx, |sidebar, cx| sidebar.begin_rename(&id, window, cx))
+                            .ok();
+                    })
+                };
+                let delete = {
+                    let this = this.clone();
+                    let id = delete_target.clone();
+                    PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
+                        this.update(cx, |sidebar, cx| sidebar.request_delete(&id, window, cx))
+                            .ok();
+                    })
+                };
+                menu.item(rename).item(delete)
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows: Vec<_> = self
+            .sessions
+            .iter()
+            .enumerate()
+            .map(|(index, summary)| self.render_row(index, summary, cx))
+            .collect();
+        let list = div()
+            .id("session-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(v_flex().gap_1().children(rows));
+        pane(SIDEBAR_HEADING, SIDEBAR_SELECTOR)
+            .bg(cx.theme().sidebar)
+            .text_color(cx.theme().sidebar_foreground)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|sidebar, _: &Escape, window, cx| {
+                sidebar.cancel_rename(window, cx);
+            }))
+            .gap_2()
+            .child(
+                div()
+                    .debug_selector(|| NEW_CHAT_SELECTOR.to_owned())
+                    .w_full()
+                    .child(
+                        Button::new("new-chat")
+                            .w_full()
+                            .label("New chat")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewChat))),
+                    ),
+            )
+            .when_some(self.error.clone(), |pane, message| {
+                pane.child(div().text_color(cx.theme().danger).child(message))
+            })
+            .when(self.sessions.is_empty(), |pane| {
+                pane.child(div().text_sm().child("No chats yet").px(px(8.)))
+            })
+            .child(list)
+    }
+}

@@ -8,6 +8,7 @@ pub mod launch;
 pub mod panes;
 pub mod screens;
 pub mod settings;
+pub mod sidebar;
 pub mod single_instance;
 pub mod startup;
 pub mod theme;

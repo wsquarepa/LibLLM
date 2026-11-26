@@ -9,6 +9,7 @@ use adamantine_app::data_dir::{
     self, DataDirError, DataDirState, Database, OpenedDataDir, UnlockError,
 };
 use adamantine_app::probes::{self, StartupEvent};
+use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
 use adamantine_app::unlock::KeySet;
 use adamantine_core::config::{Config, ThemeMode};
 use adamantine_protocol::client::ApiClient;
@@ -23,11 +24,12 @@ use gpui_component::resizable::{
 use tokio::sync::mpsc;
 
 use crate::launch::{self, Failure, Opened, Startup, Target};
-use crate::panes::{ChatPane, InspectorPane, SidebarPane};
+use crate::panes::{ChatPane, InspectorPane, ShownSession};
 use crate::screens::{
     ErrorScreen, FirstRunScreen, ScreenEvent, UnlockScreen, WRONG_PASSKEY_MESSAGE,
 };
 use crate::settings::Settings;
+use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::theme;
 use crate::tokio_bridge;
 
@@ -101,6 +103,12 @@ struct Session {
     keys: Option<KeySet>,
 }
 
+/// The session the chat pane shows.
+struct OpenSession {
+    id: String,
+    message_count: usize,
+}
+
 pub struct AppView {
     screen: Screen,
     session: Session,
@@ -109,7 +117,8 @@ pub struct AppView {
     settings: Settings,
     focus_handle: FocusHandle,
     panes: Entity<ResizableState>,
-    sidebar: Entity<SidebarPane>,
+    open: Option<OpenSession>,
+    sidebar: Entity<Sidebar>,
     chat: Entity<ChatPane>,
     inspector: Entity<InspectorPane>,
     pending_geometry_save: Option<Task<()>>,
@@ -148,6 +157,11 @@ impl AppView {
             }),
         ];
         theme::apply(config.appearance.theme_mode, window, cx);
+        let sidebar = cx.new(Sidebar::new);
+        let mut subscriptions = subscriptions;
+        subscriptions.push(cx.subscribe(&sidebar, |view, _, event: &SidebarEvent, cx| {
+            view.sidebar_event(event.clone(), cx);
+        }));
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let mut view = Self {
@@ -158,8 +172,9 @@ impl AppView {
             settings: Settings::new(config),
             focus_handle,
             panes,
-            sidebar: cx.new(|_| SidebarPane),
-            chat: cx.new(|_| ChatPane),
+            open: None,
+            sidebar,
+            chat: cx.new(|_| ChatPane::default()),
             inspector: cx.new(|_| InspectorPane),
             pending_geometry_save: None,
             _subscriptions: subscriptions,
@@ -182,6 +197,19 @@ impl AppView {
     /// The keys of an unlocked encrypted directory.
     pub fn keys(&self) -> Option<&KeySet> {
         self.session.keys.as_ref()
+    }
+
+    pub fn sidebar(&self) -> &Entity<Sidebar> {
+        &self.sidebar
+    }
+
+    pub fn chat(&self) -> &Entity<ChatPane> {
+        &self.chat
+    }
+
+    /// The id of the session the chat pane shows.
+    pub fn open_session_id(&self) -> Option<&str> {
+        self.open.as_ref().map(|open| open.id.as_str())
     }
 
     pub fn data_dir(&self) -> Option<&Path> {
@@ -292,8 +320,152 @@ impl AppView {
         self.settings.flush();
         self._screen_subscription = None;
         self.screen = Screen::Main;
+        self.reopen_remembered_session(cx);
         window.focus(&self.focus_handle, cx);
         cx.notify();
+    }
+
+    /// Opens the session remembered in the settings if it still exists, otherwise the most
+    /// recent one, otherwise none.
+    fn reopen_remembered_session(&mut self, cx: &mut Context<Self>) {
+        let Some(sessions) = self.list_sessions(cx) else {
+            return;
+        };
+        let remembered = self
+            .settings
+            .last_session()
+            .filter(|id| sessions.iter().any(|summary| summary.id == *id))
+            .map(str::to_owned);
+        let target = remembered.or_else(|| sessions.first().map(|summary| summary.id.clone()));
+        self.open_session(target, sessions, cx);
+    }
+
+    fn sidebar_event(&mut self, event: SidebarEvent, cx: &mut Context<Self>) {
+        match event {
+            SidebarEvent::NewChat => self.create_session(cx),
+            SidebarEvent::Open(id) => {
+                if let Some(sessions) = self.list_sessions(cx) {
+                    self.open_session(Some(id), sessions, cx);
+                }
+            }
+            SidebarEvent::Rename { id, name } => self.rename_session(&id, &name, cx),
+            SidebarEvent::Delete(id) => self.delete_session(&id, cx),
+        }
+    }
+
+    fn list_sessions(&mut self, cx: &mut Context<Self>) -> Option<Vec<SessionSummary>> {
+        let db = self.session.database.as_ref()?;
+        match sessions_store::list_sessions(db) {
+            Ok(sessions) => Some(sessions),
+            Err(error) => {
+                self.report_session_error("list", &error, cx);
+                None
+            }
+        }
+    }
+
+    fn report_session_error(
+        &mut self,
+        operation: &'static str,
+        error: &SessionStoreError,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::error!(operation, error = %error, "app_view.sessions");
+        let message = error.to_string();
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.fail(message, cx));
+    }
+
+    fn create_session(&mut self, cx: &mut Context<Self>) {
+        let Some(db) = self.session.database.as_mut() else {
+            return;
+        };
+        match sessions_store::create_session(db) {
+            Ok(id) => {
+                if let Some(sessions) = self.list_sessions(cx) {
+                    self.open_session(Some(id), sessions, cx);
+                }
+            }
+            Err(error) => self.report_session_error("create", &error, cx),
+        }
+    }
+
+    fn rename_session(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
+        let Some(db) = self.session.database.as_ref() else {
+            return;
+        };
+        match sessions_store::rename_session(db, id, name) {
+            Ok(()) => {
+                self.sidebar
+                    .update(cx, |sidebar, cx| sidebar.finish_rename(cx));
+                if let Some(sessions) = self.list_sessions(cx) {
+                    self.publish_sessions(sessions, cx);
+                }
+            }
+            Err(error) => self.report_session_error("rename", &error, cx),
+        }
+    }
+
+    /// Deleting the open session opens the most recent one that remains.
+    fn delete_session(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(db) = self.session.database.as_ref() else {
+            return;
+        };
+        if let Err(error) = sessions_store::delete_session(db, id) {
+            self.report_session_error("delete", &error, cx);
+            return;
+        }
+        let Some(sessions) = self.list_sessions(cx) else {
+            return;
+        };
+        if self.open_session_id() == Some(id) {
+            let next = sessions.first().map(|summary| summary.id.clone());
+            self.open_session(next, sessions, cx);
+        } else {
+            self.publish_sessions(sessions, cx);
+        }
+    }
+
+    /// Makes `id` the open session (or none), remembers it, and refreshes both panes.
+    fn open_session(
+        &mut self,
+        id: Option<String>,
+        sessions: Vec<SessionSummary>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open = match (id, self.session.database.as_ref()) {
+            (Some(id), Some(db)) => match sessions_store::open_session(db, &id) {
+                Ok(session) => Some(OpenSession {
+                    id,
+                    message_count: session.tree.node_count(),
+                }),
+                Err(error) => {
+                    self.report_session_error("open", &error, cx);
+                    None
+                }
+            },
+            _ => None,
+        };
+        let remembered = self.open.as_ref().map(|open| open.id.clone());
+        self.settings.set_last_session(remembered.as_deref());
+        self.settings.flush();
+        self.publish_sessions(sessions, cx);
+    }
+
+    fn publish_sessions(&mut self, sessions: Vec<SessionSummary>, cx: &mut Context<Self>) {
+        let shown = self.open.as_ref().and_then(|open| {
+            sessions
+                .iter()
+                .find(|summary| summary.id == open.id)
+                .map(|summary| ShownSession {
+                    name: summary.name.clone(),
+                    message_count: open.message_count,
+                })
+        });
+        let open_id = self.open.as_ref().map(|open| open.id.clone());
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.show(sessions, open_id, cx));
+        self.chat.update(cx, |chat, cx| chat.show(shown, cx));
     }
 
     /// Tries to take the data directory again after a failure the user can wait out.

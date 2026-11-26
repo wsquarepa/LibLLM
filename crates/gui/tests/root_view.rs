@@ -8,7 +8,8 @@
 
 use std::time::Duration;
 
-use adamantine_app::data_dir::{DataDirState, set_up_passkey, set_up_plaintext};
+use adamantine_app::data_dir::{DataDirState, Database, set_up_passkey, set_up_plaintext};
+use adamantine_app::sessions_store::{self, SessionSummary};
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::config::{Auth, Config, ThemeMode};
 use adamantine_gui::app_view::{
@@ -21,13 +22,17 @@ use adamantine_gui::screens::{
     ERROR_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_SELECTOR, ScreenEvent,
     UNLOCK_ERROR_SELECTOR, UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE,
 };
+use adamantine_gui::sidebar::{
+    DELETE_DIALOG_SELECTOR, NEW_CHAT_SELECTOR, RENAME_INPUT_SELECTOR, row_selector,
+};
 use adamantine_gui::startup::{APP_ID, WINDOW_TITLE, init, open_main_window, window_options};
 use adamantine_protocol::client::ApiClient;
 use gpui::{
     Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext,
     WindowHandle, point, px, size,
 };
-use gpui_component::{Root, Theme, ThemeMode as ToolkitThemeMode};
+use gpui::{MouseDownEvent, MouseUpEvent};
+use gpui_component::{Root, Theme, ThemeMode as ToolkitThemeMode, WindowExt as _};
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
@@ -421,7 +426,15 @@ fn open_visual_app_with(
     cx: &mut TestAppContext,
     startup: Startup,
 ) -> (Entity<AppView>, VisualTestContext) {
-    let (window, view) = open_app_with(cx, Config::default(), startup);
+    open_visual_app_with_config(cx, Config::default(), startup)
+}
+
+fn open_visual_app_with_config(
+    cx: &mut TestAppContext,
+    config: Config,
+    startup: Startup,
+) -> (Entity<AppView>, VisualTestContext) {
+    let (window, view) = open_app_with(cx, config, startup);
     let visual = VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     (view, visual)
@@ -827,4 +840,374 @@ async fn an_abandoned_first_run_leaves_only_housekeeping_files_and_can_be_relaun
         panic!("the relaunch was refused: {:?}", relaunched.startup);
     };
     assert_eq!(opened.directory.state(), DataDirState::FirstRun);
+}
+
+fn stored_sessions() -> Vec<SessionSummary> {
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    sessions_store::list_sessions(&db).expect("sessions list")
+}
+
+/// A plaintext start-up whose database already holds one session per entry of `seeds`, oldest
+/// first, as `(name, message count)`. Returns the ids in the same order.
+fn seeded_startup(seeds: &[(&str, usize)]) -> (Startup, Vec<String>) {
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir).expect("plaintext database is created");
+    let ids = seeds
+        .iter()
+        .map(|(name, messages)| {
+            let mut session = adamantine_core::session::Session::default();
+            let mut parent = None;
+            for index in 0..*messages {
+                let message = adamantine_core::session::Message::new(
+                    adamantine_core::session::Role::User,
+                    format!("message {index}"),
+                );
+                parent = Some(session.tree.push(parent, message));
+            }
+            let id = adamantine_core::session::generate_session_id();
+            db.insert_session(&id, &session).expect("session is stored");
+            sessions_store::rename_session(&db, &id, name).expect("session is renamed");
+            id
+        })
+        .collect();
+    drop(db);
+    (launch::acquire(&Target::explicit(&dir)), ids)
+}
+
+fn leak(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+fn click(visual: &mut VisualTestContext, selector: &'static str) {
+    let bounds = rendered(visual, selector).unwrap_or_else(|| panic!("{selector} is not rendered"));
+    visual.simulate_click(bounds.center(), Modifiers::none());
+    visual.run_until_parked();
+}
+
+fn click_row(visual: &mut VisualTestContext, id: &str) {
+    click(visual, leak(row_selector(id)));
+}
+
+fn double_click_row(visual: &mut VisualTestContext, id: &str) {
+    let selector = leak(row_selector(id));
+    let position = rendered(visual, selector)
+        .unwrap_or_else(|| panic!("{selector} is not rendered"))
+        .center();
+    for click_count in [1, 2] {
+        visual.simulate_event(MouseDownEvent {
+            position,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        visual.simulate_event(MouseUpEvent {
+            position,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count,
+        });
+    }
+    visual.run_until_parked();
+}
+
+fn open_id(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    view.read_with(visual, |view, _| view.open_session_id().map(str::to_owned))
+}
+
+fn listed_names(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
+    view.read_with(visual, |view, cx| {
+        view.sidebar()
+            .read(cx)
+            .sessions()
+            .iter()
+            .map(|summary| summary.name.clone())
+            .collect()
+    })
+}
+
+fn chat_shows(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<(String, usize)> {
+    view.read_with(visual, |view, cx| {
+        view.chat()
+            .read(cx)
+            .shown()
+            .map(|shown| (shown.name.clone(), shown.message_count))
+    })
+}
+
+fn is_renaming(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
+    view.read_with(visual, |view, cx| view.sidebar().read(cx).is_renaming())
+}
+
+fn begin_rename_by_double_click(view: &Entity<AppView>, visual: &mut VisualTestContext, id: &str) {
+    double_click_row(visual, id);
+    assert!(is_renaming(view, visual), "double-click starts a rename");
+    assert!(rendered(visual, RENAME_INPUT_SELECTOR).is_some());
+}
+
+fn replace_edited_text(visual: &mut VisualTestContext, text: &str) {
+    visual.simulate_keystrokes("ctrl-a");
+    visual.simulate_input(text);
+}
+
+fn dialog_open(visual: &mut VisualTestContext) -> bool {
+    visual.update(|window, cx| window.has_active_dialog(cx))
+}
+
+fn confirm_dialog(visual: &mut VisualTestContext) {
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+}
+
+fn ask_to_delete(view: &Entity<AppView>, visual: &mut VisualTestContext, id: &str) {
+    let sidebar = view.read_with(visual, |view, _| view.sidebar().clone());
+    visual.update(|window, cx| {
+        sidebar.update(cx, |sidebar, cx| sidebar.request_delete(id, window, cx));
+    });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+async fn launch_opens_the_most_recent_session_when_none_was_remembered(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 2), ("Beta", 0)]);
+
+    let (view, visual) = open_visual_app_with(cx, startup);
+
+    assert_eq!(listed_names(&view, &visual), ["Beta", "Alpha"]);
+    assert_eq!(open_id(&view, &visual), Some(ids[1].clone()));
+    assert_eq!(chat_shows(&view, &visual), Some(("Beta".to_owned(), 0)));
+}
+
+#[gpui::test]
+async fn an_empty_store_opens_nothing(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+
+    assert_eq!(listed_names(&view, &visual), Vec::<String>::new());
+    assert_eq!(open_id(&view, &visual), None);
+    assert_eq!(chat_shows(&view, &visual), None);
+    assert!(rendered(&mut visual, NEW_CHAT_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn selecting_a_row_opens_that_session_and_remembers_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 2), ("Beta", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    click_row(&mut visual, &ids[0]);
+
+    assert_eq!(open_id(&view, &visual), Some(ids[0].clone()));
+    assert_eq!(chat_shows(&view, &visual), Some(("Alpha".to_owned(), 2)));
+    assert_eq!(
+        saved_config().window.last_session.as_deref(),
+        Some(ids[0].as_str())
+    );
+}
+
+#[gpui::test]
+async fn new_chat_creates_opens_and_stores_a_session(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    click(&mut visual, NEW_CHAT_SELECTOR);
+
+    let stored = stored_sessions();
+    assert_eq!(stored.len(), 2);
+    let created = stored
+        .iter()
+        .find(|summary| summary.id != ids[0])
+        .expect("a new session is stored");
+    assert_eq!(listed_names(&view, &visual).len(), 2);
+    assert_eq!(open_id(&view, &visual), Some(created.id.clone()));
+    assert_eq!(chat_shows(&view, &visual), Some((created.name.clone(), 0)));
+    assert!(rendered(&mut visual, leak(row_selector(&created.id))).is_some());
+    assert_eq!(
+        saved_config().window.last_session.as_deref(),
+        Some(created.id.as_str())
+    );
+}
+
+#[gpui::test]
+async fn double_clicking_a_row_renames_it_inline_on_enter(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 1), ("Beta", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    begin_rename_by_double_click(&view, &mut visual, &ids[0]);
+    replace_edited_text(&mut visual, "  Dragon plans ");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+
+    assert!(!is_renaming(&view, &visual));
+    assert_eq!(rendered(&mut visual, RENAME_INPUT_SELECTOR), None);
+    assert_eq!(listed_names(&view, &visual), ["Beta", "Dragon plans"]);
+    let stored: Vec<String> = stored_sessions().into_iter().map(|s| s.name).collect();
+    assert_eq!(stored, ["Beta", "Dragon plans"]);
+    assert_eq!(
+        chat_shows(&view, &visual),
+        Some(("Dragon plans".to_owned(), 1))
+    );
+}
+
+#[gpui::test]
+async fn escape_cancels_an_inline_rename(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    begin_rename_by_double_click(&view, &mut visual, &ids[0]);
+    replace_edited_text(&mut visual, "Never saved");
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    assert!(!is_renaming(&view, &visual));
+    assert_eq!(listed_names(&view, &visual), ["Alpha"]);
+    assert_eq!(stored_sessions()[0].name, "Alpha");
+}
+
+#[gpui::test]
+async fn an_empty_name_is_refused_and_the_rename_stays_open(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    begin_rename_by_double_click(&view, &mut visual, &ids[0]);
+    replace_edited_text(&mut visual, "   ");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+
+    assert!(is_renaming(&view, &visual));
+    let error = view.read_with(&visual, |view, cx| {
+        view.sidebar().read(cx).error().map(str::to_owned)
+    });
+    assert!(error.is_some_and(|message| message.contains("empty")));
+    assert_eq!(stored_sessions()[0].name, "Alpha");
+}
+
+#[gpui::test]
+async fn delete_asks_first_and_cancelling_keeps_the_session(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 0), ("Beta", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    ask_to_delete(&view, &mut visual, &ids[0]);
+
+    assert!(dialog_open(&mut visual));
+    assert!(rendered(&mut visual, DELETE_DIALOG_SELECTOR).is_some());
+    let asked_about = view.read_with(&visual, |view, cx| {
+        view.sidebar()
+            .read(cx)
+            .pending_delete()
+            .map(|s| s.name.clone())
+    });
+    assert_eq!(asked_about.as_deref(), Some("Alpha"));
+    assert_eq!(
+        stored_sessions().len(),
+        2,
+        "nothing is deleted before confirming"
+    );
+
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    assert!(!dialog_open(&mut visual));
+    assert_eq!(stored_sessions().len(), 2);
+    assert_eq!(listed_names(&view, &visual), ["Beta", "Alpha"]);
+    let still_asking = view.read_with(&visual, |view, cx| {
+        view.sidebar().read(cx).pending_delete().is_some()
+    });
+    assert!(!still_asking);
+}
+
+#[gpui::test]
+async fn confirming_a_delete_removes_the_session_and_opens_the_next(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 0), ("Beta", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    assert_eq!(open_id(&view, &visual), Some(ids[1].clone()));
+
+    ask_to_delete(&view, &mut visual, &ids[1]);
+    confirm_dialog(&mut visual);
+
+    assert!(!dialog_open(&mut visual));
+    assert_eq!(listed_names(&view, &visual), ["Alpha"]);
+    let stored: Vec<String> = stored_sessions().into_iter().map(|s| s.name).collect();
+    assert_eq!(stored, ["Alpha"]);
+    assert_eq!(open_id(&view, &visual), Some(ids[0].clone()));
+    assert_eq!(
+        saved_config().window.last_session.as_deref(),
+        Some(ids[0].as_str())
+    );
+
+    ask_to_delete(&view, &mut visual, &ids[0]);
+    confirm_dialog(&mut visual);
+
+    assert_eq!(stored_sessions(), Vec::new());
+    assert_eq!(open_id(&view, &visual), None);
+    assert_eq!(chat_shows(&view, &visual), None);
+    assert_eq!(saved_config().window.last_session, None);
+}
+
+/// Closes the window and drops the view, which releases the data directory's writer lock.
+fn close_app(
+    window: WindowHandle<Root>,
+    view: Entity<AppView>,
+    mut visual: VisualTestContext,
+    cx: &mut TestAppContext,
+) {
+    window
+        .update(&mut visual, |_, window, _| window.remove_window())
+        .expect("window is open");
+    visual.run_until_parked();
+    drop(visual);
+    drop(view);
+    cx.update(|_| ());
+}
+
+fn relaunch(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestContext) {
+    let dir = adamantine_config::data_dir();
+    let startup = launch::acquire(&Target::explicit(&dir));
+    open_visual_app_with_config(cx, saved_config(), startup)
+}
+
+#[gpui::test]
+async fn the_last_open_session_is_reopened_after_a_restart(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 3), ("Beta", 0)]);
+    let (window, view) = open_app_with(cx, Config::default(), startup);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    click_row(&mut visual, &ids[0]);
+    assert_eq!(open_id(&view, &visual), Some(ids[0].clone()));
+    close_app(window, view, visual, cx);
+
+    let (view, visual) = relaunch(cx);
+
+    assert_eq!(open_id(&view, &visual), Some(ids[0].clone()));
+    assert_eq!(chat_shows(&view, &visual), Some(("Alpha".to_owned(), 3)));
+}
+
+#[gpui::test]
+async fn a_remembered_session_that_is_gone_falls_back_to_the_most_recent(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 0), ("Beta", 0)]);
+    let (window, view) = open_app_with(cx, Config::default(), startup);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    click_row(&mut visual, &ids[0]);
+    close_app(window, view, visual, cx);
+    {
+        let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+            .expect("the database opens");
+        sessions_store::delete_session(&db, &ids[0]).expect("session is deleted");
+    }
+
+    let (view, visual) = relaunch(cx);
+
+    assert_eq!(open_id(&view, &visual), Some(ids[1].clone()));
 }

@@ -16,7 +16,7 @@ pub const SIDEBAR_SELECTOR: &str = "sidebar-pane";
 pub const CHAT_SELECTOR: &str = "chat-pane";
 pub const INSPECTOR_SELECTOR: &str = "inspector-pane";
 
-fn pane(heading: &'static str, selector: &'static str) -> gpui::Div {
+pub(crate) fn pane(heading: &'static str, selector: &'static str) -> gpui::Div {
     v_flex()
         .debug_selector(|| selector.to_owned())
         .size_full()
@@ -24,21 +24,38 @@ fn pane(heading: &'static str, selector: &'static str) -> gpui::Div {
         .child(div().text_lg().font_semibold().child(heading))
 }
 
-pub struct SidebarPane;
+/// What the chat pane shows of the open session until messages are rendered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownSession {
+    pub name: String,
+    pub message_count: usize,
+}
 
-impl Render for SidebarPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        pane(SIDEBAR_HEADING, SIDEBAR_SELECTOR)
-            .bg(cx.theme().sidebar)
-            .text_color(cx.theme().sidebar_foreground)
+#[derive(Default)]
+pub struct ChatPane {
+    shown: Option<ShownSession>,
+}
+
+impl ChatPane {
+    pub fn shown(&self) -> Option<&ShownSession> {
+        self.shown.as_ref()
+    }
+
+    pub fn show(&mut self, shown: Option<ShownSession>, cx: &mut Context<Self>) {
+        self.shown = shown;
+        cx.notify();
     }
 }
 
-pub struct ChatPane;
-
 impl Render for ChatPane {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        pane(CHAT_HEADING, CHAT_SELECTOR)
+        let pane = pane(CHAT_HEADING, CHAT_SELECTOR);
+        match &self.shown {
+            Some(shown) => pane
+                .child(div().font_medium().child(shown.name.clone()))
+                .child(div().child(format!("{} messages", shown.message_count))),
+            None => pane,
+        }
     }
 }
 

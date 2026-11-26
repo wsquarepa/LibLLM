@@ -1,3 +1,8 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers: a failed setup step should panic at its call site"
+)]
+
 use adamantine_app::sessions_store::{
     SessionStoreError, create_session, delete_session, list_sessions, open_session, rename_session,
 };

@@ -9,6 +9,8 @@
 )]
 mod common;
 
+use std::process::Command;
+
 use libllm_cli::validation;
 use libllm_core::config::Config;
 
@@ -22,6 +24,44 @@ fn setup_data_dir() -> tempfile::TempDir {
 // ---------------------------------------------------------------------------
 // Config tests
 // ---------------------------------------------------------------------------
+
+#[test]
+fn message_commands_reject_malformed_config_without_overwriting() {
+    for args in [
+        &["-m", "hi"][..],
+        &["--continue", "missing-session", "-m", "hi"][..],
+    ] {
+        let dir = common::temp_dir();
+        let path = dir.path().join("config.toml");
+        let contents = b"api_url = \"http://127.0.0.1:1/v1\"\ntls_skip_verify = nope\n";
+        std::fs::write(&path, contents).unwrap();
+        std::fs::write(dir.path().join("data.db"), []).unwrap();
+
+        let output = Command::new(common::client_bin())
+            .arg("-d")
+            .arg(dir.path())
+            .args(["--no-encrypt", "--api-url", "http://127.0.0.1:1/v1"])
+            .args(args)
+            .env_remove("LIBLLM_PASSKEY")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert_eq!(std::fs::read(&path).unwrap(), contents);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "args: {args:?}, stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains(&format!(
+                "Error: failed to parse {} at line 2, column 19:",
+                path.display()
+            )),
+            "args: {args:?}, stderr: {stderr}"
+        );
+    }
+}
 
 #[test]
 fn config_save_load_roundtrip() {
@@ -46,7 +86,7 @@ fn config_save_load_roundtrip() {
     };
 
     libllm_config::save(&cfg).unwrap();
-    let loaded = libllm_config::load();
+    let loaded = libllm_config::load().unwrap();
 
     assert_eq!(loaded.api_url.as_deref(), Some("http://roundtrip.test/v1"));
     assert_eq!(loaded.api_url(), "http://roundtrip.test/v1");
@@ -65,10 +105,9 @@ fn config_missing_file_returns_default() {
     let dir = setup_data_dir();
     let _root = dir.path();
 
-    let bogus = libllm_config::data_dir().join("nonexistent_config.toml");
-    assert!(!bogus.exists());
+    assert!(!libllm_config::config_path().exists());
 
-    let cfg = libllm_config::load();
+    let cfg = libllm_config::load().unwrap();
     assert!(
         cfg.api_url.is_none(),
         "missing config file should yield default (None) api_url, got {:?}",
@@ -85,7 +124,7 @@ fn config_partial_toml() {
     let partial = "api_url = \"http://partial.test/v1\"\n";
     std::fs::write(libllm_config::config_path(), partial).unwrap();
 
-    let loaded = libllm_config::load();
+    let loaded = libllm_config::load().unwrap();
     assert_eq!(loaded.api_url.as_deref(), Some("http://partial.test/v1"));
     assert!(loaded.sampling.temperature.is_none());
     assert!(loaded.worldbooks.is_empty());
@@ -174,7 +213,7 @@ fn config_survives_migration() {
 
     libllm_config::migrate_config();
 
-    let loaded = libllm_config::load();
+    let loaded = libllm_config::load().unwrap();
     assert_eq!(loaded.api_url.as_deref(), Some("http://survive.test/v1"));
 }
 

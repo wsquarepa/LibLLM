@@ -165,7 +165,7 @@ fn apply_tabbed_config_fields_preserves_locked() {
         ],
     ];
     config::apply_tabbed_config_fields(&sections, existing, &overrides).unwrap();
-    let saved = libllm_config::load();
+    let saved = libllm_config::load().unwrap();
     assert_eq!(saved.api_url.as_deref(), Some("http://preserve.me/v1"));
 }
 

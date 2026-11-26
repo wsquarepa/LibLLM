@@ -5219,3 +5219,143 @@ async fn a_streaming_reply_keeps_its_single_line_breaks(cx: &mut TestAppContext)
     stream.release();
     wait_for_idle_chat(&view, &mut visual);
 }
+
+/// Clicks the first characters of the rendered message `index`, where a message that is only a
+/// link has its link text.
+fn click_start_of_message(visual: &mut VisualTestContext, index: usize) {
+    let body = rendered(visual, leak(body_selector(index))).expect("the message renders");
+    visual.simulate_click(body.origin + point(px(4.), px(6.)), Modifiers::none());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_click_opens_a_web_link_and_never_a_file_link(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat_showing(
+        cx,
+        &server,
+        Config::default(),
+        &[
+            (Role::User, "[local](file:///etc/passwd)"),
+            (Role::Assistant, "[script](javascript:alert(1))"),
+            (Role::User, "[share](smb://host/share)"),
+            (Role::Assistant, "[site](https://example.com/page)"),
+        ],
+    );
+    visual.run_until_parked();
+    assert_eq!(visual.opened_url(), None, "nothing opens without a click");
+
+    for refused in 0..3 {
+        click_start_of_message(&mut visual, refused);
+        assert_eq!(visual.opened_url(), None, "message {refused}");
+    }
+
+    click_start_of_message(&mut visual, 3);
+
+    assert_eq!(
+        visual.opened_url().as_deref(),
+        Some("https://example.com/page")
+    );
+}
+
+#[gpui::test]
+async fn a_streaming_reply_is_shown_the_way_it_will_be_once_stored(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(
+        &runtime,
+        vec![phase(&["plan", " it"]), phase(&["\n</think>\n\n", "Done."])],
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        api_url: Some(stream.api_url.clone()),
+        regex: vec![display_rule(
+            r"(?s)<think>.*?</think>\s*",
+            "",
+            RuleTarget::Assistant,
+        )],
+        ..reasoning_config()
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    let (startup, id) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+
+    type_message(&mut visual, "Why?");
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| {
+            chat.reasoning().contains("plan it")
+        })
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        rendered(&mut visual, DRAFT_REASONING_TOGGLE_SELECTOR),
+        None,
+        "the rule hides the thinking while it streams"
+    );
+
+    stream.release();
+    wait_until(&mut visual, |visual| {
+        draft(&view, visual).is_some_and(|text| text.trim() == "Done.")
+    });
+    visual.run_until_parked();
+    let streaming = chat_value(&view, &visual, |chat, cx| chat.rendered_draft_text(cx));
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
+
+    let settled = chat_value(&view, &visual, |chat, _| chat.messages()[1].clone());
+    assert_eq!(settled.reasoning, None);
+    assert_eq!(settled.text, "Done.");
+    assert_eq!(streaming.as_deref().map(str::trim_end), Some("Done."));
+    assert_eq!(
+        stored_messages(&id)[1].1,
+        "<think>\nplan it\n</think>\n\nDone.",
+        "the rule never touched what is stored"
+    );
+}
+
+#[gpui::test]
+async fn a_streaming_reply_has_the_names_filled_in_like_a_stored_one(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Hi {{user}}", ", I am {{char}}"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    adamantine_config::save(&Config {
+        api_url: Some(stream.api_url.clone()),
+        ..Config::default()
+    })
+    .expect("config is saved");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    pick(
+        &mut visual,
+        NEW_CHAT_WITH_CHARACTER_SELECTOR,
+        new_chat_character_selector("ada-lovelace"),
+    );
+    pick(
+        &mut visual,
+        PERSONA_PICKER_SELECTOR,
+        persona_option_selector(Some("charles")),
+    );
+
+    type_message(&mut visual, "Who are you?");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Hi {{user}}, I am {{char}}");
+    visual.run_until_parked();
+
+    let streaming = chat_value(&view, &visual, |chat, cx| chat.rendered_draft_text(cx));
+    assert_eq!(
+        streaming.as_deref().map(str::trim_end),
+        Some("Hi Charles, I am Ada Lovelace")
+    );
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(
+        shown_texts(&view, &visual).last().map(String::as_str),
+        Some("Hi Charles, I am Ada Lovelace")
+    );
+}

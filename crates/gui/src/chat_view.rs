@@ -5,7 +5,6 @@
 //! reports [`ChatViewEvent::Settled`] when a generation has ended so the owner can reload the
 //! stored session and hand it back through [`ChatView::show`].
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,7 +12,8 @@ use std::time::Duration;
 use adamantine_app::branches::{self, Direction, EditOutcome};
 use adamantine_app::chat::{self, ChatContext, ChatError, ChatEvent, Generation, StopHandle};
 use adamantine_app::data_dir::Database;
-use adamantine_app::display::{DisplaySettings, shown_branch};
+use adamantine_app::display::{DisplaySettings, ShownMessage, shown_branch};
+use adamantine_app::prompt::RoleNames;
 use adamantine_app::token_estimate::TokenEstimator;
 use adamantine_core::session::{NodeId, Role, Session};
 use gpui::{
@@ -32,6 +32,7 @@ use gpui_component::{
 };
 
 use crate::line_breaks::keep_line_breaks;
+use crate::links::open_link;
 use crate::panes::{CHAT_HEADING, CHAT_SELECTOR, pane};
 use crate::tokio_bridge;
 
@@ -201,6 +202,8 @@ pub struct ShownSession {
     pub name: String,
     pub message_count: usize,
     pub messages: Vec<ChatMessage>,
+    /// The names that fill the macros of the reply streaming in, as they filled the messages.
+    pub names: Option<RoleNames>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -361,6 +364,8 @@ pub struct ChatView {
     bodies: Vec<Entity<TextViewState>>,
     /// The parsed markdown of the reply streaming in.
     draft_body: Entity<TextViewState>,
+    /// The reply streaming in as it is shown, updated as the view renders.
+    draft_shown: Option<ShownMessage>,
     /// The messages whose stored text is shown instead of the rendered message, each in a
     /// read-only field so it can be selected.
     raw: HashMap<NodeId, Entity<TextareaState>>,
@@ -416,6 +421,7 @@ impl ChatView {
             display,
             bodies: Vec::new(),
             draft_body,
+            draft_shown: None,
             raw: HashMap::new(),
             reasoning_open: HashSet::new(),
             draft_reasoning_open: false,
@@ -1074,7 +1080,7 @@ impl ChatView {
                     .into_any_element(),
                 None => div()
                     .debug_selector(|| body_selector(index))
-                    .child(TextView::new(body_state))
+                    .child(TextView::new(body_state).on_link_click(open_link))
                     .into_any_element(),
             },
         };
@@ -1206,6 +1212,8 @@ impl ChatView {
             bodies,
             draft,
             draft_body,
+            draft_shown,
+            reasoning,
             display,
             ..
         } = self;
@@ -1217,13 +1225,17 @@ impl ChatView {
         for (body, message) in bodies.iter().zip(messages) {
             body.update(cx, |body, cx| body.set_text(&message.markdown, cx));
         }
-        if let Some(draft) = draft {
-            let text = if draft.is_empty() {
-                Cow::Borrowed(WAITING_FOR_REPLY)
+        *draft_shown = draft.as_ref().map(|draft| {
+            let names = shown.as_ref().and_then(|shown| shown.names.as_ref());
+            display.shown_draft(names, reasoning, draft)
+        });
+        if let Some(draft) = draft_shown {
+            let text = if draft.text.is_empty() {
+                WAITING_FOR_REPLY
             } else {
-                display.apply_rules(Role::Assistant, draft)
+                &draft.text
             };
-            let markdown = keep_line_breaks(&text);
+            let markdown = keep_line_breaks(text);
             draft_body.update(cx, |body, cx| body.set_text(&markdown, cx));
         }
     }
@@ -1282,7 +1294,7 @@ impl ChatView {
             .child(
                 div()
                     .debug_selector(|| DRAFT_BODY_SELECTOR.to_owned())
-                    .child(TextView::new(body)),
+                    .child(TextView::new(body).on_link_click(open_link)),
             )
     }
 }
@@ -1318,13 +1330,14 @@ impl Render for ChatView {
                     .gap_3()
                     .children(rows)
                     .when(self.draft.is_some(), |list| {
-                        let reasoning = self.reasoning.trim();
-                        let reasoning = (!reasoning.is_empty()).then(|| {
+                        let reasoning = self
+                            .draft_shown
+                            .as_ref()
+                            .and_then(|draft| draft.reasoning.clone());
+                        let reasoning = reasoning.map(|reasoning| {
                             Self::reasoning_section(
                                 "chat-draft-reasoning",
-                                self.display
-                                    .apply_rules(Role::Assistant, reasoning)
-                                    .into_owned(),
+                                reasoning,
                                 self.draft_reasoning_open,
                                 (
                                     DRAFT_REASONING_TOGGLE_SELECTOR.to_owned(),

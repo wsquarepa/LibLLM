@@ -10,6 +10,7 @@ pub mod form;
 pub mod inspector;
 pub mod launch;
 pub mod line_breaks;
+pub mod links;
 pub mod notice_bar;
 pub mod panes;
 pub mod role_pickers;

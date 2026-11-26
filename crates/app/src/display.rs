@@ -1,8 +1,11 @@
 //! What the chat shows for a stored message: the display-scope regex rules, the character and
 //! persona names, and the model's thinking split from its reply. Nothing here changes what is
 //! stored or what the prompt is built from.
-
-use std::borrow::Cow;
+//!
+//! The order is the one the 3.x chat used: rules run on the whole text, thinking markers
+//! included, then the names are filled in, then an assistant message's thinking is split off.
+//! A reply that is still streaming goes through the same steps, so it reads the way it will once
+//! it is stored.
 
 use adamantine_core::config::Config;
 use adamantine_core::preset::{ReasoningPreset, resolve_reasoning_preset};
@@ -11,7 +14,7 @@ use adamantine_core::session::{Role, Session};
 use adamantine_core::thought::split_first_think_block;
 use adamantine_storage::db::Database;
 
-use crate::prompt::displayed_branch;
+use crate::prompt::RoleNames;
 
 /// The rules and the reasoning preset the chat shows messages with.
 pub struct DisplaySettings {
@@ -36,9 +39,46 @@ impl DisplaySettings {
         Self::new(&config.regex, reasoning)
     }
 
-    /// `text` as the display-scope rules rewrite it for a message of `role`.
-    pub fn apply_rules<'a>(&self, role: Role, text: &'a str) -> Cow<'a, str> {
-        regex_rules::apply(&self.rules, Scope::Display, role, text)
+    /// A stored message of `role` with text `raw` as the chat shows it. `names` fills
+    /// `{{char}}` and `{{user}}` when the session has a character.
+    ///
+    /// A thinking block that never closed (a reply stopped mid-thought) is shown as the reply,
+    /// as 3.x showed it, so it is not hidden behind a toggle.
+    pub fn shown(&self, role: Role, raw: &str, names: Option<&RoleNames>) -> ShownMessage {
+        let ruled = regex_rules::apply(&self.rules, Scope::Display, role, raw);
+        let named = names.map_or_else(|| ruled.clone().into_owned(), |names| names.fill(&ruled));
+        match role {
+            Role::Assistant => split_reasoning(named, self.reasoning.as_ref()),
+            Role::User | Role::System | Role::Summary => ShownMessage {
+                reasoning: None,
+                text: named,
+            },
+        }
+    }
+
+    /// An assistant reply that is still arriving, as it will be shown once stored. `reasoning`
+    /// and `reply` are the two streams a generation reports; they are put back together the way
+    /// the reply is stored, with the thinking markers around the thinking, and shown like any
+    /// stored message. The thinking is taken as closed at the end of what has arrived, so a rule
+    /// that spans the markers already applies while the model is still thinking.
+    pub fn shown_draft(
+        &self,
+        names: Option<&RoleNames>,
+        reasoning: &str,
+        reply: &str,
+    ) -> ShownMessage {
+        let tagged = self
+            .reasoning
+            .as_ref()
+            .filter(|_| !reasoning.is_empty())
+            .map(|preset| {
+                format!(
+                    "{}{reasoning}{}{reply}",
+                    preset.prefix.trim(),
+                    preset.suffix.trim()
+                )
+            });
+        self.shown(Role::Assistant, tagged.as_deref().unwrap_or(reply), names)
     }
 }
 
@@ -51,26 +91,18 @@ pub struct ShownMessage {
     pub text: String,
 }
 
-/// The session's visible branch as the chat shows it, in order. Rules run on the stored text
-/// first, then the names are filled in, then an assistant message's thinking is split off, which
-/// is the order the 3.x chat used.
-///
-/// A thinking block that never closed (a reply stopped mid-thought) is shown as the reply, as
-/// 3.x showed it, so it is not hidden behind a toggle.
+/// The session's visible branch as the chat shows it, in order.
 pub fn shown_branch(
     session: &Session,
     db: Option<&Database>,
     display: &DisplaySettings,
 ) -> Vec<ShownMessage> {
-    displayed_branch(session, db, &display.rules)
+    let names = RoleNames::of(session, db);
+    session
+        .tree
+        .branch_path()
         .into_iter()
-        .map(|message| match message.role {
-            Role::Assistant => split_reasoning(message.content, display.reasoning.as_ref()),
-            Role::User | Role::System | Role::Summary => ShownMessage {
-                reasoning: None,
-                text: message.content,
-            },
-        })
+        .map(|message| display.shown(message.role, &message.content, names.as_ref()))
         .collect()
 }
 
@@ -101,8 +133,7 @@ mod tests {
     use adamantine_core::session::{Message, Role, Session};
 
     use super::*;
-    use crate::prompt::assemble_completion_prompt;
-    use adamantine_core::preset::InstructPreset;
+    use crate::prompt::RoleNames;
 
     fn deepseek() -> ReasoningPreset {
         ReasoningPreset {
@@ -155,20 +186,6 @@ mod tests {
         assert_eq!(
             session.tree.branch_path()[0].content,
             "<think>plan</think>\n\nhello"
-        );
-    }
-
-    #[test]
-    fn a_display_rule_does_not_change_the_prompt() {
-        let session = session_with(Role::Assistant, "colour");
-        let before = assemble_completion_prompt(&session, None, &InstructPreset::default(), None);
-        let display =
-            DisplaySettings::new(&[display_rule("colour", "color", Target::Assistant)], None);
-
-        assert_eq!(shown(&session, &display).text, "color");
-        assert_eq!(
-            assemble_completion_prompt(&session, None, &InstructPreset::default(), None),
-            before
         );
     }
 
@@ -243,5 +260,76 @@ mod tests {
         let session = session_with(Role::Assistant, "<think>\nplan\n</think>done");
 
         assert_eq!(shown(&session, &display).reasoning.as_deref(), Some("idea"));
+    }
+
+    fn stored_view(display: &DisplaySettings, raw: &str) -> ShownMessage {
+        display.shown(Role::Assistant, raw, None)
+    }
+
+    #[test]
+    fn a_streaming_reply_is_shown_as_the_stored_reply_will_be() {
+        let display = DisplaySettings::new(&[], Some(deepseek()));
+
+        let streaming = display.shown_draft(None, "\nplan\n", "\n\nDone.");
+
+        assert_eq!(
+            streaming,
+            stored_view(&display, "<think>\nplan\n</think>\n\nDone.")
+        );
+        assert_eq!(streaming.reasoning.as_deref(), Some("plan"));
+        assert_eq!(streaming.text, "Done.");
+    }
+
+    /// 3.x ran the rules on the whole buffer, markers included, so a rule that spans the thinking
+    /// block must hide it while streaming just as it does once the reply is stored.
+    #[test]
+    fn a_rule_spanning_the_thinking_block_applies_to_a_streaming_reply() {
+        let display = DisplaySettings::new(
+            &[display_rule(
+                r"(?s)<think>.*?</think>\s*",
+                "",
+                Target::Assistant,
+            )],
+            Some(deepseek()),
+        );
+
+        let streaming = display.shown_draft(None, "\nplan\n", "\n\nDone.");
+
+        assert_eq!(
+            streaming,
+            stored_view(&display, "<think>\nplan\n</think>\n\nDone.")
+        );
+        assert_eq!(streaming.reasoning, None);
+        assert_eq!(streaming.text, "Done.");
+    }
+
+    #[test]
+    fn a_reply_still_thinking_shows_the_thinking_so_far_and_no_text() {
+        let display = DisplaySettings::new(&[], Some(deepseek()));
+
+        let streaming = display.shown_draft(None, "\nplan so far", "");
+
+        assert_eq!(streaming.reasoning.as_deref(), Some("plan so far"));
+        assert_eq!(streaming.text, "");
+    }
+
+    #[test]
+    fn a_streaming_reply_without_thinking_is_just_the_text() {
+        let display = DisplaySettings::new(&[], None);
+
+        let streaming = display.shown_draft(None, "", "hello");
+
+        assert_eq!(streaming.reasoning, None);
+        assert_eq!(streaming.text, "hello");
+    }
+
+    #[test]
+    fn a_streaming_reply_gets_the_names_filled_in_after_the_rules() {
+        let display = DisplaySettings::new(&[display_rule("Hi", "Hello", Target::Assistant)], None);
+        let names = RoleNames::new("Ada", "Charles");
+
+        let streaming = display.shown_draft(Some(&names), "", "Hi {{user}}, I am {{char}}");
+
+        assert_eq!(streaming.text, "Hello Charles, I am Ada");
     }
 }

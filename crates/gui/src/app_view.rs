@@ -16,6 +16,7 @@ use adamantine_app::data_dir::{
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
 use adamantine_app::probes::{self, ConnectionReport, StartupEvent};
+use adamantine_app::prompt::RoleNames;
 use adamantine_app::remembered_device::{self, CredentialStore};
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
 use adamantine_app::settings::{self, EffectiveSettings, Environment, SettingChange};
@@ -249,6 +250,7 @@ struct OpenSession {
     chosen: Chosen,
     message_count: usize,
     messages: Vec<ChatMessage>,
+    names: Option<RoleNames>,
 }
 
 pub struct AppView {
@@ -864,6 +866,7 @@ impl AppView {
                     },
                     message_count: session.tree.node_count(),
                     messages: visible_messages(&session, Some(db), &self.display),
+                    names: RoleNames::of(&session, Some(db)),
                 }),
                 Err(error) => {
                     self.report_session_error("open", &error, cx);
@@ -888,6 +891,7 @@ impl AppView {
                     name: summary.name.clone(),
                     message_count: open.message_count,
                     messages: open.messages.clone(),
+                    names: open.names.clone(),
                 })
         });
         let open_id = self.open.as_ref().map(|open| open.id.clone());

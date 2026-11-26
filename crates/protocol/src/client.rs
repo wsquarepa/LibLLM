@@ -166,7 +166,8 @@ impl ApiClient {
         }
     }
 
-    /// Queries `GET /models` and returns the first model ID, or an error string on failure.
+    /// Queries `GET /models` and returns the first model ID, or an error string on failure (a
+    /// non-2xx response reports its status).
     pub async fn fetch_model_name(&self) -> std::result::Result<String, String> {
         let url = format!("{}/models", self.base_url);
         let start = Instant::now();
@@ -179,6 +180,12 @@ impl ApiClient {
             )?
             .send()
             .await?;
+            if !resp.status().is_success() {
+                return Err(ApiError::HttpStatus {
+                    status: resp.status().as_u16(),
+                    body: resp.text().await.unwrap_or_default(),
+                });
+            }
             let body: serde_json::Value = resp.json().await?;
             body["data"][0]["id"]
                 .as_str()

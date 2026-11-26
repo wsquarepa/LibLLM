@@ -10,11 +10,15 @@
 //!
 //! 1. Derive the new key set. Nothing is written; the old passkey opens everything.
 //! 2. Re-wrap the backup chain under the new backup key (the backup crate's `prepare_rekey`),
-//!    which stages the old index and a journal naming both key fingerprints. A crash inside this
-//!    step or before step 3 commits leaves the database under the old key, so the old passkey
-//!    opens it; the next backup operation with the old key set finds the journal (or an orphan
-//!    sidecar) and rolls the chain back, and a retry of this operation resumes from either
-//!    state.
+//!    which stages the old index and a journal naming both key fingerprints. A crash before the
+//!    journal is written (inside the first part of this step) leaves some backup headers wrapped
+//!    under the new key while the index is still the old one. That is not rolled back; it is
+//!    safe because the restore and retry paths fall back to the index wrap when a header does
+//!    not open with the key at hand, so every backup still opens with the old key set. The database is
+//!    untouched and the old passkey opens it. A crash after the journal is written but before
+//!    step 3 commits is rolled back by the next backup operation with the old key set, which
+//!    finds the journal (or an orphan sidecar), and a retry of this operation resumes from
+//!    either state.
 //! 3. Re-key the database (`PRAGMA rekey`, one SQLCipher write transaction). It either commits
 //!    or leaves the old key in place, so the old passkey opens the directory until it commits.
 //!    If it fails the backup chain is rolled back and the error is returned.
@@ -27,6 +31,9 @@
 //!
 //! Failures after step 3 are returned as [`CleanupFailure`]s beside the new keys, because the
 //! passkey has changed by then and the caller needs the new key set to keep working.
+//!
+//! The GUI does not run backup operations, so a journal left by a crash waits for the next
+//! backup operation run from the command line.
 //!
 //! The caller must hold the writer lock, must have no other connection to the database open
 //! (a connection opened with the old key stops working at step 3), and must clear
@@ -48,21 +55,21 @@ use crate::unlock::derive_key_set;
 
 #[derive(Debug, Error)]
 pub enum PasskeyChangeError {
-    #[error("the data directory is not encrypted, so it has no passkey to change")]
+    #[error("The data directory is not encrypted, so it has no passkey to change")]
     NotEncrypted,
-    #[error("the current passkey is wrong")]
+    #[error("The current passkey is wrong")]
     WrongCurrentPasskey,
-    #[error("the new passkey is empty")]
+    #[error("The new passkey is empty")]
     EmptyNewPasskey,
-    #[error("the new passkey is the same as the current one")]
+    #[error("The new passkey is the same as the current one")]
     UnchangedPasskey,
     #[error(transparent)]
     Directory(#[from] DataDirError),
-    #[error("failed to derive the encryption keys: {0}")]
+    #[error("Failed to derive the encryption keys: {0}")]
     KeyDerivation(#[source] CryptoError),
-    #[error("the backups could not be re-wrapped, so nothing was changed: {0}")]
+    #[error("The backups could not be re-wrapped, so nothing was changed: {0}")]
     BackupRewrap(#[source] BackupError),
-    #[error("the database could not be re-keyed, so the old passkey still applies: {source}")]
+    #[error("The database could not be re-keyed, so the old passkey still applies: {source}")]
     DatabaseRekey {
         #[source]
         source: DbError,
@@ -72,9 +79,9 @@ pub enum PasskeyChangeError {
 /// Something that could not be tidied up after the passkey had already changed.
 #[derive(Debug, Error)]
 pub enum CleanupFailure {
-    #[error("the backup journal could not be removed; the next backup will remove it: {0}")]
+    #[error("The backup journal could not be removed; the next backup will remove it: {0}")]
     BackupJournal(#[source] BackupError),
-    #[error("the remembered device could not be forgotten: {0}")]
+    #[error("The remembered device could not be forgotten: {0}")]
     RememberedDevice(#[source] RememberedDeviceError),
 }
 
@@ -268,6 +275,45 @@ mod tests {
         ));
         drop(db);
         assert!(data_dir::unlock(dir.path(), passkey(OLD)).is_ok());
+    }
+
+    #[test]
+    fn a_failed_rekey_leaves_the_old_passkey_opening_the_database_and_the_backups() {
+        let (dir, db, keys) = encrypted_dir();
+        create_snapshot(dir.path(), Some(&keys), &BackupConfig::default()).unwrap();
+        let plaintext_dir = tempfile::tempdir().unwrap();
+        let plaintext_db = set_up_plaintext(plaintext_dir.path()).unwrap();
+
+        let error = change_passkey(dir.path(), &plaintext_db, &keys, passkey(NEW), None)
+            .err()
+            .expect("a plaintext database cannot be re-keyed");
+
+        assert!(
+            matches!(error, PasskeyChangeError::DatabaseRekey { .. }),
+            "{error}"
+        );
+        drop(plaintext_db);
+        drop(db);
+        assert!(data_dir::unlock(dir.path(), passkey(OLD)).is_ok());
+        assert!(matches!(
+            data_dir::unlock(dir.path(), passkey(NEW)),
+            Err(UnlockError::WrongPasskey)
+        ));
+        let backups = verify_chain(dir.path(), Some(&keys), None, true).unwrap();
+        assert_eq!(backups.checked_count, 1);
+        assert!(backups.errors.is_empty(), "{:?}", backups.errors);
+    }
+
+    #[test]
+    fn messages_shown_to_the_user_start_with_a_capital_like_the_form_messages() {
+        for message in [
+            PasskeyChangeError::NotEncrypted.to_string(),
+            PasskeyChangeError::WrongCurrentPasskey.to_string(),
+            PasskeyChangeError::EmptyNewPasskey.to_string(),
+            PasskeyChangeError::UnchangedPasskey.to_string(),
+        ] {
+            assert!(message.starts_with(char::is_uppercase), "{message}");
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ use adamantine_app::writer_lock::WriterLockError;
 use adamantine_config::ConfigError;
 use adamantine_core::config::Config;
 use clap::Parser;
+use tokio::sync::mpsc;
 
 use crate::single_instance;
 
@@ -46,10 +47,19 @@ impl Failure {
     }
 }
 
+/// A data directory this process holds, and the channel that reports second launches asking it to
+/// focus its window. The socket is bound as soon as the lock is taken, before the toolkit starts,
+/// so a second launch during start-up finds it instead of reporting a held lock.
+#[derive(Debug)]
+pub struct Opened {
+    pub directory: OpenedDataDir,
+    pub focus_requests: Option<mpsc::UnboundedReceiver<()>>,
+}
+
 /// The outcome of taking the data directory, which decides the first screen.
 #[derive(Debug)]
 pub enum Startup {
-    Ready(OpenedDataDir),
+    Ready(Opened),
     Failed(Failure),
     /// Another instance of the app holds the directory and was asked to focus its window, so
     /// this process has nothing to show and exits.
@@ -68,7 +78,10 @@ pub struct Launch {
 /// socket) is the held lock reported as a failure.
 pub fn acquire(data_dir: &Path) -> Startup {
     match data_dir::open_data_dir(data_dir) {
-        Ok(opened) => Startup::Ready(opened),
+        Ok(directory) => Startup::Ready(Opened {
+            focus_requests: listen_for_focus_requests(directory.path()),
+            directory,
+        }),
         Err(error) => {
             if matches!(error, DataDirError::Lock(WriterLockError::Held { .. })) {
                 match single_instance::request_focus(data_dir) {
@@ -85,6 +98,13 @@ pub fn acquire(data_dir: &Path) -> Startup {
             })
         }
     }
+}
+
+/// Not being able to listen costs only the focus convenience, so it is logged and the app carries on.
+fn listen_for_focus_requests(data_dir: &Path) -> Option<mpsc::UnboundedReceiver<()>> {
+    single_instance::listen(data_dir)
+        .inspect_err(|error| tracing::warn!(error = %error, "launch.single_instance"))
+        .ok()
 }
 
 fn dev_gate_failure() -> Failure {
@@ -182,8 +202,8 @@ mod tests {
         let Startup::Ready(opened) = launch.startup else {
             panic!("the directory was not opened");
         };
-        assert_eq!(opened.path(), dir.path());
-        assert_eq!(opened.state(), DataDirState::FirstRun);
+        assert_eq!(opened.directory.path(), dir.path());
+        assert_eq!(opened.directory.state(), DataDirState::FirstRun);
     }
 
     #[test]
@@ -208,8 +228,10 @@ mod tests {
     #[test]
     fn a_directory_held_by_a_running_app_is_handed_a_focus_request() {
         let dir = tempfile::tempdir().unwrap();
-        let _holder = WriterLock::acquire(dir.path()).unwrap();
-        let mut requests = crate::single_instance::listen(dir.path()).unwrap();
+        let Startup::Ready(mut running) = acquire(dir.path()) else {
+            panic!("the first launch did not open the directory");
+        };
+        let mut requests = running.focus_requests.take().unwrap();
 
         assert!(matches!(
             acquire(dir.path()),

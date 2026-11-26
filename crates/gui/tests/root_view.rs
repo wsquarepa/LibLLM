@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use adamantine_app::data_dir::{DataDirState, open_data_dir, set_up_passkey, set_up_plaintext};
+use adamantine_app::data_dir::{DataDirState, set_up_passkey, set_up_plaintext};
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::config::{Auth, Config, ThemeMode};
 use adamantine_gui::app_view::{
@@ -46,7 +46,7 @@ fn isolated_data_dir() -> TempDir {
 fn plaintext_startup() -> Startup {
     let dir = adamantine_config::data_dir();
     set_up_plaintext(&dir).expect("plaintext database is created");
-    Startup::Ready(open_data_dir(&dir).expect("data dir opens"))
+    launch::acquire(&dir)
 }
 
 fn open_app(cx: &mut TestAppContext, config: Config) -> (WindowHandle<Root>, Entity<AppView>) {
@@ -451,11 +451,11 @@ fn is_idle(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
 fn encrypted_dir_startup() -> Startup {
     let dir = adamantine_config::data_dir();
     set_up_passkey(&dir, passkey(PASSKEY)).expect("encrypted database is created");
-    Startup::Ready(open_data_dir(&dir).expect("data dir opens"))
+    launch::acquire(&dir)
 }
 
 fn first_run_startup() -> Startup {
-    Startup::Ready(open_data_dir(&adamantine_config::data_dir()).expect("data dir opens"))
+    launch::acquire(&adamantine_config::data_dir())
 }
 
 fn unlock_screen(

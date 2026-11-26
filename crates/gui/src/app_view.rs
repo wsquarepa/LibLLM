@@ -22,13 +22,12 @@ use gpui_component::resizable::{
 };
 use tokio::sync::mpsc;
 
-use crate::launch::{self, Failure, Startup};
+use crate::launch::{self, Failure, Opened, Startup};
 use crate::panes::{ChatPane, InspectorPane, SidebarPane};
 use crate::screens::{
     ErrorScreen, FirstRunScreen, ScreenEvent, UnlockScreen, WRONG_PASSKEY_MESSAGE,
 };
 use crate::settings::Settings;
-use crate::single_instance;
 use crate::theme;
 use crate::tokio_bridge;
 
@@ -191,25 +190,19 @@ impl AppView {
 
     fn start(&mut self, startup: Startup, window: &mut Window, cx: &mut Context<Self>) {
         match startup {
-            Startup::Ready(directory) => self.begin(directory, window, cx),
+            Startup::Ready(opened) => self.begin(opened, window, cx),
             Startup::Failed(failure) => self.show_failure(failure, window, cx),
             Startup::FocusedRunningInstance => cx.quit(),
         }
     }
 
-    /// Brings this window to the front whenever a second launch asks. Not being able to listen
-    /// costs only that convenience, so it is logged and the app carries on.
-    fn serve_focus_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.data_dir().map(Path::to_path_buf) else {
-            return;
-        };
-        let mut requests = match single_instance::listen(&path) {
-            Ok(requests) => requests,
-            Err(error) => {
-                tracing::warn!(error = %error, "app_view.single_instance");
-                return;
-            }
-        };
+    /// Brings this window to the front whenever a second launch asks.
+    fn serve_focus_requests(
+        &mut self,
+        mut requests: mpsc::UnboundedReceiver<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self._focus_requests = Some(cx.spawn_in(window, async move |this, cx| {
             while requests.recv().await.is_some() {
                 let alive = this.update_in(cx, |_, window, cx| {
@@ -225,13 +218,19 @@ impl AppView {
 
     /// Takes the opened directory and shows the screen its kind calls for. A plaintext directory
     /// goes straight to the layout.
-    fn begin(&mut self, directory: OpenedDataDir, window: &mut Window, cx: &mut Context<Self>) {
+    fn begin(&mut self, opened: Opened, window: &mut Window, cx: &mut Context<Self>) {
+        let Opened {
+            directory,
+            focus_requests,
+        } = opened;
         self.settings.allow_writes();
         self.settings.flush();
         let state = directory.state();
         let path = directory.path().to_path_buf();
         self.session.directory = Some(directory);
-        self.serve_focus_requests(window, cx);
+        if let Some(requests) = focus_requests {
+            self.serve_focus_requests(requests, window, cx);
+        }
         match state {
             DataDirState::FirstRun => {
                 let screen = cx.new(|cx| FirstRunScreen::new(window, cx));

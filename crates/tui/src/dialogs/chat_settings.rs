@@ -9,7 +9,7 @@ use libllm_core::group_chat::{
     CharacterAttachment, ChatMode, normalized_talkativeness, notch_to_talkativeness,
     talkativeness_notches, talkativeness_to_notch,
 };
-use libllm_core::session::{MessageTree, Session};
+use libllm_core::session::Session;
 
 use crate::theme::Theme;
 
@@ -89,18 +89,6 @@ impl Snapshot {
             }
         }
     }
-}
-
-/// Reset session fields to their empty defaults, cancelling a provisional group creation.
-///
-/// Called when the user dismisses the chat-settings dialog without providing a scenario.
-/// Clears the character list, chat mode, and scenario so the session is indistinguishable
-/// from a freshly initialised one.
-pub fn roll_back_provisional_group(session: &mut Session) {
-    session.tree = MessageTree::new();
-    session.characters.clear();
-    session.chat_mode = ChatMode::default();
-    session.scenario = None;
 }
 
 impl ChatSettingsDialog {

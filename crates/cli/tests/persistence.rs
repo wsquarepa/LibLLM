@@ -4,6 +4,7 @@
 )]
 mod common;
 
+use libllm_app::business::{self, JumpError};
 use libllm_core::crypto;
 use libllm_core::group_chat::{CharacterAttachment, ChatMode};
 use libllm_core::session::{MessageTree, Role, Session};
@@ -234,4 +235,50 @@ fn session_scenario_is_independent_of_card_scenario_after_save() {
         Some("Changed in session."),
         "session scenario must reflect the saved change"
     );
+}
+
+#[test]
+fn search_jump_opens_persisted_session_and_selects_matching_message() {
+    let dir = common::temp_dir();
+    let mut db = Database::open(&dir.path().join("data.db"), None).unwrap();
+    let mut session = Session::default();
+    let root = session.tree.push(None, common::user_msg("hello"));
+    session
+        .tree
+        .push(Some(root), common::assistant_msg("needle"));
+    session
+        .tree
+        .push(Some(root), common::assistant_msg("other branch"));
+    db.insert_session("search-session", &session).unwrap();
+    let query = libllm_storage::search::query::compile("needle", &db).unwrap();
+    let hits = libllm_storage::search::search(&db, &query, 10).unwrap();
+    assert_eq!(hits.len(), 1);
+    let hit = &hits[0];
+    let mut loaded = business::load_search_session(Some(&db), &hit.session_id).unwrap();
+    let node = business::jump_to_search_hit(&mut loaded, hit).unwrap();
+    assert_eq!(loaded.tree.head(), Some(node));
+    assert_eq!(loaded.tree.branch_path().len(), 2);
+    assert_eq!(loaded.tree.branch_path()[1].content, "needle");
+    assert_eq!(
+        business::jump_to_search_hit(&mut loaded, hit).unwrap(),
+        node
+    );
+
+    let missing = libllm_storage::search::SearchHit {
+        message_id: -1,
+        ..hit.clone()
+    };
+    assert!(matches!(
+        business::jump_to_search_hit(&mut loaded, &missing),
+        Err(JumpError::MissingNode)
+    ));
+    assert_eq!(loaded.tree.head(), Some(node));
+    assert!(matches!(
+        business::load_search_session(Some(&db), "deleted"),
+        Err(JumpError::MissingSession)
+    ));
+    assert!(matches!(
+        business::load_search_session(None, "search-session"),
+        Err(JumpError::Load(_))
+    ));
 }

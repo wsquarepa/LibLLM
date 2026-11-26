@@ -18,8 +18,9 @@ use tokio::sync::mpsc;
 use libllm_core::session::{self, Role, SaveMode};
 use libllm_protocol::client::StreamToken;
 
-use super::business::{self, refresh_sidebar};
 use super::{App, Focus, SaveTrigger, StatusLevel, dialogs};
+use crate::application::refresh_sidebar;
+use libllm_app::business;
 
 pub(super) async fn handle_slash_command(
     cmd: &str,
@@ -910,7 +911,7 @@ pub(crate) async fn run_periodic_tasks(
         needs_redraw = true;
     }
     if std::time::Instant::now() >= app.sidebar.age_refresh_at {
-        business::refresh_sidebar_ages(app);
+        crate::application::refresh_sidebar_ages(app);
         needs_redraw = true;
     }
     if let Some(ref msg) = app.status_message {

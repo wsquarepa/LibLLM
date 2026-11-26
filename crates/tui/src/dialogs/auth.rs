@@ -477,7 +477,7 @@ pub(crate) fn close_and_persist(app: &mut App) {
         app.auth_dialog = Some(state);
         return;
     }
-    crate::business::apply_config(app);
+    crate::application::apply_config(app);
     if let Some(dialog) = app.config_dialog.as_mut() {
         dialog.set_value(0, 1, app.config.auth.kind().to_string());
     }

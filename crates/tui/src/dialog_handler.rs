@@ -7,7 +7,8 @@ use tui_textarea::TextArea;
 use libllm_core::session::{Message, Role};
 
 use super::types::*;
-use super::{business, dialogs, maintenance};
+use super::{dialogs, maintenance};
+use libllm_app::business;
 
 #[expect(
     clippy::expect_used,
@@ -847,7 +848,7 @@ pub(super) fn commit_config_dialog(app: &mut App) {
         {
             app.set_status(format!("Failed to save config: {e}"), StatusLevel::Error);
         } else {
-            business::apply_config(app);
+            crate::application::apply_config(app);
             app.set_status("Config saved.".to_owned(), StatusLevel::Info);
         }
     }
@@ -866,7 +867,7 @@ pub(super) fn commit_theme_dialog(app: &mut App) {
         None => return,
     };
     let existing = libllm_config::load();
-    if let Err(e) = business::apply_theme_color_sections(&sections, existing) {
+    if let Err(e) = dialogs::apply_theme_color_sections(&sections, existing) {
         app.set_status(format!("Failed to save theme: {e}"), StatusLevel::Error);
     } else {
         app.config = libllm_config::load();
@@ -893,7 +894,7 @@ pub(crate) fn live_apply_theme_dialog(app: &mut App) {
     let base_theme = sections[0][0].clone();
     let mut preview = app.config.clone();
     preview.theme = Some(base_theme);
-    let overrides = business::build_theme_color_overrides(&sections);
+    let overrides = dialogs::build_theme_color_overrides(&sections);
     preview.theme_colors = Some(overrides);
     let new_theme = crate::theme::resolve_theme(&preview);
     if new_theme != app.theme {

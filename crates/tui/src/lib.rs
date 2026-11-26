@@ -1,12 +1,11 @@
 //! Terminal UI application: event loop, layout, and state management.
 
-pub mod business;
+mod application;
 mod clipboard;
 pub mod commands;
 mod dialog_handler;
 pub mod dialogs;
 mod events;
-pub mod file_summarizer;
 #[cfg(feature = "test-support")]
 pub mod harness;
 mod input;
@@ -17,6 +16,7 @@ mod state;
 pub mod theme;
 mod types;
 
+use libllm_app::business;
 use types::*;
 
 use anyhow::Result;
@@ -120,7 +120,7 @@ impl<'a> App<'a> {
             encrypted = summarizer_params.derived_key.is_some(),
             "tui.file_summarizer.construct.start"
         );
-        let file_summarizer: Option<std::sync::Arc<crate::file_summarizer::FileSummarizer>> =
+        let file_summarizer: Option<std::sync::Arc<libllm_app::file_summarizer::FileSummarizer>> =
             match summarizer_params.db_path.as_ref() {
                 Some(path) => Some(business::build_file_summarizer(
                     path,
@@ -376,9 +376,9 @@ impl<'a> App<'a> {
             },
         };
 
-        business::load_active_persona(&mut app);
-        business::rebuild_character_cards_cache(&mut app);
-        business::load_active_card_author_note(&mut app);
+        crate::application::load_active_persona(&mut app);
+        crate::application::rebuild_character_cards_cache(&mut app);
+        crate::application::load_active_card_author_note(&mut app);
 
         Ok(app)
     }
@@ -405,7 +405,7 @@ pub async fn run(
         mpsc::channel::<libllm_protocol::tokenizer::TokenCountUpdate>(64);
 
     let cli_template_override = cli_overrides.template.is_some();
-    business::spawn_startup_probes(
+    crate::application::spawn_startup_probes(
         client.clone(),
         tokenizer_tx.clone(),
         bg_tx.clone(),

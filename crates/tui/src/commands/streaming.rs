@@ -10,8 +10,8 @@ use libllm_core::preset::InstructPreset;
 use libllm_core::session::{Message, Role};
 use libllm_protocol::client::StreamToken;
 
-use crate::business;
 use crate::types::{SaveTrigger, StatusLevel, WorldbookCache};
+use libllm_app::business;
 
 use super::App;
 
@@ -964,7 +964,7 @@ pub(crate) async fn handle_stream_token(
             app.streaming.first_think_closed_at = None;
             app.auto_scroll = true;
             app.flush_session_save(SaveTrigger::StreamDone)?;
-            business::refresh_sidebar(app);
+            crate::application::refresh_sidebar(app);
             if app.summarize.enabled && app.summarize.receiver.is_none() {
                 let context_size = app.context_mgr.token_limit();
                 let trigger_percent = app.config.summarization.effective_trigger_percent();
@@ -1086,8 +1086,10 @@ pub(crate) async fn handle_stream_token(
                                 HashMap::new()
                             };
 
-                        let summarize_api_url =
-                            crate::business::summarize_api_url(&app.config, &app.cli_overrides);
+                        let summarize_api_url = libllm_app::business::summarize_api_url(
+                            &app.config,
+                            &app.cli_overrides,
+                        );
                         let summarizer_auth = libllm_core::config::resolve_auth(
                             &app.config,
                             &app.cli_overrides.auth_overrides(),

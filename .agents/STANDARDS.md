@@ -39,8 +39,8 @@ boundaries. A contributor should be able to answer these questions quickly:
 
 Code is organized around stable concepts, not incidental technical tasks.
 The crates are a domain crate, a storage crate, a protocol crate, a config
-crate, a diagnostics crate, a UI crate, a CLI crate, and a backup crate. A
-broad `utils`, `common`, `helpers`, or `misc` crate or module is not
+crate, a diagnostics crate, a headless application crate, a UI crate, a CLI
+crate, and a backup crate. A broad `utils`, `common`, `helpers`, or `misc` crate or module is not
 acceptable.
 
 Default to private implementation details. Expose only the smallest API needed
@@ -78,6 +78,7 @@ Actual layout:
 │   ├── storage/        # libllm-storage
 │   ├── protocol/       # libllm-protocol
 │   ├── diagnostics/    # libllm-diagnostics
+│   ├── app/            # libllm-app
 │   ├── tui/            # libllm-tui
 │   ├── cli/            # libllm-cli (produces the `libllm` binary)
 │   └── backup/         # libllm-backup
@@ -130,8 +131,12 @@ Crate roles:
   management, the `--timings` report, and the startup banner's sysinfo
   collection. The `timed_result!` macro stays in `libllm-core` because core
   itself uses it.
+- `libllm-app` (`crates/app`): headless application layer called by the CLI
+  and future GUI. Owns prompt assembly, runtime configuration, backend probes,
+  session operations, and `FileSummarizer` orchestration. No UI or terminal
+  dependencies. Depends on core, config, storage, protocol, and backup.
 - `libllm-tui` (`crates/tui`): rendering, dialogs, input handling, view state,
-  `FileSummarizer` orchestration.
+  and adapters to the headless application layer.
 - `libllm-cli` (`crates/cli`): argument parsing, command dispatch, subcommands,
   startup orchestration, exit-code mapping. Produces the `libllm` binary via an
   explicit `[[bin]]` target (the binary name differs from the package name).
@@ -142,7 +147,9 @@ Crate roles:
 Dependencies flow inward, with no umbrella or facade crate:
 
 ```text
-cli -> tui -> storage / protocol / config / diagnostics / backup -> core
+cli -> tui -> app -> storage / protocol / config / backup -> core
+cli -> app
+cli / tui -> diagnostics -> core
 ```
 
 Core never depends on an outer crate. Outer crates depend on the concrete
@@ -316,8 +323,8 @@ Rules:
 
 - The binary crate owns runtime initialization (tokio).
 - `libllm-core` has no async runtime dependency at all.
-- Spawn tasks only in orchestration code (`libllm-tui`, `libllm-cli`) or in a
-  component explicitly responsible for background work (e.g. the
+- Spawn tasks only in orchestration code (`libllm-app`, `libllm-tui`,
+  `libllm-cli`) or in a component explicitly responsible for background work (e.g. the
   `FileSummarizer`).
 - Pass cancellation, timeout, and shutdown signals explicitly.
 - Do not block inside async code. Use the runtime's blocking facilities for

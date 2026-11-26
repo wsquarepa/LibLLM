@@ -800,6 +800,42 @@ impl<'a> FieldDialog<'a> {
     }
 }
 
+pub fn build_theme_color_overrides(
+    sections: &[Vec<String>],
+) -> libllm_core::config::ThemeColorOverrides {
+    let mut overrides = libllm_core::config::ThemeColorOverrides::default();
+    for (tab_offset, labels) in crate::dialogs::THEME_COLOR_TAB_LAYOUT.iter().enumerate() {
+        let section_idx = tab_offset + 1;
+        for (field_idx, label) in labels.iter().enumerate() {
+            overrides.set(
+                *label,
+                libllm_app::business::non_empty(&sections[section_idx][field_idx]),
+            );
+        }
+    }
+    overrides
+}
+
+pub fn apply_theme_color_sections(
+    sections: &[Vec<String>],
+    existing: libllm_core::config::Config,
+) -> anyhow::Result<()> {
+    let base_theme = sections[0][0].clone();
+    let overrides = build_theme_color_overrides(sections);
+
+    let cfg = libllm_core::config::Config {
+        theme: Some(base_theme),
+        theme_colors: if overrides.any_set() {
+            Some(overrides)
+        } else {
+            None
+        },
+        ..existing
+    };
+
+    Ok(libllm_config::save(&cfg)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -915,5 +951,38 @@ mod tests {
         assert!(matches!(action, FieldDialogAction::SaveAndClose));
         assert!(dialog.editor.is_none());
         assert_eq!(dialog.values[0], "edited");
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+    use libllm_core::config::{ColorLabel, Config};
+
+    #[test]
+    fn build_theme_color_overrides_preserves_group_character_overrides() {
+        let overrides = libllm_core::config::ThemeColorOverrides {
+            group_character_fg_1: Some("#112233".to_owned()),
+            group_character_bg_8: Some("#445566".to_owned()),
+            ..Default::default()
+        };
+        let config = Config {
+            theme_colors: Some(overrides),
+            ..Config::default()
+        };
+        let dialog = open_theme_editor(&config);
+        let sections: Vec<Vec<String>> =
+            dialog.sections().iter().map(|s| s.values.clone()).collect();
+        let rebuilt = build_theme_color_overrides(&sections);
+        assert_eq!(
+            rebuilt.get(ColorLabel::GroupCharacterFg1),
+            Some("#112233"),
+            "build_theme_color_overrides must preserve group_character_fg_1"
+        );
+        assert_eq!(
+            rebuilt.get(ColorLabel::GroupCharacterBg8),
+            Some("#445566"),
+            "build_theme_color_overrides must preserve group_character_bg_8"
+        );
     }
 }

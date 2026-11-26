@@ -384,7 +384,7 @@ fn theme_overrides_apply_round_trip() {
     ];
 
     let cfg = libllm_core::config::Config::default();
-    libllm_tui::business::apply_theme_color_sections(&sections, cfg).unwrap();
+    libllm_tui::dialogs::apply_theme_color_sections(&sections, cfg).unwrap();
 
     let saved = libllm_config::load();
     let overrides = saved.theme_colors.expect("expected overrides to persist");
@@ -420,7 +420,7 @@ fn empty_theme_override_drops_to_none() {
         vec!["".to_owned(); 16],
     ];
 
-    libllm_tui::business::apply_theme_color_sections(&sections, cfg).unwrap();
+    libllm_tui::dialogs::apply_theme_color_sections(&sections, cfg).unwrap();
     let saved = libllm_config::load();
     assert!(saved.theme_colors.is_none());
 }

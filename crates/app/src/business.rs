@@ -1,7 +1,12 @@
 //! Business logic helpers for system prompt assembly, worldbook injection, and config management.
 
+use std::collections::HashMap;
+
+use anyhow::Context as _;
 use tokio::sync::mpsc;
 
+use libllm_core::character::CharacterCard;
+use libllm_core::persona::PersonaFile;
 use libllm_core::preset::InstructPreset;
 use libllm_core::sampling::SamplingParams;
 use libllm_core::session::{Message, MessageTree, NodeId, Role, SaveMode, Session, SessionEntry};
@@ -10,8 +15,6 @@ use libllm_protocol::client::ApiClient;
 use libllm_protocol::tokenizer::{TokenCountUpdate, TokenCounter};
 use libllm_storage::db::Database;
 use libllm_storage::search::SearchHit;
-
-use super::{App, BackgroundEvent};
 
 pub fn non_empty(s: &str) -> Option<String> {
     if s.trim().is_empty() {
@@ -25,14 +28,12 @@ pub use libllm_core::template::apply_template_vars;
 
 /// Builds a sidebar-style display label for a group session, using card display names
 /// when available and falling back to attachment slugs.
-pub(super) fn group_display_name(app: &App) -> String {
-    let names: Vec<String> = app
-        .session
+pub fn group_display_name(session: &Session, cards: &HashMap<String, CharacterCard>) -> String {
+    let names: Vec<String> = session
         .characters
         .iter()
         .map(|c| {
-            app.character
-                .cards_cache
+            cards
                 .get(&c.slug)
                 .map(|card| card.name.clone())
                 .unwrap_or_else(|| c.slug.clone())
@@ -55,8 +56,11 @@ pub(super) fn group_display_name(app: &App) -> String {
 /// Predicts which character would speak next given the current session state. Uses the
 /// HSR-style action-value ordering (lower AV = sooner). Among ties, prefers the lowest
 /// attach index.
-pub(super) fn predict_next_speaker(app: &App) -> Option<String> {
-    let chars = &app.session.characters;
+pub fn predict_next_speaker(
+    session: &Session,
+    cards: &HashMap<String, CharacterCard>,
+) -> Option<String> {
+    let chars = &session.characters;
     if chars.len() < 2 {
         return None;
     }
@@ -67,9 +71,7 @@ pub(super) fn predict_next_speaker(app: &App) -> Option<String> {
         .map(|(i, c)| (i, c.action_points))
         .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))?;
     let slug = chars[idx].slug.as_str();
-    let name = app
-        .character
-        .cards_cache
+    let name = cards
         .get(slug)
         .map(|c| c.name.clone())
         .unwrap_or_else(|| slug.to_owned());
@@ -459,7 +461,7 @@ pub fn apply_tabbed_config_fields(
     } else {
         non_empty(&general[0])
     };
-    // general[1] is the Authentication display label — written by the auth sub-dialog, not here.
+    // Authentication is persisted separately by the caller.
     let template_preset = non_empty(&general[2]);
     let instruct_preset = if locked[0].contains(&3) {
         existing.instruct_preset.clone()
@@ -615,14 +617,14 @@ fn parse_u8_clamped(value: &str, min: u8, max: u8) -> u8 {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct EffectiveConnectionConfig {
+pub struct EffectiveConnectionConfig {
     api_url: String,
     tls_skip_verify: bool,
     auth: libllm_core::config::Auth,
 }
 
 impl EffectiveConnectionConfig {
-    fn from_config(
+    pub fn from_config(
         cfg: &libllm_core::config::Config,
         cli_overrides: &libllm_core::config::CliOverrides,
     ) -> Self {
@@ -637,24 +639,23 @@ impl EffectiveConnectionConfig {
         }
     }
 
-    fn build_client(&self) -> ApiClient {
+    pub fn build_client(&self) -> ApiClient {
         ApiClient::new(&self.api_url, self.tls_skip_verify, self.auth.clone())
     }
 }
 
-struct RuntimeReloadState {
-    config: libllm_core::config::Config,
-    instruct_preset: InstructPreset,
-    reasoning_preset: Option<libllm_core::preset::ReasoningPreset>,
-    stop_tokens: Vec<String>,
-    sampling: SamplingParams,
-    summarization_enabled: bool,
-    local_context_limit: usize,
-    theme: super::theme::Theme,
-    connection: EffectiveConnectionConfig,
+pub struct RuntimeReloadState {
+    pub config: libllm_core::config::Config,
+    pub instruct_preset: InstructPreset,
+    pub reasoning_preset: Option<libllm_core::preset::ReasoningPreset>,
+    pub stop_tokens: Vec<String>,
+    pub sampling: SamplingParams,
+    pub summarization_enabled: bool,
+    pub local_context_limit: usize,
+    pub connection: EffectiveConnectionConfig,
 }
 
-fn load_runtime_reload_state(
+pub fn load_runtime_reload_state(
     cli_overrides: &libllm_core::config::CliOverrides,
 ) -> RuntimeReloadState {
     let config = libllm_config::load();
@@ -679,23 +680,33 @@ fn load_runtime_reload_state(
             .with_overrides(&cli_overrides.sampling),
         summarization_enabled: config.summarization.enabled && !cli_overrides.no_summarize,
         local_context_limit: config.summarization.context_size,
-        theme: super::theme::resolve_theme(&config),
         connection: EffectiveConnectionConfig::from_config(&config, cli_overrides),
         config,
         instruct_preset,
     }
 }
 
+/// Results of headless backend discovery, consumed by the active interface.
+pub enum StartupEvent {
+    ModelFetched(Result<String, String>),
+    ServerContextSize(usize),
+    TokenizerReloaded(TokenCounter),
+    TemplateMatch {
+        outcome: libllm_core::preset::matching::MatchOutcome,
+        server_template_hash: String,
+    },
+}
+
 async fn emit_startup_probe_events(
     client: ApiClient,
     tokenizer_tx: mpsc::Sender<TokenCountUpdate>,
-    bg_tx: mpsc::Sender<BackgroundEvent>,
+    bg_tx: mpsc::Sender<StartupEvent>,
     cli_override_template_set: bool,
     current_preset_name: String,
 ) {
     let result = client.fetch_model_name().await;
     let models_ok = result.is_ok();
-    let _ = bg_tx.send(BackgroundEvent::ModelFetched(result)).await;
+    let _ = bg_tx.send(StartupEvent::ModelFetched(result)).await;
 
     if !models_ok {
         return;
@@ -703,12 +714,12 @@ async fn emit_startup_probe_events(
 
     let token_counter = TokenCounter::new(client.clone(), tokenizer_tx).await;
     let _ = bg_tx
-        .send(BackgroundEvent::TokenizerReloaded(token_counter))
+        .send(StartupEvent::TokenizerReloaded(token_counter))
         .await;
 
     if let Some(server_ctx) = client.fetch_server_context_size().await {
         let _ = bg_tx
-            .send(BackgroundEvent::ServerContextSize(server_ctx))
+            .send(StartupEvent::ServerContextSize(server_ctx))
             .await;
     }
 
@@ -727,7 +738,7 @@ async fn emit_startup_probe_events(
             &current_preset_name,
         );
         let _ = bg_tx
-            .send(BackgroundEvent::TemplateMatch {
+            .send(StartupEvent::TemplateMatch {
                 outcome,
                 server_template_hash: libllm_core::preset::matching::template_hash(
                     &server_template,
@@ -737,10 +748,10 @@ async fn emit_startup_probe_events(
     }
 }
 
-pub(super) fn spawn_startup_probes(
+pub fn spawn_startup_probes(
     client: ApiClient,
     tokenizer_tx: mpsc::Sender<TokenCountUpdate>,
-    bg_tx: mpsc::Sender<BackgroundEvent>,
+    bg_tx: mpsc::Sender<StartupEvent>,
     cli_override_template_set: bool,
     current_preset_name: String,
 ) {
@@ -756,11 +767,11 @@ pub(super) fn spawn_startup_probes(
     });
 }
 
-pub(super) fn spawn_context_probe(client: ApiClient, bg_tx: mpsc::Sender<BackgroundEvent>) {
+pub fn spawn_context_probe(client: ApiClient, bg_tx: mpsc::Sender<StartupEvent>) {
     tokio::spawn(async move {
         if let Some(server_ctx) = client.fetch_server_context_size().await {
             let _ = bg_tx
-                .send(BackgroundEvent::ServerContextSize(server_ctx))
+                .send(StartupEvent::ServerContextSize(server_ctx))
                 .await;
         }
     });
@@ -779,7 +790,7 @@ fn build_summarize_client(
     )
 }
 
-pub(super) fn summarize_api_url(
+pub fn summarize_api_url(
     config: &libllm_core::config::Config,
     cli_overrides: &libllm_core::config::CliOverrides,
 ) -> String {
@@ -797,7 +808,6 @@ pub fn build_file_summarizer(
     cli_overrides: &libllm_core::config::CliOverrides,
     ready_tx: tokio::sync::mpsc::UnboundedSender<libllm_core::files::ReadyEvent>,
 ) -> anyhow::Result<std::sync::Arc<crate::file_summarizer::FileSummarizer>> {
-    use anyhow::Context as _;
     let conn = {
         let _span = tracing::info_span!(
             "tui.file_summarizer.open_conn",
@@ -829,141 +839,78 @@ pub fn build_file_summarizer(
     ))
 }
 
-/// Restore a live `FileSummarizer` after Destroy All quiesced it and the
-/// recovery snapshot then failed.
-///
-/// Shutdown is irreversible on an instance (the latch stays set), so this
-/// drops the dead orchestrator and builds a fresh one on the same DB
-/// connection (same construction path as config reload), avoiding a
-/// second SQLCipher key derivation on the UI thread.
-pub(crate) fn reinit_file_summarizer_after_failed_snapshot(app: &mut App) {
-    let Some(existing) = app.file_summary.summarizer.take() else {
-        // No prior instance (summarization never started); nothing to restore.
-        return;
-    };
-    tracing::info!("tui.file_summarizer.reinit_after_failed_destroy_snapshot");
-    app.file_summary.summarizer = Some(std::sync::Arc::new(
-        crate::file_summarizer::FileSummarizer::new(
-            existing.conn_clone_for_reload(),
-            build_summarize_client(&app.config, &app.cli_overrides),
-            app.config.files.summary_prompt.clone(),
-            existing.ready_tx_clone_for_reload(),
-        ),
-    ));
+/// Rebuilds a summarizer on its existing connection with current settings and a fresh shutdown latch.
+pub fn reload_file_summarizer(
+    existing: &crate::file_summarizer::FileSummarizer,
+    config: &libllm_core::config::Config,
+    cli_overrides: &libllm_core::config::CliOverrides,
+) -> std::sync::Arc<crate::file_summarizer::FileSummarizer> {
+    std::sync::Arc::new(crate::file_summarizer::FileSummarizer::new(
+        existing.conn_clone_for_reload(),
+        build_summarize_client(config, cli_overrides),
+        config.files.summary_prompt.clone(),
+        existing.ready_tx_clone_for_reload(),
+    ))
 }
 
-pub(super) fn apply_config(app: &mut App) {
-    let previous_connection =
-        EffectiveConnectionConfig::from_config(&app.config, &app.cli_overrides);
-    let runtime = load_runtime_reload_state(&app.cli_overrides);
-
-    app.file_summary.summarizer = app.file_summary.summarizer.as_ref().map(|existing| {
-        std::sync::Arc::new(crate::file_summarizer::FileSummarizer::new(
-            existing.conn_clone_for_reload(),
-            build_summarize_client(&runtime.config, &app.cli_overrides),
-            runtime.config.files.summary_prompt.clone(),
-            existing.ready_tx_clone_for_reload(),
-        ))
-    });
-
-    app.instruct_preset = runtime.instruct_preset;
-    app.reasoning_preset = runtime.reasoning_preset;
-    app.stop_tokens = runtime.stop_tokens;
-    app.sampling = runtime.sampling;
-    app.summarize.enabled = runtime.summarization_enabled;
-    app.context_mgr.set_token_limit(runtime.local_context_limit);
-    app.theme = runtime.theme;
-    app.config = runtime.config;
-    app.invalidate_worldbook_cache();
-    app.invalidate_chat_render_cache();
-
-    if runtime.connection != previous_connection {
-        app.client = runtime.connection.build_client();
-        app.model_name = None;
-        app.api_available = true;
-        app.api_error.clear();
-        spawn_startup_probes(
-            app.client.clone(),
-            app.tokenizer_tx.clone(),
-            app.bg_tx.clone(),
-            app.cli_overrides.template.is_some(),
-            app.instruct_preset.name.clone(),
-        );
-    } else {
-        spawn_context_probe(app.client.clone(), app.bg_tx.clone());
-    }
+pub fn load_active_persona(session: &Session, db: Option<&Database>) -> Option<PersonaFile> {
+    session
+        .persona
+        .as_deref()
+        .and_then(|name| db.and_then(|db| db.load_persona(name).ok()))
 }
 
-pub fn build_theme_color_overrides(
-    sections: &[Vec<String>],
-) -> libllm_core::config::ThemeColorOverrides {
-    let mut overrides = libllm_core::config::ThemeColorOverrides::default();
-    for (tab_offset, labels) in crate::dialogs::THEME_COLOR_TAB_LAYOUT.iter().enumerate() {
-        let section_idx = tab_offset + 1;
-        for (field_idx, label) in labels.iter().enumerate() {
-            overrides.set(*label, non_empty(&sections[section_idx][field_idx]));
-        }
-    }
-    overrides
+pub fn load_character_cards(
+    session: &Session,
+    db: Option<&Database>,
+) -> HashMap<String, CharacterCard> {
+    let Some(db) = db else { return HashMap::new() };
+    session
+        .characters
+        .iter()
+        .filter_map(|attachment| {
+            db.load_character(&attachment.slug)
+                .ok()
+                .map(|card| (attachment.slug.clone(), card))
+        })
+        .collect()
 }
 
-pub fn apply_theme_color_sections(
-    sections: &[Vec<String>],
-    existing: libllm_core::config::Config,
-) -> anyhow::Result<()> {
-    let base_theme = sections[0][0].clone();
-    let overrides = build_theme_color_overrides(sections);
-
-    let cfg = libllm_core::config::Config {
-        theme: Some(base_theme),
-        theme_colors: if overrides.any_set() {
-            Some(overrides)
-        } else {
-            None
-        },
-        ..existing
-    };
-
-    Ok(libllm_config::save(&cfg)?)
-}
-
-pub(super) fn load_active_persona(app: &mut App) {
-    if let Some(ref name) = app.session.persona
-        && let Some(ref db) = app.db
-        && let Ok(pf) = db.load_persona(name)
-    {
-        app.persona.active_name = Some(pf.name);
-        app.persona.active_desc = Some(pf.persona);
-        return;
-    }
-    app.persona.active_name = None;
-    app.persona.active_desc = None;
-}
-
-pub(super) fn rebuild_character_cards_cache(app: &mut App) {
-    app.character.cards_cache.clear();
-    let Some(ref db) = app.db else { return };
-    for attachment in &app.session.characters {
-        if let Ok(card) = db.load_character(&attachment.slug) {
-            app.character
-                .cards_cache
-                .insert(attachment.slug.clone(), card);
-        }
-    }
-}
-
-pub(super) fn load_active_card_author_note(app: &mut App) {
-    app.active_card_author_note = app
-        .session
+pub fn load_active_card_author_note(
+    session: &Session,
+    db: Option<&Database>,
+) -> Option<libllm_core::author_note::AuthorNote> {
+    session
         .character
         .as_deref()
         .and_then(|name| {
-            app.db.as_ref().and_then(|db| {
+            db.and_then(|db| {
                 db.load_character(&libllm_core::character::slugify(name))
                     .ok()
             })
         })
-        .and_then(|card| card.author_note);
+        .and_then(|card| card.author_note)
+}
+
+/// Cancels provisional group creation by resetting the session's group fields and message tree.
+pub fn roll_back_provisional_group(session: &mut Session) {
+    session.tree = MessageTree::new();
+    session.characters.clear();
+    session.chat_mode = libllm_core::group_chat::ChatMode::default();
+    session.scenario = None;
+}
+
+pub fn ensure_builtin_prompts(save_mode: &SaveMode, db: Option<&libllm_storage::db::Database>) {
+    match save_mode {
+        SaveMode::Database { .. } => {
+            if let Some(db) = db
+                && let Err(e) = db.ensure_builtin_prompts()
+            {
+                tracing::warn!(phase = "ensure_builtins", error = %e, "maintenance.warning");
+            }
+        }
+        SaveMode::None | SaveMode::PendingPasskey { .. } => {}
+    }
 }
 
 pub fn new_chat_entry() -> SessionEntry {
@@ -996,7 +943,7 @@ pub(crate) fn format_relative_age(timestamp: &str, now: time::OffsetDateTime) ->
     })
 }
 
-pub(crate) fn prepare_sidebar_entries(entries: &mut [SessionEntry]) {
+pub fn prepare_sidebar_entries(entries: &mut [SessionEntry]) {
     let now = time::OffsetDateTime::now_utc();
     for entry in entries.iter_mut() {
         if entry.is_new_chat {
@@ -1023,38 +970,25 @@ pub(crate) fn prepare_sidebar_entries(entries: &mut [SessionEntry]) {
     }
 }
 
-pub(super) fn refresh_sidebar_ages(app: &mut App) {
-    prepare_sidebar_entries(&mut app.sidebar.sessions);
-    app.sidebar.cache = None;
-    app.sidebar.age_refresh_at =
-        std::time::Instant::now() + super::types::SIDEBAR_AGE_REFRESH_INTERVAL;
-}
-
-pub(super) fn refresh_sidebar(app: &mut App) {
-    let mut sessions = discover_sidebar_sessions(&app.save_mode, app.db.as_ref());
-
-    let current_id = app.save_mode.id().map(str::to_owned);
-
-    if let Some(ref cid) = current_id
-        && let Some(current_entry) = sessions.iter_mut().find(|e| e.id == *cid)
+pub fn refresh_sidebar(
+    session: &Session,
+    save_mode: &SaveMode,
+    db: Option<&Database>,
+    cards: &HashMap<String, CharacterCard>,
+) -> Vec<SessionEntry> {
+    let mut sessions = discover_sidebar_sessions(save_mode, db);
+    if let Some(cid) = save_mode.id()
+        && let Some(current_entry) = sessions.iter_mut().find(|e| e.id == cid)
     {
-        if app.session.characters.len() >= 2 {
-            current_entry.display_name = group_display_name(app);
-        } else if let Some(ref character) = app.session.character {
+        if session.characters.len() >= 2 {
+            current_entry.display_name = group_display_name(session, cards);
+        } else if let Some(ref character) = session.character {
             current_entry.display_name.clone_from(character);
         }
-        current_entry.message_count = Some(app.session.tree.node_count());
+        current_entry.message_count = Some(session.tree.node_count());
     }
-
-    let selected = current_id
-        .and_then(|cid| sessions.iter().position(|s| s.id == cid))
-        .unwrap_or(0);
     prepare_sidebar_entries(&mut sessions);
-    app.sidebar.sessions = sessions;
-    app.sidebar.list_state.select(Some(selected));
-    app.sidebar.cache = None;
-    app.sidebar.age_refresh_at =
-        std::time::Instant::now() + super::types::SIDEBAR_AGE_REFRESH_INTERVAL;
+    sessions
 }
 
 /// Loads the sidebar session list from the database, prepending a "New Chat" entry.
@@ -1125,65 +1059,29 @@ impl std::error::Error for JumpError {
     }
 }
 
-pub(super) async fn jump_to_search_hit(
-    app: &mut App<'_>,
-    hit: &SearchHit,
-) -> Result<(), JumpError> {
-    if app.save_mode.id() != Some(hit.session_id.as_str()) {
-        if !app.flush_session_before_transition() {
-            return Err(JumpError::Save(anyhow::anyhow!(
-                "save failed before search jump"
-            )));
+/// Loads a search result's session, distinguishing deleted sessions from storage failures.
+/// Returns `JumpError::Load` without a database or on a storage error.
+pub fn load_search_session(db: Option<&Database>, session_id: &str) -> Result<Session, JumpError> {
+    let db = db.ok_or_else(|| JumpError::Load(anyhow::anyhow!("no database")))?;
+    db.load_session(session_id).map_err(|err| {
+        let msg = format!("{err}");
+        if msg.contains("not found") || msg.contains("no rows") {
+            JumpError::MissingSession
+        } else {
+            JumpError::Load(err.into())
         }
-        let load_result = app
-            .db
-            .as_ref()
-            .map(|db| db.load_session(&hit.session_id))
-            .ok_or_else(|| JumpError::Load(anyhow::anyhow!("no database")))?;
-        match load_result {
-            Ok(loaded) => {
-                app.discard_pending_session_save();
-                *app.session = loaded;
-                load_active_persona(app);
-                app.invalidate_chat_caches();
-                app.invalidate_worldbook_cache();
-                app.save_mode.set_id(hit.session_id.clone());
-                app.chat_scroll = 0;
-                app.auto_scroll = true;
-            }
-            Err(err) => {
-                let msg = format!("{err}");
-                if msg.contains("not found") || msg.contains("no rows") {
-                    return Err(JumpError::MissingSession);
-                }
-                return Err(JumpError::Load(err.into()));
-            }
-        }
-    }
+    })
+}
 
-    let node_id = match find_node_for_message(&app.session.tree, hit.message_id) {
-        Some(id) => id,
-        None => {
-            app.set_status(
-                "Message no longer exists".to_owned(),
-                super::StatusLevel::Warning,
-            );
-            return Err(JumpError::MissingNode);
-        }
-    };
-
-    if app.session.tree.head() != Some(node_id) {
-        app.session.tree.switch_to(node_id);
-        app.autosave.dirty = true;
+/// Switches to a search result's branch and returns its message node ID.
+/// Returns `JumpError::MissingNode` when the result no longer exists.
+pub fn jump_to_search_hit(session: &mut Session, hit: &SearchHit) -> Result<NodeId, JumpError> {
+    let node_id =
+        find_node_for_message(&session.tree, hit.message_id).ok_or(JumpError::MissingNode)?;
+    if session.tree.head() != Some(node_id) {
+        session.tree.switch_to(node_id);
     }
-    app.nav_cursor = Some(node_id);
-    app.focus = super::Focus::Chat;
-    app.search_dialog = None;
-    app.set_status(
-        format!("Jumped to {}", hit.session_display_name),
-        super::StatusLevel::Info,
-    );
-    Ok(())
+    Ok(node_id)
 }
 
 fn find_node_for_message(tree: &MessageTree, message_id: i64) -> Option<NodeId> {
@@ -1497,35 +1395,5 @@ mod tests {
         let tree = MessageTree::new();
         let found = find_node_for_message(&tree, -1);
         assert_eq!(found, None);
-    }
-
-    #[test]
-    fn build_theme_color_overrides_preserves_group_character_overrides() {
-        use crate::dialogs::open_theme_editor;
-        use libllm_core::config::ColorLabel;
-
-        let overrides = libllm_core::config::ThemeColorOverrides {
-            group_character_fg_1: Some("#112233".to_owned()),
-            group_character_bg_8: Some("#445566".to_owned()),
-            ..Default::default()
-        };
-        let config = Config {
-            theme_colors: Some(overrides),
-            ..Config::default()
-        };
-        let dialog = open_theme_editor(&config);
-        let sections: Vec<Vec<String>> =
-            dialog.sections().iter().map(|s| s.values.clone()).collect();
-        let rebuilt = build_theme_color_overrides(&sections);
-        assert_eq!(
-            rebuilt.get(ColorLabel::GroupCharacterFg1),
-            Some("#112233"),
-            "build_theme_color_overrides must preserve group_character_fg_1"
-        );
-        assert_eq!(
-            rebuilt.get(ColorLabel::GroupCharacterBg8),
-            Some("#445566"),
-            "build_theme_color_overrides must preserve group_character_bg_8"
-        );
     }
 }

@@ -7,6 +7,7 @@ edition.workspace = true
 name = "libllm_tui"
 
 [dependencies]
+libllm-app.workspace = true
 libllm-core.workspace = true
 libllm-diagnostics.workspace = true
 libllm-storage.workspace = true

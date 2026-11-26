@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::Paragraph;
 
 use super::{clear_centered, dialog_block, render_hints_below_dialog};
-use crate::{Action, App, DeleteContext, Focus, business, maintenance};
+use crate::{Action, App, DeleteContext, Focus, maintenance};
 
 pub(crate) enum ConfirmResult {
     Confirmed,
@@ -198,8 +198,8 @@ fn delete_selected_session(app: &mut App) {
             persona: app.config.default_persona.clone(),
             ..libllm_core::session::Session::default()
         };
-        business::load_active_persona(app);
-        business::load_active_card_author_note(app);
+        crate::application::load_active_persona(app);
+        crate::application::load_active_card_author_note(app);
         app.invalidate_chat_caches();
         app.invalidate_worldbook_cache();
         app.chat_scroll = 0;
@@ -208,7 +208,7 @@ fn delete_selected_session(app: &mut App) {
         app.save_mode.set_id(new_id);
     }
 
-    business::refresh_sidebar(app);
+    crate::application::refresh_sidebar(app);
     app.set_status(
         format!("Deleted: {session_id}"),
         super::super::StatusLevel::Info,

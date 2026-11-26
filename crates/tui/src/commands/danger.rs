@@ -11,7 +11,7 @@ pub(crate) fn spawn_destroy_all(
     bg_tx: tokio::sync::mpsc::Sender<crate::types::BackgroundEvent>,
     data_dir: std::path::PathBuf,
     snapshot_path: std::path::PathBuf,
-    summarizer: Option<std::sync::Arc<crate::file_summarizer::FileSummarizer>>,
+    summarizer: Option<std::sync::Arc<libllm_app::file_summarizer::FileSummarizer>>,
 ) {
     tokio::spawn(async move {
         // Quiesce summarizer first so the recovery snapshot is not taken while
@@ -52,7 +52,7 @@ pub(crate) fn handle_op_complete(
             );
             // Shutdown ran before the failed snapshot; restore a live
             // FileSummarizer so scheduling works without a process restart.
-            crate::business::reinit_file_summarizer_after_failed_snapshot(app);
+            crate::application::reinit_file_summarizer_after_failed_snapshot(app);
         }
         (op, Ok(summary)) => report_summary(app, op, &summary),
         (_, Err(err)) => {

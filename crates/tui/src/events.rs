@@ -209,7 +209,7 @@ pub(super) async fn process_action(
             app.focus = Focus::ChatSettingsDialog;
         }
         Action::JumpToSearchHit(hit) => {
-            if let Err(err) = super::business::jump_to_search_hit(app, &hit).await {
+            if let Err(err) = crate::application::jump_to_search_hit(app, &hit) {
                 tracing::warn!(error = %err, "search.jump");
                 app.set_status(format!("Search jump failed: {err}"), StatusLevel::Error);
             }
@@ -735,7 +735,7 @@ fn handle_chat_settings_key(key: KeyEvent, app: &mut App) -> Option<Action> {
             let dialog = app.chat_settings_dialog.take();
             if app.group_chat.creation_pending {
                 app.group_chat.creation_pending = false;
-                dialogs::chat_settings::roll_back_provisional_group(app.session);
+                libllm_app::business::roll_back_provisional_group(app.session);
                 app.set_status(
                     "group chat creation cancelled".to_owned(),
                     StatusLevel::Warning,

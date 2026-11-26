@@ -382,7 +382,7 @@ pub(super) struct ScenarioUi<'a> {
 }
 
 pub(super) struct FileSummaryUi {
-    pub(super) summarizer: Option<std::sync::Arc<crate::file_summarizer::FileSummarizer>>,
+    pub(super) summarizer: Option<std::sync::Arc<libllm_app::file_summarizer::FileSummarizer>>,
     pub(super) ready_tx: tokio::sync::mpsc::UnboundedSender<libllm_core::files::ReadyEvent>,
     pub(super) ready_rx: tokio::sync::mpsc::UnboundedReceiver<libllm_core::files::ReadyEvent>,
     /// Monotonic counter bumped on each file-summary completion so that the

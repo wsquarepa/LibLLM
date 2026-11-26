@@ -1,0 +1,27 @@
+[package]
+name = "libllm-app"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "libllm_app"
+
+[dependencies]
+libllm-core.workspace = true
+libllm-config.workspace = true
+libllm-storage.workspace = true
+libllm-protocol.workspace = true
+libllm-backup.workspace = true
+anyhow.workspace = true
+rusqlite.workspace = true
+time.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+libllm-core = { workspace = true, features = ["test-support"] }
+libllm-config = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

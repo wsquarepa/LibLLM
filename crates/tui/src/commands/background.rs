@@ -5,9 +5,9 @@ use std::path::Path;
 use libllm_core::session::{self, SaveMode};
 use libllm_storage::db::Database;
 
-use crate::business;
 use crate::dialog_handler::return_to_input;
 use crate::types::{BackgroundEvent, Focus, StatusLevel, TemplatePromptState};
+use libllm_app::business;
 
 use super::App;
 
@@ -58,8 +58,8 @@ fn open_database_and_bootstrap(
     };
     app.db = Some(db);
     app.save_mode = SaveMode::Database { id };
-    business::load_active_persona(app);
-    business::load_active_card_author_note(app);
+    crate::application::load_active_persona(app);
+    crate::application::load_active_card_author_note(app);
     Ok(())
 }
 
@@ -112,7 +112,7 @@ pub(crate) fn handle_background_event(event: BackgroundEvent, app: &mut App) {
                     install_file_summarizer(app, &db_path, &key);
                     app.passkey.deriving = false;
                     post_passkey_focus(app);
-                    business::refresh_sidebar(app);
+                    crate::application::refresh_sidebar(app);
                 }
                 Err(err) => {
                     app.passkey.deriving = false;
@@ -161,7 +161,7 @@ pub(crate) fn handle_background_event(event: BackgroundEvent, app: &mut App) {
                         }
                         install_file_summarizer(app, &db_path, &new_key);
                         post_passkey_focus(app);
-                        business::refresh_sidebar(app);
+                        crate::application::refresh_sidebar(app);
                     }
                     Err(err) => {
                         app.set_status(

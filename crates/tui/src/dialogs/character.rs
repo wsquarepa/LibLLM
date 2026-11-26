@@ -6,7 +6,7 @@ use ratatui::text::Line;
 use ratatui::widgets::ListItem;
 
 use super::{clear_centered, render_hints_below_dialog};
-use crate::business::refresh_sidebar;
+use crate::application::refresh_sidebar;
 use crate::dialog_handler::return_to_input;
 use crate::{Action, App, DeleteContext, Focus};
 use libllm_core::session::{self, Message, Role};
@@ -167,7 +167,7 @@ pub(crate) fn handle_character_dialog_key(key: KeyEvent, app: &mut App) -> Optio
                 app.session.chat_mode = libllm_core::group_chat::ChatMode::default();
                 app.session.scenario = None;
 
-                crate::business::rebuild_character_cards_cache(app);
+                crate::application::rebuild_character_cards_cache(app);
                 app.invalidate_chat_caches();
                 app.invalidate_worldbook_cache();
                 app.chat_scroll = 0;

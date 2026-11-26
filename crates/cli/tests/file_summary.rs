@@ -12,6 +12,7 @@
 )]
 mod common;
 
+use libllm_app::file_summarizer::FileSummarizer;
 use libllm_core::files::{
     FileToSummarize, NullFileSummaryLookup, build_snapshot_body, content_hash_hex,
     snapshot_inner_text,
@@ -19,7 +20,6 @@ use libllm_core::files::{
 use libllm_core::session::{Message, Role};
 use libllm_protocol::summarize::Summarizer;
 use libllm_storage::db::file_summaries::{self, FileSummaryStatus};
-use libllm_tui::file_summarizer::FileSummarizer;
 use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
@@ -273,7 +273,7 @@ async fn fresh_encrypted_session_schedules_after_unlock_save() {
     config.summarization.api_url = Some(mock.uri());
     let cli_overrides = libllm_cli::cli::CliOverrides::default();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let summarizer = libllm_tui::business::build_file_summarizer(
+    let summarizer = libllm_app::business::build_file_summarizer(
         &db_path,
         Some(&key),
         &config,
@@ -310,7 +310,7 @@ fn build_file_summarizer_opens_encrypted_db() {
     let config = libllm_core::config::Config::default();
     let cli_overrides = libllm_cli::cli::CliOverrides::default();
 
-    let summarizer = libllm_tui::business::build_file_summarizer(
+    let summarizer = libllm_app::business::build_file_summarizer(
         &db_path,
         Some(&key),
         &config,
@@ -372,17 +372,19 @@ async fn reinit_after_shutdown_restores_schedule() {
         "shut-down instance must refuse new work"
     );
 
-    // Snapshot-failed recovery path: install a new instance on the same conn
-    // (mirrors business::reinit_file_summarizer_after_failed_snapshot).
-    let restored = FileSummarizer::new(
-        summarizer.conn_clone_for_reload(),
-        libllm_protocol::client::ApiClient::new(
-            "http://127.0.0.1:1",
-            true,
-            libllm_core::config::Auth::None,
-        ),
-        "Summarize the file.".to_owned(),
-        summarizer.ready_tx_clone_for_reload(),
+    let config = libllm_core::config::Config {
+        api_url: Some("http://127.0.0.1:1".to_owned()),
+        tls_skip_verify: true,
+        files: libllm_core::config::FilesConfig {
+            summary_prompt: "Summarize the file.".to_owned(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let restored = libllm_app::business::reload_file_summarizer(
+        &summarizer,
+        &config,
+        &libllm_core::config::CliOverrides::default(),
     );
     let file_post = FileToSummarize {
         basename: "post.md".to_owned(),

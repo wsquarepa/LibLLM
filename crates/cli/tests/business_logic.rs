@@ -4,13 +4,15 @@
 )]
 mod common;
 
+use libllm_app::business;
+use libllm_app::business::roll_back_provisional_group;
 use libllm_cli::cli::CliOverrides;
 use libllm_core::config::Config;
 use libllm_core::group_chat::{CharacterAttachment, ChatMode};
 use libllm_core::session::{Message, MessageTree, Role, Session};
 use libllm_core::worldinfo::RuntimeWorldBook;
-use libllm_tui::business;
-use libllm_tui::dialogs::chat_settings::roll_back_provisional_group;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn no_overrides() -> CliOverrides {
     CliOverrides {
@@ -289,4 +291,92 @@ fn rollback_provisional_group_clears_session_state() {
         session.tree.head().is_none(),
         "rollback must clear the message tree"
     );
+}
+
+#[test]
+fn session_metadata_loads_without_interface_state() {
+    let dir = common::temp_dir();
+    let mut db = libllm_storage::db::Database::open(&dir.path().join("data.db"), None).unwrap();
+    let mut card = common::simple_character("Alice", "An adventurer.");
+    card.author_note = Some(libllm_core::author_note::AuthorNote {
+        text: "Stay in character.".to_owned(),
+        depth: 4,
+        at_top: false,
+    });
+    db.insert_character("alice", &card).unwrap();
+    db.insert_persona(
+        "me",
+        &libllm_core::persona::PersonaFile {
+            name: "Player".to_owned(),
+            persona: "A traveller.".to_owned(),
+        },
+    )
+    .unwrap();
+    let session = Session {
+        character: Some("Alice".to_owned()),
+        characters: vec![
+            CharacterAttachment::new("alice".to_owned()),
+            CharacterAttachment::new("missing".to_owned()),
+        ],
+        persona: Some("me".to_owned()),
+        ..common::linear_session(vec![common::user_msg("hello")])
+    };
+    db.insert_session("metadata", &session).unwrap();
+    let cards = business::load_character_cards(&session, Some(&db));
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards["alice"].name, "Alice");
+    let persona = business::load_active_persona(&session, Some(&db)).unwrap();
+    assert_eq!(persona.name, "Player");
+    assert_eq!(persona.persona, "A traveller.");
+    assert!(business::load_active_card_author_note(&session, Some(&db)).is_some());
+    let save_mode = libllm_core::session::SaveMode::Database {
+        id: "metadata".to_owned(),
+    };
+    let entries = business::refresh_sidebar(&session, &save_mode, Some(&db), &cards);
+    assert!(entries[0].is_new_chat);
+    let entry = entries.iter().find(|entry| entry.id == "metadata").unwrap();
+    assert_eq!(entry.display_name, "Alice, missing");
+    assert_eq!(entry.message_count, Some(1));
+    assert_eq!(entry.sidebar_preview.as_deref(), Some("  1 messages"));
+    assert!(business::load_character_cards(&session, None).is_empty());
+    assert!(business::load_active_persona(&session, None).is_none());
+    assert!(business::load_active_card_author_note(&session, None).is_none());
+}
+
+#[tokio::test]
+async fn startup_probes_emit_headless_model_tokenizer_and_context_events() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{"id": "test-model"}]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/tokenize"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"tokens": [1]})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/props"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "default_generation_settings": {"n_ctx": 8192}
+        })))
+        .mount(&server)
+        .await;
+    let client = libllm_protocol::client::ApiClient::new(
+        &server.uri(),
+        false,
+        libllm_core::config::Auth::None,
+    );
+    let (token_tx, _token_rx) = tokio::sync::mpsc::channel(8);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    business::spawn_startup_probes(client, token_tx, tx, true, "Mistral V3-Tekken".to_owned());
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        assert!(matches!(rx.recv().await, Some(business::StartupEvent::ModelFetched(Ok(name))) if name == "test-model"));
+        assert!(matches!(rx.recv().await, Some(business::StartupEvent::TokenizerReloaded(counter)) if !counter.is_heuristic()));
+        assert!(matches!(rx.recv().await, Some(business::StartupEvent::ServerContextSize(8192))));
+        assert!(rx.recv().await.is_none());
+    }).await.expect("startup probes must finish");
 }

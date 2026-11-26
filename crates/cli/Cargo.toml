@@ -9,6 +9,7 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
+libllm-app.workspace = true
 libllm-core.workspace = true
 libllm-diagnostics.workspace = true
 libllm-storage.workspace = true

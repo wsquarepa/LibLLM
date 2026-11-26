@@ -13,6 +13,7 @@ use tracing_subscriber::layer::Context;
 
 const TARGET_WIDTH: usize = 28;
 const STRIP_PREFIXES: &[&str] = &[
+    "libllm_app::",
     "libllm_core::",
     "libllm_storage::",
     "libllm_protocol::",

@@ -670,3 +670,29 @@ exit 7
         "migration did not receive the selected passkey via its environment"
     );
 }
+
+#[test]
+fn passkey_is_rejected_for_plaintext_data_directory() {
+    let dir = common::temp_dir();
+    let sessions_dir = dir.path().join("sessions");
+    std::fs::create_dir(&sessions_dir).unwrap();
+    std::fs::write(sessions_dir.join("session.json"), "{}").unwrap();
+    for command in [
+        ["recover", "list"].as_slice(),
+        ["db", "sql", "--write", "SELECT 1;"].as_slice(),
+    ] {
+        let output = std::process::Command::new(common::client_bin())
+            .arg("-d")
+            .arg(dir.path())
+            .args(["--passkey", "pw"])
+            .args(command)
+            .output()
+            .expect("spawn client");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{command:?}: {stderr}");
+        assert!(
+            stderr.contains("Data directory is not encrypted; --passkey cannot be used with it."),
+            "{command:?}: {stderr}"
+        );
+    }
+}

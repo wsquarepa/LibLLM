@@ -1,0 +1,564 @@
+//! Release lookup against the GitHub Releases API: the HTTP client, the release types, and the
+//! check that decides whether a newer release exists for the running build. Nothing here
+//! downloads or installs a binary; the CLI's installer builds on these types.
+
+use std::time::Instant;
+
+use anyhow::Context;
+use serde::Deserialize;
+use thiserror::Error;
+
+use crate::data_dir::DEV_CHANNEL;
+
+pub const REPO: &str = "wsquarepa/Adamantine";
+pub const DEFAULT_API_BASE: &str = "https://api.github.com";
+
+const USER_AGENT: &str = "admc-updater";
+const RELEASES_PER_PAGE: u32 = 100;
+const STABLE_CHANNEL: &str = "stable";
+const MIN_COMMIT_HASH_LEN: usize = 7;
+
+#[derive(Deserialize)]
+pub struct Release {
+    pub tag_name: String,
+    pub html_url: String,
+    pub body: Option<String>,
+    pub assets: Vec<Asset>,
+    #[serde(default)]
+    pub prerelease: bool,
+}
+
+#[derive(Deserialize)]
+pub struct Asset {
+    pub name: String,
+    pub url: String,
+}
+
+/// Parses `v1.2.3` into a version. Branch names, `stable` and bare `1.2.3` are not version tags.
+pub fn parse_version_tag(tag: &str) -> Option<semver::Version> {
+    tag.strip_prefix('v')
+        .and_then(|rest| semver::Version::parse(rest).ok())
+}
+
+/// The commit a release was built from: the first bulleted `[hash](url)` link of its body.
+pub fn parse_release_hash(body: &str) -> Option<&str> {
+    let start = body.find("- [")?;
+    let after = &body[start + "- [".len()..];
+    let end = after.find("](")?;
+    let hash = &after[..end];
+    (hash.len() >= MIN_COMMIT_HASH_LEN && hash.chars().all(|c| c.is_ascii_hexdigit()))
+        .then_some(hash)
+}
+
+fn github_token() -> Option<String> {
+    std::env::var("GITHUB_TOKEN")
+        .or_else(|_| std::env::var("GH_TOKEN"))
+        .ok()
+        .filter(|t| !t.is_empty())
+}
+
+pub fn build_client() -> anyhow::Result<reqwest::Client> {
+    adamantine_protocol::crypto_provider::install_default_crypto_provider();
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::ACCEPT,
+        reqwest::header::HeaderValue::from_static("application/vnd.github+json"),
+    );
+    headers.insert(
+        reqwest::header::USER_AGENT,
+        reqwest::header::HeaderValue::from_static(USER_AGENT),
+    );
+
+    if let Some(token) = github_token() {
+        let value = format!("Bearer {token}");
+        headers.insert(
+            reqwest::header::AUTHORIZATION,
+            value.parse().context("invalid token")?,
+        );
+    }
+
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .context("failed to build HTTP client")
+}
+
+pub async fn fetch_release(client: &reqwest::Client, url: &str) -> anyhow::Result<Release> {
+    let start = Instant::now();
+    let resp = match client
+        .get(url)
+        .send()
+        .await
+        .context("failed to fetch release info")
+    {
+        Ok(resp) => resp,
+        Err(err) => {
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            tracing::warn!(url = url, result = "error", elapsed_ms = elapsed_ms, err = %err, "update.fetch_release");
+            return Err(err);
+        }
+    };
+
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::UNAUTHORIZED {
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        tracing::warn!(
+            url = url,
+            result = "error",
+            status = status.as_u16(),
+            has_token = github_token().is_some(),
+            elapsed_ms = elapsed_ms,
+            "update.fetch_release"
+        );
+        if github_token().is_none() {
+            anyhow::bail!(
+                "GitHub API returned {status}. \
+                 If the repository is private, set GITHUB_TOKEN or GH_TOKEN."
+            );
+        }
+        anyhow::bail!("GitHub API returned {status}. Check that your token has repository access.");
+    }
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        tracing::warn!(
+            url = url,
+            result = "error",
+            status = status.as_u16(),
+            body_bytes = body.len(),
+            elapsed_ms = elapsed_ms,
+            "update.fetch_release"
+        );
+        anyhow::bail!("GitHub API returned {status}: {body}");
+    }
+
+    let release: anyhow::Result<Release> =
+        resp.json().await.context("failed to parse release JSON");
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    match &release {
+        Ok(release) => tracing::info!(
+            url = url,
+            result = "ok",
+            tag = release.tag_name.as_str(),
+            asset_count = release.assets.len(),
+            elapsed_ms = elapsed_ms,
+            "update.fetch_release"
+        ),
+        Err(err) => {
+            tracing::warn!(url = url, result = "error", elapsed_ms = elapsed_ms, err = %err, "update.fetch_release")
+        }
+    }
+    release
+}
+
+/// Lists the repository's releases from the API at `api_base` (production: [`DEFAULT_API_BASE`]).
+pub async fn fetch_releases(
+    client: &reqwest::Client,
+    api_base: &str,
+) -> anyhow::Result<Vec<Release>> {
+    let url = format!("{api_base}/repos/{REPO}/releases?per_page={RELEASES_PER_PAGE}");
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .context("failed to fetch releases")?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        tracing::warn!(
+            result = "error",
+            status = status.as_u16(),
+            body_bytes = body.len(),
+            "update.fetch_releases"
+        );
+        anyhow::bail!("GitHub API returned {status}: {body}");
+    }
+
+    let releases: Vec<Release> = resp.json().await.context("failed to parse releases")?;
+    tracing::info!(
+        release_count = releases.len(),
+        result = "ok",
+        "update.fetch_releases"
+    );
+
+    Ok(releases)
+}
+
+/// The running build as the release lookup sees it, and where to look.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateCheck {
+    pub api_base: String,
+    /// `stable`, `preview`, a branch name, or [`DEV_CHANNEL`] for a developer build.
+    pub channel: String,
+    /// Semantic version of the running build; compared against stable releases.
+    pub version: String,
+    /// Commit of the running build; compared against the commit a preview or branch release
+    /// was built from.
+    pub commit: String,
+}
+
+impl UpdateCheck {
+    /// The check for this binary, against the production API.
+    pub fn for_this_build() -> Self {
+        Self {
+            api_base: DEFAULT_API_BASE.to_owned(),
+            channel: crate::build_info::CHANNEL.to_owned(),
+            version: crate::build_info::VERSION.to_owned(),
+            commit: crate::build_info::COMMIT.to_owned(),
+        }
+    }
+}
+
+/// A release newer than the running build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewerRelease {
+    /// What to tell the user: the semantic version for the stable channel, otherwise the
+    /// channel tag and short commit of the release.
+    pub version: String,
+    pub html_url: String,
+}
+
+#[derive(Debug, Error)]
+pub enum UpdateCheckError {
+    #[error("failed to look up releases at {api_base}")]
+    Lookup {
+        api_base: String,
+        #[source]
+        source: anyhow::Error,
+    },
+    #[error("the running build's version {version:?} is not a semantic version")]
+    InvalidRunningVersion {
+        version: String,
+        #[source]
+        source: semver::Error,
+    },
+    #[error("release {tag:?} names no commit in its notes, so it cannot be compared to this build")]
+    UnreadableReleaseBody { tag: String },
+}
+
+/// Finds the release newer than the running build on its channel, if any. The stable channel
+/// follows the highest stable version tag; a preview or branch channel follows the release
+/// tagged with the channel name and counts as newer when it was built from another commit.
+/// Developer builds have no channel, so no request is made and nothing is newer. Never
+/// downloads or installs.
+///
+/// Returns [`UpdateCheckError::Lookup`] when the API cannot be reached or answers with an error,
+/// [`UpdateCheckError::InvalidRunningVersion`] when a stable build's version does not parse,
+/// and [`UpdateCheckError::UnreadableReleaseBody`] when a channel release names no commit.
+pub async fn check_for_update(
+    check: &UpdateCheck,
+) -> Result<Option<NewerRelease>, UpdateCheckError> {
+    if check.channel == DEV_CHANNEL {
+        return Ok(None);
+    }
+    let releases = fetch_channel_releases(check).await?;
+    if check.channel == STABLE_CHANNEL {
+        newer_stable(&releases, &check.version)
+    } else {
+        newer_on_channel(&releases, &check.channel, &check.commit)
+    }
+}
+
+async fn fetch_channel_releases(check: &UpdateCheck) -> Result<Vec<Release>, UpdateCheckError> {
+    let lookup = |source: anyhow::Error| UpdateCheckError::Lookup {
+        api_base: check.api_base.clone(),
+        source,
+    };
+    let client = build_client().map_err(lookup)?;
+    fetch_releases(&client, &check.api_base)
+        .await
+        .map_err(lookup)
+}
+
+fn newer_stable(
+    releases: &[Release],
+    running_version: &str,
+) -> Result<Option<NewerRelease>, UpdateCheckError> {
+    let running = semver::Version::parse(running_version).map_err(|source| {
+        UpdateCheckError::InvalidRunningVersion {
+            version: running_version.to_owned(),
+            source,
+        }
+    })?;
+    let latest = releases
+        .iter()
+        .filter(|release| !release.prerelease)
+        .filter_map(|release| parse_version_tag(&release.tag_name).map(|v| (v, release)))
+        .max_by(|a, b| a.0.cmp_precedence(&b.0));
+    Ok(latest
+        .filter(|(version, _)| version.cmp_precedence(&running).is_gt())
+        .map(|(version, release)| NewerRelease {
+            version: version.to_string(),
+            html_url: release.html_url.clone(),
+        }))
+}
+
+fn newer_on_channel(
+    releases: &[Release],
+    channel: &str,
+    running_commit: &str,
+) -> Result<Option<NewerRelease>, UpdateCheckError> {
+    let Some(release) = releases
+        .iter()
+        .find(|release| release.prerelease && release.tag_name == channel)
+    else {
+        return Ok(None);
+    };
+    let hash = release
+        .body
+        .as_deref()
+        .and_then(parse_release_hash)
+        .ok_or_else(|| UpdateCheckError::UnreadableReleaseBody {
+            tag: release.tag_name.clone(),
+        })?;
+    Ok((hash != running_commit).then(|| NewerRelease {
+        version: format!("{} ({hash})", release.tag_name),
+        html_url: release.html_url.clone(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn release(tag: &str, prerelease: bool, body: &str) -> Value {
+        json!({
+            "tag_name": tag,
+            "html_url": format!("https://github.com/{REPO}/releases/tag/{tag}"),
+            "body": body,
+            "assets": [],
+            "prerelease": prerelease,
+        })
+    }
+
+    fn bulleted(hash: &str) -> String {
+        format!("Changes:\n\n- [{hash}](https://github.com/x/y/commit/{hash}) feat: thing\n")
+    }
+
+    async fn serve(releases: Vec<Value>) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{REPO}/releases")))
+            .and(query_param("per_page", "100"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(releases))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn check(server: &MockServer, channel: &str, version: &str, commit: &str) -> UpdateCheck {
+        UpdateCheck {
+            api_base: server.uri(),
+            channel: channel.to_owned(),
+            version: version.to_owned(),
+            commit: commit.to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_newer_stable_release_is_reported_with_its_link() {
+        let server = serve(vec![
+            release("v4.0.0", false, ""),
+            release("v4.2.0", false, ""),
+            release("v4.1.0", false, ""),
+        ])
+        .await;
+
+        let newer = check_for_update(&check(&server, "stable", "4.1.0", "abc1234"))
+            .await
+            .expect("lookup succeeds");
+
+        assert_eq!(
+            newer,
+            Some(NewerRelease {
+                version: "4.2.0".to_owned(),
+                html_url: format!("https://github.com/{REPO}/releases/tag/v4.2.0"),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_equal_or_older_stable_release_is_not_newer() {
+        let server = serve(vec![
+            release("v4.0.0", false, ""),
+            release("v3.9.0", false, ""),
+        ])
+        .await;
+
+        let equal = check_for_update(&check(&server, "stable", "4.0.0", "abc1234")).await;
+        let ahead = check_for_update(&check(&server, "stable", "4.1.0", "abc1234")).await;
+
+        assert_eq!(equal.expect("lookup succeeds"), None);
+        assert_eq!(ahead.expect("lookup succeeds"), None);
+    }
+
+    #[tokio::test]
+    async fn prereleases_and_branch_tags_do_not_count_for_the_stable_channel() {
+        let server = serve(vec![
+            release("v4.0.0", false, ""),
+            release("v9.0.0", true, ""),
+            release("preview", true, &bulleted("1234567")),
+            release("stable", true, ""),
+        ])
+        .await;
+
+        let newer = check_for_update(&check(&server, "stable", "4.0.0", "abc1234")).await;
+
+        assert_eq!(newer.expect("lookup succeeds"), None);
+    }
+
+    #[tokio::test]
+    async fn a_preview_release_built_from_another_commit_is_newer() {
+        let server = serve(vec![
+            release("v4.0.0", false, ""),
+            release("preview", true, &bulleted("1234567")),
+        ])
+        .await;
+
+        let newer = check_for_update(&check(&server, "preview", "4.0.0", "abc1234"))
+            .await
+            .expect("lookup succeeds")
+            .expect("a different commit is newer");
+
+        assert_eq!(newer.version, "preview (1234567)");
+        assert_eq!(
+            newer.html_url,
+            format!("https://github.com/{REPO}/releases/tag/preview")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_preview_release_built_from_the_running_commit_is_not_newer() {
+        let server = serve(vec![release("preview", true, &bulleted("1234567"))]).await;
+
+        let newer = check_for_update(&check(&server, "preview", "4.0.0", "1234567")).await;
+
+        assert_eq!(newer.expect("lookup succeeds"), None);
+    }
+
+    #[tokio::test]
+    async fn a_branch_channel_follows_the_release_tagged_with_its_name() {
+        let server = serve(vec![
+            release("preview", true, &bulleted("1111111")),
+            release("feat/foo", true, &bulleted("2222222")),
+        ])
+        .await;
+
+        let newer = check_for_update(&check(&server, "feat/foo", "4.0.0", "abc1234"))
+            .await
+            .expect("lookup succeeds")
+            .expect("a different commit is newer");
+
+        assert_eq!(newer.version, "feat/foo (2222222)");
+    }
+
+    #[tokio::test]
+    async fn a_channel_with_no_published_release_has_nothing_newer() {
+        let server = serve(vec![release("v4.0.0", false, "")]).await;
+
+        let newer = check_for_update(&check(&server, "preview", "4.0.0", "abc1234")).await;
+
+        assert_eq!(newer.expect("lookup succeeds"), None);
+    }
+
+    #[tokio::test]
+    async fn a_channel_release_without_a_commit_is_an_error() {
+        let server = serve(vec![release("preview", true, "no links here")]).await;
+
+        let result = check_for_update(&check(&server, "preview", "4.0.0", "abc1234")).await;
+
+        assert!(matches!(
+            result,
+            Err(UpdateCheckError::UnreadableReleaseBody { ref tag }) if tag == "preview"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_stable_build_with_an_unparseable_version_is_an_error() {
+        let server = serve(vec![release("v4.0.0", false, "")]).await;
+
+        let result = check_for_update(&check(&server, "stable", "not-a-version", "abc1234")).await;
+
+        assert!(matches!(
+            result,
+            Err(UpdateCheckError::InvalidRunningVersion { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_error_response_is_a_lookup_error_naming_the_status() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+            .mount(&server)
+            .await;
+
+        let result = check_for_update(&check(&server, "stable", "4.0.0", "abc1234")).await;
+
+        let Err(UpdateCheckError::Lookup { source, .. }) = result else {
+            panic!("expected a lookup error, got {result:?}");
+        };
+        let message = format!("{source:#}");
+        assert!(
+            message.contains("500") && message.contains("boom"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_developer_build_makes_no_request() {
+        let server = MockServer::start().await;
+
+        let newer = check_for_update(&check(&server, DEV_CHANNEL, "4.0.0", "abc1234")).await;
+
+        assert_eq!(newer.expect("no lookup is attempted"), None);
+        let received = server
+            .received_requests()
+            .await
+            .expect("requests are recorded");
+        assert!(received.is_empty(), "unexpected requests: {received:?}");
+    }
+
+    #[test]
+    fn parse_version_tag_strips_v_prefix() {
+        let v = parse_version_tag("v2.6.0").expect("a version tag");
+        assert_eq!((v.major, v.minor, v.patch), (2, 6, 0));
+    }
+
+    #[test]
+    fn parse_version_tag_rejects_branch_names() {
+        assert!(parse_version_tag("feat/foo").is_none());
+        assert!(parse_version_tag("vfoo").is_none());
+        assert!(parse_version_tag("2.6.0").is_none());
+        assert!(parse_version_tag("stable").is_none());
+    }
+
+    #[test]
+    fn parse_release_hash_reads_first_bulleted_link() {
+        let body = "Changes this release:\n\n\
+                    - [f7be246](https://github.com/x/y/commit/f7be2465) feat: thing\n\
+                    - [acfc73e](https://github.com/x/y/commit/acfc73ef) chore: other\n";
+        assert_eq!(parse_release_hash(body), Some("f7be246"));
+    }
+
+    #[test]
+    fn parse_release_hash_rejects_non_hex_bracket_content() {
+        let body = "- [not-a-hash](https://example.com) nope\n";
+        assert_eq!(parse_release_hash(body), None);
+    }
+
+    #[test]
+    fn parse_release_hash_returns_none_for_old_commit_prefix_format() {
+        let body = "Commit `abcdef1` at `2026-01-01`\n\n```\nmsg\n```\n";
+        assert_eq!(parse_release_hash(body), None);
+    }
+
+    #[test]
+    fn parse_release_hash_returns_none_for_empty_body() {
+        assert_eq!(parse_release_hash(""), None);
+    }
+}

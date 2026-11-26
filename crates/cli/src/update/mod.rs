@@ -1,21 +1,21 @@
 //! Self-update mechanism via GitHub release downloads.
 //!
-//! Entry point is [`run`]. [`build_client`] and [`fetch_release`] are also used
-//! by the legacy-migration path.
+//! Entry point is [`run`]. [`build_client`] and [`fetch_release`] (from the application
+//! crate's release lookup) are also used by the legacy-migration path.
 
 mod github;
 mod install;
 mod version;
 
-pub use github::{Asset, BranchEntry, Release, build_branch_list, build_client, fetch_release};
+pub use adamantine_app::update_check::{Asset, REPO, Release, build_client, fetch_release};
+pub use github::{BranchEntry, build_branch_list};
 
 use anyhow::Result;
 
 use install::{confirm_channel_switch, confirm_downgrade, update_stable, update_to_tag};
 use version::{is_stable_target, normalize_tag, should_warn_downgrade};
 
-pub const REPO: &str = "wsquarepa/Adamantine";
-pub const CHANNEL: &str = env!("ADAMANTINE_CHANNEL");
+pub const CHANNEL: &str = adamantine_app::build_info::CHANNEL;
 
 pub const TARGET: &str = const {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

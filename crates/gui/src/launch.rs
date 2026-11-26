@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use adamantine_app::build_info;
 use adamantine_app::data_dir::{
     self, DEV_DEFAULT_DATA_DIR_ENV, DataDirError, OpenedDataDir, dev_build_refuses_default_data_dir,
 };
@@ -15,12 +16,6 @@ use clap::Parser;
 use tokio::sync::mpsc;
 
 use crate::single_instance;
-
-/// Build channel; developer builds have none. Set at compile time by the release pipeline.
-const CHANNEL: &str = match option_env!("ADAMANTINE_CHANNEL") {
-    Some(channel) => channel,
-    None => data_dir::DEV_CHANNEL,
-};
 
 #[derive(Debug, Parser)]
 #[command(name = "adamantine", version, about = "Adamantine Chat desktop app")]
@@ -211,7 +206,7 @@ pub fn prepare(
 /// [`prepare`] for this build and environment.
 pub fn prepare_from_environment(args: &Args) -> Result<Launch, ConfigError> {
     let opt_in = std::env::var(DEV_DEFAULT_DATA_DIR_ENV).ok();
-    prepare(args, CHANNEL, opt_in.as_deref())
+    prepare(args, build_info::CHANNEL, opt_in.as_deref())
 }
 
 #[cfg(test)]

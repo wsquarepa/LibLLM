@@ -2,6 +2,7 @@
 //!
 //! Depends on domain and infrastructure crates; UI and terminal dependencies belong in callers.
 
+pub mod build_info;
 pub mod config;
 pub mod data_dir;
 pub mod data_dir_migration;
@@ -13,4 +14,5 @@ pub mod search;
 pub mod sessions;
 pub mod sessions_store;
 pub mod unlock;
+pub mod update_check;
 pub mod writer_lock;

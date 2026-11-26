@@ -1,9 +1,6 @@
-//! Version tag parsing, normalization, and downgrade detection.
+//! Version tag normalization and downgrade detection.
 
-pub(super) fn parse_version_tag(s: &str) -> Option<semver::Version> {
-    s.strip_prefix('v')
-        .and_then(|rest| semver::Version::parse(rest).ok())
-}
+use adamantine_app::update_check::parse_version_tag;
 
 pub(super) fn normalize_tag(s: &str) -> String {
     if s.starts_with('v') {
@@ -35,22 +32,6 @@ pub(super) fn should_warn_downgrade(channel: &str, target: &str, current_version
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_version_tag_strips_v_prefix() {
-        let v = parse_version_tag("v2.6.0").unwrap();
-        assert_eq!(v.major, 2);
-        assert_eq!(v.minor, 6);
-        assert_eq!(v.patch, 0);
-    }
-
-    #[test]
-    fn parse_version_tag_rejects_branch_names() {
-        assert!(parse_version_tag("feat/foo").is_none());
-        assert!(parse_version_tag("vfoo").is_none());
-        assert!(parse_version_tag("2.6.0").is_none());
-        assert!(parse_version_tag("stable").is_none());
-    }
 
     #[test]
     fn normalize_tag_adds_v_to_bare_semver() {

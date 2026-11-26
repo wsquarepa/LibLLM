@@ -79,7 +79,7 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     {
-        const CHANNEL: &str = env!("ADAMANTINE_CHANNEL");
+        const CHANNEL: &str = adamantine_app::build_info::CHANNEL;
         let opt_in = std::env::var(DEV_DEFAULT_DATA_DIR_ENV).ok();
         if dev_build_refuses_default_data_dir(CHANNEL, args.data.is_some(), opt_in.as_deref()) {
             let default_data_dir = adamantine_config::data_dir();
@@ -115,9 +115,9 @@ pub async fn run() -> anyhow::Result<()> {
     let cli_args_joined = redact_cli_args(std::env::args().skip(1));
     let build = diagnostics::BuildInfo {
         version: env!("CARGO_PKG_VERSION"),
-        channel: env!("ADAMANTINE_CHANNEL"),
-        commit: env!("ADAMANTINE_COMMIT"),
-        dirty: !env!("ADAMANTINE_GIT_DIRTY").is_empty(),
+        channel: adamantine_app::build_info::CHANNEL,
+        commit: adamantine_app::build_info::COMMIT,
+        dirty: !adamantine_app::build_info::GIT_DIRTY.is_empty(),
     };
     let filter_env = std::env::var("ADAMANTINE_LOG").ok();
     let _diagnostics = diagnostics::init(diagnostics::InitParams {

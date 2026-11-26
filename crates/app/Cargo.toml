@@ -13,6 +13,9 @@ adamantine-storage.workspace = true
 adamantine-protocol.workspace = true
 adamantine-backup.workspace = true
 anyhow.workspace = true
+reqwest.workspace = true
+semver.workspace = true
+serde.workspace = true
 blake3.workspace = true
 rusqlite.workspace = true
 time.workspace = true
@@ -25,7 +28,9 @@ zeroize.workspace = true
 [dev-dependencies]
 adamantine-core = { workspace = true, features = ["test-support"] }
 adamantine-config = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
 tempfile.workspace = true
+wiremock.workspace = true
 
 [lints]
 workspace = true

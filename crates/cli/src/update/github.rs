@@ -1,27 +1,7 @@
-//! GitHub Releases API types, client construction, and release fetching.
+//! The interactive release picker: which tags and channels the `update` command offers.
 
-use std::time::Instant;
-
-use anyhow::{Context, Result};
-use serde::Deserialize;
-
-use super::REPO;
-use super::version::parse_version_tag;
-
-#[derive(Deserialize)]
-pub struct Release {
-    pub tag_name: String,
-    pub body: Option<String>,
-    pub assets: Vec<Asset>,
-    #[serde(default)]
-    pub prerelease: bool,
-}
-
-#[derive(Deserialize)]
-pub struct Asset {
-    pub name: String,
-    pub url: String,
-}
+use adamantine_app::update_check::{DEFAULT_API_BASE, Release, fetch_releases, parse_version_tag};
+use anyhow::Result;
 
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct BranchEntry {
@@ -100,139 +80,9 @@ pub fn build_branch_list(
     out
 }
 
-fn github_token() -> Option<String> {
-    std::env::var("GITHUB_TOKEN")
-        .or_else(|_| std::env::var("GH_TOKEN"))
-        .ok()
-        .filter(|t| !t.is_empty())
-}
-
-pub fn build_client() -> Result<reqwest::Client> {
-    adamantine_protocol::crypto_provider::install_default_crypto_provider();
-    let mut headers = reqwest::header::HeaderMap::new();
-    headers.insert(
-        reqwest::header::ACCEPT,
-        reqwest::header::HeaderValue::from_static("application/vnd.github+json"),
-    );
-    headers.insert(
-        reqwest::header::USER_AGENT,
-        reqwest::header::HeaderValue::from_static("admc-updater"),
-    );
-
-    if let Some(token) = github_token() {
-        let value = format!("Bearer {token}");
-        headers.insert(
-            reqwest::header::AUTHORIZATION,
-            value.parse().context("invalid token")?,
-        );
-    }
-
-    reqwest::Client::builder()
-        .default_headers(headers)
-        .build()
-        .context("failed to build HTTP client")
-}
-
-pub async fn fetch_release(client: &reqwest::Client, url: &str) -> Result<Release> {
-    let start = Instant::now();
-    let resp = match client
-        .get(url)
-        .send()
-        .await
-        .context("failed to fetch release info")
-    {
-        Ok(resp) => resp,
-        Err(err) => {
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-            tracing::warn!(url = url, result = "error", elapsed_ms = elapsed_ms, err = %err, "update.fetch_release");
-            return Err(err);
-        }
-    };
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::UNAUTHORIZED {
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        tracing::warn!(
-            url = url,
-            result = "error",
-            status = status.as_u16(),
-            has_token = github_token().is_some(),
-            elapsed_ms = elapsed_ms,
-            "update.fetch_release"
-        );
-        if github_token().is_none() {
-            anyhow::bail!(
-                "GitHub API returned {status}. \
-                 If the repository is private, set GITHUB_TOKEN or GH_TOKEN."
-            );
-        }
-        anyhow::bail!("GitHub API returned {status}. Check that your token has repository access.");
-    }
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        tracing::warn!(
-            url = url,
-            result = "error",
-            status = status.as_u16(),
-            body_bytes = body.len(),
-            elapsed_ms = elapsed_ms,
-            "update.fetch_release"
-        );
-        anyhow::bail!("GitHub API returned {status}: {body}");
-    }
-
-    let release: Result<Release> = resp.json().await.context("failed to parse release JSON");
-    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-    match &release {
-        Ok(release) => tracing::info!(
-            url = url,
-            result = "ok",
-            tag = release.tag_name.as_str(),
-            asset_count = release.assets.len(),
-            elapsed_ms = elapsed_ms,
-            "update.fetch_release"
-        ),
-        Err(err) => {
-            tracing::warn!(url = url, result = "error", elapsed_ms = elapsed_ms, err = %err, "update.fetch_release")
-        }
-    }
-    release
-}
-
-pub(super) async fn fetch_releases(client: &reqwest::Client) -> Result<Vec<Release>> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=100");
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .context("failed to fetch releases")?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        tracing::warn!(
-            result = "error",
-            status = status.as_u16(),
-            body_bytes = body.len(),
-            "update.fetch_releases"
-        );
-        anyhow::bail!("GitHub API returned {status}: {body}");
-    }
-
-    let releases: Vec<Release> = resp.json().await.context("failed to parse releases")?;
-    tracing::info!(
-        release_count = releases.len(),
-        result = "ok",
-        "update.fetch_releases"
-    );
-
-    Ok(releases)
-}
-
 pub(super) async fn pick_branch(client: &reqwest::Client) -> Result<Option<String>> {
     tracing::debug!(phase = "start", "update.interactive");
-    let releases = fetch_releases(client).await?;
+    let releases = fetch_releases(client, DEFAULT_API_BASE).await?;
     let entries = build_branch_list(&releases, super::CHANNEL, env!("CARGO_PKG_VERSION"));
 
     if entries.is_empty() {
@@ -274,6 +124,7 @@ mod tests {
     fn rel(tag: &str, prerelease: bool) -> Release {
         Release {
             tag_name: tag.to_string(),
+            html_url: String::new(),
             body: None,
             assets: Vec::new(),
             prerelease,

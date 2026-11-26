@@ -5,17 +5,12 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 
-use super::github::{Asset, Release, fetch_release, fetch_releases};
-use super::version::parse_version_tag;
-use super::{CHANNEL, REPO, TARGET};
+use adamantine_app::update_check::{
+    Asset, DEFAULT_API_BASE, REPO, Release, fetch_release, fetch_releases, parse_release_hash,
+    parse_version_tag,
+};
 
-fn parse_release_hash(body: &str) -> Option<&str> {
-    let start = body.find("- [")?;
-    let after = &body[start + "- [".len()..];
-    let end = after.find("](")?;
-    let hash = &after[..end];
-    (hash.len() >= 7 && hash.chars().all(|c| c.is_ascii_hexdigit())).then_some(hash)
-}
+use super::{CHANNEL, TARGET};
 
 pub(super) fn find_asset(release: &Release) -> Result<&Asset> {
     let expected_name = if cfg!(target_os = "windows") {
@@ -103,7 +98,7 @@ pub(super) async fn download_and_replace(client: &reqwest::Client, asset: &Asset
 }
 
 pub(super) async fn update_stable(client: &reqwest::Client) -> Result<()> {
-    let releases = fetch_releases(client).await?;
+    let releases = fetch_releases(client, DEFAULT_API_BASE).await?;
     let mut stable: Vec<(semver::Version, Release)> = releases
         .into_iter()
         .filter(|r| !r.prerelease)
@@ -121,7 +116,7 @@ pub(super) async fn update_stable(client: &reqwest::Client) -> Result<()> {
     if let Some(body) = &release.body
         && let Some(remote_hash) = parse_release_hash(body)
     {
-        let current_hash = env!("ADAMANTINE_COMMIT", "unknown");
+        let current_hash = adamantine_app::build_info::COMMIT;
         if current_hash != "unknown" && current_hash == remote_hash {
             tracing::info!(
                 channel = "stable",
@@ -152,7 +147,7 @@ pub(super) async fn update_stable(client: &reqwest::Client) -> Result<()> {
 }
 
 pub(super) async fn update_to_tag(client: &reqwest::Client, tag: &str) -> Result<()> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/tags/{tag}");
+    let url = format!("{DEFAULT_API_BASE}/repos/{REPO}/releases/tags/{tag}");
     let release = fetch_release(client, &url).await?;
     let asset = find_asset(&release)?;
 
@@ -168,7 +163,7 @@ pub(super) async fn update_to_tag(client: &reqwest::Client, tag: &str) -> Result
         && let Some(body) = &release.body
         && let Some(remote_hash) = parse_release_hash(body)
     {
-        let current_hash = env!("ADAMANTINE_COMMIT", "unknown");
+        let current_hash = adamantine_app::build_info::COMMIT;
         if current_hash != "unknown" && current_hash == remote_hash {
             tracing::info!(
                 tag = tag,
@@ -307,35 +302,5 @@ pub(super) fn confirm_downgrade(target: &str, yes: bool) -> Result<bool> {
             );
             Ok(confirmed)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_release_hash;
-
-    #[test]
-    fn parse_release_hash_reads_first_bulleted_link() {
-        let body = "Changes this release:\n\n\
-                    - [f7be246](https://github.com/x/y/commit/f7be2465) feat: thing\n\
-                    - [acfc73e](https://github.com/x/y/commit/acfc73ef) chore: other\n";
-        assert_eq!(parse_release_hash(body), Some("f7be246"));
-    }
-
-    #[test]
-    fn parse_release_hash_rejects_non_hex_bracket_content() {
-        let body = "- [not-a-hash](https://example.com) nope\n";
-        assert_eq!(parse_release_hash(body), None);
-    }
-
-    #[test]
-    fn parse_release_hash_returns_none_for_old_commit_prefix_format() {
-        let body = "Commit `abcdef1` at `2026-01-01`\n\n```\nmsg\n```\n";
-        assert_eq!(parse_release_hash(body), None);
-    }
-
-    #[test]
-    fn parse_release_hash_returns_none_for_empty_body() {
-        assert_eq!(parse_release_hash(""), None);
     }
 }

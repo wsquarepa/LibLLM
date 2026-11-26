@@ -71,7 +71,7 @@ pub enum CryptoError {
     },
 }
 
-const SALT_LEN: usize = 16;
+pub const SALT_LEN: usize = 16;
 
 #[cfg(not(any(test, feature = "test-support")))]
 const ARGON2_MEM_KIB: u32 = 65536;
@@ -149,6 +149,57 @@ pub fn create_file_restricted(path: &Path) -> std::io::Result<std::fs::File> {
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct DerivedKey {
     bytes: [u8; 32],
+}
+
+/// Database and backup keys for one passkey and salt. Both keys zeroize on drop.
+pub struct KeySet {
+    db: DerivedKey,
+    backup: Zeroizing<[u8; 32]>,
+}
+
+impl KeySet {
+    pub fn db_key(&self) -> &DerivedKey {
+        &self.db
+    }
+
+    pub fn backup_key(&self) -> &[u8; 32] {
+        &self.backup
+    }
+}
+
+/// Derives both encryption keys and zeroizes the consumed passkey on success or error.
+/// Returns `CryptoError::KeyDerivation` if Argon2id rejects the derivation.
+pub fn derive_key_set(
+    passkey: Zeroizing<String>,
+    salt: &[u8; SALT_LEN],
+) -> Result<KeySet, CryptoError> {
+    let db = derive_key(&passkey, salt)?;
+    let backup = derive_backup_key(&passkey, salt)?;
+    Ok(KeySet { db, backup })
+}
+
+// This domain separation is the 3.x backup format's KDF contract.
+fn derive_backup_key(
+    passkey: &str,
+    salt: &[u8; SALT_LEN],
+) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    const BACKUP_CONTEXT: &str = "libllm-backup-v1";
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(salt);
+    hasher.update(BACKUP_CONTEXT.as_bytes());
+    let hash = hasher.finalize();
+    let mut derived_salt = [0u8; SALT_LEN];
+    derived_salt.copy_from_slice(&hash.as_bytes()[..SALT_LEN]);
+    let argon2 = Argon2::new(
+        argon2::Algorithm::Argon2id,
+        argon2::Version::V0x13,
+        argon2_params(),
+    );
+    let mut key = Zeroizing::new([0u8; 32]);
+    argon2
+        .hash_password_into(passkey.as_bytes(), &derived_salt, key.as_mut())
+        .map_err(CryptoError::KeyDerivation)?;
+    Ok(key)
 }
 
 impl DerivedKey {

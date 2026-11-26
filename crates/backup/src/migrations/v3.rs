@@ -119,8 +119,9 @@ pub(super) fn migrate(
 #[cfg(test)]
 mod tests {
     use super::migrate;
-    use crate::crypto::{encrypt_payload, generate_dek, resolve_backup_key, wrap_dek};
+    use crate::crypto::{encrypt_payload, generate_dek, wrap_dek};
     use crate::index::{BackupEntry, BackupIndex, BackupType, backup_filename, save_index};
+    use crate::test_support::key_set;
     use chrono::Utc;
     use libllm_core::crypto::write_atomic;
     use tempfile::TempDir;
@@ -154,7 +155,7 @@ mod tests {
     fn embeds_header_for_type2_base() {
         let tmp = TempDir::new().unwrap();
         let data_dir = tmp.path();
-        let kek = resolve_backup_key(data_dir, Some("pw")).unwrap().unwrap();
+        let kek = *key_set(data_dir, "pw").backup_key();
         let (entry, _payload) = type2_base(data_dir, &kek, "20260601T010000.000Z");
         let backups_dir = data_dir.join("backups");
         let filename = entry.filename.clone();
@@ -179,7 +180,7 @@ mod tests {
     fn is_idempotent() {
         let tmp = TempDir::new().unwrap();
         let data_dir = tmp.path();
-        let kek = resolve_backup_key(data_dir, Some("pw")).unwrap().unwrap();
+        let kek = *key_set(data_dir, "pw").backup_key();
         let (entry, _payload) = type2_base(data_dir, &kek, "20260601T020000.000Z");
         let backups_dir = data_dir.join("backups");
         let filename = entry.filename.clone();
@@ -264,7 +265,7 @@ mod tests {
     fn reconciles_metadata_when_header_already_present() {
         let tmp = TempDir::new().unwrap();
         let data_dir = tmp.path();
-        let kek = resolve_backup_key(data_dir, Some("pw")).unwrap().unwrap();
+        let kek = *key_set(data_dir, "pw").backup_key();
         let (mut entry, payload) = type2_base(data_dir, &kek, "20260601T050000.000Z");
         let backups_dir = data_dir.join("backups");
         let filename = entry.filename.clone();
@@ -305,7 +306,7 @@ mod tests {
     fn rejects_tampered_header_without_updating_file_hash() {
         let tmp = TempDir::new().unwrap();
         let data_dir = tmp.path();
-        let kek = resolve_backup_key(data_dir, Some("pw")).unwrap().unwrap();
+        let kek = *key_set(data_dir, "pw").backup_key();
         let (mut entry, payload) = type2_base(data_dir, &kek, "20260601T070000.000Z");
         let backups_dir = data_dir.join("backups");
         let filename = entry.filename.clone();
@@ -354,7 +355,7 @@ mod tests {
     fn migrated_type2_base_restores_via_replay_chain() {
         let tmp = TempDir::new().unwrap();
         let data_dir = tmp.path();
-        let kek = resolve_backup_key(data_dir, Some("pw")).unwrap().unwrap();
+        let kek = *key_set(data_dir, "pw").backup_key();
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
 
@@ -389,7 +390,7 @@ mod tests {
         migrate(&mut index, &backups_dir, Some(&kek)).unwrap();
 
         let chain = index.chain_to(&id).unwrap();
-        let restored = crate::restore::replay_chain(&backups_dir, &chain, &Some(kek)).unwrap();
+        let restored = crate::restore::replay_chain(&backups_dir, &chain, Some(&kek)).unwrap();
         assert_eq!(
             restored, plaintext,
             "v3-migrated type-2 base must restore to the original bytes"
@@ -400,7 +401,7 @@ mod tests {
     fn bails_with_kek_but_missing_wrapped_dek() {
         let tmp = TempDir::new().unwrap();
         let data_dir = tmp.path();
-        let kek = resolve_backup_key(data_dir, Some("pw")).unwrap().unwrap();
+        let kek = *key_set(data_dir, "pw").backup_key();
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
         let id = "20260601T060000.000Z";

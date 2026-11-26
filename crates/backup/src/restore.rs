@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use libllm_core::crypto::KeySet;
 use zeroize::Zeroizing;
 
 use crate::error::{BackupError, Result};
@@ -15,7 +16,7 @@ use crate::index::{BackupEntry, FingerprintField, open_index};
 pub(crate) fn replay_chain(
     backups_dir: &Path,
     chain: &[&BackupEntry],
-    backup_key: &Option<[u8; 32]>,
+    backup_key: Option<&[u8; 32]>,
 ) -> Result<Vec<u8>> {
     if backup_key.is_none()
         && let Some(encrypted) = chain.iter().find(|e| e.encrypted)
@@ -104,10 +105,10 @@ pub(crate) fn replay_chain(
 /// `data_dir/pre_restore/pre-restore-<timestamp>.db`. It lives outside `data_dir/backups/`
 /// so that `parse_backup_filename` and retention logic never attempt to index or prune it.
 ///
-/// When `passkey` is provided, backup files are decrypted before use and the restored database
-/// is written as an encrypted SQLCipher database using the DB key derived from that passkey.
-/// When `passkey` is None, backup files are read as plaintext and the restored database is
-/// written as a plaintext SQLite file.
+/// `keys` supplies the current backup key and the database key for the restored file.
+/// `None` writes plaintext SQLite. Archived chains require `archived_keys`, derived using
+/// their originating salt, while the restored database still uses the current database key.
+/// Returns an error for unavailable keys, invalid chain content, or failed database writes.
 #[expect(
     clippy::expect_used,
     reason = "chain_to returns at least the target entry"
@@ -115,17 +116,15 @@ pub(crate) fn replay_chain(
 pub fn restore_to_point(
     data_dir: &Path,
     target_id: &str,
-    passkey: Option<&str>,
-    archived_passkey: Option<&str>,
+    keys: Option<&KeySet>,
+    archived_keys: Option<&KeySet>,
 ) -> Result<()> {
     let backups_dir = data_dir.join("backups");
     let index_path = backups_dir.join("index.json");
-    let backup_key = crate::crypto::resolve_backup_key(data_dir, passkey)?;
-    let index = open_index(&index_path, backup_key.as_ref())?;
+    let backup_key = crate::crypto::resolve_backup_key(keys);
+    let index = open_index(&index_path, backup_key)?;
 
-    let current_fp = backup_key
-        .as_ref()
-        .map(crate::crypto::compute_kek_fingerprint);
+    let current_fp = backup_key.map(crate::crypto::compute_kek_fingerprint);
     let target_entry =
         index
             .find_entry(target_id)
@@ -148,7 +147,7 @@ pub fn restore_to_point(
                 })?
         };
 
-    let effective_kek: Option<[u8; 32]> = match &root.kek_fingerprint {
+    let effective_kek: Option<&[u8; 32]> = match &root.kek_fingerprint {
         None => backup_key,
         Some(FingerprintField::Known(fp)) if Some(fp) == current_fp.as_ref() => backup_key,
         Some(_) if backup_key.is_none() => {
@@ -157,14 +156,14 @@ pub fn restore_to_point(
             backup_key
         }
         Some(other) => {
-            let pw = archived_passkey.ok_or_else(|| archived_chain_error(target_id, other))?;
-            crate::crypto::resolve_backup_key(data_dir, Some(pw))?
+            let archived = archived_keys.ok_or_else(|| archived_chain_error(target_id, other))?;
+            crate::crypto::resolve_backup_key(Some(archived))
         }
     };
 
     let chain = index.chain_to(target_id)?;
 
-    let plaintext = replay_chain(&backups_dir, &chain, &effective_kek)?;
+    let plaintext = replay_chain(&backups_dir, &chain, effective_kek)?;
 
     let target_entry = chain.last().expect("chain is non-empty");
     let actual_hash = crate::hash::hash_bytes(&plaintext);
@@ -190,22 +189,19 @@ pub fn restore_to_point(
         std::fs::rename(&tmp_path, &safety_path).map_err(BackupError::CommitPreRestoreBackup)?;
     }
 
-    match passkey {
+    match keys {
         None => {
             libllm_core::crypto::write_atomic(&db_path, &plaintext)
                 .map_err(BackupError::WriteRestoredDatabase)?;
         }
-        Some(pk) => {
+        Some(keys) => {
             let temp_plain =
                 tempfile::NamedTempFile::new().map_err(BackupError::RestoreTempFile)?;
             let temp_plain_path = temp_plain.path().to_path_buf();
             std::fs::write(&temp_plain_path, &plaintext)
                 .map_err(BackupError::RestoreTempFileWrite)?;
 
-            let salt = libllm_core::crypto::load_or_create_salt(&data_dir.join(".salt"))
-                .map_err(BackupError::LibllmCrypto)?;
-            let db_key =
-                libllm_core::crypto::derive_key(pk, &salt).map_err(BackupError::LibllmCrypto)?;
+            let db_key = keys.db_key();
 
             // Remove the existing DB file so the destination connection creates a fresh
             // unencrypted database. We then use sqlcipher_export to write an encrypted copy.
@@ -250,6 +246,7 @@ fn archived_chain_error(target_id: &str, fingerprint: &FingerprintField) -> Back
 mod tests {
     use super::*;
     use crate::index::load_index;
+    use crate::test_support::key_set;
 
     fn setup_test_db(dir: &Path) -> std::path::PathBuf {
         let db_path = dir.join("data.db");
@@ -362,9 +359,7 @@ mod tests {
     fn replay_reads_type2_base_via_index_wrapped_dek() {
         let dir = tempfile::TempDir::new().unwrap();
         let data_dir = dir.path();
-        let kek = crate::crypto::resolve_backup_key(data_dir, Some("pw"))
-            .unwrap()
-            .unwrap();
+        let kek = *key_set(data_dir, "pw").backup_key();
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
 
@@ -396,7 +391,7 @@ mod tests {
         };
 
         let chain = index.chain_to(&id).unwrap();
-        let restored = replay_chain(&backups_dir, &chain, &Some(kek)).unwrap();
+        let restored = replay_chain(&backups_dir, &chain, Some(&kek)).unwrap();
         assert_eq!(
             restored, plaintext,
             "type-2 base must restore via the index wrapped DEK"
@@ -420,7 +415,8 @@ mod tests {
         drop(conn);
 
         let config = crate::BackupConfig::default();
-        crate::snapshot::create_snapshot(data_dir, Some("pw"), &config).unwrap();
+        crate::snapshot::create_snapshot(data_dir, Some(&key_set(data_dir, "pw")), &config)
+            .unwrap();
 
         let backups_dir = data_dir.join("backups");
         let index = crate::index::load_index(&backups_dir.join("index.json")).unwrap();
@@ -430,11 +426,9 @@ mod tests {
             .find(|e| e.entry_type == crate::index::BackupType::Base)
             .unwrap();
 
-        let kek = crate::crypto::resolve_backup_key(data_dir, Some("pw"))
-            .unwrap()
-            .unwrap();
+        let kek = *key_set(data_dir, "pw").backup_key();
         let chain = index.chain_to(&base.id).unwrap();
-        let plaintext = replay_chain(&backups_dir, &chain, &Some(kek)).unwrap();
+        let plaintext = replay_chain(&backups_dir, &chain, Some(&kek)).unwrap();
         assert!(
             !plaintext.is_empty(),
             "restored plaintext from a type-3 base must be non-empty"
@@ -444,11 +438,12 @@ mod tests {
 
 #[cfg(test)]
 mod archived_tests {
-    use crate::crypto::{compute_kek_fingerprint, encrypt_payload, resolve_backup_key, wrap_dek};
+    use crate::crypto::{compute_kek_fingerprint, encrypt_payload, wrap_dek};
     use crate::index::{
         BackupEntry, BackupIndex, BackupType, FingerprintField, SCHEMA_VERSION, backup_filename,
         save_index,
     };
+    use crate::test_support::key_set;
     use chrono::Utc;
     use tempfile::TempDir;
 
@@ -459,12 +454,8 @@ mod archived_tests {
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
 
-        let _current_kek = resolve_backup_key(data_dir, Some("current"))
-            .unwrap()
-            .unwrap();
-        let foreign_kek = resolve_backup_key(data_dir, Some("foreign"))
-            .unwrap()
-            .unwrap();
+        let _current_kek = *key_set(data_dir, "current").backup_key();
+        let foreign_kek = *key_set(data_dir, "foreign").backup_key();
         let dek = [7u8; 32];
         let id = "20260421T030000.000Z".to_string();
         let filename = backup_filename(&id, BackupType::Base);
@@ -495,7 +486,8 @@ mod archived_tests {
         };
         save_index(&backups_dir.join("index.json"), &index).unwrap();
 
-        let err = super::restore_to_point(data_dir, &id, Some("current"), None).unwrap_err();
+        let err = super::restore_to_point(data_dir, &id, Some(&key_set(data_dir, "current")), None)
+            .unwrap_err();
         assert!(err.to_string().contains("archived"));
     }
 }

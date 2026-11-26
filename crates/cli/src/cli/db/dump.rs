@@ -18,7 +18,8 @@ pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
         }
     }
 
-    if let Err(err) = wal_liveness_check(&ctx.db_path, ctx.key.as_ref()) {
+    if let Err(err) = wal_liveness_check(&ctx.db_path, ctx.keys.as_ref().map(|keys| keys.db_key()))
+    {
         eprintln!("{err:#}");
         std::process::exit(exit::WAL_LIVENESS);
     }
@@ -30,7 +31,7 @@ pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
     }
 
     let result = (|| -> Result<()> {
-        let db = Database::open(&ctx.db_path, ctx.key.as_ref())?;
+        let db = Database::open(&ctx.db_path, ctx.keys.as_ref().map(|keys| keys.db_key()))?;
         let tmp_str = tmp_path.to_str().context(
             "tmp path contains non-UTF-8 bytes; SQLCipher ATTACH requires a valid string path",
         )?;

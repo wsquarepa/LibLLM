@@ -44,7 +44,7 @@ enum DotCommandOutcome {
 }
 
 pub fn run(ctx: &DbContext, write: bool, private: bool) -> Result<()> {
-    let db = Database::open(&ctx.db_path, ctx.key.as_ref())?;
+    let db = Database::open(&ctx.db_path, ctx.keys.as_ref().map(|keys| keys.db_key()))?;
     db.execute_batch("PRAGMA query_only = ON;")
         .context("failed to engage query_only mode")?;
 

@@ -342,7 +342,7 @@ pub fn open_index(path: &Path, kek: Option<&[u8; 32]>) -> Result<BackupIndex> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::resolve_backup_key;
+    use crate::test_support::key_set;
     use tempfile::TempDir;
 
     fn make_base_entry(id: &str) -> BackupEntry {
@@ -630,7 +630,7 @@ mod tests {
         let data_dir = tmp.path();
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
-        let kek = resolve_backup_key(data_dir, Some("pw")).unwrap().unwrap();
+        let kek = *key_set(data_dir, "pw").backup_key();
 
         let plaintext = b"x" as &[u8];
         let id = "20260421T010000.000Z".to_string();

@@ -1,14 +1,13 @@
 //! Backup-specific encryption using XChaCha20-Poly1305 with Argon2id key derivation.
 
 use std::fmt::Write;
-use std::path::Path;
 
-use argon2::Argon2;
 use chacha20poly1305::{
     XChaCha20Poly1305,
     aead::{Aead, KeyInit},
 };
 use hkdf::Hkdf;
+use libllm_core::crypto::KeySet;
 use rand::Rng;
 use sha2::Sha256;
 
@@ -18,53 +17,9 @@ use crate::index::WrappedDek;
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
 const MIN_CIPHERTEXT_LEN: usize = NONCE_LEN + TAG_LEN;
-const BACKUP_CONTEXT: &str = "libllm-backup-v1";
-
-/// Derives a backup-specific encryption key from a passkey and salt.
-///
-/// Combines the salt with the context string "libllm-backup-v1" via blake3 to produce
-/// a domain-separated 16-byte salt, then runs Argon2id with the parameters returned by
-/// [`libllm_core::crypto::argon2_params`]. The resulting key is intentionally distinct from
-/// the DB key produced by `libllm_core::crypto::derive_key` even when given the same passkey
-/// and salt.
-pub fn derive_backup_key(passkey: &str, salt: &[u8; 16]) -> Result<[u8; 32]> {
-    let derived_salt: [u8; 16] = {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(salt);
-        hasher.update(BACKUP_CONTEXT.as_bytes());
-        let hash = hasher.finalize();
-        let mut out = [0u8; 16];
-        out.copy_from_slice(&hash.as_bytes()[..16]);
-        out
-    };
-
-    let argon2 = Argon2::new(
-        argon2::Algorithm::Argon2id,
-        argon2::Version::V0x13,
-        libllm_core::crypto::argon2_params(),
-    );
-
-    let mut key_bytes = [0u8; 32];
-    argon2
-        .hash_password_into(passkey.as_bytes(), &derived_salt, &mut key_bytes)
-        .map_err(BackupError::KeyDerivation)?;
-
-    Ok(key_bytes)
-}
-
-/// Resolves a backup encryption key from data_dir and an optional passkey.
-///
-/// Loads (or creates) the salt from `data_dir/.salt`, then derives the backup key via
-/// `derive_backup_key`. Returns `None` when `passkey` is `None`.
-pub fn resolve_backup_key(data_dir: &Path, passkey: Option<&str>) -> Result<Option<[u8; 32]>> {
-    match passkey {
-        Some(pk) => {
-            let salt = libllm_core::crypto::load_or_create_salt(&data_dir.join(".salt"))
-                .map_err(BackupError::LibllmCrypto)?;
-            Ok(Some(derive_backup_key(pk, &salt)?))
-        }
-        None => Ok(None),
-    }
+/// Borrows the backup key, or returns `None` for a plaintext data directory.
+pub fn resolve_backup_key(keys: Option<&KeySet>) -> Option<&[u8; 32]> {
+    keys.map(KeySet::backup_key)
 }
 
 /// Encrypts plaintext with XChaCha20-Poly1305.
@@ -159,27 +114,37 @@ pub fn unwrap_dek(wrapped: &WrappedDek, kek: &[u8; 32]) -> Result<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use libllm_core::crypto::derive_key_set;
+    use zeroize::Zeroizing;
 
     const TEST_PASSKEY: &str = "test-passkey-12345";
     const TEST_SALT: &[u8; 16] = b"0123456789abcdef";
 
     #[test]
     fn derive_backup_key_is_deterministic() {
-        let key1 = derive_backup_key(TEST_PASSKEY, TEST_SALT).expect("key1");
-        let key2 = derive_backup_key(TEST_PASSKEY, TEST_SALT).expect("key2");
+        let key1 = *derive_key_set(Zeroizing::new(TEST_PASSKEY.to_owned()), TEST_SALT)
+            .expect("key1")
+            .backup_key();
+        let key2 = *derive_key_set(Zeroizing::new(TEST_PASSKEY.to_owned()), TEST_SALT)
+            .expect("key2")
+            .backup_key();
         assert_eq!(key1, key2);
     }
 
     #[test]
     fn derive_backup_key_differs_from_db_key() {
-        let backup_key = derive_backup_key(TEST_PASSKEY, TEST_SALT).expect("backup key");
+        let backup_key = *derive_key_set(Zeroizing::new(TEST_PASSKEY.to_owned()), TEST_SALT)
+            .expect("backup key")
+            .backup_key();
         let db_key = libllm_core::crypto::derive_key(TEST_PASSKEY, TEST_SALT).expect("db key");
         assert_ne!(backup_key, *db_key.as_bytes());
     }
 
     #[test]
     fn encrypt_then_decrypt_round_trip() {
-        let key = derive_backup_key(TEST_PASSKEY, TEST_SALT).expect("key");
+        let key = *derive_key_set(Zeroizing::new(TEST_PASSKEY.to_owned()), TEST_SALT)
+            .expect("key")
+            .backup_key();
         let plaintext = b"hello, backup world!";
 
         let ciphertext = encrypt_payload(plaintext, &key).expect("encrypt");
@@ -190,8 +155,12 @@ mod tests {
 
     #[test]
     fn decrypt_with_wrong_key_fails() {
-        let key = derive_backup_key(TEST_PASSKEY, TEST_SALT).expect("key");
-        let wrong_key = derive_backup_key("wrong-passkey", TEST_SALT).expect("wrong key");
+        let key = *derive_key_set(Zeroizing::new(TEST_PASSKEY.to_owned()), TEST_SALT)
+            .expect("key")
+            .backup_key();
+        let wrong_key = *derive_key_set(Zeroizing::new("wrong-passkey".to_owned()), TEST_SALT)
+            .expect("wrong key")
+            .backup_key();
 
         let ciphertext = encrypt_payload(b"secret data", &key).expect("encrypt");
         let result = decrypt_payload(&ciphertext, &wrong_key);
@@ -201,7 +170,9 @@ mod tests {
 
     #[test]
     fn decrypt_truncated_ciphertext_fails() {
-        let key = derive_backup_key(TEST_PASSKEY, TEST_SALT).expect("key");
+        let key = *derive_key_set(Zeroizing::new(TEST_PASSKEY.to_owned()), TEST_SALT)
+            .expect("key")
+            .backup_key();
         let ciphertext = encrypt_payload(b"some data", &key).expect("encrypt");
 
         // Truncate to just the nonce — drops the tag entirely

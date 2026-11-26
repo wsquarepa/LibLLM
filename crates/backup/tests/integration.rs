@@ -5,6 +5,8 @@
 
 mod common;
 
+use common::key_set;
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -120,15 +122,25 @@ fn full_backup_restore_cycle_encrypted() {
         .unwrap();
     drop(conn);
 
-    snapshot::create_snapshot(dir.path(), Some("test-passkey"), &config).unwrap();
+    snapshot::create_snapshot(
+        dir.path(),
+        Some(&key_set(dir.path(), "test-passkey")),
+        &config,
+    )
+    .unwrap();
 
     let index_path = dir.path().join("backups").join("index.json");
     let idx = index::load_index(&index_path).unwrap();
     assert_eq!(idx.entries.len(), 1);
     assert!(idx.entries[0].encrypted, "expected entry to be encrypted");
 
-    let verify_result =
-        verify::verify_chain(dir.path(), Some("test-passkey"), None, false).unwrap();
+    let verify_result = verify::verify_chain(
+        dir.path(),
+        Some(&key_set(dir.path(), "test-passkey")),
+        None,
+        false,
+    )
+    .unwrap();
     assert!(
         verify_result.errors.is_empty(),
         "expected no verify errors, got: {:?}",
@@ -142,11 +154,21 @@ fn encrypted_backup_restore_cycle() {
     let config = BackupConfig::default();
     let db_path = setup_encrypted_db(dir.path(), "test-passkey");
 
-    snapshot::create_snapshot(dir.path(), Some("test-passkey"), &config).unwrap();
+    snapshot::create_snapshot(
+        dir.path(),
+        Some(&key_set(dir.path(), "test-passkey")),
+        &config,
+    )
+    .unwrap();
 
     insert_note_encrypted(&db_path, "second note", "test-passkey");
     std::thread::sleep(Duration::from_secs(1));
-    snapshot::create_snapshot(dir.path(), Some("test-passkey"), &config).unwrap();
+    snapshot::create_snapshot(
+        dir.path(),
+        Some(&key_set(dir.path(), "test-passkey")),
+        &config,
+    )
+    .unwrap();
 
     insert_note_encrypted(&db_path, "third note", "test-passkey");
     assert_eq!(count_notes_encrypted(&db_path, "test-passkey"), 3);
@@ -161,7 +183,13 @@ fn encrypted_backup_restore_cycle() {
         .id
         .clone();
 
-    restore::restore_to_point(dir.path(), &diff_id, Some("test-passkey"), None).unwrap();
+    restore::restore_to_point(
+        dir.path(),
+        &diff_id,
+        Some(&key_set(dir.path(), "test-passkey")),
+        None,
+    )
+    .unwrap();
 
     assert_eq!(count_notes_encrypted(&db_path, "test-passkey"), 2);
 
@@ -184,13 +212,23 @@ fn restore_with_wrong_passkey_fails() {
     let config = BackupConfig::default();
     let db_path = setup_encrypted_db(dir.path(), "correct-passkey");
 
-    snapshot::create_snapshot(dir.path(), Some("correct-passkey"), &config).unwrap();
+    snapshot::create_snapshot(
+        dir.path(),
+        Some(&key_set(dir.path(), "correct-passkey")),
+        &config,
+    )
+    .unwrap();
 
     let index_path = dir.path().join("backups").join("index.json");
     let idx = index::load_index(&index_path).unwrap();
     let id = idx.entries[0].id.clone();
 
-    let result = restore::restore_to_point(dir.path(), &id, Some("wrong-passkey"), None);
+    let result = restore::restore_to_point(
+        dir.path(),
+        &id,
+        Some(&key_set(dir.path(), "wrong-passkey")),
+        None,
+    );
     assert!(
         result.is_err(),
         "expected restore with wrong passkey to fail"
@@ -290,15 +328,30 @@ fn verify_full_replay_encrypted_chain_with_passkey_passes() {
     let config = BackupConfig::default();
     let db_path = setup_encrypted_db(dir.path(), "test-passkey");
 
-    snapshot::create_snapshot(dir.path(), Some("test-passkey"), &config).unwrap();
+    snapshot::create_snapshot(
+        dir.path(),
+        Some(&key_set(dir.path(), "test-passkey")),
+        &config,
+    )
+    .unwrap();
 
     std::thread::sleep(Duration::from_secs(1));
     insert_note_encrypted(&db_path, "second note", "test-passkey");
-    snapshot::create_snapshot(dir.path(), Some("test-passkey"), &config).unwrap();
+    snapshot::create_snapshot(
+        dir.path(),
+        Some(&key_set(dir.path(), "test-passkey")),
+        &config,
+    )
+    .unwrap();
 
     std::thread::sleep(Duration::from_secs(1));
     insert_note_encrypted(&db_path, "third note", "test-passkey");
-    snapshot::create_snapshot(dir.path(), Some("test-passkey"), &config).unwrap();
+    snapshot::create_snapshot(
+        dir.path(),
+        Some(&key_set(dir.path(), "test-passkey")),
+        &config,
+    )
+    .unwrap();
 
     let index_path = dir.path().join("backups").join("index.json");
     let idx = index::load_index(&index_path).unwrap();
@@ -308,7 +361,13 @@ fn verify_full_replay_encrypted_chain_with_passkey_passes() {
     assert_eq!(idx.entries[1].entry_type, BackupType::Diff);
     assert_eq!(idx.entries[2].entry_type, BackupType::Diff);
 
-    let result = verify::verify_chain(dir.path(), Some("test-passkey"), None, true).unwrap();
+    let result = verify::verify_chain(
+        dir.path(),
+        Some(&key_set(dir.path(), "test-passkey")),
+        None,
+        true,
+    )
+    .unwrap();
     assert!(
         result.errors.is_empty(),
         "expected no errors on encrypted full-replay with correct passkey, got: {:?}",
@@ -323,11 +382,21 @@ fn verify_full_replay_encrypted_chain_without_passkey_reports_single_clear_error
     let config = BackupConfig::default();
     let db_path = setup_encrypted_db(dir.path(), "test-passkey");
 
-    snapshot::create_snapshot(dir.path(), Some("test-passkey"), &config).unwrap();
+    snapshot::create_snapshot(
+        dir.path(),
+        Some(&key_set(dir.path(), "test-passkey")),
+        &config,
+    )
+    .unwrap();
 
     std::thread::sleep(Duration::from_secs(1));
     insert_note_encrypted(&db_path, "second note", "test-passkey");
-    snapshot::create_snapshot(dir.path(), Some("test-passkey"), &config).unwrap();
+    snapshot::create_snapshot(
+        dir.path(),
+        Some(&key_set(dir.path(), "test-passkey")),
+        &config,
+    )
+    .unwrap();
 
     // Full replay without a passkey must not feed ciphertext into zstd; it must report
     // one actionable error naming the passkey requirement rather than N zstd failures.
@@ -355,7 +424,12 @@ fn restore_encrypted_chain_without_passkey_fails_with_clear_error() {
     let config = BackupConfig::default();
     setup_encrypted_db(dir.path(), "test-passkey");
 
-    snapshot::create_snapshot(dir.path(), Some("test-passkey"), &config).unwrap();
+    snapshot::create_snapshot(
+        dir.path(),
+        Some(&key_set(dir.path(), "test-passkey")),
+        &config,
+    )
+    .unwrap();
 
     let index_path = dir.path().join("backups").join("index.json");
     let idx = index::load_index(&index_path).unwrap();

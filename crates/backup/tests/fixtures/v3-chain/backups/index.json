@@ -1,0 +1,32 @@
+{
+  "version": 3,
+  "entries": [
+    {
+      "id": "20261126T103010.477Z",
+      "type": "base",
+      "filename": "20261126T103010.477Z-base.bak",
+      "plaintext_hash": "e66838687b53ef7d471bf4e370d4448e714470ff766626a8c72a3b145e8b49dc",
+      "file_hash": "2f082528f2deac333cd00bfe88313ddbae9b689c864a9bfadbffdcf918f4b911",
+      "plaintext_size": 8192,
+      "stored_size": 281,
+      "encrypted": true,
+      "created_at": "2026-11-26T10:30:10.480627191Z",
+      "wrapped_dek": {
+        "blob": "tiFKnN/rrD17qEMI2UgVMWk9R/tX13lLeXqWk9wRo3h8xB/4s7Z7kU42dUaGHbZjsP4UTYu0HCSIDrfWU1U+6fZSp5rRlMl8"
+      },
+      "kek_fingerprint": "known:f494ca47c7be359ac8e2ecf92b184206"
+    },
+    {
+      "id": "20261126T103011.973Z",
+      "type": "diff",
+      "filename": "20261126T103011.973Z-diff.bak",
+      "base_id": "20261126T103010.477Z",
+      "plaintext_hash": "38d985d8f3e0f2322e90b48113618ea5f206a1a9c8d10729c3a18160d00a6024",
+      "file_hash": "3e9ac351a70c7f9cff475970d78ab602942fc02a69358bde87f9480f2194c681",
+      "plaintext_size": 8192,
+      "stored_size": 103,
+      "encrypted": true,
+      "created_at": "2026-11-26T10:30:11.976249499Z"
+    }
+  ]
+}

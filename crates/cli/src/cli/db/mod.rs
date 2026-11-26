@@ -12,7 +12,9 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use libllm_app::unlock::KeySet;
 use libllm_core::crypto::DerivedKey;
+use zeroize::Zeroizing;
 
 use crate::cli::{Args, DbSubcommand};
 use crate::validation;
@@ -21,13 +23,16 @@ use crate::validation;
 pub struct DbContext {
     pub data_dir: PathBuf,
     pub db_path: PathBuf,
-    pub passkey: Option<String>,
-    pub key: Option<DerivedKey>,
+    pub keys: Option<KeySet>,
 }
 
-pub fn dispatch(args: &Args, command: &DbSubcommand) -> Result<()> {
+pub fn dispatch(
+    args: &Args,
+    passkey: Option<Zeroizing<String>>,
+    command: &DbSubcommand,
+) -> Result<()> {
     libllm_storage::db::suppress_sqlcipher_log();
-    let ctx = resolve_context(args)?;
+    let ctx = resolve_context(args, passkey)?;
     match command {
         DbSubcommand::Sql {
             write,
@@ -40,7 +45,7 @@ pub fn dispatch(args: &Args, command: &DbSubcommand) -> Result<()> {
     }
 }
 
-fn resolve_context(args: &Args) -> Result<DbContext> {
+fn resolve_context(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<DbContext> {
     let data_dir = args.data.clone().unwrap_or_else(libllm_config::data_dir);
     let db_path = data_dir.join("data.db");
 
@@ -48,18 +53,16 @@ fn resolve_context(args: &Args) -> Result<DbContext> {
         return Ok(DbContext {
             data_dir,
             db_path,
-            passkey: None,
-            key: None,
+            keys: None,
         });
     }
 
-    let (passkey, key) = validation::resolve_derived_key(&data_dir, args.passkey.as_deref())?;
+    let keys = validation::resolve_derived_key(&data_dir, passkey)?;
 
     Ok(DbContext {
         data_dir,
         db_path,
-        passkey: Some(passkey),
-        key: Some(key),
+        keys: Some(keys),
     })
 }
 

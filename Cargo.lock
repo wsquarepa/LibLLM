@@ -1498,13 +1498,13 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
 name = "libllm-backup"
 version = "3.1.5"
 dependencies = [
- "argon2",
  "base64",
  "blake3",
  "bsdiff",
@@ -1577,6 +1577,7 @@ version = "3.1.5"
 dependencies = [
  "argon2",
  "base64",
+ "blake3",
  "chrono",
  "dirs",
  "infer",

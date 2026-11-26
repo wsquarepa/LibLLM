@@ -5,7 +5,9 @@
 
 mod common;
 
-use libllm_backup::crypto::{resolve_backup_key, unwrap_dek};
+use common::key_set;
+
+use libllm_backup::crypto::unwrap_dek;
 use libllm_backup::index::{BackupType, FingerprintField, open_index};
 use libllm_backup::snapshot::create_snapshot;
 use libllm_core::config::BackupConfig;
@@ -52,12 +54,10 @@ fn new_base_backup_stamps_wrapped_dek_and_fingerprint() {
     let tmp = TempDir::new().unwrap();
     let data_dir = tmp.path();
     let passkey = "pw";
-    let kek = resolve_backup_key(data_dir, Some(passkey))
-        .unwrap()
-        .unwrap();
+    let kek = *key_set(data_dir, passkey).backup_key();
     setup_encrypted_db(data_dir, passkey);
 
-    create_snapshot(data_dir, Some(passkey), &dummy_config()).unwrap();
+    create_snapshot(data_dir, Some(&key_set(data_dir, passkey)), &dummy_config()).unwrap();
 
     let idx_path = data_dir.join("backups/index.json");
     let index = open_index(&idx_path, Some(&kek)).unwrap();
@@ -79,16 +79,14 @@ fn diff_backup_reuses_chain_dek_and_restore_succeeds() {
     let tmp = TempDir::new().unwrap();
     let data_dir = tmp.path();
     let passkey = "pw";
-    let kek = resolve_backup_key(data_dir, Some(passkey))
-        .unwrap()
-        .unwrap();
+    let kek = *key_set(data_dir, passkey).backup_key();
 
     setup_encrypted_db(data_dir, passkey);
     insert_encrypted(data_dir, passkey, "a", "1");
-    create_snapshot(data_dir, Some(passkey), &dummy_config()).unwrap();
+    create_snapshot(data_dir, Some(&key_set(data_dir, passkey)), &dummy_config()).unwrap();
 
     insert_encrypted(data_dir, passkey, "b", "2");
-    create_snapshot(data_dir, Some(passkey), &dummy_config()).unwrap();
+    create_snapshot(data_dir, Some(&key_set(data_dir, passkey)), &dummy_config()).unwrap();
 
     let idx = open_index(&data_dir.join("backups/index.json"), Some(&kek)).unwrap();
     let diff = idx
@@ -102,6 +100,12 @@ fn diff_backup_reuses_chain_dek_and_restore_succeeds() {
     );
 
     let last_id = idx.entries.last().unwrap().id.clone();
-    libllm_backup::restore::restore_to_point(data_dir, &last_id, Some(passkey), None).unwrap();
+    libllm_backup::restore::restore_to_point(
+        data_dir,
+        &last_id,
+        Some(&key_set(data_dir, passkey)),
+        None,
+    )
+    .unwrap();
     assert_eq!(count_kv_encrypted(data_dir, passkey), 2);
 }

@@ -142,11 +142,12 @@ fn collect_chain_ids(index: &BackupIndex, root_id: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::migrate;
-    use crate::crypto::{encrypt_payload, resolve_backup_key, unwrap_dek};
+    use crate::crypto::{encrypt_payload, unwrap_dek};
     use crate::index::{
         BackupEntry, BackupIndex, BackupType, FingerprintField, backup_filename, load_index,
         save_index,
     };
+    use crate::test_support::key_set;
     use chrono::Utc;
     use libllm_core::crypto::write_atomic;
     use tempfile::TempDir;
@@ -162,9 +163,7 @@ mod tests {
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
 
-        let kek = resolve_backup_key(data_dir, Some("pw"))
-            .unwrap()
-            .expect("passkey -> key");
+        let kek = *key_set(data_dir, "pw").backup_key();
 
         let plaintext = b"hello world" as &[u8];
         let payload = fake_payload(plaintext, &kek);
@@ -213,7 +212,7 @@ mod tests {
         let data_dir = tmp.path();
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
-        let kek = resolve_backup_key(data_dir, Some("pw")).unwrap().unwrap();
+        let kek = *key_set(data_dir, "pw").backup_key();
 
         let plaintext = b"abc" as &[u8];
         let id = "20260421T000001.000Z".to_string();
@@ -289,7 +288,7 @@ mod tests {
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
 
-        let kek = resolve_backup_key(data_dir, Some("pw")).unwrap().unwrap();
+        let kek = *key_set(data_dir, "pw").backup_key();
 
         let plaintexts: Vec<Vec<u8>> = (0..3u8).map(|i| vec![i; 11]).collect();
         let mut entries = Vec::new();

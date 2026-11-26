@@ -152,7 +152,7 @@ pub async fn check_and_run_migration(no_encrypt: bool, passkey: Option<&str>) ->
         cmd.arg("--no-encrypt");
     }
     if let Some(passkey) = passkey {
-        cmd.arg("--passkey").arg(passkey);
+        cmd.env("LIBLLM_PASSKEY", passkey);
     }
 
     let migrate_path_str = migrate_path.display().to_string();

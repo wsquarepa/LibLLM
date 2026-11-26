@@ -338,10 +338,11 @@ fn recover_list_labels_archived_chain() {
     let data_dir_a = dir_a.path();
     let salt_a = libllm_core::crypto::load_or_create_salt(&data_dir_a.join(".salt"))
         .expect("create dir_a salt");
-    let key_a = libllm_core::crypto::derive_key("pw-a", &salt_a).expect("derive dir_a key");
+    let key_a = libllm_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw-a".into()), &salt_a)
+        .expect("derive dir_a key");
     let db_path_a = data_dir_a.join("data.db");
     {
-        let db = Database::open(&db_path_a, Some(&key_a)).expect("open encrypted dir_a db");
+        let db = Database::open(&db_path_a, Some(key_a.db_key())).expect("open encrypted dir_a db");
         db.insert_persona(
             "alice",
             &libllm_core::persona::PersonaFile {
@@ -351,7 +352,7 @@ fn recover_list_labels_archived_chain() {
         )
         .expect("insert alice into dir_a db");
     }
-    create_snapshot(data_dir_a, Some("pw-a"), &BackupConfig::default()).expect("snapshot dir_a");
+    create_snapshot(data_dir_a, Some(&key_a), &BackupConfig::default()).expect("snapshot dir_a");
 
     let dir_b = common::temp_dir();
     let data_dir_b = dir_b.path();
@@ -439,9 +440,11 @@ fn recover_rebuild_index_refuses_regression_and_backs_up() {
     // Build an encrypted backup so the index has one base entry.
     let salt =
         libllm_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
-    let key = libllm_core::crypto::derive_key("pw", &salt).expect("derive key");
+    let key = libllm_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
+        .expect("derive key");
     {
-        let db = Database::open(&data_dir.join("data.db"), Some(&key)).expect("open enc db");
+        let db =
+            Database::open(&data_dir.join("data.db"), Some(key.db_key())).expect("open enc db");
         db.insert_persona(
             "bob",
             &PersonaFile {
@@ -451,7 +454,7 @@ fn recover_rebuild_index_refuses_regression_and_backs_up() {
         )
         .expect("insert bob");
     }
-    create_snapshot(data_dir, Some("pw"), &BackupConfig::default()).expect("snapshot");
+    create_snapshot(data_dir, Some(&key), &BackupConfig::default()).expect("snapshot");
 
     let backups_dir = data_dir.join("backups");
     let index_before = load_index(&backups_dir.join("index.json")).expect("load index");
@@ -503,9 +506,11 @@ fn recover_rebuild_index_recovers_encrypted_backup_end_to_end() {
 
     let salt =
         libllm_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
-    let key = libllm_core::crypto::derive_key("pw", &salt).expect("derive key");
+    let key = libllm_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
+        .expect("derive key");
     {
-        let db = Database::open(&data_dir.join("data.db"), Some(&key)).expect("open enc db");
+        let db =
+            Database::open(&data_dir.join("data.db"), Some(key.db_key())).expect("open enc db");
         db.insert_persona(
             "carol",
             &PersonaFile {
@@ -515,7 +520,7 @@ fn recover_rebuild_index_recovers_encrypted_backup_end_to_end() {
         )
         .expect("insert carol");
     }
-    create_snapshot(data_dir, Some("pw"), &BackupConfig::default()).expect("snapshot");
+    create_snapshot(data_dir, Some(&key), &BackupConfig::default()).expect("snapshot");
 
     let backups_dir = data_dir.join("backups");
     let before = load_index(&backups_dir.join("index.json")).expect("load index");

@@ -5,6 +5,8 @@
 mod common;
 
 use std::io::Write as _;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use clap::Parser;
 use libllm_cli::cli::{Args, Command};
@@ -570,4 +572,101 @@ fn note_depth_without_note_rejected() {
 fn note_top_without_note_rejected() {
     let result = Args::try_parse_from(["libllm", "--note-top"]);
     assert!(result.is_err(), "--note-top requires --note");
+}
+
+#[test]
+fn debug_log_redacts_current_and_archived_passkeys() {
+    for equals_form in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let log = dir.path().join("debug.log");
+        let mut command = std::process::Command::new(common::client_bin());
+        command
+            .env_remove("LIBLLM_PASSKEY")
+            .env_remove("LIBLLM_ARCHIVED_PASSKEY");
+        command
+            .arg("--data")
+            .arg(&data_dir)
+            .arg("--debug")
+            .arg(&log);
+        if equals_form {
+            command.arg("--passkey=current-secret");
+        } else {
+            command.args(["--passkey", "current-secret"]);
+        }
+        command.args(["recover", "verify"]);
+        if equals_form {
+            command.arg("--archived-passkey=archived-secret");
+        } else {
+            command.args(["--archived-passkey", "archived-secret"]);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let contents = std::fs::read_to_string(log).unwrap();
+        assert!(
+            !contents.contains("current-secret"),
+            "current passkey leaked into diagnostics"
+        );
+        assert!(
+            !contents.contains("archived-secret"),
+            "archived passkey leaked into diagnostics"
+        );
+        assert!(contents.contains("recover verify"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_migration_passkey_is_only_in_child_environment() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let executable = sandbox.path().join("libllm");
+    std::fs::copy(common::client_bin(), &executable).unwrap();
+    let migrate = sandbox.path().join("migrate");
+    std::fs::write(
+        &migrate,
+        r#"#!/bin/sh
+printf '%s\n' "$@" > "$MIGRATION_ARGS_PATH"
+printf '%s' "$LIBLLM_PASSKEY" > "$MIGRATION_ENV_PATH"
+exit 7
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&migrate, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let data_dir = sandbox.path().join("data");
+    std::fs::create_dir_all(data_dir.join("sessions")).unwrap();
+    std::fs::write(data_dir.join("sessions/session.json"), "{}").unwrap();
+    std::fs::write(data_dir.join("config.toml"), "").unwrap();
+    std::fs::write(data_dir.join(".salt"), [1; libllm_core::crypto::SALT_LEN]).unwrap();
+    let args_path = sandbox.path().join("migration.args");
+    let env_path = sandbox.path().join("migration.env");
+    let selected_passkey = "migration-test-passkey";
+    let output = std::process::Command::new(executable)
+        .arg("--data")
+        .arg(&data_dir)
+        .args(["--passkey", selected_passkey, "-m", "hello"])
+        .env("LIBLLM_PASSKEY", "superseded-test-passkey")
+        .env("MIGRATION_ARGS_PATH", &args_path)
+        .env("MIGRATION_ENV_PATH", &env_path)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("Migration failed with exit code: 7"),
+        "stderr: {stderr}"
+    );
+    let args = std::fs::read_to_string(args_path).unwrap();
+    assert!(
+        args == format!("-d\n{}\n", data_dir.display()),
+        "migration argv must contain only the data-directory override"
+    );
+    let passkey = std::fs::read_to_string(env_path).unwrap();
+    assert!(
+        passkey == selected_passkey,
+        "migration did not receive the selected passkey via its environment"
+    );
 }

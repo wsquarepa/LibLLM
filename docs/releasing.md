@@ -79,6 +79,10 @@ Nothing the workflow produces is launched in CI beyond compiling. Before announc
 - [ ] Dark and light mode follow the system setting.
 - [ ] Both the x86_64 and the aarch64 zip start on matching hardware.
 
+### Copy (each platform)
+
+- [ ] In a chat, press Copy on a message that has several lines and leading or trailing spaces, then paste into another application (a text editor, a browser field): the pasted text is exactly the message as stored.
+
 ### Remembered device (each real credential store)
 
 The automated tests use an in-memory store, so the real backends are only checked here. On each platform, use a scratch data directory (`adamantine --data <dir>`) with a passkey, and note the checkbox text on the unlock screen.

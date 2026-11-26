@@ -18,6 +18,7 @@ use crate::update;
 use crate::validation;
 
 use std::io::{self, IsTerminal, Read, Write};
+use std::path::Path;
 
 use anyhow::{Context, Result};
 #[cfg(debug_assertions)]
@@ -82,30 +83,7 @@ pub async fn run() -> anyhow::Result<()> {
 
     let writes_data = writes_data(&args, debug_action, crate::interactive::is_interactive());
     let data_dir = args.data.clone().unwrap_or_else(libllm_config::data_dir);
-    let _writer_lock = if writes_data {
-        validation::validate_data_dir_before_lock(&data_dir, args.no_encrypt)?;
-        std::fs::create_dir_all(&data_dir)
-            .with_context(|| format!("failed to create data directory: {}", data_dir.display()))?;
-        Some(WriterLock::acquire(&data_dir)?)
-    } else {
-        None
-    };
-
-    let is_existing_dir = (writes_data || args.data.is_some())
-        && validation::validate_data_dir(&data_dir, args.no_encrypt)?;
-    if let Some(ref data_path) = args.data {
-        libllm_config::set_data_dir(data_path.clone())?;
-
-        if is_existing_dir {
-            let is_encrypted_dir = libllm_config::salt_path().exists();
-            if is_encrypted_dir && args.no_encrypt {
-                anyhow::bail!("Data directory is encrypted; --no-encrypt cannot be used with it.");
-            }
-            if !is_encrypted_dir && args.passkey.is_some() {
-                anyhow::bail!("Data directory is not encrypted; --passkey cannot be used with it.");
-            }
-        }
-    }
+    let _writer_lock = prepare_data_dir(&args, &data_dir, writes_data)?;
 
     let cli_args_joined = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
     let build = diagnostics::BuildInfo {
@@ -479,6 +457,38 @@ pub async fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Only an explicit `--data` directory is validated; the default directory must stay
+/// reachable for writers and recovery even when it holds only partial state.
+fn prepare_data_dir(args: &Args, data_dir: &Path, writes_data: bool) -> Result<Option<WriterLock>> {
+    let writer_lock = if writes_data {
+        if let Some(data_path) = &args.data {
+            validation::validate_data_dir_before_lock(data_path, args.no_encrypt)?;
+        }
+        std::fs::create_dir_all(data_dir)
+            .with_context(|| format!("failed to create data directory: {}", data_dir.display()))?;
+        Some(WriterLock::acquire(data_dir)?)
+    } else {
+        None
+    };
+
+    if let Some(ref data_path) = args.data {
+        let is_existing_dir = validation::validate_data_dir(data_path, args.no_encrypt)?;
+        libllm_config::set_data_dir(data_path.clone())?;
+
+        if is_existing_dir {
+            let is_encrypted_dir = libllm_config::salt_path().exists();
+            if is_encrypted_dir && args.no_encrypt {
+                anyhow::bail!("Data directory is encrypted; --no-encrypt cannot be used with it.");
+            }
+            if !is_encrypted_dir && args.passkey.is_some() {
+                anyhow::bail!("Data directory is not encrypted; --passkey cannot be used with it.");
+            }
+        }
+    }
+
+    Ok(writer_lock)
+}
+
 fn writes_data(args: &Args, debug_action: bool, interactive: bool) -> bool {
     debug_action
         || match &args.command {
@@ -696,7 +706,56 @@ fn debug_trigger_destroy_all() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use libllm_app::writer_lock::WriterLockError;
+
     use super::*;
+
+    #[test]
+    fn default_data_directory_writer_accepts_config_without_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = "# retained after an interrupted first write\n";
+        std::fs::write(dir.path().join("config.toml"), config).unwrap();
+        let args = Args::try_parse_from(["libllm", "db", "sql", "--write", "SELECT 1;"]).unwrap();
+
+        let _guard = prepare_data_dir(&args, dir.path(), writes_data(&args, false, false))
+            .unwrap()
+            .expect("writer lock");
+
+        assert!(matches!(
+            WriterLock::acquire(dir.path()),
+            Err(WriterLockError::Held { .. })
+        ));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+            config
+        );
+        assert!(!dir.path().join("data.db").exists());
+    }
+
+    #[test]
+    fn default_data_directory_rebuilds_index_when_database_is_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        libllm_core::crypto::load_or_create_salt(&dir.path().join(".salt")).unwrap();
+        std::fs::create_dir(dir.path().join("backups")).unwrap();
+        let args = Args::try_parse_from(["libllm", "recover", "rebuild-index"]).unwrap();
+
+        let _guard = prepare_data_dir(&args, dir.path(), writes_data(&args, false, false))
+            .unwrap()
+            .expect("writer lock");
+        recover::run(
+            dir.path(),
+            Some("test-passkey"),
+            Some(&cli::RecoverCommand::RebuildIndex),
+        )
+        .unwrap();
+
+        assert!(dir.path().join("backups/index.json").is_file());
+        assert!(!dir.path().join("data.db").exists());
+        assert!(matches!(
+            WriterLock::acquire(dir.path()),
+            Err(WriterLockError::Held { .. })
+        ));
+    }
 
     #[test]
     fn writer_classification_includes_every_write_command() {

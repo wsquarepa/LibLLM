@@ -9,6 +9,7 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum WriterLockError {
+    /// The lock is held; the pid may briefly name the previous holder.
     #[error(
         "another process{} is writing to {}",
         .pid.map(|pid| format!(" (pid {pid})")).unwrap_or_default(),

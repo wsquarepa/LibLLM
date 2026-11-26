@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use adamantine_core::config::{CliOverrides, Config};
+use adamantine_core::config::Config;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::preset::{
     InstructPreset, ReasoningPreset, resolve_instruct_preset, resolve_reasoning_preset,
@@ -24,7 +24,6 @@ use adamantine_storage::db::Database;
 use thiserror::Error;
 use tokio::sync::{Notify, mpsc};
 
-use crate::config::EffectiveConnectionConfig;
 use crate::prompt::assemble_completion_prompt;
 
 const DEFAULT_INSTRUCT_PRESET: &str = "Mistral V3-Tekken";
@@ -47,10 +46,13 @@ pub struct ChatContext {
 }
 
 impl ChatContext {
-    /// Builds the context from the loaded config. Presets are read from the configured data
-    /// directory, so call this on the thread that owns it.
+    /// Builds the context from the connection and sampling the caller currently has in effect and
+    /// the presets `config` names. Presets are read from the configured data directory, so call
+    /// this on the thread that owns it.
     pub fn from_config(
         config: &Config,
+        client: ApiClient,
+        sampling: SamplingParams,
         database_path: PathBuf,
         database_key: Option<DerivedKey>,
     ) -> Self {
@@ -58,11 +60,10 @@ impl ChatContext {
             .instruct_preset
             .as_deref()
             .unwrap_or(DEFAULT_INSTRUCT_PRESET);
-        let overrides = CliOverrides::default();
         Self {
             database_path,
             database_key,
-            client: EffectiveConnectionConfig::from_config(config, &overrides).build_client(),
+            client,
             instruct_preset: resolve_instruct_preset(
                 instruct_name,
                 &adamantine_config::instruct_presets_dir(),
@@ -70,7 +71,7 @@ impl ChatContext {
             reasoning_preset: config.reasoning_preset.as_deref().and_then(|name| {
                 resolve_reasoning_preset(name, &adamantine_config::reasoning_presets_dir())
             }),
-            sampling: SamplingParams::default().with_overrides(&config.sampling),
+            sampling,
         }
     }
 }

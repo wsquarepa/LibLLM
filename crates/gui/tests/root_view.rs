@@ -2793,11 +2793,19 @@ async fn a_stale_entry_is_reported_in_the_layout_when_askpass_unlocks_anyway(
     assert!(view.read_with(&visual, |view, _| view.device_notice().is_none()));
 }
 
-fn chat_config(api_url: &str) -> Config {
-    Config {
+/// Opens the app on `startup` with the saved settings pointing at `api_url`, which is where the
+/// chat takes its connection from.
+fn open_chatting(
+    cx: &mut TestAppContext,
+    api_url: &str,
+    startup: Startup,
+) -> (Entity<AppView>, VisualTestContext) {
+    adamantine_config::save(&Config {
         api_url: Some(api_url.to_owned()),
         ..Config::default()
-    }
+    })
+    .expect("config is saved");
+    open_visual_app_with(cx, startup)
 }
 
 /// Opens the app on a stored session holding `messages`, a branch in the order given.
@@ -2819,7 +2827,7 @@ fn open_chat(
     sessions_store::rename_session(&db, &id, CHAT_NAME).expect("session is renamed");
     drop(db);
     let startup = launch::acquire(&Target::explicit(&dir));
-    let (view, visual) = open_visual_app_with_config(cx, chat_config(api_url), startup);
+    let (view, visual) = open_chatting(cx, api_url, startup);
     (view, visual, id)
 }
 
@@ -3106,6 +3114,66 @@ async fn a_failure_before_the_server_answers_names_the_url_and_offers_a_retry(
 }
 
 #[gpui::test]
+async fn a_bearer_token_set_in_settings_is_sent_with_the_next_chat_request(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .and(header(
+                "authorization",
+                format!("Bearer {BEARER_TOKEN}").as_str(),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse_body(&["Welcome"])))
+            .mount(&server),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), &[]);
+    type_message(&mut visual, "Let me in");
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+    assert!(chat_value(&view, &visual, |chat, _| chat.can_retry()));
+
+    open_settings(&mut visual);
+    click(&mut visual, auth_mode_selector(AuthKind::Bearer));
+    type_into(&mut visual, Field::BearerToken.selector(), BEARER_TOKEN);
+    click(&mut visual, CLOSE_SELECTOR);
+    click(&mut visual, RETRY_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
+
+    assert_eq!(
+        stored_messages(&id),
+        [
+            (Role::User, "Let me in".to_owned()),
+            (Role::Assistant, "Welcome".to_owned())
+        ]
+    );
+    let requests = runtime
+        .block_on(server.received_requests())
+        .expect("requests are recorded");
+    let authorizations: Vec<Option<String>> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/v1/completions")
+        .map(|request| {
+            request
+                .headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(
+        authorizations,
+        [None, Some(format!("Bearer {BEARER_TOKEN}"))],
+        "the first request went out before the token existed, the next one carries it"
+    );
+}
+
+#[gpui::test]
 async fn retrying_a_failed_reply_answers_the_stored_message_without_sending_it_again(
     cx: &mut TestAppContext,
 ) {
@@ -3166,7 +3234,7 @@ async fn switching_sessions_mid_generation_keeps_the_partial_reply_in_the_first(
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("Other", 0), ("Busy", 0)]);
-    let (view, mut visual) = open_visual_app_with_config(cx, chat_config(&stream.api_url), startup);
+    let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
     assert_eq!(open_id(&view, &visual), Some(ids[1].clone()));
     type_message(&mut visual, "Please answer");
     press_enter(&mut visual);
@@ -3230,7 +3298,7 @@ async fn switching_sessions_before_the_generation_has_started_stops_it_without_a
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("Other", 0), ("Busy", 0)]);
-    let (view, mut visual) = open_visual_app_with_config(cx, chat_config(&stream.api_url), startup);
+    let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
     type_message(&mut visual, "Please answer");
     press_enter(&mut visual);
 

@@ -538,7 +538,6 @@ impl AppView {
     ) {
         self.session.database = Some(database);
         self.session.keys = keys;
-        self.connect_chat(cx);
         self.settings.allow_writes();
         self.settings.flush();
         self.refresh_effective_settings(window, cx);
@@ -610,17 +609,25 @@ impl AppView {
         cx.notify();
     }
 
-    /// Gives the chat pane what it needs to reach the data and the model. Presets are read here,
-    /// on the foreground thread that owns the data directory setting, so editing a preset takes
-    /// effect on the next launch.
+    /// Gives the chat pane what it needs to reach the data and the model: the client and sampling
+    /// of the current effective settings, so the next request uses what the user last saved.
+    /// Presets are read here, on the foreground thread that owns the data directory setting. The
+    /// chat stays unconnected until the settings have loaded once.
     fn connect_chat(&mut self, cx: &mut Context<Self>) {
-        let context = self.session.directory.as_ref().map(|directory| {
-            ChatContext::from_config(
+        let context = match (
+            self.session.directory.as_ref(),
+            self.client.clone(),
+            self.sampling(),
+        ) {
+            (Some(directory), Some(client), Some(sampling)) => Some(ChatContext::from_config(
                 &self.chat_config,
+                client,
+                sampling,
                 directory.database_path(),
                 self.session.keys.as_ref().map(|keys| keys.db_key().clone()),
-            )
-        });
+            )),
+            _ => None,
+        };
         self.chat.update(cx, |chat, cx| chat.connect(context, cx));
     }
 
@@ -1211,6 +1218,7 @@ impl AppView {
             Ok(effective) => {
                 self.client = Some(effective.connection().build_client());
                 self.effective = Some(effective);
+                self.connect_chat(cx);
                 self.publish_settings(window, cx);
             }
             Err(error) => {

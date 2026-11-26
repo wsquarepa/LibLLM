@@ -221,6 +221,7 @@ mod tests {
             )]
         );
         let shown: Vec<String> = rendered_branch(&stored, Some(&db))
+            .expect("branch renders")
             .into_iter()
             .map(|m| m.content)
             .collect();
@@ -249,7 +250,7 @@ mod tests {
         let stored = open_session(&db, &id).expect("session opens");
         assert_eq!(stored.persona, None);
         assert_eq!(
-            rendered_branch(&stored, Some(&db))[0].content,
+            rendered_branch(&stored, Some(&db)).expect("branch renders")[0].content,
             "Hello, User."
         );
     }

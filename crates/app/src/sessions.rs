@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::session::{MessageTree, SaveMode, Session, SessionEntry};
+use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
+use adamantine_storage::error::optional;
 
 /// Builds a sidebar-style display label for a group session, using card display names
 /// when available and falling back to attachment slugs.
@@ -59,11 +61,16 @@ pub fn predict_next_speaker(
     Some(name)
 }
 
-pub fn load_active_persona(session: &Session, db: Option<&Database>) -> Option<PersonaFile> {
-    session
-        .persona
-        .as_deref()
-        .and_then(|name| db.and_then(|db| db.load_persona(name).ok()))
+/// The session's persona, or `None` when it has none, there is no database, or the persona no
+/// longer exists. A persona that exists but cannot be read is the error.
+pub fn load_active_persona(
+    session: &Session,
+    db: Option<&Database>,
+) -> Result<Option<PersonaFile>, DbError> {
+    match (session.persona.as_deref(), db) {
+        (Some(slug), Some(db)) => optional(db.load_persona(slug)),
+        _ => Ok(None),
+    }
 }
 
 pub fn load_character_cards(
@@ -82,20 +89,18 @@ pub fn load_character_cards(
         .collect()
 }
 
+/// The author's note of the session's character card, or `None` when the session has no
+/// character, there is no database, the card no longer exists or has no note. A card that exists
+/// but cannot be read is the error.
 pub fn load_active_card_author_note(
     session: &Session,
     db: Option<&Database>,
-) -> Option<adamantine_core::author_note::AuthorNote> {
-    session
-        .character
-        .as_deref()
-        .and_then(|name| {
-            db.and_then(|db| {
-                db.load_character(&adamantine_core::character::slugify(name))
-                    .ok()
-            })
-        })
-        .and_then(|card| card.author_note)
+) -> Result<Option<adamantine_core::author_note::AuthorNote>, DbError> {
+    let (Some(name), Some(db)) = (session.character.as_deref(), db) else {
+        return Ok(None);
+    };
+    let card = optional(db.load_character(&adamantine_core::character::slugify(name)))?;
+    Ok(card.and_then(|card| card.author_note))
 }
 
 /// Cancels provisional group creation by resetting the session's group fields and message tree.

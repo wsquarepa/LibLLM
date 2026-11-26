@@ -379,7 +379,7 @@ pub(crate) mod tests {
 
         let stored = open_session(&db, &id).expect("session opens");
         assert_eq!(
-            rendered_branch(&stored, Some(&db))[0].content,
+            rendered_branch(&stored, Some(&db)).expect("branch renders")[0].content,
             "Good day, Babbage."
         );
         assert_eq!(stored.tree.branch_path()[0].content, "Good day, {{user}}.");

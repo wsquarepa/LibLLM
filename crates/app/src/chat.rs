@@ -180,9 +180,7 @@ pub fn send(
         head,
         Message::new(Role::User, user_text.to_owned()),
     )?;
-    Ok(start_generation(
-        ctx, db, session, session_id, user_node, stop,
-    ))
+    start_generation(ctx, db, session, session_id, user_node, stop)
 }
 
 /// Generates a reply to the user message that ends the session's visible branch, without adding
@@ -207,9 +205,7 @@ pub fn retry(
                 .is_some_and(|node| node.message.role == Role::User)
         })
         .ok_or(ChatError::NothingToRetry)?;
-    Ok(start_generation(
-        ctx, db, session, session_id, user_node, stop,
-    ))
+    start_generation(ctx, db, session, session_id, user_node, stop)
 }
 
 pub(crate) fn open_session(
@@ -237,13 +233,13 @@ pub(crate) fn start_generation(
     session_id: &str,
     user_node: NodeId,
     stop: StopHandle,
-) -> Generation {
+) -> Result<Generation, ChatError> {
     let prompt = assemble_completion_prompt(
         &session,
         Some(&db),
         &ctx.instruct_preset,
         ctx.reasoning_preset.as_ref(),
-    );
+    )?;
 
     let (events_tx, events) = mpsc::channel(EVENT_BUFFER);
     let task = GenerationTask {
@@ -262,7 +258,7 @@ pub(crate) fn start_generation(
         stop,
     };
     tokio::spawn(task.run());
-    Generation { events, user_node }
+    Ok(Generation { events, user_node })
 }
 
 /// Pushes `message` under `parent` and stores the node, the branch choice at its parent, and the

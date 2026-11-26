@@ -13,7 +13,7 @@ use adamantine_app::chat::ChatContext;
 use adamantine_app::data_dir::{
     self, DataDirError, DataDirState, Database, OpenedDataDir, UnlockError,
 };
-use adamantine_app::display::DisplaySettings;
+use adamantine_app::display::{DisplaySettings, shown_branch};
 use adamantine_app::passkey_change::{self, CleanupFailure, PasskeyChange, PasskeyChangeError};
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
 use adamantine_app::probes::{self, ConnectionReport, StartupEvent};
@@ -200,6 +200,26 @@ fn take_back_notice(recording_error: &str, deleted: Result<(), String>) -> Devic
             "The device could not be remembered and its keys are still in the credential store: the setting could not be recorded and the entry could not be removed. {recording_error} {delete_error}"
         )),
     }
+}
+
+/// Reads the stored session `id` and renders its visible branch as the chat shows it.
+fn load_open_session(
+    db: &Database,
+    id: String,
+    display: &DisplaySettings,
+) -> Result<OpenSession, SessionStoreError> {
+    let session = sessions_store::open_session(db, &id)?;
+    let shown = shown_branch(&session, Some(db), display)?;
+    Ok(OpenSession {
+        id,
+        chosen: Chosen {
+            character: session.character.clone(),
+            persona: session.persona.clone(),
+        },
+        message_count: session.tree.node_count(),
+        messages: visible_messages(&session, shown),
+        names: RoleNames::of(&session, Some(db))?,
+    })
 }
 
 /// The notice for sources that were tried and not used before one worked.
@@ -946,17 +966,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.open = match (id, self.session.database.as_ref()) {
-            (Some(id), Some(db)) => match sessions_store::open_session(db, &id) {
-                Ok(session) => Some(OpenSession {
-                    id,
-                    chosen: Chosen {
-                        character: session.character.clone(),
-                        persona: session.persona.clone(),
-                    },
-                    message_count: session.tree.node_count(),
-                    messages: visible_messages(&session, Some(db), &self.display),
-                    names: RoleNames::of(&session, Some(db)),
-                }),
+            (Some(id), Some(db)) => match load_open_session(db, id, &self.display) {
+                Ok(open) => Some(open),
                 Err(error) => {
                     self.report_session_error("open", &error, cx);
                     None

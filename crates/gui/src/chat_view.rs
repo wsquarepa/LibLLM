@@ -11,8 +11,7 @@ use std::time::Duration;
 
 use adamantine_app::branches::{self, Direction, EditOutcome};
 use adamantine_app::chat::{self, ChatContext, ChatError, ChatEvent, Generation, StopHandle};
-use adamantine_app::data_dir::Database;
-use adamantine_app::display::{DisplaySettings, ShownMessage, shown_branch};
+use adamantine_app::display::{DisplaySettings, ShownMessage};
 use adamantine_app::prompt::RoleNames;
 use adamantine_app::token_estimate::TokenEstimator;
 use adamantine_core::commands::{self, CommandInfo, Input};
@@ -172,23 +171,18 @@ impl ChatMessage {
     }
 }
 
-/// The messages of the session's visible branch, first to last, as the chat shows them. `db` is
-/// where the character and persona names that fill the messages' macros are read from, and
-/// `display` says which rules and reasoning preset shape the shown text.
+/// The messages of the session's visible branch, first to last, as the chat shows them. `shown`
+/// is that branch as [`adamantine_app::display::shown_branch`] renders it.
 #[expect(
     clippy::expect_used,
     reason = "every id of the visible branch is a node of the tree it came from"
 )]
-pub fn visible_messages(
-    session: &Session,
-    db: Option<&Database>,
-    display: &DisplaySettings,
-) -> Vec<ChatMessage> {
+pub fn visible_messages(session: &Session, shown: Vec<ShownMessage>) -> Vec<ChatMessage> {
     session
         .tree
         .current_branch_ids()
         .iter()
-        .zip(shown_branch(session, db, display))
+        .zip(shown)
         .map(|(&id, shown)| {
             let node = session
                 .tree

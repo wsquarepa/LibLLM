@@ -5,7 +5,9 @@ use adamantine_core::preset::{InstructPreset, ReasoningPreset};
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::template::apply_template_vars;
 use adamantine_core::worldinfo::{ActivatedEntry, RuntimeWorldBook};
+use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
+use adamantine_storage::error::optional;
 
 use crate::sessions::load_active_persona;
 
@@ -15,9 +17,14 @@ const UNNAMED_USER: &str = "User";
 ///
 /// Falls back to the builtin assistant or roleplay prompt when the session has no explicit
 /// system prompt. Appends persona description when a character session has a persona set.
-/// Returns `None` when neither a base prompt nor a persona is available.
+/// Returns `None` when neither a base prompt nor a persona is available. A builtin prompt,
+/// persona or card that does not exist is left out (the card's slug stands in for its name);
+/// one that exists but cannot be read is returned as the error.
 #[expect(clippy::expect_used, reason = "has_persona is persona.is_some()")]
-pub fn build_effective_system_prompt(session: &Session, db: Option<&Database>) -> Option<String> {
+pub fn build_effective_system_prompt(
+    session: &Session,
+    db: Option<&Database>,
+) -> Result<Option<String>, DbError> {
     let is_character = session.character.is_some();
 
     let session_prompt = session.system_prompt.as_deref().unwrap_or("");
@@ -27,7 +34,10 @@ pub fn build_effective_system_prompt(session: &Session, db: Option<&Database>) -
     } else {
         adamantine_core::system_prompt::BUILTIN_ASSISTANT
     };
-    let resolved_default = db.and_then(|db| db.load_prompt(builtin_name).ok().map(|p| p.content));
+    let resolved_default = match db {
+        Some(db) => optional(db.load_prompt(builtin_name))?.map(|p| p.content),
+        None => None,
+    };
     let config_default = resolved_default.as_deref().unwrap_or("");
 
     let base = if session_prompt.is_empty() {
@@ -36,15 +46,12 @@ pub fn build_effective_system_prompt(session: &Session, db: Option<&Database>) -
         session_prompt
     };
 
-    let persona = session
-        .persona
-        .as_ref()
-        .and_then(|name| db.and_then(|db| db.load_persona(name).ok()));
+    let persona = load_active_persona(session, db)?;
 
     let has_persona = is_character && persona.is_some();
 
     if base.is_empty() && !has_persona {
-        return None;
+        return Ok(None);
     }
 
     let mut parts: Vec<String> = Vec::new();
@@ -69,11 +76,10 @@ pub fn build_effective_system_prompt(session: &Session, db: Option<&Database>) -
 
     let mut result = parts.join("\n\n");
     if is_character {
-        let char_name = session
-            .character
-            .as_deref()
-            .map(|stored| character_display_name(stored, db))
-            .unwrap_or_default();
+        let char_name = match session.character.as_deref() {
+            Some(stored) => character_display_name(stored, db)?,
+            None => String::new(),
+        };
         let user_name = persona
             .as_ref()
             .and_then(|p| {
@@ -87,15 +93,18 @@ pub fn build_effective_system_prompt(session: &Session, db: Option<&Database>) -
         result = apply_template_vars(&result, &char_name, user_name);
     }
 
-    Some(result)
+    Ok(Some(result))
 }
 
 /// The name on the card stored under `character`. A stored session keeps the card's slug there,
 /// while a session just built from a card keeps its name, so a value that is no card's slug is
-/// already the name.
-fn character_display_name(character: &str, db: Option<&Database>) -> String {
-    db.and_then(|db| db.load_character(character).ok())
-        .map_or_else(|| character.to_owned(), |card| card.name)
+/// already the name. A card that exists but cannot be read is the error.
+fn character_display_name(character: &str, db: Option<&Database>) -> Result<String, DbError> {
+    let card = match db {
+        Some(db) => optional(db.load_character(character))?,
+        None => None,
+    };
+    Ok(card.map_or_else(|| character.to_owned(), |card| card.name))
 }
 
 /// The character and persona names that fill `{{char}}` and `{{user}}` in a session's
@@ -116,14 +125,17 @@ impl RoleNames {
     }
 
     /// The names of `session`'s current character and persona, or `None` for a session with no
-    /// character, whose messages have no names to fill.
-    pub fn of(session: &Session, db: Option<&Database>) -> Option<Self> {
-        let stored = session.character.as_deref()?;
-        let user = load_active_persona(session, db)
+    /// character, whose messages have no names to fill. A card or persona that no longer exists
+    /// is named by its slug or as the unnamed user; one that cannot be read is the error.
+    pub fn of(session: &Session, db: Option<&Database>) -> Result<Option<Self>, DbError> {
+        let Some(stored) = session.character.as_deref() else {
+            return Ok(None);
+        };
+        let user = load_active_persona(session, db)?
             .map(|persona| persona.name)
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| UNNAMED_USER.to_owned());
-        Some(Self::new(character_display_name(stored, db), user))
+        Ok(Some(Self::new(character_display_name(stored, db)?, user)))
     }
 
     pub fn fill(&self, text: &str) -> String {
@@ -133,33 +145,35 @@ impl RoleNames {
 
 /// The session's visible branch with `{{char}}` and `{{user}}` filled in from its current
 /// character and persona. A session with no character is returned as stored. Used for the
-/// prompt; what the chat shows is built by [`crate::display::shown_branch`].
-pub fn rendered_branch(session: &Session, db: Option<&Database>) -> Vec<Message> {
+/// prompt; what the chat shows is built by [`crate::display::shown_branch`]. Errors as
+/// [`RoleNames::of`] does.
+pub fn rendered_branch(session: &Session, db: Option<&Database>) -> Result<Vec<Message>, DbError> {
     let branch = session.tree.branch_path().into_iter().cloned();
-    let Some(names) = RoleNames::of(session, db) else {
-        return branch.collect();
+    let Some(names) = RoleNames::of(session, db)? else {
+        return Ok(branch.collect());
     };
-    branch
+    Ok(branch
         .map(|message| Message {
             content: names.fill(&message.content),
             ..message
         })
-        .collect()
+        .collect())
 }
 
 /// Renders the session's visible branch into the text sent to the completions endpoint.
 ///
 /// Uses the effective system prompt of [`build_effective_system_prompt`], rewrites file
 /// references in user messages with `rewrite_user_message`, and ends with the reasoning preset's
-/// prefix when one is active so the model continues inside its thinking block.
+/// prefix when one is active so the model continues inside its thinking block. Errors when a
+/// card, persona or builtin prompt the prompt names exists but cannot be read.
 pub fn assemble_completion_prompt(
     session: &Session,
     db: Option<&Database>,
     instruct_preset: &InstructPreset,
     reasoning_preset: Option<&ReasoningPreset>,
-) -> String {
-    let effective_prompt = build_effective_system_prompt(session, db);
-    let branch: Vec<Message> = rendered_branch(session, db)
+) -> Result<String, DbError> {
+    let effective_prompt = build_effective_system_prompt(session, db)?;
+    let branch: Vec<Message> = rendered_branch(session, db)?
         .into_iter()
         .map(|message| match message.role {
             Role::User => Message {
@@ -171,10 +185,10 @@ pub fn assemble_completion_prompt(
         .collect();
     let branch_refs: Vec<&Message> = branch.iter().collect();
     let rendered = instruct_preset.render(&branch_refs, effective_prompt.as_deref());
-    match reasoning_preset {
+    Ok(match reasoning_preset {
         Some(preset) => preset.apply_prefix(&rendered),
         None => rendered,
-    }
+    })
 }
 
 pub fn enabled_worldbook_names(
@@ -306,8 +320,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use adamantine_core::character::CharacterCard;
     use adamantine_core::config::Config;
     use adamantine_core::preset::{InstructPreset, ReasoningPreset};
+    use adamantine_storage::DbError;
 
     fn session_with_user_message(content: &str) -> Session {
         let mut session = Session::default();
@@ -323,7 +339,8 @@ mod tests {
         session.system_prompt = Some("Be brief.".to_owned());
         let instruct = InstructPreset::default();
 
-        let prompt = assemble_completion_prompt(&session, None, &instruct, None);
+        let prompt =
+            assemble_completion_prompt(&session, None, &instruct, None).expect("prompt renders");
 
         let branch: Vec<&Message> = session.tree.branch_path();
         assert_eq!(prompt, instruct.render(&branch, Some("Be brief.")));
@@ -345,9 +362,70 @@ mod tests {
             None,
             &InstructPreset::default(),
             Some(&reasoning),
-        );
+        )
+        .expect("prompt renders");
 
         assert!(prompt.ends_with("<think>\n"));
+    }
+
+    fn database() -> (tempfile::TempDir, Database) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Database::open(&dir.path().join("data.db"), None).expect("database opens");
+        (dir, db)
+    }
+
+    fn character_session(character: &str, persona: Option<&str>) -> Session {
+        Session {
+            character: Some(character.to_owned()),
+            persona: persona.map(str::to_owned),
+            ..Session::default()
+        }
+    }
+
+    #[test]
+    fn a_missing_card_and_persona_fall_back_to_the_slug_and_the_unnamed_user() {
+        let (_dir, db) = database();
+        let session = character_session("ghost", Some("nobody"));
+
+        let names = RoleNames::of(&session, Some(&db))
+            .expect("a missing card or persona is not an error")
+            .expect("a character session has names");
+
+        assert_eq!(names.fill("{{char}} and {{user}}"), "ghost and User");
+    }
+
+    #[test]
+    fn a_card_that_cannot_be_read_is_reported_instead_of_its_slug() {
+        let (_dir, db) = database();
+        db.insert_character(
+            "ada",
+            &CharacterCard {
+                name: "Ada".to_owned(),
+                ..CharacterCard::default()
+            },
+        )
+        .expect("card is stored");
+        db.execute_batch("UPDATE characters SET alternate_greetings = 'not json'")
+            .expect("card is corrupted");
+        let session = character_session("ada", None);
+
+        let error =
+            RoleNames::of(&session, Some(&db)).expect_err("the unreadable card is reported");
+
+        assert!(matches!(error, DbError::Json { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn a_persona_that_cannot_be_read_is_reported_instead_of_left_out() {
+        let (_dir, db) = database();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE personas;")
+            .expect("personas table is dropped");
+        let session = character_session("ada", Some("charles"));
+
+        let error = build_effective_system_prompt(&session, Some(&db))
+            .expect_err("the unreadable persona is reported");
+
+        assert!(matches!(error, DbError::Query { .. }), "{error:?}");
     }
 
     #[test]

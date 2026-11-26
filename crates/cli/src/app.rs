@@ -433,7 +433,7 @@ pub async fn run() -> anyhow::Result<()> {
             db.as_ref(),
             &instruct_preset,
             reasoning_preset.as_ref(),
-        );
+        )?;
         let stop_tokens = instruct_preset.stop_tokens();
         let stop_refs: Vec<&str> = stop_tokens.iter().map(String::as_str).collect();
         let mut stdout = io::stdout().lock();

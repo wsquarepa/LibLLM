@@ -101,9 +101,7 @@ pub fn retry_reply(
             node_id: assistant_node,
         })?;
     session.tree.set_head(Some(user_node));
-    Ok(start_generation(
-        ctx, db, session, session_id, user_node, stop,
-    ))
+    start_generation(ctx, db, session, session_id, user_node, stop)
 }
 
 /// Stores `new_text` as a sibling of the message `node_id`, which stays as it was.
@@ -143,7 +141,7 @@ pub fn edit_message(
     Ok(match role {
         Role::User => EditOutcome::Generating(start_generation(
             ctx, db, session, session_id, new_node, stop,
-        )),
+        )?),
         _ => EditOutcome::Stored { node_id: new_node },
     })
 }

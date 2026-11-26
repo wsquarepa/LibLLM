@@ -178,7 +178,7 @@ fn build_effective_system_prompt_no_character() {
     let session = empty_session();
     // Without a db, there is no builtin prompt to load, so the result is None
     // when there is no session-level system_prompt and no persona.
-    let result = prompt::build_effective_system_prompt(&session, None);
+    let result = prompt::build_effective_system_prompt(&session, None).unwrap();
     assert!(result.is_none());
 }
 
@@ -189,7 +189,7 @@ fn build_effective_system_prompt_custom_prompt_preserved_without_character() {
         character: None,
         ..empty_session()
     };
-    let result = prompt::build_effective_system_prompt(&session, None);
+    let result = prompt::build_effective_system_prompt(&session, None).unwrap();
     assert_eq!(result.as_deref(), Some("You are a helpful assistant."));
 }
 
@@ -327,10 +327,16 @@ fn session_metadata_loads_without_interface_state() {
     let cards = sessions::load_character_cards(&session, Some(&db));
     assert_eq!(cards.len(), 1);
     assert_eq!(cards["alice"].name, "Alice");
-    let persona = sessions::load_active_persona(&session, Some(&db)).unwrap();
+    let persona = sessions::load_active_persona(&session, Some(&db))
+        .unwrap()
+        .unwrap();
     assert_eq!(persona.name, "Player");
     assert_eq!(persona.persona, "A traveller.");
-    assert!(sessions::load_active_card_author_note(&session, Some(&db)).is_some());
+    assert!(
+        sessions::load_active_card_author_note(&session, Some(&db))
+            .unwrap()
+            .is_some()
+    );
     let save_mode = adamantine_core::session::SaveMode::Database {
         id: "metadata".to_owned(),
     };
@@ -341,8 +347,16 @@ fn session_metadata_loads_without_interface_state() {
     assert_eq!(entry.message_count, Some(1));
     assert_eq!(entry.sidebar_preview.as_deref(), Some("  1 messages"));
     assert!(sessions::load_character_cards(&session, None).is_empty());
-    assert!(sessions::load_active_persona(&session, None).is_none());
-    assert!(sessions::load_active_card_author_note(&session, None).is_none());
+    assert!(
+        sessions::load_active_persona(&session, None)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        sessions::load_active_card_author_note(&session, None)
+            .unwrap()
+            .is_none()
+    );
 }
 
 enum ProbeMessage {

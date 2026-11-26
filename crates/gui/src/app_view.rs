@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use adamantine_app::chat::ChatContext;
 use adamantine_app::data_dir::{
     self, DataDirError, DataDirState, Database, OpenedDataDir, UnlockError,
 };
@@ -30,10 +31,11 @@ use gpui_component::resizable::{
 use gpui_component::{ActiveTheme as _, v_flex};
 use tokio::sync::mpsc;
 
+use crate::chat_view::{ChatMessage, ChatView, ChatViewEvent, ShownSession};
 use crate::device_notice::{self, DeviceNotice};
 use crate::inspector::SamplingEvent;
 use crate::launch::{self, Failure, Opened, Startup, Target};
-use crate::panes::{ChatPane, InspectorPane, ShownSession};
+use crate::panes::InspectorPane;
 use crate::screens::{
     ErrorScreen, FirstRunScreen, ScreenEvent, UnlockScreen, WRONG_PASSKEY_MESSAGE,
 };
@@ -240,6 +242,7 @@ enum SettingsEditor {
 struct OpenSession {
     id: String,
     message_count: usize,
+    messages: Vec<ChatMessage>,
 }
 
 pub struct AppView {
@@ -266,8 +269,9 @@ pub struct AppView {
     focus_handle: FocusHandle,
     panes: Entity<ResizableState>,
     open: Option<OpenSession>,
+    chat_config: Config,
     sidebar: Entity<Sidebar>,
-    chat: Entity<ChatPane>,
+    chat: Entity<ChatView>,
     inspector: Entity<InspectorPane>,
     pending_geometry_save: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -310,6 +314,7 @@ impl AppView {
         let remember_device = config.unlock.remember_device;
         theme::apply(config.appearance.theme_mode, window, cx);
         let sidebar = cx.new(Sidebar::new);
+        let chat = cx.new(|cx| ChatView::new(window, cx));
         let mut subscriptions = subscriptions;
         subscriptions.push(cx.subscribe_in(
             &sidebar,
@@ -327,6 +332,11 @@ impl AppView {
                 view.sampling_event(event.clone(), window, cx)
             },
         ));
+        subscriptions.push(cx.subscribe(&chat, |view, _, event: &ChatViewEvent, cx| {
+            if *event == ChatViewEvent::Settled {
+                view.refresh_open_session(cx);
+            }
+        }));
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let mut view = Self {
@@ -334,6 +344,7 @@ impl AppView {
             session: Session::default(),
             retry: None,
             backend: BackendState::default(),
+            chat_config: config.clone(),
             settings: Settings::new(config),
             update_check,
             update_status: UpdateStatus::NotStarted,
@@ -350,7 +361,7 @@ impl AppView {
             panes,
             open: None,
             sidebar,
-            chat: cx.new(|_| ChatPane::default()),
+            chat,
             inspector,
             pending_geometry_save: None,
             _subscriptions: subscriptions,
@@ -401,7 +412,7 @@ impl AppView {
         &self.sidebar
     }
 
-    pub fn chat(&self) -> &Entity<ChatPane> {
+    pub fn chat(&self) -> &Entity<ChatView> {
         &self.chat
     }
 
@@ -527,6 +538,7 @@ impl AppView {
     ) {
         self.session.database = Some(database);
         self.session.keys = keys;
+        self.connect_chat(cx);
         self.settings.allow_writes();
         self.settings.flush();
         self.refresh_effective_settings(window, cx);
@@ -596,6 +608,31 @@ impl AppView {
     pub fn dismiss_update_notice(&mut self, cx: &mut Context<Self>) {
         self.update_notice_dismissed = true;
         cx.notify();
+    }
+
+    /// Gives the chat pane what it needs to reach the data and the model. Presets are read here,
+    /// on the foreground thread that owns the data directory setting, so editing a preset takes
+    /// effect on the next launch.
+    fn connect_chat(&mut self, cx: &mut Context<Self>) {
+        let context = self.session.directory.as_ref().map(|directory| {
+            ChatContext::from_config(
+                &self.chat_config,
+                directory.database_path(),
+                self.session.keys.as_ref().map(|keys| keys.db_key().clone()),
+            )
+        });
+        self.chat.update(cx, |chat, cx| chat.connect(context, cx));
+    }
+
+    /// Reloads the open session after the chat stored something, so the panes show what is on
+    /// record.
+    fn refresh_open_session(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.open_session_id().map(str::to_owned) else {
+            return;
+        };
+        if let Some(sessions) = self.list_sessions(cx) {
+            self.open_session(Some(id), sessions, cx);
+        }
     }
 
     /// Opens the session remembered in the settings if it still exists, otherwise the most
@@ -712,6 +749,12 @@ impl AppView {
                 Ok(session) => Some(OpenSession {
                     id,
                     message_count: session.tree.node_count(),
+                    messages: session
+                        .tree
+                        .branch_path()
+                        .into_iter()
+                        .map(ChatMessage::from)
+                        .collect(),
                 }),
                 Err(error) => {
                     self.report_session_error("open", &error, cx);
@@ -732,8 +775,10 @@ impl AppView {
                 .iter()
                 .find(|summary| summary.id == open.id)
                 .map(|summary| ShownSession {
+                    id: open.id.clone(),
                     name: summary.name.clone(),
                     message_count: open.message_count,
+                    messages: open.messages.clone(),
                 })
         });
         let open_id = self.open.as_ref().map(|open| open.id.clone());

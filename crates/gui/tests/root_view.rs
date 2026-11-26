@@ -20,10 +20,15 @@ use adamantine_app::settings::Environment;
 use adamantine_app::update_check::{NewerRelease, REPO, UpdateCheck};
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::config::{Auth, AuthKind, Config, ThemeMode};
+use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
     AppView, BackendState, ForgetThisDevice, ModelStatus, OPEN_SETTINGS_KEYS, Screen,
     TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS, ToggleInspector, ToggleSidebar, UpdateStatus,
     set_askpass_program, set_credential_store,
+};
+use adamantine_gui::chat_view::{
+    CHAT_ERROR_SELECTOR, COMPOSER_SELECTOR, ChatView, DRAFT_SELECTOR, MESSAGE_LIST_SELECTOR,
+    SEND_SELECTOR, STOP_SELECTOR, TOKEN_ESTIMATE_SELECTOR, message_selector,
 };
 use adamantine_gui::device_notice::{
     DISMISS_SELECTOR as DEVICE_DISMISS_SELECTOR, NOTICE_SELECTOR as DEVICE_NOTICE_SELECTOR,
@@ -48,14 +53,18 @@ use adamantine_gui::startup::{APP_ID, WINDOW_TITLE, init, open_main_window, wind
 use adamantine_gui::update_notice::{DISMISS_SELECTOR, NOTICE_SELECTOR, OPEN_RELEASE_SELECTOR};
 use adamantine_protocol::client::ApiClient;
 use gpui::{
-    Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext,
-    WindowHandle, point, px, size,
+    Bounds, Entity, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, WindowHandle, point, px, size,
 };
 use gpui::{MouseDownEvent, MouseUpEvent};
 use gpui_component::{Root, Theme, ThemeMode as ToolkitThemeMode, WindowExt as _};
 use serde_json::json;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
+use tokio::sync::Notify;
 use wiremock::matchers::{body_partial_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -901,6 +910,9 @@ async fn a_second_launch_focus_request_activates_the_window(cx: &mut TestAppCont
     visual.run_until_parked();
     visual.deactivate_window();
     assert_eq!(visual.update(|_, cx| cx.active_window()), None);
+    // The running instance's thread wakes the window as soon as the request lands, which may be
+    // before `wait_until` would allow parking.
+    visual.executor().allow_parking();
 
     requests
         .send(())
@@ -1605,6 +1617,130 @@ fn mock_models(runtime: &Runtime, server: &MockServer, response: ResponseTemplat
     runtime.block_on(
         Mock::given(method("GET"))
             .and(path("/v1/models"))
+            .respond_with(response)
+            .mount(server),
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Streaming chat
+// ---------------------------------------------------------------------------------------------
+
+const CHAT_NAME: &str = "Chat";
+
+fn sse_line(token: &str) -> String {
+    format!("data: {}\n\n", json!({ "choices": [{ "text": token }] }))
+}
+
+fn sse_body(tokens: &[&str]) -> String {
+    let mut body: String = tokens.iter().map(|token| sse_line(token)).collect();
+    body.push_str("data: [DONE]\n\n");
+    body
+}
+
+/// A streamed completion served over a raw socket, because the mock server answers a request in
+/// one piece. Each phase of the body is written when the test calls [`ScriptedStream::release`]
+/// (the first as soon as the request arrives), so a test can look at the view between parts.
+struct ScriptedStream {
+    api_url: String,
+    next_phase: Arc<Notify>,
+    client_left: Arc<AtomicBool>,
+}
+
+impl ScriptedStream {
+    fn start(runtime: &Runtime, phases: Vec<Vec<String>>) -> Self {
+        let next_phase = Arc::new(Notify::new());
+        let client_left = Arc::new(AtomicBool::new(false));
+        let listener = runtime
+            .block_on(TcpListener::bind("127.0.0.1:0"))
+            .expect("port is bound");
+        let api_url = format!(
+            "http://{}/v1",
+            listener.local_addr().expect("local address")
+        );
+        runtime.spawn(Self::serve(
+            listener,
+            phases,
+            next_phase.clone(),
+            client_left.clone(),
+        ));
+        Self {
+            api_url,
+            next_phase,
+            client_left,
+        }
+    }
+
+    async fn serve(
+        listener: TcpListener,
+        phases: Vec<Vec<String>>,
+        next_phase: Arc<Notify>,
+        client_left: Arc<AtomicBool>,
+    ) {
+        let (mut socket, _) = listener.accept().await.expect("client connects");
+        let mut buffer = [0u8; 4096];
+        let mut request = Vec::new();
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = socket.read(&mut buffer).await.expect("request is read");
+            request.extend_from_slice(&buffer[..read]);
+        }
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
+        socket
+            .write_all(head.as_bytes())
+            .await
+            .expect("head is written");
+        let (mut reader, mut writer) = socket.into_split();
+        let disconnected = async move {
+            let mut buffer = [0u8; 64];
+            while reader.read(&mut buffer).await.is_ok_and(|read| read > 0) {}
+        };
+        let writing = async {
+            for (index, phase) in phases.iter().enumerate() {
+                if index > 0 {
+                    next_phase.notified().await;
+                }
+                for token in phase {
+                    let chunk = sse_line(token);
+                    let framed = format!("{:x}\r\n{chunk}\r\n", chunk.len());
+                    writer
+                        .write_all(framed.as_bytes())
+                        .await
+                        .expect("chunk is written");
+                }
+            }
+            next_phase.notified().await;
+            let done = "data: [DONE]\n\n";
+            let framed = format!("{:x}\r\n{done}\r\n0\r\n\r\n", done.len());
+            writer
+                .write_all(framed.as_bytes())
+                .await
+                .expect("end is written");
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            () = disconnected => client_left.store(true, Ordering::SeqCst),
+            () = writing => {}
+        }
+    }
+
+    /// Lets the server write its next phase, or end the body once every phase is written.
+    fn release(&self) {
+        self.next_phase.notify_one();
+    }
+
+    fn client_left(&self) -> bool {
+        self.client_left.load(Ordering::SeqCst)
+    }
+}
+
+fn phase(tokens: &[&str]) -> Vec<String> {
+    tokens.iter().map(|token| (*token).to_owned()).collect()
+}
+
+fn mount_completions(runtime: &Runtime, server: &MockServer, response: ResponseTemplate) {
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
             .respond_with(response)
             .mount(server),
     );
@@ -2655,4 +2791,444 @@ async fn a_stale_entry_is_reported_in_the_layout_when_askpass_unlocks_anyway(
 
     assert_eq!(rendered(&mut visual, DEVICE_NOTICE_SELECTOR), None);
     assert!(view.read_with(&visual, |view, _| view.device_notice().is_none()));
+}
+
+fn chat_config(api_url: &str) -> Config {
+    Config {
+        api_url: Some(api_url.to_owned()),
+        ..Config::default()
+    }
+}
+
+/// Opens the app on a stored session holding `messages`, a branch in the order given.
+fn open_chat(
+    cx: &mut TestAppContext,
+    api_url: &str,
+    messages: &[(Role, &str)],
+) -> (Entity<AppView>, VisualTestContext, String) {
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir).expect("plaintext database is created");
+    let mut session = adamantine_core::session::Session::default();
+    let mut parent = None;
+    for (role, text) in messages {
+        let message = adamantine_core::session::Message::new(*role, (*text).to_owned());
+        parent = Some(session.tree.push(parent, message));
+    }
+    let id = adamantine_core::session::generate_session_id();
+    db.insert_session(&id, &session).expect("session is stored");
+    sessions_store::rename_session(&db, &id, CHAT_NAME).expect("session is renamed");
+    drop(db);
+    let startup = launch::acquire(&Target::explicit(&dir));
+    let (view, visual) = open_visual_app_with_config(cx, chat_config(api_url), startup);
+    (view, visual, id)
+}
+
+fn stored_messages(id: &str) -> Vec<(Role, String)> {
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    sessions_store::open_session(&db, id)
+        .expect("session opens")
+        .tree
+        .nodes()
+        .iter()
+        .map(|node| (node.message.role, node.message.content.clone()))
+        .collect()
+}
+
+fn shown_messages(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<(Role, String)> {
+    view.read_with(visual, |view, cx| {
+        view.chat()
+            .read(cx)
+            .messages()
+            .iter()
+            .map(|message| (message.role, message.text.clone()))
+            .collect()
+    })
+}
+
+fn chat_value<T>(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+    read: impl FnOnce(&ChatView, &gpui::App) -> T,
+) -> T {
+    view.read_with(visual, |view, cx| read(view.chat().read(cx), cx))
+}
+
+fn draft(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    chat_value(view, visual, |chat, _| chat.draft().map(str::to_owned))
+}
+
+fn is_generating(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
+    chat_value(view, visual, |chat, _| chat.is_generating())
+}
+
+fn chat_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    chat_value(view, visual, |chat, _| chat.error().map(str::to_owned))
+}
+
+fn composer_text(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
+    chat_value(view, visual, |chat, cx| chat.composer_text(cx))
+}
+
+fn focus_composer(visual: &mut VisualTestContext) {
+    click(visual, COMPOSER_SELECTOR);
+}
+
+fn type_message(visual: &mut VisualTestContext, text: &str) {
+    focus_composer(visual);
+    visual.simulate_input(text);
+    visual.run_until_parked();
+}
+
+fn wait_for_draft(view: &Entity<AppView>, visual: &mut VisualTestContext, expected: &str) {
+    wait_until(visual, |visual| {
+        draft(view, visual).as_deref() == Some(expected)
+    });
+}
+
+fn wait_for_idle_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    wait_until(visual, |visual| !is_generating(view, visual));
+}
+
+#[gpui::test]
+async fn the_chat_shows_each_message_of_the_branch_with_its_role(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[
+            (Role::User, "Is anyone there?"),
+            (Role::Assistant, "Yes, I am here."),
+        ],
+    );
+
+    assert_eq!(
+        shown_messages(&view, &visual),
+        [
+            (Role::User, "Is anyone there?".to_owned()),
+            (Role::Assistant, "Yes, I am here.".to_owned())
+        ]
+    );
+    let first = rendered(&mut visual, leak(message_selector(0))).expect("first message renders");
+    let second = rendered(&mut visual, leak(message_selector(1))).expect("second message renders");
+    assert!(first.origin.y < second.origin.y);
+    assert!(rendered(&mut visual, COMPOSER_SELECTOR).is_some());
+    assert!(rendered(&mut visual, SEND_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, STOP_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn a_streamed_reply_appears_as_it_arrives_and_is_stored(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(
+        &runtime,
+        vec![phase(&["Hello"]), phase(&[" wor"]), phase(&["ld"])],
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[]);
+
+    type_message(&mut visual, "Say hello");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+
+    assert!(is_generating(&view, &visual));
+    assert_eq!(
+        composer_text(&view, &visual),
+        "",
+        "sending clears the composer"
+    );
+    assert!(rendered(&mut visual, STOP_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, SEND_SELECTOR), None);
+    wait_for_draft(&view, &mut visual, "Hello");
+    assert!(rendered(&mut visual, DRAFT_SELECTOR).is_some());
+    assert_eq!(
+        stored_messages(&id),
+        [(Role::User, "Say hello".to_owned())],
+        "the sent message is stored before the reply arrives"
+    );
+    stream.release();
+    wait_for_draft(&view, &mut visual, "Hello wor");
+    stream.release();
+    wait_for_draft(&view, &mut visual, "Hello world");
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+
+    let expected = [
+        (Role::User, "Say hello".to_owned()),
+        (Role::Assistant, "Hello world".to_owned()),
+    ];
+    assert_eq!(stored_messages(&id), expected);
+    assert_eq!(shown_messages(&view, &visual), expected);
+    assert_eq!(draft(&view, &visual), None);
+    assert_eq!(chat_error(&view, &visual), None);
+    assert!(rendered(&mut visual, SEND_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, STOP_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn stopping_mid_stream_keeps_the_partial_reply_as_a_branch(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Once upon", " a time"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Tell a story");
+    visual.simulate_keystrokes("enter");
+    wait_for_draft(&view, &mut visual, "Once upon a time");
+
+    click(&mut visual, STOP_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+
+    let expected = [
+        (Role::User, "Tell a story".to_owned()),
+        (Role::Assistant, "Once upon a time".to_owned()),
+    ];
+    assert_eq!(stored_messages(&id), expected);
+    assert_eq!(shown_messages(&view, &visual), expected);
+    assert_eq!(chat_error(&view, &visual), None);
+    assert!(rendered(&mut visual, SEND_SELECTOR).is_some());
+    wait_until(&mut visual, |_| stream.client_left());
+}
+
+#[gpui::test]
+async fn escape_stops_generation(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Partial"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Go on");
+    visual.simulate_keystrokes("enter");
+    wait_for_draft(&view, &mut visual, "Partial");
+
+    visual.simulate_keystrokes("escape");
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        stored_messages(&id),
+        [
+            (Role::User, "Go on".to_owned()),
+            (Role::Assistant, "Partial".to_owned())
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_server_error_is_shown_under_the_messages_with_url_and_status(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_completions(
+        &runtime,
+        &server,
+        ResponseTemplate::new(500).set_body_string("model exploded"),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    type_message(&mut visual, "Will this work?");
+
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+
+    let error = chat_error(&view, &visual).expect("an error is shown");
+    assert!(
+        error.contains(&format!("{}/v1/completions", server.uri())),
+        "the request URL is named: {error}"
+    );
+    assert!(error.contains("500"), "the status is named: {error}");
+    assert!(
+        error.contains("model exploded"),
+        "the body is quoted: {error}"
+    );
+    assert!(rendered(&mut visual, CHAT_ERROR_SELECTOR).is_some());
+    let message = rendered(&mut visual, leak(message_selector(0))).expect("the message stays");
+    let error_bounds = rendered(&mut visual, CHAT_ERROR_SELECTOR).expect("the error renders");
+    assert!(
+        error_bounds.origin.y > message.origin.y,
+        "the error sits under the last message"
+    );
+    assert_eq!(
+        stored_messages(&id),
+        [(Role::User, "Will this work?".to_owned())],
+        "the message stays and no reply is created"
+    );
+    assert_eq!(composer_text(&view, &visual), "");
+    assert!(!is_generating(&view, &visual));
+}
+
+#[gpui::test]
+async fn a_failure_before_the_server_answers_keeps_the_composer_text(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let unused = runtime
+        .block_on(TcpListener::bind("127.0.0.1:0"))
+        .expect("port is bound");
+    let api_url = format!("http://{}/v1", unused.local_addr().expect("local address"));
+    drop(unused);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &api_url, &[]);
+    type_message(&mut visual, "Anyone home?");
+
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+
+    let error = chat_error(&view, &visual).expect("an error is shown");
+    assert!(error.contains(&format!("{api_url}/completions")), "{error}");
+    assert_eq!(composer_text(&view, &visual), "Anyone home?");
+}
+
+#[gpui::test]
+async fn shift_enter_adds_a_line_and_enter_sends_every_line(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_completions(
+        &runtime,
+        &server,
+        ResponseTemplate::new(200).set_body_string(sse_body(&["ok"])),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    focus_composer(&mut visual);
+
+    visual.simulate_input("first line");
+    visual.simulate_keystrokes("shift-enter");
+    visual.simulate_input("second line");
+    visual.run_until_parked();
+
+    assert_eq!(composer_text(&view, &visual), "first line\nsecond line");
+    assert_eq!(
+        stored_messages(&id),
+        Vec::new(),
+        "shift-enter does not send"
+    );
+
+    visual.simulate_keystrokes("enter");
+    wait_for_idle_chat(&view, &mut visual);
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
+
+    assert_eq!(
+        stored_messages(&id)[0],
+        (Role::User, "first line\nsecond line".to_owned())
+    );
+    let requests = runtime
+        .block_on(server.received_requests())
+        .expect("requests are recorded");
+    let completion = requests
+        .iter()
+        .find(|request| request.url.path() == "/v1/completions")
+        .expect("a completion was requested");
+    assert!(
+        String::from_utf8_lossy(&completion.body).contains("first line\\nsecond line"),
+        "the whole message is in the prompt"
+    );
+}
+
+fn scroll_list(visual: &mut VisualTestContext, delta_y: f32) {
+    let list = rendered(visual, MESSAGE_LIST_SELECTOR).expect("the message list renders");
+    visual.simulate_event(ScrollEvent {
+        position: list.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(delta_y))),
+        ..ScrollEvent::default()
+    });
+    visual.run_until_parked();
+}
+
+fn following(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
+    chat_value(view, visual, |chat, _| chat.is_following())
+}
+
+fn at_bottom(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
+    chat_value(view, visual, |chat, _| chat.is_at_bottom())
+}
+
+#[gpui::test]
+async fn the_list_follows_new_text_only_while_it_is_at_the_bottom(cx: &mut TestAppContext) {
+    let long_reply: Vec<String> = (0..120).map(|line| format!("line {line}\n")).collect();
+    let more: Vec<String> = (0..40).map(|line| format!("more {line}\n")).collect();
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![long_reply, more]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Write a lot");
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| {
+        draft(&view, visual).is_some_and(|text| text.contains("line 119"))
+    });
+    visual.run_until_parked();
+
+    assert!(following(&view, &visual));
+    assert!(at_bottom(&view, &visual), "the end of the reply is in view");
+
+    scroll_list(&mut visual, 600.0);
+    assert!(!following(&view, &visual), "scrolling up stops following");
+    assert!(!at_bottom(&view, &visual));
+
+    stream.release();
+    wait_until(&mut visual, |visual| {
+        draft(&view, visual).is_some_and(|text| text.contains("more 39"))
+    });
+    visual.run_until_parked();
+    assert!(!following(&view, &visual));
+    assert!(
+        !at_bottom(&view, &visual),
+        "new text does not pull the view away from what is being read"
+    );
+
+    scroll_list(&mut visual, -100_000.0);
+    assert!(
+        following(&view, &visual),
+        "returning to the bottom resumes following"
+    );
+    assert!(at_bottom(&view, &visual));
+
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn the_token_estimate_follows_what_is_typed(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(|request: &wiremock::Request| {
+                let body: serde_json::Value =
+                    request.body_json().expect("tokenize request is JSON");
+                let words = body["content"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .count();
+                ResponseTemplate::new(200).set_body_json(json!({ "tokens": vec![0; words] }))
+            })
+            .mount(&server),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    let estimate = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        chat_value(view, visual, |chat, _| chat.token_estimate())
+    };
+    assert_eq!(estimate(&view, &visual), None);
+
+    type_message(&mut visual, "one two three");
+    visual.executor().advance_clock(Duration::from_millis(500));
+    wait_until(&mut visual, |visual| estimate(&view, visual) == Some(3));
+
+    visual.simulate_input(" four five");
+    visual.executor().advance_clock(Duration::from_millis(500));
+    wait_until(&mut visual, |visual| estimate(&view, visual) == Some(5));
+    assert!(rendered(&mut visual, TOKEN_ESTIMATE_SELECTOR).is_some());
+
+    visual.simulate_keystrokes("ctrl-a backspace");
+    visual.run_until_parked();
+    assert_eq!(
+        estimate(&view, &visual),
+        None,
+        "an empty composer has no estimate"
+    );
 }

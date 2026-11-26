@@ -4,6 +4,7 @@
 //! logic lives here.
 
 pub mod app_view;
+pub mod chat_view;
 pub mod device_notice;
 pub mod form;
 pub mod inspector;

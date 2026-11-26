@@ -27,41 +27,6 @@ pub(crate) fn pane(heading: &'static str, selector: &'static str) -> gpui::Div {
         .child(div().text_lg().font_semibold().child(heading))
 }
 
-/// What the chat pane shows of the open session until messages are rendered.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ShownSession {
-    pub name: String,
-    pub message_count: usize,
-}
-
-#[derive(Default)]
-pub struct ChatPane {
-    shown: Option<ShownSession>,
-}
-
-impl ChatPane {
-    pub fn shown(&self) -> Option<&ShownSession> {
-        self.shown.as_ref()
-    }
-
-    pub fn show(&mut self, shown: Option<ShownSession>, cx: &mut Context<Self>) {
-        self.shown = shown;
-        cx.notify();
-    }
-}
-
-impl Render for ChatPane {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let pane = pane(CHAT_HEADING, CHAT_SELECTOR);
-        match &self.shown {
-            Some(shown) => pane
-                .child(div().font_medium().child(shown.name.clone()))
-                .child(div().child(format!("{} messages", shown.message_count))),
-            None => pane,
-        }
-    }
-}
-
 pub struct InspectorPane {
     sampling: Entity<SamplingEditor>,
 }

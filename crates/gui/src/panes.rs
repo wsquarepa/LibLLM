@@ -2,9 +2,12 @@
 //! content without touching the layout.
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement, Render, Styled, Window, div,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement as _, Styled, Window, div,
 };
 use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
+
+use crate::inspector::SamplingEditor;
 
 pub const SIDEBAR_HEADING: &str = "Sidebar";
 pub const CHAT_HEADING: &str = "Chat";
@@ -59,12 +62,30 @@ impl Render for ChatPane {
     }
 }
 
-pub struct InspectorPane;
+pub struct InspectorPane {
+    sampling: Entity<SamplingEditor>,
+}
+
+impl InspectorPane {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            sampling: cx.new(|cx| SamplingEditor::new(window, cx)),
+        }
+    }
+
+    pub fn sampling(&self) -> &Entity<SamplingEditor> {
+        &self.sampling
+    }
+}
 
 impl Render for InspectorPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         pane(INSPECTOR_HEADING, INSPECTOR_SELECTOR)
+            .id("inspector-pane")
+            .overflow_y_scroll()
+            .gap_4()
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)
+            .child(self.sampling.clone())
     }
 }

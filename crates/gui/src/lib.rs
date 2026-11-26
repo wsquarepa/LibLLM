@@ -4,10 +4,13 @@
 //! logic lives here.
 
 pub mod app_view;
+pub mod form;
+pub mod inspector;
 pub mod launch;
 pub mod panes;
 pub mod screens;
 pub mod settings;
+pub mod settings_view;
 pub mod sidebar;
 pub mod single_instance;
 pub mod startup;

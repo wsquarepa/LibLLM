@@ -12,22 +12,30 @@ use std::time::Duration;
 use adamantine_app::data_dir::{
     DEV_CHANNEL, DataDirState, Database, set_up_passkey, set_up_plaintext,
 };
+use adamantine_app::probes::ConnectionReport;
 use adamantine_app::sessions_store::{self, SessionSummary};
+use adamantine_app::settings::Environment;
 use adamantine_app::update_check::{NewerRelease, REPO, UpdateCheck};
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
-use adamantine_core::config::{Auth, Config, ThemeMode};
+use adamantine_core::config::{Auth, AuthKind, Config, ThemeMode};
 use adamantine_gui::app_view::{
-    AppView, BackendState, ModelStatus, Screen, TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS,
-    ToggleInspector, ToggleSidebar, UpdateStatus, set_askpass_program,
+    AppView, BackendState, ModelStatus, OPEN_SETTINGS_KEYS, Screen, TOGGLE_INSPECTOR_KEYS,
+    TOGGLE_SIDEBAR_KEYS, ToggleInspector, ToggleSidebar, UpdateStatus, set_askpass_program,
 };
+use adamantine_gui::inspector::SamplingField;
 use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, INSPECTOR_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::screens::{
     ERROR_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_SELECTOR, ScreenEvent,
     UNLOCK_ERROR_SELECTOR, UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE,
 };
+use adamantine_gui::settings_view::{
+    CLOSE_SELECTOR, ConnectionTest, Field, SETTINGS_SELECTOR, SettingsView,
+    TEST_CONNECTION_SELECTOR, TLS_SELECTOR, auth_mode_selector, theme_mode_selector,
+};
 use adamantine_gui::sidebar::{
-    DELETE_DIALOG_SELECTOR, NEW_CHAT_SELECTOR, RENAME_INPUT_SELECTOR, row_selector,
+    DELETE_DIALOG_SELECTOR, NEW_CHAT_SELECTOR, RENAME_INPUT_SELECTOR, SETTINGS_BUTTON_SELECTOR,
+    row_selector,
 };
 use adamantine_gui::startup::{APP_ID, WINDOW_TITLE, init, open_main_window, window_options};
 use adamantine_gui::update_notice::{DISMISS_SELECTOR, NOTICE_SELECTOR, OPEN_RELEASE_SELECTOR};
@@ -41,7 +49,7 @@ use gpui_component::{Root, Theme, ThemeMode as ToolkitThemeMode, WindowExt as _}
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_partial_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// Points the config crate at a fresh data directory for this test's thread, so the view writes
@@ -79,7 +87,14 @@ fn open_app_with(
     config: Config,
     startup: Startup,
 ) -> (WindowHandle<Root>, Entity<AppView>) {
-    open_app_configured(cx, config, startup, dev_update_check(), None)
+    open_app_configured(
+        cx,
+        config,
+        startup,
+        dev_update_check(),
+        None,
+        Environment::default(),
+    )
 }
 
 fn open_app_with_askpass(
@@ -88,7 +103,14 @@ fn open_app_with_askpass(
     startup: Startup,
     askpass: Option<PathBuf>,
 ) -> (WindowHandle<Root>, Entity<AppView>) {
-    open_app_configured(cx, config, startup, dev_update_check(), askpass)
+    open_app_configured(
+        cx,
+        config,
+        startup,
+        dev_update_check(),
+        askpass,
+        Environment::default(),
+    )
 }
 
 fn open_app_checking(
@@ -97,7 +119,23 @@ fn open_app_checking(
     startup: Startup,
     update_check: UpdateCheck,
 ) -> (WindowHandle<Root>, Entity<AppView>) {
-    open_app_configured(cx, config, startup, update_check, None)
+    open_app_configured(
+        cx,
+        config,
+        startup,
+        update_check,
+        None,
+        Environment::default(),
+    )
+}
+
+fn open_app_in(
+    cx: &mut TestAppContext,
+    config: Config,
+    startup: Startup,
+    environment: Environment,
+) -> (WindowHandle<Root>, Entity<AppView>) {
+    open_app_configured(cx, config, startup, dev_update_check(), None, environment)
 }
 
 fn open_app_configured(
@@ -106,13 +144,14 @@ fn open_app_configured(
     startup: Startup,
     update_check: UpdateCheck,
     askpass: Option<PathBuf>,
+    environment: Environment,
 ) -> (WindowHandle<Root>, Entity<AppView>) {
     cx.update(|cx| {
         init(cx).expect("GUI initialises");
         set_askpass_program(cx, askpass);
     });
     let window = cx
-        .update(|cx| open_main_window(cx, config, startup, update_check))
+        .update(|cx| open_main_window(cx, config, startup, update_check, environment))
         .expect("main window opens");
     let view = window
         .read_with(cx, |root: &Root, _| {
@@ -821,6 +860,9 @@ async fn a_view_without_the_lock_does_not_write_the_config(cx: &mut TestAppConte
 
 #[gpui::test]
 async fn a_second_launch_focus_request_activates_the_window(cx: &mut TestAppContext) {
+    // The listener thread wakes the view's task from outside the test executor, at a moment the
+    // test cannot predict.
+    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (window, _view) = open_app(cx, Config::default());
     let mut visual = VisualTestContext::from_window(window.into(), cx);
@@ -1518,4 +1560,422 @@ async fn a_developer_build_does_not_look_for_a_release(cx: &mut TestAppContext) 
         None
     );
     assert_eq!(request_count(&runtime, &server), 0);
+}
+
+const BEARER_TOKEN: &str = "s3cret";
+
+fn mock_backend_url(server: &MockServer) -> String {
+    format!("{}/v1", server.uri())
+}
+
+fn mock_models(runtime: &Runtime, server: &MockServer, response: ResponseTemplate) {
+    runtime.block_on(
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(response)
+            .mount(server),
+    );
+}
+
+fn models_response() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({ "data": [{ "id": MOCK_MODEL }] }))
+}
+
+/// Opens a plaintext directory whose config already points at `server`.
+fn open_pointing_at(
+    cx: &mut TestAppContext,
+    server: &MockServer,
+    environment: Environment,
+) -> (Entity<AppView>, VisualTestContext) {
+    let startup = plaintext_startup();
+    let config = Config {
+        api_url: Some(mock_backend_url(server)),
+        ..Config::default()
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    let (window, view) = open_app_in(cx, Config::default(), startup, environment);
+    let visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    (view, visual)
+}
+
+fn open_settings(visual: &mut VisualTestContext) {
+    visual.simulate_keystrokes(OPEN_SETTINGS_KEYS);
+    visual.run_until_parked();
+}
+
+fn settings_view(view: &Entity<AppView>, visual: &VisualTestContext) -> Entity<SettingsView> {
+    view.read_with(visual, |view, _| {
+        view.settings_view()
+            .cloned()
+            .expect("the settings view is open")
+    })
+}
+
+fn type_into(visual: &mut VisualTestContext, selector: &'static str, text: &str) {
+    click(visual, selector);
+    visual.simulate_keystrokes("ctrl-a");
+    visual.simulate_input(text);
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+}
+
+fn current_client(view: &Entity<AppView>, visual: &VisualTestContext) -> ApiClient {
+    view.read_with(visual, |view, _| {
+        view.client().cloned().expect("a client is built")
+    })
+}
+
+#[gpui::test]
+async fn the_settings_shortcut_and_the_sidebar_button_open_the_view_and_close_returns(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    assert_eq!(rendered(&mut visual, SETTINGS_SELECTOR), None);
+
+    open_settings(&mut visual);
+    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, CHAT_SELECTOR), None);
+
+    click(&mut visual, CLOSE_SELECTOR);
+    assert_eq!(rendered(&mut visual, SETTINGS_SELECTOR), None);
+    assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+
+    click(&mut visual, SETTINGS_BUTTON_SELECTOR);
+    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
+    visual.simulate_keystrokes("escape");
+    assert_eq!(rendered(&mut visual, SETTINGS_SELECTOR), None);
+    assert!(view.read_with(&visual, |view, _| view.settings_view().is_none()));
+}
+
+#[gpui::test]
+async fn a_bearer_token_chosen_in_settings_is_sent_with_the_next_request(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    runtime.block_on(
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .and(header(
+                "authorization",
+                format!("Bearer {BEARER_TOKEN}").as_str(),
+            ))
+            .respond_with(models_response())
+            .mount(&server),
+    );
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+    let unauthenticated = current_client(&view, &visual);
+    assert!(
+        runtime
+            .block_on(unauthenticated.fetch_model_name())
+            .is_err(),
+        "the mock only answers requests carrying the token"
+    );
+
+    open_settings(&mut visual);
+    click(&mut visual, auth_mode_selector(AuthKind::Bearer));
+    type_into(&mut visual, Field::BearerToken.selector(), BEARER_TOKEN);
+
+    assert_eq!(
+        saved_config().auth,
+        Auth::Bearer {
+            token: BEARER_TOKEN.to_owned()
+        }
+    );
+    let rebuilt = current_client(&view, &visual);
+    assert_eq!(
+        runtime.block_on(rebuilt.fetch_model_name()),
+        Ok(MOCK_MODEL.to_owned())
+    );
+}
+
+#[gpui::test]
+async fn every_auth_mode_shows_its_own_fields(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    let expectations = [
+        (AuthKind::None, vec![]),
+        (
+            AuthKind::Basic,
+            vec![Field::BasicUsername, Field::BasicPassword],
+        ),
+        (AuthKind::Bearer, vec![Field::BearerToken]),
+        (
+            AuthKind::Header,
+            vec![Field::HeaderName, Field::HeaderValue],
+        ),
+        (AuthKind::Query, vec![Field::QueryName, Field::QueryValue]),
+    ];
+
+    for (kind, shown) in expectations {
+        click(&mut visual, auth_mode_selector(kind));
+        assert_eq!(saved_config().auth.kind(), kind);
+        for field in Field::AUTH {
+            assert_eq!(
+                rendered(&mut visual, field.selector()).is_some(),
+                shown.contains(&field),
+                "{field:?} under {kind}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn secret_fields_are_masked_and_url_is_not(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    let settings = settings_view(&view, &visual);
+
+    assert!(!settings.read_with(&visual, |s, cx| s.is_masked(Field::ApiUrl, cx)));
+    for field in [
+        Field::BasicPassword,
+        Field::BearerToken,
+        Field::HeaderValue,
+        Field::QueryValue,
+    ] {
+        assert!(
+            settings.read_with(&visual, |s, cx| s.is_masked(field, cx)),
+            "{field:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_connection_reports_the_model_on_success(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    mock_models(&runtime, &server, models_response());
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+    open_settings(&mut visual);
+    let settings = settings_view(&view, &visual);
+    assert_eq!(
+        settings.read_with(&visual, |s, _| s.connection_test().clone()),
+        ConnectionTest::Idle
+    );
+
+    click(&mut visual, TEST_CONNECTION_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        !matches!(
+            settings.read_with(visual, |s, _| s.connection_test().clone()),
+            ConnectionTest::Running
+        )
+    });
+
+    let test = settings.read_with(&visual, |s, _| s.connection_test().clone());
+    assert_eq!(
+        test,
+        ConnectionTest::Done(ConnectionReport::Reachable {
+            model: MOCK_MODEL.to_owned()
+        })
+    );
+    assert!(
+        test.message()
+            .expect("a result is shown")
+            .contains(MOCK_MODEL)
+    );
+}
+
+#[gpui::test]
+async fn test_connection_reports_the_url_and_status_on_failure(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    mock_models(
+        &runtime,
+        &server,
+        ResponseTemplate::new(401).set_body_string("no key"),
+    );
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+    open_settings(&mut visual);
+    let settings = settings_view(&view, &visual);
+
+    click(&mut visual, TEST_CONNECTION_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        !matches!(
+            settings.read_with(visual, |s, _| s.connection_test().clone()),
+            ConnectionTest::Running
+        )
+    });
+
+    let message = settings
+        .read_with(&visual, |s, _| s.connection_test().message())
+        .expect("a result is shown");
+    assert!(
+        message.contains(&format!("{}/models", mock_backend_url(&server))),
+        "{message}"
+    );
+    assert!(message.contains("401"), "{message}");
+}
+
+#[gpui::test]
+async fn a_url_set_by_the_environment_is_read_only_and_names_the_variable(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let environment = Environment::from_lookup(|name| {
+        (name == "ADAMANTINE_API_URL").then(|| "http://from-env.test/v1".to_owned())
+    });
+    let (window, view) = open_app_in(cx, Config::default(), plaintext_startup(), environment);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    open_settings(&mut visual);
+    let settings = settings_view(&view, &visual);
+
+    let shown = settings.read_with(&visual, |s, cx| s.field(Field::ApiUrl, cx));
+    assert_eq!(shown.value, "http://from-env.test/v1");
+    assert_eq!(
+        shown.locked_by.as_deref(),
+        Some("Set by ADAMANTINE_API_URL")
+    );
+
+    type_into(
+        &mut visual,
+        Field::ApiUrl.selector(),
+        "http://typed.test/v1",
+    );
+
+    let after = settings.read_with(&visual, |s, cx| s.field(Field::ApiUrl, cx));
+    assert_eq!(after.value, "http://from-env.test/v1");
+    assert_eq!(saved_config().api_url, None);
+    assert_eq!(
+        current_client(&view, &visual).base_url(),
+        "http://from-env.test/v1"
+    );
+}
+
+#[gpui::test]
+async fn editing_the_url_saves_it_and_rebuilds_the_client(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+
+    type_into(
+        &mut visual,
+        Field::ApiUrl.selector(),
+        "http://typed.test/v1",
+    );
+
+    assert_eq!(
+        saved_config().api_url.as_deref(),
+        Some("http://typed.test/v1")
+    );
+    assert_eq!(
+        current_client(&view, &visual).base_url(),
+        "http://typed.test/v1"
+    );
+}
+
+#[gpui::test]
+async fn an_invalid_url_is_refused_inline_and_not_saved(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    let settings = settings_view(&view, &visual);
+
+    type_into(&mut visual, Field::ApiUrl.selector(), "not a url");
+
+    let error = settings
+        .read_with(&visual, |s, _| s.error().map(str::to_owned))
+        .expect("the refusal is shown");
+    assert!(error.contains("api_url"), "{error}");
+    assert_eq!(saved_config().api_url, None);
+    let shown = settings.read_with(&visual, |s, cx| s.field(Field::ApiUrl, cx));
+    assert_eq!(shown.value, "http://localhost:5001/v1");
+}
+
+#[gpui::test]
+async fn skipping_tls_verification_is_saved_when_ticked(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+
+    click(&mut visual, TLS_SELECTOR);
+
+    assert!(saved_config().tls_skip_verify);
+}
+
+#[gpui::test]
+async fn the_theme_mode_chosen_in_settings_applies_live_and_is_saved(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+
+    click(&mut visual, theme_mode_selector(ThemeMode::Dark));
+
+    assert_eq!(
+        visual.update(|_, cx| Theme::global(cx).mode),
+        ToolkitThemeMode::Dark
+    );
+    assert_eq!(saved_config().appearance.theme_mode, ThemeMode::Dark);
+    assert_eq!(
+        view.read_with(&visual, |v, _| v.theme_mode()),
+        ThemeMode::Dark
+    );
+}
+
+#[gpui::test]
+async fn a_sampling_edit_in_the_inspector_is_saved_and_used_by_the_next_request(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .and(body_partial_json(
+                json!({ "temperature": 0.3, "max_tokens": 128 }),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "choices": [{ "text": "ok" }] })),
+            )
+            .mount(&server),
+    );
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 1)]);
+    adamantine_config::save(&Config {
+        api_url: Some(mock_backend_url(&server)),
+        ..Config::default()
+    })
+    .expect("config is saved");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    assert_eq!(open_id(&view, &visual), Some(ids[0].clone()));
+
+    type_into(&mut visual, SamplingField::Temperature.selector(), "0.3");
+    type_into(&mut visual, SamplingField::MaxTokens.selector(), "128");
+
+    let saved = saved_config().sampling;
+    assert_eq!(saved.temperature, Some(0.3));
+    assert_eq!(saved.max_tokens, Some(128));
+    let sampling = view
+        .read_with(&visual, |view, _| view.sampling())
+        .expect("sampling is resolved");
+    assert_eq!(sampling.temperature, 0.3);
+    let client = current_client(&view, &visual);
+    let reply = runtime
+        .block_on(client.complete("hi", &[], &sampling))
+        .expect("the request body carried the edited sampling");
+    assert_eq!(reply, "ok");
+}
+
+#[gpui::test]
+async fn an_unreadable_sampling_value_is_refused_and_the_old_one_kept(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+
+    type_into(&mut visual, SamplingField::TopP.selector(), "lots");
+
+    let editor = view.read_with(&visual, |view, cx| {
+        view.inspector().read(cx).sampling().clone()
+    });
+    let error = editor
+        .read_with(&visual, |editor, _| editor.error().map(str::to_owned))
+        .expect("the refusal is shown");
+    assert!(error.contains("top_p"), "{error}");
+    assert_eq!(
+        editor.read_with(&visual, |editor, cx| editor.value(SamplingField::TopP, cx)),
+        "0.95"
+    );
+    assert_eq!(saved_config().sampling.top_p, None);
 }

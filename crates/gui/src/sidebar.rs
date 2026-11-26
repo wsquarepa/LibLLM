@@ -21,6 +21,7 @@ use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, v_flex};
 use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR, pane};
 
 pub const NEW_CHAT_SELECTOR: &str = "new-chat-button";
+pub const SETTINGS_BUTTON_SELECTOR: &str = "settings-button";
 pub const RENAME_INPUT_SELECTOR: &str = "rename-input";
 pub const DELETE_DIALOG_SELECTOR: &str = "delete-dialog";
 
@@ -35,6 +36,7 @@ pub enum SidebarEvent {
     Open(String),
     Rename { id: String, name: String },
     Delete(String),
+    OpenSettings,
 }
 
 struct Renaming {
@@ -354,5 +356,18 @@ impl Render for Sidebar {
                 pane.child(div().text_sm().child("No chats yet").px(px(8.)))
             })
             .child(list)
+            .child(
+                div()
+                    .debug_selector(|| SETTINGS_BUTTON_SELECTOR.to_owned())
+                    .w_full()
+                    .child(
+                        Button::new("open-settings")
+                            .w_full()
+                            .label("Settings")
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::OpenSettings)),
+                            ),
+                    ),
+            )
     }
 }

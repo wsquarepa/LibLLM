@@ -10,15 +10,17 @@ use adamantine_app::data_dir::{
     self, DataDirError, DataDirState, Database, OpenedDataDir, UnlockError,
 };
 use adamantine_app::passkey_sources::{self, PasskeySource};
-use adamantine_app::probes::{self, StartupEvent};
+use adamantine_app::probes::{self, ConnectionReport, StartupEvent};
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
+use adamantine_app::settings::{self, EffectiveSettings, Environment, SettingChange};
 use adamantine_app::unlock::KeySet;
 use adamantine_app::update_check::{self, NewerRelease, UpdateCheck};
-use adamantine_core::config::{Config, ThemeMode};
+use adamantine_core::config::{CliOverrides, Config, ThemeMode};
+use adamantine_core::sampling::SamplingParams;
 use adamantine_protocol::client::ApiClient;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Global, IntoElement, KeyBinding, Pixels, Render,
-    Subscription, Task, Window, WindowBounds, actions, div, prelude::*, px,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, Global, IntoElement, KeyBinding,
+    Pixels, Render, Subscription, Task, Window, WindowBounds, actions, div, prelude::*, px,
 };
 use gpui_component::resizable::{
     ResizablePanelEvent, ResizableState, h_resizable, resizable_panel,
@@ -26,18 +28,20 @@ use gpui_component::resizable::{
 use gpui_component::{ActiveTheme as _, v_flex};
 use tokio::sync::mpsc;
 
+use crate::inspector::SamplingEvent;
 use crate::launch::{self, Failure, Opened, Startup, Target};
 use crate::panes::{ChatPane, InspectorPane, ShownSession};
 use crate::screens::{
     ErrorScreen, FirstRunScreen, ScreenEvent, UnlockScreen, WRONG_PASSKEY_MESSAGE,
 };
 use crate::settings::Settings;
+use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::theme;
 use crate::tokio_bridge;
 use crate::update_notice;
 
-actions!(adamantine, [ToggleSidebar, ToggleInspector]);
+actions!(adamantine, [ToggleSidebar, ToggleInspector, OpenSettings]);
 
 const KEY_CONTEXT: &str = "AppView";
 /// `KeyBinding::new` takes explicit modifiers, so the platform's primary modifier is chosen here.
@@ -50,6 +54,12 @@ pub const TOGGLE_INSPECTOR_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-alt-b"
 } else {
     "ctrl-alt-b"
+};
+
+pub const OPEN_SETTINGS_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-,"
+} else {
+    "ctrl-,"
 };
 
 const SIDEBAR_WIDTH_RANGE: Range<Pixels> = px(160.)..px(480.);
@@ -78,11 +88,12 @@ pub fn set_askpass_program(cx: &mut App, program: Option<PathBuf>) {
 }
 
 /// Binds the pane toggles: ctrl-b (cmd-b on macOS) for the sidebar and ctrl-alt-b (cmd-alt-b)
-/// for the inspector.
+/// for the inspector, and ctrl-, (cmd-,) for the settings view.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(TOGGLE_SIDEBAR_KEYS, ToggleSidebar, Some(KEY_CONTEXT)),
         KeyBinding::new(TOGGLE_INSPECTOR_KEYS, ToggleInspector, Some(KEY_CONTEXT)),
+        KeyBinding::new(OPEN_SETTINGS_KEYS, OpenSettings, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -131,6 +142,13 @@ struct Session {
     keys: Option<KeySet>,
 }
 
+/// Which form a setting was edited in, so a refusal is shown where the user is looking.
+#[derive(Clone, Copy)]
+enum SettingsEditor {
+    SettingsView,
+    Inspector,
+}
+
 /// The session the chat pane shows.
 struct OpenSession {
     id: String,
@@ -146,6 +164,12 @@ pub struct AppView {
     update_check: UpdateCheck,
     update_status: UpdateStatus,
     update_notice_dismissed: bool,
+    environment: Environment,
+    /// The app takes no connection flags, so nothing on the command line overrides a setting.
+    flags: CliOverrides,
+    effective: Option<EffectiveSettings>,
+    client: Option<ApiClient>,
+    settings_view: Option<Entity<SettingsView>>,
     focus_handle: FocusHandle,
     panes: Entity<ResizableState>,
     open: Option<OpenSession>,
@@ -155,6 +179,7 @@ pub struct AppView {
     pending_geometry_save: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     _screen_subscription: Option<Subscription>,
+    _settings_subscription: Option<Subscription>,
     _focus_requests: Option<Task<()>>,
 }
 
@@ -163,6 +188,7 @@ impl AppView {
         config: Config,
         startup: Startup,
         update_check: UpdateCheck,
+        environment: Environment,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -191,9 +217,22 @@ impl AppView {
         theme::apply(config.appearance.theme_mode, window, cx);
         let sidebar = cx.new(Sidebar::new);
         let mut subscriptions = subscriptions;
-        subscriptions.push(cx.subscribe(&sidebar, |view, _, event: &SidebarEvent, cx| {
-            view.sidebar_event(event.clone(), cx);
-        }));
+        subscriptions.push(cx.subscribe_in(
+            &sidebar,
+            window,
+            |view, _, event: &SidebarEvent, window, cx| {
+                view.sidebar_event(event.clone(), window, cx)
+            },
+        ));
+        let inspector = cx.new(|cx| InspectorPane::new(window, cx));
+        let sampling = inspector.read(cx).sampling().clone();
+        subscriptions.push(cx.subscribe_in(
+            &sampling,
+            window,
+            |view, _, event: &SamplingEvent, window, cx| {
+                view.sampling_event(event.clone(), window, cx)
+            },
+        ));
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let mut view = Self {
@@ -205,15 +244,21 @@ impl AppView {
             update_check,
             update_status: UpdateStatus::NotStarted,
             update_notice_dismissed: false,
+            environment,
+            flags: CliOverrides::default(),
+            effective: None,
+            client: None,
+            settings_view: None,
             focus_handle,
             panes,
             open: None,
             sidebar,
             chat: cx.new(|_| ChatPane::default()),
-            inspector: cx.new(|_| InspectorPane),
+            inspector,
             pending_geometry_save: None,
             _subscriptions: subscriptions,
             _screen_subscription: None,
+            _settings_subscription: None,
             _focus_requests: None,
         };
         view.start(startup, window, cx);
@@ -232,6 +277,27 @@ impl AppView {
     /// The keys of an unlocked encrypted directory.
     pub fn keys(&self) -> Option<&KeySet> {
         self.session.keys.as_ref()
+    }
+
+    pub fn inspector(&self) -> &Entity<InspectorPane> {
+        &self.inspector
+    }
+
+    pub fn settings_view(&self) -> Option<&Entity<SettingsView>> {
+        self.settings_view.as_ref()
+    }
+
+    /// A request client built from the current effective settings; replaced whenever a setting
+    /// changes, so the next request uses the new values.
+    pub fn client(&self) -> Option<&ApiClient> {
+        self.client.as_ref()
+    }
+
+    /// The sampling the next request uses.
+    pub fn sampling(&self) -> Option<SamplingParams> {
+        self.effective
+            .as_ref()
+            .map(|effective| effective.sampling.params())
     }
 
     pub fn sidebar(&self) -> &Entity<Sidebar> {
@@ -360,6 +426,7 @@ impl AppView {
         self.session.keys = keys;
         self.settings.allow_writes();
         self.settings.flush();
+        self.refresh_effective_settings(window, cx);
         self._screen_subscription = None;
         self.screen = Screen::Main;
         self.reopen_remembered_session(cx);
@@ -443,9 +510,10 @@ impl AppView {
         self.open_session(target, sessions, cx);
     }
 
-    fn sidebar_event(&mut self, event: SidebarEvent, cx: &mut Context<Self>) {
+    fn sidebar_event(&mut self, event: SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SidebarEvent::NewChat => self.create_session(cx),
+            SidebarEvent::OpenSettings => self.open_settings(window, cx),
             SidebarEvent::Open(id) => {
                 if let Some(sessions) = self.list_sessions(cx) {
                     self.open_session(Some(id), sessions, cx);
@@ -834,6 +902,168 @@ impl AppView {
         })
     }
 
+    /// Re-reads `config.toml`, rebuilds the request client from the effective settings and shows
+    /// them in the settings view and the inspector. A file that no longer parses keeps the
+    /// previous settings and says why.
+    fn refresh_effective_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match settings::load_effective_settings(&self.environment, &self.flags) {
+            Ok(effective) => {
+                self.client = Some(effective.connection().build_client());
+                self.effective = Some(effective);
+                self.publish_settings(window, cx);
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "app_view.settings_load");
+                self.show_settings_error(error.to_string(), cx);
+            }
+        }
+    }
+
+    fn publish_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(effective) = self.effective.clone() else {
+            return;
+        };
+        let sampling = effective.sampling.clone();
+        self.inspector
+            .read(cx)
+            .sampling()
+            .clone()
+            .update(cx, |editor, cx| editor.show(sampling, window, cx));
+        if let Some(view) = self.settings_view.clone() {
+            let mode = self.settings.theme_mode();
+            view.update(cx, |view, cx| view.show(effective, mode, window, cx));
+        }
+    }
+
+    fn show_settings_error(&mut self, message: String, cx: &mut Context<Self>) {
+        match &self.settings_view {
+            Some(view) => view.update(cx, |view, cx| view.fail(message, cx)),
+            None => self
+                .sidebar
+                .update(cx, |sidebar, cx| sidebar.fail(message, cx)),
+        }
+    }
+
+    /// Saves `change` and shows the result, or says why it was refused and puts the saved value
+    /// back in the field it came from.
+    fn apply_setting(
+        &mut self,
+        change: SettingChange,
+        editor: SettingsEditor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let outcome = settings::write_settings(&self.environment, &self.flags, &[change]);
+        let refusal = outcome.as_ref().err().map(ToString::to_string);
+        if let Some(message) = &refusal {
+            tracing::warn!(error = %message, "app_view.settings_write");
+        }
+        self.clear_settings_errors(cx);
+        self.refresh_effective_settings(window, cx);
+        match (refusal, editor) {
+            (Some(message), SettingsEditor::SettingsView) => self.show_settings_error(message, cx),
+            (Some(message), SettingsEditor::Inspector) => {
+                self.inspector
+                    .read(cx)
+                    .sampling()
+                    .clone()
+                    .update(cx, |editor, cx| editor.fail(message, cx));
+            }
+            (None, _) => {}
+        }
+    }
+
+    fn clear_settings_errors(&mut self, cx: &mut Context<Self>) {
+        self.inspector
+            .read(cx)
+            .sampling()
+            .clone()
+            .update(cx, |editor, cx| editor.clear_error(cx));
+        if let Some(view) = &self.settings_view {
+            view.update(cx, |view, cx| view.clear_error(cx));
+        }
+    }
+
+    fn sampling_event(
+        &mut self,
+        event: SamplingEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let SamplingEvent::Change(change) = event;
+        self.apply_setting(change, SettingsEditor::Inspector, window, cx);
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.screen, Screen::Main) || self.settings_view.is_some() {
+            return;
+        }
+        if self.effective.is_none() {
+            self.refresh_effective_settings(window, cx);
+        }
+        if self.effective.is_none() {
+            return;
+        }
+        let view = cx.new(|cx| SettingsView::new(window, cx));
+        self._settings_subscription = Some(cx.subscribe_in(
+            &view,
+            window,
+            |app, _, event: &SettingsEvent, window, cx| {
+                app.settings_event(event.clone(), window, cx);
+            },
+        ));
+        let focus = view.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.settings_view = Some(view);
+        self.publish_settings(window, cx);
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_view = None;
+        self._settings_subscription = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn settings_event(
+        &mut self,
+        event: SettingsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SettingsEvent::Change(change) => {
+                self.apply_setting(change, SettingsEditor::SettingsView, window, cx);
+            }
+            SettingsEvent::ThemeMode(mode) => {
+                self.set_theme_mode(mode, window, cx);
+                self.publish_settings(window, cx);
+            }
+            SettingsEvent::TestConnection => self.test_connection(window, cx),
+            SettingsEvent::Close => self.close_settings(window, cx),
+        }
+    }
+
+    /// Probes the backend with the saved settings on the tokio runtime and shows the report in
+    /// the settings view.
+    fn test_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(client), Some(view)) = (self.client.clone(), self.settings_view.clone()) else {
+            return;
+        };
+        view.update(cx, |view, cx| view.begin_connection_test(cx));
+        let url = format!("{}/models", client.base_url());
+        let work = tokio_bridge::spawn(cx, async move { probes::test_connection(&client).await });
+        cx.spawn_in(window, async move |_, cx| {
+            let report = work.await.unwrap_or_else(|error| ConnectionReport::Failed {
+                url,
+                reason: error.to_string(),
+            });
+            view.update(cx, |view, cx| view.finish_connection_test(report, cx));
+        })
+        .detach();
+    }
+
     /// Runs the application crate's startup probes against `client` on the tokio runtime and
     /// folds each event into [`BackendState`] as it arrives. The task completes once the probes
     /// have emitted everything and closed their channel.
@@ -918,13 +1148,19 @@ impl Render for AppView {
             Screen::FirstRun(screen) => screen.clone().into_any_element(),
             Screen::Unlock(screen) => screen.clone().into_any_element(),
             Screen::Error(screen) => screen.clone().into_any_element(),
-            Screen::Main => self.render_layout(cx),
+            Screen::Main => match &self.settings_view {
+                Some(settings) => settings.clone().into_any_element(),
+                None => self.render_layout(cx),
+            },
         };
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|view, _: &ToggleSidebar, _, cx| view.toggle_sidebar(cx)))
             .on_action(cx.listener(|view, _: &ToggleInspector, _, cx| view.toggle_inspector(cx)))
+            .on_action(cx.listener(|view, _: &OpenSettings, window, cx| {
+                view.open_settings(window, cx);
+            }))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)

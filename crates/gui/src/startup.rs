@@ -1,5 +1,6 @@
 //! Process-level setup shared by the `adamantine` binary and the headless view tests.
 
+use adamantine_app::settings::Environment;
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_core::config::{Config, WindowConfig};
 use gpui::{
@@ -10,6 +11,7 @@ use gpui_component::Root;
 
 use crate::app_view::{self, AppView};
 use crate::launch::Startup;
+use crate::settings_view;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 pub const WINDOW_TITLE: &str = "Adamantine Chat";
@@ -64,21 +66,25 @@ pub fn window_options(window: &WindowConfig, cx: &App) -> WindowOptions {
 pub fn init(cx: &mut App) -> Result<(), TokioBridgeError> {
     gpui_component::init(cx);
     app_view::bind_keys(cx);
+    settings_view::bind_keys(cx);
     tokio_bridge::init(cx)
 }
 
 /// Opens the main window for `config`, showing the screen `startup` calls for. `update_check`
-/// says which build to look for a newer release of, and where. The toolkit
+/// says which build to look for a newer release of, and where. `environment` holds the
+/// variables that override settings; the binary passes the process's own. The toolkit
 /// requires its `Root` as the window's root view; the app's own view is the `Root`'s content.
 pub fn open_main_window(
     cx: &mut App,
     config: Config,
     startup: Startup,
     update_check: UpdateCheck,
+    environment: Environment,
 ) -> gpui::Result<WindowHandle<Root>> {
     let options = window_options(&config.window, cx);
     cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| AppView::new(config, startup, update_check, window, cx));
+        let view =
+            cx.new(|cx| AppView::new(config, startup, update_check, environment, window, cx));
         cx.new(|cx| Root::new(view, window, cx))
     })
 }

@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use adamantine_app::askpass;
+use adamantine_app::settings::Environment;
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_gui::app_view;
 use adamantine_gui::launch::{self, Args, Startup};
@@ -57,6 +58,7 @@ fn main() -> ExitCode {
             launch.config,
             launch.startup,
             UpdateCheck::for_this_build(),
+            Environment::from_process(),
         ) {
             eprintln!("adamantine: failed to open the main window: {error:#}");
             launch_failed.set(true);

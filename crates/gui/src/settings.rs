@@ -55,6 +55,16 @@ impl Settings {
         changed
     }
 
+    /// The session to reopen on the next launch.
+    pub fn last_session(&self) -> Option<&str> {
+        self.window.last_session.as_deref()
+    }
+
+    /// Returns whether the remembered session changed.
+    pub fn set_last_session(&mut self, id: Option<&str>) -> bool {
+        self.edit_window(|window| window.last_session = id.map(str::to_owned))
+    }
+
     /// Returns whether the mode changed.
     pub fn set_theme_mode(&mut self, mode: ThemeMode) -> bool {
         let changed = self.appearance.theme_mode != mode;

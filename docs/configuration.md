@@ -216,6 +216,7 @@ sidebar_width = 260.0
 inspector_width = 320.0
 sidebar_collapsed = false
 inspector_collapsed = false
+# last_session = "..."  # id of the session open when the app last ran; reopened on launch
 ```
 
 ## Macros

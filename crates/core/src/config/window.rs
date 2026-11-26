@@ -12,7 +12,8 @@ const DEFAULT_INSPECTOR_WIDTH: f32 = 320.0;
 /// resizes and collapses things.
 ///
 /// Defaults: `width` 1200, `height` 800, no saved position (the window manager or the app
-/// centres the window), `sidebar_width` 260, `inspector_width` 320, both panes expanded.
+/// centres the window), `sidebar_width` 260, `inspector_width` 320, both panes expanded, no
+/// `last_session` (the id of the session open when the app last ran; the app reopens it on launch).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowConfig {
@@ -26,6 +27,8 @@ pub struct WindowConfig {
     pub inspector_width: f32,
     pub sidebar_collapsed: bool,
     pub inspector_collapsed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_session: Option<String>,
 }
 
 impl Default for WindowConfig {
@@ -39,6 +42,7 @@ impl Default for WindowConfig {
             inspector_width: DEFAULT_INSPECTOR_WIDTH,
             sidebar_collapsed: false,
             inspector_collapsed: false,
+            last_session: None,
         }
     }
 }
@@ -62,6 +66,7 @@ mod tests {
         assert_eq!(parsed.inspector_width, 320.0);
         assert!(!parsed.sidebar_collapsed && !parsed.inspector_collapsed);
         assert_eq!((parsed.x, parsed.y), (None, None));
+        assert_eq!(parsed.last_session, None);
     }
 
     #[test]
@@ -75,9 +80,16 @@ mod tests {
             inspector_width: 410.0,
             sidebar_collapsed: true,
             inspector_collapsed: true,
+            last_session: Some("0f6f4a52-2b52-4a7e-9d3a-6f5e0c1f9a11".to_owned()),
         };
         let text = toml::to_string(&window).unwrap();
         assert_eq!(toml::from_str::<WindowConfig>(&text).unwrap(), window);
+    }
+
+    #[test]
+    fn unset_last_session_is_not_written() {
+        let text = toml::to_string(&WindowConfig::default()).unwrap();
+        assert!(!text.contains("last_session"), "{text}");
     }
 
     #[test]

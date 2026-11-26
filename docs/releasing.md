@@ -16,7 +16,7 @@ The workflow refuses to build a branch named `stable` or one matching `vX.Y.Z`; 
 
 ## Release assets
 
-Every target builds both binaries (`admc`, the CLI, and `adamantine`, the desktop app). `<version>` is the workspace version.
+Every target builds both binaries (`admc`, the CLI, and `adamantine`, the desktop app) on a runner of its own architecture, never cross-compiled: `ubuntu-latest` and `ubuntu-24.04-arm` for Linux, `macos-15-intel` and `macos-latest` for macOS, `windows-latest` and `windows-11-arm` for Windows. `<version>` is the workspace version.
 
 | Target | Assets |
 | --- | --- |
@@ -28,8 +28,7 @@ Every target builds both binaries (`admc`, the CLI, and `adamantine`, the deskto
 The `admc-<target>` names are load-bearing: `admc update` (`crates/cli/src/update/install.rs`) and the repository-root `install.sh` download them. Never rename them.
 
 - The Linux tarball holds both binaries, the desktop entry, the icons, `LICENSE`, `README.md` and `install.sh`, a user-level installer (see [install](install.md)). It is assembled by `packaging/linux/make-tarball.sh`.
-- The AppImage is assembled by `packaging/appimage/make-appdir.sh` and packed with `appimagetool` downloaded from its `continuous` GitHub release during the job. Each architecture is built on a native runner, never cross-compiled.
-- The dmg holds `Adamantine Chat.app` and `admc`, assembled by `packaging/macos/make-dmg.sh`. The bundle's `Info.plist` is `packaging/macos/Info.plist` with `@VERSION@` replaced by the workspace version; the `.icns` is generated from the committed PNG with `sips` and `iconutil`.
+- The AppImage is assembled by `packaging/appimage/make-appdir.sh` and packed with `appimagetool` downloaded from its `continuous` GitHub release during the job.- The dmg holds `Adamantine Chat.app` and `admc`, assembled by `packaging/macos/make-dmg.sh`. The bundle's `Info.plist` is `packaging/macos/Info.plist` with `@VERSION@` replaced by the workspace version; the `.icns` is generated from the committed PNG with `sips` and `iconutil`.
 - The Windows zip holds `adamantine.exe`, `admc.exe`, `LICENSE` and `README.md`.
 - Nothing is signed or notarized.
 

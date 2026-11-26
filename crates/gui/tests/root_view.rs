@@ -5938,7 +5938,10 @@ async fn a_backup_that_fails_on_closing_is_reported_and_the_next_close_goes_thro
         notice.is_some_and(|notice| notice.text.contains("backup taken on closing failed")),
         "the failure is shown while the window is open"
     );
-    assert!(visual.simulate_close(), "asking again closes without a backup");
+    assert!(
+        visual.simulate_close(),
+        "asking again closes without a backup"
+    );
 }
 
 #[gpui::test]

@@ -236,6 +236,7 @@ impl RolePickers {
                         .outline()
                         .w_full()
                         .label(label)
+                        .accessibility_label(title)
                         .dropdown_caret(true)
                         .disabled(self.chosen.is_none() || self.unavailable)
                         .dropdown_menu(move |menu, _, _| {

@@ -6,18 +6,25 @@
 //! [`Sidebar::show`] with the result. Rows are plain elements, not a virtual list, so a very long
 //! session history renders every row; switch to `gpui_component::list` if that ever measures slow.
 
+use std::collections::HashMap;
+
 use adamantine_app::characters::CharacterEntry;
 use adamantine_app::sessions_store::SessionSummary;
 use gpui::{
-    AnyElement, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, div,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariant};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, v_flex};
+
+use crate::keyboard::{
+    ActivateItem, CursorDirection, DeleteSession, NextItem, PreviousItem, RenameSession,
+    cursor_index,
+};
 
 use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR, pane};
 
@@ -65,9 +72,17 @@ pub struct Sidebar {
     pending_delete: Option<SessionSummary>,
     error: Option<SharedString>,
     focus_handle: FocusHandle,
+    row_focus: HashMap<String, FocusHandle>,
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
+
+impl Focusable for Sidebar {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
 
 impl Sidebar {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -79,6 +94,8 @@ impl Sidebar {
             pending_delete: None,
             error: None,
             focus_handle: cx.focus_handle(),
+            row_focus: HashMap::new(),
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -111,6 +128,16 @@ impl Sidebar {
         open: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let mut previous_focus = std::mem::take(&mut self.row_focus);
+        self.row_focus = sessions
+            .iter()
+            .map(|session| {
+                let focus = previous_focus
+                    .remove(&session.id)
+                    .unwrap_or_else(|| cx.focus_handle());
+                (session.id.clone(), focus)
+            })
+            .collect();
         self.sessions = sessions;
         self.open = open;
         let renamed_session_is_gone = self
@@ -146,6 +173,28 @@ impl Sidebar {
         cx.notify();
     }
 
+    fn move_selection(
+        &mut self,
+        direction: CursorDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sessions.is_empty() || self.renaming.is_some() {
+            cx.propagate();
+            return;
+        }
+        let current = self
+            .sessions
+            .iter()
+            .position(|session| self.row_focus[&session.id].contains_focused(window, cx));
+        let Some(index) = cursor_index(current, self.sessions.len(), direction) else {
+            return;
+        };
+        window.focus(&self.row_focus[&self.sessions[index].id], cx);
+        self.scroll.scroll_to_item(index);
+        cx.notify();
+    }
+
     fn select(&mut self, id: &str, cx: &mut Context<Self>) {
         self.renaming = None;
         self.error = None;
@@ -175,12 +224,15 @@ impl Sidebar {
             state.set_value(name, window, cx);
             state.focus(window, cx);
         });
-        let commit_on_enter =
-            cx.subscribe_in(&input, window, |sidebar, _, event: &InputEvent, _, cx| {
+        let commit_on_enter = cx.subscribe_in(
+            &input,
+            window,
+            |sidebar, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
-                    sidebar.commit_rename(cx);
+                    sidebar.commit_rename(window, cx);
                 }
-            });
+            },
+        );
         self.error = None;
         self.renaming = Some(Renaming {
             id: id.to_owned(),
@@ -190,11 +242,12 @@ impl Sidebar {
         cx.notify();
     }
 
-    fn commit_rename(&mut self, cx: &mut Context<Self>) {
+    fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(renaming) = &self.renaming else {
             return;
         };
         let name = renaming.input.read(cx).text().to_string();
+        window.focus(&self.row_focus[&renaming.id], cx);
         cx.emit(SidebarEvent::Rename {
             id: renaming.id.clone(),
             name,
@@ -227,6 +280,7 @@ impl Sidebar {
             let confirmed = this.clone();
             let closed = this.clone();
             let id = id.clone();
+            let closed_id = id.clone();
             alert
                 .title("Delete session")
                 .description(
@@ -243,10 +297,16 @@ impl Sidebar {
                         .ok();
                     true
                 })
-                .on_close(move |_, _, cx| {
+                .on_close(move |_, window, cx| {
                     closed
                         .update(cx, |sidebar, cx| {
                             sidebar.pending_delete = None;
+                            let id = closed_id.clone();
+                            cx.defer_in(window, move |sidebar, window, cx| {
+                                if !sidebar.sessions.iter().any(|session| session.id == id) {
+                                    window.focus(&sidebar.focus_handle, cx);
+                                }
+                            });
                             cx.notify();
                         })
                         .ok();
@@ -255,12 +315,7 @@ impl Sidebar {
         cx.notify();
     }
 
-    fn render_row(
-        &self,
-        index: usize,
-        summary: &SessionSummary,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_row(&self, summary: &SessionSummary, cx: &mut Context<Self>) -> AnyElement {
         let id = summary.id.clone();
         let is_open = self.open.as_deref() == Some(id.as_str());
         let rename_input = self
@@ -276,12 +331,12 @@ impl Sidebar {
         let rename_target = id.clone();
         let delete_target = id.clone();
         let click_target = id.clone();
-        let element_id: ElementId = SharedString::from(format!("session-{index}-{id}")).into();
+        let element_id: ElementId = SharedString::from(format!("session-{id}")).into();
 
         let heading = match &rename_input {
             Some(input) => div()
                 .debug_selector(|| RENAME_INPUT_SELECTOR.to_owned())
-                .child(Input::new(input))
+                .child(Input::new(input).aria_label("Session name"))
                 .into_any_element(),
             None => div()
                 .font_medium()
@@ -290,10 +345,30 @@ impl Sidebar {
                 .into_any_element(),
         };
 
+        let focus = &self.row_focus[&id];
+        let activate_target = id.clone();
+        let rename_key_target = id.clone();
+        let delete_key_target = id.clone();
         div()
             .id(element_id)
+            .role(gpui::Role::ListItem)
+            .aria_label(summary.name.clone())
+            .aria_selected(is_open)
+            .when(rename_input.is_none(), |row| row.key_context("SessionRow"))
+            .track_focus(focus)
+            .tab_stop(true)
+            .on_action(cx.listener(move |sidebar, _: &ActivateItem, _, cx| {
+                sidebar.select(&activate_target, cx);
+            }))
+            .on_action(cx.listener(move |sidebar, _: &RenameSession, window, cx| {
+                sidebar.begin_rename(&rename_key_target, window, cx);
+            }))
+            .on_action(cx.listener(move |sidebar, _: &DeleteSession, window, cx| {
+                sidebar.request_delete(&delete_key_target, window, cx);
+            }))
             .debug_selector(|| row_selector(&id))
             .w_full()
+            .flex_shrink_0()
             .px_2()
             .py_1()
             .rounded(cx.theme().radius)
@@ -301,10 +376,14 @@ impl Sidebar {
                 row.bg(cx.theme().sidebar_accent)
                     .text_color(cx.theme().sidebar_accent_foreground)
             })
+            .border_2()
+            .border_color(gpui::transparent_black())
+            .focus(|style| style.border_color(cx.theme().ring))
             .when(rename_input.is_none(), |row| {
                 row.cursor_pointer()
                     .hover(|row| row.bg(cx.theme().sidebar_accent))
                     .on_click(cx.listener(move |sidebar, event: &ClickEvent, window, cx| {
+                        window.focus(&sidebar.row_focus[&click_target], cx);
                         if event.click_count() >= 2 {
                             sidebar.begin_rename(&click_target, window, cx);
                         } else {
@@ -398,19 +477,36 @@ impl Render for Sidebar {
         let rows: Vec<_> = self
             .sessions
             .iter()
-            .enumerate()
-            .map(|(index, summary)| self.render_row(index, summary, cx))
+            .map(|summary| self.render_row(summary, cx))
             .collect();
-        let list = div()
+        let list = v_flex()
             .id("session-list")
+            .role(gpui::Role::List)
+            .aria_label("Sessions")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .child(v_flex().gap_1().children(rows));
+            .track_scroll(&self.scroll)
+            .gap_1()
+            .p_1()
+            .children(rows);
         pane(SIDEBAR_HEADING, SIDEBAR_SELECTOR)
+            .id("sidebar-pane")
+            .role(gpui::Role::Navigation)
+            .aria_label(SIDEBAR_HEADING)
+            .key_context("Sidebar")
+            .on_action(cx.listener(|sidebar, _: &PreviousItem, window, cx| {
+                sidebar.move_selection(CursorDirection::Previous, window, cx);
+            }))
+            .on_action(cx.listener(|sidebar, _: &NextItem, window, cx| {
+                sidebar.move_selection(CursorDirection::Next, window, cx);
+            }))
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)
             .track_focus(&self.focus_handle)
+            .border_2()
+            .border_color(gpui::transparent_black())
+            .focus(|style| style.border_color(cx.theme().ring))
             .on_action(cx.listener(|sidebar, _: &Escape, window, cx| {
                 sidebar.cancel_rename(window, cx);
             }))

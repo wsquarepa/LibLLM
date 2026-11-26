@@ -2,8 +2,8 @@
 //! content without touching the layout.
 
 use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement as _, Styled, Window, div,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement as _, Styled, Window, div,
 };
 use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
 
@@ -29,13 +29,21 @@ pub(crate) fn pane(heading: &'static str, selector: &'static str) -> gpui::Div {
 }
 
 pub struct InspectorPane {
+    focus_handle: FocusHandle,
     roles: Entity<RolePickers>,
     sampling: Entity<SamplingEditor>,
+}
+
+impl Focusable for InspectorPane {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
 }
 
 impl InspectorPane {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
+            focus_handle: cx.focus_handle(),
             roles: cx.new(RolePickers::new),
             sampling: cx.new(|cx| SamplingEditor::new(window, cx)),
         }
@@ -54,6 +62,12 @@ impl Render for InspectorPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         pane(INSPECTOR_HEADING, INSPECTOR_SELECTOR)
             .id("inspector-pane")
+            .role(gpui::Role::Region)
+            .aria_label(INSPECTOR_HEADING)
+            .track_focus(&self.focus_handle)
+            .border_2()
+            .border_color(gpui::transparent_black())
+            .focus(|style| style.border_color(cx.theme().ring))
             .overflow_y_scroll()
             .gap_4()
             .bg(cx.theme().sidebar)

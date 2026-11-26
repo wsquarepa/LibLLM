@@ -74,7 +74,7 @@ pub fn field_row(
         .child(
             div()
                 .debug_selector(|| selector.to_owned())
-                .child(input.element(locked_by.is_some())),
+                .child(input.element(locked_by.is_some()).aria_label(label)),
         );
     match locked_by {
         Some(reason) => row.child(

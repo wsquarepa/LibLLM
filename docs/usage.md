@@ -2,6 +2,46 @@
 
 The desktop app is coming in 4.0; the CLI remains available.
 
+## Keyboard shortcuts
+
+These shortcuts apply to the desktop app. Pane focus shortcuts work after unlocking;
+focusing a collapsed sidebar or inspector expands it. Focus uses the active theme's ring colour.
+
+| Action | Linux / Windows | macOS |
+|---|---|---|
+| Focus sidebar | Ctrl+1 | Cmd+1 |
+| Focus chat messages | Ctrl+2 | Cmd+2 |
+| Focus composer | Ctrl+3 | Cmd+3 |
+| Focus inspector | Ctrl+4 | Cmd+4 |
+| Toggle sidebar | Ctrl+B | Cmd+B |
+| Toggle inspector | Ctrl+Alt+B | Cmd+Option+B |
+| Open settings | Ctrl+, | Cmd+, |
+| Open command palette | Ctrl+K | Cmd+K |
+| Move between controls | Tab / Shift+Tab | Tab / Shift+Tab |
+| Activate a button, picker, toggle or message action | Enter / Space | Enter / Space |
+| Move the sidebar selection or focused-message cursor | Up / Down | Up / Down |
+| Open the selected session | Enter / Space | Enter / Space |
+| Rename the focused session | F2 | F2 (Fn+F2 when required) |
+| Ask to delete the focused session | Delete | Forward Delete (Fn+Delete) |
+| Send a message or save an inline message edit | Enter or Ctrl+Enter | Enter or Cmd+Enter |
+| Insert a newline in the composer or message editor | Shift+Enter | Shift+Enter |
+| Submit the passkey or save a settings field | Enter | Enter |
+| Move through palette, picker or slash-command choices | Up / Down | Up / Down |
+| Run a palette command or choose a picker entry | Enter | Enter |
+| Complete a slash-command suggestion | Tab / Enter | Tab / Enter |
+| Stop a streaming reply | Escape | Escape |
+| Close suggestions, cancel an inline edit or rename, or close settings / a dialog / a menu | Escape | Escape |
+
+In messages, use Up/Down to focus a message, then Tab to reach its previous/next branch,
+Retry, Edit, Raw, Copy and Reasoning controls. Disabled actions are skipped. Enter and Space
+activate the focused action. Sidebar arrows move focus without opening a session; Enter opens it.
+Rename and delete shortcuts apply to session rows, so typing in the rename field keeps its normal keys.
+
+The palette can create a session: open it, type `/clear` (alias `/new`), then press Enter.
+Slash-command suggestions fill a partial name first; Enter on a complete command runs it.
+Escape closes an active suggestion list or inline editor before stopping a reply.
+Text fields also support the platform's usual selection, clipboard and undo shortcuts.
+
 ## One-Off Prompts
 
 Use `-m` for script-friendly prompts:

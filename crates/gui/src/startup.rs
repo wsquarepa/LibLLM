@@ -9,9 +9,9 @@ use gpui::{
 };
 use gpui_component::Root;
 
-use crate::app_view::{self, AppView};
+use crate::app_view::AppView;
+use crate::keyboard;
 use crate::launch::Startup;
-use crate::settings_view;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 pub const WINDOW_TITLE: &str = "Adamantine Chat";
@@ -65,8 +65,7 @@ pub fn window_options(window: &WindowConfig, cx: &App) -> WindowOptions {
 /// opening a window.
 pub fn init(cx: &mut App) -> Result<(), TokioBridgeError> {
     gpui_component::init(cx);
-    app_view::bind_keys(cx);
-    settings_view::bind_keys(cx);
+    keyboard::bind_keys(cx);
     tokio_bridge::init(cx)
 }
 

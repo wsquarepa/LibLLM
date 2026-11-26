@@ -9,6 +9,7 @@ pub mod command_suggestions;
 pub mod device_notice;
 pub mod form;
 pub mod inspector;
+mod keyboard;
 pub mod launch;
 pub mod line_breaks;
 pub mod links;

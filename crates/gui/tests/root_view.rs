@@ -70,8 +70,8 @@ use adamantine_gui::startup::{APP_ID, WINDOW_TITLE, init, open_main_window, wind
 use adamantine_gui::update_notice::{DISMISS_SELECTOR, NOTICE_SELECTOR, OPEN_RELEASE_SELECTOR};
 use adamantine_protocol::client::ApiClient;
 use gpui::{
-    Bounds, Entity, Global, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualTestContext, WindowHandle, point, px, size,
+    Bounds, Entity, Focusable as _, Global, Modifiers, MouseButton, Pixels, ScrollDelta,
+    ScrollEvent, TestAppContext, VisualTestContext, WindowHandle, point, px, size,
 };
 use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, MouseDownEvent, MouseUpEvent};
 use gpui_component::command::CommandState;
@@ -6223,4 +6223,295 @@ async fn an_unlock_event_that_arrives_while_an_attempt_runs_is_ignored(cx: &mut 
 
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
     assert_eq!(rendered(&mut visual, UNLOCK_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn pane_shortcuts_move_focus_and_expand_collapsed_panes(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.window.sidebar_collapsed = true;
+    config.window.inspector_collapsed = true;
+    let (view, mut visual) = open_visual_app_with_config(cx, config, plaintext_startup());
+    let keys = if cfg!(target_os = "macos") {
+        ["cmd-1", "cmd-2", "cmd-3", "cmd-4"]
+    } else {
+        ["ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4"]
+    };
+    for (index, key) in keys.into_iter().enumerate() {
+        let before = visual.update(|window, cx| window.focused(cx));
+        visual.simulate_keystrokes(key);
+        visual.run_until_parked();
+        let after = visual.update(|window, cx| window.focused(cx));
+        assert_ne!(before, after, "{key} must move focus to its pane");
+        visual.update(|window, cx| {
+            let view = view.read(cx);
+            let focus = match index {
+                0 => view.sidebar().read(cx).focus_handle(cx),
+                1 => view.chat().read(cx).focus_handle(cx),
+                2 => view.chat().read(cx).composer_focus(cx),
+                3 => view.inspector().read(cx).focus_handle(cx),
+                _ => unreachable!(),
+            };
+            assert!(
+                focus.is_focused(window),
+                "{key} must focus the requested pane"
+            );
+        });
+    }
+    assert!(!view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(!view.read_with(&visual, |view, _| view.inspector_collapsed()));
+    assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
+    assert!(rendered(&mut visual, INSPECTOR_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn sidebar_arrows_select_without_opening_and_enter_opens_the_focused_row(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("First session", 1), ("Second session", 2)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let ids = view.read_with(&visual, |view, cx| {
+        view.sidebar()
+            .read(cx)
+            .sessions()
+            .iter()
+            .map(|s| s.id.clone())
+            .collect::<Vec<_>>()
+    });
+    let originally_open = open_id(&view, &visual);
+    visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-1"
+    } else {
+        "ctrl-1"
+    });
+    visual.simulate_keystrokes("down down");
+    visual.run_until_parked();
+    assert_eq!(open_id(&view, &visual), originally_open);
+    activate_focused(&mut visual);
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[1].as_str()));
+    visual.simulate_keystrokes("up");
+    activate_focused(&mut visual);
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[0].as_str()));
+}
+
+#[gpui::test]
+async fn keyboard_only_unlock_create_send_stop_retry_and_switch_branches(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let partial = ScriptedStream::start(&runtime, vec![phase(&["A partial reply"])]);
+    let server = start_mock_backend(&runtime);
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("Location", format!("{}/completions", partial.api_url)),
+            )
+            .up_to_n_times(1)
+            .mount(&server),
+    );
+    mount_replies(&runtime, &server, &["The retried reply"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let startup = encrypted_dir_startup();
+    let (view, mut visual) = open_chatting(cx, &format!("{}/v1", server.uri()), startup);
+    let pane_keys = if cfg!(target_os = "macos") {
+        ["cmd-1", "cmd-2", "cmd-3", "cmd-4"]
+    } else {
+        ["ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4"]
+    };
+
+    assert!(rendered(&mut visual, UNLOCK_SELECTOR).is_some());
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("tab");
+    activate_focused(&mut visual);
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+    assert!(listed_names(&view, &visual).is_empty());
+
+    visual.simulate_keystrokes(OPEN_PALETTE_KEYS);
+    visual.simulate_input("/clear");
+    activate_focused(&mut visual);
+    assert_eq!(listed_names(&view, &visual).len(), 1);
+    assert!(open_id(&view, &visual).is_some());
+    assert!(shown_texts(&view, &visual).is_empty());
+
+    visual.simulate_keystrokes(pane_keys[2]);
+    visual.simulate_input("Tell a story");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "A partial reply");
+    assert!(rendered(&mut visual, STOP_SELECTOR).is_some());
+    assert_eq!(shown_texts(&view, &visual), ["Tell a story"]);
+
+    visual.simulate_keystrokes(pane_keys[3]);
+    visual.simulate_keystrokes("escape");
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Tell a story", "A partial reply"]
+    );
+    assert!(rendered(&mut visual, SEND_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, STOP_SELECTOR), None);
+
+    visual.simulate_keystrokes(pane_keys[1]);
+    visual.simulate_keystrokes("down down tab");
+    activate_focused(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Tell a story", "The retried reply"]
+    );
+    assert_eq!(
+        branch_labels(&view, &visual),
+        [None, Some("2/2".to_owned())]
+    );
+
+    visual.simulate_keystrokes(pane_keys[1]);
+    visual.simulate_keystrokes("down down tab");
+    activate_focused(&mut visual);
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Tell a story", "A partial reply"]
+    );
+    assert_eq!(
+        branch_labels(&view, &visual),
+        [None, Some("1/2".to_owned())]
+    );
+
+    visual.simulate_keystrokes(pane_keys[1]);
+    visual.simulate_keystrokes("up tab");
+    let space = Keystroke {
+        modifiers: Modifiers::none(),
+        key: "space".to_owned(),
+        key_char: None,
+    };
+    visual.simulate_event(KeyDownEvent {
+        keystroke: space.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    visual.simulate_event(KeyUpEvent { keystroke: space });
+    visual.run_until_parked();
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Tell a story", "The retried reply"]
+    );
+    assert_eq!(chat_error(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn message_actions_are_reachable_by_tab_and_enter(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat_showing(
+        cx,
+        &server,
+        reasoning_config(),
+        &[(Role::User, "Why?"), (Role::Assistant, THINKING_REPLY)],
+    );
+    let messages_key = if cfg!(target_os = "macos") {
+        "cmd-2"
+    } else {
+        "ctrl-2"
+    };
+    visual.simulate_keystrokes(messages_key);
+    visual.simulate_keystrokes("down down tab tab");
+    activate_focused(&mut visual);
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.editor_text(cx)).as_deref(),
+        Some(THINKING_REPLY)
+    );
+    visual.simulate_keystrokes("escape");
+    assert!(!chat_value(&view, &visual, |chat, _| chat.is_editing()));
+
+    visual.simulate_keystrokes(messages_key);
+    visual.simulate_keystrokes("up tab tab tab");
+    activate_focused(&mut visual);
+    assert_eq!(raw_text(&view, &visual, 1).as_deref(), Some(THINKING_REPLY));
+    visual.simulate_keystrokes("tab");
+    activate_focused(&mut visual);
+    assert_eq!(
+        visual
+            .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            .as_deref(),
+        Some("The **answer**.")
+    );
+    visual.simulate_keystrokes("tab");
+    activate_focused(&mut visual);
+    assert!(reasoning_open(&view, &visual, 1));
+    assert!(rendered(&mut visual, leak(reasoning_body_selector(1))).is_some());
+}
+
+#[gpui::test]
+async fn keyboard_rename_keeps_focus_and_delete_asks_before_removing_the_session(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Original name", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-1"
+    } else {
+        "ctrl-1"
+    });
+    visual.simulate_keystrokes("down f2");
+    assert!(is_renaming(&view, &visual));
+    visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    visual.simulate_input("Renamed session");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    assert_eq!(listed_names(&view, &visual), ["Renamed session"]);
+    assert!(!is_renaming(&view, &visual));
+    visual.simulate_keystrokes("delete");
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, DELETE_DIALOG_SELECTOR).is_some());
+    assert_eq!(listed_names(&view, &visual), ["Renamed session"]);
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert_eq!(listed_names(&view, &visual), ["Renamed session"]);
+    visual.simulate_keystrokes("delete");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert!(listed_names(&view, &visual).is_empty());
+    visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-3"
+    } else {
+        "ctrl-3"
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        assert!(
+            view.read(cx)
+                .chat()
+                .read(cx)
+                .composer_focus(cx)
+                .is_focused(window)
+        );
+    });
+}
+
+#[gpui::test]
+async fn keyboard_message_cursor_keeps_its_row_in_view(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let messages = vec![(Role::User, "A message to navigate"); 40];
+    let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &messages);
+    visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-2"
+    } else {
+        "ctrl-2"
+    });
+    visual.simulate_keystrokes("down");
+    visual.run_until_parked();
+    let viewport = rendered(&mut visual, MESSAGE_LIST_SELECTOR).expect("messages are visible");
+    let first = rendered(&mut visual, leak(message_selector(0))).expect("first message is drawn");
+    assert!(first.top() >= viewport.top() && first.bottom() <= viewport.bottom());
+    visual.simulate_keystrokes(&"down ".repeat(39));
+    visual.run_until_parked();
+    let last = rendered(&mut visual, leak(message_selector(39))).expect("last message is drawn");
+    assert!(last.top() >= viewport.top() && last.bottom() <= viewport.bottom());
 }

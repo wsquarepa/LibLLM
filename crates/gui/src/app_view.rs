@@ -29,12 +29,13 @@ use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::NodeId;
 use adamantine_protocol::client::ApiClient;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, Global, IntoElement, KeyBinding,
-    Pixels, Render, Subscription, Task, Window, WindowBounds, actions, div, prelude::*, px,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, Global, IntoElement, Pixels,
+    Render, Subscription, Task, Window, WindowBounds, actions, div, prelude::*, px,
 };
 use gpui_component::IndexPath;
 use gpui_component::WindowExt as _;
 use gpui_component::command::{Command, CommandState};
+use gpui_component::input::Escape;
 use gpui_component::resizable::{
     ResizablePanelEvent, ResizableState, h_resizable, resizable_panel,
 };
@@ -44,6 +45,7 @@ use tokio::sync::mpsc;
 use crate::chat_view::{ChatMessage, ChatView, ChatViewEvent, ShownSession, visible_messages};
 use crate::device_notice::{self, DeviceNotice};
 use crate::inspector::SamplingEvent;
+use crate::keyboard::{FocusComposer, FocusInspector, FocusMessages, FocusSidebar, Pane};
 use crate::launch::{self, Failure, Opened, Startup, Target};
 use crate::palette;
 use crate::panes::InspectorPane;
@@ -205,18 +207,6 @@ fn skipped_notice(skipped: &[AutomaticUnlockError]) -> Option<DeviceNotice> {
         let reasons: Vec<String> = skipped.iter().map(ToString::to_string).collect();
         DeviceNotice::failure(reasons.join("\n"))
     })
-}
-
-/// Binds the pane toggles: ctrl-b (cmd-b on macOS) for the sidebar and ctrl-alt-b (cmd-alt-b)
-/// for the inspector, ctrl-, (cmd-,) for the settings view and ctrl-k (cmd-k) for the command
-/// palette.
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new(TOGGLE_SIDEBAR_KEYS, ToggleSidebar, Some(KEY_CONTEXT)),
-        KeyBinding::new(TOGGLE_INSPECTOR_KEYS, ToggleInspector, Some(KEY_CONTEXT)),
-        KeyBinding::new(OPEN_SETTINGS_KEYS, OpenSettings, Some(KEY_CONTEXT)),
-        KeyBinding::new(OPEN_PALETTE_KEYS, OpenPalette, Some(KEY_CONTEXT)),
-    ]);
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1298,10 +1288,16 @@ impl AppView {
             dialog
                 .w(PALETTE_WIDTH)
                 .close_button(false)
-                .content(move |body, _, _| {
+                .content(move |body, window, cx| {
                     let chosen = chosen.clone();
                     body.child(
                         Command::new(&palette)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .when(
+                                palette.read(cx).focus_handle(cx).is_focused(window),
+                                |command| command.border_color(cx.theme().ring),
+                            )
                             .items(palette::items())
                             .placeholder("Type a command")
                             .on_confirm(move |index, window, cx| {
@@ -1614,6 +1610,28 @@ impl AppView {
         if self.settings.theme_mode() == ThemeMode::System {
             theme::apply(ThemeMode::System, window, cx);
         }
+    }
+
+    fn focus_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.screen, Screen::Main) || self.settings_view.is_some() {
+            return;
+        }
+        let focus = match pane {
+            Pane::Sidebar => {
+                if self.sidebar_collapsed() {
+                    self.toggle_sidebar(cx);
+                }
+                self.sidebar.read(cx).focus_handle(cx)
+            }
+            Pane::Messages => self.chat.read(cx).focus_handle(cx),
+            Pane::Composer => self.chat.read(cx).composer_focus(cx),
+            Pane::Inspector => {
+                self.show_inspector(cx);
+                self.inspector.read(cx).focus_handle(cx)
+            }
+        };
+        window.focus(&focus, cx);
+        cx.notify();
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -1944,8 +1962,44 @@ impl Render for AppView {
                 None => self.render_layout(cx),
             },
         };
+        let root_focus = self.focus_handle.clone();
+        let ring = cx.theme().ring;
+        let focus_outline = gpui::canvas(
+            |bounds, _, _| bounds,
+            move |bounds, _, window, _| {
+                if root_focus.is_focused(window) {
+                    let mut outline = gpui::outline(bounds, ring, gpui::BorderStyle::default());
+                    outline.border_widths = gpui::Edges::all(px(2.));
+                    window.paint_quad(outline);
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
         div()
+            .id("app-view")
+            .role(gpui::Role::Group)
+            .aria_label("Adamantine Chat")
             .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|view, _: &FocusSidebar, window, cx| {
+                view.focus_pane(Pane::Sidebar, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &FocusMessages, window, cx| {
+                view.focus_pane(Pane::Messages, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &FocusComposer, window, cx| {
+                view.focus_pane(Pane::Composer, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &FocusInspector, window, cx| {
+                view.focus_pane(Pane::Inspector, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &Escape, _, cx| {
+                if view.chat.read(cx).is_generating() {
+                    view.chat.update(cx, |chat, cx| chat.stop_generation(cx));
+                } else {
+                    cx.propagate();
+                }
+            }))
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|view, _: &ToggleSidebar, _, cx| view.toggle_sidebar(cx)))
             .on_action(cx.listener(|view, _: &ToggleInspector, _, cx| view.toggle_inspector(cx)))
@@ -1957,6 +2011,7 @@ impl Render for AppView {
             }))
             .on_action(cx.listener(|view, _: &ForgetThisDevice, _, cx| view.forget_this_device(cx)))
             .size_full()
+            .relative()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
@@ -1969,5 +2024,6 @@ impl Render for AppView {
                     )
                     .child(div().flex_1().min_h_0().child(content)),
             )
+            .child(focus_outline)
     }
 }

@@ -11,8 +11,8 @@ use adamantine_app::settings::{EffectiveSettings, SettingChange, Source, Sourced
 use adamantine_core::config::{AuthKind, ThemeMode};
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    KeyBinding, ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    Window, actions, div, px,
+    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, actions,
+    div, px,
 };
 use gpui_component::button::{Button, ButtonVariant};
 use gpui_component::checkbox::Checkbox;
@@ -26,11 +26,6 @@ use crate::form::{CommitInput, field_row};
 actions!(adamantine_settings, [CloseSettings]);
 
 const KEY_CONTEXT: &str = "SettingsView";
-
-/// Binds Escape to close the view while focus is on it.
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some(KEY_CONTEXT))]);
-}
 
 pub const SETTINGS_SELECTOR: &str = "settings-view";
 pub const CLOSE_SELECTOR: &str = "settings-close";
@@ -522,8 +517,13 @@ impl Render for SettingsView {
         let page = v_flex()
             .debug_selector(|| SETTINGS_SELECTOR.to_owned())
             .id("settings-view")
+            .role(gpui::Role::Form)
+            .aria_label("Settings")
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
+            .border_2()
+            .border_color(gpui::transparent_black())
+            .focus(|style| style.border_color(cx.theme().ring))
             .on_action(cx.listener(|_, _: &CloseSettings, _, cx| cx.emit(SettingsEvent::Close)))
             .size_full()
             .overflow_y_scroll()

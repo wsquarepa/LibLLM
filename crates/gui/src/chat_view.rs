@@ -18,10 +18,10 @@ use adamantine_app::token_estimate::TokenEstimator;
 use adamantine_core::commands::{self, CommandInfo, Input};
 use adamantine_core::session::{NodeId, Role, Session};
 use gpui::{
-    AppContext as _, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable as _, InteractiveElement as _, IntoElement, ParentElement, Render, ScrollEvent,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
-    Window, div, prelude::FluentBuilder as _,
+    App, AppContext as _, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement, Render,
+    ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    Task, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::collapsible::Collapsible;
@@ -35,6 +35,7 @@ use gpui_component::{
 };
 
 use crate::command_suggestions::{Acceptance, Suggestions};
+use crate::keyboard::{CursorDirection, NextItem, PreviousItem, cursor_index};
 use crate::line_breaks::keep_line_breaks;
 use crate::links::open_link;
 use crate::panes::{CHAT_HEADING, CHAT_SELECTOR, pane};
@@ -408,6 +409,7 @@ pub struct ChatView {
     editing: Option<Editing>,
     composer: Entity<TextareaState>,
     focus_handle: FocusHandle,
+    message_focus: Vec<FocusHandle>,
     scroll: ScrollHandle,
     follow: AutoFollow,
     estimator: Option<TokenEstimator>,
@@ -417,6 +419,12 @@ pub struct ChatView {
 }
 
 impl EventEmitter<ChatViewEvent> for ChatView {}
+
+impl Focusable for ChatView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
 
 impl ChatView {
     /// A chat showing messages the way `display` says. The reply streaming in is shown through
@@ -462,6 +470,7 @@ impl ChatView {
             editing: None,
             composer,
             focus_handle: cx.focus_handle(),
+            message_focus: Vec::new(),
             scroll: ScrollHandle::new(),
             follow: AutoFollow::new(),
             estimator: None,
@@ -545,6 +554,10 @@ impl ChatView {
     /// Whether the branch controls that a slash command pointed at have the keyboard focus.
     pub fn branch_controls_focused(&self, window: &Window) -> bool {
         self.branch_focus.is_focused(window)
+    }
+
+    pub fn composer_focus(&self, cx: &App) -> FocusHandle {
+        self.composer.read(cx).focus_handle(cx)
     }
 
     pub fn composer_text(&self, cx: &gpui::App) -> String {
@@ -632,6 +645,7 @@ impl ChatView {
             self.retry = None;
             self.note = None;
             self.branch_target = None;
+            self.message_focus.clear();
             self.editing = None;
             self.raw.clear();
             self.reasoning_open.clear();
@@ -821,6 +835,9 @@ impl ChatView {
         self.reasoning.clear();
         self.draft_reasoning_open = false;
         self.follow.resume();
+        if self.focus_handle.contains_focused(window, cx) {
+            window.focus(&self.composer_focus(cx), cx);
+        }
         self.show_pending(&request);
 
         let stop = StopHandle::default();
@@ -1261,13 +1278,50 @@ impl ChatView {
         );
     }
 
+    fn move_message(
+        &mut self,
+        direction: CursorDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.message_focus.is_empty() {
+            return;
+        }
+        let current = self
+            .message_focus
+            .iter()
+            .position(|focus| focus.contains_focused(window, cx));
+        let Some(index) = cursor_index(current, self.message_focus.len(), direction) else {
+            return;
+        };
+        window.focus(&self.message_focus[index], cx);
+        self.follow.following = false;
+        self.scroll.scroll_to_item(index);
+        cx.notify();
+    }
+
+    fn message_label(&self, role: Role) -> String {
+        let author = self
+            .shown
+            .as_ref()
+            .and_then(|shown| shown.names.as_ref())
+            .map(|names| match role {
+                Role::User => names.fill("{{user}}"),
+                Role::Assistant => names.fill("{{char}}"),
+                Role::System | Role::Summary => role_label(role).to_owned(),
+            })
+            .unwrap_or_else(|| role_label(role).to_owned());
+        format!("{} message by {author}", role_label(role))
+    }
+
     fn stored_row(
         &self,
         index: usize,
         message: &ChatMessage,
         body_state: &Entity<TextViewState>,
+        window: &Window,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> gpui::Stateful<Div> {
         let idle = self.generation.is_none();
         let connected = self.context.is_some();
         let stored = message.node_id.is_some();
@@ -1283,7 +1337,7 @@ impl ChatView {
                 .child(
                     div()
                         .debug_selector(|| EDITOR_SELECTOR.to_owned())
-                        .child(Textarea::new(&editing.state)),
+                        .child(Textarea::new(&editing.state).aria_label("Edit message")),
                 )
                 .child(
                     div()
@@ -1302,11 +1356,24 @@ impl ChatView {
                 Some(raw) => div()
                     .debug_selector(|| raw_selector(index))
                     .font_family(cx.theme().mono_font_family.clone())
-                    .child(Textarea::new(raw).readonly(true))
+                    .child(
+                        Textarea::new(raw)
+                            .aria_label("Stored message text")
+                            .readonly(true),
+                    )
                     .into_any_element(),
                 None => div()
                     .debug_selector(|| body_selector(index))
-                    .child(TextView::new(body_state).on_link_click(open_link))
+                    .child(
+                        TextView::new(body_state)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .when(
+                                body_state.read(cx).focus_handle().is_focused(window),
+                                |text| text.border_color(cx.theme().ring),
+                            )
+                            .on_link_click(open_link),
+                    )
                     .into_any_element(),
             },
         };
@@ -1326,6 +1393,7 @@ impl ChatView {
                             .when(focus_previous, |button| {
                                 button.track_focus(&self.branch_focus)
                             })
+                            .accessibility_label("Previous branch")
                             .tooltip("Previous branch")
                             .disabled(!idle || message.sibling_index == 0)
                             .on_click(cx.listener(move |view, _, _, cx| {
@@ -1346,6 +1414,7 @@ impl ChatView {
                             .ghost()
                             .xsmall()
                             .when(focus_next, |button| button.track_focus(&self.branch_focus))
+                            .accessibility_label("Next branch")
                             .tooltip("Next branch")
                             .disabled(!idle || message.sibling_index + 1 >= message.sibling_count)
                             .on_click(cx.listener(move |view, _, _, cx| {
@@ -1404,6 +1473,17 @@ impl ChatView {
                 ),
             );
         v_flex()
+            .id(("chat-message", index))
+            .flex_shrink_0()
+            .role(gpui::Role::Article)
+            .aria_label(self.message_label(message.role))
+            .aria_value(message.text.clone())
+            .track_focus(&self.message_focus[index])
+            .border_2()
+            .border_color(gpui::transparent_black())
+            .focus(|style| style.border_color(cx.theme().ring))
+            .rounded(cx.theme().radius)
+            .p_1()
             .debug_selector(|| message_selector(index))
             .gap_1()
             .child(
@@ -1511,9 +1591,19 @@ impl ChatView {
         role: Role,
         body: &Entity<TextViewState>,
         reasoning: Option<Collapsible>,
+        window: &Window,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> gpui::Stateful<Div> {
         v_flex()
+            .id("streaming-message")
+            .flex_shrink_0()
+            .role(gpui::Role::Article)
+            .aria_label(self.message_label(role))
+            .aria_value(
+                self.draft_shown
+                    .as_ref()
+                    .map_or_else(String::new, |draft| draft.text.clone()),
+            )
             .debug_selector(|| selector)
             .gap_1()
             .child(
@@ -1527,27 +1617,57 @@ impl ChatView {
             .child(
                 div()
                     .debug_selector(|| DRAFT_BODY_SELECTOR.to_owned())
-                    .child(TextView::new(body).on_link_click(open_link)),
+                    .child(
+                        TextView::new(body)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .when(body.read(cx).focus_handle().is_focused(window), |text| {
+                                text.border_color(cx.theme().ring)
+                            })
+                            .on_link_click(open_link),
+                    ),
             )
     }
 }
 
 impl Render for ChatView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.follow.following() {
             self.scroll.scroll_to_bottom();
         }
         self.sync_markdown(cx);
+        let count = self.messages().len();
+        self.message_focus.truncate(count);
+        while self.message_focus.len() < count {
+            self.message_focus.push(cx.focus_handle());
+        }
         let generating = self.generation.is_some();
-        let rows: Vec<Div> = self
+        let rows: Vec<_> = self
             .messages()
             .iter()
             .zip(&self.bodies)
             .enumerate()
-            .map(|(index, (message, body))| self.stored_row(index, message, body, cx))
+            .map(|(index, (message, body))| self.stored_row(index, message, body, window, cx))
             .collect();
-        let list = div()
+        let list = v_flex()
             .id("chat-message-list")
+            .role(gpui::Role::Log)
+            .aria_label("Messages")
+            .track_focus(&self.focus_handle)
+            .key_context("ChatMessages")
+            .tab_stop(true)
+            .border_2()
+            .border_color(gpui::transparent_black())
+            .focus(|style| style.border_color(cx.theme().ring))
+            .rounded(cx.theme().radius)
+            .gap_3()
+            .p_1()
+            .on_action(cx.listener(|view, _: &PreviousItem, window, cx| {
+                view.move_message(CursorDirection::Previous, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &NextItem, window, cx| {
+                view.move_message(CursorDirection::Next, window, cx);
+            }))
             .debug_selector(|| MESSAGE_LIST_SELECTOR.to_owned())
             .flex_1()
             .min_h_0()
@@ -1558,63 +1678,60 @@ impl Render for ChatView {
                 // order, so look after the event is fully handled.
                 cx.defer_in(window, |view, _, _| view.sync_follow());
             }))
-            .child(
-                v_flex()
-                    .gap_3()
-                    .children(rows)
-                    .when(self.draft.is_some(), |list| {
-                        let reasoning = self
-                            .draft_shown
-                            .as_ref()
-                            .and_then(|draft| draft.reasoning.clone());
-                        let reasoning = reasoning.map(|reasoning| {
-                            Self::reasoning_section(
-                                "chat-draft-reasoning",
-                                reasoning,
-                                self.draft_reasoning_open,
-                                (
-                                    DRAFT_REASONING_TOGGLE_SELECTOR.to_owned(),
-                                    DRAFT_REASONING_BODY_SELECTOR.to_owned(),
-                                ),
-                                |view, _, cx| {
-                                    view.draft_reasoning_open = !view.draft_reasoning_open;
-                                    cx.notify();
-                                },
-                                cx,
-                            )
-                        });
-                        list.child(self.message_row(
-                            DRAFT_SELECTOR.to_owned(),
-                            Role::Assistant,
-                            &self.draft_body,
-                            reasoning,
-                            cx,
-                        ))
-                    })
-                    .when_some(self.error.clone(), |list, message| {
-                        list.child(
-                            v_flex()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .debug_selector(|| CHAT_ERROR_SELECTOR.to_owned())
-                                        .text_color(cx.theme().danger)
-                                        .child(message),
-                                )
-                                .when(self.retry.is_some(), |error| {
-                                    error.child(
-                                        div().debug_selector(|| RETRY_SELECTOR.to_owned()).child(
-                                            Button::new("chat-retry").label("Retry").on_click(
-                                                cx.listener(|view, _, window, cx| {
-                                                    view.retry_failed(window, cx);
-                                                }),
-                                            ),
-                                        ),
-                                    )
-                                }),
+            .children(rows)
+            .when(self.draft.is_some(), |list| {
+                let reasoning = self
+                    .draft_shown
+                    .as_ref()
+                    .and_then(|draft| draft.reasoning.clone());
+                let reasoning = reasoning.map(|reasoning| {
+                    Self::reasoning_section(
+                        "chat-draft-reasoning",
+                        reasoning,
+                        self.draft_reasoning_open,
+                        (
+                            DRAFT_REASONING_TOGGLE_SELECTOR.to_owned(),
+                            DRAFT_REASONING_BODY_SELECTOR.to_owned(),
+                        ),
+                        |view, _, cx| {
+                            view.draft_reasoning_open = !view.draft_reasoning_open;
+                            cx.notify();
+                        },
+                        cx,
+                    )
+                });
+                list.child(self.message_row(
+                    DRAFT_SELECTOR.to_owned(),
+                    Role::Assistant,
+                    &self.draft_body,
+                    reasoning,
+                    window,
+                    cx,
+                ))
+            })
+            .when_some(self.error.clone(), |list, message| {
+                list.child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .debug_selector(|| CHAT_ERROR_SELECTOR.to_owned())
+                                .text_color(cx.theme().danger)
+                                .child(message),
                         )
-                    }),
-            );
+                        .when(self.retry.is_some(), |error| {
+                            error.child(
+                                div().debug_selector(|| RETRY_SELECTOR.to_owned()).child(
+                                    Button::new("chat-retry")
+                                        .label("Retry")
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.retry_failed(window, cx);
+                                        })),
+                                ),
+                            )
+                        }),
+                )
+            });
 
         let unavailable = self.unavailable.clone();
         let suggestion_list = self.suggestion_list(cx);
@@ -1637,7 +1754,6 @@ impl Render for ChatView {
             .map_or_else(String::new, |tokens| format!("{tokens} tokens"));
 
         pane(CHAT_HEADING, CHAT_SELECTOR)
-            .track_focus(&self.focus_handle)
             .on_action(cx.listener(|view, _: &Escape, window, cx| {
                 if view.editing.is_some() {
                     view.cancel_edit(window, cx);
@@ -1708,7 +1824,7 @@ impl Render for ChatView {
                                     .capture_action(cx.listener(|view, _: &Escape, _, cx| {
                                         view.close_suggestions(cx);
                                     }))
-                                    .child(Textarea::new(&self.composer)),
+                                    .child(Textarea::new(&self.composer).aria_label("Message")),
                             )
                             .child(action),
                     ),

@@ -6,8 +6,8 @@
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
-    px,
+    InteractiveElement as _, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
@@ -273,7 +273,11 @@ impl Render for UnlockScreen {
                         .font_semibold()
                         .child("Unlock Adamantine Chat"),
                 )
-                .child(Input::new(&self.passkey).disabled(self.waiting_on_source))
+                .child(
+                    Input::new(&self.passkey)
+                        .aria_label("Passkey")
+                        .disabled(self.waiting_on_source),
+                )
                 .children(self.can_remember.then(|| {
                     remember_option(
                         self.remember,
@@ -290,6 +294,7 @@ impl Render for UnlockScreen {
                 .child(error_line(self.error.as_ref(), UNLOCK_ERROR_SELECTOR, cx))
                 .child(
                     Button::new("unlock")
+                        .accessibility_label("Unlock")
                         .primary()
                         .label(if self.busy { "Unlocking..." } else { "Unlock" })
                         .loading(self.busy)
@@ -304,7 +309,11 @@ impl Render for UnlockScreen {
                             screen.type_passkey_instead(window, cx)
                         }))
                 }));
-        centred_form(UNLOCK_SELECTOR, cx).child(form)
+        centred_form(UNLOCK_SELECTOR, cx)
+            .id("unlock-screen")
+            .role(gpui::Role::Form)
+            .aria_label("Unlock Adamantine Chat")
+            .child(form)
     }
 }
 

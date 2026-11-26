@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use adamantine_app::branches::{self, Direction};
 use adamantine_app::characters;
 use adamantine_app::chat::ChatContext;
 use adamantine_app::data_dir::{
@@ -14,7 +15,6 @@ use adamantine_app::data_dir::{
 };
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
 use adamantine_app::probes::{self, ConnectionReport, StartupEvent};
-use adamantine_app::prompt;
 use adamantine_app::remembered_device::{self, CredentialStore};
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
 use adamantine_app::settings::{self, EffectiveSettings, Environment, SettingChange};
@@ -22,6 +22,7 @@ use adamantine_app::unlock::KeySet;
 use adamantine_app::update_check::{self, NewerRelease, UpdateCheck};
 use adamantine_core::config::{CliOverrides, Config, ThemeMode};
 use adamantine_core::sampling::SamplingParams;
+use adamantine_core::session::NodeId;
 use adamantine_protocol::client::ApiClient;
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable as _, Global, IntoElement, KeyBinding,
@@ -33,7 +34,7 @@ use gpui_component::resizable::{
 use gpui_component::{ActiveTheme as _, v_flex};
 use tokio::sync::mpsc;
 
-use crate::chat_view::{ChatMessage, ChatView, ChatViewEvent, ShownSession};
+use crate::chat_view::{ChatMessage, ChatView, ChatViewEvent, ShownSession, visible_messages};
 use crate::device_notice::{self, DeviceNotice};
 use crate::inspector::SamplingEvent;
 use crate::launch::{self, Failure, Opened, Startup, Target};
@@ -340,11 +341,15 @@ impl AppView {
         subscriptions.push(cx.subscribe(&roles, |view, _, event: &RoleEvent, cx| {
             view.role_event(event.clone(), cx)
         }));
-        subscriptions.push(cx.subscribe(&chat, |view, _, event: &ChatViewEvent, cx| {
-            if *event == ChatViewEvent::Settled {
-                view.refresh_open_session(cx);
-            }
-        }));
+        subscriptions.push(cx.subscribe(
+            &chat,
+            |view, _, event: &ChatViewEvent, cx| match *event {
+                ChatViewEvent::Settled => view.refresh_open_session(cx),
+                ChatViewEvent::SwitchBranch { node_id, direction } => {
+                    view.switch_branch(node_id, direction, cx);
+                }
+            },
+        ));
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let mut view = Self {
@@ -641,6 +646,25 @@ impl AppView {
 
     /// Reloads the open session after the chat stored something, so the panes show what is on
     /// record.
+    /// Moves the open session to a sibling of `node_id` and shows the branch that ends in.
+    fn switch_branch(&mut self, node_id: NodeId, direction: Direction, cx: &mut Context<Self>) {
+        let (Some(id), Some(db)) = (
+            self.open_session_id().map(str::to_owned),
+            self.session.database.as_mut(),
+        ) else {
+            return;
+        };
+        match branches::switch_branch(db, &id, node_id, direction) {
+            Ok(_) => self.refresh_open_session(cx),
+            Err(error) => {
+                tracing::error!(error = %error, "app_view.switch_branch");
+                let message = error.to_string();
+                self.chat
+                    .update(cx, |chat, cx| chat.show_error(message, cx));
+            }
+        }
+    }
+
     fn refresh_open_session(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.open_session_id().map(str::to_owned) else {
             return;
@@ -834,10 +858,7 @@ impl AppView {
                         persona: session.persona.clone(),
                     },
                     message_count: session.tree.node_count(),
-                    messages: prompt::rendered_branch(&session, Some(db))
-                        .iter()
-                        .map(ChatMessage::from)
-                        .collect(),
+                    messages: visible_messages(&session, Some(db)),
                 }),
                 Err(error) => {
                     self.report_session_error("open", &error, cx);

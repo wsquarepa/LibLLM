@@ -7,18 +7,23 @@
 
 use std::time::Duration;
 
-use adamantine_app::chat::{self, ChatContext, ChatEvent, StopHandle};
+use adamantine_app::branches::{self, Direction, EditOutcome};
+use adamantine_app::chat::{self, ChatContext, ChatError, ChatEvent, Generation, StopHandle};
+use adamantine_app::data_dir::Database;
+use adamantine_app::prompt;
 use adamantine_app::token_estimate::TokenEstimator;
-use adamantine_core::session::{Message, Role};
+use adamantine_core::session::{NodeId, Role, Session};
 use gpui::{
-    AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement, Render, ScrollEvent, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _,
+    AppContext as _, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable as _, InteractiveElement as _, IntoElement, ParentElement, Render, ScrollEvent,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
+    Window, div, prelude::FluentBuilder as _,
 };
-use gpui_component::button::Button;
-use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
-use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Escape, InputEvent, Position, Textarea, TextareaState};
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
+};
 
 use crate::panes::{CHAT_HEADING, CHAT_SELECTOR, pane};
 use crate::tokio_bridge;
@@ -32,10 +37,37 @@ pub const STOP_SELECTOR: &str = "chat-stop";
 pub const CHAT_ERROR_SELECTOR: &str = "chat-error";
 pub const UNAVAILABLE_SELECTOR: &str = "chat-unavailable";
 pub const TOKEN_ESTIMATE_SELECTOR: &str = "chat-token-estimate";
+pub const EDITOR_SELECTOR: &str = "chat-edit-editor";
+pub const EDIT_SAVE_SELECTOR: &str = "chat-edit-save";
 
 /// Names a message row's root element so headless tests can find where it was laid out.
 pub fn message_selector(index: usize) -> String {
     format!("chat-message-{index}")
+}
+
+pub fn retry_row_selector(index: usize) -> String {
+    format!("chat-message-{index}-retry")
+}
+
+pub fn edit_selector(index: usize) -> String {
+    format!("chat-message-{index}-edit")
+}
+
+pub fn copy_selector(index: usize) -> String {
+    format!("chat-message-{index}-copy")
+}
+
+pub fn previous_selector(index: usize) -> String {
+    format!("chat-message-{index}-previous")
+}
+
+pub fn next_selector(index: usize) -> String {
+    format!("chat-message-{index}-next")
+}
+
+/// Names the "i/n" branch indicator of a message row, shown when the message has siblings.
+pub fn branch_indicator_selector(index: usize) -> String {
+    format!("chat-message-{index}-branch")
 }
 
 /// Typing pauses this long before the token estimate is requested, so a burst of keystrokes costs
@@ -48,17 +80,64 @@ const BOTTOM_TOLERANCE_PX: f32 = 2.0;
 /// One message of the open session's visible branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatMessage {
+    /// The stored message, or `None` for one that is still being stored.
+    pub node_id: Option<NodeId>,
     pub role: Role,
+    /// The text as shown and copied: the stored text with the character and persona names
+    /// filled in.
     pub text: String,
+    /// The text as stored, which is what an edit starts from.
+    pub stored_text: String,
+    /// Zero-based position among the messages that share this one's parent.
+    pub sibling_index: usize,
+    /// How many messages share this one's parent, itself included.
+    pub sibling_count: usize,
 }
 
-impl From<&Message> for ChatMessage {
-    fn from(message: &Message) -> Self {
+impl ChatMessage {
+    fn pending(role: Role, text: String) -> Self {
         Self {
-            role: message.role,
-            text: message.content.clone(),
+            node_id: None,
+            role,
+            stored_text: text.clone(),
+            text,
+            sibling_index: 0,
+            sibling_count: 1,
         }
     }
+
+    /// The position among the siblings as "i/n" (counting from 1), when there are any.
+    pub fn branch_label(&self) -> Option<String> {
+        (self.sibling_count > 1)
+            .then(|| format!("{}/{}", self.sibling_index + 1, self.sibling_count))
+    }
+}
+
+/// The messages of the session's visible branch, first to last, as the chat shows them. `db` is
+/// where the character and persona names that fill the messages' macros are read from.
+pub fn visible_messages(session: &Session, db: Option<&Database>) -> Vec<ChatMessage> {
+    session
+        .tree
+        .current_branch_ids()
+        .iter()
+        .zip(prompt::rendered_branch(session, db))
+        .filter_map(|(&id, shown)| {
+            let node = session.tree.node(id)?;
+            let (sibling_index, sibling_count) = branches::siblings(session, id)
+                .inspect_err(|error| {
+                    tracing::error!(node_id = id, error = %error, "chat_view.siblings");
+                })
+                .unwrap_or((0, 1));
+            Some(ChatMessage {
+                node_id: Some(id),
+                role: node.message.role,
+                text: shown.content,
+                stored_text: node.message.content.clone(),
+                sibling_index,
+                sibling_count,
+            })
+        })
+        .collect()
 }
 
 /// The open session as the chat pane shows it.
@@ -74,6 +153,11 @@ pub struct ShownSession {
 pub enum ChatViewEvent {
     /// A generation ended: the reply, the partial reply or only the user message is stored.
     Settled,
+    /// The user asked to move to the sibling of this message in the given direction.
+    SwitchBranch {
+        node_id: NodeId,
+        direction: Direction,
+    },
 }
 
 /// Whether the message list keeps its end in view as text arrives. It follows while the view is
@@ -127,17 +211,75 @@ fn describe_failure(url: &str, status: Option<u16>, detail: &str) -> String {
     }
 }
 
-/// What starts a generation: a new message, or another try at the last stored one.
+/// What the user asked of the model or the stored branch.
 #[derive(Clone)]
 enum Request {
+    /// A new message, to be answered.
     Send(String),
+    /// Another try at the answer to the last stored message, which is the user's.
     Retry,
+    /// Another reply to the user message that this reply answers.
+    RetryReply(NodeId),
+    /// A sibling of a message with new text. A user message is answered; a reply only stored.
+    Edit {
+        node_id: NodeId,
+        role: Role,
+        text: String,
+    },
+}
+
+impl Request {
+    fn generates(&self) -> bool {
+        !matches!(
+            self,
+            Self::Edit {
+                role: Role::Assistant,
+                ..
+            }
+        )
+    }
+
+    /// What answers the same message again once this one failed.
+    fn after_failure(&self) -> Self {
+        match self {
+            Self::RetryReply(node_id) => Self::RetryReply(*node_id),
+            Self::Send(_) | Self::Retry | Self::Edit { .. } => Self::Retry,
+        }
+    }
+}
+
+/// What a request left running.
+enum Started {
+    Generating(Generation),
+    Stored,
+}
+
+fn run_request(
+    ctx: &ChatContext,
+    session_id: &str,
+    request: &Request,
+    stop: StopHandle,
+) -> Result<Started, ChatError> {
+    Ok(match request {
+        Request::Send(text) => Started::Generating(chat::send(ctx, session_id, text, stop)?),
+        Request::Retry => Started::Generating(chat::retry(ctx, session_id, stop)?),
+        Request::RetryReply(node_id) => {
+            Started::Generating(branches::retry_reply(ctx, session_id, *node_id, stop)?)
+        }
+        Request::Edit { node_id, text, .. } => {
+            match branches::edit_message(ctx, session_id, *node_id, text, stop)? {
+                EditOutcome::Generating(generation) => Started::Generating(generation),
+                EditOutcome::Stored { .. } => Started::Stored,
+            }
+        }
+    })
 }
 
 /// A generation the view is following. Dropping it, whether the view moved to another session or
 /// went away, stops the generation, even one whose request is still being stored.
 struct ActiveGeneration {
     stop: StopHandle,
+    request: Request,
     _events: Task<()>,
 }
 
@@ -145,6 +287,15 @@ impl Drop for ActiveGeneration {
     fn drop(&mut self) {
         self.stop.stop();
     }
+}
+
+/// A message whose text is being edited in place.
+struct Editing {
+    node_id: NodeId,
+    role: Role,
+    original: String,
+    state: Entity<TextareaState>,
+    _subscription: Subscription,
 }
 
 pub struct ChatView {
@@ -156,8 +307,11 @@ pub struct ChatView {
     error: Option<SharedString>,
     /// Why nothing can be sent, while the settings the chat needs are not loaded.
     unavailable: Option<SharedString>,
-    /// Whether the failure left a stored message that a retry can answer.
-    can_retry: bool,
+    /// What answers again the message a failure left unanswered.
+    retry: Option<Request>,
+    /// A retry or edit asked for while a generation runs, started once that generation has ended.
+    queued: Option<Request>,
+    editing: Option<Editing>,
     composer: Entity<TextareaState>,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
@@ -195,7 +349,9 @@ impl ChatView {
             reasoning: String::new(),
             error: None,
             unavailable: None,
-            can_retry: false,
+            retry: None,
+            queued: None,
+            editing: None,
             composer,
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -243,7 +399,12 @@ impl ChatView {
 
     /// Whether the error shown offers a retry of the reply.
     pub fn can_retry(&self) -> bool {
-        self.can_retry
+        self.retry.is_some()
+    }
+
+    /// Whether a message is open in the editor.
+    pub fn is_editing(&self) -> bool {
+        self.editing.is_some()
     }
 
     pub fn token_estimate(&self) -> Option<usize> {
@@ -291,15 +452,33 @@ impl ChatView {
         if !same_session {
             self.abandon_generation();
             self.error = None;
-            self.can_retry = false;
+            self.retry = None;
+            self.editing = None;
             self.follow.resume();
         }
         self.shown = shown;
+        let editing_is_shown = self.editing.as_ref().is_none_or(|editing| {
+            self.messages()
+                .iter()
+                .any(|message| message.node_id == Some(editing.node_id))
+        });
+        if !editing_is_shown {
+            self.editing = None;
+        }
+        cx.notify();
+    }
+
+    /// Shows `message` under the messages, as the failure of something the user did that never
+    /// reached the model.
+    pub fn show_error(&mut self, message: String, cx: &mut Context<Self>) {
+        self.error = Some(message.into());
+        self.retry = None;
         cx.notify();
     }
 
     fn abandon_generation(&mut self) {
         self.generation = None;
+        self.queued = None;
         self.draft = None;
         self.reasoning.clear();
     }
@@ -317,21 +496,61 @@ impl ChatView {
         self.estimate_task = None;
         self.token_estimate = None;
         if let Some(shown) = self.shown.as_mut() {
-            shown.messages.push(ChatMessage {
-                role: Role::User,
-                text: text.clone(),
-            });
+            shown
+                .messages
+                .push(ChatMessage::pending(Role::User, text.clone()));
         }
         window.focus(&self.composer.read(cx).focus_handle(cx), cx);
         self.start(Request::Send(text), window, cx);
     }
 
-    /// Asks again for the reply to the last message after a failure, without sending it twice.
-    pub fn retry_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.generation.is_some() || !self.can_retry {
+    /// Asks again for the reply that failed, without sending its message twice.
+    pub fn retry_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(request) = self.retry.clone().filter(|_| self.generation.is_none()) else {
             return;
+        };
+        self.start(request, window, cx);
+    }
+
+    /// Runs `request`, after stopping the generation in progress, which keeps what it had
+    /// received as a branch.
+    fn begin(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+        if self.generation.is_some() {
+            self.queued = Some(request);
+            self.stop_generation(cx);
+        } else {
+            self.start(request, window, cx);
         }
-        self.start(Request::Retry, window, cx);
+    }
+
+    /// Shows what the request will leave on screen before it is stored: the messages it replaces
+    /// are gone, and a message that was edited is shown as typed.
+    fn show_pending(&mut self, request: &Request) {
+        let Some(shown) = self.shown.as_mut() else {
+            return;
+        };
+        let cut_before = |messages: &mut Vec<ChatMessage>, node_id: NodeId| {
+            if let Some(position) = messages
+                .iter()
+                .position(|message| message.node_id == Some(node_id))
+            {
+                messages.truncate(position);
+            }
+        };
+        match request {
+            Request::RetryReply(node_id) => cut_before(&mut shown.messages, *node_id),
+            Request::Edit {
+                node_id,
+                role: Role::User,
+                text,
+            } => {
+                cut_before(&mut shown.messages, *node_id);
+                shown
+                    .messages
+                    .push(ChatMessage::pending(Role::User, text.clone()));
+            }
+            Request::Send(_) | Request::Retry | Request::Edit { .. } => {}
+        }
     }
 
     fn start(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
@@ -340,45 +559,52 @@ impl ChatView {
         };
         let session_id = shown.id.clone();
         self.error = None;
-        self.can_retry = false;
-        self.draft = Some(String::new());
+        self.retry = None;
+        self.draft = request.generates().then(String::new);
         self.reasoning.clear();
         self.follow.resume();
+        self.show_pending(&request);
 
         let stop = StopHandle::default();
         let sent = request.clone();
         let blocking_stop = stop.clone();
-        let started = tokio_bridge::spawn_blocking(cx, move || match &sent {
-            Request::Send(text) => chat::send(&context, &session_id, text, blocking_stop),
-            Request::Retry => chat::retry(&context, &session_id, blocking_stop),
+        let started = tokio_bridge::spawn_blocking(cx, move || {
+            run_request(&context, &session_id, &sent, blocking_stop)
         });
+        let refused = request.clone();
         let events = cx.spawn_in(window, async move |this, cx| {
             let started = match started.await {
-                Ok(Ok(generation)) => Ok(generation),
+                Ok(Ok(started)) => Ok(started),
                 Ok(Err(error)) => Err(error.to_string()),
                 Err(error) => Err(error.to_string()),
             };
             let mut generation = match started {
-                Ok(generation) => generation,
+                Ok(Started::Generating(generation)) => generation,
+                Ok(Started::Stored) => {
+                    this.update_in(cx, |view, window, cx| view.finish_generation(window, cx))
+                        .ok();
+                    return;
+                }
                 Err(message) => {
                     this.update_in(cx, |view, window, cx| {
-                        view.request_refused(&request, message, window, cx);
+                        view.request_refused(&refused, message, window, cx);
                     })
                     .ok();
                     return;
                 }
             };
             while let Some(event) = generation.events.recv().await {
-                let applied = this.update(cx, |view, cx| view.apply(event, cx));
+                let applied = this.update_in(cx, |view, window, cx| view.apply(event, window, cx));
                 if applied.is_err() {
                     return;
                 }
             }
-            this.update(cx, |view, cx| view.ended_without_result(cx))
+            this.update_in(cx, |view, window, cx| view.ended_without_result(window, cx))
                 .ok();
         });
         self.generation = Some(ActiveGeneration {
             stop,
+            request,
             _events: events,
         });
         cx.notify();
@@ -414,48 +640,158 @@ impl ChatView {
             }
         }
         self.error = Some(message.into());
-        self.finish_generation(cx);
+        self.finish_generation(window, cx);
     }
 
-    fn apply(&mut self, event: ChatEvent, cx: &mut Context<Self>) {
+    /// What answers again the message of the generation in progress, for when it fails.
+    fn retry_of_current(&self) -> Option<Request> {
+        self.generation
+            .as_ref()
+            .map(|generation| generation.request.after_failure())
+    }
+
+    fn apply(&mut self, event: ChatEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             ChatEvent::Token(text) => {
                 self.draft.get_or_insert_with(String::new).push_str(&text);
                 cx.notify();
             }
             ChatEvent::ReasoningToken(text) => self.reasoning.push_str(&text),
-            ChatEvent::Finished { .. } | ChatEvent::Stopped { .. } => self.finish_generation(cx),
+            ChatEvent::Finished { .. } | ChatEvent::Stopped { .. } => {
+                self.finish_generation(window, cx);
+            }
             ChatEvent::Failed {
                 url,
                 status,
                 body_excerpt,
             } => {
                 self.error = Some(describe_failure(&url, status, &body_excerpt).into());
-                self.can_retry = true;
-                self.finish_generation(cx);
+                self.retry = self.retry_of_current();
+                self.finish_generation(window, cx);
             }
             ChatEvent::StorageFailed { message } => {
                 self.error = Some(format!("The reply could not be saved: {message}").into());
-                self.can_retry = true;
-                self.finish_generation(cx);
+                self.retry = self.retry_of_current();
+                self.finish_generation(window, cx);
             }
         }
     }
 
-    fn ended_without_result(&mut self, cx: &mut Context<Self>) {
+    fn ended_without_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.generation.is_some() {
             self.error = Some("The reply ended without a result.".into());
-            self.can_retry = true;
-            self.finish_generation(cx);
+            self.retry = self.retry_of_current();
+            self.finish_generation(window, cx);
         }
     }
 
-    fn finish_generation(&mut self, cx: &mut Context<Self>) {
+    fn finish_generation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generation = None;
         self.draft = None;
         self.reasoning.clear();
         cx.emit(ChatViewEvent::Settled);
+        if let Some(request) = self.queued.take() {
+            // Deferred so the owner has reloaded the stored session before the request changes
+            // what is on screen.
+            cx.defer_in(window, move |view, window, cx| {
+                view.start(request, window, cx);
+            });
+        }
         cx.notify();
+    }
+
+    fn message_node(&self, index: usize) -> Option<NodeId> {
+        self.messages()
+            .get(index)
+            .and_then(|message| message.node_id)
+    }
+
+    fn switch_branch(&mut self, index: usize, direction: Direction, cx: &mut Context<Self>) {
+        if self.generation.is_some() {
+            return;
+        }
+        if let Some(node_id) = self.message_node(index) {
+            self.editing = None;
+            cx.emit(ChatViewEvent::SwitchBranch { node_id, direction });
+        }
+    }
+
+    fn retry_message(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(node_id) = self.message_node(index) {
+            self.begin(Request::RetryReply(node_id), window, cx);
+        }
+    }
+
+    fn copy_message(&self, index: usize, cx: &mut Context<Self>) {
+        if let Some(message) = self.messages().get(index) {
+            cx.write_to_clipboard(ClipboardItem::new_string(message.text.clone()));
+        }
+    }
+
+    fn open_editor(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(message) = self.messages().get(index) else {
+            return;
+        };
+        let Some(node_id) = message.node_id else {
+            return;
+        };
+        let (role, original) = (message.role, message.stored_text.clone());
+        let state = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, COMPOSER_MAX_ROWS)
+                .submit_on_enter(true)
+        });
+        let last_line = u32::try_from(original.matches('\n').count()).unwrap_or(u32::MAX);
+        state.update(cx, |state, cx| {
+            state.set_value(original.clone(), window, cx);
+            // The column is clamped to the line's end, which puts the caret after the text.
+            state.set_cursor_position(Position::new(last_line, u32::MAX), window, cx);
+        });
+        let subscription =
+            cx.subscribe_in(&state, window, |view, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
+                    view.commit_edit(window, cx);
+                }
+            });
+        window.focus(&state.read(cx).focus_handle(cx), cx);
+        self.editing = Some(Editing {
+            node_id,
+            role,
+            original,
+            state,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.take().is_some() {
+            window.focus(&self.composer.read(cx).focus_handle(cx), cx);
+            cx.notify();
+        }
+    }
+
+    /// Stores the edited text as a new branch. Text that is blank stays in the editor, and text
+    /// that did not change closes it without storing anything.
+    fn commit_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = self.editing.as_ref() else {
+            return;
+        };
+        let text = editing.state.read(cx).value().to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        if text == editing.original {
+            self.cancel_edit(window, cx);
+            return;
+        }
+        let request = Request::Edit {
+            node_id: editing.node_id,
+            role: editing.role,
+            text,
+        };
+        self.cancel_edit(window, cx);
+        self.begin(request, window, cx);
     }
 
     fn draft_changed(&mut self, cx: &mut Context<Self>) {
@@ -507,6 +843,132 @@ impl ChatView {
         );
     }
 
+    fn stored_row(&self, index: usize, message: &ChatMessage, cx: &Context<Self>) -> Div {
+        let idle = self.generation.is_none();
+        let connected = self.context.is_some();
+        let stored = message.node_id.is_some();
+        let editing_here = self
+            .editing
+            .as_ref()
+            .filter(|editing| message.node_id == Some(editing.node_id));
+        let body = match editing_here {
+            Some(editing) => v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .debug_selector(|| EDITOR_SELECTOR.to_owned())
+                        .child(Textarea::new(&editing.state)),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| EDIT_SAVE_SELECTOR.to_owned())
+                        .child(
+                            Button::new(("chat-edit-save", index))
+                                .label("Save")
+                                .xsmall()
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.commit_edit(window, cx);
+                                })),
+                        ),
+                )
+                .into_any_element(),
+            None => div().child(message.text.clone()).into_any_element(),
+        };
+        let branch = message.branch_label().map(|label| {
+            h_flex()
+                .gap_1()
+                .items_center()
+                .child(
+                    div().debug_selector(|| previous_selector(index)).child(
+                        Button::new(("chat-previous", index))
+                            .label("<")
+                            .ghost()
+                            .xsmall()
+                            .tooltip("Previous branch")
+                            .disabled(!idle || message.sibling_index == 0)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.switch_branch(index, Direction::Previous, cx);
+                            })),
+                    ),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| branch_indicator_selector(index))
+                        .text_xs()
+                        .child(label),
+                )
+                .child(
+                    div().debug_selector(|| next_selector(index)).child(
+                        Button::new(("chat-next", index))
+                            .label(">")
+                            .ghost()
+                            .xsmall()
+                            .tooltip("Next branch")
+                            .disabled(!idle || message.sibling_index + 1 >= message.sibling_count)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.switch_branch(index, Direction::Next, cx);
+                            })),
+                    ),
+                )
+        });
+        let actions = h_flex()
+            .gap_1()
+            .when(message.role == Role::Assistant, |actions| {
+                actions.child(
+                    div().debug_selector(|| retry_row_selector(index)).child(
+                        Button::new(("chat-row-retry", index))
+                            .label("Retry")
+                            .ghost()
+                            .xsmall()
+                            .disabled(!connected)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.retry_message(index, window, cx);
+                            })),
+                    ),
+                )
+            })
+            .child(
+                div().debug_selector(|| edit_selector(index)).child(
+                    Button::new(("chat-row-edit", index))
+                        .label("Edit")
+                        .ghost()
+                        .xsmall()
+                        .disabled(!connected)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.open_editor(index, window, cx);
+                        })),
+                ),
+            )
+            .child(
+                div().debug_selector(|| copy_selector(index)).child(
+                    Button::new(("chat-row-copy", index))
+                        .label("Copy")
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(move |view, _, _, cx| view.copy_message(index, cx))),
+                ),
+            );
+        v_flex()
+            .debug_selector(|| message_selector(index))
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(role_label(message.role)),
+                    )
+                    .when_some(branch, |header, branch| header.child(branch))
+                    .child(div().flex_1())
+                    .when(stored, |header| header.child(actions)),
+            )
+            .child(body)
+    }
+
     fn message_row(&self, selector: String, role: Role, text: String, cx: &Context<Self>) -> Div {
         v_flex()
             .debug_selector(|| selector)
@@ -532,14 +994,7 @@ impl Render for ChatView {
             .messages()
             .iter()
             .enumerate()
-            .map(|(index, message)| {
-                self.message_row(
-                    message_selector(index),
-                    message.role,
-                    message.text.clone(),
-                    cx,
-                )
-            })
+            .map(|(index, message)| self.stored_row(index, message, cx))
             .collect();
         let list = div()
             .id("chat-message-list")
@@ -580,12 +1035,12 @@ impl Render for ChatView {
                                         .text_color(cx.theme().danger)
                                         .child(message),
                                 )
-                                .when(self.can_retry, |error| {
+                                .when(self.retry.is_some(), |error| {
                                     error.child(
                                         div().debug_selector(|| RETRY_SELECTOR.to_owned()).child(
                                             Button::new("chat-retry").label("Retry").on_click(
                                                 cx.listener(|view, _, window, cx| {
-                                                    view.retry_reply(window, cx);
+                                                    view.retry_failed(window, cx);
                                                 }),
                                             ),
                                         ),
@@ -616,8 +1071,10 @@ impl Render for ChatView {
 
         pane(CHAT_HEADING, CHAT_SELECTOR)
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|view, _: &Escape, _, cx| {
-                if view.generation.is_some() {
+            .on_action(cx.listener(|view, _: &Escape, window, cx| {
+                if view.editing.is_some() {
+                    view.cancel_edit(window, cx);
+                } else if view.generation.is_some() {
                     view.stop_generation(cx);
                 } else {
                     cx.propagate();

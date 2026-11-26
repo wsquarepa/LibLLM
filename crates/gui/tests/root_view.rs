@@ -3528,9 +3528,8 @@ fn at_bottom(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
 
 #[gpui::test]
 async fn the_list_follows_new_text_only_while_it_is_at_the_bottom(cx: &mut TestAppContext) {
-    // Paragraphs, because markdown joins lines that are only separated by a single newline.
-    let long_reply: Vec<String> = (0..120).map(|line| format!("line {line}\n\n")).collect();
-    let more: Vec<String> = (0..40).map(|line| format!("more {line}\n\n")).collect();
+    let long_reply: Vec<String> = (0..120).map(|line| format!("line {line}\n")).collect();
+    let more: Vec<String> = (0..40).map(|line| format!("more {line}\n")).collect();
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![long_reply, more]);
     cx.executor().allow_parking();
@@ -5163,4 +5162,60 @@ async fn reasoning_streams_into_a_collapsed_section_above_the_reply(cx: &mut Tes
     assert_eq!(message.reasoning.as_deref(), Some("plan the answer"));
     assert_eq!(message.text, "Done.");
     assert!(!reasoning_open(&view, &visual, 1));
+}
+
+#[gpui::test]
+async fn single_line_breaks_stay_visible_and_code_blocks_are_left_as_written(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let stored = "first line\nsecond line\n\nnew paragraph\n```\ncode a\ncode b\n```";
+    let (view, visual, _) = open_chat_showing(
+        cx,
+        &server,
+        Config::default(),
+        &[(Role::User, "one\ntwo"), (Role::Assistant, stored)],
+    );
+    visual.run_until_parked();
+
+    assert_eq!(
+        rendered_text(&view, &visual, 0)
+            .as_deref()
+            .map(str::trim_end),
+        Some("one\ntwo")
+    );
+    let reply = rendered_text(&view, &visual, 1).expect("the reply is rendered");
+    assert!(reply.contains("first line\nsecond line"), "{reply:?}");
+    assert!(reply.contains("code a\ncode b"), "{reply:?}");
+    assert_eq!(
+        shown_texts(&view, &visual)[1],
+        stored,
+        "Copy and Raw keep the text as written"
+    );
+}
+
+#[gpui::test]
+async fn a_streaming_reply_keeps_its_single_line_breaks(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["one\n", "two\nthree"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "one\ntwo\nthree");
+    visual.run_until_parked();
+
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.rendered_draft_text(cx))
+            .as_deref()
+            .map(str::trim_end),
+        Some("one\ntwo\nthree")
+    );
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
 }

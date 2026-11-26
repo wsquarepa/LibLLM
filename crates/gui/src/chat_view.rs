@@ -31,6 +31,7 @@ use gpui_component::{
     v_flex,
 };
 
+use crate::line_breaks::keep_line_breaks;
 use crate::panes::{CHAT_HEADING, CHAT_SELECTOR, pane};
 use crate::tokio_bridge;
 
@@ -123,6 +124,8 @@ pub struct ChatMessage {
     /// The text as shown and copied: the stored text with the display rules applied and the
     /// character and persona names filled in, without the thinking that is shown apart.
     pub text: String,
+    /// `text` as handed to the markdown renderer, with its single newlines kept as line breaks.
+    markdown: String,
     /// The model's thinking, shown collapsed above the text.
     pub reasoning: Option<String>,
     /// The text as stored, which is what an edit starts from.
@@ -139,6 +142,7 @@ impl ChatMessage {
             node_id: None,
             role,
             stored_text: text.clone(),
+            markdown: keep_line_breaks(&text).into_owned(),
             text,
             reasoning: None,
             sibling_index: 0,
@@ -179,6 +183,7 @@ pub fn visible_messages(
             ChatMessage {
                 node_id: Some(id),
                 role: node.message.role,
+                markdown: keep_line_breaks(&shown.text).into_owned(),
                 text: shown.text,
                 reasoning: shown.reasoning,
                 stored_text: node.message.content.clone(),
@@ -1210,7 +1215,7 @@ impl ChatView {
             bodies.push(cx.new(|cx| TextViewState::markdown("", cx)));
         }
         for (body, message) in bodies.iter().zip(messages) {
-            body.update(cx, |body, cx| body.set_text(&message.text, cx));
+            body.update(cx, |body, cx| body.set_text(&message.markdown, cx));
         }
         if let Some(draft) = draft {
             let text = if draft.is_empty() {
@@ -1218,7 +1223,8 @@ impl ChatView {
             } else {
                 display.apply_rules(Role::Assistant, draft)
             };
-            draft_body.update(cx, |body, cx| body.set_text(&text, cx));
+            let markdown = keep_line_breaks(&text);
+            draft_body.update(cx, |body, cx| body.set_text(&markdown, cx));
         }
     }
 

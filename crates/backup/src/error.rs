@@ -134,6 +134,26 @@ pub enum BackupError {
     #[error("failed to create pre_restore directory: {0}")]
     CreatePreRestoreDir(#[source] std::io::Error),
 
+    /// Opening, unlocking, or checkpointing the live database before the safety copy failed.
+    #[error("failed to checkpoint database {path} before pre-restore safety backup: {source}")]
+    CheckpointPreRestoreDatabase {
+        path: PathBuf,
+        #[source]
+        source: rusqlite::Error,
+    },
+
+    /// A reader or writer prevented a complete checkpoint before the safety copy.
+    #[error(
+        "database {path} is busy before pre-restore safety backup \
+         ({checkpointed_frames}/{wal_frames} WAL frames checkpointed); \
+         close other database connections and retry restore"
+    )]
+    PreRestoreCheckpointBusy {
+        path: PathBuf,
+        wal_frames: i64,
+        checkpointed_frames: i64,
+    },
+
     /// The pre-restore safety copy (copy step) failed.
     #[error("stage pre-restore safety backup: {0}")]
     StagePreRestoreBackup(#[source] std::io::Error),
@@ -187,6 +207,14 @@ pub enum BackupError {
     /// Writing plaintext to the temp file during encrypted restore failed.
     #[error("failed to write plaintext to temp file: {0}")]
     RestoreTempFileWrite(#[source] std::io::Error),
+
+    /// Removing a WAL or shared-memory file before replacing the database failed.
+    #[error("failed to remove database sidecar {path} before restore: {source}")]
+    RemoveDatabaseSidecar {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 
     /// Removing the existing database before encrypted restore failed.
     #[error("failed to remove existing database before encrypted restore: {0}")]

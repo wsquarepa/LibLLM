@@ -100,6 +100,8 @@ pub(crate) fn replay_chain(
 /// result against the stored plaintext hash, creates a pre-restore safety backup, then writes
 /// the restored database to `data_dir/data.db`.
 ///
+/// The live database is checkpointed before the safety copy so committed WAL pages are included.
+/// A blocked checkpoint or a sidecar removal error aborts restore before database replacement.
 /// The pre-restore safety backup is written atomically (copy to `.tmp`, then rename) to
 /// `data_dir/pre_restore/pre-restore-<timestamp>.db`. It lives outside `data_dir/backups/`
 /// so that `parse_backup_filename` and retention logic never attempt to index or prune it.
@@ -176,7 +178,16 @@ pub fn restore_to_point(
     }
 
     let db_path = data_dir.join("data.db");
+    let db_key = match passkey {
+        Some(pk) => {
+            let salt = libllm_core::crypto::load_or_create_salt(&data_dir.join(".salt"))
+                .map_err(BackupError::LibllmCrypto)?;
+            Some(libllm_core::crypto::derive_key(pk, &salt).map_err(BackupError::LibllmCrypto)?)
+        }
+        None => None,
+    };
     if db_path.exists() {
+        checkpoint_before_restore(&db_path, db_key.as_ref())?;
         let pre_restore_dir = data_dir.join("pre_restore");
         std::fs::create_dir_all(&pre_restore_dir).map_err(BackupError::CreatePreRestoreDir)?;
         let timestamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
@@ -190,22 +201,20 @@ pub fn restore_to_point(
         std::fs::rename(&tmp_path, &safety_path).map_err(BackupError::CommitPreRestoreBackup)?;
     }
 
-    match passkey {
+    match db_key {
         None => {
+            remove_database_sidecars(&db_path)?;
             libllm_core::crypto::write_atomic(&db_path, &plaintext)
                 .map_err(BackupError::WriteRestoredDatabase)?;
         }
-        Some(pk) => {
+        Some(db_key) => {
             let temp_plain =
                 tempfile::NamedTempFile::new().map_err(BackupError::RestoreTempFile)?;
             let temp_plain_path = temp_plain.path().to_path_buf();
             std::fs::write(&temp_plain_path, &plaintext)
                 .map_err(BackupError::RestoreTempFileWrite)?;
 
-            let salt = libllm_core::crypto::load_or_create_salt(&data_dir.join(".salt"))
-                .map_err(BackupError::LibllmCrypto)?;
-            let db_key =
-                libllm_core::crypto::derive_key(pk, &salt).map_err(BackupError::LibllmCrypto)?;
+            remove_database_sidecars(&db_path)?;
 
             // Remove the existing DB file so the destination connection creates a fresh
             // unencrypted database. We then use sqlcipher_export to write an encrypted copy.
@@ -231,6 +240,48 @@ pub fn restore_to_point(
         }
     }
 
+    Ok(())
+}
+
+fn remove_database_sidecars(db_path: &Path) -> Result<()> {
+    for suffix in ["-wal", "-shm"] {
+        let mut name = db_path.as_os_str().to_owned();
+        name.push(suffix);
+        let path = std::path::PathBuf::from(name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => return Err(BackupError::RemoveDatabaseSidecar { path, source }),
+        }
+    }
+    Ok(())
+}
+
+fn checkpoint_before_restore(
+    db_path: &Path,
+    key: Option<&libllm_core::crypto::DerivedKey>,
+) -> Result<()> {
+    let checkpoint_error = |source| BackupError::CheckpointPreRestoreDatabase {
+        path: db_path.to_path_buf(),
+        source,
+    };
+    let conn = rusqlite::Connection::open(db_path).map_err(checkpoint_error)?;
+    if let Some(key) = key {
+        conn.execute_batch(&key.key_pragma())
+            .map_err(checkpoint_error)?;
+    }
+    let (busy, wal_frames, checkpointed_frames): (i64, i64, i64) = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .map_err(checkpoint_error)?;
+    if busy != 0 {
+        return Err(BackupError::PreRestoreCheckpointBusy {
+            path: db_path.to_path_buf(),
+            wal_frames,
+            checkpointed_frames,
+        });
+    }
     Ok(())
 }
 
@@ -294,6 +345,157 @@ mod tests {
         restore_to_point(dir.path(), &base_id, None, None).unwrap();
 
         assert_eq!(count_rows(&db_path), base_row_count);
+    }
+
+    fn row_values(conn: &rusqlite::Connection) -> Vec<String> {
+        conn.prepare("SELECT value FROM test ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    }
+
+    fn restore_with_live_wal(passkey: Option<&str>) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = dir.path().join("data.db");
+        let key = passkey.map(|pk| {
+            let salt = libllm_core::crypto::load_or_create_salt(&dir.path().join(".salt")).unwrap();
+            libllm_core::crypto::derive_key(pk, &salt).unwrap()
+        });
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        if let Some(key) = &key {
+            conn.execute_batch(&key.key_pragma()).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE test (id INTEGER PRIMARY KEY, value TEXT);
+             INSERT INTO test (value) VALUES ('initial');",
+        )
+        .unwrap();
+        drop(conn);
+        crate::snapshot::create_snapshot(dir.path(), passkey, &crate::BackupConfig::default())
+            .unwrap();
+        let index = load_index(&dir.path().join("backups/index.json")).unwrap();
+        let target_id = &index.entries[0].id;
+
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        if let Some(key) = &key {
+            conn.execute_batch(&key.key_pragma()).unwrap();
+        }
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;")
+            .unwrap();
+        let main_bytes = std::fs::read(&db_path).unwrap();
+        conn.execute("INSERT INTO test (value) VALUES ('wal-only')", [])
+            .unwrap();
+        assert_eq!(std::fs::read(&db_path).unwrap(), main_bytes);
+        let wal_path = dir.path().join("data.db-wal");
+        let shm_path = dir.path().join("data.db-shm");
+        assert!(std::fs::metadata(&wal_path).unwrap().len() > 0);
+        assert!(shm_path.exists());
+
+        restore_to_point(dir.path(), target_id, passkey, None).unwrap();
+
+        let safety_files = std::fs::read_dir(dir.path().join("pre_restore"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        assert_eq!(safety_files.len(), 1);
+        let safety = rusqlite::Connection::open(&safety_files[0]).unwrap();
+        if let Some(key) = &key {
+            safety.execute_batch(&key.key_pragma()).unwrap();
+        }
+        assert_eq!(row_values(&safety), ["initial", "wal-only"]);
+        assert!(!wal_path.exists(), "pre-restore WAL must be removed");
+        assert!(!shm_path.exists(), "pre-restore SHM must be removed");
+
+        let restored = rusqlite::Connection::open(&db_path).unwrap();
+        if let Some(key) = &key {
+            restored.execute_batch(&key.key_pragma()).unwrap();
+        }
+        assert_eq!(row_values(&restored), ["initial"]);
+        drop(restored);
+        drop(conn);
+    }
+
+    #[test]
+    fn restore_plaintext_removes_live_wal_and_preserves_safety_backup() {
+        restore_with_live_wal(None);
+    }
+
+    #[test]
+    fn restore_encrypted_removes_live_wal_and_preserves_safety_backup() {
+        restore_with_live_wal(Some("test-passkey"));
+    }
+
+    #[test]
+    fn restore_reports_sidecar_removal_errors_before_creating_database() {
+        for passkey in [None, Some("test-passkey")] {
+            for suffix in ["-wal", "-shm"] {
+                let dir = tempfile::TempDir::new().unwrap();
+                let db_path = setup_test_db(dir.path());
+                crate::snapshot::create_snapshot(dir.path(), None, &crate::BackupConfig::default())
+                    .unwrap();
+                let index = load_index(&dir.path().join("backups/index.json")).unwrap();
+                std::fs::remove_file(&db_path).unwrap();
+                let sidecar_path = dir.path().join(format!("data.db{suffix}"));
+                std::fs::create_dir(&sidecar_path).unwrap();
+
+                let error =
+                    restore_to_point(dir.path(), &index.entries[0].id, passkey, None).unwrap_err();
+
+                match error {
+                    BackupError::RemoveDatabaseSidecar { path, source } => {
+                        assert_eq!(path, sidecar_path);
+                        assert_ne!(source.kind(), std::io::ErrorKind::NotFound);
+                    }
+                    other => panic!("expected a sidecar removal error, got {other:?}"),
+                }
+                assert!(!db_path.exists(), "restore must stop before replacement");
+            }
+        }
+    }
+
+    #[test]
+    fn restore_aborts_when_safety_checkpoint_is_blocked() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = setup_test_db(dir.path());
+        crate::snapshot::create_snapshot(dir.path(), None, &crate::BackupConfig::default())
+            .unwrap();
+        let index = load_index(&dir.path().join("backups/index.json")).unwrap();
+        let writer = rusqlite::Connection::open(&db_path).unwrap();
+        writer
+            .execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;")
+            .unwrap();
+        let reader = rusqlite::Connection::open(&db_path).unwrap();
+        reader.execute_batch("BEGIN;").unwrap();
+        assert_eq!(row_values(&reader), ["initial"]);
+        writer
+            .execute("INSERT INTO test (value) VALUES ('wal-only')", [])
+            .unwrap();
+
+        let error = restore_to_point(dir.path(), &index.entries[0].id, None, None).unwrap_err();
+
+        match error {
+            BackupError::PreRestoreCheckpointBusy {
+                path,
+                wal_frames,
+                checkpointed_frames,
+            } => {
+                assert_eq!(path, db_path);
+                assert!(wal_frames > checkpointed_frames);
+            }
+            other => panic!("expected a blocked safety checkpoint, got {other:?}"),
+        }
+        assert_eq!(row_values(&writer), ["initial", "wal-only"]);
+        assert!(
+            std::fs::metadata(dir.path().join("data.db-wal"))
+                .unwrap()
+                .len()
+                > 0
+        );
+        assert!(dir.path().join("data.db-shm").exists());
+        assert!(!dir.path().join("pre_restore").exists());
+        reader.execute_batch("ROLLBACK;").unwrap();
     }
 
     #[test]

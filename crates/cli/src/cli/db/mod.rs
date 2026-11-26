@@ -11,6 +11,7 @@ pub mod sql;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
+use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::unlock::KeySet;
 use anyhow::Result;
 use zeroize::Zeroizing;
@@ -59,7 +60,7 @@ fn resolve_context(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Db
         });
     }
 
-    let keys = validation::resolve_derived_key(&data_dir, passkey)?;
+    let keys = validation::resolve_derived_key(&OsCredentialStore, &data_dir, passkey)?;
 
     Ok(DbContext {
         data_dir,

@@ -3,6 +3,7 @@
 use std::io::{self, Write};
 use std::path::Path;
 
+use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::unlock::KeySet;
 use anyhow::{Context, Result, bail};
 use clap::CommandFactory;
@@ -558,6 +559,7 @@ fn resolve_archived_keys(
         None => return Ok(None),
     };
     Ok(Some(crate::validation::resolve_derived_key(
+        &OsCredentialStore,
         data_dir,
         Some(passkey),
     )?))

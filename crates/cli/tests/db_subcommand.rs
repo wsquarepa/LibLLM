@@ -1067,6 +1067,29 @@ fn askpass_supplies_the_passkey_without_a_terminal_prompt() {
 
 #[cfg(unix)]
 #[test]
+fn a_config_that_does_not_parse_only_skips_the_remembered_device() {
+    let dir = encrypted_dir_with_askpass_env();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "this is not toml = = =").expect("config is written");
+    let tools = common::temp_dir();
+    let askpass = common::askpass_script(tools.path(), "echo test-passkey");
+
+    let output = sql_with_askpass(dir.path(), &askpass);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("Warning:") && stderr.contains(&*config.to_string_lossy()),
+        "the warning names the config path: {stderr}"
+    );
+    assert!(
+        stderr.contains("remembered device was not consulted"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_given_passkey_outranks_askpass() {
     let dir = encrypted_dir_with_askpass_env();
     let tools = common::temp_dir();

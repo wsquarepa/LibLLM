@@ -9,7 +9,7 @@ use adamantine_app::data_dir::{DataDirState, classify};
 pub(crate) use adamantine_app::data_dir_validation::validate_before_lock as validate_data_dir_before_lock;
 pub use adamantine_app::data_dir_validation::{is_adamantine_data_dir, validate_data_dir};
 use adamantine_app::passkey_sources::{key_sources, obtain_passkey};
-use adamantine_app::remembered_device::{self, OsCredentialStore};
+use adamantine_app::remembered_device::{self, CredentialStore};
 use adamantine_app::unlock::{KeySet, derive_key_set};
 use adamantine_core::crypto;
 use anyhow::{Context, Result};
@@ -84,23 +84,28 @@ pub(crate) fn read_passkey(kind: PasskeyKind) -> Result<Zeroizing<String>> {
 /// The key set remembered for the encrypted directory `data_dir`, when the user enabled the
 /// remembered device for it (`[unlock] remember_device` in config.toml). Without that opt-in the
 /// credential store is never touched. The CLI only reads the remembered device. An entry that
-/// does not fit or is missing, or a store that cannot be reached, is reported on stderr and the
-/// next source is tried. Errors when config.toml cannot be loaded.
-fn remembered_keys(data_dir: &Path) -> Result<Option<KeySet>> {
-    if !matches!(classify(data_dir), Ok(DataDirState::Encrypted))
-        || !adamantine_config::load()?.unlock.remember_device
-    {
-        return Ok(None);
+/// does not fit or is missing, a store that cannot be reached, and a config.toml that cannot be
+/// loaded are each reported on stderr and the next source is tried, so a broken config never
+/// blocks a user who did not opt in.
+fn remembered_keys(store: &dyn CredentialStore, data_dir: &Path) -> Option<KeySet> {
+    if !matches!(classify(data_dir), Ok(DataDirState::Encrypted)) {
+        return None;
     }
-    Ok(
-        match remembered_device::unlock(&OsCredentialStore, data_dir) {
-            Ok((_database, keys)) => Some(keys),
-            Err(error) => {
-                eprintln!("Warning: {error}");
-                None
-            }
-        },
-    )
+    match adamantine_config::load() {
+        Ok(config) if !config.unlock.remember_device => return None,
+        Ok(_) => {}
+        Err(error) => {
+            eprintln!("Warning: {error}; the remembered device was not consulted");
+            return None;
+        }
+    }
+    match remembered_device::unlock(store, data_dir) {
+        Ok((_database, keys)) => Some(keys),
+        Err(error) => {
+            eprintln!("Warning: {error}");
+            None
+        }
+    }
 }
 
 fn derive_keys(data_dir: &Path, passkey: Zeroizing<String>) -> Result<KeySet> {
@@ -110,8 +115,11 @@ fn derive_keys(data_dir: &Path, passkey: Zeroizing<String>) -> Result<KeySet> {
 
 /// The keys from a source that needs no typing: the remembered device, then the askpass
 /// program. `None` when neither is available. Errors when askpass fails or derivation fails.
-pub(crate) fn automatic_keys(data_dir: &Path) -> Result<Option<KeySet>> {
-    if let Some(keys) = remembered_keys(data_dir)? {
+pub(crate) fn automatic_keys(
+    store: &dyn CredentialStore,
+    data_dir: &Path,
+) -> Result<Option<KeySet>> {
+    if let Some(keys) = remembered_keys(store, data_dir) {
         return Ok(Some(keys));
     }
     if !askpass_configured() {
@@ -124,15 +132,66 @@ pub(crate) fn automatic_keys(data_dir: &Path) -> Result<Option<KeySet>> {
 /// device's keys, else obtains a passkey (askpass, else a prompt on stderr). Errors when no
 /// passkey can be obtained, the salt cannot be loaded, or derivation fails.
 pub(crate) fn resolve_derived_key(
+    store: &dyn CredentialStore,
     data_dir: &Path,
     passkey: Option<Zeroizing<String>>,
 ) -> Result<KeySet> {
     let passkey = match passkey {
         Some(passkey) => passkey,
-        None => match remembered_keys(data_dir)? {
+        None => match remembered_keys(store, data_dir) {
             Some(keys) => return Ok(keys),
             None => read_passkey(PasskeyKind::Current)?,
         },
     };
     derive_keys(data_dir, passkey)
+}
+
+#[cfg(test)]
+mod tests {
+    use adamantine_app::data_dir::set_up_passkey;
+    use adamantine_app::remembered_device::InMemoryCredentialStore;
+    use adamantine_core::config::Config;
+
+    use super::*;
+
+    const PASSKEY: &str = "correct horse battery staple";
+
+    fn remembered_directory(store: &InMemoryCredentialStore) -> (tempfile::TempDir, KeySet) {
+        let dir = tempfile::tempdir().unwrap();
+        let (_database, keys) =
+            set_up_passkey(dir.path(), Zeroizing::new(PASSKEY.to_owned())).unwrap();
+        remembered_device::remember_directory(store, dir.path(), &keys).unwrap();
+        adamantine_config::set_data_dir(dir.path().to_path_buf()).unwrap();
+        (dir, keys)
+    }
+
+    #[test]
+    fn an_opted_in_directory_unlocks_from_the_injected_store_without_a_prompt() {
+        let store = InMemoryCredentialStore::new();
+        let (dir, keys) = remembered_directory(&store);
+        let mut config = Config::default();
+        config.unlock.remember_device = true;
+        adamantine_config::save(&config).unwrap();
+
+        let unlocked = resolve_derived_key(&store, dir.path(), None).unwrap();
+
+        assert_eq!(unlocked.to_bytes(), keys.to_bytes());
+    }
+
+    #[test]
+    fn a_config_that_does_not_load_skips_the_remembered_device_instead_of_failing() {
+        let store = InMemoryCredentialStore::new();
+        let (dir, _keys) = remembered_directory(&store);
+        std::fs::write(adamantine_config::config_path(), "not = = toml").unwrap();
+
+        assert!(remembered_keys(&store, dir.path()).is_none());
+    }
+
+    #[test]
+    fn a_directory_that_never_opted_in_does_not_consult_the_store() {
+        let store = InMemoryCredentialStore::new();
+        let (dir, _keys) = remembered_directory(&store);
+
+        assert!(remembered_keys(&store, dir.path()).is_none());
+    }
 }

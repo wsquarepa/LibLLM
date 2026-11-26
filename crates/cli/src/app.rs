@@ -2,6 +2,7 @@
 
 use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
 use adamantine_app::data_dir_migration::{self, MigrationOutcome};
+use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_core::character;
 use adamantine_core::preset;
@@ -639,8 +640,12 @@ fn resolve_session(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Re
     }
 
     let keys = match passkey {
-        Some(passkey) => Some(validation::resolve_derived_key(&data_dir, Some(passkey))?),
-        None if args.data.is_some() => validation::automatic_keys(&data_dir)?,
+        Some(passkey) => Some(validation::resolve_derived_key(
+            &OsCredentialStore,
+            &data_dir,
+            Some(passkey),
+        )?),
+        None if args.data.is_some() => validation::automatic_keys(&OsCredentialStore, &data_dir)?,
         None => None,
     };
     if let Some(keys) = keys {
@@ -712,6 +717,7 @@ fn resolve_recover_keys(
     }
     if let Some(passkey) = passkey {
         return Ok(Some(validation::resolve_derived_key(
+            &OsCredentialStore,
             data_dir,
             Some(passkey),
         )?));
@@ -726,7 +732,7 @@ fn resolve_recover_keys(
         }
         return Ok(None);
     }
-    if let Some(keys) = validation::automatic_keys(data_dir)? {
+    if let Some(keys) = validation::automatic_keys(&OsCredentialStore, data_dir)? {
         return Ok(Some(keys));
     }
     if !crate::interactive::is_interactive() {
@@ -740,6 +746,7 @@ fn resolve_recover_keys(
         anyhow::bail!("no passkey provided");
     }
     Ok(Some(validation::resolve_derived_key(
+        &OsCredentialStore,
         data_dir,
         Some(entered),
     )?))
@@ -753,7 +760,7 @@ fn resolve_edit_db(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Da
         return Ok(Database::open(&db_path, None)?);
     }
 
-    let keys = validation::resolve_derived_key(&data_dir, passkey)?;
+    let keys = validation::resolve_derived_key(&OsCredentialStore, &data_dir, passkey)?;
     Database::open(&db_path, Some(keys.db_key())).context("Wrong passkey (or corrupt database).")
 }
 

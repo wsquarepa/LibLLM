@@ -1,5 +1,6 @@
 //! `admc search <query>` — full-text search across every stored message.
 
+use adamantine_app::remembered_device::OsCredentialStore;
 use std::io::{self, IsTerminal, Write};
 
 use adamantine_storage::db::Database;
@@ -51,7 +52,7 @@ fn open_db(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Database> 
     let key = if args.no_encrypt {
         None
     } else {
-        let key = validation::resolve_derived_key(&data_dir, passkey)?;
+        let key = validation::resolve_derived_key(&OsCredentialStore, &data_dir, passkey)?;
         Some(key)
     };
 

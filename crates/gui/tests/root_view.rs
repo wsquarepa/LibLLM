@@ -14,7 +14,9 @@ use adamantine_app::data_dir::{
     DEV_CHANNEL, DataDirState, Database, set_up_passkey, set_up_plaintext,
 };
 use adamantine_app::probes::ConnectionReport;
-use adamantine_app::remembered_device::{self, CredentialStore, InMemoryCredentialStore};
+use adamantine_app::remembered_device::{
+    self, CredentialStore, CredentialStoreError, InMemoryCredentialStore,
+};
 use adamantine_app::sessions_store::{self, SessionSummary};
 use adamantine_app::settings::Environment;
 use adamantine_app::update_check::{NewerRelease, REPO, UpdateCheck};
@@ -68,14 +70,14 @@ use adamantine_gui::startup::{APP_ID, WINDOW_TITLE, init, open_main_window, wind
 use adamantine_gui::update_notice::{DISMISS_SELECTOR, NOTICE_SELECTOR, OPEN_RELEASE_SELECTOR};
 use adamantine_protocol::client::ApiClient;
 use gpui::{
-    Bounds, Entity, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, WindowHandle, point, px, size,
+    Bounds, Entity, Global, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, WindowHandle, point, px, size,
 };
 use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, MouseDownEvent, MouseUpEvent};
 use gpui_component::command::CommandState;
 use gpui_component::{Root, Theme, ThemeMode as ToolkitThemeMode, WindowExt as _};
 use serde_json::json;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -83,6 +85,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::Notify;
 use wiremock::matchers::{body_partial_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+use zeroize::Zeroizing;
 
 /// Points the config crate at a fresh data directory for this test's thread, so the view writes
 /// its settings there and never into the real one.
@@ -181,6 +184,12 @@ fn open_app_in(
     )
 }
 
+/// Marks a test context whose GUI is initialised: `init` registers key bindings, so running it
+/// again for a relaunched window would make one key press act twice.
+struct GuiInitialised;
+
+impl Global for GuiInitialised {}
+
 fn open_app_configured(
     cx: &mut TestAppContext,
     config: Config,
@@ -191,7 +200,10 @@ fn open_app_configured(
     store: Option<Arc<dyn CredentialStore>>,
 ) -> (WindowHandle<Root>, Entity<AppView>) {
     cx.update(|cx| {
-        init(cx).expect("GUI initialises");
+        if !cx.has_global::<GuiInitialised>() {
+            init(cx).expect("GUI initialises");
+            cx.set_global(GuiInitialised);
+        }
         set_askpass_program(cx, askpass);
         if let Some(store) = store {
             set_credential_store(cx, store);
@@ -5764,33 +5776,12 @@ async fn slash_quit_closes_the_window_and_saves_the_settings(cx: &mut TestAppCon
     assert!(saved_config().window.sidebar_collapsed);
 }
 
-const NEW_PASSKEY: &str = "anentirelydifferentpasskey";
+const NEW_PASSKEY: &str = "an entirely different passkey";
 
 fn unlock_with_typed_passkey(view: &Entity<AppView>, visual: &mut VisualTestContext, typed: &str) {
     visual.simulate_input(typed);
     visual.simulate_keystrokes("enter");
     wait_until(visual, |visual| is_idle(view, visual));
-}
-
-#[cfg(unix)]
-fn relaunch_with_askpass(
-    cx: &mut TestAppContext,
-    tools: &TempDir,
-    name: &str,
-    answer: &str,
-) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
-    use std::os::unix::fs::PermissionsExt;
-
-    let program = tools.path().join(name);
-    std::fs::write(&program, format!("#!/bin/sh\necho '{answer}'\n"))
-        .expect("askpass script is written");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-        .expect("askpass script is executable");
-    let startup = launch::acquire(&Target::explicit(adamantine_config::data_dir()));
-    let (window, view) = open_app_with_askpass(cx, saved_config(), startup, Some(program));
-    let visual = VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    (window, view, visual)
 }
 
 fn passkey_form(
@@ -5849,7 +5840,6 @@ fn submit_passkey_dialog(view: &Entity<AppView>, visual: &mut VisualTestContext)
 }
 
 #[gpui::test]
-#[cfg(unix)]
 async fn changing_the_passkey_from_the_dialog_is_what_the_next_launch_asks_for(
     cx: &mut TestAppContext,
 ) {
@@ -5868,17 +5858,15 @@ async fn changing_the_passkey_from_the_dialog_is_what_the_next_launch_asks_for(
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
     close_app(window, view, visual, cx);
 
-    let tools = tempfile::tempdir().expect("askpass dir");
-    let (window, view, mut visual) = relaunch_with_askpass(cx, &tools, "old", PASSKEY);
-    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    let (view, mut visual) = relaunch(cx);
+    assert!(rendered(&mut visual, UNLOCK_SELECTOR).is_some());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     assert_eq!(
         unlock_error(&view, &visual).as_deref(),
-        Some("Askpass passkey was wrong"),
+        Some(WRONG_PASSKEY_MESSAGE),
         "the old passkey is refused"
     );
-    close_app(window, view, visual, cx);
-
-    let (_window, view, mut visual) = relaunch_with_askpass(cx, &tools, "new", NEW_PASSKEY);
+    unlock_with_typed_passkey(&view, &mut visual, NEW_PASSKEY);
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
 }
@@ -5942,7 +5930,7 @@ async fn a_wrong_current_passkey_or_mismatched_confirmation_is_refused_in_the_di
     submit_passkey_dialog(&view, &mut visual);
     assert_eq!(
         passkey_dialog_error(&view, &visual).as_deref(),
-        Some("the current passkey is wrong")
+        Some("The current passkey is wrong")
     );
     assert!(dialog_open(&mut visual), "the dialog stays open");
     assert!(rendered(&mut visual, PASSKEY_DIALOG_ERROR_SELECTOR).is_some());
@@ -6157,4 +6145,82 @@ async fn escape_closes_the_palette_without_running_anything(cx: &mut TestAppCont
     assert!(view.read_with(&visual, |view, _| view.palette().is_none()));
     assert_eq!(open_id(&view, &visual), Some(id));
     assert_eq!(chat_note(&view, &visual), None);
+}
+
+/// A credential store that is never reachable and counts how often it is asked.
+#[derive(Debug, Default)]
+struct UnreachableStore {
+    calls: AtomicUsize,
+}
+
+impl UnreachableStore {
+    fn refuse<T>(&self) -> Result<T, CredentialStoreError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Err(CredentialStoreError {
+            message: "the keychain is locked".to_owned(),
+        })
+    }
+}
+
+impl CredentialStore for UnreachableStore {
+    fn get(&self, _account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, CredentialStoreError> {
+        self.refuse()
+    }
+
+    fn set(&self, _account: &str, _secret: &[u8]) -> Result<(), CredentialStoreError> {
+        self.refuse()
+    }
+
+    fn delete(&self, _account: &str) -> Result<(), CredentialStoreError> {
+        self.refuse()
+    }
+}
+
+#[gpui::test]
+async fn changing_the_passkey_without_a_remembered_device_never_asks_the_credential_store(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let store = Arc::new(UnreachableStore::default());
+    let (window, view) = open_app_configured(
+        cx,
+        Config::default(),
+        encrypted_dir_startup(),
+        dev_update_check(),
+        None,
+        Environment::default(),
+        Some(store.clone()),
+    );
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    assert!(showing_layout(&view, &visual));
+
+    fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+    submit_passkey_dialog(&view, &mut visual);
+
+    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    let notice = view.read_with(&visual, |view, _| view.device_notice().cloned());
+    assert!(
+        notice.is_some_and(|notice| !notice.failed && notice.text.contains("passkey is changed")),
+        "the change is reported without a warning"
+    );
+    assert_eq!(store.calls.load(Ordering::SeqCst), 0);
+}
+
+#[gpui::test]
+async fn an_unlock_event_that_arrives_while_an_attempt_runs_is_ignored(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
+    let screen = unlock_screen(&view, &visual);
+
+    visual.simulate_input(PASSKEY);
+    screen.update(&mut visual, |_, cx| {
+        cx.emit(ScreenEvent::Unlock);
+        cx.emit(ScreenEvent::Unlock);
+    });
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+
+    assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
+    assert_eq!(rendered(&mut visual, UNLOCK_SELECTOR), None);
 }

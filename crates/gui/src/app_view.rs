@@ -1050,6 +1050,9 @@ impl AppView {
         let Some(path) = self.data_dir().map(Path::to_path_buf) else {
             return;
         };
+        if screen.read(cx).is_busy() {
+            return;
+        }
         let store = credential_store(cx).filter(|_| screen.read(cx).remember());
         let passkey = screen.update(cx, |screen, cx| screen.take_passkey(window, cx));
         let work = tokio_bridge::spawn_blocking(cx, move || {
@@ -1410,7 +1413,7 @@ impl AppView {
             });
             return;
         };
-        let store = credential_store(cx);
+        let store = credential_store(cx).filter(|_| self.remember_device);
         let work = tokio_bridge::spawn_blocking(cx, move || {
             let outcome = passkey_change::verify_current_passkey(&path, &keys, current_passkey)
                 .and_then(|()| {
@@ -1496,17 +1499,14 @@ impl AppView {
             match remembered_device::set_enabled(false) {
                 Ok(()) => self.remember_device = false,
                 Err(error) => problems.push(format!(
-                    "the remembered device could not be switched off in config.toml: {error}"
+                    "The remembered device could not be switched off in config.toml: {error}"
                 )),
             }
         }
         if problems.is_empty() {
             DeviceNotice::info("The passkey is changed. Use the new one to unlock next time.")
         } else {
-            DeviceNotice::failure(format!(
-                "The passkey is changed, but {}",
-                problems.join("; ")
-            ))
+            DeviceNotice::failure(format!("The passkey is changed. {}", problems.join(". ")))
         }
     }
 

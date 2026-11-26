@@ -13,6 +13,7 @@ doc = false
 
 [dependencies]
 adamantine-app.workspace = true
+adamantine-config.workspace = true
 adamantine-core.workspace = true
 adamantine-protocol.workspace = true
 gpui-component.workspace = true
@@ -21,14 +22,17 @@ gpui-pre-platform.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-pre-platform = { workspace = true, features = ["wayland", "x11"] }
 
 [dev-dependencies]
+adamantine-config = { workspace = true, features = ["test-support"] }
 adamantine-core = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 gpui-pre = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
 wiremock.workspace = true
 
 [lints]

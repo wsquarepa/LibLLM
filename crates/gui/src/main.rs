@@ -4,9 +4,41 @@ use std::cell::Cell;
 use std::process::ExitCode;
 use std::rc::Rc;
 
+use adamantine_core::config::Config;
 use adamantine_gui::startup;
+use tracing_subscriber::EnvFilter;
+
+const LOG_FILTER_ENV: &str = "ADAMANTINE_LOG";
+const DEFAULT_LOG_FILTER: &str = "info";
+
+fn init_tracing() -> Result<(), String> {
+    let directive = std::env::var(LOG_FILTER_ENV).unwrap_or_else(|_| DEFAULT_LOG_FILTER.to_owned());
+    let filter = EnvFilter::try_new(&directive)
+        .map_err(|error| format!("invalid {LOG_FILTER_ENV} filter {directive:?}: {error}"))?;
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init()
+        .map_err(|error| format!("failed to initialise logging: {error}"))
+}
+
+fn load_config() -> Result<Config, String> {
+    adamantine_config::ensure_dirs().map_err(|error| error.to_string())?;
+    adamantine_config::load().map_err(|error| error.to_string())
+}
 
 fn main() -> ExitCode {
+    if let Err(error) = init_tracing() {
+        eprintln!("adamantine: {error}");
+        return ExitCode::FAILURE;
+    }
+    let config = match load_config() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("adamantine: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let failed = Rc::new(Cell::new(false));
     let launch_failed = Rc::clone(&failed);
     gpui_platform::application().run(move |cx| {
@@ -16,7 +48,7 @@ fn main() -> ExitCode {
             cx.quit();
             return;
         }
-        if let Err(error) = startup::open_main_window(cx) {
+        if let Err(error) = startup::open_main_window(cx, config) {
             eprintln!("adamantine: failed to open the main window: {error:#}");
             launch_failed.set(true);
             cx.quit();

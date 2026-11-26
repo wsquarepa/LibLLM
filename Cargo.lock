@@ -222,15 +222,18 @@ name = "adamantine-gui"
 version = "3.1.5"
 dependencies = [
  "adamantine-app",
+ "adamantine-config",
  "adamantine-core",
  "adamantine-protocol",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "wiremock",
 ]
 

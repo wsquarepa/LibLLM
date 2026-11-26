@@ -1,9 +1,13 @@
 //! Process-level setup shared by the `adamantine` binary and the headless view tests.
 
-use gpui::{App, AppContext, TitlebarOptions, WindowHandle, WindowOptions};
+use adamantine_core::config::{Config, WindowConfig};
+use gpui::{
+    App, AppContext, Bounds, Pixels, Point, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions, point, px, size,
+};
 use gpui_component::Root;
 
-use crate::app_view::AppView;
+use crate::app_view::{self, AppView};
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 pub const WINDOW_TITLE: &str = "Adamantine Chat";
@@ -11,8 +15,39 @@ pub const WINDOW_TITLE: &str = "Adamantine Chat";
 /// Sets the Wayland `app_id` and the X11 window class.
 pub const APP_ID: &str = "dev.wsquarepa.Adamantine";
 
-pub fn window_options() -> WindowOptions {
+pub const MIN_WINDOW_WIDTH: f32 = 640.0;
+pub const MIN_WINDOW_HEIGHT: f32 = 400.0;
+
+/// The saved position, if it still lies on a connected display. A window restored to a monitor
+/// that is gone would be unreachable.
+fn restorable_origin(window: &WindowConfig, displays: &[Bounds<Pixels>]) -> Option<Point<Pixels>> {
+    let origin = point(px(window.x?), px(window.y?));
+    let finite = window.x?.is_finite() && window.y?.is_finite();
+    (finite && displays.iter().any(|display| display.contains(&origin))).then_some(origin)
+}
+
+/// Window options that restore the saved size and, when it is still valid, the saved position.
+/// A size below the minimum (or not a number) falls back to the minimum.
+pub fn window_options(window: &WindowConfig, cx: &App) -> WindowOptions {
+    let window_size = size(
+        px(window.width.max(MIN_WINDOW_WIDTH)),
+        px(window.height.max(MIN_WINDOW_HEIGHT)),
+    );
+    let displays: Vec<_> = cx
+        .displays()
+        .iter()
+        .map(|display| display.bounds())
+        .collect();
+    let bounds = match restorable_origin(window, &displays) {
+        Some(origin) => Bounds {
+            origin,
+            size: window_size,
+        },
+        None => Bounds::centered(None, window_size, cx),
+    };
     WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
         titlebar: Some(TitlebarOptions {
             title: Some(WINDOW_TITLE.into()),
             ..Default::default()
@@ -22,17 +57,64 @@ pub fn window_options() -> WindowOptions {
     }
 }
 
-/// Initialises the component toolkit and the tokio bridge. Call once before opening a window.
+/// Initialises the component toolkit, the key bindings and the tokio bridge. Call once before
+/// opening a window.
 pub fn init(cx: &mut App) -> Result<(), TokioBridgeError> {
     gpui_component::init(cx);
+    app_view::bind_keys(cx);
     tokio_bridge::init(cx)
 }
 
-/// Opens the main window. The toolkit requires its `Root` as the window's root view; the app's own
-/// view is the `Root`'s content.
-pub fn open_main_window(cx: &mut App) -> gpui::Result<WindowHandle<Root>> {
-    cx.open_window(window_options(), |window, cx| {
-        let view = cx.new(|_| AppView::new());
+/// Opens the main window for `config`. The toolkit requires its `Root` as the window's root
+/// view; the app's own view is the `Root`'s content.
+pub fn open_main_window(cx: &mut App, config: Config) -> gpui::Result<WindowHandle<Root>> {
+    let options = window_options(&config.window, cx);
+    cx.open_window(options, |window, cx| {
+        let view = cx.new(|cx| AppView::new(config, window, cx));
         cx.new(|cx| Root::new(view, window, cx))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn display() -> Bounds<Pixels> {
+        Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)))
+    }
+
+    fn at(x: Option<f32>, y: Option<f32>) -> WindowConfig {
+        WindowConfig {
+            x,
+            y,
+            ..WindowConfig::default()
+        }
+    }
+
+    #[test]
+    fn saved_origin_on_a_display_is_restored() {
+        let origin = restorable_origin(&at(Some(100.0), Some(50.0)), &[display()]);
+        assert_eq!(origin, Some(point(px(100.), px(50.))));
+    }
+
+    #[test]
+    fn saved_origin_off_every_display_is_dropped() {
+        assert_eq!(
+            restorable_origin(&at(Some(4000.0), Some(50.0)), &[display()]),
+            None
+        );
+        assert_eq!(
+            restorable_origin(&at(Some(-5.0), Some(50.0)), &[display()]),
+            None
+        );
+    }
+
+    #[test]
+    fn missing_or_non_finite_origin_is_dropped() {
+        assert_eq!(restorable_origin(&at(None, Some(50.0)), &[display()]), None);
+        assert_eq!(
+            restorable_origin(&at(Some(f32::NAN), Some(50.0)), &[display()]),
+            None
+        );
+    }
 }

@@ -1,17 +1,52 @@
 //! Seam 3: the GUI root view under GPUI's headless test context, against a mocked completions
 //! server. Proves a tokio-based future from the application crate runs under the GUI's runtime
 //! integration and that the view state reflects its result.
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers: a failed setup step should panic at its call site"
+)]
 
-use adamantine_core::config::Auth;
-use adamantine_gui::app_view::{AppView, BackendState, ModelStatus};
+use adamantine_core::config::{Auth, Config};
+use adamantine_gui::app_view::{
+    AppView, BackendState, ModelStatus, TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS,
+    ToggleInspector, ToggleSidebar,
+};
 use adamantine_gui::startup::{APP_ID, WINDOW_TITLE, init, open_main_window, window_options};
 use adamantine_protocol::client::ApiClient;
-use gpui::TestAppContext;
+use gpui::{
+    Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle, point, px,
+    size,
+};
 use gpui_component::Root;
 use serde_json::json;
+use tempfile::TempDir;
 use tokio::runtime::Runtime;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// Points the config crate at a fresh data directory for this test's thread, so the view writes
+/// its settings there and never into the real one.
+fn isolated_data_dir() -> TempDir {
+    let dir = tempfile::tempdir().expect("temp data dir");
+    adamantine_config::set_data_dir(dir.path().to_path_buf()).expect("data dir override is set");
+    dir
+}
+
+fn open_app(cx: &mut TestAppContext, config: Config) -> (WindowHandle<Root>, Entity<AppView>) {
+    cx.update(|cx| init(cx).expect("GUI initialises"));
+    let window = cx
+        .update(|cx| open_main_window(cx, config))
+        .expect("main window opens");
+    let view = window
+        .read_with(cx, |root: &Root, _| {
+            root.view()
+                .clone()
+                .downcast::<AppView>()
+                .expect("root hosts the app view")
+        })
+        .expect("window is open");
+    (window, view)
+}
 
 const MOCK_MODEL: &str = "mock-model";
 const MOCK_CONTEXT_SIZE: usize = 4096;
@@ -46,16 +81,8 @@ async fn root_view_reflects_mocked_backend(cx: &mut TestAppContext) {
     let client = ApiClient::new(&format!("{}/v1", server.uri()), false, Auth::None);
     cx.executor().allow_parking();
 
-    cx.update(|cx| init(cx).expect("GUI initialises"));
-    let window = cx.update(open_main_window).expect("main window opens");
-    let view = window
-        .read_with(cx, |root: &Root, _| {
-            root.view()
-                .clone()
-                .downcast::<AppView>()
-                .expect("root hosts the app view")
-        })
-        .expect("window is open");
+    let _data_dir = isolated_data_dir();
+    let (_window, view) = open_app(cx, Config::default());
     assert_eq!(
         view.read_with(cx, |view, _| view.backend().clone()),
         BackendState::default()
@@ -76,16 +103,8 @@ async fn root_view_reports_unreachable_backend(cx: &mut TestAppContext) {
     let client = ApiClient::new(&format!("{}/v1", server.uri()), false, Auth::None);
     cx.executor().allow_parking();
 
-    cx.update(|cx| init(cx).expect("GUI initialises"));
-    let window = cx.update(open_main_window).expect("main window opens");
-    let view = window
-        .read_with(cx, |root: &Root, _| {
-            root.view()
-                .clone()
-                .downcast::<AppView>()
-                .expect("root hosts the app view")
-        })
-        .expect("window is open");
+    let _data_dir = isolated_data_dir();
+    let (_window, view) = open_app(cx, Config::default());
 
     view.update(cx, |view, cx| view.probe_backend(client, cx))
         .await;
@@ -99,12 +118,116 @@ async fn root_view_reports_unreachable_backend(cx: &mut TestAppContext) {
     assert_eq!(backend.context_size, None);
 }
 
-#[test]
-fn window_declares_title_and_app_id() {
-    let options = window_options();
+#[gpui::test]
+fn window_declares_title_and_app_id(cx: &mut TestAppContext) {
+    let options = cx.update(|cx| window_options(&Config::default().window, cx));
     assert_eq!(options.app_id.as_deref(), Some(APP_ID));
     assert_eq!(APP_ID, "dev.wsquarepa.Adamantine");
     let title = options.titlebar.and_then(|titlebar| titlebar.title);
     assert_eq!(title.as_deref(), Some(WINDOW_TITLE));
     assert_eq!(WINDOW_TITLE, "Adamantine Chat");
+}
+
+fn saved_config() -> Config {
+    adamantine_config::load().expect("saved config loads")
+}
+
+#[gpui::test]
+async fn collapsing_the_sidebar_changes_view_state_and_is_saved(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, view) = open_app(cx, Config::default());
+    assert!(!view.read_with(cx, |view, _| view.sidebar_collapsed()));
+
+    cx.dispatch_action(window.into(), ToggleSidebar);
+
+    assert!(view.read_with(cx, |view, _| view.sidebar_collapsed()));
+    assert!(!view.read_with(cx, |view, _| view.inspector_collapsed()));
+    let saved = saved_config().window;
+    assert!(saved.sidebar_collapsed);
+    assert!(!saved.inspector_collapsed);
+
+    cx.dispatch_action(window.into(), ToggleSidebar);
+
+    assert!(!view.read_with(cx, |view, _| view.sidebar_collapsed()));
+    assert!(!saved_config().window.sidebar_collapsed);
+}
+
+#[gpui::test]
+async fn collapsing_the_inspector_changes_view_state_and_is_saved(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, view) = open_app(cx, Config::default());
+
+    cx.dispatch_action(window.into(), ToggleInspector);
+
+    assert!(view.read_with(cx, |view, _| view.inspector_collapsed()));
+    assert!(!view.read_with(cx, |view, _| view.sidebar_collapsed()));
+    let saved = saved_config().window;
+    assert!(saved.inspector_collapsed);
+    assert!(!saved.sidebar_collapsed);
+}
+
+#[gpui::test]
+async fn pane_toggles_are_bound_to_keys(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, view) = open_app(cx, Config::default());
+
+    cx.simulate_keystrokes(window.into(), TOGGLE_SIDEBAR_KEYS);
+    assert!(view.read_with(cx, |view, _| view.sidebar_collapsed()));
+
+    cx.simulate_keystrokes(window.into(), TOGGLE_INSPECTOR_KEYS);
+    assert!(view.read_with(cx, |view, _| view.inspector_collapsed()));
+}
+
+#[gpui::test]
+async fn saved_collapsed_panes_are_restored_on_launch(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.window.sidebar_collapsed = true;
+    config.window.inspector_collapsed = true;
+
+    let (_window, view) = open_app(cx, config);
+
+    assert!(view.read_with(cx, |view, _| view.sidebar_collapsed()));
+    assert!(view.read_with(cx, |view, _| view.inspector_collapsed()));
+}
+
+#[gpui::test]
+async fn resizing_the_window_saves_the_geometry_once_it_settles(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, _view) = open_app(cx, Config::default());
+
+    cx.simulate_window_resize(window.into(), size(px(1000.), px(700.)));
+    cx.simulate_window_resize(window.into(), size(px(1100.), px(720.)));
+    assert!(
+        !adamantine_config::config_path().exists(),
+        "geometry is written after the debounce, not on every resize"
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+
+    let saved = saved_config().window;
+    assert_eq!((saved.width, saved.height), (1100.0, 720.0));
+}
+
+#[gpui::test]
+async fn dragging_a_divider_saves_the_pane_width(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, _view) = open_app(cx, Config::default());
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    let divider = point(px(260.), px(300.));
+
+    cx.simulate_mouse_down(divider, MouseButton::Left, Modifiers::none());
+    for x in [270., 300., 330.] {
+        cx.simulate_mouse_move(point(px(x), px(300.)), MouseButton::Left, Modifiers::none());
+    }
+    cx.simulate_mouse_up(
+        point(px(330.), px(300.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+
+    assert_eq!(saved_config().window.sidebar_width, 330.0);
 }

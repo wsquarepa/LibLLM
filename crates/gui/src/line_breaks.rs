@@ -204,7 +204,7 @@ fn ends_a_paragraph_line(line: &str) -> bool {
         && !is_setext_underline(trimmed)
         && !is_table_row(trimmed)
         && !line.ends_with(HARD_BREAK)
-        && trailing_backslashes % 2 == 0
+        && trailing_backslashes.is_multiple_of(2)
 }
 
 #[cfg(test)]

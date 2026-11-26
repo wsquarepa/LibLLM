@@ -55,24 +55,32 @@ fn import_rejects_schema_version_mismatch() {
 }
 
 /// Rewinds the unencrypted database at `db_path` to schema v11, as a 3.x build left it.
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper fails the test when its fixture cannot be built"
+)]
 fn rewind_to_schema_v11(db_path: &std::path::Path) {
     drop(Database::open(db_path, None).expect("database is created"));
     rusqlite::Connection::open(db_path)
-        .unwrap()
+        .expect("database opens")
         .execute_batch(
             "DELETE FROM schema_version WHERE version = 12; \
              ALTER TABLE sessions DROP COLUMN custom_name;",
         )
-        .unwrap();
+        .expect("schema is rewound to v11");
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper fails the test when the database cannot be read"
+)]
 fn schema_version(db_path: &std::path::Path) -> i64 {
     rusqlite::Connection::open(db_path)
-        .unwrap()
+        .expect("database opens")
         .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
             row.get(0)
         })
-        .unwrap()
+        .expect("schema version is readable")
 }
 
 #[test]

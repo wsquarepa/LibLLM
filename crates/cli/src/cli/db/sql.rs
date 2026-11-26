@@ -1,4 +1,4 @@
-//! `admc db sql <query>` — one-shot SQL runner.
+//! `admc db sql <query>`: one-shot SQL runner.
 
 use std::io::{self, Write};
 

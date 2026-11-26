@@ -1,4 +1,4 @@
-//! `admc db dump <path>` — write a decrypted SQLite database to the given path.
+//! `admc db dump <path>`: write a decrypted SQLite database to the given path.
 
 use std::path::Path;
 

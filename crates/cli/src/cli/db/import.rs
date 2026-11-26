@@ -1,4 +1,4 @@
-//! `admc db import <path>` — replace the encrypted database with the
+//! `admc db import <path>`: replace the encrypted database with the
 //! contents of a plaintext SQLite file at the given path. Always backs up first;
 //! aborts on schema-version mismatch.
 

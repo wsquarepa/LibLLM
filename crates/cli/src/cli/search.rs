@@ -1,4 +1,4 @@
-//! `admc search <query>` — full-text search across every stored message.
+//! `admc search <query>`: full-text search across every stored message.
 
 use adamantine_app::remembered_device::OsCredentialStore;
 use std::io::{self, IsTerminal, Write};

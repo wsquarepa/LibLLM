@@ -1,4 +1,4 @@
-//! `admc db shell` — interactive SQL REPL.
+//! `admc db shell`: interactive SQL REPL.
 //!
 //! Uses rustyline for line editing, history, and Ctrl+R reverse search on a
 //! TTY. On non-TTY stdin, rustyline transparently falls back to a line-buffered

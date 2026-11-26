@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use adamantine_app::askpass::{self, ARCHIVED_PASSKEY_PROMPT, PASSKEY_PROMPT};
+use adamantine_app::data_dir::{DataDirState, classify};
 pub(crate) use adamantine_app::data_dir_validation::validate_before_lock as validate_data_dir_before_lock;
 pub use adamantine_app::data_dir_validation::{is_adamantine_data_dir, validate_data_dir};
 use adamantine_app::passkey_sources::{key_sources, obtain_passkey};
+use adamantine_app::remembered_device::{self, OsCredentialStore};
 use adamantine_app::unlock::{KeySet, derive_key_set};
 use adamantine_core::crypto;
 use anyhow::{Context, Result};
@@ -78,17 +80,52 @@ pub(crate) fn read_passkey(kind: PasskeyKind) -> Result<Zeroizing<String>> {
     )?))
 }
 
-/// Consumes a supplied passkey or obtains one (askpass, else a prompt on stderr), then derives
-/// both data-directory keys. Errors when no passkey can be obtained, the salt cannot be loaded,
-/// or derivation fails.
+/// The key set remembered for the encrypted directory `data_dir`, when one was and it opens the
+/// database. The CLI only reads the remembered device. An entry that does not fit, or a store
+/// that cannot be reached, is reported on stderr and the next source is tried.
+fn remembered_keys(data_dir: &Path) -> Option<KeySet> {
+    if !matches!(classify(data_dir), Ok(DataDirState::Encrypted)) {
+        return None;
+    }
+    match remembered_device::unlock(&OsCredentialStore, data_dir) {
+        Ok(unlocked) => unlocked.map(|(_database, keys)| keys),
+        Err(error) => {
+            eprintln!("Warning: {error}");
+            None
+        }
+    }
+}
+
+fn derive_keys(data_dir: &Path, passkey: Zeroizing<String>) -> Result<KeySet> {
+    let salt = crypto::load_or_create_salt(&data_dir.join(".salt"))?;
+    Ok(derive_key_set(passkey, &salt)?)
+}
+
+/// The keys from a source that needs no typing: the remembered device, then the askpass
+/// program. `None` when neither is available. Errors when askpass fails or derivation fails.
+pub(crate) fn automatic_keys(data_dir: &Path) -> Result<Option<KeySet>> {
+    if let Some(keys) = remembered_keys(data_dir) {
+        return Ok(Some(keys));
+    }
+    if !askpass_configured() {
+        return Ok(None);
+    }
+    derive_keys(data_dir, read_passkey(PasskeyKind::Current)?).map(Some)
+}
+
+/// Derives both data-directory keys from a supplied passkey; without one, takes the remembered
+/// device's keys, else obtains a passkey (askpass, else a prompt on stderr). Errors when no
+/// passkey can be obtained, the salt cannot be loaded, or derivation fails.
 pub(crate) fn resolve_derived_key(
     data_dir: &Path,
     passkey: Option<Zeroizing<String>>,
 ) -> Result<KeySet> {
     let passkey = match passkey {
         Some(passkey) => passkey,
-        None => read_passkey(PasskeyKind::Current)?,
+        None => match remembered_keys(data_dir) {
+            Some(keys) => return Ok(keys),
+            None => read_passkey(PasskeyKind::Current)?,
+        },
     };
-    let salt = crypto::load_or_create_salt(&data_dir.join(".salt"))?;
-    Ok(derive_key_set(passkey, &salt)?)
+    derive_keys(data_dir, passkey)
 }

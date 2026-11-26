@@ -638,14 +638,12 @@ fn resolve_session(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Re
         ));
     }
 
-    let passkey = match passkey {
-        None if args.data.is_some() && validation::askpass_configured() => {
-            Some(validation::read_passkey(validation::PasskeyKind::Current)?)
-        }
-        given => given,
+    let keys = match passkey {
+        Some(passkey) => Some(validation::resolve_derived_key(&data_dir, Some(passkey))?),
+        None if args.data.is_some() => validation::automatic_keys(&data_dir)?,
+        None => None,
     };
-    if let Some(passkey) = passkey {
-        let keys = validation::resolve_derived_key(&data_dir, Some(passkey))?;
+    if let Some(keys) = keys {
         let db = Database::open(&db_path, Some(keys.db_key()))
             .context("Wrong passkey (or corrupt database).")?;
         db.ensure_builtin_prompts()?;
@@ -728,8 +726,8 @@ fn resolve_recover_keys(
         }
         return Ok(None);
     }
-    if validation::askpass_configured() {
-        return Ok(Some(validation::resolve_derived_key(data_dir, None)?));
+    if let Some(keys) = validation::automatic_keys(data_dir)? {
+        return Ok(Some(keys));
     }
     if !crate::interactive::is_interactive() {
         anyhow::bail!(

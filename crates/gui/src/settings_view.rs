@@ -38,6 +38,7 @@ pub const TEST_CONNECTION_SELECTOR: &str = "settings-test-connection";
 pub const CONNECTION_RESULT_SELECTOR: &str = "settings-connection-result";
 pub const SWITCH_AUTH_DIALOG_SELECTOR: &str = "settings-switch-auth-dialog";
 pub const TLS_SELECTOR: &str = "settings-tls-skip-verify";
+pub const FORGET_DEVICE_SELECTOR: &str = "settings-forget-device";
 
 const AUTH_KINDS: [AuthKind; 5] = [
     AuthKind::None,
@@ -229,6 +230,7 @@ pub enum SettingsEvent {
     Change(SettingChange),
     ThemeMode(ThemeMode),
     TestConnection,
+    ForgetThisDevice,
     Close,
 }
 
@@ -265,6 +267,7 @@ pub struct SettingsView {
     error: Option<SharedString>,
     test: ConnectionTest,
     pending_auth_switch: Option<String>,
+    device_remembered: bool,
     focus_handle: FocusHandle,
 }
 
@@ -300,8 +303,20 @@ impl SettingsView {
             error: None,
             test: ConnectionTest::Idle,
             pending_auth_switch: None,
+            device_remembered: false,
             focus_handle: cx.focus_handle(),
         }
+    }
+
+    /// Whether the open directory has a remembered device, which is when "Forget this device" is
+    /// offered.
+    pub fn set_device_remembered(&mut self, remembered: bool, cx: &mut Context<Self>) {
+        self.device_remembered = remembered;
+        cx.notify();
+    }
+
+    pub fn device_remembered(&self) -> bool {
+        self.device_remembered
     }
 
     pub fn connection_test(&self) -> &ConnectionTest {
@@ -567,6 +582,24 @@ impl Render for SettingsView {
                     .child(message)
             }));
 
+        let device = self.device_remembered.then(|| {
+            section("This device", None, cx)
+                .child(div().text_xs().child(
+                    "The passkey is not needed to unlock here. Forgetting asks for it again next time.",
+                ))
+                .child(
+                    div()
+                        .debug_selector(|| FORGET_DEVICE_SELECTOR.to_owned())
+                        .child(
+                            Button::new("forget-device")
+                                .label("Forget this device")
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(SettingsEvent::ForgetThisDevice);
+                                })),
+                        ),
+                )
+        });
+
         let errors = self
             .error
             .clone()
@@ -596,7 +629,8 @@ impl Render for SettingsView {
                 .child(connection)
                 .child(auth)
                 .child(test)
-                .child(self.render_theme_modes(cx)),
+                .child(self.render_theme_modes(cx))
+                .children(device),
         )
     }
 }

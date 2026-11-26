@@ -1015,6 +1015,12 @@ impl AppView {
             };
             this.update(cx, |view, cx| {
                 view.device_notice = Some(view.finish_forgetting(outcome));
+                let remembered = view.remember_device;
+                if let Some(settings) = &view.settings_view {
+                    settings.update(cx, |settings, cx| {
+                        settings.set_device_remembered(remembered, cx)
+                    });
+                }
                 cx.notify();
             })
             .ok();
@@ -1264,6 +1270,8 @@ impl AppView {
         ));
         let focus = view.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
+        let remembered = self.remember_device;
+        view.update(cx, |view, cx| view.set_device_remembered(remembered, cx));
         self.settings_view = Some(view);
         self.publish_settings(window, cx);
         cx.notify();
@@ -1291,6 +1299,7 @@ impl AppView {
                 self.publish_settings(window, cx);
             }
             SettingsEvent::TestConnection => self.test_connection(window, cx),
+            SettingsEvent::ForgetThisDevice => self.forget_this_device(cx),
             SettingsEvent::Close => self.close_settings(window, cx),
         }
     }

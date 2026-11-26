@@ -37,7 +37,7 @@ use adamantine_gui::screens::{
     UNLOCK_ERROR_SELECTOR, UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE,
 };
 use adamantine_gui::settings_view::{
-    CLOSE_SELECTOR, ConnectionTest, Field, SETTINGS_SELECTOR, SettingsView,
+    CLOSE_SELECTOR, ConnectionTest, FORGET_DEVICE_SELECTOR, Field, SETTINGS_SELECTOR, SettingsView,
     TEST_CONNECTION_SELECTOR, TLS_SELECTOR, auth_mode_selector, theme_mode_selector,
 };
 use adamantine_gui::sidebar::{
@@ -2413,6 +2413,52 @@ async fn a_directory_that_never_opted_in_never_consults_the_credential_store(
     assert!(rendered(&mut visual, UNLOCK_SELECTOR).is_some());
     assert_eq!(unlock_error(&view, &visual), None);
     assert_eq!(rendered(&mut visual, DEVICE_NOTICE_SELECTOR), None);
+    assert!(!showing_layout(&view, &visual));
+}
+
+#[gpui::test]
+async fn the_settings_view_offers_forget_this_device_only_when_one_is_remembered(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let (_window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    open_settings(&mut visual);
+    assert_eq!(rendered(&mut visual, FORGET_DEVICE_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn forgetting_this_device_from_the_settings_view_makes_the_next_launch_ask_for_the_passkey(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let (window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_remembering(&view, &mut visual);
+    open_settings(&mut visual);
+    assert!(rendered(&mut visual, FORGET_DEVICE_SELECTOR).is_some());
+
+    click(&mut visual, FORGET_DEVICE_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.device_notice().is_some())
+    });
+
+    assert!(!remembered_entry_exists(&store));
+    assert_eq!(
+        rendered(&mut visual, FORGET_DEVICE_SELECTOR),
+        None,
+        "there is nothing left to forget"
+    );
+    close_app(window, view, visual, cx);
+
+    let (_window, view, mut visual) = relaunch_with_store(cx, &store);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    assert!(rendered(&mut visual, UNLOCK_SELECTOR).is_some());
     assert!(!showing_layout(&view, &visual));
 }
 

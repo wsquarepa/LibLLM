@@ -2396,6 +2396,47 @@ async fn remembering_on_unlock_lets_the_next_launch_open_straight_into_the_layou
 }
 
 #[gpui::test]
+async fn the_chat_connects_after_a_remembered_device_unlocks_like_after_a_typed_unlock(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_completions(
+        &runtime,
+        &server,
+        ResponseTemplate::new(200).set_body_string(sse_body(&["Hello", " again"])),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    adamantine_config::save(&Config {
+        api_url: Some(mock_backend_url(&server)),
+        ..Config::default()
+    })
+    .expect("config is saved");
+    let store = in_memory_store();
+    let (window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_remembering(&view, &mut visual);
+    close_app(window, view, visual, cx);
+
+    let (_window, view, mut visual) = relaunch_with_store(cx, &store);
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    click(&mut visual, NEW_CHAT_SELECTOR);
+    type_message(&mut visual, "Are you there?");
+    press_enter(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        shown_messages(&view, &visual),
+        [
+            (Role::User, "Are you there?".to_owned()),
+            (Role::Assistant, "Hello again".to_owned())
+        ]
+    );
+    assert_eq!(chat_error(&view, &visual), None);
+}
+
+#[gpui::test]
 async fn remembering_on_first_run_lets_the_next_launch_open_straight_into_the_layout(
     cx: &mut TestAppContext,
 ) {

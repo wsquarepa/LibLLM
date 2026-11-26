@@ -361,6 +361,10 @@ pub struct Args {
     #[arg(long)]
     pub tls_skip_verify: bool,
 
+    /// Accepted so 3.x scripts that pass it keep working; it does nothing.
+    #[arg(long, hide = true)]
+    pub no_summarize: bool,
+
     /// Authentication type for API requests
     #[arg(long, value_enum)]
     pub auth_type: Option<AuthKindArg>,

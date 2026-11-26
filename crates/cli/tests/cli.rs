@@ -41,11 +41,17 @@ fn cli_without_action_prints_help_and_exits_zero() {
 }
 
 #[test]
-fn parse_removed_no_summarize_flag_errors() {
-    let error = Args::try_parse_from(["admc", "--no-summarize"])
-        .err()
-        .expect("removed flag must be rejected");
-    assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+fn the_3x_no_summarize_flag_is_accepted_hidden_and_changes_nothing() {
+    let with_flag = Args::try_parse_from(["admc", "--no-summarize", "-m", "hello"])
+        .expect("3.x scripts pass --no-summarize with -m");
+    let without = Args::try_parse_from(["admc", "-m", "hello"]).unwrap();
+
+    assert_eq!(with_flag.message, without.message);
+    assert!(!with_flag.cli_overrides().no_summarize);
+    let help = <Args as clap::CommandFactory>::command()
+        .render_long_help()
+        .to_string();
+    assert!(!help.contains("no-summarize"), "{help}");
 }
 
 #[test]

@@ -6,7 +6,7 @@
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
-use adamantine_core::config::{Auth, Config};
+use adamantine_core::config::{Auth, Config, ThemeMode};
 use adamantine_gui::app_view::{
     AppView, BackendState, ModelStatus, TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS,
     ToggleInspector, ToggleSidebar,
@@ -17,7 +17,7 @@ use gpui::{
     Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle, point, px,
     size,
 };
-use gpui_component::Root;
+use gpui_component::{Root, Theme, ThemeMode as ToolkitThemeMode};
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
@@ -230,4 +230,59 @@ async fn dragging_a_divider_saves_the_pane_width(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     assert_eq!(saved_config().window.sidebar_width, 330.0);
+}
+
+fn set_theme_mode(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    view: &Entity<AppView>,
+    mode: ThemeMode,
+) {
+    window
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| view.set_theme_mode(mode, window, cx));
+        })
+        .expect("window is open");
+}
+
+fn active_theme(cx: &mut TestAppContext) -> ToolkitThemeMode {
+    cx.update(|cx| Theme::global(cx).mode)
+}
+
+#[gpui::test]
+async fn switching_the_theme_mode_switches_the_active_theme_and_is_saved(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, view) = open_app(cx, Config::default());
+
+    set_theme_mode(cx, window, &view, ThemeMode::Dark);
+    assert_eq!(active_theme(cx), ToolkitThemeMode::Dark);
+    assert_eq!(saved_config().appearance.theme_mode, ThemeMode::Dark);
+
+    set_theme_mode(cx, window, &view, ThemeMode::Light);
+    assert_eq!(active_theme(cx), ToolkitThemeMode::Light);
+    assert_eq!(saved_config().appearance.theme_mode, ThemeMode::Light);
+}
+
+#[gpui::test]
+async fn saved_theme_mode_is_applied_on_launch(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.theme_mode = ThemeMode::Dark;
+
+    let (_window, _view) = open_app(cx, config);
+
+    assert_eq!(active_theme(cx), ToolkitThemeMode::Dark);
+}
+
+#[gpui::test]
+async fn system_mode_adopts_the_window_appearance(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, view) = open_app(cx, Config::default());
+    set_theme_mode(cx, window, &view, ThemeMode::Dark);
+
+    set_theme_mode(cx, window, &view, ThemeMode::System);
+
+    // The headless platform's windows report a light appearance.
+    assert_eq!(active_theme(cx), ToolkitThemeMode::Light);
+    assert_eq!(saved_config().appearance.theme_mode, ThemeMode::System);
 }

@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use adamantine_app::probes::{self, StartupEvent};
-use adamantine_core::config::Config;
+use adamantine_core::config::{Config, ThemeMode};
 use adamantine_protocol::client::ApiClient;
 use gpui::{
     App, Context, Entity, FocusHandle, IntoElement, KeyBinding, Pixels, Render, Subscription, Task,
@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 
 use crate::panes::{ChatPane, InspectorPane, SidebarPane};
 use crate::settings::Settings;
+use crate::theme;
 use crate::tokio_bridge;
 
 actions!(adamantine, [ToggleSidebar, ToggleInspector]);
@@ -102,7 +103,15 @@ impl AppView {
             cx.observe_window_bounds(window, |view, window, cx| {
                 view.window_bounds_changed(window, cx);
             }),
+            window.observe_window_appearance({
+                let this = cx.weak_entity();
+                move |window, cx| {
+                    this.update(cx, |view, cx| view.system_appearance_changed(window, cx))
+                        .ok();
+                }
+            }),
         ];
+        theme::apply(config.appearance.theme_mode, window, cx);
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         Self {
@@ -128,6 +137,24 @@ impl AppView {
 
     pub fn inspector_collapsed(&self) -> bool {
         self.settings.window().inspector_collapsed
+    }
+
+    pub fn theme_mode(&self) -> ThemeMode {
+        self.settings.theme_mode()
+    }
+
+    /// Switches the theme and saves the choice.
+    pub fn set_theme_mode(&mut self, mode: ThemeMode, window: &Window, cx: &mut Context<Self>) {
+        self.settings.set_theme_mode(mode);
+        self.settings.flush();
+        theme::apply(mode, window, cx);
+    }
+
+    /// The operating system's light/dark preference changed. Only `System` mode follows it.
+    fn system_appearance_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.settings.theme_mode() == ThemeMode::System {
+            theme::apply(ThemeMode::System, window, cx);
+        }
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {

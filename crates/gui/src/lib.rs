@@ -7,4 +7,5 @@ pub mod app_view;
 pub mod panes;
 pub mod settings;
 pub mod startup;
+pub mod theme;
 pub mod tokio_bridge;

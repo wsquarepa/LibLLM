@@ -178,14 +178,6 @@ pub fn restore_to_point(
     }
 
     let db_path = data_dir.join("data.db");
-    let db_key = match passkey {
-        Some(pk) => {
-            let salt = libllm_core::crypto::load_or_create_salt(&data_dir.join(".salt"))
-                .map_err(BackupError::LibllmCrypto)?;
-            Some(libllm_core::crypto::derive_key(pk, &salt).map_err(BackupError::LibllmCrypto)?)
-        }
-        None => None,
-    };
     if db_path.exists() {
         let pre_restore_dir = data_dir.join("pre_restore");
         std::fs::create_dir_all(&pre_restore_dir).map_err(BackupError::CreatePreRestoreDir)?;
@@ -298,11 +290,8 @@ mod tests {
     use crate::index::load_index;
     use crate::test_support::key_set;
 
-    fn test_db_key(dir: &Path, passkey: Option<&str>) -> Option<libllm_core::crypto::DerivedKey> {
-        passkey.map(|pk| {
-            let salt = libllm_core::crypto::load_or_create_salt(&dir.join(".salt")).unwrap();
-            libllm_core::crypto::derive_key(pk, &salt).unwrap()
-        })
+    fn test_keys(dir: &Path, passkey: Option<&str>) -> Option<KeySet> {
+        passkey.map(|pk| key_set(dir, pk))
     }
 
     fn setup_test_db(
@@ -368,7 +357,8 @@ mod tests {
     fn restore_with_live_wal(passkey: Option<&str>) {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = dir.path().join("data.db");
-        let key = test_db_key(dir.path(), passkey);
+        let keys = test_keys(dir.path(), passkey);
+        let key = keys.as_ref().map(KeySet::db_key);
         let conn = rusqlite::Connection::open(&db_path).unwrap();
         if let Some(key) = &key {
             conn.execute_batch(&key.key_pragma()).unwrap();
@@ -379,8 +369,12 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        crate::snapshot::create_snapshot(dir.path(), passkey, &crate::BackupConfig::default())
-            .unwrap();
+        crate::snapshot::create_snapshot(
+            dir.path(),
+            keys.as_ref(),
+            &crate::BackupConfig::default(),
+        )
+        .unwrap();
         let index = load_index(&dir.path().join("backups/index.json")).unwrap();
         let target_id = &index.entries[0].id;
 
@@ -400,7 +394,7 @@ mod tests {
         assert!(!wal_bytes.is_empty());
         assert!(shm_path.exists());
 
-        restore_to_point(dir.path(), target_id, passkey, None).unwrap();
+        restore_to_point(dir.path(), target_id, keys.as_ref(), None).unwrap();
 
         let safety_files = std::fs::read_dir(dir.path().join("pre_restore"))
             .unwrap()
@@ -446,16 +440,21 @@ mod tests {
 
     fn restore_over_corrupt_live_database(passkey: Option<&str>) {
         let dir = tempfile::TempDir::new().unwrap();
-        let key = test_db_key(dir.path(), passkey);
-        let db_path = setup_test_db(dir.path(), key.as_ref());
-        crate::snapshot::create_snapshot(dir.path(), passkey, &crate::BackupConfig::default())
-            .unwrap();
+        let keys = test_keys(dir.path(), passkey);
+        let key = keys.as_ref().map(KeySet::db_key);
+        let db_path = setup_test_db(dir.path(), key);
+        crate::snapshot::create_snapshot(
+            dir.path(),
+            keys.as_ref(),
+            &crate::BackupConfig::default(),
+        )
+        .unwrap();
         let index = load_index(&dir.path().join("backups/index.json")).unwrap();
         let mut corrupt_bytes: [u8; 4096] = rand::random();
         corrupt_bytes[0] = 0;
         std::fs::write(&db_path, corrupt_bytes).unwrap();
 
-        restore_to_point(dir.path(), &index.entries[0].id, passkey, None).unwrap();
+        restore_to_point(dir.path(), &index.entries[0].id, keys.as_ref(), None).unwrap();
 
         let safety_files = std::fs::read_dir(dir.path().join("pre_restore"))
             .unwrap()
@@ -485,11 +484,12 @@ mod tests {
         for passkey in [None, Some("test-passkey")] {
             for suffix in ["-wal", "-shm"] {
                 let dir = tempfile::TempDir::new().unwrap();
-                let key = test_db_key(dir.path(), passkey);
-                let db_path = setup_test_db(dir.path(), key.as_ref());
+                let keys = test_keys(dir.path(), passkey);
+                let key = keys.as_ref().map(KeySet::db_key);
+                let db_path = setup_test_db(dir.path(), key);
                 crate::snapshot::create_snapshot(
                     dir.path(),
-                    passkey,
+                    keys.as_ref(),
                     &crate::BackupConfig::default(),
                 )
                 .unwrap();
@@ -498,8 +498,8 @@ mod tests {
                 let sidecar_path = dir.path().join(format!("data.db{suffix}"));
                 std::fs::create_dir(&sidecar_path).unwrap();
 
-                let error =
-                    restore_to_point(dir.path(), &index.entries[0].id, passkey, None).unwrap_err();
+                let error = restore_to_point(dir.path(), &index.entries[0].id, keys.as_ref(), None)
+                    .unwrap_err();
 
                 match error {
                     BackupError::RemoveDatabaseSidecar { path, source } => {

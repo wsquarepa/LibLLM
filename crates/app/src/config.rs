@@ -372,6 +372,18 @@ impl EffectiveConnectionConfig {
         }
     }
 
+    pub fn api_url(&self) -> &str {
+        &self.api_url
+    }
+
+    pub fn tls_skip_verify(&self) -> bool {
+        self.tls_skip_verify
+    }
+
+    pub fn auth(&self) -> &adamantine_core::config::Auth {
+        &self.auth
+    }
+
     pub fn build_client(&self) -> ApiClient {
         ApiClient::new(&self.api_url, self.tls_skip_verify, self.auth.clone())
     }

@@ -134,26 +134,6 @@ pub enum BackupError {
     #[error("failed to create pre_restore directory: {0}")]
     CreatePreRestoreDir(#[source] std::io::Error),
 
-    /// Opening, unlocking, or checkpointing the live database before the safety copy failed.
-    #[error("failed to checkpoint database {path} before pre-restore safety backup: {source}")]
-    CheckpointPreRestoreDatabase {
-        path: PathBuf,
-        #[source]
-        source: rusqlite::Error,
-    },
-
-    /// A reader or writer prevented a complete checkpoint before the safety copy.
-    #[error(
-        "database {path} is busy before pre-restore safety backup \
-         ({checkpointed_frames}/{wal_frames} WAL frames checkpointed); \
-         close other database connections and retry restore"
-    )]
-    PreRestoreCheckpointBusy {
-        path: PathBuf,
-        wal_frames: i64,
-        checkpointed_frames: i64,
-    },
-
     /// The pre-restore safety copy (copy step) failed.
     #[error("stage pre-restore safety backup: {0}")]
     StagePreRestoreBackup(#[source] std::io::Error),
@@ -161,6 +141,22 @@ pub enum BackupError {
     /// The pre-restore safety copy (rename step) failed.
     #[error("commit pre-restore safety backup: {0}")]
     CommitPreRestoreBackup(#[source] std::io::Error),
+
+    /// The live WAL could not be staged beside the safety database.
+    #[error("stage pre-restore safety WAL from {path}: {source}")]
+    StagePreRestoreWal {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// The staged safety WAL could not be renamed to its SQLite sidecar path.
+    #[error("commit pre-restore safety WAL to {path}: {source}")]
+    CommitPreRestoreWal {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 
     /// The target backup id was not found in the index during restore.
     #[error("unknown backup id: {id}")]

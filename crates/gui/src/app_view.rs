@@ -644,9 +644,8 @@ impl AppView {
         self.chat.update(cx, |chat, cx| chat.connect(context, cx));
     }
 
-    /// Reloads the open session after the chat stored something, so the panes show what is on
-    /// record.
-    /// Moves the open session to a sibling of `node_id` and shows the branch that ends in.
+    /// Moves the open session to the sibling of `node_id` in `direction` and shows the branch
+    /// that ends in, or says in the chat why it could not.
     fn switch_branch(&mut self, node_id: NodeId, direction: Direction, cx: &mut Context<Self>) {
         let (Some(id), Some(db)) = (
             self.open_session_id().map(str::to_owned),
@@ -665,6 +664,8 @@ impl AppView {
         }
     }
 
+    /// Reloads the open session after the chat stored something, so the panes show what is on
+    /// record.
     fn refresh_open_session(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.open_session_id().map(str::to_owned) else {
             return;

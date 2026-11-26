@@ -4607,3 +4607,31 @@ async fn a_failed_retry_of_a_reply_offers_retry_that_asks_for_a_sibling_again(
     assert_eq!(chat_error(&view, &visual), None);
     assert_eq!(stored_messages(&id).len(), 3);
 }
+
+#[gpui::test]
+async fn a_refused_edit_leaves_the_typed_text_in_the_editor(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Tell me");
+    open_editor_and_append(&mut visual, 0, " a story");
+    // Another process turns the message into one that cannot be edited, so the edit is refused.
+    Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens")
+        .execute_batch("UPDATE messages SET role = 'summary' WHERE id = 0")
+        .expect("the role is changed");
+
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_editing()));
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.editor_text(cx)),
+        Some("Tell me a story".to_owned())
+    );
+    assert_eq!(stored_messages(&id).len(), 2, "nothing was stored");
+    assert_eq!(completion_prompts(&runtime, &server).len(), 1);
+}

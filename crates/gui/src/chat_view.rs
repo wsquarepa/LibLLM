@@ -115,27 +115,30 @@ impl ChatMessage {
 
 /// The messages of the session's visible branch, first to last, as the chat shows them. `db` is
 /// where the character and persona names that fill the messages' macros are read from.
+#[expect(
+    clippy::expect_used,
+    reason = "every id of the visible branch is a node of the tree it came from"
+)]
 pub fn visible_messages(session: &Session, db: Option<&Database>) -> Vec<ChatMessage> {
     session
         .tree
         .current_branch_ids()
         .iter()
         .zip(prompt::rendered_branch(session, db))
-        .filter_map(|(&id, shown)| {
-            let node = session.tree.node(id)?;
-            let (sibling_index, sibling_count) = branches::siblings(session, id)
-                .inspect_err(|error| {
-                    tracing::error!(node_id = id, error = %error, "chat_view.siblings");
-                })
-                .unwrap_or((0, 1));
-            Some(ChatMessage {
+        .map(|(&id, shown)| {
+            let node = session
+                .tree
+                .node(id)
+                .expect("the visible branch holds only messages of the tree");
+            let (sibling_index, sibling_count) = session.tree.sibling_info(id);
+            ChatMessage {
                 node_id: Some(id),
                 role: node.message.role,
                 text: shown.content,
                 stored_text: node.message.content.clone(),
                 sibling_index,
                 sibling_count,
-            })
+            }
         })
         .collect()
 }
@@ -224,6 +227,8 @@ enum Request {
     Edit {
         node_id: NodeId,
         role: Role,
+        /// The stored text the edit started from.
+        original: String,
         text: String,
     },
 }
@@ -402,6 +407,13 @@ impl ChatView {
         self.retry.is_some()
     }
 
+    /// What the editor holds, while a message is open in it.
+    pub fn editor_text(&self, cx: &gpui::App) -> Option<String> {
+        self.editing
+            .as_ref()
+            .map(|editing| editing.state.read(cx).value().to_string())
+    }
+
     /// Whether a message is open in the editor.
     pub fn is_editing(&self) -> bool {
         self.editing.is_some()
@@ -543,6 +555,7 @@ impl ChatView {
                 node_id,
                 role: Role::User,
                 text,
+                ..
             } => {
                 cut_before(&mut shown.messages, *node_id);
                 shown
@@ -620,7 +633,8 @@ impl ChatView {
     }
 
     /// The request never reached storage, so there is no stored message to retry. A message that
-    /// was not stored goes back to the composer instead of being lost.
+    /// was not stored goes back to the composer, and an edit back to the editor, instead of being
+    /// lost.
     fn request_refused(
         &mut self,
         request: &Request,
@@ -638,6 +652,16 @@ impl ChatView {
                 });
                 self.draft_changed(cx);
             }
+        }
+        if let Request::Edit {
+            node_id,
+            role,
+            original,
+            text,
+        } = request
+            && self.editing.is_none()
+        {
+            self.show_editor(*node_id, *role, original.clone(), text.clone(), window, cx);
         }
         self.error = Some(message.into());
         self.finish_generation(window, cx);
@@ -736,14 +760,28 @@ impl ChatView {
             return;
         };
         let (role, original) = (message.role, message.stored_text.clone());
+        self.show_editor(node_id, role, original.clone(), original, window, cx);
+    }
+
+    /// Opens the editor on message `node_id` holding `text`, with the caret after it. `original`
+    /// is the stored text, which saving unchanged text is compared against.
+    fn show_editor(
+        &mut self,
+        node_id: NodeId,
+        role: Role,
+        original: String,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let state = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, COMPOSER_MAX_ROWS)
                 .submit_on_enter(true)
         });
-        let last_line = u32::try_from(original.matches('\n').count()).unwrap_or(u32::MAX);
+        let last_line = u32::try_from(text.matches('\n').count()).unwrap_or(u32::MAX);
         state.update(cx, |state, cx| {
-            state.set_value(original.clone(), window, cx);
+            state.set_value(text, window, cx);
             // The column is clamped to the line's end, which puts the caret after the text.
             state.set_cursor_position(Position::new(last_line, u32::MAX), window, cx);
         });
@@ -788,6 +826,7 @@ impl ChatView {
         let request = Request::Edit {
             node_id: editing.node_id,
             role: editing.role,
+            original: editing.original.clone(),
             text,
         };
         self.cancel_edit(window, cx);

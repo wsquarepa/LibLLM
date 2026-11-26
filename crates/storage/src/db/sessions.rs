@@ -1399,7 +1399,10 @@ mod tests {
 
         insert_session_as(&mut conn, "sess", &blank_session(), "Ada Lovelace").unwrap();
 
-        assert_eq!(list_sessions(&conn).unwrap()[0].display_name, "Ada Lovelace");
+        assert_eq!(
+            list_sessions(&conn).unwrap()[0].display_name,
+            "Ada Lovelace"
+        );
     }
 
     #[test]
@@ -1463,8 +1466,8 @@ mod tests {
     fn setting_a_character_reports_a_missing_session() {
         let mut conn = setup_db();
 
-        let error = set_session_character(&mut conn, "nope", Some(&binding("ada", "Ada")))
-            .unwrap_err();
+        let error =
+            set_session_character(&mut conn, "nope", Some(&binding("ada", "Ada"))).unwrap_err();
 
         assert!(matches!(error, DbError::SessionNotFound { id } if id == "nope"));
     }
@@ -1475,7 +1478,10 @@ mod tests {
         insert_session(&mut conn, "sess", &make_session_with_messages()).unwrap();
 
         set_session_persona(&conn, "sess", Some("me")).unwrap();
-        assert_eq!(load_session(&conn, "sess").unwrap().persona.as_deref(), Some("me"));
+        assert_eq!(
+            load_session(&conn, "sess").unwrap().persona.as_deref(),
+            Some("me")
+        );
 
         set_session_persona(&conn, "sess", None).unwrap();
         let loaded = load_session(&conn, "sess").unwrap();

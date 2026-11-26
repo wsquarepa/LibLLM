@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use adamantine_app::characters;
 use adamantine_app::chat::ChatContext;
 use adamantine_app::data_dir::{
     self, DataDirError, DataDirState, Database, OpenedDataDir, UnlockError,
@@ -36,6 +37,7 @@ use crate::device_notice::{self, DeviceNotice};
 use crate::inspector::SamplingEvent;
 use crate::launch::{self, Failure, Opened, Startup, Target};
 use crate::panes::InspectorPane;
+use crate::role_pickers::{Chosen, RoleEvent};
 use crate::screens::{
     ErrorScreen, FirstRunScreen, ScreenEvent, UnlockScreen, WRONG_PASSKEY_MESSAGE,
 };
@@ -241,6 +243,7 @@ enum SettingsEditor {
 /// The session the chat pane shows.
 struct OpenSession {
     id: String,
+    chosen: Chosen,
     message_count: usize,
     messages: Vec<ChatMessage>,
 }
@@ -332,6 +335,10 @@ impl AppView {
                 view.sampling_event(event.clone(), window, cx)
             },
         ));
+        let roles = inspector.read(cx).roles().clone();
+        subscriptions.push(cx.subscribe(&roles, |view, _, event: &RoleEvent, cx| {
+            view.role_event(event.clone(), cx)
+        }));
         subscriptions.push(cx.subscribe(&chat, |view, _, event: &ChatViewEvent, cx| {
             if *event == ChatViewEvent::Settled {
                 view.refresh_open_session(cx);
@@ -660,6 +667,7 @@ impl AppView {
     fn sidebar_event(&mut self, event: SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SidebarEvent::NewChat => self.create_session(cx),
+            SidebarEvent::NewChatWith(character) => self.create_session_with(&character, cx),
             SidebarEvent::OpenSettings => self.open_settings(window, cx),
             SidebarEvent::Open(id) => {
                 if let Some(sessions) = self.list_sessions(cx) {
@@ -705,6 +713,51 @@ impl AppView {
                 }
             }
             Err(error) => self.report_session_error("create", &error, cx),
+        }
+    }
+
+    /// Opens a new session that starts from the character's greeting.
+    fn create_session_with(&mut self, character: &str, cx: &mut Context<Self>) {
+        let template = characters::context_preset(&self.chat_config);
+        let Some(db) = self.session.database.as_mut() else {
+            return;
+        };
+        match sessions_store::create_session_with(db, Some(character), None, &template) {
+            Ok(id) => {
+                if let Some(sessions) = self.list_sessions(cx) {
+                    self.open_session(Some(id), sessions, cx);
+                }
+            }
+            Err(error) => self.report_session_error("create", &error, cx),
+        }
+    }
+
+    /// Stores the character or persona the user picked for the open session and shows the result.
+    fn role_event(&mut self, event: RoleEvent, cx: &mut Context<Self>) {
+        let Some(id) = self.open_session_id().map(str::to_owned) else {
+            return;
+        };
+        let template = characters::context_preset(&self.chat_config);
+        let Some(db) = self.session.database.as_mut() else {
+            return;
+        };
+        let stored = match &event {
+            RoleEvent::Character(slug) => {
+                characters::set_session_character(db, &id, slug.as_deref(), &template)
+            }
+            RoleEvent::Persona(slug) => characters::set_session_persona(db, &id, slug.as_deref()),
+        };
+        match stored {
+            Ok(()) => self.refresh_open_session(cx),
+            Err(error) => {
+                tracing::error!(error = %error, "app_view.roles");
+                let message = error.to_string();
+                self.inspector
+                    .read(cx)
+                    .roles()
+                    .clone()
+                    .update(cx, |roles, cx| roles.fail(message, cx));
+            }
         }
     }
 
@@ -755,6 +808,10 @@ impl AppView {
             (Some(id), Some(db)) => match sessions_store::open_session(db, &id) {
                 Ok(session) => Some(OpenSession {
                     id,
+                    chosen: Chosen {
+                        character: session.character.clone(),
+                        persona: session.persona.clone(),
+                    },
                     message_count: session.tree.node_count(),
                     messages: session
                         .tree
@@ -792,6 +849,33 @@ impl AppView {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.show(sessions, open_id, cx));
         self.chat.update(cx, |chat, cx| chat.show(shown, cx));
+        self.publish_roles(cx);
+    }
+
+    /// Gives the sidebar's character menu and the inspector's pickers the stored characters and
+    /// personas, and the pickers the open session's choice.
+    fn publish_roles(&mut self, cx: &mut Context<Self>) {
+        let Some(db) = self.session.database.as_ref() else {
+            return;
+        };
+        let listed = characters::list_characters(db)
+            .and_then(|cards| characters::list_personas(db).map(|personas| (cards, personas)));
+        let (cards, personas) = match listed {
+            Ok(listed) => listed,
+            Err(error) => {
+                self.report_session_error("list characters", &error, cx);
+                return;
+            }
+        };
+        let chosen = self.open.as_ref().map(|open| open.chosen.clone());
+        let for_sidebar = cards.clone();
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.show_characters(for_sidebar, cx));
+        self.inspector
+            .read(cx)
+            .roles()
+            .clone()
+            .update(cx, |roles, cx| roles.show(cards, personas, chosen, cx));
     }
 
     /// Tries to take the data directory again after a failure the user can wait out.

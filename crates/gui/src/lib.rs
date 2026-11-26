@@ -11,6 +11,7 @@ pub mod inspector;
 pub mod launch;
 pub mod notice_bar;
 pub mod panes;
+pub mod role_pickers;
 pub mod screens;
 pub mod settings;
 pub mod settings_view;

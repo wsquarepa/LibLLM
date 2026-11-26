@@ -37,6 +37,10 @@ use adamantine_gui::device_notice::{
 use adamantine_gui::inspector::SamplingField;
 use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, INSPECTOR_SELECTOR, SIDEBAR_SELECTOR};
+use adamantine_gui::role_pickers::{
+    CHARACTER_PICKER_SELECTOR, Chosen, PERSONA_PICKER_SELECTOR, character_option_selector,
+    persona_option_selector,
+};
 use adamantine_gui::screens::{
     ERROR_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_SELECTOR, REMEMBER_NOTE,
     REMEMBER_NOTE_SELECTOR, REMEMBER_SELECTOR, ScreenEvent, TYPE_PASSKEY_SELECTOR,
@@ -47,8 +51,8 @@ use adamantine_gui::settings_view::{
     TEST_CONNECTION_SELECTOR, TLS_SELECTOR, auth_mode_selector, theme_mode_selector,
 };
 use adamantine_gui::sidebar::{
-    DELETE_DIALOG_SELECTOR, NEW_CHAT_SELECTOR, RENAME_INPUT_SELECTOR, SETTINGS_BUTTON_SELECTOR,
-    row_selector,
+    DELETE_DIALOG_SELECTOR, NEW_CHAT_SELECTOR, NEW_CHAT_WITH_CHARACTER_SELECTOR,
+    RENAME_INPUT_SELECTOR, SETTINGS_BUTTON_SELECTOR, new_chat_character_selector, row_selector,
 };
 use adamantine_gui::startup::{APP_ID, WINDOW_TITLE, init, open_main_window, window_options};
 use adamantine_gui::update_notice::{DISMISS_SELECTOR, NOTICE_SELECTOR, OPEN_RELEASE_SELECTOR};
@@ -3606,4 +3610,395 @@ async fn the_token_estimate_follows_what_is_typed(cx: &mut TestAppContext) {
         None,
         "an empty composer has no estimate"
     );
+}
+
+const ADA_CARD: &str = r#"{
+    "name": "Ada Lovelace",
+    "description": "{{char}} is a mathematician who writes to {{user}}.",
+    "personality": "Precise",
+    "scenario": "",
+    "first_mes": "Good day, {{user}}. Shall we compute?",
+    "mes_example": ""
+}"#;
+
+const BOB_CARD: &str = r#"{
+    "name": "Bob Builder",
+    "description": "A builder.",
+    "personality": "",
+    "scenario": "",
+    "first_mes": "",
+    "mes_example": ""
+}"#;
+
+/// Imports a card the way `admc import` does: parsed from card JSON and stored under the slug of
+/// its name. Returns the slug.
+fn import_card(db: &Database, json: &str) -> String {
+    let card = adamantine_core::character::parse_card_json(json).expect("the card parses");
+    let slug = adamantine_core::character::slugify(&card.name);
+    db.insert_character(&slug, &card)
+        .expect("the card is stored");
+    slug
+}
+
+fn import_persona(db: &Database, name: &str, text: &str) -> String {
+    let slug = adamantine_core::character::slugify(name);
+    db.insert_persona(
+        &slug,
+        &adamantine_core::persona::PersonaFile {
+            name: name.to_owned(),
+            persona: text.to_owned(),
+        },
+    )
+    .expect("the persona is stored");
+    slug
+}
+
+/// A plaintext start-up whose database holds the Ada and Bob cards, the persona Charles, and one
+/// stored session holding `messages`. Returns the session id.
+fn startup_with_roles(messages: &[(Role, &str)]) -> (Startup, String) {
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir).expect("plaintext database is created");
+    import_card(&db, ADA_CARD);
+    import_card(&db, BOB_CARD);
+    import_persona(&db, "Charles", "An inventor of engines.");
+    let mut session = adamantine_core::session::Session::default();
+    let mut parent = None;
+    for (role, text) in messages {
+        let message = adamantine_core::session::Message::new(*role, (*text).to_owned());
+        parent = Some(session.tree.push(parent, message));
+    }
+    let id = adamantine_core::session::generate_session_id();
+    db.insert_session(&id, &session).expect("session is stored");
+    sessions_store::rename_session(&db, &id, CHAT_NAME).expect("session is renamed");
+    drop(db);
+    (launch::acquire(&Target::explicit(&dir)), id)
+}
+
+fn chosen_roles(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Chosen> {
+    view.read_with(visual, |view, cx| {
+        view.inspector().read(cx).roles().read(cx).chosen().cloned()
+    })
+}
+
+fn offered_characters(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
+    view.read_with(visual, |view, cx| {
+        view.inspector()
+            .read(cx)
+            .roles()
+            .read(cx)
+            .characters()
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect()
+    })
+}
+
+fn offered_personas(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
+    view.read_with(visual, |view, cx| {
+        view.inspector()
+            .read(cx)
+            .roles()
+            .read(cx)
+            .personas()
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect()
+    })
+}
+
+fn stored_roles(id: &str) -> (Option<String>, Option<String>) {
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    let session = sessions_store::open_session(&db, id).expect("session opens");
+    (session.character, session.persona)
+}
+
+/// Opens a picker's menu and picks the entry named by `option`.
+fn pick(visual: &mut VisualTestContext, picker: &'static str, option: String) {
+    click(visual, picker);
+    click(visual, leak(option));
+}
+
+fn completion_prompts(runtime: &Runtime, server: &MockServer) -> Vec<String> {
+    runtime
+        .block_on(server.received_requests())
+        .expect("requests are recorded")
+        .iter()
+        .filter(|request| request.url.path() == "/v1/completions")
+        .map(|request| {
+            let body: serde_json::Value =
+                serde_json::from_slice(&request.body).expect("the request body is JSON");
+            body["prompt"]
+                .as_str()
+                .expect("the prompt is text")
+                .to_owned()
+        })
+        .collect()
+}
+
+fn chat_server(runtime: &Runtime) -> MockServer {
+    let server = start_mock_backend(runtime);
+    mount_completions(
+        runtime,
+        &server,
+        ResponseTemplate::new(200).set_body_string(sse_body(&["ok"])),
+    );
+    server
+}
+
+fn send_message(view: &Entity<AppView>, visual: &mut VisualTestContext, text: &str) {
+    type_message(visual, text);
+    press_enter(visual);
+    wait_for_idle_chat(view, visual);
+}
+
+#[gpui::test]
+async fn the_pickers_list_the_imported_characters_and_personas_and_start_on_none(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    assert_eq!(
+        offered_characters(&view, &visual),
+        ["Ada Lovelace", "Bob Builder"]
+    );
+    assert_eq!(offered_personas(&view, &visual), ["Charles"]);
+    assert_eq!(chosen_roles(&view, &visual), Some(Chosen::default()));
+    assert!(rendered(&mut visual, CHARACTER_PICKER_SELECTOR).is_some());
+    assert!(rendered(&mut visual, PERSONA_PICKER_SELECTOR).is_some());
+
+    click(&mut visual, CHARACTER_PICKER_SELECTOR);
+
+    for option in [None, Some("ada-lovelace"), Some("bob-builder")] {
+        let selector = leak(character_option_selector(option));
+        assert!(rendered(&mut visual, selector).is_some(), "{selector}");
+    }
+}
+
+#[gpui::test]
+async fn choosing_a_character_changes_the_session_and_the_next_prompt_carries_the_card(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, id) = startup_with_roles(&[]);
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+
+    pick(
+        &mut visual,
+        CHARACTER_PICKER_SELECTOR,
+        character_option_selector(Some("ada-lovelace")),
+    );
+
+    assert_eq!(stored_roles(&id), (Some("ada-lovelace".to_owned()), None));
+    assert_eq!(
+        chosen_roles(&view, &visual),
+        Some(Chosen {
+            character: Some("ada-lovelace".to_owned()),
+            persona: None
+        })
+    );
+    assert_eq!(
+        stored_sessions()[0].character.as_deref(),
+        Some("Ada Lovelace")
+    );
+    assert_eq!(chat_shows(&view, &visual), Some((CHAT_NAME.to_owned(), 0)));
+    send_message(&view, &mut visual, "How are you?");
+    let prompts = completion_prompts(&runtime, &server);
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        prompts[0].contains("Ada Lovelace is a mathematician who writes to User."),
+        "{}",
+        prompts[0]
+    );
+    assert!(prompts[0].contains("How are you?"), "{}", prompts[0]);
+}
+
+#[gpui::test]
+async fn choosing_a_persona_changes_the_session_and_the_next_prompt_carries_it(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, id) = startup_with_roles(&[]);
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    pick(
+        &mut visual,
+        CHARACTER_PICKER_SELECTOR,
+        character_option_selector(Some("ada-lovelace")),
+    );
+
+    pick(
+        &mut visual,
+        PERSONA_PICKER_SELECTOR,
+        persona_option_selector(Some("charles")),
+    );
+
+    assert_eq!(
+        stored_roles(&id),
+        (Some("ada-lovelace".to_owned()), Some("charles".to_owned()))
+    );
+    assert_eq!(
+        chosen_roles(&view, &visual).map(|chosen| chosen.persona),
+        Some(Some("charles".to_owned()))
+    );
+    send_message(&view, &mut visual, "Hello there");
+    let prompts = completion_prompts(&runtime, &server);
+    assert!(
+        prompts[0].contains("The user's name is Charles. An inventor of engines."),
+        "{}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0].contains("Ada Lovelace is a mathematician who writes to Charles."),
+        "{}",
+        prompts[0]
+    );
+}
+
+#[gpui::test]
+async fn choosing_none_clears_the_character_and_the_persona(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    pick(
+        &mut visual,
+        CHARACTER_PICKER_SELECTOR,
+        character_option_selector(Some("bob-builder")),
+    );
+    pick(
+        &mut visual,
+        PERSONA_PICKER_SELECTOR,
+        persona_option_selector(Some("charles")),
+    );
+    assert_eq!(
+        stored_roles(&id),
+        (Some("bob-builder".to_owned()), Some("charles".to_owned()))
+    );
+
+    pick(
+        &mut visual,
+        CHARACTER_PICKER_SELECTOR,
+        character_option_selector(None),
+    );
+    pick(
+        &mut visual,
+        PERSONA_PICKER_SELECTOR,
+        persona_option_selector(None),
+    );
+
+    assert_eq!(stored_roles(&id), (None, None));
+    assert_eq!(chosen_roles(&view, &visual), Some(Chosen::default()));
+}
+
+#[gpui::test]
+async fn changing_the_character_of_a_session_with_messages_leaves_them_as_they_are(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id) = startup_with_roles(&[
+        (Role::User, "Is anyone there?"),
+        (Role::Assistant, "Yes, I am here."),
+    ]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let before = shown_messages(&view, &visual);
+
+    pick(
+        &mut visual,
+        CHARACTER_PICKER_SELECTOR,
+        character_option_selector(Some("ada-lovelace")),
+    );
+
+    assert_eq!(stored_roles(&id).0.as_deref(), Some("ada-lovelace"));
+    assert_eq!(shown_messages(&view, &visual), before);
+    assert_eq!(
+        stored_messages(&id),
+        [
+            (Role::User, "Is anyone there?".to_owned()),
+            (Role::Assistant, "Yes, I am here.".to_owned())
+        ]
+    );
+}
+
+#[gpui::test]
+async fn the_pickers_show_each_sessions_own_choice(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, first) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    pick(
+        &mut visual,
+        CHARACTER_PICKER_SELECTOR,
+        character_option_selector(Some("ada-lovelace")),
+    );
+
+    click(&mut visual, NEW_CHAT_SELECTOR);
+
+    assert_ne!(open_id(&view, &visual), Some(first.clone()));
+    assert_eq!(chosen_roles(&view, &visual), Some(Chosen::default()));
+    click_row(&mut visual, &first);
+    assert_eq!(
+        chosen_roles(&view, &visual).map(|chosen| chosen.character),
+        Some(Some("ada-lovelace".to_owned()))
+    );
+}
+
+#[gpui::test]
+async fn a_new_chat_with_a_character_starts_from_its_greeting_and_is_listed_under_its_name(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, first) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    pick(
+        &mut visual,
+        NEW_CHAT_WITH_CHARACTER_SELECTOR,
+        new_chat_character_selector("ada-lovelace"),
+    );
+
+    let created = open_id(&view, &visual).expect("the new chat is open");
+    assert_ne!(created, first);
+    assert_eq!(
+        shown_messages(&view, &visual),
+        [(
+            Role::Assistant,
+            "Good day, User. Shall we compute?".to_owned()
+        )]
+    );
+    assert_eq!(
+        chat_shows(&view, &visual),
+        Some(("Ada Lovelace".to_owned(), 1))
+    );
+    assert!(listed_names(&view, &visual).contains(&"Ada Lovelace".to_owned()));
+    let listed = stored_sessions();
+    let summary = listed
+        .iter()
+        .find(|summary| summary.id == created)
+        .expect("the session is stored");
+    assert_eq!(summary.character.as_deref(), Some("Ada Lovelace"));
+    assert_eq!(stored_roles(&created).0.as_deref(), Some("ada-lovelace"));
+    assert_eq!(
+        chosen_roles(&view, &visual).map(|chosen| chosen.character),
+        Some(Some("ada-lovelace".to_owned()))
+    );
+}
+
+#[gpui::test]
+async fn the_plain_new_chat_button_still_starts_a_blank_session(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, first) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    click(&mut visual, NEW_CHAT_SELECTOR);
+
+    let created = open_id(&view, &visual).expect("the new chat is open");
+    assert_ne!(created, first);
+    assert_eq!(shown_messages(&view, &visual), Vec::new());
+    assert_eq!(stored_roles(&created), (None, None));
 }

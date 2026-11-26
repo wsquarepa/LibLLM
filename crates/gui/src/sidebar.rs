@@ -6,6 +6,7 @@
 //! [`Sidebar::show`] with the result. Rows are plain elements, not a virtual list, so a very long
 //! session history renders every row; switch to `gpui_component::list` if that ever measures slow.
 
+use adamantine_app::characters::CharacterEntry;
 use adamantine_app::sessions_store::SessionSummary;
 use gpui::{
     AnyElement, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle,
@@ -15,12 +16,13 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariant};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
-use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, v_flex};
 
 use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR, pane};
 
 pub const NEW_CHAT_SELECTOR: &str = "new-chat-button";
+pub const NEW_CHAT_WITH_CHARACTER_SELECTOR: &str = "new-chat-with-character-button";
 pub const SETTINGS_BUTTON_SELECTOR: &str = "settings-button";
 pub const RENAME_INPUT_SELECTOR: &str = "rename-input";
 pub const DELETE_DIALOG_SELECTOR: &str = "delete-dialog";
@@ -30,11 +32,21 @@ pub fn row_selector(id: &str) -> String {
     format!("session-row-{id}")
 }
 
+/// Names a character's entry in the new-chat menu so headless tests can click it.
+pub fn new_chat_character_selector(slug: &str) -> String {
+    format!("new-chat-character-{slug}")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarEvent {
     NewChat,
+    /// A new chat that starts from the character with this slug.
+    NewChatWith(String),
     Open(String),
-    Rename { id: String, name: String },
+    Rename {
+        id: String,
+        name: String,
+    },
     Delete(String),
     OpenSettings,
 }
@@ -47,6 +59,7 @@ struct Renaming {
 
 pub struct Sidebar {
     sessions: Vec<SessionSummary>,
+    characters: Vec<CharacterEntry>,
     open: Option<String>,
     renaming: Option<Renaming>,
     pending_delete: Option<SessionSummary>,
@@ -60,6 +73,7 @@ impl Sidebar {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             sessions: Vec::new(),
+            characters: Vec::new(),
             open: None,
             renaming: None,
             pending_delete: None,
@@ -107,6 +121,16 @@ impl Sidebar {
             self.renaming = None;
         }
         cx.notify();
+    }
+
+    /// Replaces the characters the new-chat menu offers.
+    pub fn show_characters(&mut self, characters: Vec<CharacterEntry>, cx: &mut Context<Self>) {
+        self.characters = characters;
+        cx.notify();
+    }
+
+    pub fn characters(&self) -> &[CharacterEntry] {
+        &self.characters
     }
 
     /// Shows why the last request failed.
@@ -316,6 +340,50 @@ impl Sidebar {
     }
 }
 
+impl Sidebar {
+    /// A button whose menu lists the imported characters; picking one starts a chat from its
+    /// greeting. The menu is built when it opens, so it lists the characters shown at that time.
+    fn render_new_chat_with_character(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let characters = self.characters.clone();
+        div()
+            .debug_selector(|| NEW_CHAT_WITH_CHARACTER_SELECTOR.to_owned())
+            .w_full()
+            .child(
+                Button::new("new-chat-with-character")
+                    .outline()
+                    .w_full()
+                    .label("New chat with character")
+                    .dropdown_caret(true)
+                    .dropdown_menu(move |menu, _, _| {
+                        if characters.is_empty() {
+                            return menu
+                                .item(PopupMenuItem::new("No characters imported").disabled(true));
+                        }
+                        characters.iter().fold(menu, |menu, character| {
+                            let this = this.clone();
+                            let slug = character.slug.clone();
+                            let name = character.name.clone();
+                            let selector = new_chat_character_selector(&character.slug);
+                            menu.item(
+                                PopupMenuItem::element(move |_, _| {
+                                    let selector = selector.clone();
+                                    div().debug_selector(move || selector).child(name.clone())
+                                })
+                                .on_click(move |_, _, cx| {
+                                    let slug = slug.clone();
+                                    this.update(cx, |_, cx| {
+                                        cx.emit(SidebarEvent::NewChatWith(slug))
+                                    })
+                                    .ok();
+                                }),
+                            )
+                        })
+                    }),
+            )
+    }
+}
+
 impl Render for Sidebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows: Vec<_> = self
@@ -349,6 +417,7 @@ impl Render for Sidebar {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewChat))),
                     ),
             )
+            .child(self.render_new_chat_with_character(cx))
             .when_some(self.error.clone(), |pane, message| {
                 pane.child(div().text_color(cx.theme().danger).child(message))
             })

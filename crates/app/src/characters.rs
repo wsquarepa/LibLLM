@@ -72,7 +72,10 @@ pub fn list_personas(db: &Database) -> Result<Vec<PersonaEntry>, SessionStoreErr
 /// directory, so call this on the thread that owns it.
 pub fn context_preset(config: &Config) -> ContextPreset {
     resolve_template_preset(
-        config.template_preset.as_deref().unwrap_or(DEFAULT_TEMPLATE_PRESET),
+        config
+            .template_preset
+            .as_deref()
+            .unwrap_or(DEFAULT_TEMPLATE_PRESET),
         &adamantine_config::template_presets_dir(),
     )
 }
@@ -123,7 +126,11 @@ pub(crate) fn require_character(
     db: &Database,
     slug: &str,
 ) -> Result<CharacterCard, SessionStoreError> {
-    if !db.list_characters()?.iter().any(|(stored, _)| stored == slug) {
+    if !db
+        .list_characters()?
+        .iter()
+        .any(|(stored, _)| stored == slug)
+    {
         return Err(SessionStoreError::CharacterNotFound {
             slug: slug.to_owned(),
         });
@@ -195,7 +202,12 @@ pub(crate) mod tests {
         (dir, db)
     }
 
-    pub(crate) fn import_card(db: &Database, name: &str, description: &str, greeting: &str) -> String {
+    pub(crate) fn import_card(
+        db: &Database,
+        name: &str,
+        description: &str,
+        greeting: &str,
+    ) -> String {
         let card = CharacterCard {
             name: name.to_owned(),
             description: description.to_owned(),
@@ -254,7 +266,10 @@ pub(crate) mod tests {
         let (_dir, db) = database();
         import_card(&db, "Ada", &"word ".repeat(60), "");
 
-        let description = list_characters(&db).expect("listing works").remove(0).description;
+        let description = list_characters(&db)
+            .expect("listing works")
+            .remove(0)
+            .description;
 
         assert_eq!(description.chars().count(), DESCRIPTION_CHARS + 1);
         assert!(description.ends_with('\u{2026}'), "{description}");
@@ -295,7 +310,8 @@ pub(crate) mod tests {
         with_message
             .tree
             .push(None, Message::new(Role::User, "Hi".to_owned()));
-        db.save_session(&id, &with_message).expect("message is stored");
+        db.save_session(&id, &with_message)
+            .expect("message is stored");
 
         set_session_character(&mut db, &id, Some(&slug), &template()).expect("character is set");
 
@@ -383,7 +399,10 @@ pub(crate) mod tests {
         let id = sessions_store::create_session(&mut db).expect("session is created");
 
         set_session_persona(&db, &id, Some(&slug)).expect("persona is set");
-        assert_eq!(open_session(&db, &id).expect("opens").persona.as_deref(), Some("me"));
+        assert_eq!(
+            open_session(&db, &id).expect("opens").persona.as_deref(),
+            Some("me")
+        );
 
         set_session_persona(&db, &id, None).expect("persona is cleared");
         assert_eq!(open_session(&db, &id).expect("opens").persona, None);
@@ -399,6 +418,9 @@ pub(crate) mod tests {
         let error = set_session_persona(&db, &id, Some("ghost")).expect_err("refused");
 
         assert!(matches!(error, SessionStoreError::PersonaNotFound { slug } if slug == "ghost"));
-        assert_eq!(open_session(&db, &id).expect("opens").persona.as_deref(), Some("me"));
+        assert_eq!(
+            open_session(&db, &id).expect("opens").persona.as_deref(),
+            Some("me")
+        );
     }
 }

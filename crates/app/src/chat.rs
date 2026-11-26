@@ -750,7 +750,10 @@ mod tests {
             first_mes: "Good day, {{user}}.".to_owned(),
             ..CharacterCard::default()
         };
-        store.reader.insert_character("ada-lovelace", &card).expect("card is stored");
+        store
+            .reader
+            .insert_character("ada-lovelace", &card)
+            .expect("card is stored");
         store
             .reader
             .insert_persona(

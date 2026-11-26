@@ -263,7 +263,10 @@ mod tests {
         let stored = open_session(&db, &id).expect("session opens");
         assert_eq!(stored.tree.node_count(), 0);
         assert_eq!(stored.character, None);
-        assert_eq!(list_sessions(&db).expect("listing works")[0].name, "Assistant");
+        assert_eq!(
+            list_sessions(&db).expect("listing works")[0].name,
+            "Assistant"
+        );
     }
 
     #[test]
@@ -276,7 +279,10 @@ mod tests {
         let persona = create_session_with(&mut db, Some(&slug), Some("ghost"), &template())
             .expect_err("an unknown persona is refused");
 
-        assert!(matches!(character, SessionStoreError::CharacterNotFound { .. }));
+        assert!(matches!(
+            character,
+            SessionStoreError::CharacterNotFound { .. }
+        ));
         assert!(matches!(persona, SessionStoreError::PersonaNotFound { .. }));
         assert!(list_sessions(&db).expect("listing works").is_empty());
     }

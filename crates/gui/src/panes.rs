@@ -8,6 +8,7 @@ use gpui::{
 use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
 
 use crate::inspector::SamplingEditor;
+use crate::role_pickers::RolePickers;
 
 pub const SIDEBAR_HEADING: &str = "Sidebar";
 pub const CHAT_HEADING: &str = "Chat";
@@ -28,14 +29,20 @@ pub(crate) fn pane(heading: &'static str, selector: &'static str) -> gpui::Div {
 }
 
 pub struct InspectorPane {
+    roles: Entity<RolePickers>,
     sampling: Entity<SamplingEditor>,
 }
 
 impl InspectorPane {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
+            roles: cx.new(|_| RolePickers::default()),
             sampling: cx.new(|cx| SamplingEditor::new(window, cx)),
         }
+    }
+
+    pub fn roles(&self) -> &Entity<RolePickers> {
+        &self.roles
     }
 
     pub fn sampling(&self) -> &Entity<SamplingEditor> {
@@ -51,6 +58,7 @@ impl Render for InspectorPane {
             .gap_4()
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)
+            .child(self.roles.clone())
             .child(self.sampling.clone())
     }
 }

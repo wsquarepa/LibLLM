@@ -5,6 +5,7 @@
 pub mod config;
 pub mod data_dir;
 pub mod data_dir_migration;
+pub mod data_dir_validation;
 pub mod file_summarizer;
 pub mod probes;
 pub mod prompt;

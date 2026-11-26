@@ -19,6 +19,7 @@ use rusqlite::ErrorCode;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use crate::data_dir_validation::has_legacy_data;
 use crate::unlock::derive_key_set;
 use crate::writer_lock::{WriterLock, WriterLockError};
 
@@ -50,6 +51,11 @@ pub enum DataDirError {
         #[source]
         source: io::Error,
     },
+    #[error(
+        "{} holds data in the 3.x file format; run admc once on it (with --passkey, or --no-encrypt for a plaintext directory) to migrate it, then start this app again",
+        .path.display()
+    )]
+    LegacyData { path: PathBuf },
     #[error("failed to inspect {}: {source}", .path.display())]
     Inspect {
         path: PathBuf,
@@ -160,7 +166,15 @@ pub fn classify(path: &Path) -> Result<DataDirState, DataDirError> {
                 source,
             })
     };
-    match (exists(DATABASE_FILE)?, exists(SALT_FILE)?) {
+    let (has_database, has_salt) = (exists(DATABASE_FILE)?, exists(SALT_FILE)?);
+    // Legacy files outrank the salt check: their encrypted layout has a salt and no database, and
+    // that salt is the only key material for the files awaiting migration.
+    if !has_database && has_legacy_data(path) {
+        return Err(DataDirError::LegacyData {
+            path: path.to_path_buf(),
+        });
+    }
+    match (has_database, has_salt) {
         (false, false) => Ok(DataDirState::FirstRun),
         (true, true) => Ok(DataDirState::Encrypted),
         (true, false) => Ok(DataDirState::Plaintext),
@@ -300,6 +314,63 @@ mod tests {
 
     fn passkey(text: &str) -> Zeroizing<String> {
         Zeroizing::new(text.to_owned())
+    }
+
+    fn populate_legacy_sessions(dir: &std::path::Path) {
+        let sessions = dir.join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        fs::write(sessions.join("one.json"), "{}").unwrap();
+    }
+
+    #[test]
+    fn plaintext_legacy_files_are_refused_with_the_migration_instruction() {
+        let dir = tempfile::tempdir().unwrap();
+        populate_legacy_sessions(dir.path());
+
+        let error = classify(dir.path()).unwrap_err();
+
+        assert!(matches!(error, DataDirError::LegacyData { .. }));
+        let message = error.to_string();
+        assert!(
+            message.contains(&dir.path().display().to_string()),
+            "{message}"
+        );
+        assert!(message.contains("admc"), "{message}");
+    }
+
+    #[test]
+    fn encrypted_legacy_files_are_refused_without_advising_to_remove_the_salt() {
+        let dir = tempfile::tempdir().unwrap();
+        populate_legacy_sessions(dir.path());
+        fs::write(dir.path().join(".salt"), [0u8; 16]).unwrap();
+
+        let error = classify(dir.path()).unwrap_err();
+
+        assert!(matches!(error, DataDirError::LegacyData { .. }));
+        assert!(!error.to_string().contains("remove .salt"), "{error}");
+        assert!(dir.path().join(".salt").exists());
+    }
+
+    #[test]
+    fn leftover_legacy_files_beside_a_database_do_not_block_opening() {
+        let dir = tempfile::tempdir().unwrap();
+        populate_legacy_sessions(dir.path());
+        fs::write(dir.path().join("data.db"), "").unwrap();
+
+        assert_eq!(classify(dir.path()).unwrap(), DataDirState::Plaintext);
+    }
+
+    #[test]
+    fn opening_a_legacy_directory_is_refused_and_releases_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        populate_legacy_sessions(dir.path());
+
+        assert!(matches!(
+            open_data_dir(dir.path()),
+            Err(DataDirError::LegacyData { .. })
+        ));
+        WriterLock::acquire(dir.path()).unwrap();
+        assert!(!dir.path().join("data.db").exists());
     }
 
     #[test]

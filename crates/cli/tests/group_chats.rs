@@ -7,7 +7,7 @@ mod common;
 use std::process::Command;
 
 use common::{client_bin, import_card, import_persona, temp_dir};
-use libllm_app::business;
+use libllm_app::sessions;
 use libllm_core::group_chat::{CharacterAttachment, ChatMode};
 use libllm_core::session::Session;
 use libllm_tui::dialogs::chat_settings::{ChatSettingsDialog, Row};
@@ -278,7 +278,7 @@ fn group_labels_resolve_cards_and_preserve_missing_slugs() {
         ("carol".to_owned(), common::simple_character("Carol", "")),
     ]);
     assert_eq!(
-        business::group_display_name(&session, &cards),
+        sessions::group_display_name(&session, &cards),
         "Alice, missing, Carol, +1 more"
     );
 }
@@ -298,17 +298,17 @@ fn next_speaker_skips_spoken_characters_and_breaks_ties_by_attachment_order() {
     let cards =
         std::collections::HashMap::from([("bob".to_owned(), common::simple_character("Bob", ""))]);
     assert_eq!(
-        business::predict_next_speaker(&session, &cards).as_deref(),
+        sessions::predict_next_speaker(&session, &cards).as_deref(),
         Some("Bob")
     );
     session.characters[1].spoke_this_round = true;
     assert_eq!(
-        business::predict_next_speaker(&session, &cards).as_deref(),
+        sessions::predict_next_speaker(&session, &cards).as_deref(),
         Some("carol")
     );
     session.characters[2].spoke_this_round = true;
-    assert_eq!(business::predict_next_speaker(&session, &cards), None);
+    assert_eq!(sessions::predict_next_speaker(&session, &cards), None);
     session.characters.truncate(1);
     session.characters[0].spoke_this_round = false;
-    assert_eq!(business::predict_next_speaker(&session, &cards), None);
+    assert_eq!(sessions::predict_next_speaker(&session, &cards), None);
 }

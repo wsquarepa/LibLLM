@@ -4,7 +4,8 @@
 )]
 mod common;
 
-use libllm_app::business::{self, JumpError};
+use libllm_app::search;
+use libllm_app::search::JumpError;
 use libllm_core::crypto;
 use libllm_core::group_chat::{CharacterAttachment, ChatMode};
 use libllm_core::session::{MessageTree, Role, Session};
@@ -254,31 +255,28 @@ fn search_jump_opens_persisted_session_and_selects_matching_message() {
     let hits = libllm_storage::search::search(&db, &query, 10).unwrap();
     assert_eq!(hits.len(), 1);
     let hit = &hits[0];
-    let mut loaded = business::load_search_session(Some(&db), &hit.session_id).unwrap();
-    let node = business::jump_to_search_hit(&mut loaded, hit).unwrap();
+    let mut loaded = search::load_search_session(Some(&db), &hit.session_id).unwrap();
+    let node = search::jump_to_search_hit(&mut loaded, hit).unwrap();
     assert_eq!(loaded.tree.head(), Some(node));
     assert_eq!(loaded.tree.branch_path().len(), 2);
     assert_eq!(loaded.tree.branch_path()[1].content, "needle");
-    assert_eq!(
-        business::jump_to_search_hit(&mut loaded, hit).unwrap(),
-        node
-    );
+    assert_eq!(search::jump_to_search_hit(&mut loaded, hit).unwrap(), node);
 
     let missing = libllm_storage::search::SearchHit {
         message_id: -1,
         ..hit.clone()
     };
     assert!(matches!(
-        business::jump_to_search_hit(&mut loaded, &missing),
+        search::jump_to_search_hit(&mut loaded, &missing),
         Err(JumpError::MissingNode)
     ));
     assert_eq!(loaded.tree.head(), Some(node));
     assert!(matches!(
-        business::load_search_session(Some(&db), "deleted"),
+        search::load_search_session(Some(&db), "deleted"),
         Err(JumpError::MissingSession)
     ));
     assert!(matches!(
-        business::load_search_session(None, "search-session"),
+        search::load_search_session(None, "search-session"),
         Err(JumpError::Load(_))
     ));
 }

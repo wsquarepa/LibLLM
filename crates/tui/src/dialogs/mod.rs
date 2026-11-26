@@ -809,7 +809,7 @@ pub fn build_theme_color_overrides(
         for (field_idx, label) in labels.iter().enumerate() {
             overrides.set(
                 *label,
-                libllm_app::business::non_empty(&sections[section_idx][field_idx]),
+                libllm_app::config::non_empty(&sections[section_idx][field_idx]),
             );
         }
     }

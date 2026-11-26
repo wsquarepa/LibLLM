@@ -4,8 +4,10 @@
 )]
 mod common;
 
-use libllm_app::business;
-use libllm_app::business::roll_back_provisional_group;
+use std::sync::Arc;
+
+use libllm_app::sessions::roll_back_provisional_group;
+use libllm_app::{config, probes, prompt, sessions};
 use libllm_cli::cli::CliOverrides;
 use libllm_core::config::Config;
 use libllm_core::group_chat::{CharacterAttachment, ChatMode};
@@ -65,7 +67,7 @@ fn empty_session() -> Session {
 fn load_tabbed_config_sections_defaults() {
     let cfg = Config::default();
     let overrides = no_overrides();
-    let sections = business::load_tabbed_config_sections(&cfg, &overrides);
+    let sections = config::load_tabbed_config_sections(&cfg, &overrides);
     assert_eq!(sections.len(), 6, "expected 6 tabs");
     assert_eq!(sections[0].len(), 6, "General tab");
     assert_eq!(sections[1].len(), 7, "Sampling tab");
@@ -89,7 +91,7 @@ fn load_tabbed_config_sections_override_precedence() {
         api_url: Some("http://cli.example/v1".to_owned()),
         ..no_overrides()
     };
-    let sections = business::load_tabbed_config_sections(&cfg, &overrides);
+    let sections = config::load_tabbed_config_sections(&cfg, &overrides);
     assert_eq!(sections[0][0], "http://cli.example/v1");
 }
 
@@ -102,7 +104,7 @@ fn config_locked_by_section_tracks_sampling_overrides() {
         },
         ..no_overrides()
     };
-    let locked = business::config_locked_fields_by_section(&overrides);
+    let locked = config::config_locked_fields_by_section(&overrides);
     assert_eq!(locked.len(), 6);
     assert!(locked[1].contains(&0));
     assert!(locked[0].is_empty());
@@ -162,7 +164,7 @@ fn apply_tabbed_config_fields_preserves_locked() {
             "Summarize this file.".to_owned(),
         ],
     ];
-    business::apply_tabbed_config_fields(&sections, existing, &overrides).unwrap();
+    config::apply_tabbed_config_fields(&sections, existing, &overrides).unwrap();
     let saved = libllm_config::load();
     assert_eq!(saved.api_url.as_deref(), Some("http://preserve.me/v1"));
 }
@@ -176,7 +178,7 @@ fn build_effective_system_prompt_no_character() {
     let session = empty_session();
     // Without a db, there is no builtin prompt to load, so the result is None
     // when there is no session-level system_prompt and no persona.
-    let result = business::build_effective_system_prompt(&session, None);
+    let result = prompt::build_effective_system_prompt(&session, None);
     assert!(result.is_none());
 }
 
@@ -187,7 +189,7 @@ fn build_effective_system_prompt_custom_prompt_preserved_without_character() {
         character: None,
         ..empty_session()
     };
-    let result = business::build_effective_system_prompt(&session, None);
+    let result = prompt::build_effective_system_prompt(&session, None);
     assert_eq!(result.as_deref(), Some("You are a helpful assistant."));
 }
 
@@ -215,14 +217,14 @@ fn inject_worldbook_entries_requires_an_attached_character() {
         ..empty_session()
     };
     let injected =
-        business::inject_loaded_worldbook_entries(&with_character, &refs, "User", &worldbooks);
+        prompt::inject_loaded_worldbook_entries(&with_character, &refs, "User", &worldbooks);
     assert!(
         injected.iter().any(|m| m.content == "Dragons hoard gold."),
         "a keyword hit with a character attached must inject the entry"
     );
 
     let unchanged =
-        business::inject_loaded_worldbook_entries(&empty_session(), &refs, "User", &worldbooks);
+        prompt::inject_loaded_worldbook_entries(&empty_session(), &refs, "User", &worldbooks);
     let contents: Vec<&str> = unchanged.iter().map(|m| m.content.as_str()).collect();
     assert_eq!(contents, ["Tell me about the dragon", "Which one?"]);
 }
@@ -240,7 +242,7 @@ fn inject_worldbook_entries_empty_worldbooks_unchanged() {
     let refs: Vec<&Message> = messages.iter().collect();
 
     // No worldbooks, so messages pass through unchanged regardless of character.
-    let result = business::inject_loaded_worldbook_entries(&session, &refs, "User", &[]);
+    let result = prompt::inject_loaded_worldbook_entries(&session, &refs, "User", &[]);
     assert_eq!(result.len(), messages.len());
 }
 
@@ -322,40 +324,61 @@ fn session_metadata_loads_without_interface_state() {
         ..common::linear_session(vec![common::user_msg("hello")])
     };
     db.insert_session("metadata", &session).unwrap();
-    let cards = business::load_character_cards(&session, Some(&db));
+    let cards = sessions::load_character_cards(&session, Some(&db));
     assert_eq!(cards.len(), 1);
     assert_eq!(cards["alice"].name, "Alice");
-    let persona = business::load_active_persona(&session, Some(&db)).unwrap();
+    let persona = sessions::load_active_persona(&session, Some(&db)).unwrap();
     assert_eq!(persona.name, "Player");
     assert_eq!(persona.persona, "A traveller.");
-    assert!(business::load_active_card_author_note(&session, Some(&db)).is_some());
+    assert!(sessions::load_active_card_author_note(&session, Some(&db)).is_some());
     let save_mode = libllm_core::session::SaveMode::Database {
         id: "metadata".to_owned(),
     };
-    let entries = business::refresh_sidebar(&session, &save_mode, Some(&db), &cards);
+    let entries = sessions::refresh_sidebar(&session, &save_mode, Some(&db), &cards);
     assert!(entries[0].is_new_chat);
     let entry = entries.iter().find(|entry| entry.id == "metadata").unwrap();
     assert_eq!(entry.display_name, "Alice, missing");
     assert_eq!(entry.message_count, Some(1));
     assert_eq!(entry.sidebar_preview.as_deref(), Some("  1 messages"));
-    assert!(business::load_character_cards(&session, None).is_empty());
-    assert!(business::load_active_persona(&session, None).is_none());
-    assert!(business::load_active_card_author_note(&session, None).is_none());
+    assert!(sessions::load_character_cards(&session, None).is_empty());
+    assert!(sessions::load_active_persona(&session, None).is_none());
+    assert!(sessions::load_active_card_author_note(&session, None).is_none());
+}
+
+enum ProbeMessage {
+    Busy,
+    Startup(probes::StartupEvent),
+}
+
+impl From<probes::StartupEvent> for ProbeMessage {
+    fn from(event: probes::StartupEvent) -> Self {
+        Self::Startup(event)
+    }
 }
 
 #[tokio::test]
-async fn startup_probes_emit_headless_model_tokenizer_and_context_events() {
+async fn startup_probes_preserve_event_order_and_wrapped_channel_backpressure() {
     let server = MockServer::start().await;
+    let model_requested = Arc::new(tokio::sync::Notify::new());
+    let model_signal = Arc::clone(&model_requested);
     Mock::given(method("GET"))
         .and(path("/models"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "data": [{"id": "test-model"}]
-        })))
+        .respond_with(move |_request: &wiremock::Request| {
+            model_signal.notify_one();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"id": "test-model"}]
+            }))
+        })
         .mount(&server)
         .await;
+    let tokenizer_requested = Arc::new(tokio::sync::Notify::new());
+    let tokenizer_signal = Arc::clone(&tokenizer_requested);
     Mock::given(method("POST"))
         .and(path("/tokenize"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"tokens": [1]})))
+        .respond_with(move |_request: &wiremock::Request| {
+            tokenizer_signal.notify_one();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"tokens": [1]}))
+        })
         .mount(&server)
         .await;
     Mock::given(method("GET"))
@@ -371,12 +394,29 @@ async fn startup_probes_emit_headless_model_tokenizer_and_context_events() {
         libllm_core::config::Auth::None,
     );
     let (token_tx, _token_rx) = tokio::sync::mpsc::channel(8);
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    business::spawn_startup_probes(client, token_tx, tx, true, "Mistral V3-Tekken".to_owned());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    tx.send(ProbeMessage::Busy).await.unwrap();
+    probes::spawn_startup_probes(client, token_tx, tx, true, "Mistral V3-Tekken".to_owned());
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        model_requested.notified(),
+    )
+    .await
+    .expect("model probe must start");
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            tokenizer_requested.notified(),
+        )
+        .await
+        .is_err(),
+        "a full caller channel must block the next probe"
+    );
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        assert!(matches!(rx.recv().await, Some(business::StartupEvent::ModelFetched(Ok(name))) if name == "test-model"));
-        assert!(matches!(rx.recv().await, Some(business::StartupEvent::TokenizerReloaded(counter)) if !counter.is_heuristic()));
-        assert!(matches!(rx.recv().await, Some(business::StartupEvent::ServerContextSize(8192))));
+        assert!(matches!(rx.recv().await, Some(ProbeMessage::Busy)));
+        assert!(matches!(rx.recv().await, Some(ProbeMessage::Startup(probes::StartupEvent::ModelFetched(Ok(name)))) if name == "test-model"));
+        assert!(matches!(rx.recv().await, Some(ProbeMessage::Startup(probes::StartupEvent::TokenizerReloaded(counter))) if !counter.is_heuristic()));
+        assert!(matches!(rx.recv().await, Some(ProbeMessage::Startup(probes::StartupEvent::ServerContextSize(8192)))));
         assert!(rx.recv().await.is_none());
     }).await.expect("startup probes must finish");
 }

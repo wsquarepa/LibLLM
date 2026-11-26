@@ -494,7 +494,7 @@ pub fn render_chat(
 
     let replace_vars = |text: &str, speaker: Option<&str>| -> String {
         if has_replacements {
-            libllm_app::business::apply_template_vars(text, resolve_char_name(speaker), user_name)
+            libllm_core::template::apply_template_vars(text, resolve_char_name(speaker), user_name)
         } else {
             text.to_owned()
         }
@@ -507,7 +507,7 @@ pub fn render_chat(
     };
 
     let assistant_label = if app.session.characters.len() >= 2 {
-        match libllm_app::business::predict_next_speaker(app.session, &app.character.cards_cache) {
+        match libllm_app::sessions::predict_next_speaker(app.session, &app.character.cards_cache) {
             Some(name) => format!("Next: {name}"),
             None => "Next: (waiting)".to_owned(),
         }
@@ -517,7 +517,7 @@ pub fn render_chat(
         "Assistant".to_owned()
     };
     let worldbook_count =
-        libllm_app::business::enabled_worldbook_names(app.session, &app.config).len();
+        libllm_app::prompt::enabled_worldbook_names(app.session, &app.config).len();
 
     let roster_fingerprint: Vec<String> = app
         .session

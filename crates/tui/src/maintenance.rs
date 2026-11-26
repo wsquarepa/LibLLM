@@ -5,7 +5,7 @@ use libllm_core::session::SaveMode;
 use super::App;
 
 pub(super) fn spawn_startup_maintenance(save_mode: &SaveMode, app: &App) {
-    libllm_app::business::ensure_builtin_prompts(save_mode, app.db.as_ref());
+    libllm_app::sessions::ensure_builtin_prompts(save_mode, app.db.as_ref());
 }
 
 /// Index of `previous` in `list`, or 0 when absent, clamped to the last valid index

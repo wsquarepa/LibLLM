@@ -735,7 +735,7 @@ fn handle_chat_settings_key(key: KeyEvent, app: &mut App) -> Option<Action> {
             let dialog = app.chat_settings_dialog.take();
             if app.group_chat.creation_pending {
                 app.group_chat.creation_pending = false;
-                libllm_app::business::roll_back_provisional_group(app.session);
+                libllm_app::sessions::roll_back_provisional_group(app.session);
                 app.set_status(
                     "group chat creation cancelled".to_owned(),
                     StatusLevel::Warning,

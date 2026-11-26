@@ -1,15 +1,13 @@
 //! Adapters from headless application operations to terminal view state.
 
-use libllm_app::business::{self, JumpError};
-use libllm_protocol::client::ApiClient;
-use libllm_protocol::tokenizer::TokenCountUpdate;
+use libllm_app::search::JumpError;
+use libllm_app::{config, file_summarizer, probes, search, sessions};
 use libllm_storage::search::SearchHit;
-use tokio::sync::mpsc;
 
-use super::{App, BackgroundEvent};
+use super::App;
 
 pub(super) fn load_active_persona(app: &mut App) {
-    let persona = business::load_active_persona(app.session, app.db.as_ref());
+    let persona = sessions::load_active_persona(app.session, app.db.as_ref());
     match persona {
         Some(persona) => {
             app.persona.active_name = Some(persona.name);
@@ -23,12 +21,12 @@ pub(super) fn load_active_persona(app: &mut App) {
 }
 
 pub(super) fn rebuild_character_cards_cache(app: &mut App) {
-    app.character.cards_cache = business::load_character_cards(app.session, app.db.as_ref());
+    app.character.cards_cache = sessions::load_character_cards(app.session, app.db.as_ref());
 }
 
 pub(super) fn load_active_card_author_note(app: &mut App) {
     app.active_card_author_note =
-        business::load_active_card_author_note(app.session, app.db.as_ref());
+        sessions::load_active_card_author_note(app.session, app.db.as_ref());
 }
 
 pub(crate) fn reinit_file_summarizer_after_failed_snapshot(app: &mut App) {
@@ -36,72 +34,20 @@ pub(crate) fn reinit_file_summarizer_after_failed_snapshot(app: &mut App) {
         return;
     };
     tracing::info!("tui.file_summarizer.reinit_after_failed_destroy_snapshot");
-    app.file_summary.summarizer = Some(business::reload_file_summarizer(
+    app.file_summary.summarizer = Some(file_summarizer::reload_file_summarizer(
         &existing,
         &app.config,
         &app.cli_overrides,
     ));
 }
 
-fn startup_event_sender(
-    bg_tx: mpsc::Sender<BackgroundEvent>,
-) -> mpsc::Sender<business::StartupEvent> {
-    let (tx, mut rx) = mpsc::channel(64);
-    tokio::spawn(async move {
-        while let Some(event) = rx.recv().await {
-            let event = match event {
-                business::StartupEvent::ModelFetched(result) => {
-                    BackgroundEvent::ModelFetched(result)
-                }
-                business::StartupEvent::ServerContextSize(size) => {
-                    BackgroundEvent::ServerContextSize(size)
-                }
-                business::StartupEvent::TokenizerReloaded(counter) => {
-                    BackgroundEvent::TokenizerReloaded(counter)
-                }
-                business::StartupEvent::TemplateMatch {
-                    outcome,
-                    server_template_hash,
-                } => BackgroundEvent::TemplateMatch {
-                    outcome,
-                    server_template_hash,
-                },
-            };
-            if bg_tx.send(event).await.is_err() {
-                break;
-            }
-        }
-    });
-    tx
-}
-
-pub(super) fn spawn_startup_probes(
-    client: ApiClient,
-    tokenizer_tx: mpsc::Sender<TokenCountUpdate>,
-    bg_tx: mpsc::Sender<BackgroundEvent>,
-    cli_override_template_set: bool,
-    current_preset_name: String,
-) {
-    business::spawn_startup_probes(
-        client,
-        tokenizer_tx,
-        startup_event_sender(bg_tx),
-        cli_override_template_set,
-        current_preset_name,
-    );
-}
-
-fn spawn_context_probe(client: ApiClient, bg_tx: mpsc::Sender<BackgroundEvent>) {
-    business::spawn_context_probe(client, startup_event_sender(bg_tx));
-}
-
 pub(super) fn apply_config(app: &mut App) {
     let previous_connection =
-        business::EffectiveConnectionConfig::from_config(&app.config, &app.cli_overrides);
-    let runtime = business::load_runtime_reload_state(&app.cli_overrides);
+        config::EffectiveConnectionConfig::from_config(&app.config, &app.cli_overrides);
+    let runtime = config::load_runtime_reload_state(&app.cli_overrides);
 
     app.file_summary.summarizer = app.file_summary.summarizer.as_ref().map(|existing| {
-        business::reload_file_summarizer(existing, &runtime.config, &app.cli_overrides)
+        file_summarizer::reload_file_summarizer(existing, &runtime.config, &app.cli_overrides)
     });
 
     app.instruct_preset = runtime.instruct_preset;
@@ -120,7 +66,7 @@ pub(super) fn apply_config(app: &mut App) {
         app.model_name = None;
         app.api_available = true;
         app.api_error.clear();
-        spawn_startup_probes(
+        probes::spawn_startup_probes(
             app.client.clone(),
             app.tokenizer_tx.clone(),
             app.bg_tx.clone(),
@@ -128,19 +74,19 @@ pub(super) fn apply_config(app: &mut App) {
             app.instruct_preset.name.clone(),
         );
     } else {
-        spawn_context_probe(app.client.clone(), app.bg_tx.clone());
+        probes::spawn_context_probe(app.client.clone(), app.bg_tx.clone());
     }
 }
 
 pub(super) fn refresh_sidebar_ages(app: &mut App) {
-    business::prepare_sidebar_entries(&mut app.sidebar.sessions);
+    sessions::prepare_sidebar_entries(&mut app.sidebar.sessions);
     app.sidebar.cache = None;
     app.sidebar.age_refresh_at =
         std::time::Instant::now() + super::types::SIDEBAR_AGE_REFRESH_INTERVAL;
 }
 
 pub(super) fn refresh_sidebar(app: &mut App) {
-    let sessions = business::refresh_sidebar(
+    let sessions = sessions::refresh_sidebar(
         app.session,
         &app.save_mode,
         app.db.as_ref(),
@@ -165,7 +111,7 @@ pub(super) fn jump_to_search_hit(app: &mut App<'_>, hit: &SearchHit) -> Result<(
                 "save failed before search jump"
             )));
         }
-        let loaded = business::load_search_session(app.db.as_ref(), &hit.session_id)?;
+        let loaded = search::load_search_session(app.db.as_ref(), &hit.session_id)?;
         app.discard_pending_session_save();
         *app.session = loaded;
         load_active_persona(app);
@@ -177,7 +123,7 @@ pub(super) fn jump_to_search_hit(app: &mut App<'_>, hit: &SearchHit) -> Result<(
     }
 
     let previous_head = app.session.tree.head();
-    let node_id = business::jump_to_search_hit(app.session, hit).inspect_err(|err| {
+    let node_id = search::jump_to_search_hit(app.session, hit).inspect_err(|err| {
         if matches!(err, JumpError::MissingNode) {
             app.set_status(
                 "Message no longer exists".to_owned(),

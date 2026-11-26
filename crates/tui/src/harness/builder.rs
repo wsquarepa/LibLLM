@@ -143,7 +143,7 @@ impl HarnessBuilder {
 
         // When the mock API is active, pre-seed the model name so stream_preflight
         // does not block the first completion request with "Connecting to API server...".
-        // In the real app this arrives asynchronously via BackgroundEvent::ModelFetched
+        // In the real app this arrives asynchronously via StartupEvent::ModelFetched
         // from spawn_startup_probes, which the harness intentionally omits.
         if is_mock {
             harness.app.model_name = Some("test-model".to_owned());

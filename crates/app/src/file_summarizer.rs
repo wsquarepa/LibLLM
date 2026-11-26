@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use rusqlite::Connection;
 use tokio::sync::mpsc;
 
@@ -400,6 +400,80 @@ async fn run_summary_task(
         }
     }
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("summary API call failed")))
+}
+
+fn build_summarize_client(
+    config: &libllm_core::config::Config,
+    cli_overrides: &libllm_core::config::CliOverrides,
+) -> ApiClient {
+    let auth = libllm_core::config::resolve_auth(config, &cli_overrides.auth_overrides());
+    let url = summarize_api_url(config, cli_overrides);
+    ApiClient::new(
+        &url,
+        config.tls_skip_verify || cli_overrides.tls_skip_verify,
+        auth,
+    )
+}
+
+pub fn summarize_api_url(
+    config: &libllm_core::config::Config,
+    cli_overrides: &libllm_core::config::CliOverrides,
+) -> String {
+    cli_overrides
+        .api_url
+        .clone()
+        .or_else(|| config.summarization.api_url.clone())
+        .unwrap_or_else(|| config.api_url().to_owned())
+}
+
+pub fn build_file_summarizer(
+    db_path: &std::path::Path,
+    key: Option<&std::sync::Arc<libllm_core::crypto::DerivedKey>>,
+    config: &libllm_core::config::Config,
+    cli_overrides: &libllm_core::config::CliOverrides,
+    ready_tx: tokio::sync::mpsc::UnboundedSender<libllm_core::files::ReadyEvent>,
+) -> anyhow::Result<std::sync::Arc<FileSummarizer>> {
+    let conn = {
+        let _span = tracing::info_span!(
+            "tui.file_summarizer.open_conn",
+            path = %db_path.display()
+        )
+        .entered();
+        rusqlite::Connection::open(db_path).context("open summarizer DB connection")?
+    };
+    if let Some(key) = key {
+        conn.execute_batch(&key.key_pragma())
+            .context("apply summarizer DB key")?;
+    }
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
+        .context("configure summarizer DB pragmas")?;
+    let conn_arc = std::sync::Arc::new(std::sync::Mutex::new(conn));
+    let summarize_client = build_summarize_client(config, cli_overrides);
+    let api_url = summarize_api_url(config, cli_overrides);
+    tracing::info!(
+        api_url = %api_url,
+        "tui.file_summarizer.construct.done"
+    );
+    Ok(std::sync::Arc::new(FileSummarizer::new(
+        conn_arc,
+        summarize_client,
+        config.files.summary_prompt.clone(),
+        ready_tx,
+    )))
+}
+
+/// Rebuilds a summarizer on its existing connection with current settings and a fresh shutdown latch.
+pub fn reload_file_summarizer(
+    existing: &FileSummarizer,
+    config: &libllm_core::config::Config,
+    cli_overrides: &libllm_core::config::CliOverrides,
+) -> std::sync::Arc<FileSummarizer> {
+    std::sync::Arc::new(FileSummarizer::new(
+        existing.conn_clone_for_reload(),
+        build_summarize_client(config, cli_overrides),
+        config.files.summary_prompt.clone(),
+        existing.ready_tx_clone_for_reload(),
+    ))
 }
 
 #[cfg(test)]

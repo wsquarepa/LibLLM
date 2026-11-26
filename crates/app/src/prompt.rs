@@ -1,0 +1,256 @@
+//! System prompt assembly, worldbook hydration and injection, and template substitution.
+
+use libllm_core::session::{Message, Role, Session};
+use libllm_core::template::apply_template_vars;
+use libllm_core::worldinfo::{ActivatedEntry, RuntimeWorldBook};
+use libllm_storage::db::Database;
+
+/// Assembles the final system prompt from session, builtin defaults, and persona.
+///
+/// Falls back to the builtin assistant or roleplay prompt when the session has no explicit
+/// system prompt. Appends persona description when a character session has a persona set.
+/// Returns `None` when neither a base prompt nor a persona is available.
+#[expect(clippy::expect_used, reason = "has_persona is persona.is_some()")]
+pub fn build_effective_system_prompt(session: &Session, db: Option<&Database>) -> Option<String> {
+    let is_character = session.character.is_some();
+
+    let session_prompt = session.system_prompt.as_deref().unwrap_or("");
+
+    let builtin_name = if is_character {
+        libllm_core::system_prompt::BUILTIN_ROLEPLAY
+    } else {
+        libllm_core::system_prompt::BUILTIN_ASSISTANT
+    };
+    let resolved_default = db.and_then(|db| db.load_prompt(builtin_name).ok().map(|p| p.content));
+    let config_default = resolved_default.as_deref().unwrap_or("");
+
+    let base = if session_prompt.is_empty() {
+        config_default
+    } else {
+        session_prompt
+    };
+
+    let persona = session
+        .persona
+        .as_ref()
+        .and_then(|name| db.and_then(|db| db.load_persona(name).ok()));
+
+    let has_persona = is_character && persona.is_some();
+
+    if base.is_empty() && !has_persona {
+        return None;
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    if !base.is_empty() {
+        parts.push(base.to_owned());
+    }
+    if has_persona {
+        let pf = persona
+            .as_ref()
+            .expect("persona is Some, guarded by has_persona which checks is_some()");
+        let name = if pf.name.is_empty() {
+            "the user"
+        } else {
+            &pf.name
+        };
+        let mut persona_line = format!("The user's name is {name}.");
+        if !pf.persona.is_empty() {
+            persona_line.push_str(&format!(" {}", pf.persona));
+        }
+        parts.push(persona_line);
+    }
+
+    let mut result = parts.join("\n\n");
+    if is_character {
+        let char_name = session.character.as_deref().unwrap_or("");
+        let user_name = persona
+            .as_ref()
+            .and_then(|p| {
+                if p.name.is_empty() {
+                    None
+                } else {
+                    Some(p.name.as_str())
+                }
+            })
+            .unwrap_or("User");
+        result = apply_template_vars(&result, char_name, user_name);
+    }
+
+    Some(result)
+}
+
+pub fn enabled_worldbook_names(
+    session: &Session,
+    cfg: &libllm_core::config::Config,
+) -> Vec<String> {
+    let mut enabled = cfg.worldbooks.clone();
+    for name in &session.worldbooks {
+        if !enabled.iter().any(|existing| existing == name) {
+            enabled.push(name.clone());
+        }
+    }
+    enabled
+}
+
+pub fn load_runtime_worldbooks(enabled: &[String], db: Option<&Database>) -> Vec<RuntimeWorldBook> {
+    {
+        let _span = tracing::info_span!(
+            "worldbook.runtime",
+            phase = "hydrate",
+            enabled_count = enabled.len()
+        )
+        .entered();
+        let Some(db) = db else { return Vec::new() };
+        enabled
+            .iter()
+            .filter_map(|wb_name| {
+                db.load_worldbook(wb_name)
+                    .ok()
+                    .map(|wb| RuntimeWorldBook::from_worldbook(&wb))
+            })
+            .collect()
+    }
+}
+
+/// Scans all loaded worldbooks against recent messages and injects activated entries as system
+/// messages at the appropriate depth positions in the message list.
+pub fn inject_loaded_worldbook_entries(
+    session: &Session,
+    messages: &[&Message],
+    user_name: &str,
+    worldbooks: &[RuntimeWorldBook],
+) -> Vec<Message> {
+    if (session.character.is_none() && session.characters.is_empty()) || worldbooks.is_empty() {
+        return messages.iter().map(|m| (*m).clone()).collect();
+    }
+
+    let char_name = session
+        .character
+        .as_deref()
+        .or_else(|| session.characters.first().map(|c| c.slug.as_str()))
+        .unwrap_or("");
+    let msg_texts: Vec<&str> = messages.iter().map(|m| m.content.as_str()).collect();
+
+    let mut all_activated: Vec<ActivatedEntry> = worldbooks
+        .iter()
+        .flat_map(|wb| libllm_core::worldinfo::scan_runtime_entries(wb, &msg_texts))
+        .collect();
+
+    if all_activated.is_empty() {
+        return messages.iter().map(|m| (*m).clone()).collect();
+    }
+
+    all_activated.sort_by_key(|e| e.order);
+
+    let mut result: Vec<Message> = messages.iter().map(|m| (*m).clone()).collect();
+    let len = result.len();
+
+    let mut insertions: Vec<(usize, usize, Message)> = all_activated
+        .into_iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let content = apply_template_vars(&entry.content, char_name, user_name);
+            let pos = if entry.depth == 0 || entry.depth >= len {
+                0
+            } else {
+                len - entry.depth
+            };
+            (pos, i, Message::new(Role::System, content))
+        })
+        .collect();
+
+    insertions.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    for (pos, _, msg) in insertions {
+        result.insert(pos, msg);
+    }
+
+    result
+}
+
+pub fn replace_template_vars<F>(
+    session: &Session,
+    messages: Vec<Message>,
+    user_name: &str,
+    resolve_speaker_name: F,
+) -> Vec<Message>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if session.character.is_none() && session.characters.is_empty() {
+        return messages;
+    }
+
+    let default_char_name: String = session
+        .character
+        .clone()
+        .or_else(|| {
+            session
+                .characters
+                .first()
+                .map(|c| resolve_speaker_name(&c.slug).unwrap_or_else(|| c.slug.clone()))
+        })
+        .unwrap_or_default();
+
+    messages
+        .into_iter()
+        .map(|mut msg| {
+            let char_name = match msg.speaker.as_deref() {
+                Some(slug) => resolve_speaker_name(slug).unwrap_or_else(|| slug.to_owned()),
+                None => default_char_name.clone(),
+            };
+            msg.content = apply_template_vars(&msg.content, &char_name, user_name);
+            msg
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libllm_core::config::Config;
+
+    #[test]
+    fn enabled_worldbook_names_session_only() {
+        let session = Session {
+            worldbooks: vec!["lore_a".to_owned(), "lore_b".to_owned()],
+            ..Session::default()
+        };
+        let cfg = Config::default();
+
+        let names = enabled_worldbook_names(&session, &cfg);
+        assert_eq!(names, vec!["lore_a", "lore_b"]);
+    }
+
+    #[test]
+    fn enabled_worldbook_names_merged_dedup() {
+        let session = Session {
+            worldbooks: vec!["shared".to_owned(), "session_only".to_owned()],
+            ..Session::default()
+        };
+        let cfg = Config {
+            worldbooks: vec!["shared".to_owned(), "cfg_only".to_owned()],
+            ..Config::default()
+        };
+
+        let names = enabled_worldbook_names(&session, &cfg);
+        assert!(names.contains(&"shared".to_owned()));
+        assert!(names.contains(&"cfg_only".to_owned()));
+        assert!(names.contains(&"session_only".to_owned()));
+        assert_eq!(
+            names.iter().filter(|n| *n == "shared").count(),
+            1,
+            "shared should appear exactly once"
+        );
+    }
+
+    #[test]
+    fn enabled_worldbook_names_both_empty() {
+        let session = Session::default();
+        let cfg = Config::default();
+
+        let names = enabled_worldbook_names(&session, &cfg);
+        assert!(names.is_empty());
+    }
+}

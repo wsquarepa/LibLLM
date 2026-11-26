@@ -2,5 +2,9 @@
 //!
 //! Depends on domain and infrastructure crates; UI and terminal dependencies belong in callers.
 
-pub mod business;
+pub mod config;
 pub mod file_summarizer;
+pub mod probes;
+pub mod prompt;
+pub mod search;
+pub mod sessions;

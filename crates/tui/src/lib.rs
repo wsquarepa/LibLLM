@@ -16,7 +16,7 @@ mod state;
 pub mod theme;
 mod types;
 
-use libllm_app::business;
+use libllm_app::{file_summarizer, sessions};
 use types::*;
 
 use anyhow::Result;
@@ -91,7 +91,7 @@ impl<'a> App<'a> {
 
         let sidebar_sessions = {
             let _span = tracing::info_span!("startup.phase", phase = "sidebar_discovery").entered();
-            business::discover_sidebar_sessions(&save_mode, db.as_ref())
+            sessions::discover_sidebar_sessions(&save_mode, db.as_ref())
         };
 
         let mut textarea = TextArea::default();
@@ -122,7 +122,7 @@ impl<'a> App<'a> {
         );
         let file_summarizer: Option<std::sync::Arc<libllm_app::file_summarizer::FileSummarizer>> =
             match summarizer_params.db_path.as_ref() {
-                Some(path) => Some(business::build_file_summarizer(
+                Some(path) => Some(file_summarizer::build_file_summarizer(
                     path,
                     summarizer_params.derived_key.as_ref(),
                     &config,
@@ -405,7 +405,7 @@ pub async fn run(
         mpsc::channel::<libllm_protocol::tokenizer::TokenCountUpdate>(64);
 
     let cli_template_override = cli_overrides.template.is_some();
-    crate::application::spawn_startup_probes(
+    libllm_app::probes::spawn_startup_probes(
         client.clone(),
         tokenizer_tx.clone(),
         bg_tx.clone(),

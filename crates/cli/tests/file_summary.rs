@@ -273,7 +273,7 @@ async fn fresh_encrypted_session_schedules_after_unlock_save() {
     config.summarization.api_url = Some(mock.uri());
     let cli_overrides = libllm_cli::cli::CliOverrides::default();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let summarizer = libllm_app::business::build_file_summarizer(
+    let summarizer = libllm_app::file_summarizer::build_file_summarizer(
         &db_path,
         Some(&key),
         &config,
@@ -310,7 +310,7 @@ fn build_file_summarizer_opens_encrypted_db() {
     let config = libllm_core::config::Config::default();
     let cli_overrides = libllm_cli::cli::CliOverrides::default();
 
-    let summarizer = libllm_app::business::build_file_summarizer(
+    let summarizer = libllm_app::file_summarizer::build_file_summarizer(
         &db_path,
         Some(&key),
         &config,
@@ -381,7 +381,7 @@ async fn reinit_after_shutdown_restores_schedule() {
         },
         ..Default::default()
     };
-    let restored = libllm_app::business::reload_file_summarizer(
+    let restored = libllm_app::file_summarizer::reload_file_summarizer(
         &summarizer,
         &config,
         &libllm_core::config::CliOverrides::default(),

@@ -20,7 +20,7 @@ use libllm_protocol::client::StreamToken;
 
 use super::{App, Focus, SaveTrigger, StatusLevel, dialogs};
 use crate::application::refresh_sidebar;
-use libllm_app::business;
+use libllm_app::config;
 
 pub(super) async fn handle_slash_command(
     cmd: &str,
@@ -400,8 +400,8 @@ fn cmd_system(app: &mut App) {
 
 fn cmd_config(app: &mut App) {
     let cfg = libllm_config::load();
-    let sections = business::load_tabbed_config_sections(&cfg, &app.cli_overrides);
-    let locked = business::config_locked_fields_by_section(&app.cli_overrides);
+    let sections = config::load_tabbed_config_sections(&cfg, &app.cli_overrides);
+    let locked = config::config_locked_fields_by_section(&app.cli_overrides);
     app.config_dialog = Some(dialogs::open_config_editor(sections, locked));
     app.focus = Focus::ConfigDialog;
 }

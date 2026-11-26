@@ -8,7 +8,7 @@ use libllm_core::session::{Message, Role};
 
 use super::types::*;
 use super::{dialogs, maintenance};
-use libllm_app::business;
+use libllm_app::config;
 
 #[expect(
     clippy::expect_used,
@@ -843,8 +843,7 @@ pub(super) fn commit_config_dialog(app: &mut App) {
         app.set_status("No changes found.".to_owned(), StatusLevel::Info);
     } else {
         let existing = libllm_config::load();
-        if let Err(e) =
-            business::apply_tabbed_config_fields(&sections, existing, &app.cli_overrides)
+        if let Err(e) = config::apply_tabbed_config_fields(&sections, existing, &app.cli_overrides)
         {
             app.set_status(format!("Failed to save config: {e}"), StatusLevel::Error);
         } else {

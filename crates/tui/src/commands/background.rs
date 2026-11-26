@@ -2,12 +2,13 @@
 
 use std::path::Path;
 
+use libllm_app::file_summarizer;
+use libllm_app::probes::StartupEvent;
 use libllm_core::session::{self, SaveMode};
 use libllm_storage::db::Database;
 
 use crate::dialog_handler::return_to_input;
 use crate::types::{BackgroundEvent, Focus, StatusLevel, TemplatePromptState};
-use libllm_app::business;
 
 use super::App;
 
@@ -68,7 +69,7 @@ fn install_file_summarizer(
     db_path: &Path,
     key: &std::sync::Arc<libllm_core::crypto::DerivedKey>,
 ) {
-    match business::build_file_summarizer(
+    match file_summarizer::build_file_summarizer(
         db_path,
         Some(key),
         &app.config,
@@ -245,14 +246,14 @@ pub(crate) fn handle_background_event(event: BackgroundEvent, app: &mut App) {
             app.set_passkey.deriving = false;
             app.set_passkey.error = format!("Failed: {err}");
         }
-        BackgroundEvent::ModelFetched(Ok(name)) => {
+        BackgroundEvent::Startup(StartupEvent::ModelFetched(Ok(name))) => {
             tracing::info!(result = "ok", name = %name, "api.model");
             app.model_name = Some(name);
             if app.focus == Focus::LoadingDialog {
                 return_to_input(app);
             }
         }
-        BackgroundEvent::ModelFetched(Err(err)) => {
+        BackgroundEvent::Startup(StartupEvent::ModelFetched(Err(err))) => {
             tracing::error!(result = "error", error = %err, "api.model");
             app.model_name = Some("Backend connection failure".to_owned());
             app.api_available = false;
@@ -264,7 +265,7 @@ pub(crate) fn handle_background_event(event: BackgroundEvent, app: &mut App) {
                 }
             }
         }
-        BackgroundEvent::ServerContextSize(size) => {
+        BackgroundEvent::Startup(StartupEvent::ServerContextSize(size)) => {
             const MIN_SERVER_CONTEXT_SIZE: usize = 1024;
             if size < MIN_SERVER_CONTEXT_SIZE {
                 tracing::warn!(
@@ -284,7 +285,7 @@ pub(crate) fn handle_background_event(event: BackgroundEvent, app: &mut App) {
                 app.context_mgr.set_token_limit(size.min(local_limit));
             }
         }
-        BackgroundEvent::TokenizerReloaded(token_counter) => {
+        BackgroundEvent::Startup(StartupEvent::TokenizerReloaded(token_counter)) => {
             let is_heuristic = token_counter.is_heuristic();
             app.token_counter = token_counter;
             app.invalidate_prompt_cache();
@@ -304,10 +305,10 @@ pub(crate) fn handle_background_event(event: BackgroundEvent, app: &mut App) {
             app.token_counter.apply_update(update);
             app.invalidate_prompt_cache();
         }
-        BackgroundEvent::TemplateMatch {
+        BackgroundEvent::Startup(StartupEvent::TemplateMatch {
             outcome,
             server_template_hash,
-        } => {
+        }) => {
             use libllm_core::preset::matching::MatchOutcome;
             let (preset_name, score, is_best_guess) = match outcome {
                 MatchOutcome::Confident { preset, score } => (preset, score, false),

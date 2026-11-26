@@ -144,15 +144,15 @@ pub(super) enum BackgroundEvent {
     KeyDeriveFailed(String),
     PasskeySet(std::sync::Arc<libllm_core::crypto::DerivedKey>),
     PasskeySetFailed(String),
-    ModelFetched(std::result::Result<String, String>),
-    ServerContextSize(usize),
-    TokenizerReloaded(libllm_protocol::tokenizer::TokenCounter),
+    Startup(libllm_app::probes::StartupEvent),
     TokenCountReady(libllm_protocol::tokenizer::TokenCountUpdate),
-    TemplateMatch {
-        outcome: libllm_core::preset::matching::MatchOutcome,
-        server_template_hash: String,
-    },
     DangerOpComplete(DangerOp, std::result::Result<DangerSummary, String>),
+}
+
+impl From<libllm_app::probes::StartupEvent> for BackgroundEvent {
+    fn from(event: libllm_app::probes::StartupEvent) -> Self {
+        Self::Startup(event)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -11,7 +11,7 @@ use libllm_core::session::{Message, Role};
 use libllm_protocol::client::StreamToken;
 
 use crate::types::{SaveTrigger, StatusLevel, WorldbookCache};
-use libllm_app::business;
+use libllm_app::prompt;
 
 use super::App;
 
@@ -28,7 +28,7 @@ impl libllm_core::files::FileSummaryLookup for SnapshotFileSummaryLookup {
     reason = "worldbook_cache is set to Some in the cache_stale branch or was already Some"
 )]
 pub(crate) fn loaded_worldbooks(app: &mut App) -> Vec<libllm_core::worldinfo::RuntimeWorldBook> {
-    let enabled_names = business::enabled_worldbook_names(app.session, &app.config);
+    let enabled_names = prompt::enabled_worldbook_names(app.session, &app.config);
     let cache_stale = app
         .worldbook_cache
         .as_ref()
@@ -43,7 +43,7 @@ pub(crate) fn loaded_worldbooks(app: &mut App) -> Vec<libllm_core::worldinfo::Ru
                 enabled_count = enabled_names.len()
             )
             .entered();
-            business::load_runtime_worldbooks(&enabled_names, app.db.as_ref())
+            prompt::load_runtime_worldbooks(&enabled_names, app.db.as_ref())
         };
         app.worldbook_cache = Some(WorldbookCache {
             enabled_names,
@@ -70,11 +70,11 @@ where
     let branch_path = app.session.tree.branch_path();
     let context_messages = app.context_mgr.summary_aware_path(&branch_path);
     let trimmed = libllm_core::context::drop_oldest_non_summary(&context_messages, dropped);
-    let effective_prompt = business::build_effective_system_prompt(app.session, app.db.as_ref());
+    let effective_prompt = prompt::build_effective_system_prompt(app.session, app.db.as_ref());
     let user_name = app.persona.active_name.as_deref().unwrap_or("User");
     let injected =
-        business::inject_loaded_worldbook_entries(app.session, &trimmed, user_name, &worldbooks);
-    let mut injected = business::replace_template_vars(app.session, injected, user_name, |slug| {
+        prompt::inject_loaded_worldbook_entries(app.session, &trimmed, user_name, &worldbooks);
+    let mut injected = prompt::replace_template_vars(app.session, injected, user_name, |slug| {
         app.character.cards_cache.get(slug).map(|c| c.name.clone())
     });
 
@@ -406,7 +406,7 @@ async fn launch_stream(app: &mut App<'_>, sender: mpsc::Sender<StreamToken>) {
             0
         }
     };
-    let effective_prompt = business::build_effective_system_prompt(app.session, app.db.as_ref());
+    let effective_prompt = prompt::build_effective_system_prompt(app.session, app.db.as_ref());
     let prompt = build_rendered_prompt(app, dropped).0;
     let stop_tokens = app.stop_tokens.clone();
     let sampling = app.sampling.clone();
@@ -1086,7 +1086,7 @@ pub(crate) async fn handle_stream_token(
                                 HashMap::new()
                             };
 
-                        let summarize_api_url = libllm_app::business::summarize_api_url(
+                        let summarize_api_url = libllm_app::file_summarizer::summarize_api_url(
                             &app.config,
                             &app.cli_overrides,
                         );

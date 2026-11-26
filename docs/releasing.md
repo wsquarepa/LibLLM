@@ -79,10 +79,23 @@ Nothing the workflow produces is launched in CI beyond compiling. Before announc
 - [ ] Dark and light mode follow the system setting.
 - [ ] Both the x86_64 and the aarch64 zip start on matching hardware.
 
-### Remembered-device keyring backends (ticket 15)
+### Remembered device (each real credential store)
 
-Run these once the remembered-device feature lands, on each platform's credential store.
+The automated tests use an in-memory store, so the real backends are only checked here. On each platform, use a scratch data directory (`adamantine --data <dir>`) with a passkey, and note the checkbox text on the unlock screen.
 
-- [ ] Linux: Secret Service (GNOME Keyring or KWallet); remember a device, restart, and unlock without the passkey. Also confirm the failure message when no Secret Service is running.
-- [ ] macOS: Keychain; remember a device, restart, unlock.
-- [ ] Windows: Credential Manager; remember a device, restart, unlock.
+For every backend below:
+
+- [ ] Remember: unlock with "Remember on this device" checked. The entry appears in the store's own viewer (service `dev.wsquarepa.Adamantine`, the account is a 64-character hex string).
+- [ ] Relaunch: the app opens straight into the layout with no passkey prompt, and `admc --data <dir> search x` (no `--passkey`) also runs without asking.
+- [ ] Forget: dispatch "Forget this device" (the action; the settings button arrives with the settings view), see the confirmation, and relaunch: the unlock screen asks for the passkey and the entry is gone from the store's viewer.
+- [ ] Stale: remember again, then edit `<dir>/.salt` (or move the directory and point a copy of the entry at it); the unlock screen shows "Remembered device not used: ..." and typing the passkey still works.
+- [ ] Passkey change: there is no passkey-change command in 4.0. When one is added it must call `remembered_device::forget`; check then that the entry disappears.
+- [ ] The checkbox note matches the platform: on Linux "Any program you run can read the remembered keys from the system keyring."; on macOS and Windows a line naming Keychain or Credential Manager.
+
+Per backend:
+
+- [ ] Linux, GNOME Keyring: the entry shows in Passwords and Keys (Seahorse). Lock the keyring and relaunch: the unlock prompt appears, and cancelling it leaves the unlock screen with an unavailable note and a working passkey field.
+- [ ] Linux, KWallet (Secret Service enabled): the entry shows in KWalletManager. Same lock and cancel check.
+- [ ] Linux, no Secret Service (for example a bare window manager): the unlock screen shows the unavailable note and typing the passkey works; the checkbox then reports it could not remember.
+- [ ] macOS, Keychain: the entry shows in Keychain Access under login. Deny the access prompt and confirm the unavailable note.
+- [ ] Windows, Credential Manager: the entry shows under Windows Credentials, Generic Credentials.

@@ -66,10 +66,16 @@ where `adamantine-pass` is a one-line script such as `#!/bin/sh` followed by `op
 - The program is run with no arguments, with stdin closed, and with the prompt text in `ADAMANTINE_ASKPASS_PROMPT` (`Adamantine Chat passkey`, or `Adamantine Chat archived passkey` when an archived passkey is wanted).
 - The passkey is stdout minus one trailing newline (and the carriage return before it); spaces and everything else are kept. The output must be UTF-8.
 - A non-zero exit, empty output, or a program that cannot be started is an error that reports the exit status and the program's stderr, and `admc` exits non-zero.
-- The passkey is looked up in this order: `--passkey` or `ADAMANTINE_PASSKEY`, then the askpass program, then a prompt on the terminal. With `ADAMANTINE_ASKPASS` set, `admc` never prompts on the terminal; `ADAMANTINE_ARCHIVED_PASSKEY` and `--archived-passkey` likewise outrank askpass for the archived passkey.
+- The passkey is looked up in this order: `--passkey` or `ADAMANTINE_PASSKEY`, then the key set of a remembered device (see below), then the askpass program, then a prompt on the terminal. With `ADAMANTINE_ASKPASS` set, `admc` never prompts on the terminal; `ADAMANTINE_ARCHIVED_PASSKEY` and `--archived-passkey` likewise outrank askpass for the archived passkey.
 - An empty `ADAMANTINE_ASKPASS` counts as unset. The value is a single path; use a wrapper script to pass arguments.
 
 The `adamantine` desktop app reads the same variable. For an encrypted data directory it runs the program before showing the unlock screen and opens straight into the app when the passkey works. If the program fails, prints nothing, or prints a wrong passkey, the unlock screen appears with a note naming the reason.
+
+## Remembered Device
+
+The desktop app can store the derived key set (never the passkey) in the system credential store (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows) when "Remember on this device" is checked on the unlock screen. `admc` reads that entry when no passkey is given, so a directory remembered by the app opens without a prompt. `admc` never writes or removes the entry.
+
+An entry that no longer matches the directory or its salt, or a credential store that cannot be reached, is reported on stderr as `Warning: Remembered device not used: ...` and the next source is tried. On Linux any program the user runs can read the entry from the keyring.
 
 ## One-Off And Persistent Messages
 

@@ -105,6 +105,8 @@ pub enum ChatError {
     EmptyMessage,
     #[error("session not found: {id}")]
     SessionNotFound { id: String },
+    #[error("nothing to retry: the session's last message is not from the user")]
+    NothingToRetry,
     #[error("chat storage failed: {0}")]
     Storage(#[source] DbError),
 }
@@ -147,13 +149,7 @@ pub fn send(ctx: &ChatContext, session_id: &str, user_text: &str) -> Result<Gene
     if user_text.trim().is_empty() {
         return Err(ChatError::EmptyMessage);
     }
-    let mut db = Database::open(&ctx.database_path, ctx.database_key.as_ref())?;
-    if !db.session_exists(session_id)? {
-        return Err(ChatError::SessionNotFound {
-            id: session_id.to_owned(),
-        });
-    }
-    let mut session = db.load_session(session_id)?;
+    let (mut db, mut session) = open_session(ctx, session_id)?;
     let head = session.tree.head();
     let user_node = append_message(
         &mut db,
@@ -162,6 +158,48 @@ pub fn send(ctx: &ChatContext, session_id: &str, user_text: &str) -> Result<Gene
         head,
         Message::new(Role::User, user_text.to_owned()),
     )?;
+    Ok(start_generation(ctx, db, session, session_id, user_node))
+}
+
+/// Generates a reply to the user message that ends the session's visible branch, without adding
+/// a message. This is how a reply that failed is tried again: the message stayed stored.
+///
+/// Same events and storage order as [`send`]. Errors with [`ChatError::NothingToRetry`] when the
+/// branch does not end with a user message, plus the errors of [`send`] other than
+/// [`ChatError::EmptyMessage`].
+pub fn retry(ctx: &ChatContext, session_id: &str) -> Result<Generation, ChatError> {
+    let (db, session) = open_session(ctx, session_id)?;
+    let user_node = session
+        .tree
+        .head()
+        .filter(|&head| {
+            session
+                .tree
+                .node(head)
+                .is_some_and(|node| node.message.role == Role::User)
+        })
+        .ok_or(ChatError::NothingToRetry)?;
+    Ok(start_generation(ctx, db, session, session_id, user_node))
+}
+
+fn open_session(ctx: &ChatContext, session_id: &str) -> Result<(Database, Session), ChatError> {
+    let db = Database::open(&ctx.database_path, ctx.database_key.as_ref())?;
+    if !db.session_exists(session_id)? {
+        return Err(ChatError::SessionNotFound {
+            id: session_id.to_owned(),
+        });
+    }
+    let session = db.load_session(session_id)?;
+    Ok((db, session))
+}
+
+fn start_generation(
+    ctx: &ChatContext,
+    db: Database,
+    session: Session,
+    session_id: &str,
+    user_node: NodeId,
+) -> Generation {
     let prompt = assemble_completion_prompt(
         &session,
         Some(&db),
@@ -185,11 +223,11 @@ pub fn send(ctx: &ChatContext, session_id: &str, user_text: &str) -> Result<Gene
         stop: stop.clone(),
     };
     tokio::spawn(task.run());
-    Ok(Generation {
+    Generation {
         events,
         stop,
         user_node,
-    })
+    }
 }
 
 /// Pushes `message` under `parent` and stores the node, the branch choice at its parent, and the
@@ -739,6 +777,74 @@ mod tests {
         let session = stored(&store);
         assert_eq!(contents(&session), [(Role::User, "Hello".to_owned())]);
         assert_eq!(session.tree.head(), Some(generation.user_node));
+    }
+
+    #[tokio::test]
+    async fn retrying_a_failed_reply_adds_one_reply_and_no_second_user_message() {
+        let store = store();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("not ready"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse_body(&["Now", " ready"])))
+            .mount(&server)
+            .await;
+        let ctx = context(&store, &api_url(&server));
+        let mut failed = send(&ctx, &store.session_id, "Are you there?").expect("send starts");
+        assert!(matches!(
+            all_events(&mut failed).await.as_slice(),
+            [ChatEvent::Failed {
+                status: Some(500),
+                ..
+            }]
+        ));
+
+        let mut retried = retry(&ctx, &store.session_id).expect("retry starts");
+        let events = all_events(&mut retried).await;
+
+        assert!(
+            matches!(events.last(), Some(ChatEvent::Finished { .. })),
+            "{events:?}"
+        );
+        assert_eq!(retried.user_node, failed.user_node);
+        let session = stored(&store);
+        assert_eq!(
+            contents(&session),
+            [
+                (Role::User, "Are you there?".to_owned()),
+                (Role::Assistant, "Now ready".to_owned())
+            ]
+        );
+        assert_eq!(session.tree.head(), Some(1));
+    }
+
+    #[tokio::test]
+    async fn retry_needs_a_branch_that_ends_with_a_user_message() {
+        let store = store();
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["Hi"]))).await;
+        let ctx = context(&store, &api_url(&server));
+        assert!(matches!(
+            retry(&ctx, &store.session_id),
+            Err(ChatError::NothingToRetry)
+        ));
+        let mut answered = send(&ctx, &store.session_id, "Hello").expect("send starts");
+        all_events(&mut answered).await;
+
+        assert!(matches!(
+            retry(&ctx, &store.session_id),
+            Err(ChatError::NothingToRetry)
+        ));
+        assert!(matches!(
+            retry(&ctx, "no-such-session"),
+            Err(ChatError::SessionNotFound { .. })
+        ));
+        assert_eq!(stored(&store).tree.node_count(), 2);
     }
 
     #[tokio::test]

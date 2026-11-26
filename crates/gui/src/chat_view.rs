@@ -26,6 +26,7 @@ use crate::tokio_bridge;
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
 pub const DRAFT_SELECTOR: &str = "chat-draft";
 pub const COMPOSER_SELECTOR: &str = "chat-composer";
+pub const RETRY_SELECTOR: &str = "chat-retry";
 pub const SEND_SELECTOR: &str = "chat-send";
 pub const STOP_SELECTOR: &str = "chat-stop";
 pub const CHAT_ERROR_SELECTOR: &str = "chat-error";
@@ -125,6 +126,13 @@ fn describe_failure(url: &str, status: Option<u16>, detail: &str) -> String {
     }
 }
 
+/// What starts a generation: a new message, or another try at the last stored one.
+#[derive(Clone)]
+enum Request {
+    Send(String),
+    Retry,
+}
+
 struct ActiveGeneration {
     stop: Option<StopHandle>,
     stop_requested: bool,
@@ -138,6 +146,8 @@ pub struct ChatView {
     draft: Option<String>,
     reasoning: String,
     error: Option<SharedString>,
+    /// Whether the failure left a stored message that a retry can answer.
+    can_retry: bool,
     composer: Entity<TextareaState>,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
@@ -174,6 +184,7 @@ impl ChatView {
             draft: None,
             reasoning: String::new(),
             error: None,
+            can_retry: false,
             composer,
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -214,6 +225,11 @@ impl ChatView {
         self.error.as_deref()
     }
 
+    /// Whether the error shown offers a retry of the reply.
+    pub fn can_retry(&self) -> bool {
+        self.can_retry
+    }
+
     pub fn token_estimate(&self) -> Option<usize> {
         self.token_estimate
     }
@@ -249,6 +265,7 @@ impl ChatView {
         if !same_session {
             self.abandon_generation();
             self.error = None;
+            self.can_retry = false;
             self.follow.resume();
         }
         self.shown = shown;
@@ -266,27 +283,19 @@ impl ChatView {
     }
 
     fn send_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.generation.is_some() {
+        if self.generation.is_some() || self.shown.is_none() || self.context.is_none() {
             return;
         }
-        let (Some(shown), Some(context)) = (&self.shown, self.context.clone()) else {
-            return;
-        };
         // The Enter that sends can also put its newline in the text before this runs, and trailing
         // whitespace means nothing in a message.
         let text = self.composer.read(cx).value().trim_end().to_owned();
         if text.is_empty() {
             return;
         }
-        let session_id = shown.id.clone();
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
         self.estimate_task = None;
         self.token_estimate = None;
-        self.error = None;
-        self.draft = Some(String::new());
-        self.reasoning.clear();
-        self.follow.resume();
         if let Some(shown) = self.shown.as_mut() {
             shown.messages.push(ChatMessage {
                 role: Role::User,
@@ -294,10 +303,33 @@ impl ChatView {
             });
         }
         window.focus(&self.composer.read(cx).focus_handle(cx), cx);
+        self.start(Request::Send(text), window, cx);
+    }
 
-        let sent = text.clone();
-        let started =
-            tokio_bridge::spawn_blocking(cx, move || chat::send(&context, &session_id, &sent));
+    /// Asks again for the reply to the last message after a failure, without sending it twice.
+    pub fn retry_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.generation.is_some() || !self.can_retry {
+            return;
+        }
+        self.start(Request::Retry, window, cx);
+    }
+
+    fn start(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(shown), Some(context)) = (&self.shown, self.context.clone()) else {
+            return;
+        };
+        let session_id = shown.id.clone();
+        self.error = None;
+        self.can_retry = false;
+        self.draft = Some(String::new());
+        self.reasoning.clear();
+        self.follow.resume();
+
+        let sent = request.clone();
+        let started = tokio_bridge::spawn_blocking(cx, move || match &sent {
+            Request::Send(text) => chat::send(&context, &session_id, text),
+            Request::Retry => chat::retry(&context, &session_id),
+        });
         let events = cx.spawn_in(window, async move |this, cx| {
             let started = match started.await {
                 Ok(Ok(generation)) => Ok(generation),
@@ -308,7 +340,7 @@ impl ChatView {
                 Ok(generation) => generation,
                 Err(message) => {
                     this.update_in(cx, |view, window, cx| {
-                        view.send_refused(&text, message, window, cx);
+                        view.request_refused(&request, message, window, cx);
                     })
                     .ok();
                     return;
@@ -320,8 +352,7 @@ impl ChatView {
                 return;
             }
             while let Some(event) = generation.events.recv().await {
-                let applied =
-                    this.update_in(cx, |view, window, cx| view.apply(event, &text, window, cx));
+                let applied = this.update(cx, |view, cx| view.apply(event, cx));
                 if applied.is_err() {
                     return;
                 }
@@ -359,24 +390,31 @@ impl ChatView {
         cx.notify();
     }
 
-    /// The message was not stored, so nothing is on record to show; the text goes back to the
-    /// composer.
-    fn send_refused(
+    /// The request never reached storage, so there is no stored message to retry. A message that
+    /// was not stored goes back to the composer instead of being lost.
+    fn request_refused(
         &mut self,
-        text: &str,
+        request: &Request,
         message: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(shown) = self.shown.as_mut() {
-            shown.messages.pop();
+        if let Request::Send(text) = request {
+            if let Some(shown) = self.shown.as_mut() {
+                shown.messages.pop();
+            }
+            if self.composer.read(cx).value().is_empty() {
+                self.composer.update(cx, |composer, cx| {
+                    composer.set_value(text.clone(), window, cx)
+                });
+                self.draft_changed(cx);
+            }
         }
-        self.restore_composer(text, window, cx);
         self.error = Some(message.into());
         self.finish_generation(cx);
     }
 
-    fn apply(&mut self, event: ChatEvent, sent: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply(&mut self, event: ChatEvent, cx: &mut Context<Self>) {
         match event {
             ChatEvent::Token(text) => {
                 self.draft.get_or_insert_with(String::new).push_str(&text);
@@ -390,13 +428,12 @@ impl ChatView {
                 body_excerpt,
             } => {
                 self.error = Some(describe_failure(&url, status, &body_excerpt).into());
-                if status.is_none() {
-                    self.restore_composer(sent, window, cx);
-                }
+                self.can_retry = true;
                 self.finish_generation(cx);
             }
             ChatEvent::StorageFailed { message } => {
                 self.error = Some(format!("The reply could not be saved: {message}").into());
+                self.can_retry = true;
                 self.finish_generation(cx);
             }
         }
@@ -405,17 +442,8 @@ impl ChatView {
     fn ended_without_result(&mut self, cx: &mut Context<Self>) {
         if self.generation.is_some() {
             self.error = Some("The reply ended without a result.".into());
+            self.can_retry = true;
             self.finish_generation(cx);
-        }
-    }
-
-    /// Puts the unsent text back unless the user has already typed something else.
-    fn restore_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composer.read(cx).value().is_empty() {
-            self.composer.update(cx, |composer, cx| {
-                composer.set_value(text.to_owned(), window, cx)
-            });
-            self.draft_changed(cx);
         }
     }
 
@@ -541,10 +569,25 @@ impl Render for ChatView {
                     })
                     .when_some(self.error.clone(), |list, message| {
                         list.child(
-                            div()
-                                .debug_selector(|| CHAT_ERROR_SELECTOR.to_owned())
-                                .text_color(cx.theme().danger)
-                                .child(message),
+                            v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .debug_selector(|| CHAT_ERROR_SELECTOR.to_owned())
+                                        .text_color(cx.theme().danger)
+                                        .child(message),
+                                )
+                                .when(self.can_retry, |error| {
+                                    error.child(
+                                        div().debug_selector(|| RETRY_SELECTOR.to_owned()).child(
+                                            Button::new("chat-retry").label("Retry").on_click(
+                                                cx.listener(|view, _, window, cx| {
+                                                    view.retry_reply(window, cx);
+                                                }),
+                                            ),
+                                        ),
+                                    )
+                                }),
                         )
                     }),
             );

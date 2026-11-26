@@ -28,7 +28,7 @@ use adamantine_gui::app_view::{
 };
 use adamantine_gui::chat_view::{
     CHAT_ERROR_SELECTOR, COMPOSER_SELECTOR, ChatView, DRAFT_SELECTOR, MESSAGE_LIST_SELECTOR,
-    SEND_SELECTOR, STOP_SELECTOR, TOKEN_ESTIMATE_SELECTOR, message_selector,
+    RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR, TOKEN_ESTIMATE_SELECTOR, message_selector,
 };
 use adamantine_gui::device_notice::{
     DISMISS_SELECTOR as DEVICE_DISMISS_SELECTOR, NOTICE_SELECTOR as DEVICE_NOTICE_SELECTOR,
@@ -3058,7 +3058,9 @@ async fn a_server_error_is_shown_under_the_messages_with_url_and_status(cx: &mut
 }
 
 #[gpui::test]
-async fn a_failure_before_the_server_answers_keeps_the_composer_text(cx: &mut TestAppContext) {
+async fn a_failure_before_the_server_answers_names_the_url_and_offers_a_retry(
+    cx: &mut TestAppContext,
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let unused = runtime
         .block_on(TcpListener::bind("127.0.0.1:0"))
@@ -3067,7 +3069,7 @@ async fn a_failure_before_the_server_answers_keeps_the_composer_text(cx: &mut Te
     drop(unused);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _) = open_chat(cx, &api_url, &[]);
+    let (view, mut visual, id) = open_chat(cx, &api_url, &[]);
     type_message(&mut visual, "Anyone home?");
 
     visual.simulate_keystrokes("enter");
@@ -3075,7 +3077,107 @@ async fn a_failure_before_the_server_answers_keeps_the_composer_text(cx: &mut Te
 
     let error = chat_error(&view, &visual).expect("an error is shown");
     assert!(error.contains(&format!("{api_url}/completions")), "{error}");
-    assert_eq!(composer_text(&view, &visual), "Anyone home?");
+    assert_eq!(
+        composer_text(&view, &visual),
+        "",
+        "the message is on record, not in the composer"
+    );
+    assert_eq!(
+        stored_messages(&id),
+        [(Role::User, "Anyone home?".to_owned())]
+    );
+    assert!(rendered(&mut visual, RETRY_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn retrying_a_failed_reply_answers_the_stored_message_without_sending_it_again(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("warming up"))
+            .up_to_n_times(1)
+            .mount(&server),
+    );
+    mount_completions(
+        &runtime,
+        &server,
+        ResponseTemplate::new(200).set_body_string(sse_body(&["Ready", " now"])),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    type_message(&mut visual, "Are you up?");
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+    assert!(chat_value(&view, &visual, |chat, _| chat.can_retry()));
+
+    click(&mut visual, RETRY_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
+
+    let expected = [
+        (Role::User, "Are you up?".to_owned()),
+        (Role::Assistant, "Ready now".to_owned()),
+    ];
+    assert_eq!(
+        stored_messages(&id),
+        expected,
+        "one user message, one reply"
+    );
+    assert_eq!(shown_messages(&view, &visual), expected);
+    assert_eq!(chat_error(&view, &visual), None);
+    assert_eq!(rendered(&mut visual, RETRY_SELECTOR), None);
+    let requests = runtime
+        .block_on(server.received_requests())
+        .expect("requests are recorded");
+    let completions = requests
+        .iter()
+        .filter(|request| request.url.path() == "/v1/completions")
+        .count();
+    assert_eq!(completions, 2);
+}
+
+#[gpui::test]
+async fn switching_sessions_mid_generation_keeps_the_partial_reply_in_the_first(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Other", 0), ("Busy", 0)]);
+    let (view, mut visual) = open_visual_app_with_config(cx, chat_config(&stream.api_url), startup);
+    assert_eq!(open_id(&view, &visual), Some(ids[1].clone()));
+    type_message(&mut visual, "Please answer");
+    visual.simulate_keystrokes("enter");
+    wait_for_draft(&view, &mut visual, "Half of an answer");
+
+    click_row(&mut visual, &ids[0]);
+    wait_until(&mut visual, |_| stored_messages(&ids[1]).len() == 2);
+
+    assert_eq!(
+        stored_messages(&ids[1]),
+        [
+            (Role::User, "Please answer".to_owned()),
+            (Role::Assistant, "Half of an answer".to_owned())
+        ]
+    );
+    assert_eq!(
+        stored_messages(&ids[0]),
+        Vec::new(),
+        "nothing lands in the new session"
+    );
+    assert_eq!(open_id(&view, &visual), Some(ids[0].clone()));
+    assert_eq!(shown_messages(&view, &visual), Vec::new());
+    assert!(!is_generating(&view, &visual));
+    assert_eq!(draft(&view, &visual), None);
+    wait_until(&mut visual, |_| stream.client_left());
+    click_row(&mut visual, &ids[1]);
+    assert_eq!(shown_messages(&view, &visual).len(), 2);
 }
 
 #[gpui::test]

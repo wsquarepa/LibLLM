@@ -133,10 +133,17 @@ enum Request {
     Retry,
 }
 
+/// A generation the view is following. Dropping it, whether the view moved to another session or
+/// went away, stops the generation, even one whose request is still being stored.
 struct ActiveGeneration {
-    stop: Option<StopHandle>,
-    stop_requested: bool,
+    stop: StopHandle,
     _events: Task<()>,
+}
+
+impl Drop for ActiveGeneration {
+    fn drop(&mut self) {
+        self.stop.stop();
+    }
 }
 
 pub struct ChatView {
@@ -273,11 +280,7 @@ impl ChatView {
     }
 
     fn abandon_generation(&mut self) {
-        if let Some(generation) = self.generation.take()
-            && let Some(stop) = generation.stop
-        {
-            stop.stop();
-        }
+        self.generation = None;
         self.draft = None;
         self.reasoning.clear();
     }
@@ -323,10 +326,12 @@ impl ChatView {
         self.reasoning.clear();
         self.follow.resume();
 
+        let stop = StopHandle::default();
         let sent = request.clone();
+        let blocking_stop = stop.clone();
         let started = tokio_bridge::spawn_blocking(cx, move || match &sent {
-            Request::Send(text) => chat::send(&context, &session_id, text),
-            Request::Retry => chat::retry(&context, &session_id),
+            Request::Send(text) => chat::send(&context, &session_id, text, blocking_stop),
+            Request::Retry => chat::retry(&context, &session_id, blocking_stop),
         });
         let events = cx.spawn_in(window, async move |this, cx| {
             let started = match started.await {
@@ -344,11 +349,6 @@ impl ChatView {
                     return;
                 }
             };
-            let stoppable = this.update(cx, |view, _| view.generation_started(&generation.stop));
-            if stoppable.is_err() {
-                generation.stop.stop();
-                return;
-            }
             while let Some(event) = generation.events.recv().await {
                 let applied = this.update(cx, |view, cx| view.apply(event, cx));
                 if applied.is_err() {
@@ -359,32 +359,18 @@ impl ChatView {
                 .ok();
         });
         self.generation = Some(ActiveGeneration {
-            stop: None,
-            stop_requested: false,
+            stop,
             _events: events,
         });
         cx.notify();
     }
 
-    /// Hands the stop handle to the generation, honouring a stop asked for before it existed.
-    fn generation_started(&mut self, stop: &StopHandle) {
-        if let Some(generation) = self.generation.as_mut() {
-            if generation.stop_requested {
-                stop.stop();
-            }
-            generation.stop = Some(stop.clone());
-        }
-    }
-
     /// Ends the generation in progress; the partial reply is kept as a branch.
     pub fn stop_generation(&mut self, cx: &mut Context<Self>) {
-        let Some(generation) = self.generation.as_mut() else {
+        let Some(generation) = self.generation.as_ref() else {
             return;
         };
-        match &generation.stop {
-            Some(stop) => stop.stop(),
-            None => generation.stop_requested = true,
-        }
+        generation.stop.stop();
         cx.notify();
     }
 

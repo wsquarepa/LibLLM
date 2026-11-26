@@ -130,10 +130,10 @@ impl StopHandle {
     }
 }
 
-/// A started generation: its events, and the way to stop it.
+/// A started generation. It is stopped through the [`StopHandle`] its caller passed to [`send`] or
+/// [`retry`].
 pub struct Generation {
     pub events: mpsc::Receiver<ChatEvent>,
-    pub stop: StopHandle,
     /// The stored node of the message that was sent.
     pub user_node: NodeId,
 }
@@ -142,10 +142,17 @@ pub struct Generation {
 /// the reply to it.
 ///
 /// Storing is done before this returns. Must be called from within a tokio runtime, which also
-/// runs the stream. Errors with [`ChatError::EmptyMessage`] for a blank message,
+/// runs the stream. `stop` is supplied by the caller so that a stop requested while this call is
+/// still storing is not lost: a generation whose handle was already stopped ends as soon as it
+/// starts, with [`ChatEvent::Stopped`] and no reply. Errors with [`ChatError::EmptyMessage`] for a blank message,
 /// [`ChatError::SessionNotFound`] for an unknown session and [`ChatError::Storage`] when the
 /// database cannot be read or written.
-pub fn send(ctx: &ChatContext, session_id: &str, user_text: &str) -> Result<Generation, ChatError> {
+pub fn send(
+    ctx: &ChatContext,
+    session_id: &str,
+    user_text: &str,
+    stop: StopHandle,
+) -> Result<Generation, ChatError> {
     if user_text.trim().is_empty() {
         return Err(ChatError::EmptyMessage);
     }
@@ -158,7 +165,9 @@ pub fn send(ctx: &ChatContext, session_id: &str, user_text: &str) -> Result<Gene
         head,
         Message::new(Role::User, user_text.to_owned()),
     )?;
-    Ok(start_generation(ctx, db, session, session_id, user_node))
+    Ok(start_generation(
+        ctx, db, session, session_id, user_node, stop,
+    ))
 }
 
 /// Generates a reply to the user message that ends the session's visible branch, without adding
@@ -167,7 +176,11 @@ pub fn send(ctx: &ChatContext, session_id: &str, user_text: &str) -> Result<Gene
 /// Same events and storage order as [`send`]. Errors with [`ChatError::NothingToRetry`] when the
 /// branch does not end with a user message, plus the errors of [`send`] other than
 /// [`ChatError::EmptyMessage`].
-pub fn retry(ctx: &ChatContext, session_id: &str) -> Result<Generation, ChatError> {
+pub fn retry(
+    ctx: &ChatContext,
+    session_id: &str,
+    stop: StopHandle,
+) -> Result<Generation, ChatError> {
     let (db, session) = open_session(ctx, session_id)?;
     let user_node = session
         .tree
@@ -179,7 +192,9 @@ pub fn retry(ctx: &ChatContext, session_id: &str) -> Result<Generation, ChatErro
                 .is_some_and(|node| node.message.role == Role::User)
         })
         .ok_or(ChatError::NothingToRetry)?;
-    Ok(start_generation(ctx, db, session, session_id, user_node))
+    Ok(start_generation(
+        ctx, db, session, session_id, user_node, stop,
+    ))
 }
 
 fn open_session(ctx: &ChatContext, session_id: &str) -> Result<(Database, Session), ChatError> {
@@ -199,6 +214,7 @@ fn start_generation(
     session: Session,
     session_id: &str,
     user_node: NodeId,
+    stop: StopHandle,
 ) -> Generation {
     let prompt = assemble_completion_prompt(
         &session,
@@ -208,26 +224,23 @@ fn start_generation(
     );
 
     let (events_tx, events) = mpsc::channel(EVENT_BUFFER);
-    let stop = StopHandle::default();
     let task = GenerationTask {
-        db,
-        session,
-        session_id: session_id.to_owned(),
-        user_node,
+        storage: ReplyStorage {
+            db,
+            session,
+            session_id: session_id.to_owned(),
+            user_node,
+        },
         prompt,
         client: ctx.client.clone(),
         instruct_preset: ctx.instruct_preset.clone(),
         sampling: ctx.sampling.clone(),
         reply: ReplyStream::new(ctx.reasoning_preset.clone()),
         events: events_tx,
-        stop: stop.clone(),
+        stop,
     };
     tokio::spawn(task.run());
-    Generation {
-        events,
-        stop,
-        user_node,
-    }
+    Generation { events, user_node }
 }
 
 /// Pushes `message` under `parent` and stores the node, the branch choice at its parent, and the
@@ -256,11 +269,28 @@ enum Outcome {
     Failed(ApiError),
 }
 
-struct GenerationTask {
+/// What storing a reply needs. SQLite calls block, so this moves to the blocking pool to store.
+struct ReplyStorage {
     db: Database,
     session: Session,
     session_id: String,
     user_node: NodeId,
+}
+
+impl ReplyStorage {
+    fn append_reply(mut self, content: String) -> Result<NodeId, DbError> {
+        append_message(
+            &mut self.db,
+            &self.session_id,
+            &mut self.session,
+            Some(self.user_node),
+            Message::new(Role::Assistant, content),
+        )
+    }
+}
+
+struct GenerationTask {
+    storage: ReplyStorage,
     prompt: String,
     client: ApiClient,
     instruct_preset: InstructPreset,
@@ -274,15 +304,17 @@ impl GenerationTask {
     async fn run(mut self) {
         let outcome = self.stream().await;
         let terminal = match outcome {
-            Outcome::Completed => match self.store_reply() {
-                Ok(node_id) => ChatEvent::Finished { node_id },
-                Err(error) => storage_failed(&error),
-            },
+            Outcome::Completed => {
+                match store_reply(self.storage, self.reply.stored_content()).await {
+                    Ok(node_id) => ChatEvent::Finished { node_id },
+                    Err(error) => storage_failed(&error),
+                }
+            }
             Outcome::Stopped => {
                 if self.reply.raw().is_empty() {
                     ChatEvent::Stopped { node_id: None }
                 } else {
-                    match self.store_reply() {
+                    match store_reply(self.storage, self.reply.stored_content()).await {
                         Ok(node_id) => ChatEvent::Stopped {
                             node_id: Some(node_id),
                         },
@@ -351,17 +383,6 @@ impl GenerationTask {
         true
     }
 
-    fn store_reply(&mut self) -> Result<NodeId, DbError> {
-        let content = self.reply.stored_content();
-        append_message(
-            &mut self.db,
-            &self.session_id,
-            &mut self.session,
-            Some(self.user_node),
-            Message::new(Role::Assistant, content),
-        )
-    }
-
     fn failure_event(&self, error: &ApiError) -> ChatEvent {
         let (status, body) = match error {
             ApiError::HttpStatus { status, body } => (Some(*status), body.clone()),
@@ -375,7 +396,23 @@ impl GenerationTask {
     }
 }
 
-fn storage_failed(error: &DbError) -> ChatEvent {
+#[derive(Debug, Error)]
+enum StoreError {
+    #[error(transparent)]
+    Database(#[from] DbError),
+    #[error("the task storing the reply did not finish: {0}")]
+    Interrupted(#[source] tokio::task::JoinError),
+}
+
+/// Stores the reply on the blocking pool, where SQLite may wait on the disk.
+async fn store_reply(storage: ReplyStorage, content: String) -> Result<NodeId, StoreError> {
+    let stored = tokio::task::spawn_blocking(move || storage.append_reply(content))
+        .await
+        .map_err(StoreError::Interrupted)?;
+    Ok(stored?)
+}
+
+fn storage_failed(error: &StoreError) -> ChatEvent {
     tracing::error!(error = %error, "chat.store_reply");
     ChatEvent::StorageFailed {
         message: error.to_string(),
@@ -626,6 +663,7 @@ mod tests {
             &context(&store, &api_url(&server)),
             &store.session_id,
             "Hi there",
+            StopHandle::default(),
         )
         .expect("generation starts");
 
@@ -666,9 +704,21 @@ mod tests {
             mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"]))).await;
         let ctx = context(&store, &api_url(&server));
 
-        let mut first = send(&ctx, &store.session_id, "first question").expect("first starts");
+        let mut first = send(
+            &ctx,
+            &store.session_id,
+            "first question",
+            StopHandle::default(),
+        )
+        .expect("first starts");
         all_events(&mut first).await;
-        let mut second = send(&ctx, &store.session_id, "second question").expect("second starts");
+        let mut second = send(
+            &ctx,
+            &store.session_id,
+            "second question",
+            StopHandle::default(),
+        )
+        .expect("second starts");
         all_events(&mut second).await;
 
         let requests = server
@@ -690,8 +740,14 @@ mod tests {
     async fn stopping_keeps_the_partial_reply_as_a_branch_before_announcing_it() {
         let store = store();
         let (url, closed) = stalled_stream(&["partial", " text"]).await;
-        let mut generation = send(&context(&store, &url), &store.session_id, "Tell me more")
-            .expect("generation starts");
+        let stop = StopHandle::default();
+        let mut generation = send(
+            &context(&store, &url),
+            &store.session_id,
+            "Tell me more",
+            stop.clone(),
+        )
+        .expect("generation starts");
 
         assert_eq!(
             next_event(&mut generation).await,
@@ -701,7 +757,7 @@ mod tests {
             next_event(&mut generation).await,
             Some(ChatEvent::Token(" text".to_owned()))
         );
-        generation.stop.stop();
+        stop.stop();
         let Some(ChatEvent::Stopped {
             node_id: Some(node_id),
         }) = next_event(&mut generation).await
@@ -730,13 +786,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stop_requested_before_the_message_is_sent_ends_the_generation_at_once() {
+        let store = store();
+        let (url, _closed) = stalled_stream(&["never read"]).await;
+        let stop = StopHandle::default();
+        stop.stop();
+
+        let mut generation =
+            send(&context(&store, &url), &store.session_id, "Hello", stop).expect("send starts");
+
+        assert_eq!(
+            next_event(&mut generation).await,
+            Some(ChatEvent::Stopped { node_id: None })
+        );
+        assert_eq!(
+            contents(&stored(&store)),
+            [(Role::User, "Hello".to_owned())]
+        );
+        assert_eq!(next_event(&mut generation).await, None);
+    }
+
+    #[tokio::test]
     async fn stopping_before_any_text_stores_no_reply() {
         let store = store();
         let (url, _closed) = stalled_stream(&[]).await;
-        let mut generation = send(&context(&store, &url), &store.session_id, "Anyone there?")
-            .expect("generation starts");
+        let stop = StopHandle::default();
+        let mut generation = send(
+            &context(&store, &url),
+            &store.session_id,
+            "Anyone there?",
+            stop.clone(),
+        )
+        .expect("generation starts");
 
-        generation.stop.stop();
+        stop.stop();
 
         assert_eq!(
             next_event(&mut generation).await,
@@ -757,6 +840,7 @@ mod tests {
             &context(&store, &api_url(&server)),
             &store.session_id,
             "Hello",
+            StopHandle::default(),
         )
         .expect("generation starts");
 
@@ -791,7 +875,13 @@ mod tests {
             .mount(&server)
             .await;
         let ctx = context(&store, &api_url(&server));
-        let mut failed = send(&ctx, &store.session_id, "Are you there?").expect("send starts");
+        let mut failed = send(
+            &ctx,
+            &store.session_id,
+            "Are you there?",
+            StopHandle::default(),
+        )
+        .expect("send starts");
         assert!(matches!(
             all_events(&mut failed).await.as_slice(),
             [ChatEvent::Failed {
@@ -800,7 +890,8 @@ mod tests {
             }]
         ));
 
-        let mut retried = retry(&ctx, &store.session_id).expect("retry starts");
+        let mut retried =
+            retry(&ctx, &store.session_id, StopHandle::default()).expect("retry starts");
         let events = all_events(&mut retried).await;
 
         assert!(
@@ -826,21 +917,88 @@ mod tests {
             mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["Hi"]))).await;
         let ctx = context(&store, &api_url(&server));
         assert!(matches!(
-            retry(&ctx, &store.session_id),
+            retry(&ctx, &store.session_id, StopHandle::default()),
             Err(ChatError::NothingToRetry)
         ));
-        let mut answered = send(&ctx, &store.session_id, "Hello").expect("send starts");
+        let mut answered =
+            send(&ctx, &store.session_id, "Hello", StopHandle::default()).expect("send starts");
         all_events(&mut answered).await;
 
         assert!(matches!(
-            retry(&ctx, &store.session_id),
+            retry(&ctx, &store.session_id, StopHandle::default()),
             Err(ChatError::NothingToRetry)
         ));
         assert!(matches!(
-            retry(&ctx, "no-such-session"),
+            retry(&ctx, "no-such-session", StopHandle::default()),
             Err(ChatError::SessionNotFound { .. })
         ));
         assert_eq!(stored(&store).tree.node_count(), 2);
+    }
+
+    const FAIL_HEAD_UPDATES: &str = "CREATE TRIGGER fail_head_updates BEFORE UPDATE OF head_id ON sessions \
+         BEGIN SELECT RAISE(ABORT, 'injected head failure'); END;";
+
+    #[tokio::test]
+    async fn a_reply_that_cannot_be_stored_leaves_the_session_untouched_so_retry_adds_one_reply() {
+        let store = store();
+        let (stalled_url, _closed) = stalled_stream(&["partial"]).await;
+        let stop = StopHandle::default();
+        let mut generation = send(
+            &context(&store, &stalled_url),
+            &store.session_id,
+            "Hello",
+            stop.clone(),
+        )
+        .expect("send starts");
+        assert_eq!(
+            next_event(&mut generation).await,
+            Some(ChatEvent::Token("partial".to_owned()))
+        );
+        store
+            .reader
+            .execute_batch(FAIL_HEAD_UPDATES)
+            .expect("the failure is injected");
+
+        stop.stop();
+        let terminal = next_event(&mut generation).await;
+
+        assert!(
+            matches!(terminal, Some(ChatEvent::StorageFailed { .. })),
+            "{terminal:?}"
+        );
+        let session = stored(&store);
+        assert_eq!(
+            contents(&session),
+            [(Role::User, "Hello".to_owned())],
+            "no node is left behind by the failed write"
+        );
+        assert_eq!(session.tree.head(), Some(generation.user_node));
+        store
+            .reader
+            .execute_batch("DROP TRIGGER fail_head_updates;")
+            .expect("the failure is removed");
+
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["Done"]))).await;
+        let mut retried = retry(
+            &context(&store, &api_url(&server)),
+            &store.session_id,
+            StopHandle::default(),
+        )
+        .expect("retry starts");
+        let events = all_events(&mut retried).await;
+
+        assert!(
+            matches!(events.last(), Some(ChatEvent::Finished { .. })),
+            "{events:?}"
+        );
+        assert_eq!(
+            contents(&stored(&store)),
+            [
+                (Role::User, "Hello".to_owned()),
+                (Role::Assistant, "Done".to_owned())
+            ]
+        );
     }
 
     #[tokio::test]
@@ -851,8 +1009,13 @@ mod tests {
             .expect("port is bound");
         let url = format!("http://{}/v1", unused.local_addr().expect("local address"));
         drop(unused);
-        let mut generation =
-            send(&context(&store, &url), &store.session_id, "Hello").expect("generation starts");
+        let mut generation = send(
+            &context(&store, &url),
+            &store.session_id,
+            "Hello",
+            StopHandle::default(),
+        )
+        .expect("generation starts");
 
         let events = all_events(&mut generation).await;
 
@@ -884,7 +1047,8 @@ mod tests {
         .await;
         let mut ctx = context(&store, &api_url(&server));
         ctx.reasoning_preset = Some(deepseek());
-        let mut generation = send(&ctx, &store.session_id, "Why?").expect("generation starts");
+        let mut generation = send(&ctx, &store.session_id, "Why?", StopHandle::default())
+            .expect("generation starts");
 
         let events = all_events(&mut generation).await;
 
@@ -923,8 +1087,8 @@ mod tests {
             mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["x"]))).await;
         let ctx = context(&store, &api_url(&server));
 
-        let blank = send(&ctx, &store.session_id, "  \n ");
-        let unknown = send(&ctx, "no-such-session", "Hello");
+        let blank = send(&ctx, &store.session_id, "  \n ", StopHandle::default());
+        let unknown = send(&ctx, "no-such-session", "Hello", StopHandle::default());
 
         assert!(matches!(blank, Err(ChatError::EmptyMessage)));
         assert!(matches!(

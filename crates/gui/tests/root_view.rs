@@ -3222,6 +3222,31 @@ async fn a_message_is_stored_exactly_as_typed_including_its_outer_whitespace(
 }
 
 #[gpui::test]
+async fn switching_sessions_before_the_generation_has_started_stops_it_without_a_reply(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&[]), phase(&["too late"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Other", 0), ("Busy", 0)]);
+    let (view, mut visual) = open_visual_app_with_config(cx, chat_config(&stream.api_url), startup);
+    type_message(&mut visual, "Please answer");
+    press_enter(&mut visual);
+
+    click_row(&mut visual, &ids[0]);
+
+    wait_until(&mut visual, |_| stream.client_left());
+    wait_until(&mut visual, |_| !stored_messages(&ids[1]).is_empty());
+    assert_eq!(
+        stored_messages(&ids[1]),
+        [(Role::User, "Please answer".to_owned())],
+        "a reply that never started leaves no partial reply behind"
+    );
+    assert_eq!(open_id(&view, &visual), Some(ids[0].clone()));
+}
+
+#[gpui::test]
 async fn shift_enter_adds_a_line_and_enter_sends_every_line(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);

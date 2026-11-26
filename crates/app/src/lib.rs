@@ -11,5 +11,6 @@ pub mod probes;
 pub mod prompt;
 pub mod search;
 pub mod sessions;
+pub mod sessions_store;
 pub mod unlock;
 pub mod writer_lock;

@@ -195,6 +195,10 @@ impl Database {
         sessions::delete_session(&self.conn, id)
     }
 
+    pub fn rename_session(&self, id: &str, name: &str) -> Result<()> {
+        sessions::rename_session(&self.conn, id, name)
+    }
+
     pub fn upsert_message(&mut self, session_id: &str, node: &Node) -> Result<()> {
         sessions::upsert_message(&mut self.conn, session_id, node)
     }

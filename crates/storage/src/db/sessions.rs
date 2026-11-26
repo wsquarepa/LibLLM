@@ -24,6 +24,8 @@ type SessionRow = (
 pub struct SessionListEntry {
     pub id: String,
     pub display_name: String,
+    /// Slug of the solo character; `None` for a session with no character or a group.
+    pub character: Option<String>,
     pub message_count: usize,
     pub updated_at: String,
 }
@@ -625,11 +627,11 @@ pub fn list_sessions(conn: &Connection) -> Result<Vec<SessionListEntry>> {
         let mut stmt = conn
             .prepare(
                 "SELECT s.id, s.display_name, s.updated_at,
-                        COUNT(m.id) AS message_count
+                        COUNT(m.id) AS message_count, s.character
                  FROM sessions s
                  LEFT JOIN messages m ON m.session_id = s.id
                  GROUP BY s.id
-                 ORDER BY s.updated_at DESC",
+                 ORDER BY s.updated_at DESC, s.rowid DESC",
             )
             .map_err(|source| DbError::Query {
                 context: "failed to prepare list_sessions query".to_owned(),
@@ -642,9 +644,11 @@ pub fn list_sessions(conn: &Connection) -> Result<Vec<SessionListEntry>> {
                 let display_name: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
                 let updated_at: String = row.get(2)?;
                 let message_count: i64 = row.get(3)?;
+                let character: Option<String> = row.get(4)?;
                 Ok(SessionListEntry {
                     id,
                     display_name,
+                    character,
                     message_count: message_count as usize,
                     updated_at,
                 })
@@ -674,6 +678,25 @@ pub fn delete_session(conn: &Connection, id: &str) -> Result<()> {
                 source,
             })?;
         tracing::debug!(session_id = id, affected = affected, "db.session.delete");
+        if affected == 0 {
+            return Err(DbError::SessionNotFound { id: id.to_owned() });
+        }
+        Ok(())
+    })
+}
+
+/// Sets the session's display name without touching its activity time.
+pub fn rename_session(conn: &Connection, id: &str, name: &str) -> Result<()> {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.session.rename", session_id = id ; {
+        let affected = conn
+            .execute(
+                "UPDATE sessions SET display_name = ?1 WHERE id = ?2",
+                params![name, id],
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to rename session".to_owned(),
+                source,
+            })?;
         if affected == 0 {
             return Err(DbError::SessionNotFound { id: id.to_owned() });
         }
@@ -1051,6 +1074,77 @@ mod tests {
         assert_eq!(entries[1].display_name, "TestChar");
         assert_eq!(entries[1].message_count, 2);
         assert_eq!(entries[1].updated_at, "2026-01-01T00:00:00Z");
+    }
+
+    fn blank_session() -> Session {
+        Session::default()
+    }
+
+    #[test]
+    fn list_sessions_reports_the_solo_character_slug() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "solo", &make_session_with_messages()).unwrap();
+        insert_session(&mut conn, "blank", &blank_session()).unwrap();
+
+        let entries = list_sessions(&conn).unwrap();
+
+        let character_of = |id: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .unwrap()
+                .character
+                .clone()
+        };
+        assert_eq!(character_of("solo").as_deref(), Some("TestChar"));
+        assert_eq!(character_of("blank"), None);
+    }
+
+    #[test]
+    fn list_sessions_puts_the_latest_insert_first_within_one_second() {
+        let mut conn = setup_db();
+        for id in ["first", "second", "third"] {
+            insert_session(&mut conn, id, &blank_session()).unwrap();
+        }
+        conn.execute(
+            "UPDATE sessions SET updated_at = '2026-01-01T00:00:00Z'",
+            [],
+        )
+        .unwrap();
+
+        let ids: Vec<String> = list_sessions(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
+
+        assert_eq!(ids, ["third", "second", "first"]);
+    }
+
+    #[test]
+    fn rename_session_sets_the_display_name_and_keeps_the_activity_time() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess", &blank_session()).unwrap();
+        conn.execute(
+            "UPDATE sessions SET updated_at = '2026-01-01T00:00:00Z'",
+            [],
+        )
+        .unwrap();
+
+        rename_session(&conn, "sess", "Planning").unwrap();
+
+        let entry = list_sessions(&conn).unwrap().remove(0);
+        assert_eq!(entry.display_name, "Planning");
+        assert_eq!(entry.updated_at, "2026-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn rename_session_reports_a_missing_session() {
+        let conn = setup_db();
+
+        let error = rename_session(&conn, "nope", "Planning").unwrap_err();
+
+        assert!(matches!(error, DbError::SessionNotFound { id } if id == "nope"));
     }
 
     #[test]

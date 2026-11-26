@@ -142,6 +142,22 @@ pub enum BackupError {
     #[error("commit pre-restore safety backup: {0}")]
     CommitPreRestoreBackup(#[source] std::io::Error),
 
+    /// The live WAL could not be staged beside the safety database.
+    #[error("stage pre-restore safety WAL from {path}: {source}")]
+    StagePreRestoreWal {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// The staged safety WAL could not be renamed to its SQLite sidecar path.
+    #[error("commit pre-restore safety WAL to {path}: {source}")]
+    CommitPreRestoreWal {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     /// The target backup id was not found in the index during restore.
     #[error("unknown backup id: {id}")]
     RestoreUnknownId { id: String },
@@ -187,6 +203,14 @@ pub enum BackupError {
     /// Writing plaintext to the temp file during encrypted restore failed.
     #[error("failed to write plaintext to temp file: {0}")]
     RestoreTempFileWrite(#[source] std::io::Error),
+
+    /// Removing a WAL or shared-memory file before replacing the database failed.
+    #[error("failed to remove database sidecar {path} before restore: {source}")]
+    RemoveDatabaseSidecar {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 
     /// Removing the existing database before encrypted restore failed.
     #[error("failed to remove existing database before encrypted restore: {0}")]

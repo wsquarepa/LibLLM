@@ -19,7 +19,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use adamantine_app::writer_lock::WriterLock;
 use adamantine_config::{DATA_DIR_NAME, LEGACY_DATA_DIR_NAME};
 use common::client_bin;
 
@@ -115,25 +114,6 @@ fn both_directories_present_fails_and_touches_neither() {
     );
     assert_eq!(tree(&old), old_before);
     assert_eq!(tree(&new), new_before);
-}
-
-#[test]
-fn held_writer_lock_on_legacy_directory_exits_with_the_writer_lock_code() {
-    let xdg = common::temp_dir();
-    let old = xdg.path().join(LEGACY_DATA_DIR_NAME);
-    seed_legacy(&old);
-    let before = tree(&old);
-    let _holder = WriterLock::acquire(&old).unwrap();
-    let before_with_lock_files = tree(&old);
-    assert!(before_with_lock_files.len() > before.len());
-
-    let output = recover_list(xdg.path(), true);
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(4), "stderr: {stderr}");
-    assert!(stderr.contains("is writing to"), "stderr: {stderr}");
-    assert_eq!(tree(&old), before_with_lock_files);
-    assert!(!xdg.path().join(DATA_DIR_NAME).exists());
 }
 
 #[test]

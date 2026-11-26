@@ -12,8 +12,6 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::writer_lock::{WriterLock, WriterLockError};
-
 const STAGING_SUFFIX: &str = ".migrating";
 
 #[derive(Debug, Error)]
@@ -21,9 +19,6 @@ pub enum DataDirMigrationError {
     /// Both the legacy and the current directory exist; neither was touched.
     #[error("both {} and {} exist; move or remove one of them", .old.display(), .new.display())]
     BothExist { old: PathBuf, new: PathBuf },
-    /// The legacy directory's writer lock could not be taken (`Held` when another process uses it).
-    #[error(transparent)]
-    Lock(#[from] WriterLockError),
     #[error("failed to {action} {}: {source}", .path.display())]
     Io {
         action: &'static str,
@@ -84,24 +79,29 @@ pub fn decide(old_exists: bool, new_exists: bool) -> Plan {
 
 /// Move `old` to `new` when only `old` exists.
 ///
-/// Takes the writer lock on `old` first, so a running writer yields
-/// `DataDirMigrationError::Lock(WriterLockError::Held { .. })`. The lock file moves with
-/// the directory on a same-filesystem rename and the guard is released on return. When
-/// the rename crosses filesystems the tree is copied to `<new>.migrating`, verified,
-/// renamed into place, and only then is `old` deleted; any earlier failure removes the
-/// partial copy and leaves `old` intact. Returns `BothExist` when both directories exist.
+/// The move is a single `rename`, whose atomicity arbitrates between concurrent first
+/// runs; no writer lock is taken because 3.x processes never take it and Windows refuses
+/// to rename a directory containing an open lock file. When the rename fails, the
+/// filesystem is inspected again (see `after_failed_rename`): a concurrent process having
+/// moved the directory is success, both directories existing is `BothExist`, and a rename
+/// that crosses filesystems falls back to copying the tree to `<new>.migrating`, verifying
+/// it, renaming it into place, and only then deleting `old`. Any failure before that
+/// deletion removes the partial copy and leaves `old` intact.
 pub fn migrate(old: &Path, new: &Path) -> Result<MigrationOutcome, DataDirMigrationError> {
     match decide(exists(old)?, exists(new)?) {
         Plan::Skip => Ok(MigrationOutcome::NotNeeded),
-        Plan::Conflict => Err(DataDirMigrationError::BothExist {
-            old: old.to_path_buf(),
-            new: new.to_path_buf(),
-        }),
-        Plan::Move => {
-            let _lock = WriterLock::acquire(old)?;
-            move_dir(old, new)?;
-            Ok(MigrationOutcome::Moved)
-        }
+        Plan::Conflict => Err(both_exist(old, new)),
+        Plan::Move => match fs::rename(old, new) {
+            Ok(()) => Ok(MigrationOutcome::Moved),
+            Err(source) => after_failed_rename(old, new, source),
+        },
+    }
+}
+
+fn both_exist(old: &Path, new: &Path) -> DataDirMigrationError {
+    DataDirMigrationError::BothExist {
+        old: old.to_path_buf(),
+        new: new.to_path_buf(),
     }
 }
 
@@ -114,13 +114,18 @@ fn exists(path: &Path) -> Result<bool, DataDirMigrationError> {
         })
 }
 
-fn move_dir(old: &Path, new: &Path) -> Result<(), DataDirMigrationError> {
-    match fs::rename(old, new) {
-        Ok(()) => Ok(()),
-        Err(source) if source.kind() == io::ErrorKind::CrossesDevices => {
-            move_across_devices(old, new)
+fn after_failed_rename(
+    old: &Path,
+    new: &Path,
+    source: io::Error,
+) -> Result<MigrationOutcome, DataDirMigrationError> {
+    match decide(exists(old)?, exists(new)?) {
+        Plan::Skip => Ok(MigrationOutcome::NotNeeded),
+        Plan::Conflict => Err(both_exist(old, new)),
+        Plan::Move if source.kind() == io::ErrorKind::CrossesDevices => {
+            move_across_devices(old, new).map(|()| MigrationOutcome::Moved)
         }
-        Err(source) => Err(DataDirMigrationError::Rename {
+        Plan::Move => Err(DataDirMigrationError::Rename {
             from: old.to_path_buf(),
             to: new.to_path_buf(),
             source,
@@ -270,14 +275,13 @@ fn verify_tree(from: &Path, to: &Path) -> Result<(), DataDirMigrationError> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io;
     use std::path::Path;
 
     use super::{
-        DataDirMigrationError, MigrationOutcome, Plan, copy_verified, decide, migrate,
-        move_across_devices, verify_tree,
+        DataDirMigrationError, MigrationOutcome, Plan, after_failed_rename, copy_verified, decide,
+        migrate, move_across_devices, verify_tree,
     };
-    use crate::writer_lock::{WriterLock, WriterLockError};
-
     fn seed(root: &Path) {
         fs::create_dir_all(root.join("presets/instruct")).unwrap();
         fs::create_dir_all(root.join("backups/empty")).unwrap();
@@ -339,18 +343,50 @@ mod tests {
     }
 
     #[test]
-    fn held_writer_lock_on_old_blocks_the_move() {
+    fn lost_race_to_another_process_is_success() {
+        let base = tempfile::tempdir().unwrap();
+        let (old, new) = (base.path().join("libllm"), base.path().join("adamantine"));
+        seed(&new);
+        let outcome = after_failed_rename(&old, &new, io::Error::from(io::ErrorKind::NotFound));
+        assert_eq!(outcome.unwrap(), MigrationOutcome::NotNeeded);
+        assert!(new.join("config.toml").is_file());
+    }
+
+    #[test]
+    fn failed_rename_with_both_present_reports_both_exist() {
         let base = tempfile::tempdir().unwrap();
         let (old, new) = (base.path().join("libllm"), base.path().join("adamantine"));
         seed(&old);
-        let _holder = WriterLock::acquire(&old).unwrap();
-        let error = migrate(&old, &new).unwrap_err();
+        seed(&new);
+        let error = after_failed_rename(&old, &new, io::Error::other("boom")).unwrap_err();
+        assert!(matches!(error, DataDirMigrationError::BothExist { .. }));
+    }
+
+    #[test]
+    fn failed_rename_for_another_reason_reports_rename_error_and_keeps_old() {
+        let base = tempfile::tempdir().unwrap();
+        let (old, new) = (base.path().join("libllm"), base.path().join("adamantine"));
+        seed(&old);
+        let error = after_failed_rename(&old, &new, io::Error::other("boom")).unwrap_err();
         assert!(matches!(
-            error,
-            DataDirMigrationError::Lock(WriterLockError::Held { .. })
+            &error,
+            DataDirMigrationError::Rename { from, to, .. } if from == &old && to == &new
         ));
+        assert!(error.to_string().contains("boom"));
         assert!(old.join("config.toml").is_file());
         assert!(!new.exists());
+    }
+
+    #[test]
+    fn failed_rename_across_devices_falls_back_to_copy() {
+        let base = tempfile::tempdir().unwrap();
+        let (old, new) = (base.path().join("libllm"), base.path().join("adamantine"));
+        seed(&old);
+        let outcome =
+            after_failed_rename(&old, &new, io::Error::from(io::ErrorKind::CrossesDevices));
+        assert_eq!(outcome.unwrap(), MigrationOutcome::Moved);
+        assert!(!old.exists());
+        assert_eq!(fs::read(new.join("data.db")).unwrap(), [0u8, 1, 2, 255]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Application entry point and startup orchestration for the Adamantine Chat client.
 
-use adamantine_app::data_dir_migration::{self, DataDirMigrationError, MigrationOutcome};
+use adamantine_app::data_dir_migration::{self, MigrationOutcome};
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_core::character;
 use adamantine_core::preset;
@@ -507,24 +507,18 @@ fn redact_cli_args(args: impl IntoIterator<Item = String>) -> String {
 }
 
 /// Moves the 3.x default data directory to its 4.x name. Must run before anything else
-/// reads the default data directory. A writer-lock conflict is returned as
-/// `WriterLockError` so `main` maps it to the writer-lock exit code.
+/// reads the default data directory.
 fn migrate_default_data_dir() -> Result<()> {
     let old = adamantine_config::legacy_default_data_dir();
     let new = adamantine_config::default_data_dir();
-    match data_dir_migration::migrate(&old, &new) {
-        Ok(MigrationOutcome::Moved) => {
-            eprintln!(
-                "Moved data directory from {} to {}",
-                old.display(),
-                new.display()
-            );
-            Ok(())
-        }
-        Ok(MigrationOutcome::NotNeeded) => Ok(()),
-        Err(DataDirMigrationError::Lock(error)) => Err(error.into()),
-        Err(error) => Err(error.into()),
+    if data_dir_migration::migrate(&old, &new)? == MigrationOutcome::Moved {
+        eprintln!(
+            "Moved data directory from {} to {}",
+            old.display(),
+            new.display()
+        );
     }
+    Ok(())
 }
 
 /// Release builds have no gate; a dev build (channel `unknown`) refuses the platform

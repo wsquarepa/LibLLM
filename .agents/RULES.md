@@ -4,7 +4,7 @@ The canonical source for this file is `.agents/RULES.md`. Both `CLAUDE.md` and `
 
 ## What This Is
 
-Adamantine Chat is a Rust CLI chat client for the llama.cpp completions API, organized as a Cargo workspace under `crates/`. Read `README.md` for the user-facing overview and `.agents/STANDARDS.md` for crate roles, boundaries, and coding conventions. Domain vocabulary is in `CONTEXT.md`; durable decisions are in `docs/adr/`; the release procedure is in `docs/releasing.md`.
+Adamantine Chat is a Rust chat client for the llama.cpp completions API: a GPUI desktop app (`adamantine`) and a headless CLI (`admc`), organized as a Cargo workspace under `crates/`. Read `README.md` for the user-facing overview and `.agents/STANDARDS.md` for crate roles, boundaries, and coding conventions. Domain vocabulary is in `CONTEXT.md`; durable decisions are in `docs/adr/`; the release procedure is in `docs/releasing.md`.
 
 ## Build and Test
 
@@ -48,9 +48,11 @@ Only re-run `cargo xtask ci` after editing code to fix a failure.
 
 Integration tests live in `crates/cli/tests/` across thirteen files: `business_logic`, `cli`, `configuration`, `content`, `data_dir_migration`, `danger_subprocess`, `db_subcommand`, `file_summary`, `group_chats`, `import_subcommand`, `persistence`, `recover_subcommand`, `tokenization`. Keep this list in sync when adding or removing a test binary. Shared helpers are in `crates/cli/tests/common/mod.rs`; each binary compiles its own copy of `mod common;` and uses a different subset, so the declaration carries `#[expect(dead_code, reason = "...")]`, never `#[allow]`.
 
-`cli`, `danger_subprocess`, `data_dir_migration`, `db_subcommand`, `group_chats`, `import_subcommand`, and `recover_subcommand` spawn the compiled `admc` binary via `common::client_bin()` to test the CLI contract end-to-end (exit codes, stderr/stdout split, env-var passkey, `--no-encrypt` data dirs). Use `.output()`, not `.status()`, so stderr is captured in failure messages. The `update` subcommand needs network access and the `edit` subcommand needs an `$EDITOR` mock; neither is subprocess-tested.
+`cli`, `configuration`, `danger_subprocess`, `data_dir_migration`, `db_subcommand`, `group_chats`, `import_subcommand`, and `recover_subcommand` spawn the compiled `admc` binary via `common::client_bin()` to test the CLI contract end-to-end (exit codes, stderr/stdout split, env-var passkey, `--no-encrypt` data dirs). Use `.output()`, not `.status()`, so stderr is captured in failure messages. The `update` subcommand needs network access and the `edit` subcommand needs an `$EDITOR` mock; neither is subprocess-tested.
 
-The GUI crate has one integration test binary, `crates/gui/tests/root_view.rs` (seam 3). It runs the root view under GPUI's headless test context (`gpui-pre` `test-support`, enabled as a dev-dependency) against a wiremock completions server. wiremock needs a tokio reactor that GPUI's test executor lacks, so each test owns a `tokio::runtime::Runtime` for the mock server and calls `cx.executor().allow_parking()` before awaiting a view task that waits on the GUI's own runtime.
+The app crate has five integration test binaries in `crates/app/tests/`: `askpass`, `remembered_device`, `sessions_store`, `unlock`, `writer_lock_process`. Keep this list in sync too.
+
+The GUI crate has one integration test binary, `crates/gui/tests/root_view.rs`, which drives the whole window through the root view, the way a user would. It runs the root view under GPUI's headless test context (`gpui-pre` `test-support`, enabled as a dev-dependency) against a wiremock completions server. wiremock needs a tokio reactor that GPUI's test executor lacks, so each test owns a `tokio::runtime::Runtime` for the mock server and calls `cx.executor().allow_parking()` before awaiting a view task that waits on the GUI's own runtime.
 
 ### OnceLock constraint
 

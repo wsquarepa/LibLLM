@@ -80,7 +80,7 @@ The lock is held on the empty file `<data_dir>/.lock`; its holder's pid is publi
 
 ## Database Schema Is Older Than This Build
 
-A read-only command (`search`, `db sql`, `db shell` and `db dump` without `--write`) exits with code `5` when the database was last written by an older build. Read-only commands hold no writer lock, so they never upgrade the schema. Run any writing `admc` command (for example `admc -d <dir> -m "hi"` or `admc import`) or open the desktop app once, then retry.
+A read-only command (`search`, `db dump`, and `db sql` or `db shell` without `--write`) exits with code `5` when the database was last written by an older build. Read-only commands hold no writer lock, so they never upgrade the schema. Run any writing `admc` command (for example `admc -d <dir> -m "hi"` or `admc import`) or open the desktop app once, then retry.
 
 ## Update Problems
 
@@ -125,7 +125,11 @@ admc --debug ./adamantine-debug.log --log-filter debug -m "hello"
 ADAMANTINE_LOG=info,adamantine_storage::db=debug admc --debug ./adamantine-debug.log -m "hello"
 ```
 
-`ADAMANTINE_LOG` is ignored unless `--debug` is set.
+`admc` ignores `ADAMANTINE_LOG` unless `--debug` is set. The desktop app always honours it and writes its log to stderr, so start it from a terminal to see the log:
+
+```sh
+ADAMANTINE_LOG=debug adamantine
+```
 
 Clean up temporary logs:
 

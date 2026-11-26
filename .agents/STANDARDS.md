@@ -112,7 +112,7 @@ Crate boundaries reflect architecture boundaries.
 
 Crate roles:
 
-- `adamantine-core` (`crates/core`): pure domain — session tree, character,
+- `adamantine-core` (`crates/core`): pure domain: session tree, character,
   persona, world-info, presets, file-ingestion pipeline, crypto, config
   *types*. No database access, no network I/O, no async runtime, and no
   process-global state. Loading user data (character cards, presets, salts)
@@ -123,16 +123,16 @@ Crate roles:
   repositories, FTS search.
 - `adamantine-protocol` (`crates/protocol`): llama.cpp HTTP API client, tokenizer,
   summarization orchestration.
-- `adamantine-config` (`crates/config`): process-boundary config — data-directory
+- `adamantine-config` (`crates/config`): process-boundary config: data-directory
   resolution, `config.toml` load/save. Config types live in core; the
   functions that touch the process environment live here.
-- `adamantine-diagnostics` (`crates/diagnostics`): diagnostics infrastructure —
+- `adamantine-diagnostics` (`crates/diagnostics`): diagnostics infrastructure:
   tracing-subscriber setup, the sanctioned diagnostics global state, log-file
   management, the `--timings` report, and the startup banner's sysinfo
   collection. The `timed_result!` macro stays in `adamantine-core` because core
   itself uses it.
 - `adamantine-app` (`crates/app`): headless application layer called by the CLI
-  and future GUI. Owns prompt assembly, runtime configuration, backend probes,
+  and the desktop app. Owns prompt assembly, runtime configuration, backend probes,
   session operations, and `FileSummarizer` orchestration. No UI or terminal
   dependencies. Depends on core, config, storage, protocol, and backup.
 - `adamantine-cli` (`crates/cli`): argument parsing, command dispatch, subcommands,
@@ -143,7 +143,7 @@ Crate roles:
   input into application calls, with no business logic. Depends on `gpui-component` and the
   `gpui-pre` snapshot at exact `=` pins (see ADR-0006). Owns the tokio runtime that application
   futures run on (`tokio_bridge`).
-- `adamantine-backup` (`crates/backup`): backup and recovery library — snapshots,
+- `adamantine-backup` (`crates/backup`): backup and recovery library: snapshots,
   diff chains, retention, rekey, its own index-format migrations (distinct
   from storage's SQL migrations).
 
@@ -270,8 +270,9 @@ Rules:
 - Return `Result<T, E>` for recoverable failures.
 - Use `Option<T>` only for expected absence, not for failure with lost context.
 - Library crates expose specific `thiserror` enums with `#[source]` chaining
-  and a `pub type Result<T>` alias. The binary crate (`adamantine-cli`) may use
-  `anyhow::Result` at the process boundary.
+  and a `pub type Result<T>` alias. The binary crates (`adamantine-cli` for
+  `admc`, `adamantine-gui` for `adamantine`) may use `anyhow::Result` at the
+  process boundary.
 - Include enough context to debug failures: operation, path or identifier,
   external request parameters where safe, status codes, and response bodies
   when relevant.
@@ -314,7 +315,10 @@ Rules:
   process-global path state to the process-boundary crate (see RULES.md for
   its per-process test constraints); and the `OnceLock`-based subscriber and
   init state in `adamantine-diagnostics`, which confines tracing initialization to
-  the diagnostics crate. Core must hold no process-global state.
+  the diagnostics crate. The desktop app is the one exception to that boundary:
+  `crates/gui/src/main.rs` initialises its own `tracing_subscriber` writing to
+  stderr, because the diagnostics crate's debug-log file, `--debug` and
+  `--timings` are CLI features. Core must hold no process-global state.
 - Keep pure domain functions free of I/O, time, randomness, logging, and
   process state. Data-loading functions in core take explicit `&Path` inputs.
 
@@ -324,13 +328,16 @@ Concurrency policy belongs at orchestration boundaries.
 
 Rules:
 
-- The binary crate owns runtime initialization (tokio). In the GUI the runtime is a GPUI global
+- Each binary crate owns its runtime initialization (tokio): `adamantine-cli` for `admc`, and
+  `adamantine-gui` for `adamantine`, where the runtime is a GPUI global
   created by `adamantine_gui::tokio_bridge::init`; application futures run on it through
   `tokio_bridge::spawn` (ADR-0006).
 - `adamantine-core` has no async runtime dependency at all.
-- Spawn tasks only in orchestration code (`adamantine-app`, `adamantine-cli`) or in a
+- Spawn tasks only in orchestration code (`adamantine-app`, `adamantine-cli`), in a
   component explicitly responsible for background work (e.g. the
-  `FileSummarizer`).
+  `FileSummarizer`), or, in the GUI, through `tokio_bridge::spawn` and
+  `tokio_bridge::spawn_blocking`, whose futures a GPUI task awaits. Never block
+  the GPUI foreground on application work.
 - Pass cancellation, timeout, and shutdown signals explicitly.
 - Do not block inside async code. Use the runtime's blocking facilities for
   unavoidable blocking work.
@@ -353,7 +360,8 @@ Use structured diagnostics via `tracing`. Pick levels by this rubric:
 - `ERROR`: unrecoverable failures.
 
 The default filter is `info`. Users override it via `--log-filter <DIRECTIVE>`
-(requires `--debug`) or `ADAMANTINE_LOG` (ignored unless `--debug` is set), both
+(requires `--debug`) or `ADAMANTINE_LOG` (ignored by `admc` unless `--debug` is
+set; the desktop app always honours it and logs to stderr), both
 taking `env_logger`-style directives such as
 `info,adamantine_storage::db=debug`.
 

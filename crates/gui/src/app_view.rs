@@ -32,7 +32,9 @@ use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable as _, Global, IntoElement, KeyBinding,
     Pixels, Render, Subscription, Task, Window, WindowBounds, actions, div, prelude::*, px,
 };
+use gpui_component::IndexPath;
 use gpui_component::WindowExt as _;
+use gpui_component::command::{Command, CommandState};
 use gpui_component::resizable::{
     ResizablePanelEvent, ResizableState, h_resizable, resizable_panel,
 };
@@ -43,6 +45,7 @@ use crate::chat_view::{ChatMessage, ChatView, ChatViewEvent, ShownSession, visib
 use crate::device_notice::{self, DeviceNotice};
 use crate::inspector::SamplingEvent;
 use crate::launch::{self, Failure, Opened, Startup, Target};
+use crate::palette;
 use crate::panes::InspectorPane;
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
 use crate::role_pickers::{Chosen, RoleEvent};
@@ -63,6 +66,7 @@ actions!(
         ToggleSidebar,
         ToggleInspector,
         OpenSettings,
+        OpenPalette,
         ForgetThisDevice
     ]
 );
@@ -86,6 +90,13 @@ pub const OPEN_SETTINGS_KEYS: &str = if cfg!(target_os = "macos") {
     "ctrl-,"
 };
 
+pub const OPEN_PALETTE_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-k"
+} else {
+    "ctrl-k"
+};
+
+const PALETTE_WIDTH: Pixels = px(560.);
 const SIDEBAR_WIDTH_RANGE: Range<Pixels> = px(160.)..px(480.);
 const INSPECTOR_WIDTH_RANGE: Range<Pixels> = px(200.)..px(640.);
 const CHAT_MIN_WIDTH: Pixels = px(320.);
@@ -197,12 +208,14 @@ fn skipped_notice(skipped: &[AutomaticUnlockError]) -> Option<DeviceNotice> {
 }
 
 /// Binds the pane toggles: ctrl-b (cmd-b on macOS) for the sidebar and ctrl-alt-b (cmd-alt-b)
-/// for the inspector, and ctrl-, (cmd-,) for the settings view.
+/// for the inspector, ctrl-, (cmd-,) for the settings view and ctrl-k (cmd-k) for the command
+/// palette.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(TOGGLE_SIDEBAR_KEYS, ToggleSidebar, Some(KEY_CONTEXT)),
         KeyBinding::new(TOGGLE_INSPECTOR_KEYS, ToggleInspector, Some(KEY_CONTEXT)),
         KeyBinding::new(OPEN_SETTINGS_KEYS, OpenSettings, Some(KEY_CONTEXT)),
+        KeyBinding::new(OPEN_PALETTE_KEYS, OpenPalette, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -283,6 +296,7 @@ pub struct AppView {
     client: Option<ApiClient>,
     settings_view: Option<Entity<SettingsView>>,
     passkey_dialog: Option<Entity<PasskeyDialog>>,
+    palette: Option<Entity<CommandState>>,
     device_notice: Option<DeviceNotice>,
     /// Whether the directory has a remembered device (`[unlock] remember_device`), which is the
     /// only time the credential store is consulted.
@@ -392,6 +406,7 @@ impl AppView {
             client: None,
             settings_view: None,
             passkey_dialog: None,
+            palette: None,
             device_notice: None,
             remember_device,
             unlock_attempt: 0,
@@ -1259,6 +1274,58 @@ impl AppView {
         }
     }
 
+    /// The command palette's state, while the palette is open.
+    pub fn palette(&self) -> Option<&Entity<CommandState>> {
+        self.palette.as_ref()
+    }
+
+    /// Opens the command palette over the main screen. It lists the same commands as the
+    /// composer's autocomplete and runs the chosen one like a typed command.
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.screen, Screen::Main) || self.palette.is_some() {
+            return;
+        }
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        let this = cx.weak_entity();
+        let content = state.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let palette = content.clone();
+            let chosen = this.clone();
+            let closed = this.clone();
+            dialog
+                .w(PALETTE_WIDTH)
+                .close_button(false)
+                .content(move |body, _, _| {
+                    let chosen = chosen.clone();
+                    body.child(
+                        Command::new(&palette)
+                            .items(palette::items())
+                            .placeholder("Type a command")
+                            .on_confirm(move |index, window, cx| {
+                                chosen
+                                    .update(cx, |view, cx| view.run_palette_row(index, window, cx))
+                                    .ok();
+                            }),
+                    )
+                })
+                .on_close(move |_, _, cx| {
+                    closed.update(cx, |view, _| view.palette = None).ok();
+                })
+        });
+        state.update(cx, |state, cx| state.focus(window, cx));
+        self.palette = Some(state);
+        cx.notify();
+    }
+
+    /// Closes the palette and runs the command of the confirmed row.
+    fn run_palette_row(&mut self, index: IndexPath, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        window.close_dialog(cx);
+        if let Some(command) = palette::command_at(index) {
+            self.run_command(command, window, cx);
+        }
+    }
+
     /// The change-passkey dialog's form, while the dialog is open.
     pub fn passkey_dialog(&self) -> Option<&Entity<PasskeyDialog>> {
         self.passkey_dialog.as_ref()
@@ -1884,6 +1951,9 @@ impl Render for AppView {
             .on_action(cx.listener(|view, _: &ToggleInspector, _, cx| view.toggle_inspector(cx)))
             .on_action(cx.listener(|view, _: &OpenSettings, window, cx| {
                 view.open_settings(window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &OpenPalette, window, cx| {
+                view.open_palette(window, cx);
             }))
             .on_action(cx.listener(|view, _: &ForgetThisDevice, _, cx| view.forget_this_device(cx)))
             .size_full()

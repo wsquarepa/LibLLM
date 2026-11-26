@@ -24,9 +24,9 @@ use adamantine_core::config::{Auth, AuthKind, Config, ThemeMode};
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
-    AppView, BackendState, ForgetThisDevice, ModelStatus, OPEN_SETTINGS_KEYS, Screen,
-    TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS, ToggleInspector, ToggleSidebar, UpdateStatus,
-    set_askpass_program, set_credential_store,
+    AppView, BackendState, ForgetThisDevice, ModelStatus, OPEN_PALETTE_KEYS, OPEN_SETTINGS_KEYS,
+    Screen, TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS, ToggleInspector, ToggleSidebar,
+    UpdateStatus, set_askpass_program, set_credential_store,
 };
 use adamantine_gui::chat_view::{
     CHAT_ERROR_SELECTOR, COMMAND_NOTE_SELECTOR, COMPOSER_SELECTOR, ChatView, DRAFT_BODY_SELECTOR,
@@ -72,6 +72,7 @@ use gpui::{
     VisualTestContext, WindowHandle, point, px, size,
 };
 use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, MouseDownEvent, MouseUpEvent};
+use gpui_component::command::CommandState;
 use gpui_component::{Root, Theme, ThemeMode as ToolkitThemeMode, WindowExt as _};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -6019,4 +6020,141 @@ async fn a_directory_without_a_passkey_says_it_is_not_encrypted(cx: &mut TestApp
     );
     assert!(!dialog_open(&mut visual));
     assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+}
+
+fn palette_state(view: &Entity<AppView>, visual: &VisualTestContext) -> Entity<CommandState> {
+    view.read_with(visual, |view, _| {
+        view.palette().cloned().expect("the palette is open")
+    })
+}
+
+fn open_palette_with_keys(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+) -> Entity<CommandState> {
+    visual.simulate_keystrokes(OPEN_PALETTE_KEYS);
+    visual.run_until_parked();
+    palette_state(view, visual)
+}
+
+#[gpui::test]
+async fn the_palette_opens_on_its_shortcut_and_lists_the_commands_of_the_autocomplete(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    assert!(view.read_with(&visual, |view, _| view.palette().is_none()));
+
+    let state = open_palette_with_keys(&view, &mut visual);
+
+    assert!(dialog_open(&mut visual));
+    assert_eq!(
+        state.read_with(&visual, |state, _| state.matched_count()),
+        COMMANDS.len()
+    );
+}
+
+#[gpui::test]
+async fn the_palette_filters_by_name_alias_and_description(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    let state = open_palette_with_keys(&view, &mut visual);
+
+    visual.simulate_input("/new");
+    visual.run_until_parked();
+    assert_eq!(
+        state.read_with(&visual, |state, _| state.matched_count()),
+        1,
+        "an alias"
+    );
+
+    state.update_in(&mut visual, |state, window, cx| {
+        state.set_query("empty chat", window, cx)
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        state.read_with(&visual, |state, _| state.matched_count()),
+        1,
+        "a description"
+    );
+}
+
+#[gpui::test]
+async fn enter_in_the_palette_runs_the_selected_command_like_a_typed_one(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    open_palette_with_keys(&view, &mut visual);
+
+    visual.simulate_input("/new");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+
+    assert!(!dialog_open(&mut visual), "the palette closes");
+    assert!(view.read_with(&visual, |view, _| view.palette().is_none()));
+    let stored = stored_sessions();
+    assert_eq!(stored.len(), 2);
+    let created = stored.iter().find(|s| s.id != id).expect("a new session");
+    assert_eq!(open_id(&view, &visual), Some(created.id.clone()));
+    assert!(completion_prompts(&runtime, &server).is_empty());
+}
+
+#[gpui::test]
+async fn the_palette_runs_an_unavailable_command_as_the_composer_does(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    open_palette_with_keys(&view, &mut visual);
+
+    visual.simulate_input("/system");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some("/system is not available yet")
+    );
+    assert!(completion_prompts(&runtime, &server).is_empty());
+}
+
+#[gpui::test]
+async fn arrow_keys_move_the_palette_selection_before_enter_runs_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    let state = open_palette_with_keys(&view, &mut visual);
+    let first = state.read_with(&visual, |state, _| state.selected_index());
+
+    visual.simulate_keystrokes("down");
+    visual.run_until_parked();
+    let second = state.read_with(&visual, |state, _| state.selected_index());
+    assert_ne!(first, second);
+    assert_eq!(second.map(|path| path.row), Some(1));
+
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    let expected = format!("{} is not available yet", COMMANDS[1].name);
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some(expected.as_str())
+    );
+    assert!(!dialog_open(&mut visual));
+}
+
+#[gpui::test]
+async fn escape_closes_the_palette_without_running_anything(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    open_palette_with_keys(&view, &mut visual);
+
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    assert!(!dialog_open(&mut visual));
+    assert!(view.read_with(&visual, |view, _| view.palette().is_none()));
+    assert_eq!(open_id(&view, &visual), Some(id));
+    assert_eq!(chat_note(&view, &visual), None);
 }

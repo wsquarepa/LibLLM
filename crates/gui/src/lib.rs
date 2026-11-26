@@ -13,6 +13,7 @@ pub mod launch;
 pub mod line_breaks;
 pub mod links;
 pub mod notice_bar;
+pub mod palette;
 pub mod panes;
 pub mod passkey_dialog;
 pub mod role_pickers;

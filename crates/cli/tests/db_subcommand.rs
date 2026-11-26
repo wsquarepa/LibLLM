@@ -1010,6 +1010,10 @@ fn pre_rename_passkey_variable_is_not_read() {
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: a failed setup step should panic at its call site"
+)]
 fn encrypted_dir_with_askpass_env() -> tempfile::TempDir {
     let dir = common::temp_dir();
     let key = common::test_key(dir.path());
@@ -1020,6 +1024,11 @@ fn encrypted_dir_with_askpass_env() -> tempfile::TempDir {
 /// Runs `db sql` against `data_dir` with no passkey given, so only askpass can supply one.
 /// Stdin is null: a terminal prompt could not be answered, and would show in stderr.
 #[cfg(unix)]
+#[expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test helper: a failed setup step should panic at its call site"
+)]
 fn sql_with_askpass(data_dir: &std::path::Path, askpass: &std::path::Path) -> std::process::Output {
     Command::new(client_bin())
         .env("ADAMANTINE_ASKPASS", askpass)

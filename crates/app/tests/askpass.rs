@@ -1,0 +1,214 @@
+//! Askpass and passkey-source behaviour against real shell scripts.
+//!
+//! These spawn child processes, so they live in their own test binary: a fork in the library's
+//! unit-test process would let the child briefly inherit writer-lock descriptors held by
+//! concurrent tests. The scripts are written and run under one mutex because a fork elsewhere
+//! in this process can otherwise hold a script's write descriptor open when it is executed,
+//! which fails with "Text file busy".
+#![cfg(unix)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers: a failed setup step should panic at its call site"
+)]
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use adamantine_app::askpass::{AskpassError, PROMPT_ENV, run_askpass};
+use adamantine_app::data_dir::set_up_passkey;
+use adamantine_app::passkey_sources::{
+    AutomaticUnlockError, PasskeySource, passkey_sources, unlock_automatically,
+};
+use zeroize::Zeroizing;
+
+static SPAWN_GUARD: Mutex<()> = Mutex::new(());
+
+fn serialized() -> MutexGuard<'static, ()> {
+    SPAWN_GUARD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn passkey_of(body: &str) -> Result<String, AskpassError> {
+    let _guard = serialized();
+    let dir = tempfile::tempdir().unwrap();
+    let program = script(dir.path(), "askpass", body);
+    run_askpass(&program, "Passkey").map(|passkey| passkey.as_str().to_owned())
+}
+
+#[test]
+fn one_trailing_newline_is_removed() {
+    assert_eq!(passkey_of("printf 'hunter2\\n'").unwrap(), "hunter2");
+}
+
+#[test]
+fn output_without_a_trailing_newline_is_kept_whole() {
+    assert_eq!(passkey_of("printf 'hunter2'").unwrap(), "hunter2");
+}
+
+#[test]
+fn a_crlf_ending_is_removed_as_one_line_ending() {
+    assert_eq!(passkey_of("printf 'hunter2\\r\\n'").unwrap(), "hunter2");
+}
+
+#[test]
+fn only_one_line_ending_is_removed_and_spaces_are_kept() {
+    assert_eq!(
+        passkey_of("printf '  pass phrase \\n\\n'").unwrap(),
+        "  pass phrase \n"
+    );
+}
+
+#[test]
+fn a_bare_carriage_return_is_part_of_the_passkey() {
+    assert_eq!(passkey_of("printf 'hunter2\\r'").unwrap(), "hunter2\r");
+}
+
+#[test]
+fn the_prompt_arrives_in_the_environment_with_no_arguments_and_no_stdin() {
+    let passkey = passkey_of(
+        "[ \"$#\" -eq 0 ] || exit 3\n\
+         [ -z \"$(cat)\" ] || exit 4\n\
+         printf '%s' \"$ADAMANTINE_ASKPASS_PROMPT\"",
+    )
+    .unwrap();
+    assert_eq!(passkey, "Passkey");
+    assert_eq!(PROMPT_ENV, "ADAMANTINE_ASKPASS_PROMPT");
+}
+
+#[test]
+fn a_non_zero_exit_reports_the_status_and_stderr() {
+    let error = passkey_of("echo 'vault is locked' >&2\nprintf 'ignored'\nexit 7").unwrap_err();
+    let AskpassError::Failed { status, stderr, .. } = &error else {
+        panic!("expected Failed, got {error:?}");
+    };
+    assert_eq!(status.code(), Some(7));
+    assert_eq!(stderr, "vault is locked");
+    let message = error.to_string();
+    assert!(message.contains("askpass"), "{message}");
+    assert!(message.contains("exit status: 7"), "{message}");
+    assert!(message.contains("vault is locked"), "{message}");
+}
+
+#[test]
+fn long_stderr_is_truncated_in_the_message() {
+    let error = passkey_of("head -c 5000 /dev/zero | tr '\\0' x >&2\nexit 1").unwrap_err();
+    let message = error.to_string();
+    assert!(message.len() < 1000, "{} bytes", message.len());
+}
+
+#[test]
+fn empty_output_is_an_error_carrying_the_status_and_stderr() {
+    let error = passkey_of("echo 'nothing found' >&2").unwrap_err();
+    let AskpassError::Empty { status, stderr, .. } = &error else {
+        panic!("expected Empty, got {error:?}");
+    };
+    assert!(status.success());
+    assert_eq!(stderr, "nothing found");
+    assert!(error.to_string().contains("nothing found"));
+}
+
+#[test]
+fn output_that_is_only_a_line_ending_is_empty() {
+    assert!(matches!(
+        passkey_of("printf '\\r\\n'"),
+        Err(AskpassError::Empty { .. })
+    ));
+    assert!(matches!(
+        passkey_of("printf '\\n'"),
+        Err(AskpassError::Empty { .. })
+    ));
+}
+
+#[test]
+fn output_that_is_not_utf8_is_an_error_not_lossy() {
+    assert!(matches!(
+        passkey_of("printf '\\377\\376'"),
+        Err(AskpassError::NotUtf8 { .. })
+    ));
+}
+
+#[test]
+fn a_missing_program_is_a_spawn_error_naming_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("no-such-program");
+    let error = run_askpass(&missing, "Passkey").unwrap_err();
+    assert!(matches!(error, AskpassError::Spawn { .. }), "{error:?}");
+    assert!(error.to_string().contains("no-such-program"));
+}
+
+const PASSKEY: &str = "correct horse battery staple";
+
+fn askpass_printing(dir: &Path, body: &str) -> PathBuf {
+    script(dir, "askpass", body)
+}
+
+fn encrypted_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    set_up_passkey(dir.path(), Zeroizing::new(PASSKEY.to_owned())).unwrap();
+    dir
+}
+
+fn unlock_with(program: &Path, data: &Path) -> Option<Result<(), AutomaticUnlockError>> {
+    unlock_automatically(data, &passkey_sources(Some(program))).map(|result| result.map(|_| ()))
+}
+
+#[test]
+fn without_an_askpass_program_there_are_no_sources() {
+    assert!(passkey_sources(None).is_empty());
+    let data = encrypted_dir();
+    assert!(unlock_automatically(data.path(), &[]).is_none());
+}
+
+#[test]
+fn the_askpass_program_is_the_source() {
+    assert_eq!(
+        passkey_sources(Some(Path::new("/bin/pw"))),
+        vec![PasskeySource::Askpass {
+            program: PathBuf::from("/bin/pw")
+        }]
+    );
+}
+
+#[test]
+fn a_correct_askpass_passkey_unlocks_the_directory() {
+    let _guard = serialized();
+    let data = encrypted_dir();
+    let tools = tempfile::tempdir().unwrap();
+    let program = askpass_printing(tools.path(), &format!("echo '{PASSKEY}'"));
+    assert!(matches!(unlock_with(&program, data.path()), Some(Ok(()))));
+}
+
+#[test]
+fn a_wrong_askpass_passkey_is_reported_as_wrong() {
+    let _guard = serialized();
+    let data = encrypted_dir();
+    let tools = tempfile::tempdir().unwrap();
+    let program = askpass_printing(tools.path(), "echo nope");
+    let Some(Err(error)) = unlock_with(&program, data.path()) else {
+        panic!("a wrong passkey unlocked the directory");
+    };
+    assert!(matches!(error, AutomaticUnlockError::WrongPasskey));
+    assert_eq!(error.to_string(), "Askpass passkey was wrong");
+}
+
+#[test]
+fn a_failing_askpass_program_is_reported_with_its_message() {
+    let _guard = serialized();
+    let data = encrypted_dir();
+    let tools = tempfile::tempdir().unwrap();
+    let program = askpass_printing(tools.path(), "echo 'vault is locked' >&2\nexit 1");
+    let Some(Err(error)) = unlock_with(&program, data.path()) else {
+        panic!("a failing program unlocked the directory");
+    };
+    let message = error.to_string();
+    assert!(message.starts_with("Askpass program failed: "), "{message}");
+    assert!(message.contains("vault is locked"), "{message}");
+}

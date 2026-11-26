@@ -3,7 +3,7 @@
 //! `test-support` feature (thread-local vs. `OnceLock` toggle) can be activated
 //! by consumers' dev-dependencies without affecting the pure domain crate.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use libllm_core::config::Config;
@@ -148,9 +148,25 @@ pub fn migrate_config() {
 /// Returns `Config::default()` when the file is missing or unparseable (with a
 /// warning printed to stderr in the latter case).
 pub fn load() -> Config {
-    let path = config_path();
+    load_from_paths(&config_path(), None)
+}
+
+/// Reads config.toml from the data directory, or the legacy config location when
+/// the data-directory file is absent, without moving or creating files.
+///
+/// Missing or unparseable config returns `Config::default()`, as with [`load`].
+pub fn load_read_only() -> Config {
+    load_from_paths(&config_path(), old_config_path().as_deref())
+}
+
+fn load_from_paths(path: &Path, legacy_path: Option<&Path>) -> Config {
+    let path = if path.exists() {
+        path
+    } else {
+        legacy_path.filter(|legacy| legacy.exists()).unwrap_or(path)
+    };
     let read_start = Instant::now();
-    match std::fs::read_to_string(&path) {
+    match std::fs::read_to_string(path) {
         Ok(contents) => {
             let read_elapsed_ms = read_start.elapsed().as_secs_f64() * 1000.0;
             tracing::info!(phase = "read", result = "ok", path = %path.display(), bytes = contents.len(), elapsed_ms = read_elapsed_ms, "config.load");
@@ -213,6 +229,36 @@ pub fn save(cfg: &Config) -> Result<(), ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_only_load_uses_legacy_without_moving_it() {
+        let root = tempfile::tempdir().unwrap();
+        let data_config = root.path().join("data/config.toml");
+        let legacy_config = root.path().join("legacy.toml");
+        let contents = r#"api_url = "http://legacy.test/v1""#;
+        std::fs::write(&legacy_config, contents).unwrap();
+
+        let config = load_from_paths(&data_config, Some(&legacy_config));
+
+        assert_eq!(config.api_url.as_deref(), Some("http://legacy.test/v1"));
+        assert_eq!(std::fs::read_to_string(&legacy_config).unwrap(), contents);
+        assert!(!data_config.parent().unwrap().exists());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn read_only_load_prefers_data_directory_config() {
+        let root = tempfile::tempdir().unwrap();
+        let data_config = root.path().join("config.toml");
+        let legacy_config = root.path().join("legacy.toml");
+        std::fs::write(&data_config, r#"api_url = "http://current.test/v1""#).unwrap();
+        std::fs::write(&legacy_config, r#"api_url = "http://legacy.test/v1""#).unwrap();
+
+        let config = load_from_paths(&data_config, Some(&legacy_config));
+
+        assert_eq!(config.api_url.as_deref(), Some("http://current.test/v1"));
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+    }
 
     #[test]
     fn salt_path_under_data_dir() {

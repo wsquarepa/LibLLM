@@ -12,41 +12,46 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  linux:
     runs-on: ubuntu-latest
-    name: test
+    name: linux
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Run tests
-        run: cargo test --workspace
-
-  clippy:
-    runs-on: ubuntu-latest
-    name: clippy
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v6
+      - name: Install GPUI system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libx11-xcb-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libvulkan-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
+            libasound2-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run the full suite
+        run: cargo xtask ci
 
   build:
-    needs: [test, clippy]
+    needs: linux
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-          - os: ubuntu-latest
+          - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
           - os: macos-latest
             target: x86_64-apple-darwin
@@ -69,13 +74,24 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install cross-compilation tools
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
+      - name: Install GPUI system libraries
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
-          echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libx11-xcb-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libvulkan-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
+            libasound2-dev
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -137,29 +153,63 @@ jobs:
             Write-Warning "Defender exclusion did not apply (Tamper Protection may be blocking)"
           }
 
-      - name: Build
-        run: cargo build --release --workspace --target ${{ matrix.target }}
-
-      - name: Rename binaries
+      - name: Read workspace version
         shell: bash
         run: |
-          for pair in "admc:admc"; do
-            cargo_name="${pair%%:*}"
-            release_name="${pair##*:}"
-            src="target/${{ matrix.target }}/release/${cargo_name}"
-            if [[ -f "${src}.exe" ]]; then
-              mv "${src}.exe" "${release_name}-${{ matrix.target }}.exe"
-            elif [[ -f "${src}" ]]; then
-              mv "${src}" "${release_name}-${{ matrix.target }}"
-            fi
-          done
+          VERSION=$(grep -m1 '^version' Cargo.toml | sed -E 's/version *= *"([^"]+)"/\1/')
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }} -p adamantine-cli -p adamantine-gui
+
+      - name: Collect the admc release asset
+        shell: bash
+        run: |
+          mkdir -p dist
+          src="target/${{ matrix.target }}/release/admc"
+          if [[ -f "${src}.exe" ]]; then
+            cp "${src}.exe" "dist/admc-${{ matrix.target }}.exe"
+          else
+            cp "${src}" "dist/admc-${{ matrix.target }}"
+          fi
+
+      - name: Package the Linux tarball
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          packaging/linux/make-tarball.sh "$VERSION" "${{ matrix.target }}" "target/${{ matrix.target }}/release" dist
+
+      - name: Package the AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          ARCH="${{ matrix.target }}"
+          ARCH="${ARCH%%-*}"
+          packaging/appimage/make-appdir.sh "target/${{ matrix.target }}/release" AppDir
+          curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${ARCH}.AppImage"
+          chmod +x appimagetool
+          ARCH="$ARCH" ./appimagetool --appimage-extract-and-run AppDir "dist/Adamantine_Chat-${VERSION}-${ARCH}.AppImage"
+
+      - name: Package the macOS disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          packaging/macos/make-dmg.sh "$VERSION" "${{ matrix.target }}" "target/${{ matrix.target }}/release" dist
+
+      - name: Package the Windows zip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $release = "target/${{ matrix.target }}/release"
+          New-Item -ItemType Directory -Force -Path stage | Out-Null
+          Copy-Item "$release/adamantine.exe", "$release/admc.exe", LICENSE, README.md -Destination stage
+          Compress-Archive -Path "stage/*" -DestinationPath "dist/adamantine-$env:VERSION-${{ matrix.target }}.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: binaries-${{ matrix.target }}
-          path: |
-            admc-${{ matrix.target }}*
+          path: dist/*
           if-no-files-found: error
 
   release:

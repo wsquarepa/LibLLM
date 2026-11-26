@@ -51,9 +51,14 @@ pub fn load_prompt(conn: &Connection, slug: &str) -> Result<SystemPromptFile> {
                 Ok(SystemPromptFile { name, content })
             },
         )
-        .map_err(|source| DbError::Query {
-            context: format!("system prompt not found: {slug}"),
-            source,
+        .map_err(|source| match source {
+            rusqlite::Error::QueryReturnedNoRows => DbError::PromptNotFound {
+                slug: slug.to_owned(),
+            },
+            source => DbError::Query {
+                context: format!("failed to load system prompt: {slug}"),
+                source,
+            },
         })
     })
 }
@@ -218,6 +223,18 @@ mod tests {
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         run_migrations(&conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn loading_an_unknown_prompt_is_a_typed_not_found() {
+        let conn = setup_db();
+
+        let error = load_prompt(&conn, "ghost").unwrap_err();
+
+        assert!(
+            matches!(&error, DbError::PromptNotFound { slug } if slug == "ghost"),
+            "{error:?}"
+        );
     }
 
     #[test]

@@ -45,9 +45,14 @@ pub fn load_worldbook(conn: &Connection, slug: &str) -> Result<WorldBook> {
                     Ok((name, entries_json))
                 },
             )
-            .map_err(|source| DbError::Query {
-                context: format!("worldbook not found: {slug}"),
-                source,
+            .map_err(|source| match source {
+                rusqlite::Error::QueryReturnedNoRows => DbError::WorldbookNotFound {
+                    slug: slug.to_owned(),
+                },
+                source => DbError::Query {
+                    context: format!("failed to load worldbook: {slug}"),
+                    source,
+                },
             })?;
         let entries = serde_json::from_str(&entries_json)
             .map_err(|source| DbError::Json {
@@ -134,6 +139,18 @@ mod tests {
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         run_migrations(&conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn loading_an_unknown_worldbook_is_a_typed_not_found() {
+        let conn = setup_db();
+
+        let error = load_worldbook(&conn, "ghost").unwrap_err();
+
+        assert!(
+            matches!(&error, DbError::WorldbookNotFound { slug } if slug == "ghost"),
+            "{error:?}"
+        );
     }
 
     fn make_worldbook() -> WorldBook {

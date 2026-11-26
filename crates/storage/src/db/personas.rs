@@ -32,9 +32,14 @@ pub fn load_persona(conn: &Connection, slug: &str) -> Result<PersonaFile> {
                 Ok(PersonaFile { name, persona })
             },
         )
-        .map_err(|source| DbError::Query {
-            context: format!("persona not found: {slug}"),
-            source,
+        .map_err(|source| match source {
+            rusqlite::Error::QueryReturnedNoRows => DbError::PersonaNotFound {
+                slug: slug.to_owned(),
+            },
+            source => DbError::Query {
+                context: format!("failed to load persona: {slug}"),
+                source,
+            },
         })
     })
 }
@@ -101,6 +106,18 @@ mod tests {
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         run_migrations(&conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn loading_an_unknown_persona_is_a_typed_not_found() {
+        let conn = setup_db();
+
+        let error = load_persona(&conn, "ghost").unwrap_err();
+
+        assert!(
+            matches!(&error, DbError::PersonaNotFound { slug } if slug == "ghost"),
+            "{error:?}"
+        );
     }
 
     #[test]

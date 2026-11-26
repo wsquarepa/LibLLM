@@ -62,3 +62,19 @@ pub enum DbError {
 
 /// Convenience alias used throughout the storage crate.
 pub type Result<T> = std::result::Result<T, DbError>;
+
+/// The result of a lookup with a missing record turned into `None`. Every other error, such as a
+/// row that cannot be read, is kept.
+pub fn optional<T>(loaded: Result<T>) -> Result<Option<T>> {
+    match loaded {
+        Ok(value) => Ok(Some(value)),
+        Err(
+            DbError::SessionNotFound { .. }
+            | DbError::CharacterNotFound { .. }
+            | DbError::PersonaNotFound { .. }
+            | DbError::PromptNotFound { .. }
+            | DbError::WorldbookNotFound { .. },
+        ) => Ok(None),
+        Err(error) => Err(error),
+    }
+}

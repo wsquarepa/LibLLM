@@ -118,9 +118,14 @@ pub fn load_character(conn: &Connection, slug: &str) -> Result<CharacterCard> {
                 ))
             },
         )
-        .map_err(|source| DbError::Query {
-            context: format!("character not found: {slug}"),
-            source,
+        .map_err(|source| match source {
+            rusqlite::Error::QueryReturnedNoRows => DbError::CharacterNotFound {
+                slug: slug.to_owned(),
+            },
+            source => DbError::Query {
+                context: format!("failed to load character: {slug}"),
+                source,
+            },
         })?;
 
         let alternate_greetings: Vec<String> =
@@ -249,6 +254,18 @@ mod tests {
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         run_migrations(&conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn loading_an_unknown_character_is_a_typed_not_found() {
+        let conn = setup_db();
+
+        let error = load_character(&conn, "ghost").unwrap_err();
+
+        assert!(
+            matches!(&error, DbError::CharacterNotFound { slug } if slug == "ghost"),
+            "{error:?}"
+        );
     }
 
     fn make_card() -> CharacterCard {

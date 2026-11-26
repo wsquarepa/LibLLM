@@ -35,6 +35,7 @@ gpui-pre-platform = { workspace = true, features = ["wayland", "x11"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util"] }
+adamantine-backup.workspace = true
 adamantine-config = { workspace = true, features = ["test-support"] }
 adamantine-core = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true

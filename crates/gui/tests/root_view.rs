@@ -5878,6 +5878,70 @@ async fn changing_the_passkey_from_the_dialog_is_what_the_next_launch_asks_for(
 }
 
 #[gpui::test]
+async fn closing_the_window_after_a_chat_takes_a_backup_that_verifies_with_the_keys(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) =
+        open_chatting(cx, &format!("{}/v1", server.uri()), encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    click(&mut visual, NEW_CHAT_SELECTOR);
+    send_message(&view, &mut visual, "Keep this safe");
+    let keys = view
+        .read_with(&visual, |view, _| view.keys().cloned())
+        .expect("the directory is unlocked");
+    let data_dir = adamantine_config::data_dir();
+    let index = data_dir.join("backups").join("index.json");
+    assert!(!index.exists(), "no backup is taken while the chat is open");
+
+    let closed_at_once = visual.simulate_close();
+
+    assert!(
+        !closed_at_once,
+        "the window stays open until the backup is written"
+    );
+    wait_until(&mut visual, |_| index.exists());
+    let verified = adamantine_backup::verify::verify_chain(&data_dir, Some(&keys), None, true)
+        .expect("the backup index opens with the keys");
+    assert_eq!(verified.checked_count, 1);
+    assert!(verified.errors.is_empty(), "{:?}", verified.errors);
+}
+
+#[gpui::test]
+async fn a_backup_that_fails_on_closing_is_reported_and_the_next_close_goes_through(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) =
+        open_chatting(cx, &format!("{}/v1", server.uri()), encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    click(&mut visual, NEW_CHAT_SELECTOR);
+    send_message(&view, &mut visual, "Keep this safe");
+    // A file where the backups directory belongs makes the snapshot fail.
+    std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("file is written");
+
+    assert!(!visual.simulate_close());
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| {
+            view.device_notice().is_some_and(|notice| notice.failed)
+        })
+    });
+
+    let notice = view.read_with(&visual, |view, _| view.device_notice().cloned());
+    assert!(
+        notice.is_some_and(|notice| notice.text.contains("backup taken on closing failed")),
+        "the failure is shown while the window is open"
+    );
+    assert!(visual.simulate_close(), "asking again closes without a backup");
+}
+
+#[gpui::test]
 async fn the_chat_keeps_working_with_the_new_keys_after_the_passkey_changes(
     cx: &mut TestAppContext,
 ) {

@@ -746,19 +746,7 @@ fn try_backup(
     keys: Option<&KeySet>,
     config: &adamantine_core::config::BackupConfig,
 ) {
-    if !config.enabled {
-        return;
-    }
-
-    if !data_dir.join("data.db").exists() {
-        return;
-    }
-
-    if keys.is_none() && data_dir.join(".salt").exists() {
-        return;
-    }
-
-    if let Err(err) = adamantine_backup::snapshot::create_snapshot(data_dir, keys, config) {
+    if let Err(err) = adamantine_app::session_backup::snapshot_session(data_dir, keys, config) {
         eprintln!("Warning: backup failed: {err}");
     }
 }

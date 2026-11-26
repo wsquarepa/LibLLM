@@ -158,7 +158,8 @@ pub struct DerivedKey {
     bytes: [u8; 32],
 }
 
-/// Database and backup keys for one passkey and salt. Both keys zeroize on drop.
+/// Database and backup keys for one passkey and salt. Both keys zeroize on drop, clones too.
+#[derive(Clone)]
 pub struct KeySet {
     db: DerivedKey,
     backup: Zeroizing<[u8; 32]>,

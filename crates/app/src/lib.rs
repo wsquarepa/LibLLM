@@ -19,6 +19,7 @@ pub mod probes;
 pub mod prompt;
 pub mod remembered_device;
 pub mod search;
+pub mod session_backup;
 pub mod sessions;
 pub mod sessions_store;
 pub mod settings;

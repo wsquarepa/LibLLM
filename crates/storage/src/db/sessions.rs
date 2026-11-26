@@ -30,9 +30,11 @@ pub struct SessionListEntry {
     pub updated_at: String,
 }
 
+const BLANK_SESSION_NAME: &str = "Assistant";
+
 fn display_name_for_session(session: &Session) -> String {
     if session.characters.len() <= 1 {
-        return compute_legacy_mirror(session).unwrap_or_else(|| "Assistant".to_owned());
+        return compute_legacy_mirror(session).unwrap_or_else(|| BLANK_SESSION_NAME.to_owned());
     }
     let names: Vec<&str> = session.characters.iter().map(|c| c.slug.as_str()).collect();
     join_truncated_names(&names)
@@ -82,10 +84,14 @@ fn author_note_columns(session: &Session) -> (Option<&str>, i64, i64) {
     }
 }
 
-fn insert_session_row(conn: &Connection, id: &str, session: &Session) -> Result<()> {
+fn insert_session_row(
+    conn: &Connection,
+    id: &str,
+    session: &Session,
+    display_name: &str,
+) -> Result<()> {
     let now = now_iso8601();
     let legacy_mirror = compute_legacy_mirror(session);
-    let display_name = display_name_for_session(session);
     let head_id = session.tree.head().map(|h| h as i64);
     let (note_text, note_depth, note_at_top) = author_note_columns(session);
 
@@ -259,6 +265,16 @@ fn begin_write(conn: &mut Connection) -> Result<Transaction<'_>> {
 }
 
 pub fn insert_session(conn: &mut Connection, id: &str, session: &Session) -> Result<()> {
+    insert_session_as(conn, id, session, &display_name_for_session(session))
+}
+
+/// Stores `session` under `display_name` instead of the name derived from its characters' slugs.
+pub fn insert_session_as(
+    conn: &mut Connection,
+    id: &str,
+    session: &Session,
+    display_name: &str,
+) -> Result<()> {
     let node_count = session.tree.node_count();
     let worldbook_count = session.worldbooks.len();
     adamantine_core::timed_result!(
@@ -269,7 +285,7 @@ pub fn insert_session(conn: &mut Connection, id: &str, session: &Session) -> Res
         worldbook_count = worldbook_count
         ; {
             let tx = begin_write(conn)?;
-            insert_session_row(&tx, id, session)?;
+            insert_session_row(&tx, id, session, display_name)?;
             write_messages_and_worldbooks(&tx, id, session)?;
             write_session_characters(&tx, id, session)?;
             tx.commit().map_err(|source| DbError::Query {
@@ -705,6 +721,90 @@ pub fn rename_session(conn: &Connection, id: &str, name: &str) -> Result<()> {
             )
             .map_err(|source| DbError::Query {
                 context: "failed to rename session".to_owned(),
+                source,
+            })?;
+        if affected == 0 {
+            return Err(DbError::SessionNotFound { id: id.to_owned() });
+        }
+        Ok(())
+    })
+}
+
+/// The columns of a stored session that follow from its solo character.
+pub struct CharacterBinding {
+    pub slug: String,
+    /// Shown in session listings until the user names the session.
+    pub display_name: String,
+    pub system_prompt: String,
+}
+
+/// Binds the session to one character, or to none with `None`, in one transaction. The
+/// messages are not touched, so it is safe while a reply is being stored. Errors with
+/// [`DbError::SessionNotFound`] when no such session exists.
+pub fn set_session_character(
+    conn: &mut Connection,
+    id: &str,
+    binding: Option<&CharacterBinding>,
+) -> Result<()> {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.session.set_character", session_id = id ; {
+        let tx = begin_write(conn)?;
+        let (slug, display_name, system_prompt) = match binding {
+            Some(binding) => (
+                Some(binding.slug.as_str()),
+                binding.display_name.as_str(),
+                Some(binding.system_prompt.as_str()),
+            ),
+            None => (None, BLANK_SESSION_NAME, None),
+        };
+        let affected = tx
+            .execute(
+                "UPDATE sessions SET character = ?1, display_name = ?2, system_prompt = ?3 WHERE id = ?4",
+                params![slug, display_name, system_prompt, id],
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to set the session character".to_owned(),
+                source,
+            })?;
+        if affected == 0 {
+            return Err(DbError::SessionNotFound { id: id.to_owned() });
+        }
+        tx.execute(
+            "DELETE FROM session_characters WHERE session_id = ?1",
+            params![id],
+        )
+        .map_err(|source| DbError::Query {
+            context: "failed to clear session_characters".to_owned(),
+            source,
+        })?;
+        if let Some(slug) = slug {
+            tx.execute(
+                "INSERT INTO session_characters (session_id, slug, attach_index, talkativeness, action_points)
+                 VALUES (?1, ?2, 0, 1.0, 0.0)",
+                params![id, slug],
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to insert session_characters row".to_owned(),
+                source,
+            })?;
+        }
+        tx.commit().map_err(|source| DbError::Query {
+            context: "failed to commit session character".to_owned(),
+            source,
+        })
+    })
+}
+
+/// Sets the persona slug the session uses, or clears it with `None`. Errors with
+/// [`DbError::SessionNotFound`] when no such session exists.
+pub fn set_session_persona(conn: &Connection, id: &str, persona: Option<&str>) -> Result<()> {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.session.set_persona", session_id = id ; {
+        let affected = conn
+            .execute(
+                "UPDATE sessions SET persona = ?1 WHERE id = ?2",
+                params![persona, id],
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to set the session persona".to_owned(),
                 source,
             })?;
         if affected == 0 {
@@ -1281,6 +1381,114 @@ mod tests {
         let conn = setup_db();
 
         let error = rename_session(&conn, "nope", "Planning").unwrap_err();
+
+        assert!(matches!(error, DbError::SessionNotFound { id } if id == "nope"));
+    }
+
+    fn binding(slug: &str, name: &str) -> CharacterBinding {
+        CharacterBinding {
+            slug: slug.to_owned(),
+            display_name: name.to_owned(),
+            system_prompt: format!("You are {name}."),
+        }
+    }
+
+    #[test]
+    fn insert_session_as_stores_the_given_display_name() {
+        let mut conn = setup_db();
+
+        insert_session_as(&mut conn, "sess", &blank_session(), "Ada Lovelace").unwrap();
+
+        assert_eq!(list_sessions(&conn).unwrap()[0].display_name, "Ada Lovelace");
+    }
+
+    #[test]
+    fn setting_a_character_binds_it_and_leaves_the_messages_alone() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess", &make_session_with_messages()).unwrap();
+
+        set_session_character(&mut conn, "sess", Some(&binding("ada", "Ada"))).unwrap();
+
+        let loaded = load_session(&conn, "sess").unwrap();
+        assert_eq!(loaded.character.as_deref(), Some("ada"));
+        assert_eq!(loaded.characters.len(), 1);
+        assert_eq!(loaded.characters[0].slug, "ada");
+        assert_eq!(loaded.system_prompt.as_deref(), Some("You are Ada."));
+        assert_eq!(loaded.tree.node_count(), 2);
+        assert_eq!(loaded.tree.node(1).unwrap().message.content, "Hi there!");
+        assert_eq!(list_sessions(&conn).unwrap()[0].display_name, "Ada");
+    }
+
+    #[test]
+    fn changing_the_character_replaces_the_attachment() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess", &blank_session()).unwrap();
+        set_session_character(&mut conn, "sess", Some(&binding("ada", "Ada"))).unwrap();
+
+        set_session_character(&mut conn, "sess", Some(&binding("bob", "Bob"))).unwrap();
+
+        let loaded = load_session(&conn, "sess").unwrap();
+        let slugs: Vec<&str> = loaded.characters.iter().map(|c| c.slug.as_str()).collect();
+        assert_eq!(slugs, ["bob"]);
+        assert_eq!(loaded.character.as_deref(), Some("bob"));
+    }
+
+    #[test]
+    fn clearing_the_character_restores_a_blank_session() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess", &blank_session()).unwrap();
+        set_session_character(&mut conn, "sess", Some(&binding("ada", "Ada"))).unwrap();
+
+        set_session_character(&mut conn, "sess", None).unwrap();
+
+        let loaded = load_session(&conn, "sess").unwrap();
+        assert_eq!(loaded.character, None);
+        assert!(loaded.characters.is_empty());
+        assert_eq!(loaded.system_prompt, None);
+        assert_eq!(list_sessions(&conn).unwrap()[0].display_name, "Assistant");
+    }
+
+    #[test]
+    fn a_custom_name_survives_a_character_change() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess", &blank_session()).unwrap();
+        rename_session(&conn, "sess", "Planning").unwrap();
+
+        set_session_character(&mut conn, "sess", Some(&binding("ada", "Ada"))).unwrap();
+
+        assert_eq!(list_sessions(&conn).unwrap()[0].display_name, "Planning");
+    }
+
+    #[test]
+    fn setting_a_character_reports_a_missing_session() {
+        let mut conn = setup_db();
+
+        let error = set_session_character(&mut conn, "nope", Some(&binding("ada", "Ada")))
+            .unwrap_err();
+
+        assert!(matches!(error, DbError::SessionNotFound { id } if id == "nope"));
+    }
+
+    #[test]
+    fn setting_and_clearing_the_persona_changes_only_the_persona() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess", &make_session_with_messages()).unwrap();
+
+        set_session_persona(&conn, "sess", Some("me")).unwrap();
+        assert_eq!(load_session(&conn, "sess").unwrap().persona.as_deref(), Some("me"));
+
+        set_session_persona(&conn, "sess", None).unwrap();
+        let loaded = load_session(&conn, "sess").unwrap();
+        assert_eq!(loaded.persona, None);
+        assert_eq!(loaded.tree.node_count(), 2);
+        assert_eq!(loaded.character.as_deref(), Some("TestChar"));
+    }
+
+    #[test]
+    fn setting_a_persona_reports_a_missing_session() {
+        let conn = setup_db();
+
+        let error = set_session_persona(&conn, "nope", Some("me")).unwrap_err();
 
         assert!(matches!(error, DbError::SessionNotFound { id } if id == "nope"));
     }

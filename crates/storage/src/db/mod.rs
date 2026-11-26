@@ -29,7 +29,7 @@ pub use dismissed_templates::{
 pub use file_summaries::{FileSummaryRow, FileSummaryStatus};
 pub use migrations::CURRENT_VERSION;
 pub use prompts::PromptListEntry;
-pub use sessions::SessionListEntry;
+pub use sessions::{CharacterBinding, SessionListEntry};
 
 static CIPHER_LOG_SUPPRESSED: OnceLock<()> = OnceLock::new();
 
@@ -177,6 +177,30 @@ impl Database {
 
     pub fn insert_session(&mut self, id: &str, session: &Session) -> Result<()> {
         sessions::insert_session(&mut self.conn, id, session)
+    }
+
+    /// Stores the session under `display_name` instead of the name derived from its characters'
+    /// slugs.
+    pub fn insert_session_as(
+        &mut self,
+        id: &str,
+        session: &Session,
+        display_name: &str,
+    ) -> Result<()> {
+        sessions::insert_session_as(&mut self.conn, id, session, display_name)
+    }
+
+    /// Binds the session to `binding`'s character, or to none, without touching its messages.
+    pub fn set_session_character(
+        &mut self,
+        id: &str,
+        binding: Option<&CharacterBinding>,
+    ) -> Result<()> {
+        sessions::set_session_character(&mut self.conn, id, binding)
+    }
+
+    pub fn set_session_persona(&self, id: &str, persona: Option<&str>) -> Result<()> {
+        sessions::set_session_persona(&self.conn, id, persona)
     }
 
     pub fn save_session(&mut self, id: &str, session: &Session) -> Result<()> {

@@ -15,6 +15,7 @@ use adamantine_app::data_dir::Database;
 use adamantine_app::display::{DisplaySettings, ShownMessage, shown_branch};
 use adamantine_app::prompt::RoleNames;
 use adamantine_app::token_estimate::TokenEstimator;
+use adamantine_core::commands::{self, CommandInfo, Input};
 use adamantine_core::session::{NodeId, Role, Session};
 use gpui::{
     AppContext as _, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
@@ -24,13 +25,16 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::collapsible::Collapsible;
-use gpui_component::input::{Escape, InputEvent, Position, Textarea, TextareaState};
+use gpui_component::input::{
+    Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Position, Textarea, TextareaState,
+};
 use gpui_component::text::{TextView, TextViewState};
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _, h_flex,
     v_flex,
 };
 
+use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::line_breaks::keep_line_breaks;
 use crate::links::open_link;
 use crate::panes::{CHAT_HEADING, CHAT_SELECTOR, pane};
@@ -50,6 +54,14 @@ pub const DRAFT_REASONING_TOGGLE_SELECTOR: &str = "chat-draft-reasoning";
 pub const DRAFT_REASONING_BODY_SELECTOR: &str = "chat-draft-reasoning-body";
 pub const EDITOR_SELECTOR: &str = "chat-edit-editor";
 pub const EDIT_SAVE_SELECTOR: &str = "chat-edit-save";
+/// The inline note a slash command leaves under the messages.
+pub const COMMAND_NOTE_SELECTOR: &str = "chat-command-note";
+pub const SUGGESTIONS_SELECTOR: &str = "chat-command-suggestions";
+
+/// Names the suggestion row of the command called `name` (with its slash).
+pub fn suggestion_selector(name: &str) -> String {
+    format!("chat-command-suggestion-{name}")
+}
 
 /// Names a message row's root element so headless tests can find where it was laid out.
 pub fn message_selector(index: usize) -> String {
@@ -210,6 +222,8 @@ pub struct ShownSession {
 pub enum ChatViewEvent {
     /// A generation ended: the reply, the partial reply or only the user message is stored.
     Settled,
+    /// A slash command was submitted from the composer. The owner runs it.
+    Command(&'static CommandInfo),
     /// The user asked to move to the sibling of this message in the given direction.
     SwitchBranch {
         node_id: NodeId,
@@ -384,6 +398,13 @@ pub struct ChatView {
     retry: Option<Request>,
     /// A retry or edit asked for while a generation runs, started once that generation has ended.
     queued: Option<Request>,
+    /// What a slash command wants to tell the user, shown under the messages until they type,
+    /// send or switch session.
+    note: Option<SharedString>,
+    suggestions: Option<Suggestions>,
+    /// Whose branch controls a slash command asked to focus: the message at this index.
+    branch_target: Option<usize>,
+    branch_focus: FocusHandle,
     editing: Option<Editing>,
     composer: Entity<TextareaState>,
     focus_handle: FocusHandle,
@@ -411,7 +432,7 @@ impl ChatView {
             &composer,
             window,
             |view, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { shift: false, .. } => view.send_draft(window, cx),
+                InputEvent::PressEnter { shift: false, .. } => view.submit_composer(window, cx),
                 InputEvent::Change => view.draft_changed(cx),
                 InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
             },
@@ -434,6 +455,10 @@ impl ChatView {
             unavailable: None,
             retry: None,
             queued: None,
+            note: None,
+            suggestions: None,
+            branch_target: None,
+            branch_focus: cx.focus_handle(),
             editing: None,
             composer,
             focus_handle: cx.focus_handle(),
@@ -498,6 +523,28 @@ impl ChatView {
 
     pub fn token_estimate(&self) -> Option<usize> {
         self.token_estimate
+    }
+
+    /// What the last slash command told the user, as shown under the messages.
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    /// The commands suggested for what is typed, in the order shown. Empty when no list is open.
+    pub fn suggested_commands(&self) -> Vec<&'static str> {
+        self.suggestions
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.items().iter().map(|c| c.name).collect())
+    }
+
+    /// The suggested command that Tab or Enter would take.
+    pub fn selected_suggestion(&self) -> Option<&'static str> {
+        self.suggestions.as_ref().map(|s| s.selected().name)
+    }
+
+    /// Whether the branch controls that a slash command pointed at have the keyboard focus.
+    pub fn branch_controls_focused(&self, window: &Window) -> bool {
+        self.branch_focus.is_focused(window)
     }
 
     pub fn composer_text(&self, cx: &gpui::App) -> String {
@@ -583,6 +630,8 @@ impl ChatView {
             self.abandon_generation();
             self.error = None;
             self.retry = None;
+            self.note = None;
+            self.branch_target = None;
             self.editing = None;
             self.raw.clear();
             self.reasoning_open.clear();
@@ -615,18 +664,48 @@ impl ChatView {
         self.reasoning.clear();
     }
 
-    fn send_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.generation.is_some() || self.shown.is_none() || self.context.is_none() {
-            return;
-        }
+    /// Shows `message` under the messages as the answer to a slash command.
+    pub fn show_note(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.note = Some(message.into());
+        cx.notify();
+    }
+
+    /// Acts on what is in the composer: a command is handed to the owner, an unknown one is
+    /// refused with its text kept for fixing, anything else is sent as a message.
+    fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().to_string();
         if text.trim().is_empty() {
             return;
         }
+        match commands::parse_input(&text) {
+            Input::Message(body) => self.send_message(body.to_owned(), window, cx),
+            Input::Command { command, .. } => {
+                self.clear_composer(window, cx);
+                cx.emit(ChatViewEvent::Command(command));
+            }
+            Input::Unknown { name } => {
+                self.suggestions = None;
+                self.show_note(format!("Unknown command {name}"), cx);
+            }
+        }
+    }
+
+    fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
         self.estimate_task = None;
         self.token_estimate = None;
+        self.suggestions = None;
+        self.note = None;
+        cx.notify();
+    }
+
+    /// Sends `text`, which is stored as given, when a reply can be asked for.
+    fn send_message(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.generation.is_some() || self.shown.is_none() || self.context.is_none() {
+            return;
+        }
+        self.clear_composer(window, cx);
         if let Some(shown) = self.shown.as_mut() {
             shown
                 .messages
@@ -634,6 +713,50 @@ impl ChatView {
         }
         window.focus(&self.composer.read(cx).focus_handle(cx), cx);
         self.start(Request::Send(text), window, cx);
+    }
+
+    /// Asks again for the last reply, or for the answer to the last message when it has none
+    /// (the /retry command).
+    pub fn retry_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let request = match self.messages().last() {
+            Some(ChatMessage {
+                role: Role::Assistant,
+                node_id: Some(node_id),
+                ..
+            }) => Request::RetryReply(*node_id),
+            Some(ChatMessage {
+                role: Role::User, ..
+            }) => Request::Retry,
+            _ => {
+                self.show_note("There is no reply to retry.", cx);
+                return;
+            }
+        };
+        if self.context.is_none() {
+            self.show_note("The chat is not connected, so nothing can be retried.", cx);
+            return;
+        }
+        self.begin(request, window, cx);
+    }
+
+    /// Puts the keyboard focus on the branch controls of the last message that has siblings (the
+    /// /branch command), or says there are none.
+    pub fn focus_branch_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.generation.is_some() {
+            self.show_note("Branches can be browsed once the reply has finished.", cx);
+            return;
+        }
+        let Some(index) = self
+            .messages()
+            .iter()
+            .rposition(|message| message.sibling_count > 1)
+        else {
+            self.show_note("There are no branches here.", cx);
+            return;
+        };
+        self.branch_target = Some(index);
+        window.focus(&self.branch_focus, cx);
+        cx.notify();
     }
 
     /// Asks again for the reply that failed, without sending its message twice.
@@ -693,6 +816,7 @@ impl ChatView {
         let session_id = shown.id.clone();
         self.error = None;
         self.retry = None;
+        self.note = None;
         self.draft = request.generates().then(String::new);
         self.reasoning.clear();
         self.draft_reasoning_open = false;
@@ -988,6 +1112,8 @@ impl ChatView {
 
     fn draft_changed(&mut self, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().to_string();
+        self.note = None;
+        self.suggestions = Suggestions::for_text(&text);
         if text.trim().is_empty() {
             self.estimate_task = None;
             self.token_estimate = None;
@@ -1025,6 +1151,106 @@ impl ChatView {
                 Err(error) => tracing::error!(error = %error, "chat_view.token_estimate"),
             }
         }));
+    }
+
+    /// Moves the selected suggestion; keeps the key for the composer when none are shown.
+    fn move_suggestion(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let Some(suggestions) = self.suggestions.as_mut() {
+            suggestions.move_selection(delta);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    /// Takes the selected suggestion into the composer unless the text already names it. Returns
+    /// what was done, or `None` when no suggestions are shown.
+    fn accept_suggestion(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Acceptance> {
+        let text = self.composer.read(cx).value().to_string();
+        let acceptance = self.suggestions.as_ref()?.accept(&text);
+        if let Acceptance::Fill(name) = acceptance {
+            self.composer.update(cx, |composer, cx| {
+                composer.set_value(name, window, cx);
+                composer.set_cursor_position(Position::new(0, u32::MAX), window, cx);
+            });
+            self.suggestions = Suggestions::for_text(name);
+            cx.notify();
+        }
+        Some(acceptance)
+    }
+
+    /// Enter completes a partial name, and otherwise goes on to submit the composer.
+    fn enter_in_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Acceptance::Fill(_)) = self.accept_suggestion(window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    fn tab_in_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.accept_suggestion(window, cx).is_some() {
+            cx.stop_propagation();
+        }
+    }
+
+    fn close_suggestions(&mut self, cx: &mut Context<Self>) {
+        if self.suggestions.take().is_some() {
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    fn suggestion_list(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let suggestions = self.suggestions.as_ref()?;
+        let rows = suggestions
+            .items()
+            .iter()
+            .enumerate()
+            .map(|(index, command)| {
+                let name = command.name;
+                let aliases = command.aliases.join(" ");
+                let selected = index == suggestions.selected_index();
+                h_flex()
+                    .id(("chat-command-suggestion", index))
+                    .debug_selector(|| suggestion_selector(name))
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .when(selected, |row| row.bg(cx.theme().accent))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if let Some(suggestions) = view.suggestions.as_mut() {
+                            suggestions.select(index);
+                        }
+                        window.focus(&view.composer.read(cx).focus_handle(cx), cx);
+                        if let Some(Acceptance::Run) = view.accept_suggestion(window, cx) {
+                            view.submit_composer(window, cx);
+                        }
+                    }))
+                    .child(div().font_semibold().child(name))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(aliases),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(command.description),
+                    )
+            })
+            .collect::<Vec<_>>();
+        Some(
+            v_flex()
+                .debug_selector(|| SUGGESTIONS_SELECTOR.to_owned())
+                .border_1()
+                .border_color(cx.theme().border)
+                .rounded_md()
+                .children(rows),
+        )
     }
 
     /// Re-reads where the list is after the user scrolled it.
@@ -1084,6 +1310,9 @@ impl ChatView {
                     .into_any_element(),
             },
         };
+        let focus_next =
+            self.branch_target == Some(index) && message.sibling_index + 1 < message.sibling_count;
+        let focus_previous = self.branch_target == Some(index) && !focus_next;
         let branch = message.branch_label().map(|label| {
             h_flex()
                 .gap_1()
@@ -1094,6 +1323,9 @@ impl ChatView {
                             .label("<")
                             .ghost()
                             .xsmall()
+                            .when(focus_previous, |button| {
+                                button.track_focus(&self.branch_focus)
+                            })
                             .tooltip("Previous branch")
                             .disabled(!idle || message.sibling_index == 0)
                             .on_click(cx.listener(move |view, _, _, cx| {
@@ -1113,6 +1345,7 @@ impl ChatView {
                             .label(">")
                             .ghost()
                             .xsmall()
+                            .when(focus_next, |button| button.track_focus(&self.branch_focus))
                             .tooltip("Next branch")
                             .disabled(!idle || message.sibling_index + 1 >= message.sibling_count)
                             .on_click(cx.listener(move |view, _, _, cx| {
@@ -1384,6 +1617,7 @@ impl Render for ChatView {
             );
 
         let unavailable = self.unavailable.clone();
+        let suggestion_list = self.suggestion_list(cx);
         let action = if generating {
             div().debug_selector(|| STOP_SELECTOR.to_owned()).child(
                 Button::new("chat-stop")
@@ -1395,7 +1629,7 @@ impl Render for ChatView {
                 Button::new("chat-send")
                     .label("Send")
                     .disabled(self.unavailable.is_some())
-                    .on_click(cx.listener(|view, _, window, cx| view.send_draft(window, cx))),
+                    .on_click(cx.listener(|view, _, window, cx| view.submit_composer(window, cx))),
             )
         };
         let estimate = self
@@ -1418,6 +1652,14 @@ impl Render for ChatView {
                 pane.child(div().font_medium().child(shown.name.clone()))
             })
             .child(list)
+            .when_some(self.note.clone(), |pane, note| {
+                pane.child(
+                    div()
+                        .debug_selector(|| COMMAND_NOTE_SELECTOR.to_owned())
+                        .text_color(cx.theme().warning)
+                        .child(note),
+                )
+            })
             .when_some(unavailable, |pane, reason| {
                 pane.child(
                     div()
@@ -1429,6 +1671,7 @@ impl Render for ChatView {
             .child(
                 v_flex()
                     .gap_1()
+                    .children(suggestion_list)
                     .child(
                         div()
                             .debug_selector(|| TOKEN_ESTIMATE_SELECTOR.to_owned())
@@ -1444,6 +1687,27 @@ impl Render for ChatView {
                                 div()
                                     .debug_selector(|| COMPOSER_SELECTOR.to_owned())
                                     .flex_1()
+                                    .capture_action(cx.listener(|view, _: &MoveUp, _, cx| {
+                                        view.move_suggestion(-1, cx);
+                                    }))
+                                    .capture_action(cx.listener(|view, _: &MoveDown, _, cx| {
+                                        view.move_suggestion(1, cx);
+                                    }))
+                                    .capture_action(cx.listener(
+                                        |view, action: &Enter, window, cx| {
+                                            if !action.shift && !action.secondary {
+                                                view.enter_in_suggestions(window, cx);
+                                            }
+                                        },
+                                    ))
+                                    .capture_action(cx.listener(
+                                        |view, _: &IndentInline, window, cx| {
+                                            view.tab_in_suggestions(window, cx);
+                                        },
+                                    ))
+                                    .capture_action(cx.listener(|view, _: &Escape, _, cx| {
+                                        view.close_suggestions(cx);
+                                    }))
                                     .child(Textarea::new(&self.composer)),
                             )
                             .child(action),

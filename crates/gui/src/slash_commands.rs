@@ -1,0 +1,82 @@
+//! What each slash command does in the desktop app.
+//!
+//! The command list itself is `adamantine_core::commands::COMMANDS`; this maps a command to the
+//! app operation behind it. A command without an operation is one whose feature is not in the app
+//! yet, and running it only says so.
+//!
+//! | command | what it does |
+//! |---------|--------------|
+//! | `/clear`, `/new` | opens a new chat |
+//! | `/retry` | asks again for the last reply |
+//! | `/branch` | focuses the branch controls of the last message that has siblings |
+//! | `/character` | shows the inspector and focuses its character picker |
+//! | `/persona` | shows the inspector and focuses its persona picker |
+//! | `/config` | opens the settings |
+//! | `/quit` | closes the window |
+//! | everything else (`/system`, `/continue`, `/passkey`, `/chat`, `/note`, `/worldbook`, `/export`, `/macro`, `/next`, `/regex`, `/report`) | says it is not available yet |
+//!
+//! `/continue` is in the last group because the chat operations cannot continue a stored reply.
+
+use adamantine_core::commands::CommandInfo;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    NewChat,
+    Retry,
+    Branch,
+    Character,
+    Persona,
+    Config,
+    Quit,
+}
+
+/// The operation behind `command`, or `None` when the app does not offer it yet.
+pub fn action_for(command: &CommandInfo) -> Option<Action> {
+    match command.name {
+        "/clear" => Some(Action::NewChat),
+        "/retry" => Some(Action::Retry),
+        "/branch" => Some(Action::Branch),
+        "/character" => Some(Action::Character),
+        "/persona" => Some(Action::Persona),
+        "/config" => Some(Action::Config),
+        "/quit" => Some(Action::Quit),
+        _ => None,
+    }
+}
+
+/// What the chat says after `command`, which has no operation, was run.
+pub fn unavailable_note(command: &CommandInfo) -> String {
+    format!("{} is not available yet", command.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use adamantine_core::commands::find;
+
+    use super::*;
+
+    #[test]
+    fn aliases_run_the_operation_of_their_command() {
+        let command = find("/new").expect("/new is a command");
+        assert_eq!(action_for(command), Some(Action::NewChat));
+    }
+
+    #[test]
+    fn goal_spec_commands_have_no_operation() {
+        for name in [
+            "/system",
+            "/continue",
+            "/chat",
+            "/note",
+            "/worldbook",
+            "/export",
+            "/macro",
+            "/next",
+            "/regex",
+            "/report",
+        ] {
+            let command = find(name).expect("a listed command");
+            assert_eq!(action_for(command), None, "{name}");
+        }
+    }
+}

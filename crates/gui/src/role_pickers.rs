@@ -7,8 +7,8 @@
 
 use adamantine_app::characters::{CharacterEntry, PersonaEntry};
 use gpui::{
-    AnyElement, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement, Render,
-    SharedString, Styled, Window, div, prelude::FluentBuilder as _,
+    AnyElement, Context, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement, Render, SharedString, Styled, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -49,6 +49,7 @@ struct Picker {
     title: &'static str,
     id: &'static str,
     selector: &'static str,
+    focus: FocusHandle,
     choices: Vec<Choice>,
     selected: Option<String>,
     on_choose: fn(&mut RolePickers, Option<String>, &mut Context<RolePickers>),
@@ -64,8 +65,9 @@ struct Choice {
     problem: Option<SharedString>,
 }
 
-#[derive(Default)]
 pub struct RolePickers {
+    character_focus: FocusHandle,
+    persona_focus: FocusHandle,
     characters: Vec<CharacterEntry>,
     personas: Vec<PersonaEntry>,
     /// `None` while no session is open, which leaves the pickers disabled.
@@ -78,6 +80,36 @@ pub struct RolePickers {
 impl EventEmitter<RoleEvent> for RolePickers {}
 
 impl RolePickers {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            character_focus: cx.focus_handle(),
+            persona_focus: cx.focus_handle(),
+            characters: Vec::new(),
+            personas: Vec::new(),
+            chosen: None,
+            unavailable: false,
+            error: None,
+        }
+    }
+
+    /// Puts the keyboard focus on the character picker, which Enter then opens.
+    pub fn focus_character(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.character_focus, cx);
+    }
+
+    /// Puts the keyboard focus on the persona picker, which Enter then opens.
+    pub fn focus_persona(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.persona_focus, cx);
+    }
+
+    pub fn character_focused(&self, window: &Window) -> bool {
+        self.character_focus.is_focused(window)
+    }
+
+    pub fn persona_focused(&self, window: &Window) -> bool {
+        self.persona_focus.is_focused(window)
+    }
+
     pub fn characters(&self) -> &[CharacterEntry] {
         &self.characters
     }
@@ -185,6 +217,7 @@ impl RolePickers {
             title,
             id,
             selector,
+            focus,
             choices,
             selected,
             on_choose,
@@ -199,6 +232,7 @@ impl RolePickers {
             .child(
                 div().debug_selector(|| selector.to_owned()).w_full().child(
                     Button::new(id)
+                        .track_focus(&focus)
                         .outline()
                         .w_full()
                         .label(label)
@@ -291,6 +325,7 @@ impl Render for RolePickers {
             title: "Character",
             id: "character-picker-button",
             selector: CHARACTER_PICKER_SELECTOR,
+            focus: self.character_focus.clone(),
             choices: self.character_choices(),
             selected: chosen.character,
             on_choose: Self::choose_character,
@@ -299,6 +334,7 @@ impl Render for RolePickers {
             title: "Persona",
             id: "persona-picker-button",
             selector: PERSONA_PICKER_SELECTOR,
+            focus: self.persona_focus.clone(),
             choices: self.persona_choices(),
             selected: chosen.persona,
             on_choose: Self::choose_persona,

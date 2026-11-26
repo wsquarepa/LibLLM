@@ -22,6 +22,7 @@ use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
 use adamantine_app::settings::{self, EffectiveSettings, Environment, SettingChange};
 use adamantine_app::unlock::KeySet;
 use adamantine_app::update_check::{self, NewerRelease, UpdateCheck};
+use adamantine_core::commands::CommandInfo;
 use adamantine_core::config::{CliOverrides, Config, ThemeMode};
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::NodeId;
@@ -48,6 +49,7 @@ use crate::screens::{
 use crate::settings::Settings;
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::sidebar::{Sidebar, SidebarEvent};
+use crate::slash_commands::{self, Action};
 use crate::theme;
 use crate::tokio_bridge;
 use crate::update_notice;
@@ -346,13 +348,15 @@ impl AppView {
         subscriptions.push(cx.subscribe(&roles, |view, _, event: &RoleEvent, cx| {
             view.role_event(event.clone(), cx)
         }));
-        subscriptions.push(cx.subscribe(
+        subscriptions.push(cx.subscribe_in(
             &chat,
-            |view, _, event: &ChatViewEvent, cx| match *event {
+            window,
+            |view, _, event: &ChatViewEvent, window, cx| match *event {
                 ChatViewEvent::Settled => view.refresh_open_session(cx),
                 ChatViewEvent::SwitchBranch { node_id, direction } => {
                     view.switch_branch(node_id, direction, cx);
                 }
+                ChatViewEvent::Command(command) => view.run_command(command, window, cx),
             },
         ));
         let focus_handle = cx.focus_handle();
@@ -648,6 +652,68 @@ impl AppView {
             _ => None,
         };
         self.chat.update(cx, |chat, cx| chat.connect(context, cx));
+    }
+
+    /// Runs a slash command, whether it was typed in the composer or picked from the palette.
+    /// The settings view is closed first so that what the command does is on screen.
+    pub fn run_command(
+        &mut self,
+        command: &'static CommandInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.screen, Screen::Main) {
+            return;
+        }
+        let action = slash_commands::action_for(command);
+        if action != Some(Action::Config) && self.settings_view.is_some() {
+            self.close_settings(window, cx);
+        }
+        match action {
+            Some(Action::NewChat) => self.create_session(None, cx),
+            Some(Action::Retry) => self.chat.update(cx, |chat, cx| chat.retry_last(window, cx)),
+            Some(Action::Branch) => {
+                self.chat
+                    .update(cx, |chat, cx| chat.focus_branch_controls(window, cx));
+            }
+            Some(Action::Character) => {
+                self.show_inspector(cx);
+                self.inspector
+                    .read(cx)
+                    .roles()
+                    .clone()
+                    .update(cx, |roles, cx| {
+                        roles.focus_character(window, cx);
+                    });
+            }
+            Some(Action::Persona) => {
+                self.show_inspector(cx);
+                self.inspector
+                    .read(cx)
+                    .roles()
+                    .clone()
+                    .update(cx, |roles, cx| {
+                        roles.focus_persona(window, cx);
+                    });
+            }
+            Some(Action::Config) => self.open_settings(window, cx),
+            Some(Action::Quit) => {
+                self.save_geometry_now(window);
+                window.remove_window();
+                cx.quit();
+            }
+            None => {
+                let note = slash_commands::unavailable_note(command);
+                self.chat.update(cx, |chat, cx| chat.show_note(note, cx));
+            }
+        }
+    }
+
+    /// Opens the inspector pane if it is collapsed.
+    fn show_inspector(&mut self, cx: &mut Context<Self>) {
+        if self.inspector_collapsed() {
+            self.toggle_inspector(cx);
+        }
     }
 
     /// Moves the open session to the sibling of `node_id` in `direction` and shows the branch

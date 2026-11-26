@@ -36,7 +36,7 @@ pub struct InspectorPane {
 impl InspectorPane {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
-            roles: cx.new(|_| RolePickers::default()),
+            roles: cx.new(RolePickers::new),
             sampling: cx.new(|cx| SamplingEditor::new(window, cx)),
         }
     }

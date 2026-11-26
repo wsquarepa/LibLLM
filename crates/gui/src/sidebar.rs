@@ -363,14 +363,23 @@ impl Sidebar {
                         characters.iter().fold(menu, |menu, character| {
                             let this = this.clone();
                             let slug = character.slug.clone();
-                            let name = character.name.clone();
+                            let unreadable = character.problem.is_some();
+                            let name = if unreadable {
+                                format!("{} (unreadable)", character.name)
+                            } else {
+                                character.name.clone()
+                            };
                             let selector = new_chat_character_selector(&character.slug);
                             menu.item(
                                 PopupMenuItem::element(move |_, _| {
                                     let selector = selector.clone();
                                     div().debug_selector(move || selector).child(name.clone())
                                 })
+                                .disabled(unreadable)
                                 .on_click(move |_, _, cx| {
+                                    if unreadable {
+                                        return;
+                                    }
                                     let slug = slug.clone();
                                     this.update(cx, |_, cx| {
                                         cx.emit(SidebarEvent::NewChatWith(slug))

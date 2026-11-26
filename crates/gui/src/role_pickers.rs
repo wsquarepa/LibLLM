@@ -60,6 +60,8 @@ struct Choice {
     label: SharedString,
     description: SharedString,
     selector: String,
+    /// Why the entry cannot be chosen, when it cannot.
+    problem: Option<SharedString>,
 }
 
 #[derive(Default)]
@@ -68,6 +70,8 @@ pub struct RolePickers {
     personas: Vec<PersonaEntry>,
     /// `None` while no session is open, which leaves the pickers disabled.
     chosen: Option<Chosen>,
+    /// Set when the choices could not be listed, which leaves the pickers disabled.
+    unavailable: bool,
     error: Option<SharedString>,
 }
 
@@ -102,7 +106,24 @@ impl RolePickers {
         self.characters = characters;
         self.personas = personas;
         self.chosen = chosen;
+        self.unavailable = false;
         self.error = None;
+        cx.notify();
+    }
+
+    /// Shows the open session's choice with the pickers disabled and `message` saying why the
+    /// choices could not be listed.
+    pub fn show_unavailable(
+        &mut self,
+        chosen: Option<Chosen>,
+        message: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.characters.clear();
+        self.personas.clear();
+        self.chosen = chosen;
+        self.unavailable = true;
+        self.error = Some(message.into());
         cx.notify();
     }
 
@@ -122,18 +143,28 @@ impl RolePickers {
 
     fn character_choices(&self) -> Vec<Choice> {
         choices(
-            self.characters
-                .iter()
-                .map(|e| (e.slug.as_str(), e.name.as_str(), e.description.as_str())),
+            self.characters.iter().map(|e| {
+                (
+                    e.slug.as_str(),
+                    e.name.as_str(),
+                    e.description.as_str(),
+                    e.problem.as_deref(),
+                )
+            }),
             character_option_selector,
         )
     }
 
     fn persona_choices(&self) -> Vec<Choice> {
         choices(
-            self.personas
-                .iter()
-                .map(|e| (e.slug.as_str(), e.name.as_str(), e.description.as_str())),
+            self.personas.iter().map(|e| {
+                (
+                    e.slug.as_str(),
+                    e.name.as_str(),
+                    e.description.as_str(),
+                    e.problem.as_deref(),
+                )
+            }),
             persona_option_selector,
         )
     }
@@ -172,12 +203,13 @@ impl RolePickers {
                         .w_full()
                         .label(label)
                         .dropdown_caret(true)
-                        .disabled(self.chosen.is_none())
+                        .disabled(self.chosen.is_none() || self.unavailable)
                         .dropdown_menu(move |menu, _, _| {
                             menu_choices.iter().fold(menu, |menu, choice| {
                                 let this = this.clone();
                                 let slug = choice.slug.clone();
                                 let row = choice.clone();
+                                let unreadable = choice.problem.is_some();
                                 menu.item(
                                     PopupMenuItem::element(move |_, cx| {
                                         let muted = cx.theme().muted_foreground;
@@ -196,10 +228,23 @@ impl RolePickers {
                                                         .child(row.description.clone()),
                                                 )
                                             })
+                                            .when_some(row.problem.clone(), |entry, problem| {
+                                                entry.child(
+                                                    div().text_xs().text_color(muted).child(
+                                                        SharedString::from(format!(
+                                                            "Unreadable: {problem}"
+                                                        )),
+                                                    ),
+                                                )
+                                            })
                                     })
                                     .checked(slug == menu_selected)
+                                    .disabled(unreadable)
                                     .on_click(
                                         move |_, _, cx| {
+                                            if unreadable {
+                                                return;
+                                            }
                                             let slug = slug.clone();
                                             this.update(cx, |pickers, cx| {
                                                 on_choose(pickers, slug, cx)
@@ -216,9 +261,9 @@ impl RolePickers {
     }
 }
 
-/// `None` first, then one choice per `(slug, name, description)`.
+/// `None` first, then one choice per `(slug, name, description, problem)`.
 fn choices<'a>(
-    entries: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
+    entries: impl Iterator<Item = (&'a str, &'a str, &'a str, Option<&'a str>)>,
     selector: fn(Option<&str>) -> String,
 ) -> Vec<Choice> {
     let none = Choice {
@@ -226,13 +271,15 @@ fn choices<'a>(
         label: NO_CHOICE.into(),
         description: SharedString::default(),
         selector: selector(None),
+        problem: None,
     };
     std::iter::once(none)
-        .chain(entries.map(|(slug, name, description)| Choice {
+        .chain(entries.map(|(slug, name, description, problem)| Choice {
             slug: Some(slug.to_owned()),
             label: name.to_owned().into(),
             description: description.to_owned().into(),
             selector: selector(Some(slug)),
+            problem: problem.map(|problem| problem.to_owned().into()),
         }))
         .collect()
 }

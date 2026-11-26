@@ -14,6 +14,7 @@ use adamantine_app::data_dir::{
 };
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
 use adamantine_app::probes::{self, ConnectionReport, StartupEvent};
+use adamantine_app::prompt;
 use adamantine_app::remembered_device::{self, CredentialStore};
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
 use adamantine_app::settings::{self, EffectiveSettings, Environment, SettingChange};
@@ -666,8 +667,8 @@ impl AppView {
 
     fn sidebar_event(&mut self, event: SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            SidebarEvent::NewChat => self.create_session(cx),
-            SidebarEvent::NewChatWith(character) => self.create_session_with(&character, cx),
+            SidebarEvent::NewChat => self.create_session(None, cx),
+            SidebarEvent::NewChatWith(character) => self.create_session(Some(&character), cx),
             SidebarEvent::OpenSettings => self.open_settings(window, cx),
             SidebarEvent::Open(id) => {
                 if let Some(sessions) = self.list_sessions(cx) {
@@ -702,31 +703,39 @@ impl AppView {
             .update(cx, |sidebar, cx| sidebar.fail(message, cx));
     }
 
-    fn create_session(&mut self, cx: &mut Context<Self>) {
+    /// Opens a new session with the `default_persona` of the saved config, starting from
+    /// `character`'s greeting when one is given. A default persona that names no stored persona
+    /// refuses the chat and says why.
+    fn create_session(&mut self, character: Option<&str>, cx: &mut Context<Self>) {
+        let saved = match adamantine_config::load() {
+            Ok(saved) => saved,
+            Err(error) => {
+                tracing::error!(error = %error, "app_view.new_chat_config");
+                let message = error.to_string();
+                self.sidebar
+                    .update(cx, |sidebar, cx| sidebar.fail(message, cx));
+                return;
+            }
+        };
+        let template = characters::context_preset(&saved);
         let Some(db) = self.session.database.as_mut() else {
             return;
         };
-        match sessions_store::create_session(db) {
+        let persona = saved.default_persona.as_deref();
+        match sessions_store::create_session_with(db, character, persona, &template) {
             Ok(id) => {
                 if let Some(sessions) = self.list_sessions(cx) {
                     self.open_session(Some(id), sessions, cx);
                 }
             }
-            Err(error) => self.report_session_error("create", &error, cx),
-        }
-    }
-
-    /// Opens a new session that starts from the character's greeting.
-    fn create_session_with(&mut self, character: &str, cx: &mut Context<Self>) {
-        let template = characters::context_preset(&self.chat_config);
-        let Some(db) = self.session.database.as_mut() else {
-            return;
-        };
-        match sessions_store::create_session_with(db, Some(character), None, &template) {
-            Ok(id) => {
-                if let Some(sessions) = self.list_sessions(cx) {
-                    self.open_session(Some(id), sessions, cx);
-                }
+            Err(SessionStoreError::PersonaNotFound { slug }) if persona == Some(slug.as_str()) => {
+                tracing::error!(persona = %slug, "app_view.default_persona_missing");
+                let message = format!(
+                    "default_persona \"{slug}\" in config.toml names no stored persona; \
+                     import it or change the setting"
+                );
+                self.sidebar
+                    .update(cx, |sidebar, cx| sidebar.fail(message, cx));
             }
             Err(error) => self.report_session_error("create", &error, cx),
         }
@@ -737,7 +746,19 @@ impl AppView {
         let Some(id) = self.open_session_id().map(str::to_owned) else {
             return;
         };
-        let template = characters::context_preset(&self.chat_config);
+        let template = match adamantine_config::load() {
+            Ok(saved) => characters::context_preset(&saved),
+            Err(error) => {
+                tracing::error!(error = %error, "app_view.roles_config");
+                let message = error.to_string();
+                self.inspector
+                    .read(cx)
+                    .roles()
+                    .clone()
+                    .update(cx, |roles, cx| roles.fail(message, cx));
+                return;
+            }
+        };
         let Some(db) = self.session.database.as_mut() else {
             return;
         };
@@ -813,10 +834,8 @@ impl AppView {
                         persona: session.persona.clone(),
                     },
                     message_count: session.tree.node_count(),
-                    messages: session
-                        .tree
-                        .branch_path()
-                        .into_iter()
+                    messages: prompt::rendered_branch(&session, Some(db))
+                        .iter()
                         .map(ChatMessage::from)
                         .collect(),
                 }),
@@ -860,14 +879,22 @@ impl AppView {
         };
         let listed = characters::list_characters(db)
             .and_then(|cards| characters::list_personas(db).map(|personas| (cards, personas)));
+        let chosen = self.open.as_ref().map(|open| open.chosen.clone());
         let (cards, personas) = match listed {
             Ok(listed) => listed,
             Err(error) => {
-                self.report_session_error("list characters", &error, cx);
+                tracing::error!(error = %error, "app_view.list_roles");
+                let message = format!("The characters and personas cannot be listed: {error}");
+                self.sidebar
+                    .update(cx, |sidebar, cx| sidebar.show_characters(Vec::new(), cx));
+                self.inspector
+                    .read(cx)
+                    .roles()
+                    .clone()
+                    .update(cx, |roles, cx| roles.show_unavailable(chosen, message, cx));
                 return;
             }
         };
-        let chosen = self.open.as_ref().map(|open| open.chosen.clone());
         let for_sidebar = cards.clone();
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.show_characters(for_sidebar, cx));

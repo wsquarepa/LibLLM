@@ -4002,3 +4002,282 @@ async fn the_plain_new_chat_button_still_starts_a_blank_session(cx: &mut TestApp
     assert_eq!(shown_messages(&view, &visual), Vec::new());
     assert_eq!(stored_roles(&created), (None, None));
 }
+
+/// Saves a config that points at `server` and names `default_persona`.
+fn save_chat_config(server: &MockServer, default_persona: Option<&str>) {
+    adamantine_config::save(&Config {
+        api_url: Some(mock_backend_url(server)),
+        default_persona: default_persona.map(str::to_owned),
+        ..Config::default()
+    })
+    .expect("config is saved");
+}
+
+fn sidebar_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    view.read_with(visual, |view, cx| {
+        view.sidebar().read(cx).error().map(str::to_owned)
+    })
+}
+
+fn roles_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    view.read_with(visual, |view, cx| {
+        view.inspector()
+            .read(cx)
+            .roles()
+            .read(cx)
+            .error()
+            .map(str::to_owned)
+    })
+}
+
+#[gpui::test]
+async fn new_chats_start_with_the_default_persona_and_the_prompt_carries_it(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, first) = startup_with_roles(&[]);
+    save_chat_config(&server, Some("charles"));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    click(&mut visual, NEW_CHAT_SELECTOR);
+
+    let blank = open_id(&view, &visual).expect("the new chat is open");
+    assert_ne!(blank, first);
+    assert_eq!(stored_roles(&blank), (None, Some("charles".to_owned())));
+    assert_eq!(
+        chosen_roles(&view, &visual).map(|chosen| chosen.persona),
+        Some(Some("charles".to_owned()))
+    );
+
+    pick(
+        &mut visual,
+        NEW_CHAT_WITH_CHARACTER_SELECTOR,
+        new_chat_character_selector("ada-lovelace"),
+    );
+
+    let with_character = open_id(&view, &visual).expect("the new chat is open");
+    assert_ne!(with_character, blank);
+    assert_eq!(
+        stored_roles(&with_character),
+        (Some("ada-lovelace".to_owned()), Some("charles".to_owned()))
+    );
+    assert_eq!(
+        shown_messages(&view, &visual),
+        [(
+            Role::Assistant,
+            "Good day, Charles. Shall we compute?".to_owned()
+        )]
+    );
+    send_message(&view, &mut visual, "How are you?");
+    let prompts = completion_prompts(&runtime, &server);
+    assert!(
+        prompts[0].contains("The user's name is Charles. An inventor of engines."),
+        "{}",
+        prompts[0]
+    );
+    assert!(prompts[0].contains("Good day, Charles."), "{}", prompts[0]);
+}
+
+#[gpui::test]
+async fn a_default_persona_chosen_for_a_blank_chat_reaches_the_prompt_once_a_character_is_picked(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    save_chat_config(&server, Some("charles"));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click(&mut visual, NEW_CHAT_SELECTOR);
+    pick(
+        &mut visual,
+        CHARACTER_PICKER_SELECTOR,
+        character_option_selector(Some("bob-builder")),
+    );
+
+    send_message(&view, &mut visual, "Hello");
+
+    let prompts = completion_prompts(&runtime, &server);
+    assert!(
+        prompts[0].contains("The user's name is Charles. An inventor of engines."),
+        "{}",
+        prompts[0]
+    );
+}
+
+#[gpui::test]
+async fn a_default_persona_that_is_not_stored_refuses_new_chats_and_says_so(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    let _data_dir = isolated_data_dir();
+    let (startup, first) = startup_with_roles(&[]);
+    save_chat_config(&server, Some("ghost"));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    click(&mut visual, NEW_CHAT_SELECTOR);
+    let plain = sidebar_error(&view, &visual).expect("the refusal is shown");
+    pick(
+        &mut visual,
+        NEW_CHAT_WITH_CHARACTER_SELECTOR,
+        new_chat_character_selector("ada-lovelace"),
+    );
+
+    assert!(plain.contains("ghost"), "{plain}");
+    assert!(plain.contains("default_persona"), "{plain}");
+    assert_eq!(stored_sessions().len(), 1);
+    assert_eq!(open_id(&view, &visual), Some(first));
+    assert!(sidebar_error(&view, &visual).is_some());
+}
+
+#[gpui::test]
+async fn a_greeting_follows_the_persona_chosen_after_the_chat_was_created(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    save_chat_config(&server, None);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    pick(
+        &mut visual,
+        NEW_CHAT_WITH_CHARACTER_SELECTOR,
+        new_chat_character_selector("ada-lovelace"),
+    );
+    let created = open_id(&view, &visual).expect("the new chat is open");
+    assert_eq!(
+        shown_messages(&view, &visual),
+        [(
+            Role::Assistant,
+            "Good day, User. Shall we compute?".to_owned()
+        )]
+    );
+
+    pick(
+        &mut visual,
+        PERSONA_PICKER_SELECTOR,
+        persona_option_selector(Some("charles")),
+    );
+
+    assert_eq!(
+        shown_messages(&view, &visual),
+        [(
+            Role::Assistant,
+            "Good day, Charles. Shall we compute?".to_owned()
+        )]
+    );
+    assert_eq!(
+        stored_messages(&created),
+        [(
+            Role::Assistant,
+            "Good day, {{user}}. Shall we compute?".to_owned()
+        )]
+    );
+    send_message(&view, &mut visual, "Splendid");
+    let prompts = completion_prompts(&runtime, &server);
+    assert!(
+        prompts[0].contains("Good day, Charles. Shall we compute?"),
+        "{}",
+        prompts[0]
+    );
+    assert!(!prompts[0].contains("{{user}}"), "{}", prompts[0]);
+}
+
+fn corrupt_stored_card(slug: &str) {
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute(
+            "UPDATE characters SET alternate_greetings = 'not json' WHERE slug = ?1",
+            [slug],
+        )
+        .expect("the card is corrupted");
+}
+
+#[gpui::test]
+async fn an_unreadable_card_is_listed_but_cannot_be_chosen_and_the_others_still_can(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id) = startup_with_roles(&[]);
+    corrupt_stored_card("bob-builder");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    let listed = view.read_with(&visual, |view, cx| {
+        view.inspector()
+            .read(cx)
+            .roles()
+            .read(cx)
+            .characters()
+            .iter()
+            .map(|entry| (entry.slug.clone(), entry.problem.is_some()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        listed,
+        [
+            ("ada-lovelace".to_owned(), false),
+            ("bob-builder".to_owned(), true)
+        ]
+    );
+    click(&mut visual, CHARACTER_PICKER_SELECTOR);
+    click(
+        &mut visual,
+        leak(character_option_selector(Some("bob-builder"))),
+    );
+    assert_eq!(stored_roles(&id), (None, None));
+
+    click(
+        &mut visual,
+        leak(character_option_selector(Some("ada-lovelace"))),
+    );
+
+    assert_eq!(stored_roles(&id).0.as_deref(), Some("ada-lovelace"));
+}
+
+#[gpui::test]
+async fn when_the_characters_cannot_be_listed_the_pickers_follow_the_open_session_and_are_disabled(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, first) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    pick(
+        &mut visual,
+        CHARACTER_PICKER_SELECTOR,
+        character_option_selector(Some("ada-lovelace")),
+    );
+    click(&mut visual, NEW_CHAT_SELECTOR);
+    let second = open_id(&view, &visual).expect("the new chat is open");
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute_batch("ALTER TABLE characters RENAME TO characters_gone")
+        .expect("the table is renamed");
+
+    click_row(&mut visual, &first);
+
+    assert_eq!(open_id(&view, &visual), Some(first.clone()));
+    assert_eq!(
+        chosen_roles(&view, &visual).map(|chosen| chosen.character),
+        Some(Some("ada-lovelace".to_owned()))
+    );
+    assert!(roles_error(&view, &visual).is_some());
+    click(&mut visual, CHARACTER_PICKER_SELECTOR);
+    assert!(
+        rendered(&mut visual, leak(character_option_selector(None))).is_none(),
+        "the disabled picker does not open"
+    );
+
+    click_row(&mut visual, &second);
+
+    assert_eq!(
+        chosen_roles(&view, &visual),
+        Some(Chosen::default()),
+        "the picker shows the open session's own choice, not the previous one"
+    );
+    assert!(roles_error(&view, &visual).is_some());
+}

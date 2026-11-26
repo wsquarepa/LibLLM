@@ -224,14 +224,7 @@ pub fn unlock(path: &Path, passkey: Zeroizing<String>) -> Result<(Database, KeyS
     require_state(path, DataDirState::Encrypted)?;
     let salt = crypto::load_or_create_salt(&path.join(SALT_FILE)).map_err(DataDirError::from)?;
     let keys = derive_key_set(passkey, &salt).map_err(UnlockError::KeyDerivation)?;
-    match Database::open(&path.join(DATABASE_FILE), Some(keys.db_key())) {
-        Ok(database) => Ok((database, keys)),
-        Err(error) if is_not_a_database(&error) => Err(UnlockError::WrongPasskey),
-        Err(source) => Err(UnlockError::Storage {
-            path: path.to_path_buf(),
-            source,
-        }),
-    }
+    unlock_with_keys(path, keys)
 }
 
 /// The salt of the encrypted directory `path`, which binds a remembered device to it.

@@ -403,3 +403,28 @@ fn log_filter_with_debug_parses() {
     ]);
     assert!(result.is_ok(), "expected parse success but got an error");
 }
+
+#[test]
+fn validate_data_dir_treats_regular_lock_and_pid_files_as_empty() {
+    let dir = common::temp_dir();
+    std::fs::write(dir.path().join(".lock.pid"), "1234\n").unwrap();
+    assert!(!validation::validate_data_dir(dir.path(), true).unwrap());
+    assert!(!validation::validate_data_dir(dir.path(), false).unwrap());
+    std::fs::write(dir.path().join(".lock"), "").unwrap();
+    assert!(!validation::validate_data_dir(dir.path(), true).unwrap());
+    assert!(!validation::validate_data_dir(dir.path(), false).unwrap());
+
+    std::fs::write(dir.path().join("unrelated.txt"), "unrelated data").unwrap();
+    assert!(validation::validate_data_dir(dir.path(), true).is_err());
+    assert!(validation::validate_data_dir(dir.path(), false).is_err());
+}
+
+#[test]
+fn validate_data_dir_rejects_directories_named_lock_or_pid() {
+    for name in [".lock", ".lock.pid"] {
+        let dir = common::temp_dir();
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+        assert!(validation::validate_data_dir(dir.path(), true).is_err());
+        assert!(validation::validate_data_dir(dir.path(), false).is_err());
+    }
+}

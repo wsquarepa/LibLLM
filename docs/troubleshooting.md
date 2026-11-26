@@ -66,6 +66,18 @@ libllm recover list
 libllm db dump backup.db
 ```
 
+## Another Process Is Writing
+
+A write command exits with code `4` when another process holds the data directory's writer lock. The stderr message names the directory and, when readable, the holder's pid:
+
+```text
+another process (pid 1234) is writing to /path/to/data
+```
+
+Wait for that process to finish or stop it before retrying. Read-only commands such as `db sql`, `db shell`, `db dump`, `search`, `recover list`, and `recover verify` remain available.
+
+The lock is held on the empty file `<data_dir>/.lock`; its holder's pid is published atomically in `<data_dir>/.lock.pid`. Do not delete `.lock`: removing it can let two writers use different lock files. The OS releases the lock when a process exits, so a stale pid in the sidecar does not block a new writer.
+
 ## Update Problems
 
 Check the installed version:

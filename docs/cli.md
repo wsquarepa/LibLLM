@@ -146,3 +146,7 @@ libllm db import --yes edited.db
 `sql` and `shell` are read-only unless you pass `--write`. `dump` writes a decrypted SQLite copy. `import` replaces the live database from a plaintext SQLite file and creates a backup first.
 
 `db shell` supports dot-commands such as `.help`, `.tables`, `.schema`, and `.read`.
+
+Commands that write to the data directory hold an exclusive writer lock at `<data_dir>/.lock` before opening the database and through any automatic backup. These include saved `-m` prompts, `--continue`, `import`, `edit`, `recover restore`, `recover rebuild-index`, `db import`, and `db sql` / `db shell` with `--write`. The interactive recovery menu also takes the lock because it can restore or rebuild.
+
+A second writer exits immediately with code `4` and prints `another process (pid <pid>) is writing to <data_dir>` on stderr (without the pid when the sidecar is missing or unparsable). Read-only database commands, `search`, `recover list`, `recover verify`, and one-off prompts without `--data` do not take the lock. One-off prompts read an unmigrated legacy config without moving it. The OS lock file stays empty; the holder publishes its pid atomically in `<data_dir>/.lock.pid`. Both files remain after release; the OS releases the lock when the holder exits.

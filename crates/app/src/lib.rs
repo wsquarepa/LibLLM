@@ -9,3 +9,4 @@ pub mod prompt;
 pub mod search;
 pub mod sessions;
 pub mod unlock;
+pub mod writer_lock;

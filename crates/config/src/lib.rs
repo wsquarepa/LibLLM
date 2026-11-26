@@ -3,7 +3,7 @@
 //! `test-support` feature (thread-local vs. `OnceLock` toggle) can be activated
 //! by consumers' dev-dependencies without affecting the pure domain crate.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use libllm_core::config::Config;
@@ -164,12 +164,25 @@ pub fn migrate_config() {
 /// Returns defaults only when the file is missing. Returns a `ConfigError` for
 /// other read failures or invalid TOML, including the path and parse location.
 pub fn load() -> Result<Config, ConfigError> {
-    load_from_path(config_path())
+    load_from_paths(&config_path(), None)
 }
 
-fn load_from_path(path: PathBuf) -> Result<Config, ConfigError> {
+/// Reads config.toml from the data directory, or the legacy config location when
+/// the data-directory file is absent, without moving or creating files.
+///
+/// Errors exactly as [`load`] does, naming whichever file was read.
+pub fn load_read_only() -> Result<Config, ConfigError> {
+    load_from_paths(&config_path(), old_config_path().as_deref())
+}
+
+fn load_from_paths(path: &Path, legacy_path: Option<&Path>) -> Result<Config, ConfigError> {
+    let path = if path.exists() {
+        path
+    } else {
+        legacy_path.filter(|legacy| legacy.exists()).unwrap_or(path)
+    };
     let read_start = Instant::now();
-    match std::fs::read_to_string(&path) {
+    match std::fs::read_to_string(path) {
         Ok(contents) => {
             let read_elapsed_ms = read_start.elapsed().as_secs_f64() * 1000.0;
             tracing::info!(phase = "read", result = "ok", path = %path.display(), bytes = contents.len(), elapsed_ms = read_elapsed_ms, "config.load");
@@ -192,7 +205,7 @@ fn load_from_path(path: PathBuf) -> Result<Config, ConfigError> {
                             _ => (line, column + 1),
                         });
                     Err(ConfigError::Parse {
-                        path,
+                        path: path.to_path_buf(),
                         line,
                         column,
                         source: Box::new(e),
@@ -208,7 +221,10 @@ fn load_from_path(path: PathBuf) -> Result<Config, ConfigError> {
         Err(err) => {
             let read_elapsed_ms = read_start.elapsed().as_secs_f64() * 1000.0;
             tracing::error!(phase = "read", result = "error", path = %path.display(), elapsed_ms = read_elapsed_ms, error = %err, "config.load");
-            Err(ConfigError::Read { path, source: err })
+            Err(ConfigError::Read {
+                path: path.to_path_buf(),
+                source: err,
+            })
         }
     }
 }
@@ -250,7 +266,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
 
-        let config = load_from_path(path.clone()).unwrap();
+        let config = load_from_paths(&path, None).unwrap();
 
         assert_eq!(
             toml::to_string(&config).unwrap(),
@@ -276,7 +292,7 @@ mod tests {
         ] {
             std::fs::write(&path, contents).unwrap();
 
-            let error = load_from_path(path.clone()).unwrap_err();
+            let error = load_from_paths(&path, None).unwrap_err();
             let ConfigError::Parse {
                 path: error_path,
                 line,
@@ -311,7 +327,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(&path, [0xff]).unwrap();
 
-        let error = load_from_path(path.clone()).unwrap_err();
+        let error = load_from_paths(&path, None).unwrap_err();
         let ConfigError::Read {
             path: error_path,
             source,
@@ -327,6 +343,58 @@ mod tests {
                 .starts_with(&format!("failed to read config {}: ", path.display()))
         );
         assert_eq!(std::fs::read(&path).unwrap(), [0xff]);
+    }
+
+    #[test]
+    fn read_only_load_uses_legacy_without_moving_it() {
+        let root = tempfile::tempdir().unwrap();
+        let data_config = root.path().join("data/config.toml");
+        let legacy_config = root.path().join("legacy.toml");
+        let contents = r#"api_url = "http://legacy.test/v1""#;
+        std::fs::write(&legacy_config, contents).unwrap();
+
+        let config = load_from_paths(&data_config, Some(&legacy_config)).unwrap();
+
+        assert_eq!(config.api_url.as_deref(), Some("http://legacy.test/v1"));
+        assert_eq!(std::fs::read_to_string(&legacy_config).unwrap(), contents);
+        assert!(!data_config.parent().unwrap().exists());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn read_only_load_prefers_data_directory_config() {
+        let root = tempfile::tempdir().unwrap();
+        let data_config = root.path().join("config.toml");
+        let legacy_config = root.path().join("legacy.toml");
+        std::fs::write(&data_config, r#"api_url = "http://current.test/v1""#).unwrap();
+        std::fs::write(&legacy_config, r#"api_url = "http://legacy.test/v1""#).unwrap();
+
+        let config = load_from_paths(&data_config, Some(&legacy_config)).unwrap();
+
+        assert_eq!(config.api_url.as_deref(), Some("http://current.test/v1"));
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn read_only_load_rejects_malformed_legacy_config() {
+        let root = tempfile::tempdir().unwrap();
+        let data_config = root.path().join("data/config.toml");
+        let legacy_config = root.path().join("legacy.toml");
+        let contents = "tls_skip_verify = nope\n";
+        std::fs::write(&legacy_config, contents).unwrap();
+
+        let error = load_from_paths(&data_config, Some(&legacy_config)).unwrap_err();
+
+        let ConfigError::Parse {
+            path, line, column, ..
+        } = &error
+        else {
+            panic!("expected a parse error, got {error:?}");
+        };
+        assert_eq!(path, &legacy_config);
+        assert_eq!((*line, *column), (1, 19));
+        assert_eq!(std::fs::read_to_string(&legacy_config).unwrap(), contents);
+        assert!(!data_config.parent().unwrap().exists());
     }
 
     #[test]

@@ -388,10 +388,13 @@ pub struct RuntimeReloadState {
     pub connection: EffectiveConnectionConfig,
 }
 
+/// Rebuilds runtime settings from `config.toml` and CLI overrides.
+///
+/// Returns `ConfigError` when the config file cannot be read or parsed.
 pub fn load_runtime_reload_state(
     cli_overrides: &libllm_core::config::CliOverrides,
-) -> RuntimeReloadState {
-    let config = libllm_config::load();
+) -> Result<RuntimeReloadState, libllm_config::ConfigError> {
+    let config = libllm_config::load()?;
     let preset_name = cli_overrides
         .template
         .as_deref()
@@ -405,7 +408,7 @@ pub fn load_runtime_reload_state(
         libllm_core::preset::resolve_reasoning_preset(n, &libllm_config::reasoning_presets_dir())
     });
 
-    RuntimeReloadState {
+    Ok(RuntimeReloadState {
         reasoning_preset,
         stop_tokens: instruct_preset.stop_tokens(),
         sampling: libllm_core::sampling::SamplingParams::default()
@@ -416,7 +419,7 @@ pub fn load_runtime_reload_state(
         connection: EffectiveConnectionConfig::from_config(&config, cli_overrides),
         config,
         instruct_preset,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -485,7 +488,7 @@ mod tests {
             auth_query_value: None,
         };
 
-        let runtime = load_runtime_reload_state(&cli_overrides);
+        let runtime = load_runtime_reload_state(&cli_overrides).unwrap();
 
         assert_eq!(runtime.connection.api_url, "http://override.example/v1");
         assert!(runtime.connection.tls_skip_verify);
@@ -576,7 +579,7 @@ mod tests {
         let sections = load_tabbed_config_sections(&cfg, &no_overrides);
         apply_tabbed_config_fields(&sections, cfg, &no_overrides).unwrap();
 
-        let rebuilt = libllm_config::load();
+        let rebuilt = libllm_config::load().unwrap();
 
         assert_eq!(
             rebuilt.files.summarize_mode,

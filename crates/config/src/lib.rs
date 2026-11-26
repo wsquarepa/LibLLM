@@ -21,6 +21,22 @@ pub enum ConfigError {
         #[source]
         source: std::io::Error,
     },
+    /// The config file could not be read.
+    #[error("failed to read config {path}: {source}")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    /// The config file contains invalid TOML or config values.
+    #[error("failed to parse {path} at line {line}, column {column}: {message}", message = .source.message())]
+    Parse {
+        path: PathBuf,
+        line: usize,
+        column: usize,
+        #[source]
+        source: Box<toml::de::Error>,
+    },
     /// The config could not be serialized to TOML.
     #[error("failed to serialize config: {0}")]
     Serialize(#[source] toml::ser::Error),
@@ -145,10 +161,13 @@ pub fn migrate_config() {
 
 /// Reads and parses `config.toml` from the data directory.
 ///
-/// Returns `Config::default()` when the file is missing or unparseable (with a
-/// warning printed to stderr in the latter case).
-pub fn load() -> Config {
-    let path = config_path();
+/// Returns defaults only when the file is missing. Returns a `ConfigError` for
+/// other read failures or invalid TOML, including the path and parse location.
+pub fn load() -> Result<Config, ConfigError> {
+    load_from_path(config_path())
+}
+
+fn load_from_path(path: PathBuf) -> Result<Config, ConfigError> {
     let read_start = Instant::now();
     match std::fs::read_to_string(&path) {
         Ok(contents) => {
@@ -159,25 +178,37 @@ pub fn load() -> Config {
                 Ok(cfg) => {
                     let parse_elapsed_ms = parse_start.elapsed().as_secs_f64() * 1000.0;
                     tracing::info!(phase = "parse", result = "ok", path = %path.display(), elapsed_ms = parse_elapsed_ms, "config.load");
-                    cfg
+                    Ok(cfg)
                 }
                 Err(e) => {
                     let parse_elapsed_ms = parse_start.elapsed().as_secs_f64() * 1000.0;
                     tracing::warn!(phase = "parse", result = "error", path = %path.display(), elapsed_ms = parse_elapsed_ms, error = %e, "config.load");
-                    eprintln!("Warning: failed to parse {}: {e}", path.display());
-                    Config::default()
+                    let offset = e.span().map_or(0, |span| span.start);
+                    let (line, column) = contents
+                        .char_indices()
+                        .take_while(|(index, _)| *index < offset)
+                        .fold((1, 1), |(line, column), (_, ch)| match ch {
+                            '\n' => (line + 1, 1),
+                            _ => (line, column + 1),
+                        });
+                    Err(ConfigError::Parse {
+                        path,
+                        line,
+                        column,
+                        source: Box::new(e),
+                    })
                 }
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             let read_elapsed_ms = read_start.elapsed().as_secs_f64() * 1000.0;
             tracing::info!(phase = "read", result = "missing", path = %path.display(), elapsed_ms = read_elapsed_ms, "config.load");
-            Config::default()
+            Ok(Config::default())
         }
         Err(err) => {
             let read_elapsed_ms = read_start.elapsed().as_secs_f64() * 1000.0;
             tracing::error!(phase = "read", result = "error", path = %path.display(), elapsed_ms = read_elapsed_ms, error = %err, "config.load");
-            Config::default()
+            Err(ConfigError::Read { path, source: err })
         }
     }
 }
@@ -213,6 +244,90 @@ pub fn save(cfg: &Config) -> Result<(), ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_missing_file_returns_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+
+        let config = load_from_path(path.clone()).unwrap();
+
+        assert_eq!(
+            toml::to_string(&config).unwrap(),
+            toml::to_string(&Config::default()).unwrap()
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn load_malformed_file_reports_path_line_and_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for (contents, expected_line, expected_column) in [
+            (
+                "api_url = \"http://127.0.0.1:1/v1\"\ntls_skip_verify = nope\n",
+                2,
+                19,
+            ),
+            ("?", 1, 2),
+            ("# café\r\n\"é\" = ?\r\n", 2, 7),
+            ("api_url = ", 1, 11),
+            ("tls_skip_verify = \"yes\"\n", 1, 19),
+        ] {
+            std::fs::write(&path, contents).unwrap();
+
+            let error = load_from_path(path.clone()).unwrap_err();
+            let ConfigError::Parse {
+                path: error_path,
+                line,
+                column,
+                source,
+            } = &error
+            else {
+                panic!("expected a parse error, got {error:?}");
+            };
+            assert_eq!(error_path, &path);
+            assert_eq!(
+                (*line, *column),
+                (expected_line, expected_column),
+                "{contents:?}: {error:?}"
+            );
+            assert!(!source.message().is_empty());
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "failed to parse {} at line {expected_line}, column {expected_column}: {}",
+                    path.display(),
+                    source.message()
+                )
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+        }
+    }
+
+    #[test]
+    fn load_unreadable_file_reports_path_and_io_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, [0xff]).unwrap();
+
+        let error = load_from_path(path.clone()).unwrap_err();
+        let ConfigError::Read {
+            path: error_path,
+            source,
+        } = &error
+        else {
+            panic!("expected a read error, got {error:?}");
+        };
+        assert_eq!(error_path, &path);
+        assert_eq!(source.kind(), std::io::ErrorKind::InvalidData);
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("failed to read config {}: ", path.display()))
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), [0xff]);
+    }
 
     #[test]
     fn salt_path_under_data_dir() {

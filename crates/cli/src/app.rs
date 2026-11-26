@@ -168,7 +168,7 @@ pub async fn run() -> anyhow::Result<()> {
 
     let cfg = {
         let _span = tracing::info_span!("startup.phase", phase = "config_load").entered();
-        libllm_config::load()
+        libllm_config::load()?
     };
 
     let api_url = args.api_url.as_deref().unwrap_or_else(|| cfg.api_url());

@@ -8,3 +8,4 @@ pub mod probes;
 pub mod prompt;
 pub mod search;
 pub mod sessions;
+pub mod writer_lock;

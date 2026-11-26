@@ -969,6 +969,16 @@ mod tests {
         )
         .unwrap();
 
+        let preferred_child = |conn: &Connection| -> Option<i64> {
+            conn.query_row(
+                "SELECT preferred_child_id FROM messages WHERE session_id = 'sess-append' AND id = 0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let before = preferred_child(&conn);
+
         let error = append_node(&mut conn, "sess-append", &reply_node(0)).unwrap_err();
 
         assert!(error.to_string().contains("head"), "{error}");
@@ -976,6 +986,11 @@ mod tests {
         assert_eq!(loaded.tree.head(), Some(1));
         assert_eq!(loaded.tree.node_count(), 2);
         assert_eq!(loaded.tree.node(0).unwrap().children, vec![1]);
+        assert_eq!(
+            preferred_child(&conn),
+            before,
+            "the parent's branch choice is not moved to the node that was rolled back"
+        );
     }
 
     #[test]

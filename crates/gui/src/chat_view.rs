@@ -6,6 +6,7 @@
 //! stored session and hand it back through [`ChatView::show`].
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +26,8 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, InputEvent, Position, Textarea, TextareaState};
 use gpui_component::text::{TextView, TextViewState};
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _, h_flex,
+    v_flex,
 };
 
 use crate::panes::{CHAT_HEADING, CHAT_SELECTOR, pane};
@@ -51,6 +53,15 @@ pub fn message_selector(index: usize) -> String {
 /// Names the rendered markdown of a message row.
 pub fn body_selector(index: usize) -> String {
     format!("chat-message-{index}-body")
+}
+
+/// Names the block that shows a message row's exact stored text.
+pub fn raw_selector(index: usize) -> String {
+    format!("chat-message-{index}-raw")
+}
+
+pub fn raw_toggle_selector(index: usize) -> String {
+    format!("chat-message-{index}-raw-toggle")
 }
 
 pub fn retry_row_selector(index: usize) -> String {
@@ -82,6 +93,7 @@ pub fn branch_indicator_selector(index: usize) -> String {
 /// one tokenize request.
 const ESTIMATE_DEBOUNCE: Duration = Duration::from_millis(300);
 const COMPOSER_MAX_ROWS: usize = 8;
+const RAW_MAX_ROWS: usize = 30;
 /// Shown in place of a reply that has not produced any text yet.
 const WAITING_FOR_REPLY: &str = "...";
 /// Fractional scroll offsets and sub-pixel layout leave the viewport a hair short of the end.
@@ -329,6 +341,9 @@ pub struct ChatView {
     bodies: Vec<Entity<TextViewState>>,
     /// The parsed markdown of the reply streaming in.
     draft_body: Entity<TextViewState>,
+    /// The messages whose stored text is shown instead of the rendered message, each in a
+    /// read-only field so it can be selected.
+    raw: HashMap<NodeId, Entity<TextareaState>>,
     shown: Option<ShownSession>,
     context: Option<ChatContext>,
     generation: Option<ActiveGeneration>,
@@ -378,6 +393,7 @@ impl ChatView {
             display,
             bodies: Vec::new(),
             draft_body,
+            raw: HashMap::new(),
             shown: None,
             context: None,
             generation: None,
@@ -462,9 +478,26 @@ impl ChatView {
     /// stands for (headings, list items, quotes, code) is laid out as text. `None` when there is
     /// no such row or it has not been drawn yet.
     pub fn rendered_text(&self, index: usize, cx: &gpui::App) -> Option<String> {
+        if self.raw_state(index).is_some() {
+            return None;
+        }
         self.bodies
             .get(index)
             .map(|body| body.read(cx).rendered_text().as_str().to_owned())
+    }
+
+    /// The text of message row `index` as it is stored, while the row shows that instead of the
+    /// rendered message.
+    pub fn raw_text(&self, index: usize, cx: &gpui::App) -> Option<String> {
+        self.raw_state(index)
+            .map(|state| state.read(cx).value().to_string())
+    }
+
+    fn raw_state(&self, index: usize) -> Option<&Entity<TextareaState>> {
+        self.messages()
+            .get(index)
+            .and_then(|message| message.node_id)
+            .and_then(|node_id| self.raw.get(&node_id))
     }
 
     /// [`ChatView::rendered_text`] of the reply streaming in, while there is one.
@@ -513,6 +546,7 @@ impl ChatView {
             self.error = None;
             self.retry = None;
             self.editing = None;
+            self.raw.clear();
             self.follow.resume();
         }
         self.shown = shown;
@@ -793,6 +827,25 @@ impl ChatView {
         }
     }
 
+    /// Switches message row `index` between the rendered message and its stored text.
+    fn toggle_raw(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(message) = self.messages().get(index) else {
+            return;
+        };
+        let (Some(node_id), stored) = (message.node_id, message.stored_text.clone()) else {
+            return;
+        };
+        if self.raw.remove(&node_id).is_none() {
+            let state = cx.new(|cx| {
+                let mut state = TextareaState::new(window, cx).auto_grow(1, RAW_MAX_ROWS);
+                state.set_value(stored, window, cx);
+                state
+            });
+            self.raw.insert(node_id, state);
+        }
+        cx.notify();
+    }
+
     fn copy_message(&self, index: usize, cx: &mut Context<Self>) {
         if let Some(message) = self.messages().get(index) {
             cx.write_to_clipboard(ClipboardItem::new_string(message.text.clone()));
@@ -939,6 +992,7 @@ impl ChatView {
         let idle = self.generation.is_none();
         let connected = self.context.is_some();
         let stored = message.node_id.is_some();
+        let raw_shown = self.raw_state(index).is_some();
         let editing_here = self
             .editing
             .as_ref()
@@ -964,10 +1018,17 @@ impl ChatView {
                         ),
                 )
                 .into_any_element(),
-            None => div()
-                .debug_selector(|| body_selector(index))
-                .child(TextView::new(body_state))
-                .into_any_element(),
+            None => match self.raw_state(index) {
+                Some(raw) => div()
+                    .debug_selector(|| raw_selector(index))
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .child(Textarea::new(raw).readonly(true))
+                    .into_any_element(),
+                None => div()
+                    .debug_selector(|| body_selector(index))
+                    .child(TextView::new(body_state))
+                    .into_any_element(),
+            },
         };
         let branch = message.branch_label().map(|label| {
             h_flex()
@@ -1031,6 +1092,18 @@ impl ChatView {
                         .disabled(!connected)
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.open_editor(index, window, cx);
+                        })),
+                ),
+            )
+            .child(
+                div().debug_selector(|| raw_toggle_selector(index)).child(
+                    Button::new(("chat-row-raw", index))
+                        .label("Raw")
+                        .ghost()
+                        .xsmall()
+                        .selected(raw_shown)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.toggle_raw(index, window, cx);
                         })),
                 ),
             )

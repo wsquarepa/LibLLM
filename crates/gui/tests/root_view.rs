@@ -30,8 +30,9 @@ use adamantine_gui::app_view::{
 use adamantine_gui::chat_view::{
     CHAT_ERROR_SELECTOR, COMPOSER_SELECTOR, ChatView, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR,
     MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR, TOKEN_ESTIMATE_SELECTOR,
-    UNAVAILABLE_SELECTOR, branch_indicator_selector, copy_selector, edit_selector,
-    message_selector, next_selector, previous_selector, retry_row_selector,
+    UNAVAILABLE_SELECTOR, body_selector, branch_indicator_selector, copy_selector, edit_selector,
+    message_selector, next_selector, previous_selector, raw_selector, raw_toggle_selector,
+    retry_row_selector,
 };
 use adamantine_gui::device_notice::{
     DISMISS_SELECTOR as DEVICE_DISMISS_SELECTOR, NOTICE_SELECTOR as DEVICE_NOTICE_SELECTOR,
@@ -4894,4 +4895,102 @@ async fn a_streaming_reply_is_shown_through_the_display_rules(cx: &mut TestAppCo
     );
     stream.release();
     wait_for_idle_chat(&view, &mut visual);
+}
+
+const RAW_REPLY: &str = "# Title\n\n- first\n- second  \n\n  indented *line*  \n";
+
+fn raw_text(view: &Entity<AppView>, visual: &VisualTestContext, index: usize) -> Option<String> {
+    chat_value(view, visual, |chat, cx| chat.raw_text(index, cx))
+}
+
+#[gpui::test]
+async fn the_raw_toggle_shows_the_exact_stored_text_and_toggling_back_restores_the_rendered_view(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        regex: vec![display_rule("Title", "Heading", RuleTarget::Assistant)],
+        ..Config::default()
+    };
+    let (view, mut visual, _) = open_chat_showing(
+        cx,
+        &server,
+        config,
+        &[(Role::User, "Show me"), (Role::Assistant, RAW_REPLY)],
+    );
+    visual.run_until_parked();
+    let rendered_before = rendered_text(&view, &visual, 1).expect("the reply is rendered");
+    assert!(rendered_before.contains("Heading"), "{rendered_before:?}");
+    assert_eq!(raw_text(&view, &visual, 1), None);
+    assert!(rendered(&mut visual, leak(body_selector(1))).is_some());
+    assert_eq!(rendered(&mut visual, leak(raw_selector(1))), None);
+
+    click(&mut visual, leak(raw_toggle_selector(1)));
+
+    assert_eq!(
+        raw_text(&view, &visual, 1).as_deref(),
+        Some(RAW_REPLY),
+        "no macros, no rules, no markdown, whitespace kept"
+    );
+    assert_eq!(
+        raw_text(&view, &visual, 0),
+        None,
+        "only the toggled message"
+    );
+    assert_eq!(rendered_text(&view, &visual, 1), None);
+    assert!(rendered(&mut visual, leak(raw_selector(1))).is_some());
+    assert_eq!(rendered(&mut visual, leak(body_selector(1))), None);
+    click(&mut visual, leak(copy_selector(1)));
+    let copied = visual.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(
+        copied.as_deref(),
+        Some(RAW_REPLY.replace("Title", "Heading").as_str()),
+        "Copy still takes the shown text"
+    );
+
+    click(&mut visual, leak(raw_toggle_selector(1)));
+    visual.run_until_parked();
+
+    assert_eq!(raw_text(&view, &visual, 1), None);
+    assert_eq!(rendered_text(&view, &visual, 1), Some(rendered_before));
+    assert!(rendered(&mut visual, leak(body_selector(1))).is_some());
+    assert_eq!(rendered(&mut visual, leak(raw_selector(1))), None);
+}
+
+#[gpui::test]
+async fn the_raw_view_follows_the_message_to_its_new_row_when_the_branch_changes(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["second *answer*"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat_showing(
+        cx,
+        &server,
+        Config::default(),
+        &[
+            (Role::User, "Question"),
+            (Role::Assistant, "first *answer*"),
+        ],
+    );
+    click(&mut visual, leak(raw_toggle_selector(1)));
+    click(&mut visual, leak(retry_row_selector(1)));
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        raw_text(&view, &visual, 1),
+        None,
+        "the new reply was not toggled"
+    );
+    click(&mut visual, leak(previous_selector(1)));
+    assert_eq!(
+        raw_text(&view, &visual, 1).as_deref(),
+        Some("first *answer*"),
+        "the message that was toggled is still raw when it comes back"
+    );
 }

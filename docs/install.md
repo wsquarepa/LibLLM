@@ -30,7 +30,47 @@ Prebuilt release assets are published for:
 - macOS: `x86_64`, `aarch64`
 - Windows: `x86_64`, `aarch64`
 
-Download the matching `admc-<target>` asset from [Releases](https://github.com/wsquarepa/Adamantine/releases), make it executable on Unix-like systems, and place it somewhere on your `PATH`.
+Download the matching `admc-<target>` asset from [Releases](https://github.com/wsquarepa/Adamantine/releases), make it executable on Unix-like systems, and place it somewhere on your `PATH`. That asset is the command-line client only; the desktop app is installed as described below.
+
+## Desktop App
+
+The desktop app (`adamantine`, window title "Adamantine Chat") ships next to the CLI in each platform package. None of the packages are signed or notarized.
+
+### Linux
+
+Every Linux package needs a Wayland or X11 session, a Vulkan-capable graphics driver, and these libraries from the distribution: `libxkbcommon`, `libxkbcommon-x11`, `libxcb`, `fontconfig` and `freetype`. Release binaries are built on Ubuntu and need a glibc at least as new as the build runner's.
+
+**Tarball** (`adamantine-<version>-<target>.tar.gz`): installs under your home directory and never needs root.
+
+```sh
+tar -xzf adamantine-<version>-<target>.tar.gz
+cd adamantine-<version>-<target>
+./install.sh
+```
+
+`admc` and `adamantine` go to `~/.local/bin`; the desktop entry and icons go to `$XDG_DATA_HOME` (default `~/.local/share`), so the app appears in the launcher. Add `~/.local/bin` to your `PATH` to run `admc` from a terminal. Run `./install.sh --uninstall` from the same directory to remove everything the installer added.
+
+**AppImage** (`Adamantine_Chat-<version>-<arch>.AppImage`): `chmod +x` it and run it. It needs FUSE 2 (`libfuse2`); without it, run `./Adamantine_Chat-<version>-<arch>.AppImage --appimage-extract-and-run`. It contains the desktop app only, not `admc`, and uses the system libraries listed above.
+
+**Arch Linux** (AUR `adamantine-chat`): builds both binaries from the release source and installs them with the desktop entry and icons.
+
+```sh
+git clone https://aur.archlinux.org/adamantine-chat.git
+cd adamantine-chat
+makepkg -si
+```
+
+### macOS
+
+Open `Adamantine_Chat-<version>-<target>.dmg` and drag `Adamantine Chat.app` to Applications. `admc` sits beside the app in the disk image; copy it to a directory on your `PATH`.
+
+Because the app is not signed, macOS blocks the first launch. Right-click the app and choose Open, or open System Settings, Privacy & Security and choose Open Anyway. If `admc` is blocked, run `xattr -d com.apple.quarantine admc` on the copy.
+
+### Windows
+
+Unzip `adamantine-<version>-<target>.zip`. It contains `adamantine.exe` (the desktop app), `admc.exe`, `LICENSE` and `README.md`. Run `adamantine.exe` directly, and put the folder on your `PATH` to use `admc` from a terminal.
+
+Because the executables are not signed, SmartScreen warns on first launch. Choose More info, then Run anyway.
 
 ## Build From Source
 
@@ -42,7 +82,9 @@ cd Adamantine
 cargo build --release --workspace
 ```
 
-The local Cargo binary is `target/release/admc`. You can run it directly:
+On Linux the desktop app additionally needs the development packages for the libraries listed under Desktop App (on Debian and Ubuntu: `pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev libfontconfig-dev libfreetype-dev libasound2-dev`).
+
+The local Cargo binaries are `target/release/admc` (CLI) and `target/release/adamantine` (desktop app). You can run the CLI directly:
 
 ```sh
 ./target/release/admc --help

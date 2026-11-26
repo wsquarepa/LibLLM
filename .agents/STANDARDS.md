@@ -65,6 +65,7 @@ Actual layout:
 ├── rustfmt.toml
 ├── clippy.toml         # test-code exemption for unwrap_used / expect_used
 ├── install.sh
+├── packaging/          # desktop packaging: linux, macos, aur, appimage, icons
 ├── AGENTS.md -> .agents/RULES.md
 ├── CLAUDE.md -> .agents/RULES.md
 ├── .agents/

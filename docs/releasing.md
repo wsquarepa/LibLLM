@@ -1,12 +1,89 @@
 # Releasing
 
-Stable releases are tag-driven. A push to `master` runs tests and clippy only; it does not produce a release. To cut a stable release:
+Releases are built by `.github/workflows/release.yml`. A push to any branch publishes a prerelease for that branch (`master` publishes the `preview` channel); a push of a `vX.Y.Z` tag publishes a stable release. Every run first executes the full `cargo xtask ci` suite on Linux, then builds every target below.
 
-1. Bump `workspace.package.version` in `Cargo.toml` and merge the bump into `master` (`chore(release): bump workspace version to X.Y.Z`).
+## Cutting a stable release
+
+1. Bump `workspace.package.version` in `Cargo.toml` (`cargo xtask release X.Y.Z` does it) and merge the bump into `master` (`chore(release): bump workspace version to X.Y.Z`).
 2. After the bump lands, push a matching tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The `v` prefix is required.
+3. When the workflow finishes, update the AUR package (below) and walk through the smoke checklist.
 
 CI rejects mismatches between the tag (`vX.Y.Z`) and the Cargo workspace version (`X.Y.Z`). "Bump version" and "cut a release" both need both steps; bumping alone produces nothing.
 
-Backports are handled automatically: if `vX.Y.Z` is older than the highest existing v-tag at push time, CI marks the new release `--latest=false` so the newer release stays current. Branch builds (nightly prereleases on every non-`master` branch push) are unaffected.
+Backports are handled automatically: if `vX.Y.Z` is older than the highest existing v-tag at push time, CI marks the new release `--latest=false` so the newer release stays current. Branch builds (prereleases on every non-`master` branch push) are unaffected.
 
 The workflow refuses to build a branch named `stable` or one matching `vX.Y.Z`; those names are reserved for stable-channel releases.
+
+## Release assets
+
+Every target builds both binaries (`admc`, the CLI, and `adamantine`, the desktop app). `<version>` is the workspace version.
+
+| Target | Assets |
+| --- | --- |
+| every target | `admc-<target>` (`.exe` on Windows) |
+| `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | `adamantine-<version>-<target>.tar.gz`, `Adamantine_Chat-<version>-<arch>.AppImage` |
+| `x86_64-apple-darwin`, `aarch64-apple-darwin` | `Adamantine_Chat-<version>-<target>.dmg` |
+| `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` | `adamantine-<version>-<target>.zip` |
+
+The `admc-<target>` names are load-bearing: `admc update` (`crates/cli/src/update/install.rs`) and the repository-root `install.sh` download them. Never rename them.
+
+- The Linux tarball holds both binaries, the desktop entry, the icons, `LICENSE`, `README.md` and `install.sh`, a user-level installer (see [install](install.md)). It is assembled by `packaging/linux/make-tarball.sh`.
+- The AppImage is assembled by `packaging/appimage/make-appdir.sh` and packed with `appimagetool` downloaded from its `continuous` GitHub release during the job. Each architecture is built on a native runner, never cross-compiled.
+- The dmg holds `Adamantine Chat.app` and `admc`, assembled by `packaging/macos/make-dmg.sh`. The bundle's `Info.plist` is `packaging/macos/Info.plist` with `@VERSION@` replaced by the workspace version; the `.icns` is generated from the committed PNG with `sips` and `iconutil`.
+- The Windows zip holds `adamantine.exe`, `admc.exe`, `LICENSE` and `README.md`.
+- Nothing is signed or notarized.
+
+The icon sources are in `packaging/icons/`. The 256 and 512 pixel PNGs are committed renditions of the SVG; regenerate them only when the SVG changes: `rsvg-convert -w 256 -h 256 dev.wsquarepa.Adamantine.svg -o dev.wsquarepa.Adamantine-256.png` (and 512).
+
+### Checking the installer locally
+
+`packaging/linux/test-install.sh` builds the tarball from stub binaries and exercises the installer, the `XDG_DATA_HOME` handling and `--uninstall` in a throwaway `HOME`. Run it after changing anything under `packaging/linux/`; it is not part of `cargo xtask ci`.
+
+## AUR package
+
+`packaging/aur/PKGBUILD` builds `adamantine-chat` from the GitHub source tarball of tag `v$pkgver`. After the tag's release is published:
+
+1. Set `pkgver` to the new version and `pkgrel` to `1`.
+2. Update the checksum from the tag tarball: `updpkgsums` (from `pacman-contrib`), or `curl -fsSL https://github.com/wsquarepa/Adamantine/archive/refs/tags/vX.Y.Z.tar.gz | sha256sum`. The committed `SKIP` is a placeholder for a tag that does not exist yet and must not be published.
+3. Regenerate the metadata: `cd packaging/aur && makepkg --printsrcinfo > .SRCINFO`.
+4. Build once in a clean directory with `makepkg` (no `-i`) to confirm it still builds.
+5. Commit `PKGBUILD` and `.SRCINFO` here, then push both files to `ssh://aur@aur.archlinux.org/adamantine-chat.git`.
+
+When a dependency is added to the GUI's link set, update `depends` and `makedepends` to match (compare `ldd target/release/adamantine` with the package list, or run `namcap` on the built package).
+
+## Manual smoke checklist
+
+Nothing the workflow produces is launched in CI beyond compiling. Before announcing a stable release, check each item on a real machine.
+
+### Linux (both an X11 and a Wayland session)
+
+- [ ] Tarball: extract, run `./install.sh`, and find "Adamantine Chat" in the launcher with the crystal icon. `./install.sh --uninstall` removes it again.
+- [ ] AppImage: `chmod +x` it and launch it from a file manager and from a terminal.
+- [ ] Launch from the launcher; the window title is "Adamantine Chat".
+- [ ] The app id is `dev.wsquarepa.Adamantine`: `xprop WM_CLASS` on X11, or `wlprop` (or the compositor's window inspector) on Wayland. The launcher entry groups under that window.
+- [ ] Switch the system between dark and light; the app follows without a restart.
+- [ ] `admc --version` and `admc --help` run from the tarball install.
+- [ ] Arch: `makepkg -si` from `packaging/aur` installs, and the app and `admc` both start.
+
+### macOS
+
+- [ ] Open the dmg, drag `Adamantine Chat.app` to Applications.
+- [ ] First launch of the unsigned app: Finder blocks it. Right-click the app and choose Open, or use System Settings, Privacy & Security, Open Anyway. The window title is "Adamantine Chat".
+- [ ] Dark and light appearance follow the system setting.
+- [ ] `admc` from the dmg runs from a terminal (`xattr -d com.apple.quarantine admc` first if it is blocked).
+- [ ] Both an Apple silicon and an Intel image start on matching hardware.
+
+### Windows
+
+- [ ] Unzip; both `adamantine.exe` and `admc.exe` run.
+- [ ] SmartScreen blocks the unsigned exe: choose More info, then Run anyway.
+- [ ] Dark and light mode follow the system setting.
+- [ ] Both the x86_64 and the aarch64 zip start on matching hardware.
+
+### Remembered-device keyring backends (ticket 15)
+
+Run these once the remembered-device feature lands, on each platform's credential store.
+
+- [ ] Linux: Secret Service (GNOME Keyring or KWallet); remember a device, restart, and unlock without the passkey. Also confirm the failure message when no Secret Service is running.
+- [ ] macOS: Keychain; remember a device, restart, unlock.
+- [ ] Windows: Credential Manager; remember a device, restart, unlock.

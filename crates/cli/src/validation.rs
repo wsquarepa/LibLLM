@@ -7,6 +7,10 @@ use adamantine_core::crypto;
 use anyhow::{Context, Result};
 use zeroize::Zeroizing;
 
+/// The desktop app's single-instance socket. It is a socket, not a regular file, and like the
+/// lock files it exists only while the app runs, so it never makes a directory non-empty.
+const GUI_SOCKET: &str = ".gui.sock";
+
 /// Check whether a non-empty directory looks like an Adamantine Chat data directory.
 ///
 /// In encrypted mode (`no_encrypt=false`), both `.salt` and `data.db` must be
@@ -49,9 +53,12 @@ pub(crate) fn validate_data_dir_before_lock(data_path: &Path, no_encrypt: bool) 
                         .and_then(|name| name.strip_suffix(".tmp"))
                         .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok());
                     Ok(initializing
-                        && (matches!(name, Some(".lock" | ".lock.pid" | ".salt" | "config.toml"))
-                            || staging_pid)
-                        && entry.file_type()?.is_file())
+                        && (name == Some(GUI_SOCKET)
+                            || (matches!(
+                                name,
+                                Some(".lock" | ".lock.pid" | ".salt" | "config.toml")
+                            ) || staging_pid)
+                                && entry.file_type()?.is_file()))
                 })
             })
             .with_context(|| format!("failed to read --data directory: {}", data_path.display()))?;
@@ -65,8 +72,8 @@ pub(crate) fn validate_data_dir_before_lock(data_path: &Path, no_encrypt: bool) 
 /// Validate and prepare a `--data` directory.
 ///
 /// On success returns whether the directory already contained data
-/// (`true`) or was freshly created / empty (`false`). Regular `.lock` and
-/// `.lock.pid` files do not count as data, so released locks cannot prevent initialization.
+/// (`true`) or was freshly created / empty (`false`). Regular `.lock`,
+/// `.lock.pid` and `.gui.sock` files do not count as data, so released locks cannot prevent initialization.
 /// `no_encrypt` selects the marker rules applied by [`is_adamantine_data_dir`].
 pub fn validate_data_dir(data_path: &Path, no_encrypt: bool) -> Result<bool> {
     let is_existing = inspect_data_dir(data_path, no_encrypt)?;
@@ -93,7 +100,9 @@ fn inspect_data_dir(data_path: &Path, no_encrypt: bool) -> Result<bool> {
                 .and_then(|mut entries| {
                     entries.try_fold(true, |is_empty, entry| {
                         let entry = entry?;
-                        Ok(is_empty && matches!(entry.file_name().to_str(), Some(".lock" | ".lock.pid")) && entry.file_type()?.is_file())
+                        let name = entry.file_name();
+                        let name = name.to_str();
+                        Ok(is_empty && (name == Some(GUI_SOCKET) || matches!(name, Some(".lock" | ".lock.pid")) && entry.file_type()?.is_file()))
                     })
                 })
                 .with_context(|| {
@@ -155,7 +164,7 @@ pub(crate) fn resolve_derived_key(
 
 #[cfg(test)]
 mod tests {
-    use super::validate_data_dir_before_lock;
+    use super::{validate_data_dir, validate_data_dir_before_lock};
 
     #[test]
     fn pre_lock_validation_does_not_create_a_missing_directory() {
@@ -163,5 +172,16 @@ mod tests {
         let path = root.path().join("data");
         validate_data_dir_before_lock(&path, true).unwrap();
         assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_gui_socket_does_not_make_a_directory_non_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(dir.path().join(".gui.sock")).unwrap();
+        std::fs::write(dir.path().join(".lock"), "").unwrap();
+
+        validate_data_dir_before_lock(dir.path(), false).unwrap();
+        assert!(!validate_data_dir(dir.path(), false).unwrap());
     }
 }

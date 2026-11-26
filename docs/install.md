@@ -38,7 +38,12 @@ The desktop app (`adamantine`, window title "Adamantine Chat") ships next to the
 
 ### Linux
 
-Every Linux package needs a Wayland or X11 session, a Vulkan-capable graphics driver, and these libraries from the distribution: `libxkbcommon`, `libxkbcommon-x11`, `libxcb`, `fontconfig` and `freetype`. Release binaries are built on Ubuntu and need a glibc at least as new as the build runner's.
+Every Linux package needs a Wayland or X11 session and these libraries from the distribution:
+
+- Linked at start-up: `libxcb`, `libxkbcommon` and `libxkbcommon-x11`.
+- Loaded at run time: the Wayland client libraries (`libwayland-client` and `libwayland-egl`, package `wayland` on Arch) and the Vulkan loader (`libvulkan`, package `vulkan-icd-loader`) together with a Vulkan driver for your GPU. `libEGL` (`libglvnd`) is only used as an OpenGL ES fallback when no Vulkan driver is usable.
+
+Fontconfig and FreeType are not needed at run time. Release binaries are built on Ubuntu and need a glibc at least as new as the build runner's.
 
 **Tarball** (`adamantine-<version>-<target>.tar.gz`): installs under your home directory and never needs root.
 
@@ -50,7 +55,7 @@ cd adamantine-<version>-<target>
 
 `admc` and `adamantine` go to `~/.local/bin`; the desktop entry and icons go to `$XDG_DATA_HOME` (default `~/.local/share`), so the app appears in the launcher. Add `~/.local/bin` to your `PATH` to run `admc` from a terminal. Run `./install.sh --uninstall` from the same directory to remove everything the installer added.
 
-**AppImage** (`Adamantine_Chat-<version>-<arch>.AppImage`): `chmod +x` it and run it. It needs FUSE 2 (`libfuse2`); without it, run `./Adamantine_Chat-<version>-<arch>.AppImage --appimage-extract-and-run`. It contains the desktop app only, not `admc`, and uses the system libraries listed above.
+**AppImage** (`Adamantine_Chat-<version>-<arch>.AppImage`): `chmod +x` it and run it. It needs FUSE 2 (`libfuse2`); without it, run `./Adamantine_Chat-<version>-<arch>.AppImage --appimage-extract-and-run`. It contains the desktop app only, not `admc`, and uses the system libraries listed above; none are bundled.
 
 **Arch Linux** (AUR `adamantine-chat`): builds both binaries from the release source and installs them with the desktop entry and icons.
 
@@ -82,7 +87,7 @@ cd Adamantine
 cargo build --release --workspace
 ```
 
-On Linux the desktop app additionally needs the development packages for the libraries listed under Desktop App (on Debian and Ubuntu: `pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev libfontconfig-dev libfreetype-dev libasound2-dev`).
+On Linux the desktop app additionally needs development packages (CI installs these on Debian and Ubuntu: `pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev libfontconfig-dev libfreetype-dev libasound2-dev`).
 
 The local Cargo binaries are `target/release/admc` (CLI) and `target/release/adamantine` (desktop app). You can run the CLI directly:
 

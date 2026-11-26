@@ -6,8 +6,10 @@ pkgdesc='Desktop and CLI chat client for local LLMs served by llama.cpp'
 arch=('x86_64' 'aarch64')
 url='https://github.com/wsquarepa/Adamantine'
 license=('GPL-3.0-only')
-depends=('gcc-libs' 'glibc' 'fontconfig' 'freetype2' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader' 'wayland')
-makedepends=('alsa-lib' 'cargo' 'perl' 'pkgconf')
+depends=('gcc-libs' 'glibc' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader' 'wayland')
+makedepends=('cargo' 'fontconfig' 'perl' 'pkgconf')
+optdepends=('libglvnd: OpenGL ES fallback renderer when no Vulkan driver is usable'
+            'vulkan-driver: GPU rendering')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')

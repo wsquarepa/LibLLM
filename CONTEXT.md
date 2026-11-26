@@ -1,6 +1,6 @@
-# LibLLM
+# Adamantine Chat
 
-A terminal chat client for the llama.cpp completions API. A conversation is a tree of messages held in encrypted local storage; characters, personas, world books, and presets shape the prompt sent to the model.
+A desktop chat app, with a headless CLI beside it, for the llama.cpp completions API. A conversation is a tree of messages held in encrypted local storage; characters, personas, world books, and presets shape the prompt sent to the model.
 
 ## Language
 
@@ -70,8 +70,21 @@ A model-generated condensation of a referenced file, produced in the background 
 The per-user location holding the database, config, presets, and backups.
 
 **Passkey**:
-The secret from which the database encryption key is derived.
+The secret from which the key set is derived.
 _Avoid_: password, passphrase
+
+**Key set**:
+The database key and the backup key derived from the passkey and salt. Unlocking yields a key set; the passkey itself is discarded.
+
+**Askpass program**:
+An executable named by `ADAMANTINE_ASKPASS` that prints the passkey, used instead of a prompt.
+
+**Remembered device**:
+An opt-in entry in the OS credential store holding a key set, bound to one data directory and salt.
+_Avoid_: saved password
+
+**Writer lock**:
+The exclusive lock a process holds on a data directory while it may write to it. The desktop app holds it for its lifetime.
 
 **Snapshot**:
 A point-in-time backup of the database taken before a risky operation.
@@ -80,16 +93,16 @@ A point-in-time backup of the database taken before a risky operation.
 A numbered schema upgrade step applied once when the database is opened.
 
 **Override**:
-A setting forced from the command line; the in-app config dialog shows it read-only.
+A setting forced from the command line or environment; the settings view shows it read-only.
 _Avoid_: flag
 
 ### Interface
 
-**Statusbar**:
-The bottom bar showing version and build status on the left and keybind hints on the right.
+**Sidebar**:
+The pane listing sessions.
 
-**Status message**:
-A temporary Info, Warning, or Error notice shown over the statusbar for a few seconds.
+**Inspector**:
+The collapsible pane for the open session's character, persona, and sampling settings.
 
-**Dialog**:
-A modal editor or picker layered over the chat view.
+**Command palette**:
+The searchable list of every command, built from the same list as slash commands.

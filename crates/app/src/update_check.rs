@@ -221,7 +221,7 @@ pub struct NewerRelease {
 
 #[derive(Debug, Error)]
 pub enum UpdateCheckError {
-    #[error("failed to look up releases at {api_base}")]
+    #[error("failed to look up releases at {api_base}: {source:#}")]
     Lookup {
         api_base: String,
         #[source]

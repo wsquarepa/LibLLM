@@ -13,3 +13,4 @@ pub mod single_instance;
 pub mod startup;
 pub mod theme;
 pub mod tokio_bridge;
+pub mod update_notice;

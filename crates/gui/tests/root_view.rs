@@ -8,13 +8,16 @@
 
 use std::time::Duration;
 
-use adamantine_app::data_dir::{DataDirState, Database, set_up_passkey, set_up_plaintext};
+use adamantine_app::data_dir::{
+    DEV_CHANNEL, DataDirState, Database, set_up_passkey, set_up_plaintext,
+};
 use adamantine_app::sessions_store::{self, SessionSummary};
+use adamantine_app::update_check::{NewerRelease, REPO, UpdateCheck};
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::config::{Auth, Config, ThemeMode};
 use adamantine_gui::app_view::{
     AppView, BackendState, ModelStatus, Screen, TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS,
-    ToggleInspector, ToggleSidebar,
+    ToggleInspector, ToggleSidebar, UpdateStatus,
 };
 use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, INSPECTOR_SELECTOR, SIDEBAR_SELECTOR};
@@ -26,6 +29,7 @@ use adamantine_gui::sidebar::{
     DELETE_DIALOG_SELECTOR, NEW_CHAT_SELECTOR, RENAME_INPUT_SELECTOR, row_selector,
 };
 use adamantine_gui::startup::{APP_ID, WINDOW_TITLE, init, open_main_window, window_options};
+use adamantine_gui::update_notice::{DISMISS_SELECTOR, NOTICE_SELECTOR, OPEN_RELEASE_SELECTOR};
 use adamantine_protocol::client::ApiClient;
 use gpui::{
     Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext,
@@ -58,14 +62,34 @@ fn open_app(cx: &mut TestAppContext, config: Config) -> (WindowHandle<Root>, Ent
     open_app_with(cx, config, plaintext_startup())
 }
 
+/// A developer build, which never contacts the release API; the address is unreachable on
+/// purpose so a stray request would show up as a failed check.
+fn dev_update_check() -> UpdateCheck {
+    UpdateCheck {
+        api_base: "http://127.0.0.1:9".to_owned(),
+        channel: DEV_CHANNEL.to_owned(),
+        version: "4.0.0".to_owned(),
+        commit: "abc1234".to_owned(),
+    }
+}
+
 fn open_app_with(
     cx: &mut TestAppContext,
     config: Config,
     startup: Startup,
 ) -> (WindowHandle<Root>, Entity<AppView>) {
+    open_app_checking(cx, config, startup, dev_update_check())
+}
+
+fn open_app_checking(
+    cx: &mut TestAppContext,
+    config: Config,
+    startup: Startup,
+    update_check: UpdateCheck,
+) -> (WindowHandle<Root>, Entity<AppView>) {
     cx.update(|cx| init(cx).expect("GUI initialises"));
     let window = cx
-        .update(|cx| open_main_window(cx, config, startup))
+        .update(|cx| open_main_window(cx, config, startup, update_check))
         .expect("main window opens");
     let view = window
         .read_with(cx, |root: &Root, _| {
@@ -1210,4 +1234,171 @@ async fn a_remembered_session_that_is_gone_falls_back_to_the_most_recent(cx: &mu
     let (view, visual) = relaunch(cx);
 
     assert_eq!(open_id(&view, &visual), Some(ids[1].clone()));
+}
+
+fn mock_releases(runtime: &Runtime, status: u16, releases: serde_json::Value) -> MockServer {
+    runtime.block_on(async {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{REPO}/releases")))
+            .respond_with(ResponseTemplate::new(status).set_body_json(releases))
+            .mount(&server)
+            .await;
+        server
+    })
+}
+
+fn stable_release(version: &str) -> serde_json::Value {
+    json!({
+        "tag_name": format!("v{version}"),
+        "html_url": release_url(version),
+        "body": "",
+        "assets": [],
+        "prerelease": false,
+    })
+}
+
+fn release_url(version: &str) -> String {
+    format!("https://github.com/{REPO}/releases/tag/v{version}")
+}
+
+fn stable_check(server: &MockServer, running: &str) -> UpdateCheck {
+    UpdateCheck {
+        api_base: server.uri(),
+        channel: "stable".to_owned(),
+        version: running.to_owned(),
+        commit: "abc1234".to_owned(),
+    }
+}
+
+fn open_checking_view(
+    cx: &mut TestAppContext,
+    update_check: UpdateCheck,
+) -> (Entity<AppView>, VisualTestContext) {
+    let (window, view) =
+        open_app_checking(cx, Config::default(), plaintext_startup(), update_check);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| {
+            !matches!(
+                view.update_status(),
+                UpdateStatus::NotStarted | UpdateStatus::Checking
+            )
+        })
+    });
+    (view, visual)
+}
+
+fn request_count(runtime: &Runtime, server: &MockServer) -> usize {
+    runtime
+        .block_on(server.received_requests())
+        .expect("requests are recorded")
+        .len()
+}
+
+#[gpui::test]
+async fn a_newer_release_shows_a_notice_with_its_version_and_link(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = mock_releases(
+        &runtime,
+        200,
+        json!([stable_release("4.0.0"), stable_release("4.1.0")]),
+    );
+    let _data_dir = isolated_data_dir();
+
+    let (view, mut visual) = open_checking_view(cx, stable_check(&server, "4.0.0"));
+
+    let notice = view.read_with(&visual, |view, _| view.update_notice().cloned());
+    assert_eq!(
+        notice,
+        Some(NewerRelease {
+            version: "4.1.0".to_owned(),
+            html_url: release_url("4.1.0"),
+        })
+    );
+    assert!(rendered(&mut visual, NOTICE_SELECTOR).is_some());
+    assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+    assert_eq!(request_count(&runtime, &server), 1);
+}
+
+#[gpui::test]
+async fn the_notice_opens_the_release_page_and_can_be_dismissed(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = mock_releases(&runtime, 200, json!([stable_release("4.1.0")]));
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_checking_view(cx, stable_check(&server, "4.0.0"));
+
+    let open = rendered(&mut visual, OPEN_RELEASE_SELECTOR).expect("the release button renders");
+    visual.simulate_click(open.center(), Modifiers::default());
+    assert_eq!(visual.opened_url(), Some(release_url("4.1.0")));
+
+    let dismiss = rendered(&mut visual, DISMISS_SELECTOR).expect("the dismiss button renders");
+    visual.simulate_click(dismiss.center(), Modifiers::default());
+    visual.run_until_parked();
+
+    assert_eq!(rendered(&mut visual, NOTICE_SELECTOR), None);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.update_notice().cloned()),
+        None
+    );
+    assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn an_equal_or_older_release_shows_nothing(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = mock_releases(
+        &runtime,
+        200,
+        json!([stable_release("4.0.0"), stable_release("3.9.0")]),
+    );
+    let _data_dir = isolated_data_dir();
+
+    let (view, mut visual) = open_checking_view(cx, stable_check(&server, "4.0.0"));
+
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.update_status().clone()),
+        UpdateStatus::UpToDate
+    );
+    assert_eq!(rendered(&mut visual, NOTICE_SELECTOR), None);
+    assert_eq!(request_count(&runtime, &server), 1);
+}
+
+#[gpui::test]
+async fn a_failed_check_shows_nothing_and_the_app_keeps_working(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = mock_releases(&runtime, 500, json!({ "message": "boom" }));
+    let _data_dir = isolated_data_dir();
+
+    let (view, mut visual) = open_checking_view(cx, stable_check(&server, "4.0.0"));
+
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.update_status().clone()),
+        UpdateStatus::Failed
+    );
+    assert_eq!(rendered(&mut visual, NOTICE_SELECTOR), None);
+    assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+    visual.dispatch_action(ToggleSidebar);
+    visual.run_until_parked();
+    assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn a_developer_build_does_not_look_for_a_release(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = mock_releases(&runtime, 200, json!([stable_release("9.0.0")]));
+    let _data_dir = isolated_data_dir();
+    let developer_build = UpdateCheck {
+        channel: DEV_CHANNEL.to_owned(),
+        ..stable_check(&server, "4.0.0")
+    };
+
+    let (view, mut visual) = open_checking_view(cx, developer_build);
+
+    assert_eq!(rendered(&mut visual, NOTICE_SELECTOR), None);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.update_notice().cloned()),
+        None
+    );
+    assert_eq!(request_count(&runtime, &server), 0);
 }

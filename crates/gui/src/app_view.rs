@@ -11,16 +11,17 @@ use adamantine_app::data_dir::{
 use adamantine_app::probes::{self, StartupEvent};
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
 use adamantine_app::unlock::KeySet;
+use adamantine_app::update_check::{self, NewerRelease, UpdateCheck};
 use adamantine_core::config::{Config, ThemeMode};
 use adamantine_protocol::client::ApiClient;
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, IntoElement, KeyBinding, Pixels, Render,
     Subscription, Task, Window, WindowBounds, actions, div, prelude::*, px,
 };
-use gpui_component::ActiveTheme as _;
 use gpui_component::resizable::{
     ResizablePanelEvent, ResizableState, h_resizable, resizable_panel,
 };
+use gpui_component::{ActiveTheme as _, v_flex};
 use tokio::sync::mpsc;
 
 use crate::launch::{self, Failure, Opened, Startup, Target};
@@ -32,6 +33,7 @@ use crate::settings::Settings;
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::theme;
 use crate::tokio_bridge;
+use crate::update_notice;
 
 actions!(adamantine, [ToggleSidebar, ToggleInspector]);
 
@@ -86,6 +88,19 @@ pub struct BackendState {
     pub context_size: Option<usize>,
 }
 
+/// Where the once-per-session look for a newer release stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum UpdateStatus {
+    /// The layout has not opened yet.
+    #[default]
+    NotStarted,
+    Checking,
+    Newer(NewerRelease),
+    UpToDate,
+    /// The lookup failed; the failure was logged and the user sees nothing.
+    Failed,
+}
+
 /// What the window shows. The first three come before the layout and need the user.
 pub enum Screen {
     FirstRun(Entity<FirstRunScreen>),
@@ -115,6 +130,9 @@ pub struct AppView {
     retry: Option<Target>,
     backend: BackendState,
     settings: Settings,
+    update_check: UpdateCheck,
+    update_status: UpdateStatus,
+    update_notice_dismissed: bool,
     focus_handle: FocusHandle,
     panes: Entity<ResizableState>,
     open: Option<OpenSession>,
@@ -131,6 +149,7 @@ impl AppView {
     pub fn new(
         config: Config,
         startup: Startup,
+        update_check: UpdateCheck,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -170,6 +189,9 @@ impl AppView {
             retry: None,
             backend: BackendState::default(),
             settings: Settings::new(config),
+            update_check,
+            update_status: UpdateStatus::NotStarted,
+            update_notice_dismissed: false,
             focus_handle,
             panes,
             open: None,
@@ -322,6 +344,67 @@ impl AppView {
         self.screen = Screen::Main;
         self.reopen_remembered_session(cx);
         window.focus(&self.focus_handle, cx);
+        self.check_for_update(cx);
+        cx.notify();
+    }
+
+    /// Looks for a newer release in the background, once per session. A failed lookup is logged
+    /// and leaves the window as it was.
+    fn check_for_update(&mut self, cx: &mut Context<Self>) {
+        if self.update_status != UpdateStatus::NotStarted {
+            return;
+        }
+        self.update_status = UpdateStatus::Checking;
+        let check = self.update_check.clone();
+        let lookup =
+            tokio_bridge::spawn(
+                cx,
+                async move { update_check::check_for_update(&check).await },
+            );
+        cx.spawn(async move |this, cx| {
+            let outcome = match lookup.await {
+                Ok(result) => result.map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let status = match outcome {
+                Ok(Some(release)) => UpdateStatus::Newer(release),
+                Ok(None) => UpdateStatus::UpToDate,
+                Err(error) => {
+                    tracing::warn!(error = %error, "app_view.update_check");
+                    UpdateStatus::Failed
+                }
+            };
+            this.update(cx, |view, cx| {
+                view.update_status = status;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn update_status(&self) -> &UpdateStatus {
+        &self.update_status
+    }
+
+    /// The newer release to announce, until the user dismisses it.
+    pub fn update_notice(&self) -> Option<&NewerRelease> {
+        match &self.update_status {
+            UpdateStatus::Newer(release) if !self.update_notice_dismissed => Some(release),
+            _ => None,
+        }
+    }
+
+    /// Opens the announced release's page with the platform's URL opener.
+    pub fn open_release_page(&self, cx: &mut Context<Self>) {
+        if let Some(release) = self.update_notice() {
+            cx.open_url(&release.html_url);
+        }
+    }
+
+    /// Hides the notice for the rest of the session.
+    pub fn dismiss_update_notice(&mut self, cx: &mut Context<Self>) {
+        self.update_notice_dismissed = true;
         cx.notify();
     }
 
@@ -729,7 +812,7 @@ impl AppView {
 }
 
 impl AppView {
-    fn render_layout(&self) -> AnyElement {
+    fn render_layout(&self, cx: &mut Context<Self>) -> AnyElement {
         let layout = self.settings.window();
         let sidebar = resizable_panel()
             .size(px(layout.sidebar_width))
@@ -746,11 +829,18 @@ impl AppView {
             .fixed()
             .visible(!layout.inspector_collapsed)
             .child(self.inspector.clone());
-        h_resizable("main-panes")
+        let panes = h_resizable("main-panes")
             .with_state(&self.panes)
             .child(sidebar)
             .child(chat)
-            .child(inspector)
+            .child(inspector);
+        v_flex()
+            .size_full()
+            .children(
+                self.update_notice()
+                    .map(|release| update_notice::render(release, cx)),
+            )
+            .child(div().flex_1().min_h_0().child(panes))
             .into_any_element()
     }
 }
@@ -761,7 +851,7 @@ impl Render for AppView {
             Screen::FirstRun(screen) => screen.clone().into_any_element(),
             Screen::Unlock(screen) => screen.clone().into_any_element(),
             Screen::Error(screen) => screen.clone().into_any_element(),
-            Screen::Main => self.render_layout(),
+            Screen::Main => self.render_layout(cx),
         };
         div()
             .key_context(KEY_CONTEXT)

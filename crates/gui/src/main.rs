@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::process::ExitCode;
 use std::rc::Rc;
 
+use adamantine_app::update_check::UpdateCheck;
 use adamantine_gui::launch::{self, Args, Startup};
 use adamantine_gui::startup;
 use clap::Parser as _;
@@ -47,7 +48,12 @@ fn main() -> ExitCode {
             cx.quit();
             return;
         }
-        if let Err(error) = startup::open_main_window(cx, launch.config, launch.startup) {
+        if let Err(error) = startup::open_main_window(
+            cx,
+            launch.config,
+            launch.startup,
+            UpdateCheck::for_this_build(),
+        ) {
             eprintln!("adamantine: failed to open the main window: {error:#}");
             launch_failed.set(true);
             cx.quit();

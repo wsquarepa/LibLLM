@@ -6,10 +6,11 @@
 //! into hard breaks and leaves every other construct as written.
 //!
 //! This is a line scanner, not a markdown parser. Its ceiling: it recognises fenced code,
-//! indented code, list items, headings, thematic breaks, setext underlines and table rows by
-//! their first characters only, so an unusual construct (an HTML block, a link reference
-//! definition) can get trailing spaces on a line, which markdown ignores. It never changes a line
-//! inside a code block. Upgrade path: take the paragraph spans from the markdown parser's AST.
+//! indented code, block quotes, list items, headings, thematic breaks, setext underlines and
+//! table rows by their first characters only, so an unusual construct (an HTML block, a link
+//! reference definition) can get trailing spaces on a line, which markdown ignores. It never
+//! changes a line inside a code block, including one inside a block quote or a list item.
+//! Upgrade path: take the paragraph spans from the markdown parser's AST.
 
 use std::borrow::Cow;
 
@@ -19,20 +20,21 @@ const TAB_COLUMNS: usize = 4;
 const MIN_FENCE_LEN: usize = 3;
 const MIN_THEMATIC_BREAK_LEN: usize = 3;
 const MAX_ATX_LEVEL: usize = 6;
-/// A list item's continuation lines are indented at least this far.
-const LIST_CONTINUATION_COLUMNS: usize = 2;
+/// The most spaces after a list marker that still belong to the marker; more than this starts
+/// indented code inside the item, and the item's content starts one column after the marker.
+const MAX_MARKER_PADDING: usize = 4;
 
 /// `text` with each newline that CommonMark would render as a space inside a paragraph made a
-/// hard break. Line endings come out as `\n` whatever they were; fenced and indented code, blank
-/// lines, list item boundaries, headings and table rows keep their lines, and a line that already
-/// ends in a hard break is not given another.
+/// hard break. Line endings come out as `\n` whatever they were; fenced and indented code (also
+/// inside a quote or a list item), blank lines, list item boundaries, headings and table rows
+/// keep their lines, and a line that already ends in a hard break is not given another.
 pub fn keep_line_breaks(text: &str) -> Cow<'_, str> {
     if !text.contains('\n') {
         return Cow::Borrowed(text);
     }
-    let lines: Vec<&str> = text
+    let lines: Vec<Line<'_>> = text
         .split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .map(|line| Line::new(line.strip_suffix('\r').unwrap_or(line)))
         .collect();
     let mut output = String::with_capacity(text.len() + lines.len() * HARD_BREAK.len());
     let mut scan = Scan::default();
@@ -40,13 +42,50 @@ pub fn keep_line_breaks(text: &str) -> Cow<'_, str> {
         if index > 0 {
             output.push('\n');
         }
-        output.push_str(line);
-        let next = lines.get(index + 1).copied();
-        if scan.takes_break(line, next) {
+        output.push_str(line.whole);
+        if scan.takes_break(line, lines.get(index + 1)) {
             output.push_str(HARD_BREAK);
         }
     }
     Cow::Owned(output)
+}
+
+/// A line split into the block quote markers it starts with and what follows them.
+struct Line<'a> {
+    whole: &'a str,
+    quote_depth: usize,
+    content: &'a str,
+}
+
+impl<'a> Line<'a> {
+    fn new(whole: &'a str) -> Self {
+        let mut content = whole;
+        let mut quote_depth = 0;
+        loop {
+            let unindented = content.trim_start_matches(' ');
+            let Some(rest) = unindented
+                .strip_prefix('>')
+                .filter(|_| content.len() - unindented.len() < INDENTED_CODE_COLUMNS)
+            else {
+                break;
+            };
+            content = rest.strip_prefix(' ').unwrap_or(rest);
+            quote_depth += 1;
+        }
+        Self {
+            whole,
+            quote_depth,
+            content,
+        }
+    }
+
+    fn is_blank(&self) -> bool {
+        self.content.trim().is_empty()
+    }
+
+    fn indent(&self) -> usize {
+        indent_columns(self.content)
+    }
 }
 
 #[derive(Default)]
@@ -54,7 +93,8 @@ struct Scan {
     fence: Option<Fence>,
     previous_blank: bool,
     in_indented_code: bool,
-    in_list: bool,
+    /// The content column of each list item the current line may be inside, outermost first.
+    list_columns: Vec<usize>,
     started: bool,
 }
 
@@ -62,48 +102,62 @@ struct Scan {
 struct Fence {
     marker: char,
     len: usize,
+    quote_depth: usize,
 }
 
 impl Scan {
     /// Reads `line` and says whether it should end in a hard break, given the line after it.
-    fn takes_break(&mut self, line: &str, next: Option<&str>) -> bool {
+    fn takes_break(&mut self, line: &Line<'_>, next: Option<&Line<'_>>) -> bool {
         let previous_blank = self.previous_blank || !self.started;
         self.started = true;
-        self.previous_blank = is_blank(line);
+        self.previous_blank = line.is_blank();
 
         if let Some(fence) = self.fence {
-            if closes_fence(line, fence) {
-                self.fence = None;
+            if line.quote_depth >= fence.quote_depth {
+                if closes_fence(line.content, fence) {
+                    self.fence = None;
+                }
+                return false;
             }
-            return false;
+            self.fence = None;
         }
         if self.previous_blank {
             return false;
         }
-        let indent = indent_columns(line);
-        if indent >= INDENTED_CODE_COLUMNS
+        let indent = line.indent();
+        if previous_blank {
+            self.leave_lists_left_of(indent);
+        }
+        let item_column = self.list_columns.last().copied().unwrap_or(0);
+        if indent >= item_column + INDENTED_CODE_COLUMNS
             && (previous_blank || self.in_indented_code)
-            && !self.in_list
         {
             self.in_indented_code = true;
             return false;
         }
         self.in_indented_code = false;
-        if is_list_marker(line) {
-            self.in_list = true;
-        } else if previous_blank && indent < LIST_CONTINUATION_COLUMNS {
-            self.in_list = false;
+        if let Some(column) = list_content_column(line.content) {
+            self.leave_lists_left_of(indent + 1);
+            self.list_columns.push(column);
         }
-        if let Some(fence) = opens_fence(line) {
+        if let Some(fence) = opens_fence(line.content, line.quote_depth) {
             self.fence = Some(fence);
             return false;
         }
-        next.is_some_and(continues_paragraph) && ends_a_paragraph_line(line)
+        next.is_some_and(|next| continues_paragraph(next.content))
+            && ends_a_paragraph_line(line.content)
     }
-}
 
-fn is_blank(line: &str) -> bool {
-    line.trim().is_empty()
+    /// Drops the list items that a line indented `indent` columns is no longer inside.
+    fn leave_lists_left_of(&mut self, indent: usize) {
+        while self
+            .list_columns
+            .last()
+            .is_some_and(|column| *column > indent)
+        {
+            self.list_columns.pop();
+        }
+    }
 }
 
 fn indent_columns(line: &str) -> usize {
@@ -113,36 +167,55 @@ fn indent_columns(line: &str) -> usize {
         .sum()
 }
 
-fn opens_fence(line: &str) -> Option<Fence> {
-    let trimmed = line.trim_start();
+fn opens_fence(content: &str, quote_depth: usize) -> Option<Fence> {
+    let trimmed = content.trim_start();
     let marker = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'))?;
     let len = trimmed.chars().take_while(|&c| c == marker).count();
     let info = &trimmed[len..];
-    (len >= MIN_FENCE_LEN && !(marker == '`' && info.contains('`')))
-        .then_some(Fence { marker, len })
+    (len >= MIN_FENCE_LEN && !(marker == '`' && info.contains('`'))).then_some(Fence {
+        marker,
+        len,
+        quote_depth,
+    })
 }
 
-fn closes_fence(line: &str, fence: Fence) -> bool {
-    let trimmed = line.trim();
+fn closes_fence(content: &str, fence: Fence) -> bool {
+    let trimmed = content.trim();
     trimmed.len() >= fence.len && trimmed.chars().all(|c| c == fence.marker)
 }
 
-fn is_list_marker(line: &str) -> bool {
-    let trimmed = line.trim_start();
+/// The column where the text of the list item that `content` starts begins, when it starts one.
+/// Text indented to that column or further belongs to the item.
+fn list_content_column(content: &str) -> Option<usize> {
+    let indent = indent_columns(content);
+    let trimmed = content.trim_start();
     if is_thematic_break(trimmed) {
-        return false;
+        return None;
     }
-    let after_bullet = trimmed
-        .strip_prefix(['-', '*', '+'])
-        .filter(|rest| rest.is_empty() || rest.starts_with([' ', '\t']));
-    if after_bullet.is_some() {
-        return true;
+    let marker_len = if trimmed.starts_with(['-', '*', '+']) {
+        1
+    } else {
+        let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
+        let ends_number = trimmed[digits..].starts_with(['.', ')']);
+        if !(1..=9).contains(&digits) || !ends_number {
+            return None;
+        }
+        digits + 1
+    };
+    let after = &trimmed[marker_len..];
+    if !(after.is_empty() || after.starts_with([' ', '\t'])) {
+        return None;
     }
-    let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
-    (1..=9).contains(&digits)
-        && trimmed[digits..]
-            .strip_prefix(['.', ')'])
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+    let padding = after
+        .chars()
+        .take_while(|c| matches!(c, ' ' | '\t'))
+        .count();
+    let padding = if after.trim().is_empty() || padding > MAX_MARKER_PADDING {
+        1
+    } else {
+        padding
+    };
+    Some(indent + marker_len + padding)
 }
 
 fn is_thematic_break(trimmed: &str) -> bool {
@@ -182,28 +255,29 @@ fn is_table_row(trimmed: &str) -> bool {
     trimmed.starts_with('|')
 }
 
-/// Whether `next` carries on the paragraph that the line before it is in.
+/// Whether `next` (a line's content after its quote markers) carries on the paragraph that the
+/// line before it is in.
 fn continues_paragraph(next: &str) -> bool {
     let trimmed = next.trim_start();
-    !is_blank(next)
-        && opens_fence(next).is_none()
-        && !is_list_marker(next)
+    !trimmed.is_empty()
+        && opens_fence(next, 0).is_none()
+        && list_content_column(next).is_none()
         && !is_atx_heading(trimmed)
         && !is_thematic_break(trimmed)
         && !is_setext_underline(trimmed)
         && !is_table_row(trimmed)
 }
 
-/// Whether `line` may take a hard break at its end: it is paragraph text that does not already
-/// end in one.
-fn ends_a_paragraph_line(line: &str) -> bool {
-    let trimmed = line.trim_start();
-    let trailing_backslashes = line.len() - line.trim_end_matches('\\').len();
+/// Whether `content` may take a hard break at its end: it is paragraph text that does not
+/// already end in one.
+fn ends_a_paragraph_line(content: &str) -> bool {
+    let trimmed = content.trim_start();
+    let trailing_backslashes = content.len() - content.trim_end_matches('\\').len();
     !is_atx_heading(trimmed)
         && !is_thematic_break(trimmed)
         && !is_setext_underline(trimmed)
         && !is_table_row(trimmed)
-        && !line.ends_with(HARD_BREAK)
+        && !content.ends_with(HARD_BREAK)
         && trailing_backslashes.is_multiple_of(2)
 }
 
@@ -317,6 +391,58 @@ mod tests {
         assert_eq!(
             kept("a\r\n```\r\nx\r\ny\r\n```\r\nb\r\nc"),
             "a\n```\nx\ny\n```\nb  \nc"
+        );
+    }
+
+    #[test]
+    fn a_fenced_code_block_inside_a_quote_is_untouched() {
+        assert_eq!(
+            kept("> before\n> more\n> ```\n> code a\n> code b\n> ```\n> after\n> more"),
+            "> before  \n> more\n> ```\n> code a\n> code b\n> ```\n> after  \n> more"
+        );
+        assert_eq!(
+            kept(">> ```\n>> code a\n>> code b\nplain\nnext"),
+            ">> ```\n>> code a\n>> code b\nplain  \nnext"
+        );
+    }
+
+    #[test]
+    fn a_quote_that_ends_ends_the_fence_inside_it() {
+        assert_eq!(
+            kept("> ```\n> code\n\nplain\ntext"),
+            "> ```\n> code\n\nplain  \ntext"
+        );
+    }
+
+    #[test]
+    fn an_indented_code_block_inside_a_quote_is_untouched() {
+        assert_eq!(
+            kept("> text\n>\n>     code a\n>     code b\n> after\n> more"),
+            "> text\n>\n>     code a\n>     code b\n> after  \n> more"
+        );
+    }
+
+    #[test]
+    fn an_indented_code_block_nested_in_a_list_item_is_untouched() {
+        assert_eq!(
+            kept("- item\n\n      code a\n      code b\n  after\n  more"),
+            "- item\n\n      code a\n      code b\n  after  \n  more"
+        );
+        assert_eq!(
+            kept("1. item\n\n       code a\n       code b"),
+            "1. item\n\n       code a\n       code b"
+        );
+        assert_eq!(
+            kept("- a\n  - b\n\n        code a\n        code b\n\n  para\n  more"),
+            "- a\n  - b\n\n        code a\n        code b\n\n  para  \n  more"
+        );
+    }
+
+    #[test]
+    fn a_fence_nested_in_a_list_item_is_untouched() {
+        assert_eq!(
+            kept("- item\n  ```\n  code a\n  code b\n  ```\n  after\n  more"),
+            "- item\n  ```\n  code a\n  code b\n  ```\n  after  \n  more"
         );
     }
 

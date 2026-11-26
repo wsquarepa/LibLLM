@@ -7,6 +7,7 @@ use adamantine_app::data_dir::{
     self, DEV_DEFAULT_DATA_DIR_ENV, DataDirError, OpenedDataDir, dev_build_refuses_default_data_dir,
 };
 use adamantine_app::data_dir_migration;
+use adamantine_app::data_dir_validation::{validate_before_lock, validate_data_dir};
 use adamantine_app::writer_lock::WriterLockError;
 use adamantine_config::ConfigError;
 use adamantine_core::config::Config;
@@ -29,12 +30,37 @@ pub struct Args {
     pub data: Option<PathBuf>,
 }
 
+/// The data directory to open and whether the user chose it with `--data`. An explicit directory
+/// is checked before and under the lock for being empty or recognisably ours, so the app never
+/// writes into a foreign directory; the platform default is exempt, as it is for the CLI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub dir: PathBuf,
+    pub explicit: bool,
+}
+
+impl Target {
+    pub fn explicit(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            explicit: true,
+        }
+    }
+
+    pub fn platform_default(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            explicit: false,
+        }
+    }
+}
+
 /// A start-up failure to show on the error screen.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Failure {
     pub message: String,
-    /// The directory to try again, for failures that waiting can fix (a held lock).
-    pub retry_dir: Option<PathBuf>,
+    /// What to try again, for failures that waiting can fix (a held lock).
+    pub retry: Option<Target>,
 }
 
 impl Failure {
@@ -42,7 +68,7 @@ impl Failure {
     pub fn fatal(message: String) -> Self {
         Self {
             message,
-            retry_dir: None,
+            retry: None,
         }
     }
 }
@@ -73,28 +99,42 @@ pub struct Launch {
     pub startup: Startup,
 }
 
-/// Takes the lock on `data_dir`. When another process holds it, first asks a running instance of
+/// Takes the lock on `target`. When another process holds it, first asks a running instance of
 /// the app to focus its window; only if none answers (the holder is a CLI writer, or a stale
 /// socket) is the held lock reported as a failure.
-pub fn acquire(data_dir: &Path) -> Startup {
-    match data_dir::open_data_dir(data_dir) {
-        Ok(directory) => Startup::Ready(Opened {
-            focus_requests: listen_for_focus_requests(directory.path()),
-            directory,
-        }),
+pub fn acquire(target: &Target) -> Startup {
+    if target.explicit
+        && let Err(error) = validate_before_lock(&target.dir, true)
+    {
+        return Startup::Failed(Failure::fatal(error.to_string()));
+    }
+    match data_dir::open_data_dir(&target.dir) {
+        Ok(directory) => {
+            // A competing writer may have been initialising the directory when the first check
+            // ran, so the full rules apply again now that the lock is ours.
+            if target.explicit
+                && let Err(error) = validate_data_dir(&target.dir, true)
+            {
+                return Startup::Failed(Failure::fatal(error.to_string()));
+            }
+            Startup::Ready(Opened {
+                focus_requests: listen_for_focus_requests(directory.path()),
+                directory,
+            })
+        }
         Err(error) => {
             if matches!(error, DataDirError::Lock(WriterLockError::Held { .. })) {
-                match single_instance::request_focus(data_dir) {
+                match single_instance::request_focus(&target.dir) {
                     Ok(()) => return Startup::FocusedRunningInstance,
                     Err(refusal) => {
                         tracing::info!(error = %refusal, "launch.focus_unavailable");
                     }
                 }
             }
-            let retry_dir = matches!(error, DataDirError::Lock(_)).then(|| data_dir.to_path_buf());
+            let retry = matches!(error, DataDirError::Lock(_)).then(|| target.clone());
             Startup::Failed(Failure {
                 message: error.to_string(),
-                retry_dir,
+                retry,
             })
         }
     }
@@ -114,7 +154,7 @@ fn dev_gate_failure() -> Failure {
              Start it with --data <directory>, or set {DEV_DEFAULT_DATA_DIR_ENV}=1 to use the default.",
             adamantine_config::default_data_dir().display()
         ),
-        retry_dir: None,
+        retry: None,
     }
 }
 
@@ -145,20 +185,26 @@ pub fn prepare(
     if dev_build_refuses_default_data_dir(channel, args.data.is_some(), dev_opt_in) {
         return Ok(failed_launch(dev_gate_failure()));
     }
-    match &args.data {
-        Some(dir) => adamantine_config::set_data_dir(dir.clone())?,
+    let target = match &args.data {
+        Some(dir) => {
+            // Checked before the config is read so a foreign directory's own `config.toml`
+            // is never parsed; `acquire` checks again under the lock.
+            if let Err(error) = validate_before_lock(dir, true) {
+                return Ok(failed_launch(Failure::fatal(error.to_string())));
+            }
+            adamantine_config::set_data_dir(dir.clone())?;
+            Target::explicit(dir.clone())
+        }
         None => {
             if let Err(error) = migrate_default_data_dir() {
-                return Ok(failed_launch(Failure {
-                    message: error.to_string(),
-                    retry_dir: None,
-                }));
+                return Ok(failed_launch(Failure::fatal(error.to_string())));
             }
+            Target::platform_default(adamantine_config::data_dir())
         }
-    }
+    };
     adamantine_config::ensure_dirs()?;
     let config = adamantine_config::load()?;
-    let startup = acquire(&adamantine_config::data_dir());
+    let startup = acquire(&target);
     Ok(Launch { config, startup })
 }
 
@@ -173,7 +219,7 @@ mod tests {
     use adamantine_app::data_dir::DataDirState;
     use adamantine_app::writer_lock::WriterLock;
 
-    use super::{Args, Startup, acquire, prepare};
+    use super::{Args, Startup, Target, acquire, prepare};
 
     #[test]
     fn a_developer_build_without_a_data_directory_is_refused_with_the_rule() {
@@ -189,7 +235,7 @@ mod tests {
             "{}",
             failure.message
         );
-        assert_eq!(failure.retry_dir, None);
+        assert_eq!(failure.retry, None);
     }
 
     #[test]
@@ -211,7 +257,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let holder = WriterLock::acquire(dir.path()).unwrap();
 
-        let Startup::Failed(failure) = acquire(dir.path()) else {
+        let Startup::Failed(failure) = acquire(&Target::explicit(dir.path())) else {
             panic!("a held directory was opened");
         };
         assert!(
@@ -219,22 +265,25 @@ mod tests {
                 .message
                 .contains(&format!("pid {}", std::process::id()))
         );
-        assert_eq!(failure.retry_dir.as_deref(), Some(dir.path()));
+        assert_eq!(failure.retry, Some(Target::explicit(dir.path())));
 
         drop(holder);
-        assert!(matches!(acquire(dir.path()), Startup::Ready(_)));
+        assert!(matches!(
+            acquire(&Target::explicit(dir.path())),
+            Startup::Ready(_)
+        ));
     }
 
     #[test]
     fn a_directory_held_by_a_running_app_is_handed_a_focus_request() {
         let dir = tempfile::tempdir().unwrap();
-        let Startup::Ready(mut running) = acquire(dir.path()) else {
+        let Startup::Ready(mut running) = acquire(&Target::explicit(dir.path())) else {
             panic!("the first launch did not open the directory");
         };
         let mut requests = running.focus_requests.take().unwrap();
 
         assert!(matches!(
-            acquire(dir.path()),
+            acquire(&Target::explicit(dir.path())),
             Startup::FocusedRunningInstance
         ));
 

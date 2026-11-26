@@ -2,7 +2,7 @@
 //! persisted state, and the connection to the application crate's backend probes.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use adamantine_app::data_dir::{
@@ -22,7 +22,7 @@ use gpui_component::resizable::{
 };
 use tokio::sync::mpsc;
 
-use crate::launch::{self, Failure, Opened, Startup};
+use crate::launch::{self, Failure, Opened, Startup, Target};
 use crate::panes::{ChatPane, InspectorPane, SidebarPane};
 use crate::screens::{
     ErrorScreen, FirstRunScreen, ScreenEvent, UnlockScreen, WRONG_PASSKEY_MESSAGE,
@@ -104,7 +104,7 @@ struct Session {
 pub struct AppView {
     screen: Screen,
     session: Session,
-    retry_dir: Option<PathBuf>,
+    retry: Option<Target>,
     backend: BackendState,
     settings: Settings,
     focus_handle: FocusHandle,
@@ -153,7 +153,7 @@ impl AppView {
         let mut view = Self {
             screen: Screen::Main,
             session: Session::default(),
-            retry_dir: None,
+            retry: None,
             backend: BackendState::default(),
             settings: Settings::new(config),
             focus_handle,
@@ -265,8 +265,8 @@ impl AppView {
     }
 
     fn show_failure(&mut self, failure: Failure, window: &mut Window, cx: &mut Context<Self>) {
-        let can_retry = failure.retry_dir.is_some();
-        self.retry_dir = failure.retry_dir;
+        let can_retry = failure.retry.is_some();
+        self.retry = failure.retry;
         let screen = cx.new(|_| ErrorScreen::new(failure.message, can_retry));
         self._screen_subscription = Some(cx.subscribe_in(
             &screen,
@@ -298,8 +298,8 @@ impl AppView {
 
     /// Tries to take the data directory again after a failure the user can wait out.
     fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(dir) = self.retry_dir.clone() {
-            let startup = launch::acquire(&dir);
+        if let Some(target) = self.retry.clone() {
+            let startup = launch::acquire(&target);
             self.start(startup, window, cx);
         }
     }

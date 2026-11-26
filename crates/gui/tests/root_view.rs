@@ -15,7 +15,7 @@ use adamantine_gui::app_view::{
     AppView, BackendState, ModelStatus, Screen, TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS,
     ToggleInspector, ToggleSidebar,
 };
-use adamantine_gui::launch::{self, Startup};
+use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, INSPECTOR_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::screens::{
     ERROR_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_SELECTOR, ScreenEvent,
@@ -46,7 +46,7 @@ fn isolated_data_dir() -> TempDir {
 fn plaintext_startup() -> Startup {
     let dir = adamantine_config::data_dir();
     set_up_plaintext(&dir).expect("plaintext database is created");
-    launch::acquire(&dir)
+    launch::acquire(&Target::explicit(&dir))
 }
 
 fn open_app(cx: &mut TestAppContext, config: Config) -> (WindowHandle<Root>, Entity<AppView>) {
@@ -451,11 +451,11 @@ fn is_idle(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
 fn encrypted_dir_startup() -> Startup {
     let dir = adamantine_config::data_dir();
     set_up_passkey(&dir, passkey(PASSKEY)).expect("encrypted database is created");
-    launch::acquire(&dir)
+    launch::acquire(&Target::explicit(&dir))
 }
 
 fn first_run_startup() -> Startup {
-    launch::acquire(&adamantine_config::data_dir())
+    launch::acquire(&Target::explicit(adamantine_config::data_dir()))
 }
 
 fn unlock_screen(
@@ -608,7 +608,7 @@ async fn the_open_view_holds_the_writer_lock(cx: &mut TestAppContext) {
 
 fn held_dir_startup(dir: &std::path::Path) -> (Startup, WriterLock) {
     let holder = WriterLock::acquire(dir).expect("the holder takes the lock");
-    (launch::acquire(dir), holder)
+    (launch::acquire(&Target::explicit(dir)), holder)
 }
 
 #[gpui::test]
@@ -676,11 +676,107 @@ async fn a_second_launch_focus_request_activates_the_window(cx: &mut TestAppCont
 
     let dir = adamantine_config::data_dir();
     assert!(matches!(
-        launch::acquire(&dir),
+        launch::acquire(&Target::explicit(&dir)),
         Startup::FocusedRunningInstance
     ));
 
     wait_until(&mut visual, |visual| {
         visual.update(|_, cx| cx.active_window()) == Some(window.into())
     });
+}
+
+/// Every entry under `dir` with its contents, to prove a refused directory was not touched.
+fn snapshot(
+    dir: &std::path::Path,
+) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
+    fn walk(
+        dir: &std::path::Path,
+        into: &mut std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
+    ) {
+        for entry in std::fs::read_dir(dir).expect("directory is readable") {
+            let path = entry.expect("entry is readable").path();
+            if path.is_dir() {
+                into.insert(path.clone(), None);
+                walk(&path, into);
+            } else {
+                let bytes = std::fs::read(&path).expect("file is readable");
+                into.insert(path, Some(bytes));
+            }
+        }
+    }
+    let mut entries = std::collections::BTreeMap::new();
+    walk(dir, &mut entries);
+    entries
+}
+
+fn error_message(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
+    view.read_with(visual, |view, cx| match view.screen() {
+        Screen::Error(screen) => screen.read(cx).message().to_owned(),
+        _ => panic!("the error screen is not showing"),
+    })
+}
+
+fn launch_with_data_flag(dir: &std::path::Path) -> launch::Launch {
+    let args = Args {
+        data: Some(dir.to_path_buf()),
+    };
+    launch::prepare(&args, "stable", None)
+        .expect("a foreign directory is refused on screen, not by error")
+}
+
+#[gpui::test]
+async fn a_foreign_non_empty_data_directory_is_refused_and_left_untouched(cx: &mut TestAppContext) {
+    let foreign = tempfile::tempdir().expect("temp dir");
+    std::fs::write(foreign.path().join("notes.txt"), "not ours").expect("file is writable");
+    std::fs::write(foreign.path().join("config.toml"), "this is = = not toml")
+        .expect("file is writable");
+    let before = snapshot(foreign.path());
+
+    let launched = launch_with_data_flag(foreign.path());
+    let (window, view) = open_app_with(cx, launched.config, launched.startup);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.simulate_resize(size(px(1000.), px(700.)));
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+
+    assert!(rendered(&mut visual, ERROR_SELECTOR).is_some());
+    let message = error_message(&view, &visual);
+    assert!(
+        message.contains("does not appear to be an Adamantine Chat data directory"),
+        "{message}"
+    );
+    assert!(view.read_with(&visual, |view, _| view.data_dir().is_none()));
+    assert_eq!(snapshot(foreign.path()), before);
+}
+
+#[gpui::test]
+async fn a_legacy_file_directory_is_refused_with_the_migration_instruction(
+    cx: &mut TestAppContext,
+) {
+    let legacy = tempfile::tempdir().expect("temp dir");
+    let sessions = legacy.path().join("sessions");
+    std::fs::create_dir(&sessions).expect("dir is creatable");
+    std::fs::write(sessions.join("one.json"), "{}").expect("file is writable");
+    std::fs::write(legacy.path().join(".salt"), [7u8; 16]).expect("file is writable");
+
+    let launched = launch_with_data_flag(legacy.path());
+    let (window, view) = open_app_with(cx, launched.config, launched.startup);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+
+    assert!(rendered(&mut visual, ERROR_SELECTOR).is_some());
+    let message = error_message(&view, &visual);
+    assert!(
+        message.contains(&legacy.path().display().to_string()),
+        "{message}"
+    );
+    assert!(message.contains("admc"), "{message}");
+    assert!(!message.contains("remove"), "{message}");
+    assert_eq!(
+        std::fs::read(legacy.path().join(".salt")).expect("salt remains"),
+        [7u8; 16]
+    );
+    assert!(!legacy.path().join("data.db").exists());
+    assert!(sessions.join("one.json").exists());
 }

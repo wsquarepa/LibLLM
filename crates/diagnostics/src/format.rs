@@ -21,6 +21,7 @@ const STRIP_PREFIXES: &[&str] = &[
     "adamantine_diagnostics::",
     "adamantine_backup::",
     "adamantine_cli::",
+    "adamantine_gui::",
 ];
 
 pub(super) struct FileLayer {
@@ -204,6 +205,11 @@ mod tests {
         ] {
             assert_eq!(format_level(&level).chars().count(), 5, "{level:?}");
         }
+    }
+
+    #[test]
+    fn target_strips_the_desktop_app_prefix() {
+        assert!(format_target("adamantine_gui::app_view").starts_with("app_view "));
     }
 
     #[test]

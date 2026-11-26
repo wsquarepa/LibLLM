@@ -5,6 +5,7 @@ mod appearance;
 mod auth;
 mod overrides;
 mod sections;
+mod unlock;
 mod window;
 
 pub use appearance::{AppearanceConfig, ThemeMode};
@@ -14,6 +15,7 @@ pub use sections::{
     BackupConfig, FileSummarizeMode, FilesConfig, GroupChatConfig, MAX_SUMMARIZATION_CONTEXT_SIZE,
     SummarizationConfig,
 };
+pub use unlock::UnlockConfig;
 pub use window::WindowConfig;
 
 use std::collections::HashMap;
@@ -58,6 +60,8 @@ pub struct Config {
     pub appearance: AppearanceConfig,
     #[serde(default)]
     pub window: WindowConfig,
+    #[serde(default, skip_serializing_if = "UnlockConfig::is_default")]
+    pub unlock: UnlockConfig,
 }
 
 const DEFAULT_API_URL: &str = "http://localhost:5001/v1";

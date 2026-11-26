@@ -309,6 +309,7 @@ pub fn apply_tabbed_config_fields(
         group_chat: existing.group_chat,
         appearance: existing.appearance,
         window: existing.window,
+        unlock: existing.unlock,
     };
 
     Ok(adamantine_config::save(&cfg)?)

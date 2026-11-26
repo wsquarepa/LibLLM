@@ -73,9 +73,9 @@ The `adamantine` desktop app reads the same variable. For an encrypted data dire
 
 ## Remembered Device
 
-The desktop app can store the derived key set (never the passkey) in the system credential store (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows) when "Remember on this device" is checked on the unlock screen. `admc` reads that entry when no passkey is given, so a directory remembered by the app opens without a prompt. `admc` never writes or removes the entry.
+The desktop app can store the derived key set (never the passkey) in the system credential store (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows) when "Remember on this device" is checked on the unlock screen. `admc` reads that entry when no passkey is given and `[unlock] remember_device` is `true` in the directory's `config.toml` (the app sets it; see [Configuration](configuration.md#unlock)), so a directory remembered by the app opens without a prompt. With the setting off, `admc` never touches the credential store. `admc` never writes or removes the entry.
 
-An entry that no longer matches the directory or its salt, or a credential store that cannot be reached, is reported on stderr as `Warning: Remembered device not used: ...` and the next source is tried. On Linux any program the user runs can read the entry from the keyring.
+An entry that is missing, no longer matches the directory or its salt, or a credential store that cannot be reached, is reported on stderr as `Warning: Remembered device not used: ...` and the next source is tried. On Linux any program the user runs can read the entry from the keyring.
 
 ## One-Off And Persistent Messages
 

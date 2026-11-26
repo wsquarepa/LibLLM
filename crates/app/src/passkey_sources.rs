@@ -1,5 +1,5 @@
 //! Where the keys to an encrypted directory can come from without the user typing a passkey, in
-//! the order to try them: the remembered device, then the askpass program.
+//! the order to try them: the remembered device (when enabled), then the askpass program.
 //!
 //! Callers ask [`key_sources`] instead of deciding the order themselves, so a new source is
 //! added in one place.
@@ -18,9 +18,8 @@ use crate::unlock::KeySet;
 
 #[derive(Clone, Debug)]
 pub enum KeySource {
-    /// The key set remembered in the credential store. Whether an entry exists is only known by
-    /// asking the store, which can be slow, so it is asked when the source is tried: no entry
-    /// means the source has nothing to offer, which is not an error.
+    /// The key set remembered in the credential store. Only present when the user enabled the
+    /// remembered device for the directory, so a missing entry is a stale one.
     RememberedDevice {
         store: Arc<dyn CredentialStore>,
     },
@@ -68,13 +67,17 @@ impl fmt::Display for AutomaticUnlockFailure {
 impl std::error::Error for AutomaticUnlockFailure {}
 
 /// The sources to try when no passkey was given, best first. `remembered` is the credential
-/// store holding the remembered device, if the caller has one; `askpass` is the program named by
-/// the environment, read once at start-up.
+/// store holding the remembered device, if the caller has one, and is only used when
+/// `remember_enabled` (`[unlock] remember_device` in the config): with it off the store is never
+/// touched. `askpass` is the program named by the environment, read once at start-up.
 pub fn key_sources(
     remembered: Option<Arc<dyn CredentialStore>>,
+    remember_enabled: bool,
     askpass: Option<&Path>,
 ) -> Vec<KeySource> {
-    let remembered = remembered.map(|store| KeySource::RememberedDevice { store });
+    let remembered = remembered
+        .filter(|_| remember_enabled)
+        .map(|store| KeySource::RememberedDevice { store });
     let askpass = askpass.map(|program| KeySource::Askpass {
         program: program.to_path_buf(),
     });
@@ -91,20 +94,18 @@ impl KeySource {
         }
     }
 
-    /// Tries to open `path` with this source. `Ok(None)` when the source has nothing to offer.
-    fn unlock(&self, path: &Path) -> Result<Option<(Database, KeySet)>, AutomaticUnlockError> {
+    /// Tries to open `path` with this source.
+    fn unlock(&self, path: &Path) -> Result<(Database, KeySet), AutomaticUnlockError> {
         match self {
             Self::RememberedDevice { store } => {
                 Ok(remembered_device::unlock(store.as_ref(), path)?)
             }
             Self::Askpass { program } => {
                 let passkey = askpass::run_askpass(program, askpass::PASSKEY_PROMPT)?;
-                data_dir::unlock(path, passkey)
-                    .map(Some)
-                    .map_err(|error| match error {
-                        UnlockError::WrongPasskey => AutomaticUnlockError::WrongPasskey,
-                        other => AutomaticUnlockError::Unlock(other),
-                    })
+                data_dir::unlock(path, passkey).map_err(|error| match error {
+                    UnlockError::WrongPasskey => AutomaticUnlockError::WrongPasskey,
+                    other => AutomaticUnlockError::Unlock(other),
+                })
             }
         }
     }
@@ -127,26 +128,36 @@ pub fn obtain_passkey(
     outcome
 }
 
-/// Unlocks the encrypted directory `path` with the first source that works. `None` when no
-/// source had anything to offer (none configured, or the remembered device has no entry), so the
-/// caller shows its own prompt. When a later source works, the earlier failures are logged
-/// because nothing else shows them. Slow (Argon2) and blocking, so call it off the UI thread.
+/// An encrypted directory opened by a source, and the sources tried before it that failed.
+pub struct AutomaticUnlock {
+    pub database: Database,
+    pub keys: KeySet,
+    /// Why earlier sources were not used, for the caller to show: nothing else would.
+    pub skipped: Vec<AutomaticUnlockError>,
+}
+
+/// Unlocks the encrypted directory `path` with the first source that works. `None` when there
+/// are no sources, so the caller shows its own prompt. Slow (Argon2) and blocking, so call it off
+/// the UI thread.
 pub fn unlock_automatically(
     path: &Path,
     sources: &[KeySource],
-) -> Option<Result<(Database, KeySet), AutomaticUnlockFailure>> {
+) -> Option<Result<AutomaticUnlock, AutomaticUnlockFailure>> {
+    if sources.is_empty() {
+        return None;
+    }
     let mut failures = Vec::new();
     for source in sources {
         match source.unlock(path) {
-            Ok(Some(unlocked)) => {
-                for failure in &failures {
-                    tracing::warn!(error = %failure, "passkey_sources.skipped");
-                }
-                return Some(Ok(unlocked));
+            Ok((database, keys)) => {
+                return Some(Ok(AutomaticUnlock {
+                    database,
+                    keys,
+                    skipped: failures,
+                }));
             }
-            Ok(None) => {}
             Err(error) => failures.push(error),
         }
     }
-    (!failures.is_empty()).then(|| Err(AutomaticUnlockFailure(failures)))
+    Some(Err(AutomaticUnlockFailure(failures)))
 }

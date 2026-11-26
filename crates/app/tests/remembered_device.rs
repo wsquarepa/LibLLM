@@ -7,12 +7,13 @@
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use adamantine_app::data_dir::{read_salt, set_up_passkey};
 use adamantine_app::passkey_sources::{AutomaticUnlockError, key_sources, unlock_automatically};
 use adamantine_app::remembered_device::{
-    CredentialStore, InMemoryCredentialStore, RememberedDeviceError, account, forget, recall,
-    remember, unlock,
+    CredentialStore, CredentialStoreError, InMemoryCredentialStore, RememberedDeviceError, account,
+    forget, recall, remember, set_enabled, unlock,
 };
 use adamantine_app::unlock::KeySet;
 use sha2::{Digest, Sha256};
@@ -63,9 +64,7 @@ fn a_remembered_entry_unlocks_the_directory_without_a_passkey() {
     let store = InMemoryCredentialStore::new();
     remembered(&store, &directory);
 
-    let (_database, keys) = unlock(&store, directory.path())
-        .unwrap()
-        .expect("an entry exists");
+    let (_database, keys) = unlock(&store, directory.path()).unwrap();
 
     assert_eq!(
         keys.to_bytes().as_slice(),
@@ -74,13 +73,96 @@ fn a_remembered_entry_unlocks_the_directory_without_a_passkey() {
 }
 
 #[test]
-fn a_directory_nobody_remembered_has_nothing_to_offer() {
+fn an_enabled_device_with_no_entry_is_stale() {
     let directory = encrypted_dir(PASSKEY);
     let store = InMemoryCredentialStore::new();
 
-    assert!(unlock(&store, directory.path()).unwrap().is_none());
+    assert_eq!(
+        stale_reason(unlock_error(&store, &directory)),
+        "no remembered entry found"
+    );
     let store: Arc<dyn CredentialStore> = Arc::new(store);
-    assert!(unlock_automatically(directory.path(), &key_sources(Some(store), None)).is_none());
+    let Some(Err(failure)) =
+        unlock_automatically(directory.path(), &key_sources(Some(store), true, None))
+    else {
+        panic!("a missing entry unlocked the directory");
+    };
+    assert_eq!(
+        failure.to_string(),
+        "Remembered device not used: no remembered entry found"
+    );
+}
+
+/// Fails the test on any use, and counts the uses a caller would make.
+#[derive(Debug, Default)]
+struct UntouchableStore {
+    calls: AtomicUsize,
+}
+
+impl CredentialStore for UntouchableStore {
+    fn get(&self, _: &str) -> Result<Option<Zeroizing<Vec<u8>>>, CredentialStoreError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        panic!("the credential store was read although remembering is disabled");
+    }
+
+    fn set(&self, _: &str, _: &[u8]) -> Result<(), CredentialStoreError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        panic!("the credential store was written although remembering is disabled");
+    }
+
+    fn delete(&self, _: &str) -> Result<(), CredentialStoreError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        panic!("the credential store was modified although remembering is disabled");
+    }
+}
+
+#[test]
+fn a_disabled_remembered_device_never_touches_the_store() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = Arc::new(UntouchableStore::default());
+    let shared: Arc<dyn CredentialStore> = store.clone();
+
+    let sources = key_sources(Some(shared), false, None);
+
+    assert!(sources.is_empty());
+    assert!(unlock_automatically(directory.path(), &sources).is_none());
+    assert_eq!(store.calls.load(Ordering::SeqCst), 0);
+}
+
+fn isolated_config_dir() -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    adamantine_config::set_data_dir(dir.path().to_path_buf()).unwrap();
+    dir
+}
+
+#[test]
+fn enabling_records_the_opt_in_and_keeps_the_rest_of_the_file() {
+    let dir = isolated_config_dir();
+    fs::write(
+        dir.path().join("config.toml"),
+        "api_url = \"http://hand-edited.test/v1\"\n",
+    )
+    .unwrap();
+    assert!(!adamantine_config::load().unwrap().unlock.remember_device);
+
+    set_enabled(true).unwrap();
+    let config = adamantine_config::load().unwrap();
+    assert!(config.unlock.remember_device);
+    assert_eq!(config.api_url(), "http://hand-edited.test/v1");
+
+    set_enabled(false).unwrap();
+    assert!(!adamantine_config::load().unwrap().unlock.remember_device);
+}
+
+#[test]
+fn enabling_does_not_overwrite_a_config_file_that_cannot_be_read() {
+    let dir = isolated_config_dir();
+    let path = dir.path().join("config.toml");
+    fs::write(&path, "api_url = [broken").unwrap();
+
+    assert!(set_enabled(true).is_err());
+
+    assert_eq!(fs::read_to_string(&path).unwrap(), "api_url = [broken");
 }
 
 #[test]
@@ -242,7 +324,7 @@ fn remembering_again_replaces_a_stale_entry() {
 
     remembered(&store, &directory);
 
-    assert!(unlock(&store, directory.path()).unwrap().is_some());
+    assert!(unlock(&store, directory.path()).is_ok());
 }
 
 #[test]
@@ -274,7 +356,7 @@ fn a_failing_remembered_device_is_reported_by_the_automatic_unlock() {
     let store: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::unavailable("locked"));
 
     let Some(Err(failure)) =
-        unlock_automatically(directory.path(), &key_sources(Some(store), None))
+        unlock_automatically(directory.path(), &key_sources(Some(store), true, None))
     else {
         panic!("an unavailable store unlocked the directory");
     };

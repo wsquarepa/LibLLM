@@ -85,6 +85,7 @@ The automated tests use an in-memory store, so the real backends are only checke
 
 For every backend below:
 
+- [ ] Opt-in: before remembering, a fresh directory shows no credential-store note at all (even with no Secret Service running); after remembering, `config.toml` holds `[unlock] remember_device = true`, and after forgetting it holds `false`.
 - [ ] Remember: unlock with "Remember on this device" checked. The entry appears in the store's own viewer (service `dev.wsquarepa.Adamantine`, the account is a 64-character hex string).
 - [ ] Relaunch: the app opens straight into the layout with no passkey prompt, and `admc --data <dir> search x` (no `--passkey`) also runs without asking.
 - [ ] Forget: dispatch "Forget this device" (the action; the settings button arrives with the settings view), see the confirmation, and relaunch: the unlock screen asks for the passkey and the entry is gone from the store's viewer.

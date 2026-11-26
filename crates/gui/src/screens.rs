@@ -219,14 +219,6 @@ impl UnlockScreen {
         cx.notify();
     }
 
-    /// Leaves the busy state without a message, for sources that had nothing to offer.
-    pub fn end_automatic_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.busy = false;
-        self.waiting_on_source = false;
-        self.passkey.update(cx, |state, cx| state.focus(window, cx));
-        cx.notify();
-    }
-
     /// Hands over the typed passkey, clears the field and enters the busy state.
     pub fn take_passkey(
         &mut self,

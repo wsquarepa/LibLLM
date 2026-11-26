@@ -59,9 +59,10 @@ pub(crate) fn askpass_configured() -> bool {
 /// Asks for a passkey nobody supplied: the askpass program when one is set, else the terminal.
 /// An askpass failure is an error; it never falls back to the terminal prompt.
 pub(crate) fn read_passkey(kind: PasskeyKind) -> Result<Zeroizing<String>> {
-    if let Some(outcome) =
-        obtain_passkey(&key_sources(None, askpass_program()), kind.askpass_prompt())
-    {
+    if let Some(outcome) = obtain_passkey(
+        &key_sources(None, false, askpass_program()),
+        kind.askpass_prompt(),
+    ) {
         return outcome.with_context(|| {
             format!(
                 "failed to get the {} from the program named by {}",
@@ -80,20 +81,26 @@ pub(crate) fn read_passkey(kind: PasskeyKind) -> Result<Zeroizing<String>> {
     )?))
 }
 
-/// The key set remembered for the encrypted directory `data_dir`, when one was and it opens the
-/// database. The CLI only reads the remembered device. An entry that does not fit, or a store
-/// that cannot be reached, is reported on stderr and the next source is tried.
-fn remembered_keys(data_dir: &Path) -> Option<KeySet> {
-    if !matches!(classify(data_dir), Ok(DataDirState::Encrypted)) {
-        return None;
+/// The key set remembered for the encrypted directory `data_dir`, when the user enabled the
+/// remembered device for it (`[unlock] remember_device` in config.toml). Without that opt-in the
+/// credential store is never touched. The CLI only reads the remembered device. An entry that
+/// does not fit or is missing, or a store that cannot be reached, is reported on stderr and the
+/// next source is tried. Errors when config.toml cannot be loaded.
+fn remembered_keys(data_dir: &Path) -> Result<Option<KeySet>> {
+    if !matches!(classify(data_dir), Ok(DataDirState::Encrypted))
+        || !adamantine_config::load()?.unlock.remember_device
+    {
+        return Ok(None);
     }
-    match remembered_device::unlock(&OsCredentialStore, data_dir) {
-        Ok(unlocked) => unlocked.map(|(_database, keys)| keys),
-        Err(error) => {
-            eprintln!("Warning: {error}");
-            None
-        }
-    }
+    Ok(
+        match remembered_device::unlock(&OsCredentialStore, data_dir) {
+            Ok((_database, keys)) => Some(keys),
+            Err(error) => {
+                eprintln!("Warning: {error}");
+                None
+            }
+        },
+    )
 }
 
 fn derive_keys(data_dir: &Path, passkey: Zeroizing<String>) -> Result<KeySet> {
@@ -104,7 +111,7 @@ fn derive_keys(data_dir: &Path, passkey: Zeroizing<String>) -> Result<KeySet> {
 /// The keys from a source that needs no typing: the remembered device, then the askpass
 /// program. `None` when neither is available. Errors when askpass fails or derivation fails.
 pub(crate) fn automatic_keys(data_dir: &Path) -> Result<Option<KeySet>> {
-    if let Some(keys) = remembered_keys(data_dir) {
+    if let Some(keys) = remembered_keys(data_dir)? {
         return Ok(Some(keys));
     }
     if !askpass_configured() {
@@ -122,7 +129,7 @@ pub(crate) fn resolve_derived_key(
 ) -> Result<KeySet> {
     let passkey = match passkey {
         Some(passkey) => passkey,
-        None => match remembered_keys(data_dir) {
+        None => match remembered_keys(data_dir)? {
             Some(keys) => return Ok(keys),
             None => read_passkey(PasskeyKind::Current)?,
         },

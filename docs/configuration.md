@@ -219,6 +219,15 @@ inspector_collapsed = false
 # last_session = "..."  # id of the session open when the app last ran; reopened on launch
 ```
 
+## Unlock
+
+```toml
+[unlock]
+remember_device = false   # true while this directory has a remembered device
+```
+
+The desktop app sets `remember_device` to `true` after "Remember on this device" stores the key set in the system credential store, and back to `false` when you forget the device. The credential store is only consulted while it is `true`; with `false` neither `adamantine` nor `admc` touches it. Do not set it by hand: with no entry in the store, a `true` value shows "Remembered device not used: no remembered entry found".
+
 ## Macros
 
 ```toml

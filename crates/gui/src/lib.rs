@@ -8,6 +8,7 @@ pub mod device_notice;
 pub mod form;
 pub mod inspector;
 pub mod launch;
+pub mod notice_bar;
 pub mod panes;
 pub mod screens;
 pub mod settings;

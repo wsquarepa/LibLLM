@@ -159,19 +159,20 @@ fn encrypted_dir() -> tempfile::TempDir {
 }
 
 fn unlock_with(program: &Path, data: &Path) -> Option<Result<(), AutomaticUnlockFailure>> {
-    unlock_automatically(data, &key_sources(None, Some(program))).map(|result| result.map(|_| ()))
+    unlock_automatically(data, &key_sources(None, false, Some(program)))
+        .map(|result| result.map(|_| ()))
 }
 
 #[test]
 fn without_an_askpass_program_there_are_no_sources() {
-    assert!(key_sources(None, None).is_empty());
+    assert!(key_sources(None, false, None).is_empty());
     let data = encrypted_dir();
     assert!(unlock_automatically(data.path(), &[]).is_none());
 }
 
 #[test]
 fn the_askpass_program_is_the_source() {
-    let sources = key_sources(None, Some(Path::new("/bin/pw")));
+    let sources = key_sources(None, false, Some(Path::new("/bin/pw")));
     assert!(
         matches!(sources.as_slice(), [KeySource::Askpass { program }] if program == Path::new("/bin/pw")),
         "{sources:?}"
@@ -231,7 +232,7 @@ fn a_remembered_device_unlocks_before_askpass_is_run() {
     let tools = tempfile::tempdir().unwrap();
     let ran = tools.path().join("ran");
     let program = askpass_printing(tools.path(), &format!("touch '{}'\nexit 1", ran.display()));
-    let sources = key_sources(Some(remembering_store(data.path())), Some(&program));
+    let sources = key_sources(Some(remembering_store(data.path())), true, Some(&program));
 
     assert!(matches!(
         unlock_automatically(data.path(), &sources),
@@ -253,7 +254,7 @@ fn an_unavailable_credential_store_does_not_block_askpass() {
     let store: Arc<dyn CredentialStore> =
         Arc::new(InMemoryCredentialStore::unavailable("no Secret Service"));
 
-    let sources = key_sources(Some(Arc::clone(&store)), Some(&program));
+    let sources = key_sources(Some(Arc::clone(&store)), true, Some(&program));
     assert!(matches!(
         unlock_automatically(data.path(), &sources),
         Some(Ok(_))
@@ -261,7 +262,7 @@ fn an_unavailable_credential_store_does_not_block_askpass() {
 
     let failing = askpass_printing(tools.path(), "exit 1");
     let Some(Err(failure)) =
-        unlock_automatically(data.path(), &key_sources(Some(store), Some(&failing)))
+        unlock_automatically(data.path(), &key_sources(Some(store), true, Some(&failing)))
     else {
         panic!("nothing unlocked the directory");
     };
@@ -281,7 +282,7 @@ fn a_stale_entry_is_skipped_for_askpass() {
     std::fs::write(data.path().join(".salt"), [9u8; 16]).unwrap();
 
     let Some(Err(failure)) =
-        unlock_automatically(data.path(), &key_sources(Some(store), Some(&program)))
+        unlock_automatically(data.path(), &key_sources(Some(store), true, Some(&program)))
     else {
         panic!("a re-salted directory still unlocked");
     };
@@ -292,4 +293,29 @@ fn a_stale_entry_is_skipped_for_askpass() {
             .starts_with("Remembered device not used: "),
         "{failure}"
     );
+}
+#[test]
+fn a_stale_entry_is_reported_as_skipped_when_askpass_then_unlocks() {
+    let _guard = serialized();
+    let data = encrypted_dir();
+    let tools = tempfile::tempdir().unwrap();
+    let program = askpass_printing(tools.path(), &format!("echo '{PASSKEY}'"));
+    let store: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+    let account = adamantine_app::remembered_device::account(data.path()).unwrap();
+    store.set(&account, &[2]).unwrap();
+
+    let sources = key_sources(Some(store), true, Some(&program));
+    let Some(Ok(unlocked)) = unlock_automatically(data.path(), &sources) else {
+        panic!("askpass did not unlock the directory");
+    };
+
+    let [skipped] = unlocked.skipped.as_slice() else {
+        panic!("expected one skipped source, got {:?}", unlocked.skipped);
+    };
+    let message = skipped.to_string();
+    assert!(
+        message.starts_with("Remembered device not used: "),
+        "{message}"
+    );
+    assert!(message.contains("unknown format version (2)"), "{message}");
 }

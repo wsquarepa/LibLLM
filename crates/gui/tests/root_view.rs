@@ -25,7 +25,9 @@ use adamantine_gui::app_view::{
     TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS, ToggleInspector, ToggleSidebar, UpdateStatus,
     set_askpass_program, set_credential_store,
 };
-use adamantine_gui::device_notice::NOTICE_SELECTOR as DEVICE_NOTICE_SELECTOR;
+use adamantine_gui::device_notice::{
+    DISMISS_SELECTOR as DEVICE_DISMISS_SELECTOR, NOTICE_SELECTOR as DEVICE_NOTICE_SELECTOR,
+};
 use adamantine_gui::inspector::SamplingField;
 use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, INSPECTOR_SELECTOR, SIDEBAR_SELECTOR};
@@ -2123,8 +2125,25 @@ fn in_memory_store() -> Arc<InMemoryCredentialStore> {
     Arc::new(InMemoryCredentialStore::new())
 }
 
+/// A config whose directory has a remembered device, which is when the credential store is used.
+fn remembering_config() -> Config {
+    let mut config = Config::default();
+    config.unlock.remember_device = true;
+    config
+}
+
 fn open_with_store(
     cx: &mut TestAppContext,
+    startup: Startup,
+    store: &Arc<InMemoryCredentialStore>,
+    askpass: Option<PathBuf>,
+) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
+    open_with_config(cx, Config::default(), startup, store, askpass)
+}
+
+fn open_with_config(
+    cx: &mut TestAppContext,
+    config: Config,
     startup: Startup,
     store: &Arc<InMemoryCredentialStore>,
     askpass: Option<PathBuf>,
@@ -2132,7 +2151,7 @@ fn open_with_store(
     let store: Arc<dyn CredentialStore> = store.clone();
     let (window, view) = open_app_configured(
         cx,
-        Config::default(),
+        config,
         startup,
         dev_update_check(),
         askpass,
@@ -2149,7 +2168,7 @@ fn relaunch_with_store(
     store: &Arc<InMemoryCredentialStore>,
 ) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
     let startup = launch::acquire(&Target::explicit(adamantine_config::data_dir()));
-    open_with_store(cx, startup, store, None)
+    open_with_config(cx, saved_config(), startup, store, None)
 }
 
 fn remembered_account() -> String {
@@ -2225,6 +2244,10 @@ async fn remembering_on_unlock_lets_the_next_launch_open_straight_into_the_layou
     wait_until(&mut visual, |visual| is_idle(&view, visual));
     unlock_remembering(&view, &mut visual);
     assert!(remembered_entry_exists(&store));
+    assert!(
+        saved_config().unlock.remember_device,
+        "the opt-in is recorded"
+    );
     close_app(window, view, visual, cx);
 
     let (_window, view, mut visual) = relaunch_with_store(cx, &store);
@@ -2273,7 +2296,8 @@ async fn a_stale_entry_shows_its_reason_on_the_unlock_screen_and_typing_still_wo
     store
         .set(&remembered_account(), &[2])
         .expect("the entry is written");
-    let (_window, view, mut visual) = open_with_store(cx, startup, &store, None);
+    let (_window, view, mut visual) =
+        open_with_config(cx, remembering_config(), startup, &store, None);
 
     wait_until(&mut visual, |visual| is_idle(&view, visual));
 
@@ -2299,7 +2323,13 @@ async fn an_unavailable_credential_store_is_reported_and_typing_still_works(
     let _data_dir = isolated_data_dir();
     let store: Arc<InMemoryCredentialStore> =
         Arc::new(InMemoryCredentialStore::unavailable("no Secret Service"));
-    let (_window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+    let (_window, view, mut visual) = open_with_config(
+        cx,
+        remembering_config(),
+        encrypted_dir_startup(),
+        &store,
+        None,
+    );
 
     wait_until(&mut visual, |visual| is_idle(&view, visual));
 
@@ -2333,6 +2363,10 @@ async fn forgetting_this_device_deletes_the_entry_and_the_next_launch_asks_for_t
     assert!(notice.text.contains("forgotten"), "{}", notice.text);
     assert!(rendered(&mut visual, DEVICE_NOTICE_SELECTOR).is_some());
     assert!(!remembered_entry_exists(&store));
+    assert!(
+        !saved_config().unlock.remember_device,
+        "the opt-in is withdrawn"
+    );
     close_app(window, view, visual, cx);
 
     let (_window, view, mut visual) = relaunch_with_store(cx, &store);
@@ -2359,6 +2393,27 @@ async fn a_remembered_device_that_cannot_be_saved_says_so_after_unlocking(cx: &m
     assert!(notice.failed);
     assert!(notice.text.contains("keychain locked"), "{}", notice.text);
     assert!(rendered(&mut visual, DEVICE_NOTICE_SELECTOR).is_some());
+    assert!(
+        !saved_config().unlock.remember_device,
+        "nothing was remembered"
+    );
+}
+
+#[gpui::test]
+async fn a_directory_that_never_opted_in_never_consults_the_credential_store(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let store: Arc<InMemoryCredentialStore> =
+        Arc::new(InMemoryCredentialStore::unavailable("no Secret Service"));
+    let (_window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+
+    assert!(rendered(&mut visual, UNLOCK_SELECTOR).is_some());
+    assert_eq!(unlock_error(&view, &visual), None);
+    assert_eq!(rendered(&mut visual, DEVICE_NOTICE_SELECTOR), None);
+    assert!(!showing_layout(&view, &visual));
 }
 
 /// An askpass program that waits for `release` to exist, then runs the shell `after`.
@@ -2436,4 +2491,48 @@ async fn a_hung_askpass_that_answers_after_the_user_typed_instead_does_not_unloc
     cx: &mut TestAppContext,
 ) {
     type_instead_of_a_hung_askpass(&format!("echo '{PASSKEY}'"), cx).await;
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_stale_entry_is_reported_in_the_layout_when_askpass_unlocks_anyway(
+    cx: &mut TestAppContext,
+) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _data_dir = isolated_data_dir();
+    let tools = tempfile::tempdir().expect("askpass dir");
+    let program = tools.path().join("askpass");
+    std::fs::write(&program, format!("#!/bin/sh\necho '{PASSKEY}'\n")).expect("script written");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+        .expect("script is executable");
+    let store = in_memory_store();
+    let startup = encrypted_dir_startup();
+    store
+        .set(&remembered_account(), &[2])
+        .expect("the entry is written");
+    let (_window, view, mut visual) =
+        open_with_config(cx, remembering_config(), startup, &store, Some(program));
+
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+
+    let notice = view
+        .read_with(&visual, |view, _| view.device_notice().cloned())
+        .expect("the skipped source is explained");
+    assert!(
+        notice.text.starts_with("Remembered device not used: "),
+        "{}",
+        notice.text
+    );
+    assert!(
+        notice.text.contains("unknown format version (2)"),
+        "{}",
+        notice.text
+    );
+    assert!(rendered(&mut visual, DEVICE_NOTICE_SELECTOR).is_some());
+
+    click(&mut visual, DEVICE_DISMISS_SELECTOR);
+
+    assert_eq!(rendered(&mut visual, DEVICE_NOTICE_SELECTOR), None);
+    assert!(view.read_with(&visual, |view, _| view.device_notice().is_none()));
 }

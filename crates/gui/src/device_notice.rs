@@ -1,11 +1,11 @@
 //! The slim bar that reports what happened to the remembered device: a failed attempt to
 //! remember it, or the confirmation that it was forgotten.
 
-use gpui::{Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div};
+use gpui::{Context, InteractiveElement as _, IntoElement};
 use gpui_component::button::Button;
-use gpui_component::{ActiveTheme as _, h_flex};
 
 use crate::app_view::AppView;
+use crate::notice_bar::{self, Tone};
 
 /// Names the bar's root and its dismiss button so headless tests can find where they were laid
 /// out. A no-op outside GPUI's test support.
@@ -36,25 +36,14 @@ impl DeviceNotice {
 }
 
 pub fn render(notice: &DeviceNotice, cx: &mut Context<AppView>) -> impl IntoElement {
-    let (background, foreground) = if notice.failed {
-        (cx.theme().danger, cx.theme().danger_foreground)
+    let dismiss = Button::new("device-notice-dismiss")
+        .debug_selector(|| DISMISS_SELECTOR.to_owned())
+        .label("Dismiss")
+        .on_click(cx.listener(|view, _, _, cx| view.dismiss_device_notice(cx)));
+    let tone = if notice.failed {
+        Tone::Warning
     } else {
-        (cx.theme().accent, cx.theme().accent_foreground)
+        Tone::Info
     };
-    h_flex()
-        .debug_selector(|| NOTICE_SELECTOR.to_owned())
-        .w_full()
-        .gap_3()
-        .px_4()
-        .py_2()
-        .items_center()
-        .bg(background)
-        .text_color(foreground)
-        .child(div().flex_1().child(notice.text.clone()))
-        .child(
-            Button::new("device-notice-dismiss")
-                .debug_selector(|| DISMISS_SELECTOR.to_owned())
-                .label("Dismiss")
-                .on_click(cx.listener(|view, _, _, cx| view.dismiss_device_notice(cx))),
-        )
+    notice_bar::bar(NOTICE_SELECTOR, tone, notice.text.clone(), [dismiss], cx)
 }

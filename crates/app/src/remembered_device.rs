@@ -25,6 +25,7 @@ use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use adamantine_config::ConfigError;
 use adamantine_core::crypto::{CryptoError, KEY_SET_BYTES, KeySet, SALT_LEN};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -233,24 +234,38 @@ pub fn remember_directory(
     remember(store, path, &salt_of(path)?, keys)
 }
 
-/// Opens the encrypted directory `path` with the remembered key set, with no Argon2. `None` when
-/// nothing was remembered. Blocks on the credential store, so call it off the UI thread.
+/// Opens the encrypted directory `path` with the remembered key set, with no Argon2. Call it only
+/// for a directory the user chose to remember (see [`set_enabled`]); an entry that is missing
+/// then is as stale as one that does not fit. Blocks on the credential store, so call it off the
+/// UI thread.
 ///
-/// A key set that decodes but does not open the database is [`RememberedDeviceError::Stale`].
+/// Errors with [`RememberedDeviceError::Stale`] for a missing entry, one bound to another path
+/// or salt, and keys that decode but do not open the database.
 pub fn unlock(
     store: &dyn CredentialStore,
     path: &Path,
-) -> Result<Option<(Database, KeySet)>, RememberedDeviceError> {
+) -> Result<(Database, KeySet), RememberedDeviceError> {
     let Some(keys) = recall(store, path, &salt_of(path)?)? else {
-        return Ok(None);
+        return Err(stale("no remembered entry found"));
     };
     match data_dir::unlock_with_keys(path, keys) {
-        Ok(unlocked) => Ok(Some(unlocked)),
+        Ok(unlocked) => Ok(unlocked),
         Err(UnlockError::WrongPasskey) => {
             Err(stale("the remembered keys do not open this database"))
         }
         Err(error) => Err(RememberedDeviceError::Unlock(error)),
     }
+}
+
+/// Records in `config.toml` (`[unlock] remember_device`) whether this directory has a remembered
+/// device, which is what makes the credential store get consulted at all. Re-reads the file and
+/// replaces only that section, so edits made elsewhere survive. Resolves the data directory on the
+/// calling thread, so call it from the thread that set it, after the session is open. Errors when
+/// the file cannot be loaded or written, without touching it.
+pub fn set_enabled(enabled: bool) -> Result<(), ConfigError> {
+    let mut config = adamantine_config::load()?;
+    config.unlock.remember_device = enabled;
+    adamantine_config::save(&config)
 }
 
 fn os_error(operation: &str, error: &keyring::Error) -> CredentialStoreError {

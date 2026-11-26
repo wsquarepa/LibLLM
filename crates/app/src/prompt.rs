@@ -65,7 +65,11 @@ pub fn build_effective_system_prompt(session: &Session, db: Option<&Database>) -
 
     let mut result = parts.join("\n\n");
     if is_character {
-        let char_name = session.character.as_deref().unwrap_or("");
+        let char_name = session
+            .character
+            .as_deref()
+            .map(|stored| character_display_name(stored, db))
+            .unwrap_or_default();
         let user_name = persona
             .as_ref()
             .and_then(|p| {
@@ -76,10 +80,18 @@ pub fn build_effective_system_prompt(session: &Session, db: Option<&Database>) -
                 }
             })
             .unwrap_or("User");
-        result = apply_template_vars(&result, char_name, user_name);
+        result = apply_template_vars(&result, &char_name, user_name);
     }
 
     Some(result)
+}
+
+/// The name on the card stored under `character`. A stored session keeps the card's slug there,
+/// while a session just built from a card keeps its name, so a value that is no card's slug is
+/// already the name.
+fn character_display_name(character: &str, db: Option<&Database>) -> String {
+    db.and_then(|db| db.load_character(character).ok())
+        .map_or_else(|| character.to_owned(), |card| card.name)
 }
 
 /// Renders the session's visible branch into the text sent to the completions endpoint.

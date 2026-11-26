@@ -1,0 +1,38 @@
+# Maintainer: wsquarepa
+pkgname=adamantine-chat
+pkgver=4.0.0
+pkgrel=1
+pkgdesc='Desktop and CLI chat client for local LLMs served by llama.cpp'
+arch=('x86_64' 'aarch64')
+url='https://github.com/wsquarepa/Adamantine'
+license=('GPL-3.0-only')
+depends=('gcc-libs' 'glibc' 'fontconfig' 'freetype2' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader' 'wayland')
+makedepends=('alsa-lib' 'cargo' 'perl' 'pkgconf')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+    cd "Adamantine-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+    cd "Adamantine-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    export ADAMANTINE_CHANNEL=stable
+    cargo build --frozen --release -p adamantine-cli -p adamantine-gui
+}
+
+package() {
+    cd "Adamantine-$pkgver"
+    local app_id=dev.wsquarepa.Adamantine
+    install -Dm755 target/release/admc "$pkgdir/usr/bin/admc"
+    install -Dm755 target/release/adamantine "$pkgdir/usr/bin/adamantine"
+    install -Dm644 "packaging/linux/$app_id.desktop" "$pkgdir/usr/share/applications/$app_id.desktop"
+    install -Dm644 "packaging/icons/$app_id.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
+    install -Dm644 "packaging/icons/$app_id-256.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/$app_id.png"
+    install -Dm644 "packaging/icons/$app_id-512.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/$app_id.png"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

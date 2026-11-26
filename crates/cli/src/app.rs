@@ -1,5 +1,6 @@
 //! Application entry point and startup orchestration for the Adamantine Chat client.
 
+use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
 use adamantine_app::data_dir_migration::{self, MigrationOutcome};
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_core::character;
@@ -32,8 +33,6 @@ use zeroize::Zeroizing;
 
 use cli::Args;
 use session::{Message, Role, SaveMode};
-
-const DEV_DEFAULT_DATA_DIR_ENV: &str = "ADAMANTINE_DEV_DEFAULT_DATA_DIR";
 
 pub async fn run() -> anyhow::Result<()> {
     adamantine_protocol::crypto_provider::install_default_crypto_provider();
@@ -521,16 +520,6 @@ fn migrate_default_data_dir() -> Result<()> {
     Ok(())
 }
 
-/// Release builds have no gate; a dev build (channel `unknown`) refuses the platform
-/// default data directory unless `ADAMANTINE_DEV_DEFAULT_DATA_DIR` is exactly `1`.
-fn dev_build_refuses_default_data_dir(
-    channel: &str,
-    data_given: bool,
-    opt_in: Option<&str>,
-) -> bool {
-    channel == "unknown" && !data_given && opt_in != Some("1")
-}
-
 /// Only an explicit `--data` directory is validated; the default directory must stay
 /// reachable for writers and recovery even when it holds only partial state.
 fn prepare_data_dir(
@@ -806,28 +795,6 @@ mod tests {
     use adamantine_app::writer_lock::WriterLockError;
 
     use super::*;
-
-    #[test]
-    fn dev_gate_opens_only_for_data_flag_or_exact_opt_in() {
-        assert!(dev_build_refuses_default_data_dir("unknown", false, None));
-        assert!(dev_build_refuses_default_data_dir(
-            "unknown",
-            false,
-            Some("true")
-        ));
-        assert!(dev_build_refuses_default_data_dir(
-            "unknown",
-            false,
-            Some("")
-        ));
-        assert!(!dev_build_refuses_default_data_dir(
-            "unknown",
-            false,
-            Some("1")
-        ));
-        assert!(!dev_build_refuses_default_data_dir("unknown", true, None));
-        assert!(!dev_build_refuses_default_data_dir("stable", false, None));
-    }
 
     #[cfg(target_os = "linux")]
     fn check_ephemeral_default_directory(test_name: &str, with_plaintext_database: bool) {

@@ -1,0 +1,482 @@
+//! Opening and unlocking a data directory.
+//!
+//! A data directory is one of three kinds, told apart by its marker files: no `data.db` and no
+//! `.salt` is a first run; `data.db` with a `.salt` is encrypted; `data.db` alone is
+//! plaintext. A `.salt` without a `data.db` is a half-finished set-up and is refused. Opening a
+//! directory takes the writer lock, which the returned [`OpenedDataDir`] keeps until dropped.
+//!
+//! The operations that touch the database take the directory path rather than the
+//! [`OpenedDataDir`], so a caller can move them onto a worker thread: passkey derivation is
+//! deliberately slow. They do not take the lock themselves; the caller must hold it.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use adamantine_core::crypto::{self, CryptoError, KeySet, SALT_LEN};
+use adamantine_storage::DbError;
+use adamantine_storage::db::Database;
+use rusqlite::ErrorCode;
+use thiserror::Error;
+use zeroize::Zeroizing;
+
+use crate::unlock::derive_key_set;
+use crate::writer_lock::{WriterLock, WriterLockError};
+
+const DATABASE_FILE: &str = "data.db";
+const SALT_FILE: &str = ".salt";
+const SQLITE_SIDECAR_SUFFIXES: [&str; 2] = ["-wal", "-shm"];
+
+/// The release channel of a build that was not given one: a developer build.
+pub const DEV_CHANNEL: &str = "unknown";
+
+/// Set to exactly `1` to let a developer build use the platform default data directory.
+pub const DEV_DEFAULT_DATA_DIR_ENV: &str = "ADAMANTINE_DEV_DEFAULT_DATA_DIR";
+
+/// What a data directory holds, which decides how it is opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataDirState {
+    FirstRun,
+    Encrypted,
+    Plaintext,
+}
+
+#[derive(Debug, Error)]
+pub enum DataDirError {
+    #[error(transparent)]
+    Lock(#[from] WriterLockError),
+    #[error("failed to create data directory {}: {source}", .path.display())]
+    CreateDir {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("failed to inspect {}: {source}", .path.display())]
+    Inspect {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error(
+        "data directory {} has a .salt but no data.db; restore data.db, or remove .salt to start fresh",
+        .path.display()
+    )]
+    SaltWithoutDatabase { path: PathBuf },
+    #[error("data directory {} is {found:?}, but this operation needs {expected:?}", .path.display())]
+    UnexpectedState {
+        path: PathBuf,
+        expected: DataDirState,
+        found: DataDirState,
+    },
+    #[error(transparent)]
+    Salt(#[from] CryptoError),
+    #[error(
+        "the database in {} cannot be read as plaintext; if it is encrypted, its .salt file is missing: {source}",
+        .path.display()
+    )]
+    PlaintextUnreadable {
+        path: PathBuf,
+        #[source]
+        source: DbError,
+    },
+    #[error("failed to open the database in {}: {source}", .path.display())]
+    Storage {
+        path: PathBuf,
+        #[source]
+        source: DbError,
+    },
+}
+
+#[derive(Debug, Error)]
+pub enum UnlockError {
+    /// The passkey does not decrypt the database.
+    #[error("wrong passkey")]
+    WrongPasskey,
+    #[error(transparent)]
+    Directory(#[from] DataDirError),
+    #[error("failed to derive the encryption keys: {0}")]
+    KeyDerivation(#[source] CryptoError),
+    #[error("failed to open the database in {}: {source}", .path.display())]
+    Storage {
+        path: PathBuf,
+        #[source]
+        source: DbError,
+    },
+}
+
+/// A data directory whose writer lock this process holds.
+#[derive(Debug)]
+pub struct OpenedDataDir {
+    path: PathBuf,
+    state: DataDirState,
+    _lock: WriterLock,
+}
+
+impl OpenedDataDir {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn state(&self) -> DataDirState {
+        self.state
+    }
+}
+
+/// Whether a developer build must refuse the platform default data directory: the channel is
+/// [`DEV_CHANNEL`], no data directory was given, and [`DEV_DEFAULT_DATA_DIR_ENV`] is not exactly
+/// `1`. Release builds have no gate.
+pub fn dev_build_refuses_default_data_dir(
+    channel: &str,
+    data_given: bool,
+    opt_in: Option<&str>,
+) -> bool {
+    channel == DEV_CHANNEL && !data_given && opt_in != Some("1")
+}
+
+/// Creates `path` when missing, takes its writer lock and classifies it.
+///
+/// Errors with `Lock(Held { pid, .. })` while another process writes to the directory, and with
+/// [`DataDirError::SaltWithoutDatabase`] for a half-finished set-up.
+pub fn open_data_dir(path: &Path) -> Result<OpenedDataDir, DataDirError> {
+    std::fs::create_dir_all(path).map_err(|source| DataDirError::CreateDir {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let lock = WriterLock::acquire(path)?;
+    let state = classify(path)?;
+    Ok(OpenedDataDir {
+        path: path.to_path_buf(),
+        state,
+        _lock: lock,
+    })
+}
+
+/// Reads the marker files of `path`.
+pub fn classify(path: &Path) -> Result<DataDirState, DataDirError> {
+    let exists = |name: &str| {
+        path.join(name)
+            .try_exists()
+            .map_err(|source| DataDirError::Inspect {
+                path: path.join(name),
+                source,
+            })
+    };
+    match (exists(DATABASE_FILE)?, exists(SALT_FILE)?) {
+        (false, false) => Ok(DataDirState::FirstRun),
+        (true, true) => Ok(DataDirState::Encrypted),
+        (true, false) => Ok(DataDirState::Plaintext),
+        (false, true) => Err(DataDirError::SaltWithoutDatabase {
+            path: path.to_path_buf(),
+        }),
+    }
+}
+
+fn require_state(path: &Path, expected: DataDirState) -> Result<(), DataDirError> {
+    let found = classify(path)?;
+    if found == expected {
+        Ok(())
+    } else {
+        Err(DataDirError::UnexpectedState {
+            path: path.to_path_buf(),
+            expected,
+            found,
+        })
+    }
+}
+
+fn is_not_a_database(error: &DbError) -> bool {
+    let code = match error {
+        DbError::Query { source, .. } | DbError::Sqlite(source) => source.sqlite_error_code(),
+        _ => None,
+    };
+    code == Some(ErrorCode::NotADatabase)
+}
+
+/// Derives the keys from `passkey` and the directory's salt and opens the encrypted database.
+/// Slow by design (Argon2): call it off the UI thread.
+///
+/// Errors with [`UnlockError::WrongPasskey`] when the key does not decrypt the database, which
+/// is kept apart from [`UnlockError::Storage`] so a typo is not reported as damage.
+pub fn unlock(path: &Path, passkey: Zeroizing<String>) -> Result<(Database, KeySet), UnlockError> {
+    require_state(path, DataDirState::Encrypted)?;
+    let salt = crypto::load_or_create_salt(&path.join(SALT_FILE)).map_err(DataDirError::from)?;
+    let keys = derive_key_set(passkey, &salt).map_err(UnlockError::KeyDerivation)?;
+    match Database::open(&path.join(DATABASE_FILE), Some(keys.db_key())) {
+        Ok(database) => Ok((database, keys)),
+        Err(error) if is_not_a_database(&error) => Err(UnlockError::WrongPasskey),
+        Err(source) => Err(UnlockError::Storage {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Creates the salt and an encrypted database in a first-run directory. Slow by design (Argon2):
+/// call it off the UI thread. A failure part-way removes what it created, so the directory is
+/// a first run again instead of a refused half-finished set-up.
+pub fn set_up_passkey(
+    path: &Path,
+    passkey: Zeroizing<String>,
+) -> Result<(Database, KeySet), DataDirError> {
+    require_state(path, DataDirState::FirstRun)?;
+    create_encrypted(path, passkey).inspect_err(|_| discard_partial_setup(path))
+}
+
+fn create_encrypted(
+    path: &Path,
+    passkey: Zeroizing<String>,
+) -> Result<(Database, KeySet), DataDirError> {
+    let salt: [u8; SALT_LEN] = crypto::load_or_create_salt(&path.join(SALT_FILE))?;
+    let keys = derive_key_set(passkey, &salt)?;
+    let database = open_database(path, Some(&keys))?;
+    Ok((database, keys))
+}
+
+/// Opens the database of a plaintext directory.
+///
+/// Errors with [`DataDirError::PlaintextUnreadable`] for a database that is not plaintext, which
+/// is what an encrypted database looks like when its salt has been lost.
+pub fn open_plaintext(path: &Path) -> Result<Database, DataDirError> {
+    require_state(path, DataDirState::Plaintext)?;
+    open_database(path, None)
+}
+
+/// Creates a plaintext database in a first-run directory.
+pub fn set_up_plaintext(path: &Path) -> Result<Database, DataDirError> {
+    require_state(path, DataDirState::FirstRun)?;
+    open_database(path, None).inspect_err(|_| discard_partial_setup(path))
+}
+
+fn open_database(path: &Path, keys: Option<&KeySet>) -> Result<Database, DataDirError> {
+    Database::open(&path.join(DATABASE_FILE), keys.map(KeySet::db_key)).map_err(|source| {
+        if keys.is_none() && is_not_a_database(&source) {
+            DataDirError::PlaintextUnreadable {
+                path: path.to_path_buf(),
+                source,
+            }
+        } else {
+            DataDirError::Storage {
+                path: path.to_path_buf(),
+                source,
+            }
+        }
+    })
+}
+
+/// Removes the salt and database files of a set-up that failed. Only called on a directory that
+/// was a first run, so nothing removed here was there before. A file that cannot be removed is
+/// logged; the directory then reports `SaltWithoutDatabase` or an existing database next launch.
+fn discard_partial_setup(path: &Path) {
+    let database = path.join(DATABASE_FILE);
+    let sidecars = SQLITE_SIDECAR_SUFFIXES.map(|suffix| {
+        let mut name = database.clone().into_os_string();
+        name.push(suffix);
+        PathBuf::from(name)
+    });
+    for file in [path.join(SALT_FILE), database].into_iter().chain(sidecars) {
+        match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(path = %file.display(), error = %error, "data_dir.discard_partial_setup");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use zeroize::Zeroizing;
+
+    use super::{
+        DataDirError, DataDirState, UnlockError, classify, dev_build_refuses_default_data_dir,
+        discard_partial_setup, open_data_dir, open_plaintext, set_up_passkey, set_up_plaintext,
+        unlock,
+    };
+    use crate::writer_lock::{WriterLock, WriterLockError};
+
+    const PASSKEY: &str = "correct horse battery staple";
+
+    fn passkey(text: &str) -> Zeroizing<String> {
+        Zeroizing::new(text.to_owned())
+    }
+
+    #[test]
+    fn an_empty_directory_is_a_first_run() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(classify(dir.path()).unwrap(), DataDirState::FirstRun);
+    }
+
+    #[test]
+    fn housekeeping_files_do_not_stop_a_first_run() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("config.toml"), "").unwrap();
+        assert_eq!(classify(dir.path()).unwrap(), DataDirState::FirstRun);
+    }
+
+    #[test]
+    fn a_database_without_a_salt_is_plaintext() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("data.db"), "").unwrap();
+        assert_eq!(classify(dir.path()).unwrap(), DataDirState::Plaintext);
+    }
+
+    #[test]
+    fn a_database_with_a_salt_is_encrypted() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("data.db"), "").unwrap();
+        fs::write(dir.path().join(".salt"), "").unwrap();
+        assert_eq!(classify(dir.path()).unwrap(), DataDirState::Encrypted);
+    }
+
+    #[test]
+    fn a_salt_without_a_database_is_refused_and_names_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(".salt"), "").unwrap();
+        let error = classify(dir.path()).unwrap_err();
+        assert!(matches!(error, DataDirError::SaltWithoutDatabase { .. }));
+        assert!(
+            error
+                .to_string()
+                .contains(&dir.path().display().to_string())
+        );
+    }
+
+    #[test]
+    fn opening_creates_a_missing_directory_and_holds_the_writer_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("nested").join("data");
+
+        let opened = open_data_dir(&path).unwrap();
+
+        assert_eq!(opened.state(), DataDirState::FirstRun);
+        assert_eq!(opened.path(), path);
+        assert!(matches!(
+            WriterLock::acquire(&path),
+            Err(WriterLockError::Held { pid: Some(pid), .. }) if pid == std::process::id()
+        ));
+        drop(opened);
+        WriterLock::acquire(&path).unwrap();
+    }
+
+    #[test]
+    fn opening_a_held_directory_reports_the_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        let _held = WriterLock::acquire(dir.path()).unwrap();
+        assert!(matches!(
+            open_data_dir(dir.path()),
+            Err(DataDirError::Lock(WriterLockError::Held { .. }))
+        ));
+    }
+
+    #[test]
+    fn setting_up_a_passkey_creates_an_encrypted_database_that_unlocks() {
+        let dir = tempfile::tempdir().unwrap();
+
+        set_up_passkey(dir.path(), passkey(PASSKEY)).unwrap();
+
+        assert!(dir.path().join(".salt").is_file());
+        assert!(dir.path().join("data.db").is_file());
+        assert_eq!(classify(dir.path()).unwrap(), DataDirState::Encrypted);
+        unlock(dir.path(), passkey(PASSKEY)).unwrap();
+    }
+
+    #[test]
+    fn a_wrong_passkey_is_reported_as_such_and_a_retry_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        set_up_passkey(dir.path(), passkey(PASSKEY)).unwrap();
+
+        let wrong = unlock(dir.path(), passkey("not the passkey"));
+        assert!(matches!(wrong, Err(UnlockError::WrongPasskey)));
+
+        unlock(dir.path(), passkey(PASSKEY)).unwrap();
+    }
+
+    #[test]
+    fn unlocking_a_directory_that_is_not_encrypted_is_refused_without_creating_a_salt() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = unlock(dir.path(), passkey(PASSKEY)).err().unwrap();
+        assert!(matches!(
+            error,
+            UnlockError::Directory(DataDirError::UnexpectedState {
+                found: DataDirState::FirstRun,
+                ..
+            })
+        ));
+        assert!(!dir.path().join(".salt").exists());
+    }
+
+    #[test]
+    fn setting_up_over_existing_data_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        set_up_passkey(dir.path(), passkey(PASSKEY)).unwrap();
+        assert!(matches!(
+            set_up_passkey(dir.path(), passkey("another")),
+            Err(DataDirError::UnexpectedState { .. })
+        ));
+        assert!(matches!(
+            set_up_plaintext(dir.path()),
+            Err(DataDirError::UnexpectedState { .. })
+        ));
+        unlock(dir.path(), passkey(PASSKEY)).unwrap();
+    }
+
+    #[test]
+    fn plaintext_set_up_then_open() {
+        let dir = tempfile::tempdir().unwrap();
+
+        set_up_plaintext(dir.path()).unwrap();
+
+        assert!(dir.path().join("data.db").is_file());
+        assert!(!dir.path().join(".salt").exists());
+        assert_eq!(classify(dir.path()).unwrap(), DataDirState::Plaintext);
+        open_plaintext(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn opening_an_encrypted_database_as_plaintext_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        set_up_passkey(dir.path(), passkey(PASSKEY)).unwrap();
+        fs::remove_file(dir.path().join(".salt")).unwrap();
+
+        let error = open_plaintext(dir.path()).err().unwrap();
+
+        assert!(matches!(error, DataDirError::PlaintextUnreadable { .. }));
+    }
+
+    #[test]
+    fn discarding_a_partial_set_up_removes_the_salt_and_database() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(".salt"), "").unwrap();
+        fs::write(dir.path().join("data.db"), "").unwrap();
+        fs::write(dir.path().join("config.toml"), "").unwrap();
+
+        discard_partial_setup(dir.path());
+
+        assert_eq!(classify(dir.path()).unwrap(), DataDirState::FirstRun);
+        assert!(dir.path().join("config.toml").exists());
+    }
+
+    #[test]
+    fn dev_gate_opens_only_for_data_flag_or_exact_opt_in() {
+        assert!(dev_build_refuses_default_data_dir("unknown", false, None));
+        assert!(dev_build_refuses_default_data_dir(
+            "unknown",
+            false,
+            Some("true")
+        ));
+        assert!(dev_build_refuses_default_data_dir(
+            "unknown",
+            false,
+            Some("")
+        ));
+        assert!(!dev_build_refuses_default_data_dir(
+            "unknown",
+            false,
+            Some("1")
+        ));
+        assert!(!dev_build_refuses_default_data_dir("unknown", true, None));
+        assert!(!dev_build_refuses_default_data_dir("stable", false, None));
+    }
+}

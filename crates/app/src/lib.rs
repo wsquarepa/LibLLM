@@ -3,6 +3,7 @@
 //! Depends on domain and infrastructure crates; UI and terminal dependencies belong in callers.
 
 pub mod config;
+pub mod data_dir;
 pub mod data_dir_migration;
 pub mod file_summarizer;
 pub mod probes;

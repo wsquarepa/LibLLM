@@ -249,7 +249,12 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
             PREV_TAG=$(git describe --tags --abbrev=0 --match 'v*' "${TAG}^" 2>/dev/null || true)
+            RELEASE_NOTES="docs/release-notes/${TAG#v}.md"
             {
+              if [[ -f "$RELEASE_NOTES" ]]; then
+                cat "$RELEASE_NOTES"
+                echo ""
+              fi
               echo "Changes this release:"
               echo ""
               if [[ -n "$PREV_TAG" ]]; then

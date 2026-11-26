@@ -8,6 +8,8 @@ Releases are built by `.github/workflows/release.yml`. A push to any branch publ
 2. After the bump lands, push a matching tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The `v` prefix is required.
 3. When the workflow finishes, update the AUR package (below) and walk through the smoke checklist.
 
+For a stable tag `vX.Y.Z`, the workflow puts `docs/release-notes/X.Y.Z.md`, when that file exists, above the generated list of commits. Commit the file before tagging for a release whose upgrade needs explaining.
+
 CI rejects mismatches between the tag (`vX.Y.Z`) and the Cargo workspace version (`X.Y.Z`). "Bump version" and "cut a release" both need both steps; bumping alone produces nothing.
 
 Backports are handled automatically: if `vX.Y.Z` is older than the highest existing v-tag at push time, CI marks the new release `--latest=false` so the newer release stays current. Branch builds (prereleases on every non-`master` branch push) are unaffected.
@@ -28,7 +30,8 @@ Every target builds both binaries (`admc`, the CLI, and `adamantine`, the deskto
 The `admc-<target>` names are load-bearing: `admc update` (`crates/cli/src/update/install.rs`) and the repository-root `install.sh` download them. Never rename them.
 
 - The Linux tarball holds both binaries, the desktop entry, the icons, `LICENSE`, `README.md` and `install.sh`, a user-level installer (see [install](install.md)). It is assembled by `packaging/linux/make-tarball.sh`.
-- The AppImage is assembled by `packaging/appimage/make-appdir.sh` and packed with `appimagetool` downloaded from its `continuous` GitHub release during the job.- The dmg holds `Adamantine Chat.app` and `admc`, assembled by `packaging/macos/make-dmg.sh`. The bundle's `Info.plist` is `packaging/macos/Info.plist` with `@VERSION@` replaced by the workspace version; the `.icns` is generated from the committed PNG with `sips` and `iconutil`.
+- The AppImage is assembled by `packaging/appimage/make-appdir.sh` and packed with `appimagetool` downloaded from its `continuous` GitHub release during the job.
+- The dmg holds `Adamantine Chat.app` and `admc`, assembled by `packaging/macos/make-dmg.sh`. The bundle's `Info.plist` is `packaging/macos/Info.plist` with `@VERSION@` replaced by the workspace version; the `.icns` is generated from the committed PNG with `sips` and `iconutil`.
 - The Windows zip holds `adamantine.exe`, `admc.exe`, `LICENSE` and `README.md`.
 - Nothing is signed or notarized.
 

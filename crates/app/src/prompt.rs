@@ -2,6 +2,7 @@
 
 use adamantine_core::files::rewrite_user_message;
 use adamantine_core::preset::{InstructPreset, ReasoningPreset};
+use adamantine_core::regex_rules::{self, CompiledRule, Scope};
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::template::apply_template_vars;
 use adamantine_core::worldinfo::{ActivatedEntry, RuntimeWorldBook};
@@ -100,22 +101,54 @@ fn character_display_name(character: &str, db: Option<&Database>) -> String {
 
 /// The session's visible branch with `{{char}}` and `{{user}}` filled in from its current
 /// character and persona, so a greeting stored as the card wrote it reads right and follows a
-/// later change of persona. A session with no character is returned as stored. Used both for
-/// what the chat shows and for the prompt.
+/// later change of persona. A session with no character is returned as stored. Used for the
+/// prompt.
 pub fn rendered_branch(session: &Session, db: Option<&Database>) -> Vec<Message> {
-    let branch = session.tree.branch_path().into_iter().cloned();
-    let Some(stored) = session.character.as_deref() else {
-        return branch.collect();
-    };
-    let char_name = character_display_name(stored, db);
-    let user_name = load_active_persona(session, db)
-        .map(|persona| persona.name)
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| UNNAMED_USER.to_owned());
-    branch
-        .map(|message| Message {
-            content: apply_template_vars(&message.content, &char_name, &user_name),
-            ..message
+    branch_with_names_filled(session, db, |message| message.content.clone())
+}
+
+/// What the chat shows of the session's visible branch: each message's text goes through the
+/// display-scope regex `rules` first and then has `{{char}}` and `{{user}}` filled in, the
+/// order the 3.x chat used. Neither step touches what is stored or what the prompt is built from.
+pub fn displayed_branch(
+    session: &Session,
+    db: Option<&Database>,
+    rules: &[CompiledRule],
+) -> Vec<Message> {
+    branch_with_names_filled(session, db, |message| {
+        regex_rules::apply(rules, Scope::Display, message.role, &message.content).into_owned()
+    })
+}
+
+/// The visible branch with each message's content replaced by `content_of(message)`, then the
+/// names filled in when the session has a character.
+fn branch_with_names_filled(
+    session: &Session,
+    db: Option<&Database>,
+    content_of: impl Fn(&Message) -> String,
+) -> Vec<Message> {
+    let names = session.character.as_deref().map(|stored| {
+        let user_name = load_active_persona(session, db)
+            .map(|persona| persona.name)
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| UNNAMED_USER.to_owned());
+        (character_display_name(stored, db), user_name)
+    });
+    session
+        .tree
+        .branch_path()
+        .into_iter()
+        .map(|message| {
+            let content = content_of(message);
+            Message {
+                content: match &names {
+                    Some((char_name, user_name)) => {
+                        apply_template_vars(&content, char_name, user_name)
+                    }
+                    None => content,
+                },
+                ..message.clone()
+            }
         })
         .collect()
 }

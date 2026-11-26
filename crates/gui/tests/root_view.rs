@@ -20,6 +20,7 @@ use adamantine_app::settings::Environment;
 use adamantine_app::update_check::{NewerRelease, REPO, UpdateCheck};
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::config::{Auth, AuthKind, Config, ThemeMode};
+use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
     AppView, BackendState, ForgetThisDevice, ModelStatus, OPEN_SETTINGS_KEYS, Screen,
@@ -4688,4 +4689,66 @@ async fn copy_takes_the_text_as_shown_while_edit_starts_from_the_stored_text(
         prompts[1]
     );
     assert!(!prompts[1].contains("{{user}}"), "{}", prompts[1]);
+}
+
+/// Opens the app on a stored session holding `messages`, with `config` (pointed at `server`) as
+/// both the saved and the launch configuration.
+fn open_chat_showing(
+    cx: &mut TestAppContext,
+    server: &MockServer,
+    config: Config,
+    messages: &[(Role, &str)],
+) -> (Entity<AppView>, VisualTestContext, String) {
+    let (startup, id) = startup_with_roles(messages);
+    let config = Config {
+        api_url: Some(mock_backend_url(server)),
+        ..config
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    let (view, visual) = open_visual_app_with_config(cx, config, startup);
+    (view, visual, id)
+}
+
+fn display_rule(pattern: &str, replacement: &str, target: RuleTarget) -> RegexRule {
+    RegexRule {
+        name: "test rule".to_owned(),
+        pattern: pattern.to_owned(),
+        replacement: replacement.to_owned(),
+        scope: vec![Scope::Display],
+        target: vec![target],
+        enabled: true,
+        compile_error: None,
+    }
+}
+
+#[gpui::test]
+async fn a_display_rule_changes_the_shown_text_but_not_the_stored_text_or_the_next_prompt(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        regex: vec![display_rule("colour", "color", RuleTarget::Assistant)],
+        ..Config::default()
+    };
+    let (view, mut visual, id) = open_chat_showing(
+        cx,
+        &server,
+        config,
+        &[(Role::User, "Hi"), (Role::Assistant, "The colour is red")],
+    );
+
+    assert_eq!(shown_texts(&view, &visual), ["Hi", "The color is red"]);
+    send_message(&view, &mut visual, "Again");
+
+    assert_eq!(
+        stored_messages(&id)[1],
+        (Role::Assistant, "The colour is red".to_owned())
+    );
+    let prompts = completion_prompts(&runtime, &server);
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("The colour is red"), "{}", prompts[0]);
+    assert!(!prompts[0].contains("The color is red"), "{}", prompts[0]);
 }

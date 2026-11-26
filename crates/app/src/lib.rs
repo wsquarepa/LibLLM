@@ -11,6 +11,7 @@ pub mod config;
 pub mod data_dir;
 pub mod data_dir_migration;
 pub mod data_dir_validation;
+pub mod display;
 pub mod file_summarizer;
 pub mod passkey_sources;
 pub mod probes;

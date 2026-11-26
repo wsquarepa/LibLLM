@@ -5,12 +5,13 @@
 //! reports [`ChatViewEvent::Settled`] when a generation has ended so the owner can reload the
 //! stored session and hand it back through [`ChatView::show`].
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_app::branches::{self, Direction, EditOutcome};
 use adamantine_app::chat::{self, ChatContext, ChatError, ChatEvent, Generation, StopHandle};
 use adamantine_app::data_dir::Database;
-use adamantine_app::prompt;
+use adamantine_app::display::{DisplaySettings, shown_branch};
 use adamantine_app::token_estimate::TokenEstimator;
 use adamantine_core::session::{NodeId, Role, Session};
 use gpui::{
@@ -83,9 +84,11 @@ pub struct ChatMessage {
     /// The stored message, or `None` for one that is still being stored.
     pub node_id: Option<NodeId>,
     pub role: Role,
-    /// The text as shown and copied: the stored text with the character and persona names
-    /// filled in.
+    /// The text as shown and copied: the stored text with the display rules applied and the
+    /// character and persona names filled in, without the thinking that is shown apart.
     pub text: String,
+    /// The model's thinking, shown collapsed above the text.
+    pub reasoning: Option<String>,
     /// The text as stored, which is what an edit starts from.
     pub stored_text: String,
     /// Zero-based position among the messages that share this one's parent.
@@ -101,6 +104,7 @@ impl ChatMessage {
             role,
             stored_text: text.clone(),
             text,
+            reasoning: None,
             sibling_index: 0,
             sibling_count: 1,
         }
@@ -114,17 +118,22 @@ impl ChatMessage {
 }
 
 /// The messages of the session's visible branch, first to last, as the chat shows them. `db` is
-/// where the character and persona names that fill the messages' macros are read from.
+/// where the character and persona names that fill the messages' macros are read from, and
+/// `display` says which rules and reasoning preset shape the shown text.
 #[expect(
     clippy::expect_used,
     reason = "every id of the visible branch is a node of the tree it came from"
 )]
-pub fn visible_messages(session: &Session, db: Option<&Database>) -> Vec<ChatMessage> {
+pub fn visible_messages(
+    session: &Session,
+    db: Option<&Database>,
+    display: &DisplaySettings,
+) -> Vec<ChatMessage> {
     session
         .tree
         .current_branch_ids()
         .iter()
-        .zip(prompt::rendered_branch(session, db))
+        .zip(shown_branch(session, db, display))
         .map(|(&id, shown)| {
             let node = session
                 .tree
@@ -134,7 +143,8 @@ pub fn visible_messages(session: &Session, db: Option<&Database>) -> Vec<ChatMes
             ChatMessage {
                 node_id: Some(id),
                 role: node.message.role,
-                text: shown.content,
+                text: shown.text,
+                reasoning: shown.reasoning,
                 stored_text: node.message.content.clone(),
                 sibling_index,
                 sibling_count,
@@ -304,6 +314,7 @@ struct Editing {
 }
 
 pub struct ChatView {
+    display: Arc<DisplaySettings>,
     shown: Option<ShownSession>,
     context: Option<ChatContext>,
     generation: Option<ActiveGeneration>,
@@ -330,7 +341,9 @@ pub struct ChatView {
 impl EventEmitter<ChatViewEvent> for ChatView {}
 
 impl ChatView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// A chat showing messages the way `display` says. The reply streaming in is shown through
+    /// the same display rules as the stored messages.
+    pub fn new(display: Arc<DisplaySettings>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, COMPOSER_MAX_ROWS)
@@ -347,6 +360,7 @@ impl ChatView {
             },
         );
         Self {
+            display,
             shown: None,
             context: None,
             generation: None,
@@ -1055,7 +1069,9 @@ impl Render for ChatView {
                         let text = if draft.is_empty() {
                             "...".to_owned()
                         } else {
-                            draft
+                            self.display
+                                .apply_rules(Role::Assistant, &draft)
+                                .into_owned()
                         };
                         list.child(self.message_row(
                             DRAFT_SELECTOR.to_owned(),

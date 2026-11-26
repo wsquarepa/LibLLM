@@ -13,6 +13,7 @@ use adamantine_app::chat::ChatContext;
 use adamantine_app::data_dir::{
     self, DataDirError, DataDirState, Database, OpenedDataDir, UnlockError,
 };
+use adamantine_app::display::DisplaySettings;
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
 use adamantine_app::probes::{self, ConnectionReport, StartupEvent};
 use adamantine_app::remembered_device::{self, CredentialStore};
@@ -275,6 +276,7 @@ pub struct AppView {
     panes: Entity<ResizableState>,
     open: Option<OpenSession>,
     chat_config: Config,
+    display: Arc<DisplaySettings>,
     sidebar: Entity<Sidebar>,
     chat: Entity<ChatView>,
     inspector: Entity<InspectorPane>,
@@ -319,7 +321,8 @@ impl AppView {
         let remember_device = config.unlock.remember_device;
         theme::apply(config.appearance.theme_mode, window, cx);
         let sidebar = cx.new(Sidebar::new);
-        let chat = cx.new(|cx| ChatView::new(window, cx));
+        let display = Arc::new(DisplaySettings::from_config(&config));
+        let chat = cx.new(|cx| ChatView::new(display.clone(), window, cx));
         let mut subscriptions = subscriptions;
         subscriptions.push(cx.subscribe_in(
             &sidebar,
@@ -358,6 +361,7 @@ impl AppView {
             retry: None,
             backend: BackendState::default(),
             chat_config: config.clone(),
+            display,
             settings: Settings::new(config),
             update_check,
             update_status: UpdateStatus::NotStarted,
@@ -859,7 +863,7 @@ impl AppView {
                         persona: session.persona.clone(),
                     },
                     message_count: session.tree.node_count(),
-                    messages: visible_messages(&session, Some(db)),
+                    messages: visible_messages(&session, Some(db), &self.display),
                 }),
                 Err(error) => {
                     self.report_session_error("open", &error, cx);

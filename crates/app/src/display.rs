@@ -1,0 +1,247 @@
+//! What the chat shows for a stored message: the display-scope regex rules, the character and
+//! persona names, and the model's thinking split from its reply. Nothing here changes what is
+//! stored or what the prompt is built from.
+
+use std::borrow::Cow;
+
+use adamantine_core::config::Config;
+use adamantine_core::preset::{ReasoningPreset, resolve_reasoning_preset};
+use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile_rules};
+use adamantine_core::session::{Role, Session};
+use adamantine_core::thought::split_first_think_block;
+use adamantine_storage::db::Database;
+
+use crate::prompt::displayed_branch;
+
+/// The rules and the reasoning preset the chat shows messages with.
+pub struct DisplaySettings {
+    rules: Vec<CompiledRule>,
+    reasoning: Option<ReasoningPreset>,
+}
+
+impl DisplaySettings {
+    pub fn new(rules: &[RegexRule], reasoning: Option<ReasoningPreset>) -> Self {
+        Self {
+            rules: compile_rules(rules),
+            reasoning,
+        }
+    }
+
+    /// Takes the rules of `config` and the reasoning preset it names, which is read from the
+    /// configured data directory, so call this on the thread that owns it.
+    pub fn from_config(config: &Config) -> Self {
+        let reasoning = config.reasoning_preset.as_deref().and_then(|name| {
+            resolve_reasoning_preset(name, &adamantine_config::reasoning_presets_dir())
+        });
+        Self::new(&config.regex, reasoning)
+    }
+
+    /// `text` as the display-scope rules rewrite it for a message of `role`.
+    pub fn apply_rules<'a>(&self, role: Role, text: &'a str) -> Cow<'a, str> {
+        regex_rules::apply(&self.rules, Scope::Display, role, text)
+    }
+}
+
+/// A message as the chat shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownMessage {
+    /// The model's thinking, when the reply opens with a thinking block that has closed.
+    pub reasoning: Option<String>,
+    /// The message itself, without the thinking.
+    pub text: String,
+}
+
+/// The session's visible branch as the chat shows it, in order. Rules run on the stored text
+/// first, then the names are filled in, then an assistant message's thinking is split off, which
+/// is the order the 3.x chat used.
+///
+/// A thinking block that never closed (a reply stopped mid-thought) is shown as the reply, as
+/// 3.x showed it, so it is not hidden behind a toggle.
+pub fn shown_branch(
+    session: &Session,
+    db: Option<&Database>,
+    display: &DisplaySettings,
+) -> Vec<ShownMessage> {
+    displayed_branch(session, db, &display.rules)
+        .into_iter()
+        .map(|message| match message.role {
+            Role::Assistant => split_reasoning(message.content, display.reasoning.as_ref()),
+            Role::User | Role::System | Role::Summary => ShownMessage {
+                reasoning: None,
+                text: message.content,
+            },
+        })
+        .collect()
+}
+
+fn split_reasoning(content: String, preset: Option<&ReasoningPreset>) -> ShownMessage {
+    let split = split_first_think_block(&content, preset);
+    let Some(thought) = split.thought else {
+        return ShownMessage {
+            reasoning: None,
+            text: content,
+        };
+    };
+    if !split.closed {
+        return ShownMessage {
+            reasoning: None,
+            text: thought.trim_start().to_owned(),
+        };
+    }
+    let thought = thought.trim();
+    ShownMessage {
+        reasoning: (!thought.is_empty()).then(|| thought.to_owned()),
+        text: split.after.trim_start().to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use adamantine_core::regex_rules::{RegexRule, Scope, Target};
+    use adamantine_core::session::{Message, Role, Session};
+
+    use super::*;
+    use crate::prompt::assemble_completion_prompt;
+    use adamantine_core::preset::InstructPreset;
+
+    fn deepseek() -> ReasoningPreset {
+        ReasoningPreset {
+            name: "DeepSeek".to_owned(),
+            prefix: "<think>\n".to_owned(),
+            suffix: "\n</think>".to_owned(),
+            separator: "\n\n".to_owned(),
+        }
+    }
+
+    fn display_rule(pattern: &str, replacement: &str, target: Target) -> RegexRule {
+        RegexRule {
+            name: "test".to_owned(),
+            pattern: pattern.to_owned(),
+            replacement: replacement.to_owned(),
+            scope: vec![Scope::Display],
+            target: vec![target],
+            enabled: true,
+            compile_error: None,
+        }
+    }
+
+    fn session_with(role: Role, content: &str) -> Session {
+        let mut session = Session::default();
+        session
+            .tree
+            .push(None, Message::new(role, content.to_owned()));
+        session
+    }
+
+    fn shown(session: &Session, display: &DisplaySettings) -> ShownMessage {
+        shown_branch(session, None, display).remove(0)
+    }
+
+    /// The 3.x test `display_rule_does_not_mutate_stored_content`, run through the branch the chat
+    /// shows: the rule's output is the string 3.x displayed.
+    #[test]
+    fn a_display_rule_gives_the_text_3x_displayed_and_leaves_the_stored_text() {
+        let display = DisplaySettings::new(
+            &[display_rule(
+                r"(?s)<think>.*?</think>\s*",
+                "",
+                Target::Assistant,
+            )],
+            None,
+        );
+        let session = session_with(Role::Assistant, "<think>plan</think>\n\nhello");
+
+        assert_eq!(shown(&session, &display).text, "hello");
+        assert_eq!(
+            session.tree.branch_path()[0].content,
+            "<think>plan</think>\n\nhello"
+        );
+    }
+
+    #[test]
+    fn a_display_rule_does_not_change_the_prompt() {
+        let session = session_with(Role::Assistant, "colour");
+        let before = assemble_completion_prompt(&session, None, &InstructPreset::default(), None);
+        let display =
+            DisplaySettings::new(&[display_rule("colour", "color", Target::Assistant)], None);
+
+        assert_eq!(shown(&session, &display).text, "color");
+        assert_eq!(
+            assemble_completion_prompt(&session, None, &InstructPreset::default(), None),
+            before
+        );
+    }
+
+    #[test]
+    fn a_rule_only_touches_the_roles_it_targets() {
+        let display = DisplaySettings::new(&[display_rule("a", "b", Target::Assistant)], None);
+
+        assert_eq!(shown(&session_with(Role::User, "a"), &display).text, "a");
+    }
+
+    /// 3.x ran display rules on the stored text and filled the names afterwards, so a rule sees
+    /// `{{char}}` and not the character's name.
+    #[test]
+    fn display_rules_run_before_the_names_are_filled_in() {
+        let mut session = session_with(Role::Assistant, "{{char}} waves");
+        session.character = Some("Ada".to_owned());
+        let rewriting = DisplaySettings::new(
+            &[display_rule(r"\{\{char\}\}", "Someone", Target::Assistant)],
+            None,
+        );
+        let plain = DisplaySettings::new(&[], None);
+
+        assert_eq!(shown(&session, &rewriting).text, "Someone waves");
+        assert_eq!(shown(&session, &plain).text, "Ada waves");
+    }
+
+    #[test]
+    fn a_closed_thinking_block_is_split_from_the_reply() {
+        let display = DisplaySettings::new(&[], Some(deepseek()));
+        let session = session_with(Role::Assistant, "<think>\nplan it\n</think>\n\nthe answer");
+
+        let message = shown(&session, &display);
+
+        assert_eq!(message.reasoning.as_deref(), Some("plan it"));
+        assert_eq!(message.text, "the answer");
+    }
+
+    #[test]
+    fn a_thinking_block_that_never_closed_is_shown_as_the_reply() {
+        let display = DisplaySettings::new(&[], Some(deepseek()));
+        let session = session_with(Role::Assistant, "<think>\nstill going");
+
+        let message = shown(&session, &display);
+
+        assert_eq!(message.reasoning, None);
+        assert_eq!(message.text, "still going");
+    }
+
+    #[test]
+    fn nothing_is_split_without_a_preset_or_from_a_user_message() {
+        let tagged = "<think>\nplan\n</think>answer";
+
+        let without = shown(
+            &session_with(Role::Assistant, tagged),
+            &DisplaySettings::new(&[], None),
+        );
+        let user = shown(
+            &session_with(Role::User, tagged),
+            &DisplaySettings::new(&[], Some(deepseek())),
+        );
+
+        assert_eq!((without.reasoning, without.text.as_str()), (None, tagged));
+        assert_eq!((user.reasoning, user.text.as_str()), (None, tagged));
+    }
+
+    #[test]
+    fn display_rules_see_the_thinking_block_before_it_is_split() {
+        let display = DisplaySettings::new(
+            &[display_rule("plan", "idea", Target::Assistant)],
+            Some(deepseek()),
+        );
+        let session = session_with(Role::Assistant, "<think>\nplan\n</think>done");
+
+        assert_eq!(shown(&session, &display).reasoning.as_deref(), Some("idea"));
+    }
+}

@@ -5,7 +5,7 @@
 //! Retrying and editing add a sibling next to the message they act on; switching only moves the
 //! session's head and the branch choices along the way.
 
-use adamantine_core::session::{Message, MessageTree, NodeId, Role, Session, now_iso8601};
+use adamantine_core::session::{Message, NodeId, Role, Session, now_iso8601};
 use adamantine_storage::db::Database;
 
 use crate::chat::{
@@ -28,39 +28,20 @@ pub enum EditOutcome {
     Stored { node_id: NodeId },
 }
 
-/// The messages that share a parent with `node_id` (the first messages of the session, when it
-/// has no parent), in the order they were added.
-fn sibling_ids(tree: &MessageTree, node_id: NodeId) -> Result<Vec<NodeId>, ChatError> {
-    let node = tree
-        .node(node_id)
-        .ok_or(ChatError::NodeNotFound { id: node_id })?;
-    Ok(match node.parent {
-        Some(parent) => tree.nodes()[parent].children.clone(),
-        None => tree
-            .nodes()
-            .iter()
-            .filter(|candidate| candidate.parent.is_none())
-            .map(|candidate| candidate.id)
-            .collect(),
-    })
-}
-
 /// Where `node_id` stands among its siblings as (zero-based index, how many there are, itself
 /// included). Errors with [`ChatError::NodeNotFound`] for an unknown message.
 pub fn siblings(session: &Session, node_id: NodeId) -> Result<(usize, usize), ChatError> {
-    let ids = sibling_ids(&session.tree, node_id)?;
-    let index = ids
-        .iter()
-        .position(|&id| id == node_id)
-        .ok_or(ChatError::NodeNotFound { id: node_id })?;
-    Ok((index, ids.len()))
+    if session.tree.node(node_id).is_none() {
+        return Err(ChatError::NodeNotFound { id: node_id });
+    }
+    Ok(session.tree.sibling_info(node_id))
 }
 
 /// Moves to the sibling of `node_id` in `direction` and makes the deepest descendant that
 /// branch last followed the head. Returns that head.
 ///
-/// The head and the branch choices are stored together. Errors with [`ChatError::NoSibling`] at the
-/// end of the siblings, [`ChatError::NodeNotFound`], [`ChatError::SessionNotFound`] and
+/// The head and the branch choices are stored together. Errors with [`ChatError::NoSibling`] at
+/// the end of the siblings, [`ChatError::NodeNotFound`], [`ChatError::SessionNotFound`] and
 /// [`ChatError::Storage`].
 pub fn switch_branch(
     db: &mut Database,
@@ -69,17 +50,13 @@ pub fn switch_branch(
     direction: Direction,
 ) -> Result<NodeId, ChatError> {
     let mut session = load_existing(db, session_id)?;
-    let ids = sibling_ids(&session.tree, node_id)?;
-    let index = ids
-        .iter()
-        .position(|&id| id == node_id)
-        .ok_or(ChatError::NodeNotFound { id: node_id })?;
-    let target = match direction {
+    let (index, count) = siblings(&session, node_id)?;
+    let target_index = match direction {
         Direction::Previous => index.checked_sub(1),
-        Direction::Next => Some(index + 1),
+        Direction::Next => Some(index + 1).filter(|&next| next < count),
     }
-    .and_then(|index| ids.get(index).copied())
     .ok_or(ChatError::NoSibling { node_id, direction })?;
+    let target = session.tree.siblings_of(node_id)[target_index];
 
     session.tree.switch_to(target);
     let path = session.tree.current_branch_ids();
@@ -97,8 +74,9 @@ pub fn switch_branch(
 ///
 /// The prompt is the branch from the first message down to that user message, wherever the
 /// session's head is, and the head moves to the new reply once it is stored. Events and storage
-/// order are those of [`crate::chat::send`]. Errors with [`ChatError::NotRetryable`] when the message is
-/// not an assistant reply to a user message, plus the errors of [`crate::chat::retry`].
+/// order are those of [`crate::chat::send`]. Errors with [`ChatError::NotRetryable`] when the
+/// message is not an assistant reply to a user message, plus the errors of
+/// [`crate::chat::retry`].
 pub fn retry_reply(
     ctx: &ChatContext,
     session_id: &str,
@@ -130,10 +108,11 @@ pub fn retry_reply(
 
 /// Stores `new_text` as a sibling of the message `node_id`, which stays as it was.
 ///
-/// An edited user message is then answered, as [`crate::chat::send`] does, and an edited reply is only
-/// stored. The new message takes over everything of the old one but its text, and becomes the
-/// head. Errors with [`ChatError::EmptyMessage`] for a blank text, [`ChatError::NotEditable`] for
-/// a message that is neither the user's nor the assistant's, plus the errors of [`retry_reply`].
+/// An edited user message is then answered, as [`crate::chat::send`] does, and an edited reply is
+/// only stored. The new message takes over everything of the old one but its text, and becomes
+/// the head. Errors with [`ChatError::EmptyMessage`] for a blank text,
+/// [`ChatError::NotEditable`] for a message that is neither the user's nor the assistant's, plus
+/// the errors of [`retry_reply`].
 pub fn edit_message(
     ctx: &ChatContext,
     session_id: &str,

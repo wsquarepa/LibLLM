@@ -396,25 +396,11 @@ impl MessageTree {
         &self.runtime.user_branch_ids
     }
 
+    /// Zero-based position of `id` among its siblings, and how many there are, itself included.
     pub fn sibling_info(&self, id: NodeId) -> (usize, usize) {
-        let parent = self.nodes[id].parent;
-        match parent {
-            Some(pid) => {
-                let siblings = &self.nodes[pid].children;
-                let index = siblings.iter().position(|&c| c == id).unwrap_or(0);
-                (index, siblings.len())
-            }
-            None => {
-                let roots: Vec<NodeId> = self
-                    .nodes
-                    .iter()
-                    .filter(|n| n.parent.is_none() && self.is_reachable(n.id))
-                    .map(|n| n.id)
-                    .collect();
-                let index = roots.iter().position(|&r| r == id).unwrap_or(0);
-                (index, roots.len())
-            }
-        }
+        let siblings = self.siblings_of(id);
+        let index = siblings.iter().position(|&c| c == id).unwrap_or(0);
+        (index, siblings.len())
     }
 
     pub fn switch_to(&mut self, id: NodeId) {
@@ -489,20 +475,16 @@ impl MessageTree {
         self.refresh_runtime_caches();
     }
 
-    fn is_reachable(&self, id: NodeId) -> bool {
-        if self.nodes[id].parent.is_some() {
-            return false;
-        }
-        !self.nodes[id].children.is_empty() || self.head == Some(id)
-    }
-
+    /// The messages that share a parent with `id`, itself included, in the order they were added.
+    /// Messages without a parent share the session's start, and every one of them counts, even
+    /// one that was never answered and is not on the visible branch: no branch is ever dropped.
     pub fn siblings_of(&self, id: NodeId) -> Vec<NodeId> {
         match self.nodes.get(id).and_then(|n| n.parent) {
             Some(pid) => self.nodes[pid].children.clone(),
             None => self
                 .nodes
                 .iter()
-                .filter(|n| n.parent.is_none() && self.is_reachable(n.id))
+                .filter(|n| n.parent.is_none())
                 .map(|n| n.id)
                 .collect(),
         }
@@ -588,6 +570,21 @@ mod tests {
             .content;
 
         assert_eq!(head_message, "right leaf");
+    }
+
+    #[test]
+    fn a_first_message_nobody_answered_still_counts_as_a_sibling_after_switching_away() {
+        let mut tree = MessageTree::new();
+        let abandoned = tree.push(None, Message::new(Role::User, "abandoned".to_owned()));
+        let kept = tree.push(None, Message::new(Role::User, "kept".to_owned()));
+        tree.push(
+            Some(kept),
+            Message::new(Role::Assistant, "answer".to_owned()),
+        );
+
+        assert_eq!(tree.sibling_info(abandoned), (0, 2));
+        assert_eq!(tree.sibling_info(kept), (1, 2));
+        assert_eq!(tree.siblings_of(abandoned), vec![abandoned, kept]);
     }
 
     #[test]

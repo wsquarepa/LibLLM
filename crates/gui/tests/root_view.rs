@@ -28,11 +28,12 @@ use adamantine_gui::app_view::{
     set_askpass_program, set_credential_store,
 };
 use adamantine_gui::chat_view::{
-    CHAT_ERROR_SELECTOR, COMPOSER_SELECTOR, ChatView, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR,
-    MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR, TOKEN_ESTIMATE_SELECTOR,
-    UNAVAILABLE_SELECTOR, body_selector, branch_indicator_selector, copy_selector, edit_selector,
-    message_selector, next_selector, previous_selector, raw_selector, raw_toggle_selector,
-    retry_row_selector,
+    CHAT_ERROR_SELECTOR, COMPOSER_SELECTOR, ChatView, DRAFT_BODY_SELECTOR,
+    DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR,
+    EDIT_SAVE_SELECTOR, MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
+    TOKEN_ESTIMATE_SELECTOR, UNAVAILABLE_SELECTOR, body_selector, branch_indicator_selector,
+    copy_selector, edit_selector, message_selector, next_selector, previous_selector, raw_selector,
+    raw_toggle_selector, reasoning_body_selector, reasoning_toggle_selector, retry_row_selector,
 };
 use adamantine_gui::device_notice::{
     DISMISS_SELECTOR as DEVICE_DISMISS_SELECTOR, NOTICE_SELECTOR as DEVICE_NOTICE_SELECTOR,
@@ -4993,4 +4994,173 @@ async fn the_raw_view_follows_the_message_to_its_new_row_when_the_branch_changes
         Some("first *answer*"),
         "the message that was toggled is still raw when it comes back"
     );
+}
+
+fn reasoning_config() -> Config {
+    Config {
+        reasoning_preset: Some("DeepSeek".to_owned()),
+        ..Config::default()
+    }
+}
+
+fn reasoning_open(view: &Entity<AppView>, visual: &VisualTestContext, index: usize) -> bool {
+    chat_value(view, visual, |chat, _| chat.is_reasoning_open(index))
+}
+
+const THINKING_REPLY: &str = "<think>\nplan the answer\n</think>\n\nThe **answer**.";
+
+#[gpui::test]
+async fn a_stored_reasoning_is_collapsed_above_the_reply_and_expands(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat_showing(
+        cx,
+        &server,
+        reasoning_config(),
+        &[(Role::User, "Why?"), (Role::Assistant, THINKING_REPLY)],
+    );
+    visual.run_until_parked();
+
+    let message = chat_value(&view, &visual, |chat, _| chat.messages()[1].clone());
+    assert_eq!(message.reasoning.as_deref(), Some("plan the answer"));
+    assert_eq!(message.text, "The **answer**.");
+    assert_eq!(message.stored_text, THINKING_REPLY);
+    assert!(!reasoning_open(&view, &visual, 1), "collapsed by default");
+    let toggle = rendered(&mut visual, leak(reasoning_toggle_selector(1)))
+        .expect("the reasoning is offered");
+    let reply = rendered(&mut visual, leak(body_selector(1))).expect("the reply renders");
+    assert!(
+        toggle.origin.y < reply.origin.y,
+        "the reasoning sits above the reply"
+    );
+    assert_eq!(
+        rendered(&mut visual, leak(reasoning_body_selector(1))),
+        None,
+        "its text is hidden"
+    );
+    assert_eq!(
+        rendered(&mut visual, leak(reasoning_toggle_selector(0))),
+        None,
+        "a message without reasoning offers none"
+    );
+
+    click(&mut visual, leak(reasoning_toggle_selector(1)));
+
+    assert!(reasoning_open(&view, &visual, 1));
+    assert!(rendered(&mut visual, leak(reasoning_body_selector(1))).is_some());
+
+    click(&mut visual, leak(reasoning_toggle_selector(1)));
+
+    assert!(!reasoning_open(&view, &visual, 1));
+    assert_eq!(
+        rendered(&mut visual, leak(reasoning_body_selector(1))),
+        None
+    );
+}
+
+#[gpui::test]
+async fn the_raw_view_of_a_reply_with_reasoning_shows_the_thinking_markers(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat_showing(
+        cx,
+        &server,
+        reasoning_config(),
+        &[(Role::User, "Why?"), (Role::Assistant, THINKING_REPLY)],
+    );
+
+    click(&mut visual, leak(raw_toggle_selector(1)));
+
+    assert_eq!(raw_text(&view, &visual, 1).as_deref(), Some(THINKING_REPLY));
+}
+
+#[gpui::test]
+async fn without_a_reasoning_preset_the_thinking_markers_stay_in_the_reply(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat_showing(
+        cx,
+        &server,
+        Config::default(),
+        &[(Role::User, "Why?"), (Role::Assistant, THINKING_REPLY)],
+    );
+
+    assert_eq!(shown_texts(&view, &visual)[1], THINKING_REPLY);
+    assert_eq!(
+        rendered(&mut visual, leak(reasoning_toggle_selector(1))),
+        None
+    );
+}
+
+#[gpui::test]
+async fn reasoning_streams_into_a_collapsed_section_above_the_reply(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(
+        &runtime,
+        vec![
+            phase(&["plan", " the answer"]),
+            phase(&["\n</think>\n\n", "Done."]),
+        ],
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        api_url: Some(stream.api_url.clone()),
+        ..reasoning_config()
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    let (startup, id) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+
+    type_message(&mut visual, "Why?");
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| {
+            chat.reasoning().contains("plan the answer")
+        })
+    });
+    visual.run_until_parked();
+
+    let toggle = rendered(&mut visual, DRAFT_REASONING_TOGGLE_SELECTOR)
+        .expect("the reasoning is offered while it streams");
+    assert_eq!(
+        rendered(&mut visual, DRAFT_REASONING_BODY_SELECTOR),
+        None,
+        "collapsed by default"
+    );
+    click(&mut visual, DRAFT_REASONING_TOGGLE_SELECTOR);
+    assert!(rendered(&mut visual, DRAFT_REASONING_BODY_SELECTOR).is_some());
+    let reply = rendered(&mut visual, DRAFT_BODY_SELECTOR).expect("the draft text");
+    let expanded = rendered(&mut visual, DRAFT_REASONING_BODY_SELECTOR).expect("the reasoning");
+    assert!(toggle.origin.y < expanded.origin.y && expanded.origin.y < reply.origin.y);
+
+    stream.release();
+    wait_until(&mut visual, |visual| {
+        draft(&view, visual).is_some_and(|text| text.trim() == "Done.")
+    });
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
+
+    assert_eq!(
+        stored_messages(&id)[1],
+        (
+            Role::Assistant,
+            "<think>\nplan the answer\n</think>\n\nDone.".to_owned()
+        )
+    );
+    let message = chat_value(&view, &visual, |chat, _| chat.messages()[1].clone());
+    assert_eq!(message.reasoning.as_deref(), Some("plan the answer"));
+    assert_eq!(message.text, "Done.");
+    assert!(!reasoning_open(&view, &visual, 1));
 }

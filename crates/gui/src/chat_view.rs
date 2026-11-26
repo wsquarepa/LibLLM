@@ -6,7 +6,7 @@
 //! stored session and hand it back through [`ChatView::show`].
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,12 +17,13 @@ use adamantine_app::display::{DisplaySettings, shown_branch};
 use adamantine_app::token_estimate::TokenEstimator;
 use adamantine_core::session::{NodeId, Role, Session};
 use gpui::{
-    AppContext as _, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle,
+    AppContext as _, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable as _, InteractiveElement as _, IntoElement, ParentElement, Render, ScrollEvent,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
     Window, div, prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::collapsible::Collapsible;
 use gpui_component::input::{Escape, InputEvent, Position, Textarea, TextareaState};
 use gpui_component::text::{TextView, TextViewState};
 use gpui_component::{
@@ -42,6 +43,9 @@ pub const STOP_SELECTOR: &str = "chat-stop";
 pub const CHAT_ERROR_SELECTOR: &str = "chat-error";
 pub const UNAVAILABLE_SELECTOR: &str = "chat-unavailable";
 pub const TOKEN_ESTIMATE_SELECTOR: &str = "chat-token-estimate";
+pub const DRAFT_BODY_SELECTOR: &str = "chat-draft-body";
+pub const DRAFT_REASONING_TOGGLE_SELECTOR: &str = "chat-draft-reasoning";
+pub const DRAFT_REASONING_BODY_SELECTOR: &str = "chat-draft-reasoning-body";
 pub const EDITOR_SELECTOR: &str = "chat-edit-editor";
 pub const EDIT_SAVE_SELECTOR: &str = "chat-edit-save";
 
@@ -62,6 +66,16 @@ pub fn raw_selector(index: usize) -> String {
 
 pub fn raw_toggle_selector(index: usize) -> String {
     format!("chat-message-{index}-raw-toggle")
+}
+
+/// Names the "Reasoning" toggle of a message row that has reasoning.
+pub fn reasoning_toggle_selector(index: usize) -> String {
+    format!("chat-message-{index}-reasoning")
+}
+
+/// Names the reasoning text of a message row, which is only laid out while it is expanded.
+pub fn reasoning_body_selector(index: usize) -> String {
+    format!("chat-message-{index}-reasoning-body")
 }
 
 pub fn retry_row_selector(index: usize) -> String {
@@ -94,6 +108,7 @@ pub fn branch_indicator_selector(index: usize) -> String {
 const ESTIMATE_DEBOUNCE: Duration = Duration::from_millis(300);
 const COMPOSER_MAX_ROWS: usize = 8;
 const RAW_MAX_ROWS: usize = 30;
+const REASONING_LABEL: &str = "Reasoning";
 /// Shown in place of a reply that has not produced any text yet.
 const WAITING_FOR_REPLY: &str = "...";
 /// Fractional scroll offsets and sub-pixel layout leave the viewport a hair short of the end.
@@ -344,6 +359,9 @@ pub struct ChatView {
     /// The messages whose stored text is shown instead of the rendered message, each in a
     /// read-only field so it can be selected.
     raw: HashMap<NodeId, Entity<TextareaState>>,
+    /// The messages whose reasoning is expanded. Reasoning starts collapsed.
+    reasoning_open: HashSet<NodeId>,
+    draft_reasoning_open: bool,
     shown: Option<ShownSession>,
     context: Option<ChatContext>,
     generation: Option<ActiveGeneration>,
@@ -394,6 +412,8 @@ impl ChatView {
             bodies: Vec::new(),
             draft_body,
             raw: HashMap::new(),
+            reasoning_open: HashSet::new(),
+            draft_reasoning_open: false,
             shown: None,
             context: None,
             generation: None,
@@ -429,8 +449,7 @@ impl ChatView {
         self.draft.as_deref()
     }
 
-    /// The model's thinking received so far in the current reply. Not shown until reasoning is
-    /// rendered.
+    /// The model's thinking received so far in the current reply, shown collapsed above it.
     pub fn reasoning(&self) -> &str {
         &self.reasoning
     }
@@ -493,6 +512,14 @@ impl ChatView {
             .map(|state| state.read(cx).value().to_string())
     }
 
+    /// Whether the reasoning of message row `index` is expanded.
+    pub fn is_reasoning_open(&self, index: usize) -> bool {
+        self.messages()
+            .get(index)
+            .and_then(|message| message.node_id)
+            .is_some_and(|node_id| self.reasoning_open.contains(&node_id))
+    }
+
     fn raw_state(&self, index: usize) -> Option<&Entity<TextareaState>> {
         self.messages()
             .get(index)
@@ -547,6 +574,7 @@ impl ChatView {
             self.retry = None;
             self.editing = None;
             self.raw.clear();
+            self.reasoning_open.clear();
             self.follow.resume();
         }
         self.shown = shown;
@@ -656,6 +684,7 @@ impl ChatView {
         self.retry = None;
         self.draft = request.generates().then(String::new);
         self.reasoning.clear();
+        self.draft_reasoning_open = false;
         self.follow.resume();
         self.show_pending(&request);
 
@@ -761,7 +790,10 @@ impl ChatView {
                 self.draft.get_or_insert_with(String::new).push_str(&text);
                 cx.notify();
             }
-            ChatEvent::ReasoningToken(text) => self.reasoning.push_str(&text),
+            ChatEvent::ReasoningToken(text) => {
+                self.reasoning.push_str(&text);
+                cx.notify();
+            }
             ChatEvent::Finished { .. } | ChatEvent::Stopped { .. } => {
                 self.finish_generation(window, cx);
             }
@@ -842,6 +874,16 @@ impl ChatView {
                 state
             });
             self.raw.insert(node_id, state);
+        }
+        cx.notify();
+    }
+
+    fn toggle_reasoning(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(node_id) = self.message_node(index) else {
+            return;
+        };
+        if !self.reasoning_open.remove(&node_id) {
+            self.reasoning_open.insert(node_id);
         }
         cx.notify();
     }
@@ -993,6 +1035,7 @@ impl ChatView {
         let connected = self.context.is_some();
         let stored = message.node_id.is_some();
         let raw_shown = self.raw_state(index).is_some();
+        let reasoning_open = self.is_reasoning_open(index);
         let editing_here = self
             .editing
             .as_ref()
@@ -1134,6 +1177,19 @@ impl ChatView {
                     .child(div().flex_1())
                     .when(stored, |header| header.child(actions)),
             )
+            .when_some(message.reasoning.clone(), |row, reasoning| {
+                row.child(Self::reasoning_section(
+                    ("chat-reasoning", index),
+                    reasoning,
+                    reasoning_open,
+                    (
+                        reasoning_toggle_selector(index),
+                        reasoning_body_selector(index),
+                    ),
+                    move |view, _, cx| view.toggle_reasoning(index, cx),
+                    cx,
+                ))
+            })
             .child(body)
     }
 
@@ -1166,11 +1222,44 @@ impl ChatView {
         }
     }
 
+    /// The collapsed "Reasoning" section that shows `text` while `open`. `toggle` runs when the
+    /// label is clicked.
+    fn reasoning_section(
+        id: impl Into<ElementId>,
+        text: String,
+        open: bool,
+        selectors: (String, String),
+        toggle: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> Collapsible {
+        let (toggle_selector, body_selector) = selectors;
+        Collapsible::new()
+            .open(open)
+            .child(
+                div().debug_selector(|| toggle_selector).child(
+                    Button::new(id)
+                        .label(REASONING_LABEL)
+                        .ghost()
+                        .xsmall()
+                        .selected(open)
+                        .on_click(cx.listener(move |view, _, window, cx| toggle(view, window, cx))),
+                ),
+            )
+            .content(
+                div()
+                    .debug_selector(|| body_selector)
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(text),
+            )
+    }
+
     fn message_row(
         &self,
         selector: String,
         role: Role,
         body: &Entity<TextViewState>,
+        reasoning: Option<Collapsible>,
         cx: &Context<Self>,
     ) -> Div {
         v_flex()
@@ -1183,7 +1272,12 @@ impl ChatView {
                     .text_color(cx.theme().muted_foreground)
                     .child(role_label(role)),
             )
-            .child(TextView::new(body))
+            .when_some(reasoning, |row, reasoning| row.child(reasoning))
+            .child(
+                div()
+                    .debug_selector(|| DRAFT_BODY_SELECTOR.to_owned())
+                    .child(TextView::new(body)),
+            )
     }
 }
 
@@ -1218,10 +1312,30 @@ impl Render for ChatView {
                     .gap_3()
                     .children(rows)
                     .when(self.draft.is_some(), |list| {
+                        let reasoning = self.reasoning.trim();
+                        let reasoning = (!reasoning.is_empty()).then(|| {
+                            Self::reasoning_section(
+                                "chat-draft-reasoning",
+                                self.display
+                                    .apply_rules(Role::Assistant, reasoning)
+                                    .into_owned(),
+                                self.draft_reasoning_open,
+                                (
+                                    DRAFT_REASONING_TOGGLE_SELECTOR.to_owned(),
+                                    DRAFT_REASONING_BODY_SELECTOR.to_owned(),
+                                ),
+                                |view, _, cx| {
+                                    view.draft_reasoning_open = !view.draft_reasoning_open;
+                                    cx.notify();
+                                },
+                                cx,
+                            )
+                        });
                         list.child(self.message_row(
                             DRAFT_SELECTOR.to_owned(),
                             Role::Assistant,
                             &self.draft_body,
+                            reasoning,
                             cx,
                         ))
                     })

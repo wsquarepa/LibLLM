@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use crate::error::{DbError, Result};
 use adamantine_core::session::{Message, MessageTree, Node, NodeId, Role, Session, now_iso8601};
@@ -243,6 +243,21 @@ fn write_session_characters(conn: &Connection, id: &str, session: &Session) -> R
     Ok(())
 }
 
+/// Opens a transaction that holds the write lock from its first statement.
+///
+/// A deferred transaction whose first statement reads (connecting the `messages_fts` virtual
+/// table on a fresh connection does) and then writes fails at once with "database is locked"
+/// while another connection writes: SQLite does not run the busy handler to upgrade a read
+/// transaction to a write. Taking the lock up front makes the write wait for the busy timeout.
+/// Errors with [`DbError::Query`] when the lock is still held elsewhere once that timeout ends.
+fn begin_write(conn: &mut Connection) -> Result<Transaction<'_>> {
+    conn.transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|source| DbError::Query {
+            context: "failed to begin write transaction".to_owned(),
+            source,
+        })
+}
+
 pub fn insert_session(conn: &mut Connection, id: &str, session: &Session) -> Result<()> {
     let node_count = session.tree.node_count();
     let worldbook_count = session.worldbooks.len();
@@ -253,14 +268,11 @@ pub fn insert_session(conn: &mut Connection, id: &str, session: &Session) -> Res
         node_count = node_count,
         worldbook_count = worldbook_count
         ; {
-            let sp = conn.savepoint().map_err(|source| DbError::Query {
-                context: "failed to begin savepoint".to_owned(),
-                source,
-            })?;
-            insert_session_row(&sp, id, session)?;
-            write_messages_and_worldbooks(&sp, id, session)?;
-            write_session_characters(&sp, id, session)?;
-            sp.commit().map_err(|source| DbError::Query {
+            let tx = begin_write(conn)?;
+            insert_session_row(&tx, id, session)?;
+            write_messages_and_worldbooks(&tx, id, session)?;
+            write_session_characters(&tx, id, session)?;
+            tx.commit().map_err(|source| DbError::Query {
                 context: "failed to commit session insert".to_owned(),
                 source,
             })?;
@@ -279,17 +291,14 @@ pub fn save_session(conn: &mut Connection, id: &str, session: &Session) -> Resul
         node_count = node_count,
         worldbook_count = worldbook_count
         ; {
-            let sp = conn.savepoint().map_err(|source| DbError::Query {
-                context: "failed to begin savepoint".to_owned(),
-                source,
-            })?;
-            upsert_session_row(&sp, id, session)?;
-            sp.execute("DELETE FROM messages WHERE session_id = ?1", params![id])
+            let tx = begin_write(conn)?;
+            upsert_session_row(&tx, id, session)?;
+            tx.execute("DELETE FROM messages WHERE session_id = ?1", params![id])
                 .map_err(|source| DbError::Query {
                     context: "failed to clear messages".to_owned(),
                     source,
                 })?;
-            sp.execute(
+            tx.execute(
                 "DELETE FROM session_worldbooks WHERE session_id = ?1",
                 params![id],
             )
@@ -297,9 +306,9 @@ pub fn save_session(conn: &mut Connection, id: &str, session: &Session) -> Resul
                 context: "failed to clear session_worldbooks".to_owned(),
                 source,
             })?;
-            write_messages_and_worldbooks(&sp, id, session)?;
-            write_session_characters(&sp, id, session)?;
-            sp.commit().map_err(|source| DbError::Query {
+            write_messages_and_worldbooks(&tx, id, session)?;
+            write_session_characters(&tx, id, session)?;
+            tx.commit().map_err(|source| DbError::Query {
                 context: "failed to commit session save".to_owned(),
                 source,
             })?;
@@ -749,13 +758,10 @@ pub fn upsert_message(conn: &mut Connection, session_id: &str, node: &Node) -> R
         role = role,
         content_bytes = content_bytes
         ; {
-            let sp = conn.savepoint().map_err(|source| DbError::Query {
-                context: "failed to open savepoint for upsert_message".to_owned(),
-                source,
-            })?;
-            replace_message(&sp, session_id, node)?;
-            sp.commit().map_err(|source| DbError::Query {
-                context: "failed to commit upsert_message savepoint".to_owned(),
+            let tx = begin_write(conn)?;
+            replace_message(&tx, session_id, node)?;
+            tx.commit().map_err(|source| DbError::Query {
+                context: "failed to commit upsert_message".to_owned(),
                 source,
             })?;
             Ok(())
@@ -766,10 +772,7 @@ pub fn upsert_message(conn: &mut Connection, session_id: &str, node: &Node) -> R
 /// Stores `node`, makes it the preferred child of its parent, and makes it the session head, as
 /// one transaction so that a failure in any step leaves the session as it was.
 pub fn append_node(conn: &mut Connection, session_id: &str, node: &Node) -> Result<()> {
-    let tx = conn.transaction().map_err(|source| DbError::Query {
-        context: "failed to open transaction for append_node".to_owned(),
-        source,
-    })?;
+    let tx = begin_write(conn)?;
     replace_message(&tx, session_id, node)?;
     if let Some(parent) = node.parent {
         update_preferred_child(&tx, session_id, parent, node.id)?;

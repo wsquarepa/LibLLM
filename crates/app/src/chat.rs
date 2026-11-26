@@ -505,6 +505,7 @@ fn partial_marker_len(text: &str, marker: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::time::Duration;
 
     use adamantine_core::config::Auth;
@@ -934,6 +935,94 @@ mod tests {
             Err(ChatError::SessionNotFound { .. })
         ));
         assert_eq!(stored(&store).tree.node_count(), 2);
+    }
+
+    const LOCK_HOLD: Duration = Duration::from_millis(1500);
+
+    /// Takes the write lock of the database at `path` from another connection, as a second
+    /// window or an `admc` writing at the same time would, and holds it for [`LOCK_HOLD`].
+    /// Returns once the lock is held.
+    fn hold_write_lock(path: &Path) -> std::thread::JoinHandle<()> {
+        let path = path.to_owned();
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let other = Database::open(&path, None).expect("second connection opens");
+            other
+                .execute_batch("BEGIN IMMEDIATE")
+                .expect("the write lock is taken");
+            held_tx.send(()).expect("the test waits for the lock");
+            std::thread::sleep(LOCK_HOLD);
+            other
+                .execute_batch("COMMIT")
+                .expect("the write lock is released");
+        });
+        held_rx.recv().expect("the lock holder starts");
+        holder
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_while_another_connection_writes_waits_for_it_and_is_stored_once() {
+        let store = store();
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["Hi"]))).await;
+        let holder = hold_write_lock(&store.path);
+
+        let mut generation = send(
+            &context(&store, &api_url(&server)),
+            &store.session_id,
+            "Hello",
+            StopHandle::default(),
+        )
+        .expect("send waits for the lock instead of failing");
+        all_events(&mut generation).await;
+        holder.join().expect("the lock holder ends");
+
+        assert_eq!(
+            contents(&stored(&store)),
+            [
+                (Role::User, "Hello".to_owned()),
+                (Role::Assistant, "Hi".to_owned())
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retried_reply_stored_while_another_connection_writes_waits_for_it() {
+        let store = store();
+        let failing =
+            mock_completions(ResponseTemplate::new(500).set_body_string("not ready")).await;
+        let mut failed = send(
+            &context(&store, &api_url(&failing)),
+            &store.session_id,
+            "Hello",
+            StopHandle::default(),
+        )
+        .expect("send starts");
+        all_events(&mut failed).await;
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["Done"]))).await;
+        let holder = hold_write_lock(&store.path);
+
+        let mut retried = retry(
+            &context(&store, &api_url(&server)),
+            &store.session_id,
+            StopHandle::default(),
+        )
+        .expect("retry starts");
+        let events = all_events(&mut retried).await;
+        holder.join().expect("the lock holder ends");
+
+        assert!(
+            matches!(events.last(), Some(ChatEvent::Finished { .. })),
+            "{events:?}"
+        );
+        assert_eq!(
+            contents(&stored(&store)),
+            [
+                (Role::User, "Hello".to_owned()),
+                (Role::Assistant, "Done".to_owned())
+            ]
+        );
     }
 
     const FAIL_HEAD_UPDATES: &str = "CREATE TRIGGER fail_head_updates BEFORE UPDATE OF head_id ON sessions \

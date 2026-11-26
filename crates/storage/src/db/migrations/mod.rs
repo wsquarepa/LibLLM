@@ -20,7 +20,7 @@ mod v7;
 mod v8;
 mod v9;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::error::{DbError, Result};
 
@@ -100,11 +100,12 @@ fn stamp_version(conn: &Connection, version: i64) -> Result<()> {
 /// Runs one migration and records its version in a single transaction so a crash
 /// mid-upgrade rolls back instead of leaving a half-applied schema.
 fn apply_migration(conn: &Connection, version: i64, migrate: Migration) -> Result<()> {
-    let tx = conn
-        .unchecked_transaction()
-        .map_err(|source| DbError::Query {
-            context: "failed to begin migration transaction".to_owned(),
-            source,
+    let tx =
+        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(|source| {
+            DbError::Query {
+                context: "failed to begin migration transaction".to_owned(),
+                source,
+            }
         })?;
     migrate(conn)?;
     stamp_version(conn, version)?;

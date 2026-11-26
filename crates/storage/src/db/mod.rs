@@ -507,7 +507,7 @@ mod tests {
 
     use super::Database;
     use adamantine_core::crypto::{derive_key, load_or_create_salt};
-    use adamantine_core::session::{Message, NodeId, Role, Session};
+    use adamantine_core::session::{Message, Node, NodeId, Role, Session};
 
     fn make_key(dir: &TempDir) -> adamantine_core::crypto::DerivedKey {
         let salt_path = dir.path().join(".salt");
@@ -786,5 +786,35 @@ mod tests {
             !err_msg.contains("within a transaction"),
             "connection left in open transaction: {err_msg}"
         );
+    }
+
+    #[test]
+    fn upsert_message_on_a_fresh_connection_waits_for_a_write_lock_held_elsewhere() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("plain.db");
+        let mut setup = Database::open(&db_path, None).unwrap();
+        setup.insert_session("sess", &Session::default()).unwrap();
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let holder_path = db_path.clone();
+        let holder = std::thread::spawn(move || {
+            let other = Database::open(&holder_path, None).unwrap();
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            held_tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        held_rx.recv().unwrap();
+        let node = Node {
+            id: 0,
+            parent: None,
+            children: Vec::new(),
+            message: Message::new(Role::User, "hello".to_owned()),
+        };
+
+        let mut fresh = Database::open(&db_path, None).unwrap();
+        fresh.upsert_message("sess", &node).unwrap();
+        holder.join().unwrap();
+
+        assert_eq!(setup.load_session("sess").unwrap().tree.node_count(), 1);
     }
 }

@@ -2416,6 +2416,80 @@ async fn a_directory_that_never_opted_in_never_consults_the_credential_store(
     assert!(!showing_layout(&view, &visual));
 }
 
+fn corrupt_config() {
+    std::fs::write(adamantine_config::config_path(), "not = = toml")
+        .expect("config is overwritten");
+}
+
+#[gpui::test]
+async fn a_device_that_cannot_be_recorded_is_removed_from_the_store_again(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let (_window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    corrupt_config();
+
+    unlock_remembering(&view, &mut visual);
+
+    assert!(
+        !remembered_entry_exists(&store),
+        "keys that will never be used must not stay in the credential store"
+    );
+    let notice = view
+        .read_with(&visual, |view, _| view.device_notice().cloned())
+        .expect("the failure is shown");
+    assert!(notice.failed);
+    assert!(notice.text.contains("removed"), "{}", notice.text);
+    assert!(notice.text.contains("config.toml"), "{}", notice.text);
+}
+
+#[gpui::test]
+async fn forgetting_when_the_setting_cannot_be_updated_says_the_entry_is_gone_but_the_setting_stayed(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let (_window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_remembering(&view, &mut visual);
+    corrupt_config();
+
+    visual.dispatch_action(ForgetThisDevice);
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.device_notice().is_some())
+    });
+
+    assert!(!remembered_entry_exists(&store));
+    let notice = view
+        .read_with(&visual, |view, _| view.device_notice().cloned())
+        .expect("the outcome is shown");
+    assert!(notice.failed);
+    assert!(
+        notice.text.contains("entry was removed") && notice.text.contains("setting"),
+        "{}",
+        notice.text
+    );
+}
+
+#[gpui::test]
+async fn forgetting_without_a_credential_store_says_there_is_nothing_to_forget(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_window, view) = open_app(cx, Config::default());
+    let mut visual = VisualTestContext::from_window(_window.into(), cx);
+    visual.run_until_parked();
+
+    visual.dispatch_action(ForgetThisDevice);
+    visual.run_until_parked();
+
+    let notice = view
+        .read_with(&visual, |view, _| view.device_notice().cloned())
+        .expect("the user is told why nothing happened");
+    assert!(notice.failed);
+    assert!(notice.text.contains("credential store"), "{}", notice.text);
+}
+
 /// An askpass program that waits for `release` to exist, then runs the shell `after`.
 #[cfg(unix)]
 fn hung_askpass(after: &str) -> (PathBuf, PathBuf, TempDir) {

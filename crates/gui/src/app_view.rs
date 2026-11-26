@@ -115,8 +115,6 @@ fn credential_store(cx: &App) -> Option<Arc<dyn CredentialStore>> {
         .map(|installed| Arc::clone(&installed.0))
 }
 
-/// The directory's keys and database once a source unlocked it, and what to tell the user about
-/// remembering them.
 /// What happened to the remembered device while unlocking.
 enum Remembering {
     /// The user did not ask to remember it.
@@ -150,6 +148,21 @@ fn remember_if_asked(
         Err(error) => Remembering::Failed(DeviceNotice::failure(format!(
             "Could not remember this device. {error}"
         ))),
+    }
+}
+
+const NO_STORE: &str = "This app has no credential store, so no device can be remembered.";
+
+/// The notice after remembered keys were stored but could not be switched on: whether they were
+/// taken out of the credential store again, and why switching on failed.
+fn take_back_notice(recording_error: &str, deleted: Result<(), String>) -> DeviceNotice {
+    match deleted {
+        Ok(()) => DeviceNotice::failure(format!(
+            "The device could not be remembered: the setting could not be recorded, so the keys were removed from the credential store again. {recording_error}"
+        )),
+        Err(delete_error) => DeviceNotice::failure(format!(
+            "The device could not be remembered and its keys are still in the credential store: the setting could not be recorded and the entry could not be removed. {recording_error} {delete_error}"
+        )),
     }
 }
 
@@ -856,14 +869,41 @@ impl AppView {
             Remembering::Stored => match remembered_device::set_enabled(true) {
                 Ok(()) => self.remember_device = true,
                 Err(error) => {
-                    notice = Some(DeviceNotice::failure(format!(
-                        "The device was remembered but that could not be recorded, so it will not be used. {error}"
-                    )));
+                    self.take_back_remembered_keys(error.to_string(), cx);
+                    return;
                 }
             },
         }
         self.device_notice = notice;
         cx.notify();
+    }
+
+    /// The keys are in the credential store but `[unlock] remember_device` could not be turned
+    /// on, so nothing would ever use them: delete the entry and report both steps.
+    fn take_back_remembered_keys(&mut self, recording_error: String, cx: &mut Context<Self>) {
+        let (Some(store), Some(path)) =
+            (credential_store(cx), self.data_dir().map(Path::to_path_buf))
+        else {
+            self.device_notice = Some(take_back_notice(&recording_error, Err(NO_STORE.to_owned())));
+            cx.notify();
+            return;
+        };
+        let work = tokio_bridge::spawn_blocking(cx, move || {
+            remembered_device::forget(store.as_ref(), &path)
+        });
+        cx.spawn(async move |this, cx| {
+            let deleted = match work.await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            this.update(cx, |view, cx| {
+                view.device_notice = Some(take_back_notice(&recording_error, deleted));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn first_run_event(
@@ -958,6 +998,10 @@ impl AppView {
         let (Some(store), Some(path)) =
             (credential_store(cx), self.data_dir().map(Path::to_path_buf))
         else {
+            self.device_notice = Some(DeviceNotice::failure(format!(
+                "Nothing to forget. {NO_STORE}"
+            )));
+            cx.notify();
             return;
         };
         let work = tokio_bridge::spawn_blocking(cx, move || {
@@ -981,19 +1025,22 @@ impl AppView {
     /// Turns the remembered device off once its entry is deleted, so the credential store is no
     /// longer consulted, and says how it went.
     fn finish_forgetting(&mut self, deleted: Result<(), String>) -> DeviceNotice {
-        let failure = |reason: String| {
-            DeviceNotice::failure(format!("Could not forget this device. {reason}"))
-        };
-        match deleted
-            .and_then(|()| remembered_device::set_enabled(false).map_err(|e| e.to_string()))
-        {
+        if let Err(reason) = deleted {
+            return DeviceNotice::failure(format!(
+                "Could not forget this device, its entry is still in the credential store. {reason}"
+            ));
+        }
+        match remembered_device::set_enabled(false) {
             Ok(()) => {
                 self.remember_device = false;
                 DeviceNotice::info(
                     "This device is forgotten. The passkey is needed to unlock next time.",
                 )
             }
-            Err(reason) => failure(reason),
+            Err(error) => DeviceNotice::failure(format!(
+                "The entry was removed from the credential store but the setting was not updated, \
+                 so the passkey is still needed to unlock. {error}"
+            )),
         }
     }
 

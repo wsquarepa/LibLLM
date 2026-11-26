@@ -39,12 +39,12 @@ boundaries. A contributor should be able to answer these questions quickly:
 
 Code is organized around stable concepts, not incidental technical tasks.
 The crates are a domain crate, a storage crate, a protocol crate, a config
-crate, a diagnostics crate, a headless application crate, a UI crate, a CLI
+crate, a diagnostics crate, a headless application crate, a CLI
 crate, and a backup crate. A broad `utils`, `common`, `helpers`, or `misc` crate or module is not
 acceptable.
 
 Default to private implementation details. Expose only the smallest API needed
-by the next layer. Use `pub(crate)` (or `pub(super)`, as in `libllm-tui`) for
+by the next layer. Use `pub(crate)` (or `pub(super)`) for
 cross-module internals and `pub` only when another workspace crate uses the
 item. No crate is published: `pub` means "used by another workspace crate",
 nothing more, and there is no semver or API-stability obligation to preserve.
@@ -79,15 +79,14 @@ Actual layout:
 │   ├── protocol/       # libllm-protocol
 │   ├── diagnostics/    # libllm-diagnostics
 │   ├── app/            # libllm-app
-│   ├── tui/            # libllm-tui
 │   ├── cli/            # libllm-cli (produces the `libllm` binary)
 │   └── backup/         # libllm-backup
-└── xtask/              # repository automation: ci, release, scenario
+└── xtask/              # repository automation: ci, release
 ```
 
 Workspace members live under `crates/<name>/`. `xtask/` owns repository
 automation that would otherwise become shell scripts: the CI suite, release
-version bumps, and scenario-test running.
+version bumps.
 
 The root `Cargo.toml` is authoritative for:
 
@@ -102,9 +101,8 @@ Member crates inherit workspace metadata and dependency versions. They declare
 only crate-specific features, targets, and dependencies.
 
 There is no `test-support` crate. Test support is a cargo *feature*
-(`test-support`) on `libllm-core`, `libllm-config`, and `libllm-tui`; the TUI
-test harness lives in `crates/tui/src/harness/` behind that feature. There is
-no proc-macro crate.
+(`test-support`) on `libllm-core` and `libllm-config`. There is no proc-macro
+crate.
 
 ## Crate Boundaries
 
@@ -135,8 +133,6 @@ Crate roles:
   and future GUI. Owns prompt assembly, runtime configuration, backend probes,
   session operations, and `FileSummarizer` orchestration. No UI or terminal
   dependencies. Depends on core, config, storage, protocol, and backup.
-- `libllm-tui` (`crates/tui`): rendering, dialogs, input handling, view state,
-  and adapters to the headless application layer.
 - `libllm-cli` (`crates/cli`): argument parsing, command dispatch, subcommands,
   startup orchestration, exit-code mapping. Produces the `libllm` binary via an
   explicit `[[bin]]` target (the binary name differs from the package name).
@@ -147,9 +143,8 @@ Crate roles:
 Dependencies flow inward, with no umbrella or facade crate:
 
 ```text
-cli -> tui -> app -> storage / protocol / config / backup -> core
-cli -> app
-cli / tui -> diagnostics -> core
+cli -> app -> storage / protocol / config / backup -> core
+cli -> diagnostics -> core
 ```
 
 Core never depends on an outer crate. Outer crates depend on the concrete
@@ -169,8 +164,7 @@ Follow Cargo target conventions:
 - `src/main.rs`: binary crate root. In this repo the only binary is
   `crates/cli/src/main.rs`, which is a thin shim over `libllm_cli::app::run()`.
 - `tests/*.rs`: integration test crates, per member crate.
-- `examples/*.rs`: compileable examples (the TUI's `scenario_runner` is one,
-  gated behind the `test-support` feature).
+- `examples/*.rs`: compileable examples.
 
 Real behavior lives in library code. The binary parses process inputs,
 initializes infrastructure, calls library code, and translates success or
@@ -195,8 +189,8 @@ Module rules:
   many unrelated entry points must be split, even when it is short.
 - A module with one principal type lives in `name.rs`. A module with several
   collaborators lives as a `name/` directory with a `name/mod.rs` root. This
-  repo uses the `mod.rs` convention throughout (`db/mod.rs`, `dialogs/mod.rs`,
-  `files/mod.rs`, `render/mod.rs`); follow it for new directories. It is a
+  repo uses the `mod.rs` convention throughout (`db/mod.rs`, `cli/mod.rs`,
+  `files/mod.rs`); follow it for new directories. It is a
   consistency choice, not a design principle.
 - Keep child modules private by default.
 
@@ -205,8 +199,7 @@ so a method that mutates one concern of a flat state struct holds `&mut` over
 everything, and helpers end up taking a dozen loose parameters to get around
 it. Group fields into a substruct when a change needs to borrow one concern
 mutably while reading another; the borrow that fails tells you where the seam
-goes. The known flat outlier is `App` in `libllm-tui`. Group its fields as
-changes need disjoint borrows, not as a standalone refactor.
+goes.
 
 ## Naming
 
@@ -323,8 +316,8 @@ Rules:
 
 - The binary crate owns runtime initialization (tokio).
 - `libllm-core` has no async runtime dependency at all.
-- Spawn tasks only in orchestration code (`libllm-app`, `libllm-tui`,
-  `libllm-cli`) or in a component explicitly responsible for background work (e.g. the
+- Spawn tasks only in orchestration code (`libllm-app`, `libllm-cli`) or in a
+  component explicitly responsible for background work (e.g. the
   `FileSummarizer`).
 - Pass cancellation, timeout, and shutdown signals explicitly.
 - Do not block inside async code. Use the runtime's blocking facilities for
@@ -350,7 +343,7 @@ Use structured diagnostics via `tracing`. Pick levels by this rubric:
 The default filter is `info`. Users override it via `--log-filter <DIRECTIVE>`
 (requires `--debug`) or `LIBLLM_LOG` (ignored unless `--debug` is set), both
 taking `env_logger`-style directives such as
-`info,libllm_storage::db=debug,libllm_tui::render=off`.
+`info,libllm_storage::db=debug`.
 
 Rules:
 
@@ -368,15 +361,6 @@ Rules:
 Do not log secrets, passphrases, tokens, private message bodies, or full
 request payloads unless the payload is explicitly non-sensitive and the
 diagnostic mode requires it.
-
-## TUI
-
-- All colors in `crates/tui/src/render/` read from `app.theme`; no hardcoded
-  color constants.
-- The statusbar's default content is reserved (ADR-0001); temporary notices go
-  through `App::set_status()` with a `StatusLevel`.
-- Every dialog follows the shared keybinding contract and dirty-check rule
-  (ADR-0004).
 
 ## Unsafe Code
 
@@ -418,9 +402,8 @@ cargo xtask ci
 ```
 
 It runs, stopping at the first failure: `cargo fmt --all --check`, `cargo
-clippy --workspace --all-targets -- -D warnings` (plus the `libllm-tui`
-`test-support` feature pass), `cargo test --workspace` (plus the `test-support`
-suite), and `cargo doc --workspace --no-deps`. Output is teed to a timestamped
+clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`,
+and `cargo doc --workspace --no-deps`. Output is teed to a timestamped
 log; read the log rather than re-running (see RULES.md "Build and Test").
 
 ## Dependencies
@@ -460,8 +443,6 @@ Use:
 - Subprocess tests (spawning the compiled `libllm` binary via
   `common::client_bin()`) for CLI behavior: exit codes, stdout/stderr
   separation, environment handling, multi-process safety.
-- Scenario tests through the TUI harness (`crates/tui/src/harness/`,
-  `tests/scenarios.rs`) for end-to-end TUI behavior with a mock API.
 - Data-driven or golden tests for parsers, formatters, migrations, importers,
   and exporters (e.g. the cross-version migration tests in
   `crates/storage/src/db/migrations/mod.rs`).
@@ -515,5 +496,4 @@ Use this checklist when reviewing a Rust change:
 - New tests sit at the correct boundary and are deterministic; RULES.md's
   test-file list is updated if a binary was added.
 - New configuration is typed, validated, and passed explicitly.
-- New dialogs follow the keybinding contract in ADR-0004.
 - `cargo xtask ci` passes.

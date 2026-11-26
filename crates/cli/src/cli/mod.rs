@@ -357,10 +357,6 @@ pub struct Args {
     #[arg(long)]
     pub tls_skip_verify: bool,
 
-    /// Disable auto-summarization
-    #[arg(long)]
-    pub no_summarize: bool,
-
     /// Authentication type for API requests
     #[arg(long, value_enum)]
     pub auth_type: Option<AuthKindArg>,
@@ -435,7 +431,7 @@ impl Args {
             author_note: self.note.clone(),
             author_note_depth: self.note_depth,
             author_note_at_top: self.note_top.then_some(true),
-            no_summarize: self.no_summarize,
+            no_summarize: false,
             auth_type: self.auth_type.map(Into::into),
             auth_basic_username: self.auth_basic_username.clone(),
             auth_basic_password: std::env::var("LIBLLM_AUTH_BASIC_PASSWORD").ok(),

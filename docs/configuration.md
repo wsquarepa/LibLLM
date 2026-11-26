@@ -2,15 +2,15 @@
 
 Configuration lives in `<data_dir>/config.toml`. The default data directory is `~/.local/share/libllm/`.
 
-Open settings from the TUI with `/config`, or edit the file directly while LibLLM is not running.
+Edit the file directly while LibLLM is not running.
 
 ## Data Directory
 
 Use `--data` / `-d` to choose a directory:
 
 ```sh
-libllm -d ./project-data
-libllm -d ./project-data --no-encrypt
+libllm -d ./project-data -m "hello"
+libllm -d ./project-data --no-encrypt -m "hello"
 ```
 
 Useful files and directories:
@@ -28,12 +28,12 @@ Useful files and directories:
 
 ## Encryption
 
-Encryption is enabled by default for saved TUI sessions. On first launch, LibLLM asks you to set a passkey.
+Use `--passkey` or `LIBLLM_PASSKEY` for encrypted saved CLI sessions.
 
 Use plaintext storage only when you explicitly want it:
 
 ```sh
-libllm -d ./data --no-encrypt
+libllm -d ./data --no-encrypt -m "hello"
 ```
 
 Important behavior:
@@ -41,7 +41,6 @@ Important behavior:
 - There is no passkey recovery.
 - `--no-encrypt` and `--passkey` require `--data`.
 - A data directory must keep the same encryption mode. LibLLM rejects `--no-encrypt` on encrypted data and rejects `--passkey` on plaintext data.
-- Change the passkey from the TUI with `/passkey`.
 
 ## Example Config
 
@@ -98,13 +97,13 @@ api_url = "http://localhost:5001/v1"
 Override it for one run:
 
 ```sh
-libllm --api-url http://localhost:8080/v1
-LIBLLM_API_URL=http://localhost:8080/v1 libllm
+libllm --api-url http://localhost:8080/v1 -m "hello"
+LIBLLM_API_URL=http://localhost:8080/v1 libllm -m "hello"
 ```
 
 ## Authentication
 
-Configure API authentication in `/config`, in `[auth]`, or with CLI flags plus secret environment variables.
+Configure API authentication in `[auth]` or with CLI flags plus secret environment variables.
 
 ```toml
 [auth]
@@ -115,10 +114,10 @@ token = "sk-..."
 CLI examples:
 
 ```sh
-LIBLLM_AUTH_BEARER_TOKEN=sk-... libllm --auth-type bearer
-LIBLLM_AUTH_BASIC_PASSWORD=secret libllm --auth-type basic --auth-basic-username alice
-LIBLLM_AUTH_HEADER_VALUE=secret libllm --auth-type header --auth-header-name X-Api-Key
-LIBLLM_AUTH_QUERY_VALUE=secret libllm --auth-type query --auth-query-name api_key
+LIBLLM_AUTH_BEARER_TOKEN=sk-... libllm --auth-type bearer -m "hello"
+LIBLLM_AUTH_BASIC_PASSWORD=secret libllm --auth-type basic --auth-basic-username alice -m "hello"
+LIBLLM_AUTH_HEADER_VALUE=secret libllm --auth-type header --auth-header-name X-Api-Key -m "hello"
+LIBLLM_AUTH_QUERY_VALUE=secret libllm --auth-type query --auth-query-name api_key -m "hello"
 ```
 
 ## Presets
@@ -134,7 +133,7 @@ Built-in instruct presets include `Mistral V3-Tekken`, `Llama 3 Instruct`, `Chat
 Set defaults under `[sampling]` or override them per run:
 
 ```sh
-libllm --temperature 0.5 --top-p 0.9 --max-tokens 512
+libllm --temperature 0.5 --top-p 0.9 --max-tokens 512 -m "hello"
 ```
 
 CLI sampling flags take priority over config values for that run.
@@ -153,13 +152,7 @@ keep_last = 4
 # prompt = "Summarize the conversation..."
 ```
 
-Disable for one run:
-
-```sh
-libllm --no-summarize
-```
-
-Or disable in config:
+Disable in config:
 
 ```toml
 [summarization]
@@ -202,13 +195,6 @@ Use `libllm recover` to list, verify, and restore backup points.
 
 ## Themes
 
-Switch themes in the TUI:
-
-```text
-/theme dark
-/theme light
-```
-
 Set the default:
 
 ```toml
@@ -237,11 +223,9 @@ compare = "Compare {{1}} with {{2}}"
 translate = "Translate from {{1}} to {{2}}: {{3..}}"
 ```
 
-Run macros with `/macro <name> <args...>`.
-
 ## Regex Rules
 
-Most users should manage regex rules with `/regex`. If you edit `config.toml` directly, rules live under `[[regex]]` entries:
+Regex rules live under `[[regex]]` entries in `config.toml`:
 
 ```toml
 [[regex]]

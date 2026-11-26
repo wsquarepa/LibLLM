@@ -128,8 +128,7 @@ pub struct HeaderPrefix {
 /// recognise in `raw`, using the same rules as `split_user_input`
 /// (blank-line-preceded, `\[` escape suppresses, empty name rejected).
 ///
-/// Returned ranges are over bytes within each line, suitable for feeding
-/// directly to `tui-textarea`'s `custom_highlight` coordinates.
+/// Returned ranges are byte offsets within each line for highlighting header prefixes.
 pub fn header_prefix_ranges(raw: &str) -> Vec<HeaderPrefix> {
     let mut out: Vec<HeaderPrefix> = Vec::new();
     let mut prev_blank = true;

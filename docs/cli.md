@@ -1,5 +1,7 @@
 # CLI Reference
 
+The desktop app is coming in 4.0; the CLI remains available.
+
 Run `libllm --help` for the exact help text for your installed version.
 
 ## Top-Level Options
@@ -31,7 +33,6 @@ Run `libllm --help` for the exact help text for your installed version.
 | `--talkativeness <VALUES>` | Per-character weights, such as `alice=0.7,bob=0.3` |
 | `--scenario <TEXT>` | Set the session scenario |
 | `--tls-skip-verify` | Disable TLS certificate verification |
-| `--no-summarize` | Disable auto-summarization for this run |
 | `--auth-type <TYPE>` | API auth type: `none`, `basic`, `bearer`, `header`, or `query` |
 | `--auth-basic-username <NAME>` | Basic auth username |
 | `--auth-header-name <NAME>` | Header auth field name |
@@ -44,13 +45,13 @@ Run `libllm --help` for the exact help text for your installed version.
 Secret auth values come from environment variables so they do not appear in shell history or process listings:
 
 ```sh
-LIBLLM_AUTH_BASIC_PASSWORD=secret libllm --auth-type basic --auth-basic-username alice
-LIBLLM_AUTH_BEARER_TOKEN=sk-... libllm --auth-type bearer
-LIBLLM_AUTH_HEADER_VALUE=secret libllm --auth-type header --auth-header-name X-Api-Key
-LIBLLM_AUTH_QUERY_VALUE=secret libllm --auth-type query --auth-query-name api_key
+LIBLLM_AUTH_BASIC_PASSWORD=secret libllm --auth-type basic --auth-basic-username alice -m "hello"
+LIBLLM_AUTH_BEARER_TOKEN=sk-... libllm --auth-type bearer -m "hello"
+LIBLLM_AUTH_HEADER_VALUE=secret libllm --auth-type header --auth-header-name X-Api-Key -m "hello"
+LIBLLM_AUTH_QUERY_VALUE=secret libllm --auth-type query --auth-query-name api_key -m "hello"
 ```
 
-CLI flags override matching `config.toml` values for that run. In the TUI, overridden config fields are shown as locked.
+CLI flags override matching `config.toml` values for that run.
 
 ## One-Off And Persistent Messages
 

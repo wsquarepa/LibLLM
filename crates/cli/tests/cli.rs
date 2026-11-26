@@ -12,6 +12,41 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[test]
+fn cli_without_action_prints_help_and_exits_zero() {
+    let data_dir = tempfile::tempdir().expect("data-dir");
+    let output = std::process::Command::new(common::client_bin())
+        .arg("--data")
+        .arg(data_dir.path())
+        .output()
+        .expect("spawn client");
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {} stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("help is UTF-8");
+    assert!(stdout.contains("Usage: libllm"), "stdout: {stdout}");
+    assert!(stdout.contains("Commands:"), "stdout: {stdout}");
+    assert!(
+        output.stderr.is_empty(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read_dir(data_dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn parse_removed_no_summarize_flag_errors() {
+    let error = Args::try_parse_from(["libllm", "--no-summarize"])
+        .err()
+        .expect("removed flag must be rejected");
+    assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+}
+
+#[test]
 fn parse_sampling_overrides() {
     let args = Args::try_parse_from(["libllm", "--temperature", "0.5", "--top-k", "10"]).unwrap();
     let overrides = args.sampling_overrides();

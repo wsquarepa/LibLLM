@@ -37,7 +37,8 @@ static CIPHER_LOG_SUPPRESSED: OnceLock<()> = OnceLock::new();
 ///
 /// SQLCipher writes ERROR/WARN-level messages (e.g. `hmac check failed` on
 /// wrong-passkey attempts) to `stderr` through its own log sink, independent
-/// of SQLite's `sqlite3_log` callback. In the TUI that corrupts the screen.
+/// of SQLite's `sqlite3_log` callback. Suppressing them keeps CLI stderr under
+/// application control.
 /// The log target is a process-wide static, so a single `PRAGMA cipher_log`
 /// on any connection silences every subsequent SQLCipher operation.
 ///

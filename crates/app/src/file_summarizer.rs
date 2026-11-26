@@ -435,7 +435,7 @@ pub fn build_file_summarizer(
 ) -> anyhow::Result<std::sync::Arc<FileSummarizer>> {
     let conn = {
         let _span = tracing::info_span!(
-            "tui.file_summarizer.open_conn",
+            "app.file_summarizer.open_conn",
             path = %db_path.display()
         )
         .entered();
@@ -452,7 +452,7 @@ pub fn build_file_summarizer(
     let api_url = summarize_api_url(config, cli_overrides);
     tracing::info!(
         api_url = %api_url,
-        "tui.file_summarizer.construct.done"
+        "app.file_summarizer.construct.done"
     );
     Ok(std::sync::Arc::new(FileSummarizer::new(
         conn_arc,

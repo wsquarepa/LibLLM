@@ -20,7 +20,6 @@ const STRIP_PREFIXES: &[&str] = &[
     "libllm_config::",
     "libllm_diagnostics::",
     "libllm_backup::",
-    "libllm_tui::",
     "libllm_cli::",
 ];
 
@@ -216,17 +215,17 @@ mod tests {
 
     #[test]
     fn target_strips_client_prefix_and_pads() {
-        let rendered = format_target("libllm_tui::render");
+        let rendered = format_target("libllm_cli::app");
         assert_eq!(rendered.chars().count(), TARGET_WIDTH);
-        assert!(rendered.starts_with("render"));
+        assert!(rendered.starts_with("app"));
     }
 
     #[test]
     fn target_truncates_with_ellipsis_when_too_long() {
-        let rendered = format_target("libllm_tui::dialogs::delete_confirmation_panel");
+        let rendered = format_target("libllm_cli::validation::resolve_derived_key");
         assert_eq!(rendered.chars().count(), TARGET_WIDTH);
         assert!(rendered.ends_with('…'));
-        assert!(rendered.starts_with("dialogs::delete_con"));
+        assert!(rendered.starts_with("validation::resolve"));
     }
 
     #[test]

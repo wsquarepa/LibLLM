@@ -178,11 +178,11 @@ mod tests {
             locale: "en_US.UTF-8".to_owned(),
         };
         let runtime = RuntimeInfo {
-            run_mode: "tui".to_owned(),
+            run_mode: "single_message".to_owned(),
             pid: 48291,
             executable: "/home/astronaut/.cargo/bin/libllm".to_owned(),
             working_dir: "/home/astronaut/mission-control".to_owned(),
-            cli_args: "tui --persona assistant".to_owned(),
+            cli_args: "-m hello".to_owned(),
             debug_log_path: "/home/astronaut/libllm-debug.log".to_owned(),
             timings_path: "disabled".to_owned(),
             filter_directive: "info".to_owned(),
@@ -205,7 +205,7 @@ mod tests {
         assert!(out.lines().next().unwrap().starts_with("================"));
         assert!(out.contains("LibLLM version 1.0.0 (-a1b2c3d)"));
         assert!(out.contains("2026-04-17 11:12:51"));
-        assert!(out.contains("Run mode      tui"));
+        assert!(out.contains("Run mode      single_message"));
         assert!(out.contains("CPU           Saturn V Core (16 logical cores)"));
         assert!(out.contains("Memory        64.0 GiB total"));
         assert!(out.contains("Terminal      xterm-256color  (158 x 42)"));

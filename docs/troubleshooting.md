@@ -14,7 +14,7 @@ Check:
 For a self-signed HTTPS server, use:
 
 ```sh
-libllm --tls-skip-verify
+libllm --tls-skip-verify -m "hello"
 ```
 
 ## Forgot Passkey
@@ -24,7 +24,7 @@ There is no passkey recovery. Without the passkey, encrypted data cannot be open
 You can start over with a new data directory:
 
 ```sh
-libllm -d ./new-data --no-encrypt
+libllm -d ./new-data --no-encrypt -m "hello"
 ```
 
 If you intentionally want a fresh default profile, move the old default data directory out of the way first so you still have a copy.
@@ -34,8 +34,8 @@ If you intentionally want a fresh default profile, move the old default data dir
 Make sure you are using the same data directory and encryption mode as before:
 
 ```sh
-libllm -d ./project-data
-libllm -d ./project-data --no-encrypt
+libllm -d ./project-data -m "hello"
+libllm -d ./project-data --no-encrypt -m "hello"
 ```
 
 Encrypted sessions also require the same passkey.
@@ -98,18 +98,18 @@ For encrypted backups from an older passkey, use `--archived-passkey` or `LIBLLM
 Create a debug log for a run:
 
 ```sh
-libllm --debug ./libllm-debug.log
+libllm --debug ./libllm-debug.log -m "hello"
 libllm -m "hello" --debug ./single-run.log
 ```
 
 Set the log filter:
 
 ```sh
-libllm --debug ./libllm-debug.log --log-filter debug
-LIBLLM_LOG=info,libllm_storage::db=debug libllm --debug ./libllm-debug.log
+libllm --debug ./libllm-debug.log --log-filter debug -m "hello"
+LIBLLM_LOG=info,libllm_storage::db=debug libllm --debug ./libllm-debug.log -m "hello"
 ```
 
-`LIBLLM_LOG` is ignored unless `--debug` is set. Inside the TUI, `/report` copies the active debug log to `./debug.log`.
+`LIBLLM_LOG` is ignored unless `--debug` is set.
 
 Clean up temporary logs:
 
@@ -128,6 +128,6 @@ You are running a dev build. Use --data/-d to specify a data directory.
 Run it with an explicit data directory:
 
 ```sh
-./target/release/client --data ./dev-data
-./target/debug/client --data ./dev-data --no-encrypt
+./target/release/client --data ./dev-data -m "hello"
+./target/debug/client --data ./dev-data --no-encrypt -m "hello"
 ```

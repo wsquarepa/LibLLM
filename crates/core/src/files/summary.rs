@@ -55,8 +55,8 @@ pub struct FileToSummarize {
     pub body: String,
 }
 
-/// Broadcast when a row transitions out of `pending`. Consumed by the TUI
-/// to invalidate the chat cache so the new state renders on the next tick.
+/// Broadcast when a row transitions out of `pending` so consumers can invalidate
+/// cached file-summary state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadyEvent {
     pub session_id: String,

@@ -1,4 +1,4 @@
-//! Input validation rules for TUI dialog fields and data-directory key resolution.
+//! Input validation rules for user content and data-directory key resolution.
 
 use std::path::Path;
 

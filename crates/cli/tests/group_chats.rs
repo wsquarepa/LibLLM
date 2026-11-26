@@ -10,8 +10,6 @@ use common::{client_bin, import_card, import_persona, temp_dir};
 use libllm_app::sessions;
 use libllm_core::group_chat::{CharacterAttachment, ChatMode};
 use libllm_core::session::Session;
-use libllm_tui::dialogs::chat_settings::{ChatSettingsDialog, Row};
-use libllm_tui::match_next_candidates;
 
 fn workspace_with(chars: &[(&str, &str)], persona: Option<(&str, &str)>) -> tempfile::TempDir {
     let ws = temp_dir();
@@ -29,7 +27,7 @@ fn talkativeness_with_unknown_slug_fails() {
     let ws = workspace_with(&[("alice", "Alice"), ("bob", "Bob")], Some(("me", "Trav")));
     let out = Command::new(client_bin())
         .args(["-d", ws.path().to_str().unwrap(), "--no-encrypt"])
-        .args(["-c", "alice", "-c", "bob", "-p", "me"])
+        .args(["-c", "alice", "-c", "bob", "-p", "me", "-m", "hello"])
         .args(["--talkativeness", "ghost=0.5"])
         .output()
         .unwrap();
@@ -52,7 +50,7 @@ fn over_cap_characters_fail() {
 
     let mut cmd = Command::new(client_bin());
     cmd.args(["-d", ws.path().to_str().unwrap(), "--no-encrypt"])
-        .args(["-p", "me"]);
+        .args(["-p", "me", "-m", "hello"]);
     for (slug, _) in &chars {
         cmd.args(["-c", slug.as_str()]);
     }
@@ -102,166 +100,6 @@ fn legacy_v4_solo_session_loads_with_v5_backfill() {
     // The column was originally added in v5 with DEFAULT 'round_robin'; v9 renames it but
     // preserves the default, so legacy sessions without an explicit value load as RoundRobin.
     assert!(matches!(loaded.chat_mode, ChatMode::RoundRobin));
-}
-
-#[test]
-fn next_picker_resolves_multi_word_name() {
-    let cast = vec![
-        ("alice-slug", "Alice the Wise"),
-        ("bob-slug", "Bob the Knight"),
-    ];
-    let matches = match_next_candidates("Alice the Wise", &cast);
-    assert_eq!(matches, vec!["Alice the Wise"]);
-}
-
-#[test]
-fn chat_settings_solo_shows_only_scenario_row() {
-    let session = Session {
-        characters: vec![CharacterAttachment {
-            slug: "alice".into(),
-            talkativeness: 1.0,
-            action_points: 0.0,
-            spoke_this_round: false,
-        }],
-        ..Session::default()
-    };
-    let dialog = ChatSettingsDialog::for_session(&session);
-    assert_eq!(dialog.rows.len(), 2);
-    assert!(matches!(dialog.rows[0], Row::Scenario));
-    assert!(matches!(dialog.rows[1], Row::Buttons));
-}
-
-#[test]
-fn chat_settings_group_shows_mode_and_sliders() {
-    let session = Session {
-        characters: vec![
-            CharacterAttachment {
-                slug: "alice".into(),
-                talkativeness: 0.5,
-                action_points: 0.0,
-                spoke_this_round: false,
-            },
-            CharacterAttachment {
-                slug: "bob".into(),
-                talkativeness: 0.5,
-                action_points: 0.0,
-                spoke_this_round: false,
-            },
-        ],
-        ..Session::default()
-    };
-    let dialog = ChatSettingsDialog::for_session(&session);
-    assert_eq!(dialog.rows.len(), 5);
-    assert!(matches!(dialog.rows[0], Row::Scenario));
-    assert!(matches!(dialog.rows[1], Row::Mode));
-    assert!(matches!(dialog.rows[2], Row::Talkativeness { index: 0 }));
-    assert!(matches!(dialog.rows[3], Row::Talkativeness { index: 1 }));
-    assert!(matches!(dialog.rows[4], Row::Buttons));
-}
-
-#[test]
-fn scenario_editor_cancel_does_not_write_provisional_to_session() {
-    use libllm_core::group_chat::CharacterAttachment;
-    use libllm_core::session::Session;
-    use libllm_tui::dialogs::chat_settings::ChatSettingsDialog;
-
-    let mut session = Session {
-        scenario: Some("original".to_owned()),
-        characters: vec![CharacterAttachment::new("alice".to_owned())],
-        ..Session::default()
-    };
-    let mut dialog = ChatSettingsDialog::for_session(&session);
-
-    // Load a provisional value into the dialog (simulates the scenario editor closing
-    // with typed text before the user cancels Chat Settings).
-    dialog.set_provisional_scenario(Some("edited but canceled".to_owned()));
-
-    // On Cancel the snapshot is restored; the provisional value must NOT be written
-    // to session.scenario at any point.
-    dialog.restore_snapshot(&mut session);
-
-    assert_eq!(
-        session.scenario.as_deref(),
-        Some("original"),
-        "Cancel must restore the original scenario, not the provisional edit"
-    );
-}
-
-#[test]
-fn scenario_editor_save_commits_provisional_to_session() {
-    use libllm_core::group_chat::CharacterAttachment;
-    use libllm_core::session::Session;
-    use libllm_tui::dialogs::chat_settings::ChatSettingsDialog;
-
-    let mut session = Session {
-        scenario: Some("original".to_owned()),
-        characters: vec![CharacterAttachment::new("alice".to_owned())],
-        ..Session::default()
-    };
-    let mut dialog = ChatSettingsDialog::for_session(&session);
-
-    // Simulate the scenario editor writing a provisional value into the dialog,
-    // then the parent Save committing it to session.scenario.
-    dialog.set_provisional_scenario(Some("new scenario".to_owned()));
-    dialog.commit_provisional_scenario(&mut session);
-
-    assert_eq!(
-        session.scenario.as_deref(),
-        Some("new scenario"),
-        "Save must commit the provisional scenario to the session"
-    );
-}
-
-#[test]
-fn cleared_provisional_scenario_save_commits_none() {
-    use libllm_core::group_chat::CharacterAttachment;
-    use libllm_core::session::Session;
-    use libllm_tui::dialogs::chat_settings::{ChatSettingsDialog, ProvisionalScenario};
-
-    let mut session = Session {
-        scenario: Some("original".to_owned()),
-        characters: vec![CharacterAttachment::new("alice".to_owned())],
-        ..Session::default()
-    };
-    let mut dialog = ChatSettingsDialog::for_session(&session);
-
-    dialog.set_provisional_scenario(None);
-    assert!(matches!(
-        dialog.provisional_scenario_state(),
-        ProvisionalScenario::Cleared
-    ));
-
-    dialog.commit_provisional_scenario(&mut session);
-    assert_eq!(
-        session.scenario, None,
-        "Save after clear must commit None, not leave the stale session scenario"
-    );
-}
-
-#[test]
-fn absent_provisional_scenario_keeps_session_on_save() {
-    use libllm_core::group_chat::CharacterAttachment;
-    use libllm_core::session::Session;
-    use libllm_tui::dialogs::chat_settings::{ChatSettingsDialog, ProvisionalScenario};
-
-    let mut session = Session {
-        scenario: Some("original".to_owned()),
-        characters: vec![CharacterAttachment::new("alice".to_owned())],
-        ..Session::default()
-    };
-    let mut dialog = ChatSettingsDialog::for_session(&session);
-
-    assert!(matches!(
-        dialog.provisional_scenario_state(),
-        ProvisionalScenario::Absent
-    ));
-
-    dialog.commit_provisional_scenario(&mut session);
-    assert_eq!(
-        session.scenario.as_deref(),
-        Some("original"),
-        "Save without opening the editor must leave session.scenario untouched"
-    );
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! LibLLM client binary: TUI chat interface and CLI subcommands.
+//! LibLLM client binary: headless chat and CLI subcommands.
 
 pub mod app;
 pub mod cli;

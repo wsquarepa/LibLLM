@@ -1,7 +1,6 @@
 //! Application entry point and startup orchestration for the LibLLM client.
 
 use libllm_core::character;
-use libllm_core::crypto;
 use libllm_core::preset;
 use libllm_core::sampling;
 use libllm_core::session;
@@ -22,7 +21,7 @@ use std::io::{self, IsTerminal, Read, Write};
 use anyhow::{Context, Result};
 #[cfg(debug_assertions)]
 use chrono::Utc;
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use crossterm::execute;
 use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
 
@@ -44,6 +43,17 @@ pub async fn run() -> anyhow::Result<()> {
             "Removed {} temporary debug log(s); {} removal(s) failed.",
             summary.removed, summary.failed
         );
+        return Ok(());
+    }
+
+    #[cfg(debug_assertions)]
+    let debug_action = args.debug_trigger_destroy_all;
+    #[cfg(not(debug_assertions))]
+    let debug_action = false;
+
+    if args.command.is_none() && args.message.is_none() && !debug_action {
+        Args::command().print_help()?;
+        println!();
         return Ok(());
     }
 
@@ -200,7 +210,7 @@ pub async fn run() -> anyhow::Result<()> {
         .with_overrides(&cfg.sampling)
         .with_overrides(&args.sampling_overrides());
 
-    let (mut session, mut save_mode, mut db, summarizer_db_path, summarizer_key) = libllm_core::timed_result!(
+    let (mut session, mut save_mode, mut db) = libllm_core::timed_result!(
         tracing::Level::INFO,
         "startup.phase",
         phase = "resolve_session" ;
@@ -446,31 +456,6 @@ pub async fn run() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    tracing::info!(phase = "tui_handoff", mode = "interactive", "startup.phase");
-    let resolved_passkey = libllm_tui::run(
-        client,
-        &mut session,
-        save_mode,
-        db,
-        instruct_preset,
-        sampling,
-        cli_overrides,
-        libllm_tui::SummarizerParams {
-            db_path: summarizer_db_path,
-            derived_key: summarizer_key,
-        },
-        crate::version::STATUS_BAR,
-    )
-    .await?;
-
-    let effective_passkey = resolved_passkey.as_deref().or(args.passkey.as_deref());
-    let current_config = libllm_config::load();
-    try_backup(
-        &libllm_config::data_dir(),
-        effective_passkey,
-        &current_config.backup,
-    );
-
     Ok(())
 }
 
@@ -489,27 +474,15 @@ fn infer_run_mode(args: &Args) -> &'static str {
     } else if args.message.is_some() {
         "single_message"
     } else {
-        "tui"
+        "help"
     }
 }
 
-type ResolvedSession = (
-    session::Session,
-    SaveMode,
-    Option<Database>,
-    Option<std::path::PathBuf>,
-    Option<std::sync::Arc<crypto::DerivedKey>>,
-);
+type ResolvedSession = (session::Session, SaveMode, Option<Database>);
 
 fn resolve_session(args: &Args) -> Result<ResolvedSession> {
     if args.message.is_some() && args.data.is_none() {
-        return Ok((
-            session::Session::default(),
-            SaveMode::None,
-            None,
-            None,
-            None,
-        ));
+        return Ok((session::Session::default(), SaveMode::None, None));
     }
 
     let data_dir = libllm_config::data_dir();
@@ -526,28 +499,19 @@ fn resolve_session(args: &Args) -> Result<ResolvedSession> {
         let id = session::generate_session_id();
         if let Some(ref uuid) = args.continue_session {
             let session = db.load_session(uuid)?;
-            return Ok((
-                session,
-                SaveMode::Database { id: uuid.clone() },
-                Some(db),
-                Some(db_path),
-                None,
-            ));
+            return Ok((session, SaveMode::Database { id: uuid.clone() }, Some(db)));
         }
         return Ok((
             session::Session::default(),
             SaveMode::Database { id },
             Some(db),
-            Some(db_path),
-            None,
         ));
     }
 
     if let Some(ref passkey) = args.passkey {
         let (_, key) = validation::resolve_derived_key(&data_dir, Some(passkey.as_str()))?;
-        let key_arc = std::sync::Arc::new(key);
-        let db = Database::open(&db_path, Some(&*key_arc))
-            .context("Wrong passkey (or corrupt database).")?;
+        let db =
+            Database::open(&db_path, Some(&key)).context("Wrong passkey (or corrupt database).")?;
         db.ensure_builtin_prompts()?;
         preset::ensure_default_presets(
             &libllm_config::instruct_presets_dir(),
@@ -557,20 +521,12 @@ fn resolve_session(args: &Args) -> Result<ResolvedSession> {
         let id = session::generate_session_id();
         if let Some(ref uuid) = args.continue_session {
             let session = db.load_session(uuid)?;
-            return Ok((
-                session,
-                SaveMode::Database { id: uuid.clone() },
-                Some(db),
-                Some(db_path),
-                Some(key_arc),
-            ));
+            return Ok((session, SaveMode::Database { id: uuid.clone() }, Some(db)));
         }
         return Ok((
             session::Session::default(),
             SaveMode::Database { id },
             Some(db),
-            Some(db_path),
-            Some(key_arc),
         ));
     }
 
@@ -578,8 +534,6 @@ fn resolve_session(args: &Args) -> Result<ResolvedSession> {
     Ok((
         session::Session::default(),
         SaveMode::PendingPasskey { id },
-        None,
-        None,
         None,
     ))
 }

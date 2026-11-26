@@ -37,6 +37,12 @@ pub enum ConfigError {
         #[source]
         source: Box<toml::de::Error>,
     },
+    /// The config file still has a setting that was removed in 4.0.
+    #[error("{}", removed_keys_message(path, keys))]
+    RemovedKeys {
+        path: PathBuf,
+        keys: Vec<&'static str>,
+    },
     /// The config could not be serialized to TOML.
     #[error("failed to serialize config: {0}")]
     Serialize(#[source] toml::ser::Error),
@@ -47,6 +53,36 @@ pub enum ConfigError {
         #[source]
         source: adamantine_core::crypto::CryptoError,
     },
+}
+
+/// Top-level keys that 4.0 removed, replaced by `[appearance] theme_mode`.
+const REMOVED_KEYS: [&str; 2] = ["theme", "theme_colors"];
+
+fn removed_keys_message(path: &Path, keys: &[&str]) -> String {
+    let (subject, verb, pronoun) = match keys {
+        [only] => (format!("'{only}' setting"), "was", "it"),
+        _ => (
+            format!("'{}' settings", keys.join("' and '")),
+            "were",
+            "them",
+        ),
+    };
+    format!(
+        "{}: the {subject} {verb} removed in 4.0; delete {pronoun} and use [appearance] theme_mode = \"system\" | \"light\" | \"dark\"",
+        path.display()
+    )
+}
+
+/// Returns the removed top-level keys present in `contents`. Syntax errors yield an empty list:
+/// the strict parse that follows reports them with their line and column.
+fn find_removed_keys(contents: &str) -> Vec<&'static str> {
+    let Ok(table) = toml::from_str::<toml::Table>(contents) else {
+        return Vec::new();
+    };
+    REMOVED_KEYS
+        .into_iter()
+        .filter(|key| table.contains_key(*key))
+        .collect()
 }
 
 /// Directory name appended to the platform data directory when no override is set.
@@ -199,6 +235,14 @@ fn load_from_paths(path: &Path, legacy_path: Option<&Path>) -> Result<Config, Co
         Ok(contents) => {
             let read_elapsed_ms = read_start.elapsed().as_secs_f64() * 1000.0;
             tracing::info!(phase = "read", result = "ok", path = %path.display(), bytes = contents.len(), elapsed_ms = read_elapsed_ms, "config.load");
+            let removed_keys = find_removed_keys(&contents);
+            if !removed_keys.is_empty() {
+                tracing::warn!(phase = "parse", result = "removed_keys", path = %path.display(), keys = ?removed_keys, "config.load");
+                return Err(ConfigError::RemovedKeys {
+                    path: path.to_path_buf(),
+                    keys: removed_keys,
+                });
+            }
             let parse_start = Instant::now();
             match toml::from_str(&contents) {
                 Ok(cfg) => {
@@ -332,6 +376,83 @@ mod tests {
             );
             assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
         }
+    }
+
+    #[test]
+    fn load_rejects_removed_theme_keys_naming_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let migration = "and use [appearance] theme_mode = \"system\" | \"light\" | \"dark\"";
+        for (contents, keys, expected_keys) in [
+            (
+                "theme = \"dark\"\n",
+                vec!["theme"],
+                "the 'theme' setting was removed in 4.0; delete it",
+            ),
+            (
+                "[theme_colors]\nborder_focused = \"cyan\"\n",
+                vec!["theme_colors"],
+                "the 'theme_colors' setting was removed in 4.0; delete it",
+            ),
+            (
+                "theme = \"dark\"\n[theme_colors]\ndimmed = \"gray\"\n",
+                vec!["theme", "theme_colors"],
+                "the 'theme' and 'theme_colors' settings were removed in 4.0; delete them",
+            ),
+        ] {
+            std::fs::write(&path, contents).unwrap();
+
+            let error = load_from_paths(&path, None).unwrap_err();
+            let ConfigError::RemovedKeys {
+                path: error_path,
+                keys: found,
+            } = &error
+            else {
+                panic!("expected a removed-keys error, got {error:?}");
+            };
+            assert_eq!(error_path, &path);
+            assert_eq!(found, &keys);
+            assert_eq!(
+                error.to_string(),
+                format!("{}: {expected_keys} {migration}", path.display())
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+        }
+    }
+
+    #[test]
+    fn load_reports_a_syntax_error_before_removed_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "theme = \"dark\"\ntls_skip_verify = nope\n").unwrap();
+
+        let error = load_from_paths(&path, None).unwrap_err();
+
+        assert!(
+            matches!(error, ConfigError::Parse { line: 2, .. }),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn load_reads_appearance_and_window_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[appearance]\ntheme_mode = \"dark\"\n[window]\nwidth = 900.0\nsidebar_collapsed = true\n",
+        )
+        .unwrap();
+
+        let config = load_from_paths(&path, None).unwrap();
+
+        assert_eq!(
+            config.appearance.theme_mode,
+            adamantine_core::config::ThemeMode::Dark
+        );
+        assert_eq!(config.window.width, 900.0);
+        assert!(config.window.sidebar_collapsed);
+        assert_eq!(config.window.height, 800.0);
     }
 
     #[test]

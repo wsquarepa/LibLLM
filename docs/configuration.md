@@ -193,26 +193,30 @@ rebase_hard_ceiling = 10
 
 Use `admc recover` to list, verify, and restore backup points.
 
-## Themes
-
-Set the default:
+## Appearance
 
 ```toml
-theme = "dark"
+[appearance]
+theme_mode = "system"   # "system" follows the operating system and changes live; or "light" / "dark"
 ```
 
-Override individual colors with `[theme_colors]`:
+`theme_mode` defaults to `"system"`. The `theme` and `[theme_colors]` settings from earlier versions were removed in 4.0: a config file that still contains either one fails to load with an error naming the key. Delete them and use `theme_mode`.
+
+## Window
+
+The desktop app writes this table as you move, resize and collapse things; every key is optional. Sizes are logical pixels.
 
 ```toml
-[theme_colors]
-border_focused = "cyan"
-file_reference_fg = "blue"
-token_band_ok = "green"
-token_band_warn = "yellow"
-token_band_over = "red"
+[window]
+width = 1200.0
+height = 800.0
+# x = 100.0            # no saved position by default: the window is centred
+# y = 100.0
+sidebar_width = 260.0
+inspector_width = 320.0
+sidebar_collapsed = false
+inspector_collapsed = false
 ```
-
-Color values can be named colors, hex values like `#RRGGBB`, or indexed terminal colors like `indexed(236)`.
 
 ## Macros
 

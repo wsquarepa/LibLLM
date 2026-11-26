@@ -1,18 +1,20 @@
-//! Application configuration types: [`Config`], authentication, section defaults, theme color
-//! overrides, and CLI flag overrides that shadow config fields.
+//! Application configuration types: [`Config`], authentication, section defaults, desktop
+//! appearance and window settings, and CLI flag overrides that shadow config fields.
 
+mod appearance;
 mod auth;
 mod overrides;
 mod sections;
-mod theme;
+mod window;
 
+pub use appearance::{AppearanceConfig, ThemeMode};
 pub use auth::{Auth, AuthKind, AuthOverrides, resolve_auth};
 pub use overrides::CliOverrides;
 pub use sections::{
     BackupConfig, FileSummarizeMode, FilesConfig, GroupChatConfig, MAX_SUMMARIZATION_CONTEXT_SIZE,
     SummarizationConfig,
 };
-pub use theme::{ColorLabel, ThemeColorOverrides};
+pub use window::WindowConfig;
 
 use std::collections::HashMap;
 
@@ -42,10 +44,6 @@ pub struct Config {
     pub default_persona: Option<String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub macros: HashMap<String, String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub theme: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub theme_colors: Option<ThemeColorOverrides>,
     #[serde(default)]
     pub backup: BackupConfig,
     #[serde(default)]
@@ -56,6 +54,10 @@ pub struct Config {
     pub files: FilesConfig,
     #[serde(default)]
     pub group_chat: GroupChatConfig,
+    #[serde(default)]
+    pub appearance: AppearanceConfig,
+    #[serde(default)]
+    pub window: WindowConfig,
 }
 
 const DEFAULT_API_URL: &str = "http://localhost:5001/v1";

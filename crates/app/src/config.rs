@@ -289,8 +289,6 @@ pub fn apply_tabbed_config_fields(
         tls_skip_verify,
         default_persona: existing.default_persona,
         macros: existing.macros,
-        theme: existing.theme,
-        theme_colors: existing.theme_colors,
         backup: backup_cfg,
         summarization: summarization_cfg,
         auth: existing.auth,
@@ -309,6 +307,8 @@ pub fn apply_tabbed_config_fields(
             },
         },
         group_chat: existing.group_chat,
+        appearance: existing.appearance,
+        window: existing.window,
     };
 
     Ok(adamantine_config::save(&cfg)?)

@@ -233,6 +233,17 @@ impl Database {
         sessions::append_node(&mut self.conn, session_id, node)
     }
 
+    /// Makes `head` the session head and records each (parent, child) pair of `choices` as the
+    /// branch the parent last followed, all or nothing.
+    pub fn select_branch(
+        &mut self,
+        session_id: &str,
+        choices: &[(NodeId, NodeId)],
+        head: NodeId,
+    ) -> Result<()> {
+        sessions::select_branch(&mut self.conn, session_id, choices, head)
+    }
+
     pub fn update_head(&self, session_id: &str, head_id: Option<NodeId>) -> Result<()> {
         sessions::update_head(&self.conn, session_id, head_id)
     }

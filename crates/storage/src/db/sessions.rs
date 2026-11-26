@@ -884,6 +884,25 @@ pub fn append_node(conn: &mut Connection, session_id: &str, node: &Node) -> Resu
     })
 }
 
+/// Records `choices` as (parent, preferred child) branch choices and makes `head` the session
+/// head, as one transaction so that a failure in any step leaves the session as it was.
+pub fn select_branch(
+    conn: &mut Connection,
+    session_id: &str,
+    choices: &[(NodeId, NodeId)],
+    head: NodeId,
+) -> Result<()> {
+    let tx = begin_write(conn)?;
+    for &(parent, child) in choices {
+        update_preferred_child(&tx, session_id, parent, child)?;
+    }
+    update_head(&tx, session_id, Some(head))?;
+    tx.commit().map_err(|source| DbError::Query {
+        context: "failed to commit select_branch".to_owned(),
+        source,
+    })
+}
+
 pub fn update_head(conn: &Connection, session_id: &str, head_id: Option<NodeId>) -> Result<()> {
     let now = now_iso8601();
     let head_id_display = head_id
@@ -1094,6 +1113,42 @@ mod tests {
             before,
             "the parent's branch choice is not moved to the node that was rolled back"
         );
+    }
+
+    fn branching_session(conn: &mut Connection) {
+        insert_session(conn, "sess-branch", &make_session_with_messages()).unwrap();
+        append_node(conn, "sess-branch", &reply_node(0)).unwrap();
+    }
+
+    #[test]
+    fn select_branch_stores_the_branch_choices_and_the_head_together() {
+        let mut conn = setup_db();
+        branching_session(&mut conn);
+
+        select_branch(&mut conn, "sess-branch", &[(0, 1)], 1).unwrap();
+
+        let loaded = load_session(&conn, "sess-branch").unwrap();
+        assert_eq!(loaded.tree.head(), Some(1));
+        assert_eq!(loaded.tree.preferred_child_map().get(&0), Some(&1));
+        assert_eq!(loaded.tree.node_count(), 3, "no node is added or removed");
+    }
+
+    #[test]
+    fn select_branch_failing_on_the_head_leaves_the_branch_choices_as_they_were() {
+        let mut conn = setup_db();
+        branching_session(&mut conn);
+        conn.execute_batch(
+            "CREATE TRIGGER fail_head BEFORE UPDATE OF head_id ON sessions
+             BEGIN SELECT RAISE(ABORT, 'injected head failure'); END;",
+        )
+        .unwrap();
+
+        let error = select_branch(&mut conn, "sess-branch", &[(0, 1)], 1).unwrap_err();
+
+        assert!(error.to_string().contains("head"), "{error}");
+        let loaded = load_session(&conn, "sess-branch").unwrap();
+        assert_eq!(loaded.tree.head(), Some(2));
+        assert_eq!(loaded.tree.preferred_child_map().get(&0), Some(&2));
     }
 
     #[test]

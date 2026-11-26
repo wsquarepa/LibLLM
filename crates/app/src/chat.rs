@@ -24,6 +24,7 @@ use adamantine_storage::db::Database;
 use thiserror::Error;
 use tokio::sync::{Notify, mpsc};
 
+use crate::branches::Direction;
 use crate::prompt::assemble_completion_prompt;
 
 const DEFAULT_INSTRUCT_PRESET: &str = "Mistral V3-Tekken";
@@ -108,6 +109,19 @@ pub enum ChatError {
     SessionNotFound { id: String },
     #[error("nothing to retry: the session's last message is not from the user")]
     NothingToRetry,
+    #[error("message {id} does not exist in the session")]
+    NodeNotFound { id: NodeId },
+    #[error("message {node_id} is not a reply to a user message, so it cannot be regenerated")]
+    NotRetryable { node_id: NodeId },
+    #[error(
+        "message {node_id} is a {role} message, and only user and assistant messages can be edited"
+    )]
+    NotEditable { node_id: NodeId, role: Role },
+    #[error("message {node_id} has no sibling to go to in direction {direction:?}")]
+    NoSibling {
+        node_id: NodeId,
+        direction: Direction,
+    },
     #[error("chat storage failed: {0}")]
     Storage(#[source] DbError),
 }
@@ -198,18 +212,25 @@ pub fn retry(
     ))
 }
 
-fn open_session(ctx: &ChatContext, session_id: &str) -> Result<(Database, Session), ChatError> {
+pub(crate) fn open_session(
+    ctx: &ChatContext,
+    session_id: &str,
+) -> Result<(Database, Session), ChatError> {
     let db = Database::open(&ctx.database_path, ctx.database_key.as_ref())?;
+    let session = load_existing(&db, session_id)?;
+    Ok((db, session))
+}
+
+pub(crate) fn load_existing(db: &Database, session_id: &str) -> Result<Session, ChatError> {
     if !db.session_exists(session_id)? {
         return Err(ChatError::SessionNotFound {
             id: session_id.to_owned(),
         });
     }
-    let session = db.load_session(session_id)?;
-    Ok((db, session))
+    Ok(db.load_session(session_id)?)
 }
 
-fn start_generation(
+pub(crate) fn start_generation(
     ctx: &ChatContext,
     db: Database,
     session: Session,
@@ -246,7 +267,7 @@ fn start_generation(
 
 /// Pushes `message` under `parent` and stores the node, the branch choice at its parent, and the
 /// new head.
-fn append_message(
+pub(crate) fn append_message(
     db: &mut Database,
     session_id: &str,
     session: &mut Session,
@@ -504,7 +525,7 @@ fn partial_marker_len(text: &str, marker: &str) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::Path;
     use std::time::Duration;
 
@@ -526,14 +547,14 @@ mod tests {
 
     const WAIT: Duration = Duration::from_secs(10);
 
-    struct Store {
+    pub(crate) struct Store {
         _dir: TempDir,
-        path: PathBuf,
-        reader: Database,
-        session_id: String,
+        pub(crate) path: PathBuf,
+        pub(crate) reader: Database,
+        pub(crate) session_id: String,
     }
 
-    fn store() -> Store {
+    pub(crate) fn store() -> Store {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("data.db");
         let mut reader = Database::open(&path, None).expect("database opens");
@@ -546,7 +567,7 @@ mod tests {
         }
     }
 
-    fn context(store: &Store, api_url: &str) -> ChatContext {
+    pub(crate) fn context(store: &Store, api_url: &str) -> ChatContext {
         ChatContext {
             database_path: store.path.clone(),
             database_key: None,
@@ -570,7 +591,7 @@ mod tests {
         format!("data: {}\n\n", json!({ "choices": [{ "text": token }] }))
     }
 
-    fn sse_body(tokens: &[&str]) -> String {
+    pub(crate) fn sse_body(tokens: &[&str]) -> String {
         let mut body: String = tokens.iter().map(|token| sse_line(token)).collect();
         body.push_str("data: [DONE]\n\n");
         body
@@ -586,7 +607,7 @@ mod tests {
         server
     }
 
-    fn api_url(server: &MockServer) -> String {
+    pub(crate) fn api_url(server: &MockServer) -> String {
         format!("{}/v1", server.uri())
     }
 
@@ -596,7 +617,7 @@ mod tests {
             .expect("an event arrives in time")
     }
 
-    async fn all_events(generation: &mut Generation) -> Vec<ChatEvent> {
+    pub(crate) async fn all_events(generation: &mut Generation) -> Vec<ChatEvent> {
         let mut events = Vec::new();
         while let Some(event) = next_event(generation).await {
             events.push(event);
@@ -604,14 +625,14 @@ mod tests {
         events
     }
 
-    fn stored(store: &Store) -> Session {
+    pub(crate) fn stored(store: &Store) -> Session {
         store
             .reader
             .load_session(&store.session_id)
             .expect("session loads")
     }
 
-    fn contents(session: &Session) -> Vec<(Role, String)> {
+    pub(crate) fn contents(session: &Session) -> Vec<(Role, String)> {
         session
             .tree
             .nodes()

@@ -1,15 +1,20 @@
-//! System prompt assembly, worldbook hydration and injection, and template substitution.
+//! System prompt assembly, worldbook hydration and injection, template substitution, and the
+//! chat turn's prompt fitted to the context.
 
-use adamantine_core::files::rewrite_user_message;
+use adamantine_core::author_note::{AuthorNote, inject_author_notes};
+use adamantine_core::context::{ContextManager, drop_oldest_non_summary, droppable_count};
+use adamantine_core::files::{is_snapshot, rewrite_user_message};
 use adamantine_core::preset::{InstructPreset, ReasoningPreset};
+use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile_rules};
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::template::apply_template_vars;
 use adamantine_core::worldinfo::{ActivatedEntry, RuntimeWorldBook};
+use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::optional;
 
-use crate::sessions::load_active_persona;
+use crate::sessions::{load_active_card_author_note, load_active_persona};
 
 const UNNAMED_USER: &str = "User";
 
@@ -131,16 +136,23 @@ impl RoleNames {
         let Some(stored) = session.character.as_deref() else {
             return Ok(None);
         };
-        let user = load_active_persona(session, db)?
-            .map(|persona| persona.name)
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| UNNAMED_USER.to_owned());
-        Ok(Some(Self::new(character_display_name(stored, db)?, user)))
+        Ok(Some(Self::new(
+            character_display_name(stored, db)?,
+            persona_name(session, db)?,
+        )))
     }
 
     pub fn fill(&self, text: &str) -> String {
         apply_template_vars(text, &self.character, &self.user)
     }
+}
+
+/// The name of the session's persona, or the unnamed user's when it has none.
+fn persona_name(session: &Session, db: Option<&Database>) -> Result<String, DbError> {
+    Ok(load_active_persona(session, db)?
+        .map(|persona| persona.name)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| UNNAMED_USER.to_owned()))
 }
 
 /// The session's visible branch with `{{char}}` and `{{user}}` filled in from its current
@@ -191,11 +203,9 @@ pub fn assemble_completion_prompt(
     })
 }
 
-pub fn enabled_worldbook_names(
-    session: &Session,
-    cfg: &adamantine_core::config::Config,
-) -> Vec<String> {
-    let mut enabled = cfg.worldbooks.clone();
+/// The world books `configured` for every session followed by the session's own, each once.
+pub fn enabled_worldbook_names(session: &Session, configured: &[String]) -> Vec<String> {
+    let mut enabled = configured.to_vec();
     for name in &session.worldbooks {
         if !enabled.iter().any(|existing| existing == name) {
             enabled.push(name.clone());
@@ -204,43 +214,40 @@ pub fn enabled_worldbook_names(
     enabled
 }
 
-pub fn load_runtime_worldbooks(enabled: &[String], db: Option<&Database>) -> Vec<RuntimeWorldBook> {
-    {
-        let _span = tracing::info_span!(
-            "worldbook.runtime",
-            phase = "hydrate",
-            enabled_count = enabled.len()
-        )
-        .entered();
-        let Some(db) = db else { return Vec::new() };
-        enabled
-            .iter()
-            .filter_map(|wb_name| {
-                db.load_worldbook(wb_name)
-                    .ok()
-                    .map(|wb| RuntimeWorldBook::from_worldbook(&wb))
-            })
-            .collect()
+/// The world books named in `enabled`, ready to scan. A name no stored world book has is
+/// skipped; one that exists but cannot be read is the error.
+pub fn load_runtime_worldbooks(
+    enabled: &[String],
+    db: Option<&Database>,
+) -> Result<Vec<RuntimeWorldBook>, DbError> {
+    let _span = tracing::info_span!(
+        "worldbook.runtime",
+        phase = "hydrate",
+        enabled_count = enabled.len()
+    )
+    .entered();
+    let Some(db) = db else { return Ok(Vec::new()) };
+    let mut books = Vec::new();
+    for name in enabled {
+        if let Some(book) = optional(db.load_worldbook(name))? {
+            books.push(RuntimeWorldBook::from_worldbook(&book));
+        }
     }
+    Ok(books)
 }
 
 /// Scans all loaded worldbooks against recent messages and injects activated entries as system
-/// messages at the appropriate depth positions in the message list.
+/// messages at the appropriate depth positions in the message list. `character` is the name
+/// that fills `{{char}}` in the entries; a session with no character (`None`) gets none.
 pub fn inject_loaded_worldbook_entries(
-    session: &Session,
     messages: &[&Message],
+    character: Option<&str>,
     user_name: &str,
     worldbooks: &[RuntimeWorldBook],
 ) -> Vec<Message> {
-    if (session.character.is_none() && session.characters.is_empty()) || worldbooks.is_empty() {
+    let Some(char_name) = character.filter(|_| !worldbooks.is_empty()) else {
         return messages.iter().map(|m| (*m).clone()).collect();
-    }
-
-    let char_name = session
-        .character
-        .as_deref()
-        .or_else(|| session.characters.first().map(|c| c.slug.as_str()))
-        .unwrap_or("");
+    };
     let msg_texts: Vec<&str> = messages.iter().map(|m| m.content.as_str()).collect();
 
     let mut all_activated: Vec<ActivatedEntry> = worldbooks
@@ -278,6 +285,190 @@ pub fn inject_loaded_worldbook_entries(
     }
 
     result
+}
+
+/// What the prompt of one chat turn is built from, read from the database once so it can be
+/// rendered again with fewer messages while it is fitted to the context.
+///
+/// This is the 3.x chat's prompt: the visible branch from its last summary on, with the
+/// activated world book entries and the card's and session's author's notes placed at their
+/// depths, the names filled in, the prompt-send regex rules applied, and file references in
+/// user messages rewritten.
+pub struct TurnPrompt {
+    /// The visible branch from its last summary on, as stored.
+    messages: Vec<Message>,
+    system_prompt: Option<String>,
+    names: Option<RoleNames>,
+    /// The name that fills `{{char}}` in world book entries, `None` for a session with no
+    /// character.
+    lore_character: Option<String>,
+    user_name: String,
+    worldbooks: Vec<RuntimeWorldBook>,
+    card_note: Option<AuthorNote>,
+    session_note: Option<AuthorNote>,
+    rules: Vec<CompiledRule>,
+    instruct_preset: InstructPreset,
+    reasoning_preset: Option<ReasoningPreset>,
+}
+
+impl TurnPrompt {
+    /// Reads what the turn's prompt needs for `session` from `db`. `configured_worldbooks` are
+    /// the world books the config enables for every session, and `regex` the config's rules.
+    /// Errors when a card, persona, world book or builtin prompt the prompt names exists but
+    /// cannot be read.
+    pub fn load(
+        session: &Session,
+        db: &Database,
+        context: &ContextManager,
+        configured_worldbooks: &[String],
+        regex: &[RegexRule],
+        instruct_preset: &InstructPreset,
+        reasoning_preset: Option<&ReasoningPreset>,
+    ) -> Result<Self, DbError> {
+        let branch = session.tree.branch_path();
+        let names = RoleNames::of(session, Some(db))?;
+        let lore_character = match &names {
+            Some(names) => Some(names.character.clone()),
+            None => session.characters.first().map(|c| c.slug.clone()),
+        };
+        let enabled = enabled_worldbook_names(session, configured_worldbooks);
+        Ok(Self {
+            messages: context
+                .summary_aware_path(&branch)
+                .into_iter()
+                .cloned()
+                .collect(),
+            system_prompt: build_effective_system_prompt(session, Some(db))?,
+            lore_character,
+            user_name: persona_name(session, Some(db))?,
+            names,
+            worldbooks: load_runtime_worldbooks(&enabled, Some(db))?,
+            card_note: load_active_card_author_note(session, Some(db))?,
+            session_note: session.author_note.clone(),
+            rules: compile_rules(regex),
+            instruct_preset: instruct_preset.clone(),
+            reasoning_preset: reasoning_preset.cloned(),
+        })
+    }
+
+    /// The prompt with as few of the oldest messages left out as makes it fit in `token_limit`
+    /// tokens counted by `counter`. A summary is never left out, nor the newest message, so the
+    /// prompt can still be over the limit. When the tokens cannot be counted the whole prompt is
+    /// sent, as 3.x did, and the failure is logged.
+    pub async fn fitted(&self, counter: &TokenCounter, token_limit: usize) -> String {
+        let max_drop = self.droppable().saturating_sub(1);
+        let dropped = match smallest_drop(counter, token_limit, max_drop, |k| self.render(k)).await
+        {
+            Ok(dropped) => dropped,
+            Err(error) => {
+                tracing::warn!(result = "fallback_untrimmed", error = %error, "chat.prompt.fit");
+                0
+            }
+        };
+        tracing::info!(
+            branch_len = self.messages.len(),
+            dropped,
+            worldbook_count = self.worldbooks.len(),
+            token_limit,
+            "chat.prompt.fit"
+        );
+        self.render(dropped)
+    }
+
+    fn droppable(&self) -> usize {
+        let refs: Vec<&Message> = self.messages.iter().collect();
+        droppable_count(&refs)
+    }
+
+    /// The prompt with the `dropped` oldest messages other than summaries left out.
+    pub fn render(&self, dropped: usize) -> String {
+        let refs: Vec<&Message> = self.messages.iter().collect();
+        let kept = drop_oldest_non_summary(&refs, dropped);
+        let with_lore = inject_loaded_worldbook_entries(
+            &kept,
+            self.lore_character.as_deref(),
+            &self.user_name,
+            &self.worldbooks,
+        );
+        let mut named: Vec<Message> = match &self.names {
+            Some(names) => with_lore
+                .into_iter()
+                .map(|message| Message {
+                    content: names.fill(&message.content),
+                    ..message
+                })
+                .collect(),
+            None => with_lore,
+        };
+        inject_author_notes(
+            &mut named,
+            self.card_note.as_ref(),
+            self.session_note.as_ref(),
+        );
+        let outgoing: Vec<Message> = named
+            .into_iter()
+            .map(|message| self.outgoing(message))
+            .collect();
+        let outgoing_refs: Vec<&Message> = outgoing.iter().collect();
+        let rendered = self
+            .instruct_preset
+            .render(&outgoing_refs, self.system_prompt.as_deref());
+        match &self.reasoning_preset {
+            Some(preset) => preset.apply_prefix(&rendered),
+            None => rendered,
+        }
+    }
+
+    /// `message` as it is sent: rewritten by the prompt-send rules and, for a user message, with
+    /// its file references rewritten.
+    fn outgoing(&self, message: Message) -> Message {
+        // A file snapshot's delimiter lines were validated when the file was attached; a rule
+        // could turn escaped content into a delimiter line, so system snapshots skip the rules.
+        let ruled = if message.role == Role::System && is_snapshot(&message.content) {
+            message.content
+        } else {
+            regex_rules::apply(
+                &self.rules,
+                Scope::PromptSend,
+                message.role,
+                &message.content,
+            )
+            .into_owned()
+        };
+        let content = match message.role {
+            Role::User => rewrite_user_message(&ruled),
+            _ => ruled,
+        };
+        Message { content, ..message }
+    }
+}
+
+/// The smallest `k` in `0..=max_drop` for which `render(k)` counts at most `budget` tokens, found
+/// by binary search, or `max_drop` when none does.
+async fn smallest_drop<F>(
+    counter: &TokenCounter,
+    budget: usize,
+    max_drop: usize,
+    render: F,
+) -> adamantine_protocol::error::Result<usize>
+where
+    F: Fn(usize) -> String,
+{
+    if counter.count_authoritative(&render(0)).await? <= budget {
+        return Ok(0);
+    }
+    let (mut lo, mut hi) = (1usize, max_drop);
+    let mut best = max_drop;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        if counter.count_authoritative(&render(mid)).await? <= budget {
+            best = mid;
+            hi = mid - 1;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Ok(best)
 }
 
 pub fn replace_template_vars<F>(
@@ -436,7 +627,7 @@ mod tests {
         };
         let cfg = Config::default();
 
-        let names = enabled_worldbook_names(&session, &cfg);
+        let names = enabled_worldbook_names(&session, &cfg.worldbooks);
         assert_eq!(names, vec!["lore_a", "lore_b"]);
     }
 
@@ -451,7 +642,7 @@ mod tests {
             ..Config::default()
         };
 
-        let names = enabled_worldbook_names(&session, &cfg);
+        let names = enabled_worldbook_names(&session, &cfg.worldbooks);
         assert!(names.contains(&"shared".to_owned()));
         assert!(names.contains(&"cfg_only".to_owned()));
         assert!(names.contains(&"session_only".to_owned()));
@@ -467,7 +658,7 @@ mod tests {
         let session = Session::default();
         let cfg = Config::default();
 
-        let names = enabled_worldbook_names(&session, &cfg);
+        let names = enabled_worldbook_names(&session, &cfg.worldbooks);
         assert!(names.is_empty());
     }
 }

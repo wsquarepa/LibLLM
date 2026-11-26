@@ -28,6 +28,7 @@ use adamantine_core::config::{CliOverrides, Config, ThemeMode};
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::NodeId;
 use adamantine_protocol::client::ApiClient;
+use adamantine_protocol::tokenizer::TokenCounter;
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable as _, Global, IntoElement, Pixels,
     Render, Subscription, Task, Window, WindowBounds, actions, div, prelude::*, px,
@@ -318,6 +319,8 @@ pub struct AppView {
     flags: CliOverrides,
     effective: Option<EffectiveSettings>,
     client: Option<ApiClient>,
+    /// The counter the server's tokenizer probe chose, once it has answered.
+    token_counter: Option<TokenCounter>,
     settings_view: Option<Entity<SettingsView>>,
     passkey_dialog: Option<Entity<PasskeyDialog>>,
     palette: Option<Entity<CommandState>>,
@@ -428,6 +431,7 @@ impl AppView {
             flags: CliOverrides::default(),
             effective: None,
             client: None,
+            token_counter: None,
             settings_view: None,
             passkey_dialog: None,
             palette: None,
@@ -703,6 +707,8 @@ impl AppView {
                 sampling,
                 directory.database_path(),
                 self.session.keys.as_ref().map(|keys| keys.db_key().clone()),
+                self.token_counter.clone(),
+                self.backend.context_size,
             )),
             _ => None,
         };
@@ -1944,8 +1950,15 @@ impl AppView {
             StartupEvent::ModelFetched(Err(reason)) => {
                 self.backend.model = ModelStatus::Failed(reason);
             }
-            StartupEvent::ServerContextSize(size) => self.backend.context_size = Some(size),
-            StartupEvent::TokenizerReloaded(_) | StartupEvent::TemplateMatch { .. } => {}
+            StartupEvent::ServerContextSize(size) => {
+                self.backend.context_size = Some(size);
+                self.connect_chat(cx);
+            }
+            StartupEvent::TokenizerReloaded(counter) => {
+                self.token_counter = Some(counter);
+                self.connect_chat(cx);
+            }
+            StartupEvent::TemplateMatch { .. } => {}
         }
         cx.notify();
     }

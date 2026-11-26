@@ -10,27 +10,32 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use adamantine_core::config::Config;
+use adamantine_core::context::ContextManager;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::preset::{
     InstructPreset, ReasoningPreset, resolve_instruct_preset, resolve_reasoning_preset,
 };
+use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, Node, NodeId, Role, Session};
 use adamantine_core::thought::{normalize_assistant_content, split_first_think_block};
 use adamantine_protocol::ApiError;
 use adamantine_protocol::client::{ApiClient, StreamToken};
+use adamantine_protocol::tokenizer::{HeuristicTokenizer, TokenCounter, TokenizerBackend};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use thiserror::Error;
 use tokio::sync::{Notify, mpsc};
 
 use crate::branches::Direction;
-use crate::prompt::assemble_completion_prompt;
+use crate::prompt::TurnPrompt;
 
 const DEFAULT_INSTRUCT_PRESET: &str = "Mistral V3-Tekken";
 const EVENT_BUFFER: usize = 64;
 const TOKEN_BUFFER: usize = 32;
 const BODY_EXCERPT_CHARS: usize = 500;
+/// A server context size below this is taken for a misreport and ignored, as 3.x did.
+const MIN_SERVER_CONTEXT_SIZE: usize = 1024;
 
 /// Everything a generation needs that outlives one message: where the data is and how to talk to
 /// the model. Cloning is cheap enough to do per message.
@@ -44,18 +49,33 @@ pub struct ChatContext {
     pub instruct_preset: InstructPreset,
     pub reasoning_preset: Option<ReasoningPreset>,
     pub sampling: SamplingParams,
+    /// The world books the config enables for every session; a session's own are added to them.
+    pub worldbooks: Vec<String>,
+    /// The config's regex rules. Those of the prompt-send scope rewrite the text sent.
+    pub regex: Vec<RegexRule>,
+    /// The most tokens a prompt may take. The oldest messages are left out until it fits.
+    pub context_limit: usize,
+    pub token_counter: TokenCounter,
 }
 
 impl ChatContext {
     /// Builds the context from the connection and sampling the caller currently has in effect and
     /// the presets `config` names. Presets are read from the configured data directory, so call
     /// this on the thread that owns it.
+    ///
+    /// `token_counter` is the counter the server's tokenizer probe chose, or `None` before the
+    /// probe has answered, when prompts are measured with the character-based estimate.
+    /// `server_context_size` is the context the server reported: the prompt is held to the smaller
+    /// of it and the config's `summarization.context_size`, and a report under 1024 tokens is
+    /// ignored.
     pub fn from_config(
         config: &Config,
         client: ApiClient,
         sampling: SamplingParams,
         database_path: PathBuf,
         database_key: Option<DerivedKey>,
+        token_counter: Option<TokenCounter>,
+        server_context_size: Option<usize>,
     ) -> Self {
         let instruct_name = config
             .instruct_preset
@@ -73,8 +93,31 @@ impl ChatContext {
                 resolve_reasoning_preset(name, &adamantine_config::reasoning_presets_dir())
             }),
             sampling,
+            worldbooks: config.worldbooks.clone(),
+            regex: config.regex.clone(),
+            context_limit: context_limit(config.summarization.context_size, server_context_size),
+            token_counter: token_counter.unwrap_or_else(estimating_token_counter),
         }
     }
+}
+
+/// The configured context size, lowered to the server's when the server reports a smaller one.
+fn context_limit(configured: usize, server: Option<usize>) -> usize {
+    match server {
+        Some(size) if size >= MIN_SERVER_CONTEXT_SIZE => size.min(configured),
+        _ => configured,
+    }
+}
+
+/// A counter that estimates from the character count, for use until the server's tokenizer has
+/// been probed.
+pub(crate) fn estimating_token_counter() -> TokenCounter {
+    // Only background refreshes post to this channel, and nothing here asks for one.
+    let (refresh, _unread) = mpsc::channel(1);
+    TokenCounter::new_with_backend(
+        TokenizerBackend::Heuristic(HeuristicTokenizer::standard()),
+        refresh,
+    )
 }
 
 /// What a generation reports, in order.
@@ -234,9 +277,12 @@ pub(crate) fn start_generation(
     user_node: NodeId,
     stop: StopHandle,
 ) -> Result<Generation, ChatError> {
-    let prompt = assemble_completion_prompt(
+    let prompt = TurnPrompt::load(
         &session,
-        Some(&db),
+        &db,
+        &ContextManager::new(ctx.context_limit),
+        &ctx.worldbooks,
+        &ctx.regex,
         &ctx.instruct_preset,
         ctx.reasoning_preset.as_ref(),
     )?;
@@ -250,6 +296,8 @@ pub(crate) fn start_generation(
             user_node,
         },
         prompt,
+        token_counter: ctx.token_counter.clone(),
+        context_limit: ctx.context_limit,
         client: ctx.client.clone(),
         instruct_preset: ctx.instruct_preset.clone(),
         sampling: ctx.sampling.clone(),
@@ -309,7 +357,9 @@ impl ReplyStorage {
 
 struct GenerationTask {
     storage: ReplyStorage,
-    prompt: String,
+    prompt: TurnPrompt,
+    token_counter: TokenCounter,
+    context_limit: usize,
     client: ApiClient,
     instruct_preset: InstructPreset,
     sampling: SamplingParams,
@@ -352,7 +402,10 @@ impl GenerationTask {
         let stop_refs: Vec<&str> = stop_tokens.iter().map(String::as_str).collect();
         let (token_tx, mut token_rx) = mpsc::channel(TOKEN_BUFFER);
         let client = self.client.clone();
-        let prompt = std::mem::take(&mut self.prompt);
+        let prompt = self
+            .prompt
+            .fitted(&self.token_counter, self.context_limit)
+            .await;
         let sampling = self.sampling.clone();
         let request = client.stream_completion_tokens(&prompt, &stop_refs, &sampling, &token_tx);
         tokio::pin!(request);
@@ -525,10 +578,13 @@ pub(crate) mod tests {
     use std::path::Path;
     use std::time::Duration;
 
+    use adamantine_core::author_note::AuthorNote;
     use adamantine_core::character::CharacterCard;
     use adamantine_core::config::Auth;
     use adamantine_core::persona::PersonaFile;
     use adamantine_core::preset::resolve_template_preset;
+    use adamantine_core::regex_rules::{Scope, Target};
+    use adamantine_core::worldinfo::{Entry, WorldBook};
     use serde_json::json;
     use tempfile::TempDir;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -571,6 +627,10 @@ pub(crate) mod tests {
             instruct_preset: InstructPreset::default(),
             reasoning_preset: None,
             sampling: SamplingParams::default(),
+            worldbooks: Vec::new(),
+            regex: Vec::new(),
+            context_limit: 8192,
+            token_counter: estimating_token_counter(),
         }
     }
 
@@ -867,6 +927,213 @@ pub(crate) mod tests {
         let prompt = body["prompt"].as_str().expect("prompt is text");
         assert!(prompt.contains("Good day, Babbage."), "prompt: {prompt}");
         assert!(!prompt.contains("{{user}}"), "prompt: {prompt}");
+    }
+
+    /// Sends `text` in `session_id` with a context `configure` adjusts and returns the prompt the
+    /// server received.
+    async fn prompt_sent(
+        store: &Store,
+        session_id: &str,
+        text: &str,
+        configure: impl FnOnce(&mut ChatContext),
+    ) -> String {
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"]))).await;
+        let mut ctx = context(store, &api_url(&server));
+        configure(&mut ctx);
+        let mut generation =
+            send(&ctx, session_id, text, StopHandle::default()).expect("send starts");
+        all_events(&mut generation).await;
+        let requests = server
+            .received_requests()
+            .await
+            .expect("requests are recorded");
+        let body: serde_json::Value =
+            serde_json::from_slice(&requests[0].body).expect("request body is JSON");
+        body["prompt"].as_str().expect("prompt is text").to_owned()
+    }
+
+    /// Stores `card` as `ada-lovelace` and a session with it, and returns the session's id.
+    fn character_session(store: &mut Store, card: &CharacterCard) -> String {
+        store
+            .reader
+            .insert_character("ada-lovelace", card)
+            .expect("card is stored");
+        let template = resolve_template_preset("Default", Path::new("no-such-dir"));
+        sessions_store::create_session_with(
+            &mut store.reader,
+            Some("ada-lovelace"),
+            None,
+            &template,
+        )
+        .expect("session is created")
+    }
+
+    fn ada() -> CharacterCard {
+        CharacterCard {
+            name: "Ada Lovelace".to_owned(),
+            first_mes: "Good day.".to_owned(),
+            ..CharacterCard::default()
+        }
+    }
+
+    /// Stores `messages` in order at the end of the session's visible branch.
+    fn seed(store: &mut Store, messages: Vec<Message>) {
+        let mut session = stored(store);
+        for message in messages {
+            let head = session.tree.head();
+            append_message(
+                &mut store.reader,
+                &store.session_id.clone(),
+                &mut session,
+                head,
+                message,
+            )
+            .expect("message is stored");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_prompt_carries_the_world_book_entry_a_keyword_triggers() {
+        let mut store = store();
+        let session_id = character_session(&mut store, &ada());
+        store
+            .reader
+            .insert_worldbook(
+                "lore",
+                &WorldBook {
+                    name: "Lore".to_owned(),
+                    entries: vec![Entry {
+                        keys: vec!["dragon".to_owned()],
+                        secondary_keys: Vec::new(),
+                        selective: false,
+                        content: "Dragons hoard {{char}}'s gold.".to_owned(),
+                        constant: false,
+                        enabled: true,
+                        order: 0,
+                        depth: 4,
+                        case_sensitive: false,
+                    }],
+                },
+            )
+            .expect("world book is stored");
+
+        let prompt = prompt_sent(&store, &session_id, "Tell me about the dragon", |ctx| {
+            ctx.worldbooks = vec!["lore".to_owned()];
+        })
+        .await;
+
+        assert!(
+            prompt.contains("Dragons hoard Ada Lovelace's gold."),
+            "prompt: {prompt}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_prompt_carries_the_card_author_note_at_its_depth() {
+        let mut store = store();
+        let card = CharacterCard {
+            author_note: Some(AuthorNote {
+                text: "[Answer in one line.]".to_owned(),
+                depth: 1,
+                at_top: false,
+            }),
+            ..ada()
+        };
+        let session_id = character_session(&mut store, &card);
+
+        let prompt = prompt_sent(&store, &session_id, "How are you?", |_| {}).await;
+
+        let position = |text: &str| {
+            prompt
+                .find(text)
+                .unwrap_or_else(|| panic!("{text:?} is missing from the prompt: {prompt}"))
+        };
+        assert!(
+            position("Good day.") < position("[Answer in one line.]")
+                && position("[Answer in one line.]") < position("How are you?"),
+            "a note at depth 1 goes before the last message: {prompt}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_prompt_send_rule_rewrites_the_text_sent_and_not_the_text_stored() {
+        let store = store();
+
+        let prompt = prompt_sent(&store, &store.session_id, "the secret word", |ctx| {
+            ctx.regex = vec![RegexRule {
+                name: "redact".to_owned(),
+                pattern: "secret".to_owned(),
+                replacement: "[redacted]".to_owned(),
+                scope: vec![Scope::PromptSend],
+                target: vec![Target::from_role(Role::User)],
+                enabled: true,
+                compile_error: None,
+            }];
+        })
+        .await;
+
+        assert!(prompt.contains("the [redacted] word"), "prompt: {prompt}");
+        assert!(!prompt.contains("secret"), "prompt: {prompt}");
+        assert_eq!(
+            contents(&stored(&store))[0],
+            (Role::User, "the secret word".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn history_before_the_last_summary_is_sent_as_the_summary() {
+        let mut store = store();
+        seed(
+            &mut store,
+            vec![
+                Message::new(Role::User, "ancient history".to_owned()),
+                Message::new(Role::Assistant, "an old reply".to_owned()),
+                Message::new(Role::Summary, "The story so far.".to_owned()),
+            ],
+        );
+
+        let prompt = prompt_sent(&store, &store.session_id, "a new question", |_| {}).await;
+
+        assert!(prompt.contains("The story so far."), "prompt: {prompt}");
+        assert!(prompt.contains("a new question"), "prompt: {prompt}");
+        assert!(!prompt.contains("ancient history"), "prompt: {prompt}");
+        assert!(!prompt.contains("an old reply"), "prompt: {prompt}");
+    }
+
+    #[tokio::test]
+    async fn a_history_too_long_for_the_context_loses_its_oldest_messages_first() {
+        let mut store = store();
+        let padding = "x".repeat(600);
+        seed(
+            &mut store,
+            (0..6)
+                .map(|i| {
+                    let role = if i % 2 == 0 {
+                        Role::User
+                    } else {
+                        Role::Assistant
+                    };
+                    Message::new(role, format!("message {i} {padding}"))
+                })
+                .collect(),
+        );
+
+        // The character estimate puts each padded message near 180 tokens, so only the newest
+        // one fits beside the new question.
+        let prompt = prompt_sent(&store, &store.session_id, "the newest question", |ctx| {
+            ctx.context_limit = 300;
+        })
+        .await;
+
+        assert!(prompt.contains("the newest question"), "prompt: {prompt}");
+        assert!(prompt.contains("message 5 "), "prompt: {prompt}");
+        for dropped in 0..5 {
+            assert!(
+                !prompt.contains(&format!("message {dropped} ")),
+                "message {dropped} should be left out: {prompt}"
+            );
+        }
     }
 
     #[tokio::test]

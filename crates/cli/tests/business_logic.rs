@@ -212,29 +212,20 @@ fn inject_worldbook_entries_requires_an_attached_character() {
     ];
     let refs: Vec<&Message> = messages.iter().collect();
 
-    let with_character = Session {
-        character: Some("TestChar".to_owned()),
-        ..empty_session()
-    };
     let injected =
-        prompt::inject_loaded_worldbook_entries(&with_character, &refs, "User", &worldbooks);
+        prompt::inject_loaded_worldbook_entries(&refs, Some("TestChar"), "User", &worldbooks);
     assert!(
         injected.iter().any(|m| m.content == "Dragons hoard gold."),
         "a keyword hit with a character attached must inject the entry"
     );
 
-    let unchanged =
-        prompt::inject_loaded_worldbook_entries(&empty_session(), &refs, "User", &worldbooks);
+    let unchanged = prompt::inject_loaded_worldbook_entries(&refs, None, "User", &worldbooks);
     let contents: Vec<&str> = unchanged.iter().map(|m| m.content.as_str()).collect();
     assert_eq!(contents, ["Tell me about the dragon", "Which one?"]);
 }
 
 #[test]
 fn inject_worldbook_entries_empty_worldbooks_unchanged() {
-    let session = Session {
-        character: Some("TestChar".to_owned()),
-        ..empty_session()
-    };
     let messages = [
         Message::new(Role::User, "trigger_keyword".to_owned()),
         Message::new(Role::Assistant, "response".to_owned()),
@@ -242,7 +233,7 @@ fn inject_worldbook_entries_empty_worldbooks_unchanged() {
     let refs: Vec<&Message> = messages.iter().collect();
 
     // No worldbooks, so messages pass through unchanged regardless of character.
-    let result = prompt::inject_loaded_worldbook_entries(&session, &refs, "User", &[]);
+    let result = prompt::inject_loaded_worldbook_entries(&refs, Some("TestChar"), "User", &[]);
     assert_eq!(result.len(), messages.len());
 }
 

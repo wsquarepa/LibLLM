@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/app", "crates/core", "crates/config", "crates/storage", "crates/protocol", "crates/diagnostics", "crates/cli", "crates/backup", "xtask"]
+members = ["crates/app", "crates/gui", "crates/core", "crates/config", "crates/storage", "crates/protocol", "crates/diagnostics", "crates/cli", "crates/backup", "xtask"]
 resolver = "3"
 
 [workspace.package]
@@ -23,6 +23,7 @@ adamantine-diagnostics = { path = "crates/diagnostics" }
 adamantine-protocol = { path = "crates/protocol" }
 adamantine-storage = { path = "crates/storage" }
 adamantine-backup = { path = "crates/backup" }
+adamantine-gui = { path = "crates/gui" }
 
 anyhow = "1"
 argon2 = "0.5"
@@ -36,6 +37,9 @@ crossterm = { version = "0.29", features = ["event-stream"] }
 dialoguer = "0.12"
 dirs = "6.0.0"
 futures-util = "0.3"
+gpui-component = "=0.11.0"
+gpui-pre = "=0.3.14"
+gpui-pre-platform = "=0.3.14"
 hkdf = "0.13"
 infer = "0.19"
 lru = "0.18"

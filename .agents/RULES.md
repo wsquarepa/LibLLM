@@ -50,6 +50,8 @@ Integration tests live in `crates/cli/tests/` across twelve files: `business_log
 
 `cli`, `danger_subprocess`, `db_subcommand`, `group_chats`, `import_subcommand`, and `recover_subcommand` spawn the compiled `admc` binary via `common::client_bin()` to test the CLI contract end-to-end (exit codes, stderr/stdout split, env-var passkey, `--no-encrypt` data dirs). Use `.output()`, not `.status()`, so stderr is captured in failure messages. The `update` subcommand needs network access and the `edit` subcommand needs an `$EDITOR` mock; neither is subprocess-tested.
 
+The GUI crate has one integration test binary, `crates/gui/tests/root_view.rs` (seam 3). It runs the root view under GPUI's headless test context (`gpui-pre` `test-support`, enabled as a dev-dependency) against a wiremock completions server. wiremock needs a tokio reactor that GPUI's test executor lacks, so each test owns a `tokio::runtime::Runtime` for the mock server and calls `cx.executor().allow_parking()` before awaiting a view task that waits on the GUI's own runtime.
+
 ### OnceLock constraint
 
 `config::set_data_dir()` uses `OnceLock` and can only be called once per process. Each integration-test binary is a separate process, so the rule applies per-binary: the first call in a binary uses `.unwrap()`; subsequent calls in other tests of the same binary use `.ok()` to tolerate "already set". When in doubt, pass an explicit path through your call chain instead of relying on `data_dir()`.

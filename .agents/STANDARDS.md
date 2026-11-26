@@ -40,7 +40,7 @@ boundaries. A contributor should be able to answer these questions quickly:
 Code is organized around stable concepts, not incidental technical tasks.
 The crates are a domain crate, a storage crate, a protocol crate, a config
 crate, a diagnostics crate, a headless application crate, a CLI
-crate, and a backup crate. A broad `utils`, `common`, `helpers`, or `misc` crate or module is not
+crate, a GUI crate, and a backup crate. A broad `utils`, `common`, `helpers`, or `misc` crate or module is not
 acceptable.
 
 Default to private implementation details. Expose only the smallest API needed
@@ -80,6 +80,7 @@ Actual layout:
 │   ├── diagnostics/    # adamantine-diagnostics
 │   ├── app/            # adamantine-app
 │   ├── cli/            # adamantine-cli (produces the `admc` binary)
+│   ├── gui/            # adamantine-gui (produces the `adamantine` binary)
 │   └── backup/         # adamantine-backup
 └── xtask/              # repository automation: ci, release
 ```
@@ -136,6 +137,11 @@ Crate roles:
 - `adamantine-cli` (`crates/cli`): argument parsing, command dispatch, subcommands,
   startup orchestration, exit-code mapping. Produces the `admc` binary via an
   explicit `[[bin]]` target (the binary name differs from the package name).
+- `adamantine-gui` (`crates/gui`): the GPUI desktop app, producing the `adamantine` binary via
+  an explicit `[[bin]]` target. Views only: it renders state from `adamantine-app` and turns
+  input into application calls, with no business logic. Depends on `gpui-component` and the
+  `gpui-pre` snapshot at exact `=` pins (see ADR-0006). Owns the tokio runtime that application
+  futures run on (`tokio_bridge`).
 - `adamantine-backup` (`crates/backup`): backup and recovery library — snapshots,
   diff chains, retention, rekey, its own index-format migrations (distinct
   from storage's SQL migrations).
@@ -144,6 +150,7 @@ Dependencies flow inward, with no umbrella or facade crate:
 
 ```text
 cli -> app -> storage / protocol / config / backup -> core
+gui -> app -> storage / protocol / config / backup -> core
 cli -> diagnostics -> core
 ```
 
@@ -161,8 +168,10 @@ to a stable domain concept. Do not create a crate only to move files around.
 Follow Cargo target conventions:
 
 - `src/lib.rs`: library crate root.
-- `src/main.rs`: binary crate root. In this repo the only binary is
-  `crates/cli/src/main.rs`, which is a thin shim over `adamantine_cli::app::run()`.
+- `src/main.rs`: binary crate root. In this repo the binaries are
+  `crates/cli/src/main.rs` (`admc`), a thin shim over `adamantine_cli::app::run()`, and
+  `crates/gui/src/main.rs` (`adamantine`), which opens the main window through
+  `adamantine_gui::startup`.
 - `tests/*.rs`: integration test crates, per member crate.
 - `examples/*.rs`: compileable examples.
 
@@ -314,7 +323,9 @@ Concurrency policy belongs at orchestration boundaries.
 
 Rules:
 
-- The binary crate owns runtime initialization (tokio).
+- The binary crate owns runtime initialization (tokio). In the GUI the runtime is a GPUI global
+  created by `adamantine_gui::tokio_bridge::init`; application futures run on it through
+  `tokio_bridge::spawn` (ADR-0006).
 - `adamantine-core` has no async runtime dependency at all.
 - Spawn tasks only in orchestration code (`adamantine-app`, `adamantine-cli`) or in a
   component explicitly responsible for background work (e.g. the

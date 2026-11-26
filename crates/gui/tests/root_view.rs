@@ -3386,29 +3386,71 @@ async fn a_message_is_stored_exactly_as_typed_including_its_outer_whitespace(
     );
 }
 
+/// Takes the write lock of the data directory's database from another connection, as a second
+/// window or an `admc` writing at the same time would. The lock is held until the returned
+/// sender is used or dropped; the handle ends once it is released.
+fn hold_write_lock() -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let path = adamantine_config::data_dir().join("data.db");
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let other = Database::open(&path, None).expect("second connection opens");
+        other
+            .execute_batch("BEGIN IMMEDIATE")
+            .expect("the write lock is taken");
+        held_tx.send(()).expect("the test waits for the lock");
+        release_rx.recv().ok();
+        other
+            .execute_batch("COMMIT")
+            .expect("the write lock is released");
+    });
+    held_rx.recv().expect("the lock holder starts");
+    (release_tx, holder)
+}
+
 #[gpui::test]
-async fn switching_sessions_right_after_sending_stops_the_request_and_stores_no_reply(
-    cx: &mut TestAppContext,
-) {
+async fn switching_sessions_before_the_request_starts_sends_no_request(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let stream = ScriptedStream::start(&runtime, vec![phase(&[]), phase(&["too late"])]);
+    let server = start_mock_backend(&runtime);
+    mount_completions(
+        &runtime,
+        &server,
+        ResponseTemplate::new(200).set_body_string(sse_body(&["Answer"])),
+    );
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("Other", 0), ("Busy", 0)]);
-    let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
+    let (view, mut visual) = open_chatting(cx, &format!("{}/v1", server.uri()), startup);
+    let (release, holder) = hold_write_lock();
     type_message(&mut visual, "Please answer");
     press_enter(&mut visual);
 
     click_row(&mut visual, &ids[0]);
-
-    wait_until(&mut visual, |_| stream.client_left());
+    assert_eq!(open_id(&view, &visual), Some(ids[0].clone()));
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
     wait_until(&mut visual, |_| !stored_messages(&ids[1]).is_empty());
+    type_message(&mut visual, "Next question");
+    press_enter(&mut visual);
+    wait_until(&mut visual, |_| stored_messages(&ids[0]).len() == 2);
+
     assert_eq!(
         stored_messages(&ids[1]),
         [(Role::User, "Please answer".to_owned())],
-        "a reply that never started leaves no partial reply behind"
+        "the message is kept and no reply is started for it"
     );
-    assert_eq!(open_id(&view, &visual), Some(ids[0].clone()));
+    let requests = runtime
+        .block_on(server.received_requests())
+        .expect("requests are recorded");
+    let completions: Vec<_> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/v1/completions")
+        .collect();
+    assert_eq!(completions.len(), 1, "only the second message is requested");
+    assert!(
+        String::from_utf8_lossy(&completions[0].body).contains("Next question"),
+        "the one request is for the session now open"
+    );
 }
 
 #[gpui::test]

@@ -1,0 +1,296 @@
+//! Changing the passkey of an encrypted data directory: re-keys the database, re-wraps the backup
+//! chain and deletes the remembered device, in an order that keeps the directory openable.
+//!
+//! The directory's salt is not replaced (3.x kept it too): keys are derived from the new
+//! passkey and the existing salt, so `.salt` is never written here. Because the salt stays, a
+//! remembered entry (bound to the salt's hash) is not recognised as stale by itself, which is why
+//! [`change_passkey`] deletes it.
+//!
+//! Steps, and what a crash after each one leaves:
+//!
+//! 1. Derive the new key set. Nothing is written; the old passkey opens everything.
+//! 2. Re-wrap the backup chain under the new backup key (the backup crate's `prepare_rekey`),
+//!    which stages the old index and a journal naming both key fingerprints. A crash inside this
+//!    step or before step 3 commits leaves the database under the old key, so the old passkey
+//!    opens it; the next backup operation with the old key set finds the journal (or an orphan
+//!    sidecar) and rolls the chain back, and a retry of this operation resumes from either
+//!    state.
+//! 3. Re-key the database (`PRAGMA rekey`, one SQLCipher write transaction). It either commits
+//!    or leaves the old key in place, so the old passkey opens the directory until it commits.
+//!    If it fails the backup chain is rolled back and the error is returned.
+//! 4. Once step 3 has committed only the new passkey opens the database. A crash before the
+//!    journal is removed leaves the journal behind; the next backup operation with the new key
+//!    set sees its new fingerprint and deletes it.
+//! 5. Delete the remembered device. A crash before this leaves an entry holding the old keys,
+//!    which no longer open the database; the next launch reports it as stale and asks for the
+//!    passkey.
+//!
+//! Failures after step 3 are returned as [`CleanupFailure`]s beside the new keys, because the
+//! passkey has changed by then and the caller needs the new key set to keep working.
+//!
+//! The caller must hold the writer lock, must have no other connection to the database open
+//! (a connection opened with the old key stops working at step 3), and must clear
+//! `[unlock] remember_device` itself with [`crate::remembered_device::set_enabled`] on the
+//! thread that owns the data directory setting, since this runs on a worker thread.
+
+use std::path::Path;
+
+use adamantine_backup::BackupError;
+use adamantine_backup::rekey::{finalize_rekey, prepare_rekey, rollback_rekey};
+use adamantine_core::crypto::{CryptoError, KeySet};
+use adamantine_storage::DbError;
+use thiserror::Error;
+use zeroize::Zeroizing;
+
+use crate::data_dir::{self, DataDirError, DataDirState, Database};
+use crate::remembered_device::{self, CredentialStore, RememberedDeviceError};
+use crate::unlock::derive_key_set;
+
+#[derive(Debug, Error)]
+pub enum PasskeyChangeError {
+    #[error("the data directory is not encrypted, so it has no passkey to change")]
+    NotEncrypted,
+    #[error("the current passkey is wrong")]
+    WrongCurrentPasskey,
+    #[error("the new passkey is empty")]
+    EmptyNewPasskey,
+    #[error("the new passkey is the same as the current one")]
+    UnchangedPasskey,
+    #[error(transparent)]
+    Directory(#[from] DataDirError),
+    #[error("failed to derive the encryption keys: {0}")]
+    KeyDerivation(#[source] CryptoError),
+    #[error("the backups could not be re-wrapped, so nothing was changed: {0}")]
+    BackupRewrap(#[source] BackupError),
+    #[error("the database could not be re-keyed, so the old passkey still applies: {source}")]
+    DatabaseRekey {
+        #[source]
+        source: DbError,
+    },
+}
+
+/// Something that could not be tidied up after the passkey had already changed.
+#[derive(Debug, Error)]
+pub enum CleanupFailure {
+    #[error("the backup journal could not be removed; the next backup will remove it: {0}")]
+    BackupJournal(#[source] BackupError),
+    #[error("the remembered device could not be forgotten: {0}")]
+    RememberedDevice(#[source] RememberedDeviceError),
+}
+
+/// A passkey that has been changed.
+pub struct PasskeyChange {
+    /// The key set derived from the new passkey; the open session must use it from now on.
+    pub keys: KeySet,
+    pub cleanup_failures: Vec<CleanupFailure>,
+}
+
+/// Checks that `typed` is the passkey the open directory was unlocked with, by deriving its keys
+/// from the directory's salt and comparing them with `current`. Slow (Argon2): call it off the
+/// UI thread.
+///
+/// Errors with [`PasskeyChangeError::NotEncrypted`] for a directory without a passkey and
+/// [`PasskeyChangeError::WrongCurrentPasskey`] when the keys differ.
+pub fn verify_current_passkey(
+    path: &Path,
+    current: &KeySet,
+    typed: Zeroizing<String>,
+) -> Result<(), PasskeyChangeError> {
+    let derived = derive_for_directory(path, typed)?;
+    if derived.to_bytes() == current.to_bytes() {
+        Ok(())
+    } else {
+        Err(PasskeyChangeError::WrongCurrentPasskey)
+    }
+}
+
+fn derive_for_directory(
+    path: &Path,
+    passkey: Zeroizing<String>,
+) -> Result<KeySet, PasskeyChangeError> {
+    if data_dir::classify(path)? != DataDirState::Encrypted {
+        return Err(PasskeyChangeError::NotEncrypted);
+    }
+    let salt = data_dir::read_salt(path)?;
+    derive_key_set(passkey, &salt).map_err(PasskeyChangeError::KeyDerivation)
+}
+
+/// Changes the passkey of the encrypted directory `path`, whose open database is `db` and whose
+/// keys are `current`, to `new_passkey`, in the order described in the module documentation.
+/// `store` is where the remembered device lives, when the app has one. Slow (Argon2): call it
+/// off the UI thread.
+///
+/// Errors with [`PasskeyChangeError::NotEncrypted`], [`PasskeyChangeError::EmptyNewPasskey`],
+/// [`PasskeyChangeError::UnchangedPasskey`], [`PasskeyChangeError::BackupRewrap`] and
+/// [`PasskeyChangeError::DatabaseRekey`]; in each case the old passkey still opens the
+/// directory.
+pub fn change_passkey(
+    path: &Path,
+    db: &Database,
+    current: &KeySet,
+    new_passkey: Zeroizing<String>,
+    store: Option<&dyn CredentialStore>,
+) -> Result<PasskeyChange, PasskeyChangeError> {
+    if new_passkey.is_empty() {
+        return Err(PasskeyChangeError::EmptyNewPasskey);
+    }
+    let new_keys = derive_for_directory(path, new_passkey)?;
+    if new_keys.to_bytes() == current.to_bytes() {
+        return Err(PasskeyChangeError::UnchangedPasskey);
+    }
+
+    if let Err(source) = prepare_rekey(path, current, &new_keys) {
+        roll_back_backups(path);
+        return Err(PasskeyChangeError::BackupRewrap(source));
+    }
+    if let Err(source) = db.rekey(new_keys.db_key()) {
+        roll_back_backups(path);
+        return Err(PasskeyChangeError::DatabaseRekey { source });
+    }
+
+    let mut cleanup_failures = Vec::new();
+    if let Err(error) = finalize_rekey(path) {
+        cleanup_failures.push(CleanupFailure::BackupJournal(error));
+    }
+    if let Some(store) = store
+        && let Err(error) = remembered_device::forget(store, path)
+    {
+        cleanup_failures.push(CleanupFailure::RememberedDevice(error));
+    }
+    Ok(PasskeyChange {
+        keys: new_keys,
+        cleanup_failures,
+    })
+}
+
+/// Puts the backup chain back as it was. A failure is logged, not raised: the caller is already
+/// reporting why the change failed, and the next backup operation with the old key set finishes
+/// the rollback from the journal.
+fn roll_back_backups(path: &Path) {
+    if let Err(error) = rollback_rekey(path) {
+        tracing::error!(error = %error, path = %path.display(), "passkey_change.rollback");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use adamantine_backup::BackupConfig;
+    use adamantine_backup::snapshot::create_snapshot;
+    use adamantine_backup::verify::verify_chain;
+
+    use super::{CleanupFailure, PasskeyChangeError, change_passkey, verify_current_passkey};
+    use crate::data_dir::{self, UnlockError, set_up_passkey, set_up_plaintext};
+    use crate::remembered_device::{self, CredentialStore, InMemoryCredentialStore};
+
+    const OLD: &str = "correct horse battery staple";
+    const NEW: &str = "a different passkey entirely";
+
+    fn passkey(text: &str) -> zeroize::Zeroizing<String> {
+        zeroize::Zeroizing::new(text.to_owned())
+    }
+
+    fn encrypted_dir() -> (tempfile::TempDir, data_dir::Database, super::KeySet) {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, keys) = set_up_passkey(dir.path(), passkey(OLD)).unwrap();
+        (dir, db, keys)
+    }
+
+    #[test]
+    fn the_new_passkey_unlocks_the_directory_and_the_old_one_does_not() {
+        let (dir, db, keys) = encrypted_dir();
+
+        let changed = change_passkey(dir.path(), &db, &keys, passkey(NEW), None).unwrap();
+        drop(db);
+
+        assert!(changed.cleanup_failures.is_empty());
+        assert!(data_dir::unlock(dir.path(), passkey(NEW)).is_ok());
+        assert!(matches!(
+            data_dir::unlock(dir.path(), passkey(OLD)),
+            Err(UnlockError::WrongPasskey)
+        ));
+        assert!(data_dir::unlock_with_keys(dir.path(), changed.keys).is_ok());
+    }
+
+    #[test]
+    fn existing_backups_open_with_the_new_keys_and_no_longer_with_the_old() {
+        let (dir, db, keys) = encrypted_dir();
+        create_snapshot(dir.path(), Some(&keys), &BackupConfig::default()).unwrap();
+
+        let changed = change_passkey(dir.path(), &db, &keys, passkey(NEW), None).unwrap();
+
+        let with_new = verify_chain(dir.path(), Some(&changed.keys), None, true).unwrap();
+        assert_eq!(with_new.checked_count, 1);
+        assert!(with_new.errors.is_empty(), "{:?}", with_new.errors);
+        let with_old = verify_chain(dir.path(), Some(&keys), None, true).unwrap();
+        assert!(!with_old.errors.is_empty());
+    }
+
+    #[test]
+    fn the_remembered_entry_is_deleted() {
+        let (dir, db, keys) = encrypted_dir();
+        let store = InMemoryCredentialStore::new();
+        remembered_device::remember_directory(&store, dir.path(), &keys).unwrap();
+        let account = remembered_device::account(dir.path()).unwrap();
+        assert!(store.get(&account).unwrap().is_some());
+
+        let changed = change_passkey(dir.path(), &db, &keys, passkey(NEW), Some(&store)).unwrap();
+
+        assert!(changed.cleanup_failures.is_empty());
+        assert!(store.get(&account).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_unreachable_credential_store_is_reported_beside_the_new_keys() {
+        let (dir, db, keys) = encrypted_dir();
+        let store = InMemoryCredentialStore::unavailable("locked");
+
+        let changed = change_passkey(dir.path(), &db, &keys, passkey(NEW), Some(&store)).unwrap();
+
+        assert!(matches!(
+            changed.cleanup_failures.as_slice(),
+            [CleanupFailure::RememberedDevice(_)]
+        ));
+        drop(db);
+        assert!(data_dir::unlock_with_keys(dir.path(), changed.keys).is_ok());
+    }
+
+    #[test]
+    fn an_empty_or_unchanged_new_passkey_is_refused_and_the_old_one_still_works() {
+        let (dir, db, keys) = encrypted_dir();
+
+        assert!(matches!(
+            change_passkey(dir.path(), &db, &keys, passkey(""), None),
+            Err(PasskeyChangeError::EmptyNewPasskey)
+        ));
+        assert!(matches!(
+            change_passkey(dir.path(), &db, &keys, passkey(OLD), None),
+            Err(PasskeyChangeError::UnchangedPasskey)
+        ));
+        drop(db);
+        assert!(data_dir::unlock(dir.path(), passkey(OLD)).is_ok());
+    }
+
+    #[test]
+    fn a_plaintext_directory_has_no_passkey_to_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = set_up_plaintext(dir.path()).unwrap();
+        let (_other, _db, keys) = encrypted_dir();
+
+        let error = change_passkey(dir.path(), &db, &keys, passkey(NEW), None)
+            .err()
+            .expect("a plaintext directory refuses");
+
+        assert!(matches!(error, PasskeyChangeError::NotEncrypted), "{error}");
+    }
+
+    #[test]
+    fn the_typed_current_passkey_is_checked_against_the_open_keys() {
+        let (dir, _db, keys) = encrypted_dir();
+
+        assert!(verify_current_passkey(dir.path(), &keys, passkey(OLD)).is_ok());
+        assert!(matches!(
+            verify_current_passkey(dir.path(), &keys, passkey(NEW)),
+            Err(PasskeyChangeError::WrongCurrentPasskey)
+        ));
+    }
+}

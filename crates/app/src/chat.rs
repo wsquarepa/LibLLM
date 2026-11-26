@@ -800,6 +800,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_prompt_greeting_follows_a_persona_chosen_after_the_chat_was_created() {
+        let mut store = store();
+        let card = CharacterCard {
+            name: "Ada Lovelace".to_owned(),
+            first_mes: "Good day, {{user}}.".to_owned(),
+            ..CharacterCard::default()
+        };
+        store
+            .reader
+            .insert_character("ada-lovelace", &card)
+            .expect("card is stored");
+        for name in ["Charles", "Babbage"] {
+            store
+                .reader
+                .insert_persona(
+                    &name.to_lowercase(),
+                    &PersonaFile {
+                        name: name.to_owned(),
+                        persona: String::new(),
+                    },
+                )
+                .expect("persona is stored");
+        }
+        let template = resolve_template_preset("Default", Path::new("no-such-dir"));
+        let session_id = sessions_store::create_session_with(
+            &mut store.reader,
+            Some("ada-lovelace"),
+            Some("charles"),
+            &template,
+        )
+        .expect("session is created");
+        crate::characters::set_session_persona(&store.reader, &session_id, Some("babbage"))
+            .expect("persona is changed");
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"]))).await;
+        let ctx = context(&store, &api_url(&server));
+
+        let mut generation =
+            send(&ctx, &session_id, "Hi", StopHandle::default()).expect("send starts");
+        all_events(&mut generation).await;
+
+        let requests = server
+            .received_requests()
+            .await
+            .expect("requests are recorded");
+        let body: serde_json::Value =
+            serde_json::from_slice(&requests[0].body).expect("request body is JSON");
+        let prompt = body["prompt"].as_str().expect("prompt is text");
+        assert!(prompt.contains("Good day, Babbage."), "prompt: {prompt}");
+        assert!(!prompt.contains("{{user}}"), "prompt: {prompt}");
+    }
+
+    #[tokio::test]
     async fn stopping_keeps_the_partial_reply_as_a_branch_before_announcing_it() {
         let store = store();
         let (url, closed) = stalled_stream(&["partial", " text"]).await;

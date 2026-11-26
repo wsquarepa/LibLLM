@@ -6,14 +6,12 @@ use adamantine_core::config::Config;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{ContextPreset, resolve_template_preset};
 use adamantine_core::session::{Message, Role};
-use adamantine_core::template::apply_template_vars;
 use adamantine_storage::db::{CharacterBinding, Database};
 
 use crate::sessions_store::{SessionStoreError, open_session};
 
 const DEFAULT_TEMPLATE_PRESET: &str = "Default";
 const DESCRIPTION_CHARS: usize = 100;
-const UNNAMED_USER: &str = "User";
 
 /// An imported character card as the picker lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +22,8 @@ pub struct CharacterEntry {
     pub name: String,
     /// The card's description on one line, cut to a short length.
     pub description: String,
+    /// Why the card cannot be read, when it cannot. Such a card is listed but cannot be chosen.
+    pub problem: Option<String>,
 }
 
 /// A stored persona as the picker lists it.
@@ -35,36 +35,62 @@ pub struct PersonaEntry {
     pub name: String,
     /// The persona's text on one line, cut to a short length.
     pub description: String,
+    /// Why the persona cannot be read, when it cannot. Such a persona is listed but cannot be
+    /// chosen.
+    pub problem: Option<String>,
 }
 
-/// Every imported character card, ordered by name.
+/// Every imported character card, ordered by name. A card that cannot be read is listed with
+/// the reason in [`CharacterEntry::problem`], so one bad card does not hide the
+/// others.
 pub fn list_characters(db: &Database) -> Result<Vec<CharacterEntry>, SessionStoreError> {
-    db.list_characters()?
+    Ok(db
+        .list_characters()?
         .into_iter()
-        .map(|(slug, name)| {
-            let card = db.load_character(&slug)?;
-            Ok(CharacterEntry {
+        .map(|(slug, name)| match db.load_character(&slug) {
+            Ok(card) => CharacterEntry {
                 slug,
                 name,
                 description: short_description(&card.description),
-            })
+                problem: None,
+            },
+            Err(error) => {
+                tracing::warn!(slug = %slug, error = %error, "characters.unreadable_card");
+                CharacterEntry {
+                    name,
+                    slug,
+                    description: String::new(),
+                    problem: Some(error.to_string()),
+                }
+            }
         })
-        .collect()
+        .collect())
 }
 
-/// Every stored persona, ordered by name.
+/// Every stored persona, ordered by name. One that cannot be read is listed with
+/// the reason in [`PersonaEntry::problem`].
 pub fn list_personas(db: &Database) -> Result<Vec<PersonaEntry>, SessionStoreError> {
-    db.list_personas()?
+    Ok(db
+        .list_personas()?
         .into_iter()
-        .map(|(slug, name)| {
-            let persona = db.load_persona(&slug)?;
-            Ok(PersonaEntry {
+        .map(|(slug, name)| match db.load_persona(&slug) {
+            Ok(persona) => PersonaEntry {
                 slug,
                 name,
                 description: short_description(&persona.persona),
-            })
+                problem: None,
+            },
+            Err(error) => {
+                tracing::warn!(slug = %slug, error = %error, "characters.unreadable_persona");
+                PersonaEntry {
+                    name,
+                    slug,
+                    description: String::new(),
+                    problem: Some(error.to_string()),
+                }
+            }
         })
-        .collect()
+        .collect())
 }
 
 /// The context template the config names, which shapes a character's system prompt. A name
@@ -160,20 +186,14 @@ pub(crate) fn binding_for(
     }
 }
 
-/// The card's greeting as the first assistant message, with `{{char}}` and `{{user}}` filled
-/// in, or `None` when the card has no greeting.
-pub(crate) fn greeting(card: &CharacterCard, user: Option<&PersonaFile>) -> Option<Message> {
+/// The card's greeting as the first assistant message, or `None` when the card has none. It is
+/// stored as written: `{{char}}` and `{{user}}` are filled in when the chat is shown and when
+/// the prompt is built, so the greeting follows a later change of persona.
+pub(crate) fn greeting(card: &CharacterCard) -> Option<Message> {
     if card.first_mes.is_empty() {
         return None;
     }
-    let user_name = user
-        .map(|persona| persona.name.as_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or(UNNAMED_USER);
-    Some(Message::new(
-        Role::Assistant,
-        apply_template_vars(&card.first_mes, &card.name, user_name),
-    ))
+    Some(Message::new(Role::Assistant, card.first_mes.clone()))
 }
 
 fn short_description(text: &str) -> String {
@@ -194,6 +214,7 @@ pub(crate) mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::prompt::rendered_branch;
     use crate::sessions_store;
 
     pub(crate) fn database() -> (TempDir, Database) {
@@ -251,11 +272,13 @@ pub(crate) mod tests {
                     slug: "ada-lovelace".to_owned(),
                     name: "Ada Lovelace".to_owned(),
                     description: "A mathematician.".to_owned(),
+                    problem: None,
                 },
                 CharacterEntry {
                     slug: "zed".to_owned(),
                     name: "Zed".to_owned(),
                     description: "Last in line".to_owned(),
+                    problem: None,
                 },
             ]
         );
@@ -291,6 +314,75 @@ pub(crate) mod tests {
             shown,
             [("alt", "Alt", ""), ("me", "Me", "A curious person.")]
         );
+    }
+
+    #[test]
+    fn an_unreadable_card_is_listed_as_unreadable_and_the_rest_still_list() {
+        let (dir, db) = database();
+        import_card(&db, "Ada", "A mathematician.", "");
+        import_card(&db, "Broken", "", "");
+        rusqlite::Connection::open(dir.path().join("data.db"))
+            .expect("connection opens")
+            .execute(
+                "UPDATE characters SET alternate_greetings = 'not json' WHERE slug = 'broken'",
+                [],
+            )
+            .expect("card is corrupted");
+
+        let entries = list_characters(&db).expect("listing works");
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].slug, "ada");
+        assert_eq!(entries[0].problem, None);
+        assert_eq!(entries[1].slug, "broken");
+        assert_eq!(entries[1].name, "Broken");
+        let problem = entries[1]
+            .problem
+            .as_deref()
+            .expect("a problem is reported");
+        assert!(problem.contains("alternate_greetings"), "{problem}");
+    }
+
+    #[test]
+    fn an_unreadable_persona_is_listed_as_unreadable_and_the_rest_still_list() {
+        let (dir, db) = database();
+        import_persona(&db, "Me", "Fine.");
+        import_persona(&db, "Torn", "");
+        rusqlite::Connection::open(dir.path().join("data.db"))
+            .expect("connection opens")
+            .execute(
+                "UPDATE personas SET persona = x'ff' WHERE slug = 'torn'",
+                [],
+            )
+            .expect("persona is corrupted");
+
+        let entries = list_personas(&db).expect("listing works");
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].slug, "me");
+        assert_eq!(entries[0].problem, None);
+        assert_eq!(entries[1].slug, "torn");
+        assert!(entries[1].problem.is_some());
+    }
+
+    #[test]
+    fn the_greeting_and_the_prompt_follow_a_persona_chosen_after_the_chat_was_created() {
+        let (_dir, mut db) = database();
+        let card = import_card(&db, "Ada", "", "Good day, {{user}}.");
+        let first = import_persona(&db, "Charles", "An inventor.");
+        let second = import_persona(&db, "Babbage", "A tinkerer.");
+        let id =
+            sessions_store::create_session_with(&mut db, Some(&card), Some(&first), &template())
+                .expect("session is created");
+
+        set_session_persona(&db, &id, Some(&second)).expect("persona is changed");
+
+        let stored = open_session(&db, &id).expect("session opens");
+        assert_eq!(
+            rendered_branch(&stored, Some(&db))[0].content,
+            "Good day, Babbage."
+        );
+        assert_eq!(stored.tree.branch_path()[0].content, "Good day, {{user}}.");
     }
 
     #[test]

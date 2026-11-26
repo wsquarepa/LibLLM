@@ -7,6 +7,10 @@ use adamantine_core::template::apply_template_vars;
 use adamantine_core::worldinfo::{ActivatedEntry, RuntimeWorldBook};
 use adamantine_storage::db::Database;
 
+use crate::sessions::load_active_persona;
+
+const UNNAMED_USER: &str = "User";
+
 /// Assembles the final system prompt from session, builtin defaults, and persona.
 ///
 /// Falls back to the builtin assistant or roleplay prompt when the session has no explicit
@@ -94,6 +98,28 @@ fn character_display_name(character: &str, db: Option<&Database>) -> String {
         .map_or_else(|| character.to_owned(), |card| card.name)
 }
 
+/// The session's visible branch with `{{char}}` and `{{user}}` filled in from its current
+/// character and persona, so a greeting stored as the card wrote it reads right and follows a
+/// later change of persona. A session with no character is returned as stored. Used both for
+/// what the chat shows and for the prompt.
+pub fn rendered_branch(session: &Session, db: Option<&Database>) -> Vec<Message> {
+    let branch = session.tree.branch_path().into_iter().cloned();
+    let Some(stored) = session.character.as_deref() else {
+        return branch.collect();
+    };
+    let char_name = character_display_name(stored, db);
+    let user_name = load_active_persona(session, db)
+        .map(|persona| persona.name)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| UNNAMED_USER.to_owned());
+    branch
+        .map(|message| Message {
+            content: apply_template_vars(&message.content, &char_name, &user_name),
+            ..message
+        })
+        .collect()
+}
+
 /// Renders the session's visible branch into the text sent to the completions endpoint.
 ///
 /// Uses the effective system prompt of [`build_effective_system_prompt`], rewrites file
@@ -106,16 +132,14 @@ pub fn assemble_completion_prompt(
     reasoning_preset: Option<&ReasoningPreset>,
 ) -> String {
     let effective_prompt = build_effective_system_prompt(session, db);
-    let branch: Vec<Message> = session
-        .tree
-        .branch_path()
+    let branch: Vec<Message> = rendered_branch(session, db)
         .into_iter()
         .map(|message| match message.role {
             Role::User => Message {
                 content: rewrite_user_message(&message.content),
-                ..message.clone()
+                ..message
             },
-            _ => message.clone(),
+            _ => message,
         })
         .collect();
     let branch_refs: Vec<&Message> = branch.iter().collect();

@@ -111,7 +111,7 @@ pub fn create_session(db: &mut Database) -> Result<String, SessionStoreError> {
 }
 
 /// Stores a session and returns its id. With a character it starts from the card's greeting
-/// (with `{{char}}` and `{{user}}` filled in), takes the card's system prompt through
+/// (stored as written; see [`crate::prompt::rendered_branch`]), takes the card's system prompt through
 /// `template`, and is listed under the card's name. `character` and `persona` are slugs.
 ///
 /// Errors with [`SessionStoreError::CharacterNotFound`] or [`SessionStoreError::PersonaNotFound`]
@@ -122,7 +122,9 @@ pub fn create_session_with(
     persona: Option<&str>,
     template: &ContextPreset,
 ) -> Result<String, SessionStoreError> {
-    let persona_file = persona.map(|slug| require_persona(db, slug)).transpose()?;
+    if let Some(slug) = persona {
+        require_persona(db, slug)?;
+    }
     let card = character
         .map(|slug| require_character(db, slug).map(|card| (slug, card)))
         .transpose()?;
@@ -138,7 +140,7 @@ pub fn create_session_with(
     session.character = Some(slug.to_owned());
     session.characters = vec![CharacterAttachment::new(slug.to_owned())];
     session.system_prompt = Some(binding_for(slug, &card, template).system_prompt);
-    if let Some(greeting) = greeting(&card, persona_file.as_ref()) {
+    if let Some(greeting) = greeting(&card) {
         session.tree.push(None, greeting);
     }
     db.insert_session_as(&id, &session, &card.name)?;
@@ -175,6 +177,7 @@ mod tests {
 
     use super::*;
     use crate::characters::tests::{database, import_card, import_persona};
+    use crate::prompt::rendered_branch;
 
     fn summary(last_activity: &str) -> SessionSummary {
         SessionSummary {
@@ -214,9 +217,14 @@ mod tests {
             messages,
             [(
                 Role::Assistant,
-                "I am Ada Lovelace. Welcome, Charles!".to_owned()
+                "I am {{char}}. Welcome, {{user}}!".to_owned()
             )]
         );
+        let shown: Vec<String> = rendered_branch(&stored, Some(&db))
+            .into_iter()
+            .map(|m| m.content)
+            .collect();
+        assert_eq!(shown, ["I am Ada Lovelace. Welcome, Charles!"]);
         assert_eq!(stored.character.as_deref(), Some("ada-lovelace"));
         assert_eq!(stored.persona.as_deref(), Some("charles"));
         assert!(
@@ -239,8 +247,11 @@ mod tests {
             .expect("session is created");
 
         let stored = open_session(&db, &id).expect("session opens");
-        assert_eq!(stored.tree.branch_path()[0].content, "Hello, User.");
         assert_eq!(stored.persona, None);
+        assert_eq!(
+            rendered_branch(&stored, Some(&db))[0].content,
+            "Hello, User."
+        );
     }
 
     #[test]

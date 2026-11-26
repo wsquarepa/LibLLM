@@ -1,9 +1,10 @@
 //! Exclusive writer ownership of a data directory.
 
-use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{self, Read, Write};
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io;
 use std::path::{Path, PathBuf};
 
+use libllm_core::crypto::write_atomic;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -31,17 +32,19 @@ pub struct WriterLock {
 }
 
 impl WriterLock {
-    /// Acquire `<data_dir>/.lock` without waiting and record this process's pid.
+    /// Acquire `<data_dir>/.lock` without waiting and atomically publish this
+    /// process's pid in `<data_dir>/.lock.pid`. The OS lock file stays empty.
     ///
     /// The data directory must exist. Returns `Held` when another handle owns the
     /// lock, or `Io` with the lock path when opening, locking, or writing fails.
     pub fn acquire(data_dir: &Path) -> Result<Self> {
         let path = data_dir.join(".lock");
+        let pid_path = data_dir.join(".lock.pid");
         let io_error = |source| WriterLockError::Io {
             path: path.clone(),
             source,
         };
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
@@ -51,11 +54,23 @@ impl WriterLock {
         match file.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
-                let mut contents = String::new();
-                let pid = file
-                    .read_to_string(&mut contents)
-                    .ok()
-                    .and_then(|_| contents.trim().parse().ok());
+                let pid = match fs::read_to_string(&pid_path) {
+                    Ok(contents) => contents.trim().parse().ok(),
+                    Err(source)
+                        if matches!(
+                            source.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                        ) =>
+                    {
+                        None
+                    }
+                    Err(source) => {
+                        return Err(WriterLockError::Io {
+                            path: pid_path,
+                            source,
+                        });
+                    }
+                };
                 return Err(WriterLockError::Held {
                     data_dir: data_dir.to_path_buf(),
                     pid,
@@ -64,8 +79,12 @@ impl WriterLock {
             Err(TryLockError::Error(source)) => return Err(io_error(source)),
         }
         file.set_len(0).map_err(io_error)?;
-        writeln!(file, "{}", std::process::id()).map_err(io_error)?;
-        file.flush().map_err(io_error)?;
+        write_atomic(&pid_path, format!("{}\n", std::process::id()).as_bytes()).map_err(
+            |source| WriterLockError::Io {
+                path: pid_path,
+                source: io::Error::other(source),
+            },
+        )?;
         Ok(Self { _file: file })
     }
 }
@@ -83,7 +102,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let _guard = WriterLock::acquire(dir.path()).unwrap();
         assert_eq!(
-            fs::read_to_string(dir.path().join(".lock")).unwrap(),
+            fs::read_to_string(dir.path().join(".lock.pid")).unwrap(),
             format!("{}\n", std::process::id())
         );
     }
@@ -107,7 +126,7 @@ mod tests {
             )
         );
         assert_eq!(
-            fs::read_to_string(dir.path().join(".lock")).unwrap(),
+            fs::read_to_string(dir.path().join(".lock.pid")).unwrap(),
             format!("{}\n", std::process::id())
         );
     }
@@ -118,16 +137,17 @@ mod tests {
         let guard = WriterLock::acquire(dir.path()).unwrap();
         drop(guard);
         assert!(dir.path().join(".lock").exists());
+        assert_eq!(fs::metadata(dir.path().join(".lock")).unwrap().len(), 0);
         let _guard = WriterLock::acquire(dir.path()).unwrap();
     }
 
     #[test]
     fn stale_pid_without_holder_does_not_block_acquisition() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(".lock"), "4294967295\n").unwrap();
+        fs::write(dir.path().join(".lock.pid"), "4294967295\n").unwrap();
         let _guard = WriterLock::acquire(dir.path()).unwrap();
         assert_eq!(
-            fs::read_to_string(dir.path().join(".lock")).unwrap(),
+            fs::read_to_string(dir.path().join(".lock.pid")).unwrap(),
             format!("{}\n", std::process::id())
         );
     }
@@ -137,7 +157,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let _guard = WriterLock::acquire(dir.path()).unwrap();
         for contents in [b"".as_slice(), b"invalid\n", b"\xff"] {
-            fs::write(dir.path().join(".lock"), contents).unwrap();
+            fs::write(dir.path().join(".lock.pid"), contents).unwrap();
             let error = WriterLock::acquire(dir.path()).unwrap_err();
             assert!(matches!(&error, WriterLockError::Held { pid: None, .. }));
             assert_eq!(
@@ -145,6 +165,29 @@ mod tests {
                 format!("another process is writing to {}", dir.path().display())
             );
         }
+    }
+
+    #[test]
+    fn missing_pid_is_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = WriterLock::acquire(dir.path()).unwrap();
+        fs::remove_file(dir.path().join(".lock.pid")).unwrap();
+        assert!(matches!(
+            WriterLock::acquire(dir.path()),
+            Err(WriterLockError::Held { pid: None, .. })
+        ));
+    }
+
+    #[test]
+    fn pid_io_error_identifies_sidecar_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = WriterLock::acquire(dir.path()).unwrap();
+        let path = dir.path().join(".lock.pid");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(
+            matches!(WriterLock::acquire(dir.path()), Err(WriterLockError::Io { path: error_path, .. }) if error_path == path)
+        );
     }
 
     #[test]
@@ -157,6 +200,18 @@ mod tests {
             matches!(&error, WriterLockError::Io { path: error_path, .. } if error_path == &path)
         );
         assert!(error.to_string().contains(&path.display().to_string()));
+    }
+
+    #[test]
+    fn failed_pid_publication_releases_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".lock.pid");
+        fs::create_dir(&path).unwrap();
+        assert!(
+            matches!(WriterLock::acquire(dir.path()), Err(WriterLockError::Io { path: error_path, .. }) if error_path == path)
+        );
+        fs::remove_dir(path).unwrap();
+        let _guard = WriterLock::acquire(dir.path()).unwrap();
     }
 
     #[test]
@@ -181,7 +236,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let exited_pid: u32 = fs::read_to_string(dir.path().join(".lock"))
+        let exited_pid: u32 = fs::read_to_string(dir.path().join(".lock.pid"))
             .unwrap()
             .trim()
             .parse()

@@ -76,7 +76,7 @@ another process (pid 1234) is writing to /path/to/data
 
 Wait for that process to finish or stop it before retrying. Read-only commands such as `db sql`, `db shell`, `db dump`, `search`, `recover list`, and `recover verify` remain available.
 
-The lock is held on `<data_dir>/.lock`. Do not delete this file: removing it can let two writers use different lock files. The OS releases the lock when a process exits, so a stale pid in the file does not block a new writer.
+The lock is held on the empty file `<data_dir>/.lock`; its holder's pid is published atomically in `<data_dir>/.lock.pid`. Do not delete `.lock`: removing it can let two writers use different lock files. The OS releases the lock when a process exits, so a stale pid in the sidecar does not block a new writer.
 
 ## Update Problems
 

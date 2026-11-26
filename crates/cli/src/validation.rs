@@ -29,13 +29,54 @@ pub fn is_libllm_data_dir(path: &Path, no_encrypt: bool) -> bool {
     }
 }
 
+/// Check a candidate directory without creating files or directories.
+///
+/// Initialization markers beside an existing lock are checked again after
+/// acquisition, because a competing writer may not have created its database yet.
+/// This includes the UUID-named staging file used by atomic PID publication.
+pub(crate) fn validate_data_dir_before_lock(data_path: &Path, no_encrypt: bool) -> Result<()> {
+    if data_path.is_dir() && data_path.join(".lock").is_file() {
+        let initializing = std::fs::read_dir(data_path)
+            .and_then(|mut entries| {
+                entries.try_fold(true, |initializing, entry| {
+                    let entry = entry?;
+                    let name = entry.file_name();
+                    let name = name.to_str();
+                    let staging_pid = name
+                        .and_then(|name| name.strip_prefix("..lock.pid."))
+                        .and_then(|name| name.strip_suffix(".tmp"))
+                        .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok());
+                    Ok(initializing
+                        && (matches!(name, Some(".lock" | ".lock.pid" | ".salt" | "config.toml"))
+                            || staging_pid)
+                        && entry.file_type()?.is_file())
+                })
+            })
+            .with_context(|| format!("failed to read --data directory: {}", data_path.display()))?;
+        if initializing {
+            return Ok(());
+        }
+    }
+    inspect_data_dir(data_path, no_encrypt).map(|_| ())
+}
+
 /// Validate and prepare a `--data` directory.
 ///
 /// On success returns whether the directory already contained data
-/// (`true`) or was freshly created / empty (`false`). A regular `.lock` file
-/// does not count as data, so a released writer lock cannot prevent initialization.
+/// (`true`) or was freshly created / empty (`false`). Regular `.lock` and
+/// `.lock.pid` files do not count as data, so released locks cannot prevent initialization.
 /// `no_encrypt` selects the marker rules applied by [`is_libllm_data_dir`].
 pub fn validate_data_dir(data_path: &Path, no_encrypt: bool) -> Result<bool> {
+    let is_existing = inspect_data_dir(data_path, no_encrypt)?;
+    if !data_path.exists() {
+        std::fs::create_dir_all(data_path).with_context(|| {
+            format!("failed to create --data directory: {}", data_path.display())
+        })?;
+    }
+    Ok(is_existing)
+}
+
+fn inspect_data_dir(data_path: &Path, no_encrypt: bool) -> Result<bool> {
     let path_str = data_path.display().to_string();
     libllm_core::timed_result!(tracing::Level::INFO, "validation.data_dir", path = path_str.as_str(), no_encrypt = no_encrypt ; {
         if data_path.exists() {
@@ -50,7 +91,7 @@ pub fn validate_data_dir(data_path: &Path, no_encrypt: bool) -> Result<bool> {
                 .and_then(|mut entries| {
                     entries.try_fold(true, |is_empty, entry| {
                         let entry = entry?;
-                        Ok(is_empty && entry.file_name() == ".lock" && entry.file_type()?.is_file())
+                        Ok(is_empty && matches!(entry.file_name().to_str(), Some(".lock" | ".lock.pid")) && entry.file_type()?.is_file())
                     })
                 })
                 .with_context(|| {
@@ -85,10 +126,7 @@ pub fn validate_data_dir(data_path: &Path, no_encrypt: bool) -> Result<bool> {
             tracing::info!(phase = "summary", result = "ok", existed = true, is_empty = is_empty, is_libllm_dir = is_libllm, created = false, "validation.data_dir");
             Ok(!is_empty)
         } else {
-            std::fs::create_dir_all(data_path).with_context(|| {
-                format!("failed to create --data directory: {}", data_path.display())
-            })?;
-            tracing::info!(phase = "summary", result = "ok", existed = false, created = true, "validation.data_dir");
+            tracing::info!(phase = "summary", result = "ok", existed = false, created = false, "validation.data_dir");
             Ok(false)
         }
     })
@@ -112,4 +150,17 @@ pub(crate) fn resolve_derived_key(
     let salt = crypto::load_or_create_salt(&data_dir.join(".salt"))?;
     let key = crypto::derive_key(&passkey, &salt)?;
     Ok((passkey, key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_data_dir_before_lock;
+
+    #[test]
+    fn pre_lock_validation_does_not_create_a_missing_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("data");
+        validate_data_dir_before_lock(&path, true).unwrap();
+        assert!(!path.exists());
+    }
 }

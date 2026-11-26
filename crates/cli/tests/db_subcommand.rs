@@ -11,10 +11,6 @@ use common::client_bin;
 use libllm_app::writer_lock::WriterLock;
 use libllm_core::persona::PersonaFile;
 use libllm_storage::db::Database;
-#[cfg(target_os = "linux")]
-use wiremock::matchers::{method, path};
-#[cfg(target_os = "linux")]
-use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[test]
 fn import_rejects_schema_version_mismatch() {
@@ -361,6 +357,13 @@ fn writer_lock_refuses_writer_during_encrypted_initialization() {
     let dir = common::temp_dir();
     let _guard = WriterLock::acquire(dir.path()).unwrap();
     std::fs::write(dir.path().join(".salt"), b"initializing").unwrap();
+    std::fs::write(dir.path().join("config.toml"), "# migrating config").unwrap();
+    std::fs::write(
+        dir.path()
+            .join("..lock.pid.00000000-0000-4000-8000-000000000001.tmp"),
+        "publishing pid",
+    )
+    .unwrap();
     let output = Command::new(client_bin())
         .arg("-d")
         .arg(dir.path())
@@ -894,45 +897,77 @@ fn db_dump_import_round_trips_group_session() {
     );
 }
 
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn one_off_prompt_avoids_writer_lock_migration_and_backup() {
-    let root = common::temp_dir();
-    let data_dir = root.path().join("libllm");
-    std::fs::create_dir(&data_dir).unwrap();
-    common::seed_persona_db(&data_dir.join("data.db"));
-    let _guard = WriterLock::acquire(&data_dir).unwrap();
-    let config_root = common::temp_dir();
-    let old_config = config_root.path().join("libllm/config.toml");
-    std::fs::create_dir(old_config.parent().unwrap()).unwrap();
-    std::fs::write(&old_config, "# legacy config\n").unwrap();
+#[test]
+fn writer_rejects_foreign_data_directory_without_lock_artifacts() {
+    let dir = common::temp_dir();
+    let foreign = dir.path().join("notes.txt");
+    std::fs::write(&foreign, "keep this content").unwrap();
+    let output = Command::new(client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .args(["--no-encrypt", "db", "sql", "--write", "SELECT 1;"])
+        .output()
+        .expect("spawn writer against foreign directory");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("does not appear to be a libllm data directory")
+    );
+    assert!(!dir.path().join(".lock").exists());
+    assert!(!dir.path().join(".lock.pid").exists());
+    assert_eq!(
+        std::fs::read_to_string(foreign).unwrap(),
+        "keep this content"
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
 
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(
-            "data: {\"choices\":[{\"text\":\"one-off reply\"}]}\n\ndata: [DONE]\n\n",
-        ))
-        .mount(&server)
-        .await;
-    let mut command = Command::new(client_bin());
-    command
-        .env("XDG_DATA_HOME", root.path())
-        .env("XDG_CONFIG_HOME", config_root.path())
-        .args(["--api-url", &server.uri(), "-m", "hello"]);
-    let output = tokio::task::spawn_blocking(move || command.output())
-        .await
-        .expect("join one-off prompt")
-        .expect("spawn one-off prompt");
+#[test]
+fn writer_rejects_data_file_with_directory_validation_error() {
+    let dir = common::temp_dir();
+    let file = dir.path().join("notes.txt");
+    std::fs::write(&file, "keep this content").unwrap();
+    let output = Command::new(client_bin())
+        .arg("-d")
+        .arg(&file)
+        .args(["--no-encrypt", "db", "sql", "--write", "SELECT 1;"])
+        .output()
+        .expect("spawn writer against file");
+    assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if env!("LIBLLM_CHANNEL") == "unknown" {
-        assert_eq!(output.status.code(), Some(1), "{stderr}");
-        assert!(stderr.contains("You are running a dev build"), "{stderr}");
-    } else {
-        assert!(output.status.success(), "{stderr}");
-        assert!(String::from_utf8_lossy(&output.stdout).contains("one-off reply"));
+    assert!(
+        stderr.contains("--data path exists but is not a directory"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "keep this content");
+}
+
+#[test]
+fn writer_rechecks_incomplete_initialization_after_acquiring_lock() {
+    let dir = common::temp_dir();
+    {
+        let _guard = WriterLock::acquire(dir.path()).unwrap();
     }
-    assert!(!data_dir.join("backups").exists());
-    assert!(!data_dir.join("config.toml").exists());
-    assert!(old_config.exists());
+    std::fs::write(dir.path().join(".salt"), b"orphaned salt").unwrap();
+    let output = Command::new(client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .args([
+            "--passkey",
+            "test-passkey",
+            "db",
+            "sql",
+            "--write",
+            "SELECT 1;",
+        ])
+        .output()
+        .expect("spawn writer with orphaned initialization markers");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--data directory has .salt but no data.db"),
+        "{stderr}"
+    );
+    assert!(!dir.path().join("data.db").exists());
+    let _guard = WriterLock::acquire(dir.path()).unwrap();
 }

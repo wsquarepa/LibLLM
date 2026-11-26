@@ -366,9 +366,12 @@ fn log_filter_with_debug_parses() {
 }
 
 #[test]
-fn validate_data_dir_treats_only_regular_lock_file_as_empty() {
+fn validate_data_dir_treats_regular_lock_and_pid_files_as_empty() {
     let dir = common::temp_dir();
-    std::fs::write(dir.path().join(".lock"), "1234\n").unwrap();
+    std::fs::write(dir.path().join(".lock.pid"), "1234\n").unwrap();
+    assert!(!validation::validate_data_dir(dir.path(), true).unwrap());
+    assert!(!validation::validate_data_dir(dir.path(), false).unwrap());
+    std::fs::write(dir.path().join(".lock"), "").unwrap();
     assert!(!validation::validate_data_dir(dir.path(), true).unwrap());
     assert!(!validation::validate_data_dir(dir.path(), false).unwrap());
 
@@ -378,9 +381,11 @@ fn validate_data_dir_treats_only_regular_lock_file_as_empty() {
 }
 
 #[test]
-fn validate_data_dir_rejects_directory_named_lock() {
-    let dir = common::temp_dir();
-    std::fs::create_dir(dir.path().join(".lock")).unwrap();
-    assert!(validation::validate_data_dir(dir.path(), true).is_err());
-    assert!(validation::validate_data_dir(dir.path(), false).is_err());
+fn validate_data_dir_rejects_directories_named_lock_or_pid() {
+    for name in [".lock", ".lock.pid"] {
+        let dir = common::temp_dir();
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+        assert!(validation::validate_data_dir(dir.path(), true).is_err());
+        assert!(validation::validate_data_dir(dir.path(), false).is_err());
+    }
 }

@@ -80,30 +80,10 @@ pub async fn run() -> anyhow::Result<()> {
         }
     }
 
-    let writes_data = debug_action
-        || match &args.command {
-            Some(cli::Command::Import { .. } | cli::Command::Edit { .. }) => true,
-            Some(cli::Command::Recover { command }) => match command {
-                Some(cli::RecoverCommand::Restore { .. } | cli::RecoverCommand::RebuildIndex) => {
-                    true
-                }
-                Some(cli::RecoverCommand::List | cli::RecoverCommand::Verify { .. }) => false,
-                None => crate::interactive::is_interactive(),
-            },
-            Some(cli::Command::Db { command }) => match command {
-                cli::DbSubcommand::Import { .. } => true,
-                cli::DbSubcommand::Sql { write, .. } | cli::DbSubcommand::Shell { write, .. } => {
-                    *write
-                }
-                cli::DbSubcommand::Dump { .. } => false,
-            },
-            Some(cli::Command::Search { .. } | cli::Command::Update { .. }) => false,
-            None => {
-                args.continue_session.is_some() || (args.message.is_some() && args.data.is_some())
-            }
-        };
-    let writer_lock = if writes_data {
-        let data_dir = args.data.clone().unwrap_or_else(libllm_config::data_dir);
+    let writes_data = writes_data(&args, debug_action, crate::interactive::is_interactive());
+    let data_dir = args.data.clone().unwrap_or_else(libllm_config::data_dir);
+    let _writer_lock = if writes_data {
+        validation::validate_data_dir_before_lock(&data_dir, args.no_encrypt)?;
         std::fs::create_dir_all(&data_dir)
             .with_context(|| format!("failed to create data directory: {}", data_dir.display()))?;
         Some(WriterLock::acquire(&data_dir)?)
@@ -111,8 +91,9 @@ pub async fn run() -> anyhow::Result<()> {
         None
     };
 
+    let is_existing_dir = (writes_data || args.data.is_some())
+        && validation::validate_data_dir(&data_dir, args.no_encrypt)?;
     if let Some(ref data_path) = args.data {
-        let is_existing_dir = validation::validate_data_dir(data_path, args.no_encrypt)?;
         libllm_config::set_data_dir(data_path.clone())?;
 
         if is_existing_dir {
@@ -184,7 +165,7 @@ pub async fn run() -> anyhow::Result<()> {
         return cli::search::dispatch(&args, query, *limit, *json, *full);
     }
 
-    if writer_lock.is_some() {
+    if writes_data {
         libllm_config::migrate_config();
         legacy_migration::check_and_run_migration(args.no_encrypt, args.passkey.as_deref()).await?;
     }
@@ -201,7 +182,11 @@ pub async fn run() -> anyhow::Result<()> {
 
     let cfg = {
         let _span = tracing::info_span!("startup.phase", phase = "config_load").entered();
-        libllm_config::load()
+        if writes_data {
+            libllm_config::load()
+        } else {
+            libllm_config::load_read_only()
+        }
     };
 
     let api_url = args.api_url.as_deref().unwrap_or_else(|| cfg.api_url());
@@ -480,7 +465,7 @@ pub async fn run() -> anyhow::Result<()> {
             eprintln!("Session: {id}");
         }
 
-        if writer_lock.is_some() {
+        if writes_data {
             try_backup(
                 &libllm_config::data_dir(),
                 args.passkey.as_deref(),
@@ -492,6 +477,31 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+fn writes_data(args: &Args, debug_action: bool, interactive: bool) -> bool {
+    debug_action
+        || match &args.command {
+            Some(cli::Command::Import { .. } | cli::Command::Edit { .. }) => true,
+            Some(cli::Command::Recover { command }) => match command {
+                Some(cli::RecoverCommand::Restore { .. } | cli::RecoverCommand::RebuildIndex) => {
+                    true
+                }
+                Some(cli::RecoverCommand::List | cli::RecoverCommand::Verify { .. }) => false,
+                None => interactive,
+            },
+            Some(cli::Command::Db { command }) => match command {
+                cli::DbSubcommand::Import { .. } => true,
+                cli::DbSubcommand::Sql { write, .. } | cli::DbSubcommand::Shell { write, .. } => {
+                    *write
+                }
+                cli::DbSubcommand::Dump { .. } => false,
+            },
+            Some(cli::Command::Search { .. } | cli::Command::Update { .. }) => false,
+            None => {
+                args.continue_session.is_some() || (args.message.is_some() && args.data.is_some())
+            }
+        }
 }
 
 fn infer_run_mode(args: &Args) -> &'static str {
@@ -687,6 +697,58 @@ fn debug_trigger_destroy_all() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writer_classification_includes_every_write_command() {
+        let commands: &[&[&str]] = &[
+            &["-d", "data", "-m", "hello"],
+            &["-d", "data", "--continue", "session", "-m", "hello"],
+            &["import", "card.json"],
+            &["edit", "character", "alice"],
+            &["recover", "restore", "backup"],
+            &["recover", "rebuild-index"],
+            &["db", "import", "plain.db"],
+            &["db", "sql", "--write", "SELECT 1;"],
+            &["db", "shell", "--write"],
+        ];
+        for command in commands {
+            let args =
+                Args::try_parse_from(std::iter::once("libllm").chain(command.iter().copied()))
+                    .unwrap();
+            assert!(writes_data(&args, false, false), "{command:?}");
+        }
+    }
+
+    #[test]
+    fn writer_classification_excludes_every_read_only_command() {
+        let commands: &[&[&str]] = &[
+            &["db", "sql", "SELECT 1;"],
+            &["db", "shell"],
+            &["db", "dump", "copy.db"],
+            &["search", "alice"],
+            &["recover", "list"],
+            &["recover", "verify"],
+            &["-m", "hello"],
+            &["update", "stable"],
+            &[],
+        ];
+        for command in commands {
+            let args =
+                Args::try_parse_from(std::iter::once("libllm").chain(command.iter().copied()))
+                    .unwrap();
+            assert!(!writes_data(&args, false, false), "{command:?}");
+            assert!(!writes_data(&args, false, true), "{command:?}");
+        }
+    }
+
+    #[test]
+    fn writer_classification_covers_interactive_recovery_and_debug_destroy() {
+        let args = Args::try_parse_from(["libllm", "recover"]).unwrap();
+        assert!(!writes_data(&args, false, false));
+        assert!(writes_data(&args, false, true));
+        let args = Args::try_parse_from(["libllm"]).unwrap();
+        assert!(writes_data(&args, true, false));
+    }
 
     #[test]
     fn try_backup_skips_when_encrypted_and_no_passkey() {

@@ -125,6 +125,11 @@ impl OpenedDataDir {
     pub fn state(&self) -> DataDirState {
         self.state
     }
+
+    /// The database file inside the directory.
+    pub fn database_path(&self) -> PathBuf {
+        self.path.join(DATABASE_FILE)
+    }
 }
 
 /// Whether a developer build must refuse the platform default data directory: the channel is

@@ -421,9 +421,6 @@ pub async fn run() -> anyhow::Result<()> {
                 }
             };
 
-        let effective_prompt =
-            adamantine_app::prompt::build_effective_system_prompt(&session, db.as_ref());
-
         let mut parent = session.tree.head();
         for sys_msg in system_messages {
             let id = session.tree.push(parent, sys_msg);
@@ -431,31 +428,11 @@ pub async fn run() -> anyhow::Result<()> {
         }
         let user_node = session.tree.push(parent, Message::new(Role::User, text));
 
-        let branch_path_msgs: Vec<Message> = session
-            .tree
-            .branch_path()
-            .into_iter()
-            .map(|m| match m.role {
-                Role::User => Message {
-                    role: m.role,
-                    content: adamantine_core::files::rewrite_user_message(&m.content),
-                    timestamp: m.timestamp.clone(),
-                    thought_seconds: m.thought_seconds,
-                    speaker: m.speaker.clone(),
-                    pre_turn_action_points: m.pre_turn_action_points.clone(),
-                },
-                _ => m.clone(),
-            })
-            .collect();
-        let branch_refs: Vec<&Message> = branch_path_msgs.iter().collect();
-
-        let prompt_text = reasoning_preset.as_ref().map_or_else(
-            || instruct_preset.render(&branch_refs, effective_prompt.as_deref()),
-            |preset| {
-                preset.apply_prefix(
-                    &instruct_preset.render(&branch_refs, effective_prompt.as_deref()),
-                )
-            },
+        let prompt_text = adamantine_app::prompt::assemble_completion_prompt(
+            &session,
+            db.as_ref(),
+            &instruct_preset,
+            reasoning_preset.as_ref(),
         );
         let stop_tokens = instruct_preset.stop_tokens();
         let stop_refs: Vec<&str> = stop_tokens.iter().map(String::as_str).collect();

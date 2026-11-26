@@ -152,7 +152,8 @@ pub fn create_file_restricted(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// A 32-byte encryption key derived from a passkey via Argon2id, automatically zeroed on drop.
-#[derive(Zeroize, ZeroizeOnDrop)]
+/// Every clone zeroizes itself, so a clone handed to a worker thread leaves no copy behind.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct DerivedKey {
     bytes: [u8; 32],
 }

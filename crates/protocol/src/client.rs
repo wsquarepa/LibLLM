@@ -270,6 +270,23 @@ impl ApiClient {
         }
     }
 
+    /// Streams a completion request, sending each text fragment as a `StreamToken::Token` over
+    /// `sender` as it arrives.
+    ///
+    /// Unlike [`Self::stream_completion_to_channel`] the failure is returned typed, so a caller
+    /// can tell a non-2xx status from a dropped connection. Returns the full concatenated
+    /// response on success. Dropping the returned future abandons the request.
+    pub async fn stream_completion_tokens(
+        &self,
+        prompt: &str,
+        stop_tokens: &[&str],
+        sampling: &SamplingParams,
+        sender: &mpsc::Sender<StreamToken>,
+    ) -> Result<String> {
+        self.stream_completion_channel_inner(prompt, stop_tokens, sampling, sender)
+            .await
+    }
+
     async fn stream_completion_channel_inner(
         &self,
         prompt: &str,
@@ -374,7 +391,7 @@ impl ApiClient {
         stop_tokens: &[&str],
         sampling: &SamplingParams,
     ) -> Result<String> {
-        let url = format!("{}/completions", self.base_url);
+        let url = self.completions_url();
         let body = json!({
             "prompt": prompt,
             "stream": false,
@@ -731,13 +748,18 @@ impl ApiClient {
         &self.base_url
     }
 
+    /// The URL completion requests are posted to.
+    pub fn completions_url(&self) -> String {
+        format!("{}/completions", self.base_url)
+    }
+
     async fn start_completion(
         &self,
         prompt: &str,
         stop_tokens: &[&str],
         sampling: &SamplingParams,
     ) -> Result<reqwest::Response> {
-        let url = format!("{}/completions", self.base_url);
+        let url = self.completions_url();
         let body = json!({
             "prompt": prompt,
             "stream": true,

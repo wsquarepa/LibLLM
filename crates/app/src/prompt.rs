@@ -1,5 +1,7 @@
 //! System prompt assembly, worldbook hydration and injection, and template substitution.
 
+use adamantine_core::files::rewrite_user_message;
+use adamantine_core::preset::{InstructPreset, ReasoningPreset};
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::template::apply_template_vars;
 use adamantine_core::worldinfo::{ActivatedEntry, RuntimeWorldBook};
@@ -78,6 +80,38 @@ pub fn build_effective_system_prompt(session: &Session, db: Option<&Database>) -
     }
 
     Some(result)
+}
+
+/// Renders the session's visible branch into the text sent to the completions endpoint.
+///
+/// Uses the effective system prompt of [`build_effective_system_prompt`], rewrites file
+/// references in user messages with `rewrite_user_message`, and ends with the reasoning preset's
+/// prefix when one is active so the model continues inside its thinking block.
+pub fn assemble_completion_prompt(
+    session: &Session,
+    db: Option<&Database>,
+    instruct_preset: &InstructPreset,
+    reasoning_preset: Option<&ReasoningPreset>,
+) -> String {
+    let effective_prompt = build_effective_system_prompt(session, db);
+    let branch: Vec<Message> = session
+        .tree
+        .branch_path()
+        .into_iter()
+        .map(|message| match message.role {
+            Role::User => Message {
+                content: rewrite_user_message(&message.content),
+                ..message.clone()
+            },
+            _ => message.clone(),
+        })
+        .collect();
+    let branch_refs: Vec<&Message> = branch.iter().collect();
+    let rendered = instruct_preset.render(&branch_refs, effective_prompt.as_deref());
+    match reasoning_preset {
+        Some(preset) => preset.apply_prefix(&rendered),
+        None => rendered,
+    }
 }
 
 pub fn enabled_worldbook_names(
@@ -210,6 +244,48 @@ where
 mod tests {
     use super::*;
     use adamantine_core::config::Config;
+    use adamantine_core::preset::{InstructPreset, ReasoningPreset};
+
+    fn session_with_user_message(content: &str) -> Session {
+        let mut session = Session::default();
+        session
+            .tree
+            .push(None, Message::new(Role::User, content.to_owned()));
+        session
+    }
+
+    #[test]
+    fn completion_prompt_renders_the_branch_with_the_effective_system_prompt() {
+        let mut session = session_with_user_message("hello there");
+        session.system_prompt = Some("Be brief.".to_owned());
+        let instruct = InstructPreset::default();
+
+        let prompt = assemble_completion_prompt(&session, None, &instruct, None);
+
+        let branch: Vec<&Message> = session.tree.branch_path();
+        assert_eq!(prompt, instruct.render(&branch, Some("Be brief.")));
+        assert!(prompt.contains("hello there"));
+    }
+
+    #[test]
+    fn completion_prompt_ends_with_the_reasoning_prefix() {
+        let session = session_with_user_message("hello there");
+        let reasoning = ReasoningPreset {
+            name: "test".to_owned(),
+            prefix: "<think>\n".to_owned(),
+            suffix: "\n</think>".to_owned(),
+            separator: String::new(),
+        };
+
+        let prompt = assemble_completion_prompt(
+            &session,
+            None,
+            &InstructPreset::default(),
+            Some(&reasoning),
+        );
+
+        assert!(prompt.ends_with("<think>\n"));
+    }
 
     #[test]
     fn enabled_worldbook_names_session_only() {

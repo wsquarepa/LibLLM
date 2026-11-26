@@ -1,0 +1,886 @@
+//! Sending a message and streaming the reply, with every change persisted before the event that
+//! announces it.
+//!
+//! [`send`] stores the user message, then streams the reply on the caller's tokio runtime and
+//! reports it as [`ChatEvent`]s. Each generation ends with exactly one terminal event
+//! ([`ChatEvent::Finished`], [`ChatEvent::Failed`], [`ChatEvent::Stopped`] or
+//! [`ChatEvent::StorageFailed`]) and then the channel closes.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use adamantine_core::config::{CliOverrides, Config};
+use adamantine_core::crypto::DerivedKey;
+use adamantine_core::preset::{
+    InstructPreset, ReasoningPreset, resolve_instruct_preset, resolve_reasoning_preset,
+};
+use adamantine_core::sampling::SamplingParams;
+use adamantine_core::session::{Message, Node, NodeId, Role, Session};
+use adamantine_core::thought::{normalize_assistant_content, split_first_think_block};
+use adamantine_protocol::ApiError;
+use adamantine_protocol::client::{ApiClient, StreamToken};
+use adamantine_storage::DbError;
+use adamantine_storage::db::Database;
+use thiserror::Error;
+use tokio::sync::{Notify, mpsc};
+
+use crate::config::EffectiveConnectionConfig;
+use crate::prompt::assemble_completion_prompt;
+
+const DEFAULT_INSTRUCT_PRESET: &str = "Mistral V3-Tekken";
+const EVENT_BUFFER: usize = 64;
+const TOKEN_BUFFER: usize = 32;
+const BODY_EXCERPT_CHARS: usize = 500;
+
+/// Everything a generation needs that outlives one message: where the data is and how to talk to
+/// the model. Cloning is cheap enough to do per message.
+#[derive(Clone)]
+pub struct ChatContext {
+    pub database_path: PathBuf,
+    /// The key of an encrypted data directory. The generation opens its own connection, so the
+    /// caller's database handle stays usable while a reply streams.
+    pub database_key: Option<DerivedKey>,
+    pub client: ApiClient,
+    pub instruct_preset: InstructPreset,
+    pub reasoning_preset: Option<ReasoningPreset>,
+    pub sampling: SamplingParams,
+}
+
+impl ChatContext {
+    /// Builds the context from the loaded config. Presets are read from the configured data
+    /// directory, so call this on the thread that owns it.
+    pub fn from_config(
+        config: &Config,
+        database_path: PathBuf,
+        database_key: Option<DerivedKey>,
+    ) -> Self {
+        let instruct_name = config
+            .instruct_preset
+            .as_deref()
+            .unwrap_or(DEFAULT_INSTRUCT_PRESET);
+        let overrides = CliOverrides::default();
+        Self {
+            database_path,
+            database_key,
+            client: EffectiveConnectionConfig::from_config(config, &overrides).build_client(),
+            instruct_preset: resolve_instruct_preset(
+                instruct_name,
+                &adamantine_config::instruct_presets_dir(),
+            ),
+            reasoning_preset: config.reasoning_preset.as_deref().and_then(|name| {
+                resolve_reasoning_preset(name, &adamantine_config::reasoning_presets_dir())
+            }),
+            sampling: SamplingParams::default().with_overrides(&config.sampling),
+        }
+    }
+}
+
+/// What a generation reports, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatEvent {
+    /// A fragment of the reply.
+    Token(String),
+    /// A fragment of the model's thinking, split from the reply by the reasoning preset.
+    ReasoningToken(String),
+    /// The reply is complete and stored as this node.
+    Finished { node_id: NodeId },
+    /// The request did not complete. The user message stays stored; no reply node exists.
+    /// `status` is the HTTP status when the server answered, and `body_excerpt` its body, or
+    /// the connection error text when it did not.
+    Failed {
+        url: String,
+        status: Option<u16>,
+        body_excerpt: String,
+    },
+    /// Generation was stopped. The partial reply is stored as this node, or `None` when nothing
+    /// had arrived yet so there is nothing to keep.
+    Stopped { node_id: Option<NodeId> },
+    /// A reply could not be stored. What had streamed so far is not saved.
+    StorageFailed { message: String },
+}
+
+#[derive(Debug, Error)]
+pub enum ChatError {
+    #[error("a message cannot be empty")]
+    EmptyMessage,
+    #[error("session not found: {id}")]
+    SessionNotFound { id: String },
+    #[error("chat storage failed: {0}")]
+    Storage(#[source] DbError),
+}
+
+impl From<DbError> for ChatError {
+    fn from(error: DbError) -> Self {
+        match error {
+            DbError::SessionNotFound { id } => Self::SessionNotFound { id },
+            other => Self::Storage(other),
+        }
+    }
+}
+
+/// Ends an in-flight generation. Cloning shares the same generation.
+#[derive(Clone, Debug, Default)]
+pub struct StopHandle(Arc<Notify>);
+
+impl StopHandle {
+    pub fn stop(&self) {
+        self.0.notify_one();
+    }
+}
+
+/// A started generation: its events, and the way to stop it.
+pub struct Generation {
+    pub events: mpsc::Receiver<ChatEvent>,
+    pub stop: StopHandle,
+    /// The stored node of the message that was sent.
+    pub user_node: NodeId,
+}
+
+/// Stores `user_text` as the next message of the session's visible branch and starts streaming
+/// the reply to it.
+///
+/// Storing is done before this returns. Must be called from within a tokio runtime, which also
+/// runs the stream. Errors with [`ChatError::EmptyMessage`] for a blank message,
+/// [`ChatError::SessionNotFound`] for an unknown session and [`ChatError::Storage`] when the
+/// database cannot be read or written.
+pub fn send(ctx: &ChatContext, session_id: &str, user_text: &str) -> Result<Generation, ChatError> {
+    if user_text.trim().is_empty() {
+        return Err(ChatError::EmptyMessage);
+    }
+    let mut db = Database::open(&ctx.database_path, ctx.database_key.as_ref())?;
+    if !db.session_exists(session_id)? {
+        return Err(ChatError::SessionNotFound {
+            id: session_id.to_owned(),
+        });
+    }
+    let mut session = db.load_session(session_id)?;
+    let head = session.tree.head();
+    let user_node = append_message(
+        &mut db,
+        session_id,
+        &mut session,
+        head,
+        Message::new(Role::User, user_text.to_owned()),
+    )?;
+    let prompt = assemble_completion_prompt(
+        &session,
+        Some(&db),
+        &ctx.instruct_preset,
+        ctx.reasoning_preset.as_ref(),
+    );
+
+    let (events_tx, events) = mpsc::channel(EVENT_BUFFER);
+    let stop = StopHandle::default();
+    let task = GenerationTask {
+        db,
+        session,
+        session_id: session_id.to_owned(),
+        user_node,
+        prompt,
+        client: ctx.client.clone(),
+        instruct_preset: ctx.instruct_preset.clone(),
+        sampling: ctx.sampling.clone(),
+        reply: ReplyStream::new(ctx.reasoning_preset.clone()),
+        events: events_tx,
+        stop: stop.clone(),
+    };
+    tokio::spawn(task.run());
+    Ok(Generation {
+        events,
+        stop,
+        user_node,
+    })
+}
+
+/// Pushes `message` under `parent` and stores the node, the branch choice at its parent, and the
+/// new head.
+fn append_message(
+    db: &mut Database,
+    session_id: &str,
+    session: &mut Session,
+    parent: Option<NodeId>,
+    message: Message,
+) -> Result<NodeId, DbError> {
+    let id = session.tree.push(parent, message.clone());
+    let node = Node {
+        id,
+        parent,
+        children: Vec::new(),
+        message,
+    };
+    db.upsert_message(session_id, &node)?;
+    if let Some(parent) = parent {
+        db.update_preferred_child(session_id, parent, id)?;
+    }
+    db.update_head(session_id, session.tree.head())?;
+    Ok(id)
+}
+
+enum Outcome {
+    Completed,
+    Stopped,
+    Failed(ApiError),
+}
+
+struct GenerationTask {
+    db: Database,
+    session: Session,
+    session_id: String,
+    user_node: NodeId,
+    prompt: String,
+    client: ApiClient,
+    instruct_preset: InstructPreset,
+    sampling: SamplingParams,
+    reply: ReplyStream,
+    events: mpsc::Sender<ChatEvent>,
+    stop: StopHandle,
+}
+
+impl GenerationTask {
+    async fn run(mut self) {
+        let outcome = self.stream().await;
+        let terminal = match outcome {
+            Outcome::Completed => match self.store_reply() {
+                Ok(node_id) => ChatEvent::Finished { node_id },
+                Err(error) => storage_failed(&error),
+            },
+            Outcome::Stopped => {
+                if self.reply.raw().is_empty() {
+                    ChatEvent::Stopped { node_id: None }
+                } else {
+                    match self.store_reply() {
+                        Ok(node_id) => ChatEvent::Stopped {
+                            node_id: Some(node_id),
+                        },
+                        Err(error) => storage_failed(&error),
+                    }
+                }
+            }
+            Outcome::Failed(error) => self.failure_event(&error),
+        };
+        // A receiver that is gone has nobody left to tell.
+        self.events.send(terminal).await.ok();
+    }
+
+    /// Reads the reply until the request ends, the generation is stopped, or nobody listens.
+    async fn stream(&mut self) -> Outcome {
+        let stop_tokens = self.instruct_preset.stop_tokens();
+        let stop_refs: Vec<&str> = stop_tokens.iter().map(String::as_str).collect();
+        let (token_tx, mut token_rx) = mpsc::channel(TOKEN_BUFFER);
+        let client = self.client.clone();
+        let prompt = std::mem::take(&mut self.prompt);
+        let sampling = self.sampling.clone();
+        let request = client.stream_completion_tokens(&prompt, &stop_refs, &sampling, &token_tx);
+        tokio::pin!(request);
+        let stop = self.stop.0.clone();
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                () = stop.notified() => break Outcome::Stopped,
+                Some(token) = token_rx.recv() => {
+                    if let StreamToken::Token(text) = token
+                        && !self.emit_fragments(&text).await
+                    {
+                        break Outcome::Stopped;
+                    }
+                }
+                result = &mut request => {
+                    break match result {
+                        Ok(_) => Outcome::Completed,
+                        Err(error) => Outcome::Failed(error),
+                    };
+                }
+            }
+        };
+        // Tokens the client queued before it ended still belong to the reply.
+        while let Ok(StreamToken::Token(text)) = token_rx.try_recv() {
+            match outcome {
+                Outcome::Completed => {
+                    self.emit_fragments(&text).await;
+                }
+                Outcome::Stopped => {
+                    self.reply.push(&text);
+                }
+                Outcome::Failed(_) => {}
+            }
+        }
+        outcome
+    }
+
+    /// Returns whether the receiver is still there.
+    async fn emit_fragments(&mut self, text: &str) -> bool {
+        for event in self.reply.push(text) {
+            if self.events.send(event).await.is_err() {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn store_reply(&mut self) -> Result<NodeId, DbError> {
+        let content = self.reply.stored_content();
+        append_message(
+            &mut self.db,
+            &self.session_id,
+            &mut self.session,
+            Some(self.user_node),
+            Message::new(Role::Assistant, content),
+        )
+    }
+
+    fn failure_event(&self, error: &ApiError) -> ChatEvent {
+        let (status, body) = match error {
+            ApiError::HttpStatus { status, body } => (Some(*status), body.clone()),
+            other => (None, other.to_string()),
+        };
+        ChatEvent::Failed {
+            url: self.client.completions_url(),
+            status,
+            body_excerpt: body.chars().take(BODY_EXCERPT_CHARS).collect(),
+        }
+    }
+}
+
+fn storage_failed(error: &DbError) -> ChatEvent {
+    tracing::error!(error = %error, "chat.store_reply");
+    ChatEvent::StorageFailed {
+        message: error.to_string(),
+    }
+}
+
+/// Accumulates the raw reply and turns each new fragment into events, splitting the model's
+/// thinking from its answer with the reasoning preset.
+struct ReplyStream {
+    reasoning: Option<ReasoningPreset>,
+    raw: String,
+    emitted_thought_bytes: usize,
+    emitted_reply_bytes: usize,
+}
+
+impl ReplyStream {
+    fn new(reasoning: Option<ReasoningPreset>) -> Self {
+        Self {
+            reasoning,
+            raw: String::new(),
+            emitted_thought_bytes: 0,
+            emitted_reply_bytes: 0,
+        }
+    }
+
+    fn raw(&self) -> &str {
+        &self.raw
+    }
+
+    /// The text to store: the raw reply with the preset's opener restored when the model did not
+    /// echo it.
+    fn stored_content(&self) -> String {
+        normalize_assistant_content(&self.raw, self.reasoning.as_ref()).into_owned()
+    }
+
+    fn push(&mut self, fragment: &str) -> Vec<ChatEvent> {
+        self.raw.push_str(fragment);
+        let Some(preset) = self.reasoning.as_ref().filter(|p| splits_thoughts(p)) else {
+            return vec![ChatEvent::Token(fragment.to_owned())];
+        };
+        let opener = preset.prefix.trim();
+        if self.raw.len() < opener.len() && opener.starts_with(self.raw.as_str()) {
+            // The model may be echoing the opener the prompt already ends with; wait to see.
+            return Vec::new();
+        }
+        let content = normalize_assistant_content(&self.raw, Some(preset));
+        let split = split_first_think_block(&content, Some(preset));
+        let thought = split.thought.unwrap_or_default();
+        let visible_thought = if split.closed {
+            thought
+        } else {
+            let held = partial_marker_len(thought, preset.suffix.trim());
+            &thought[..thought.len() - held]
+        };
+
+        let mut events = Vec::new();
+        if visible_thought.len() > self.emitted_thought_bytes {
+            events.push(ChatEvent::ReasoningToken(
+                visible_thought[self.emitted_thought_bytes..].to_owned(),
+            ));
+            self.emitted_thought_bytes = visible_thought.len();
+        }
+        if split.after.len() > self.emitted_reply_bytes {
+            events.push(ChatEvent::Token(
+                split.after[self.emitted_reply_bytes..].to_owned(),
+            ));
+            self.emitted_reply_bytes = split.after.len();
+        }
+        events
+    }
+}
+
+fn splits_thoughts(preset: &ReasoningPreset) -> bool {
+    !preset.prefix.trim().is_empty() && !preset.suffix.trim().is_empty()
+}
+
+/// The length of the longest tail of `text` that is the start of `marker`, which may be the
+/// beginning of the closing marker still arriving.
+fn partial_marker_len(text: &str, marker: &str) -> usize {
+    (1..marker.len().min(text.len() + 1))
+        .rev()
+        .find(|&len| {
+            marker.is_char_boundary(len)
+                && text.is_char_boundary(text.len() - len)
+                && text[text.len() - len..] == marker[..len]
+        })
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use adamantine_core::config::Auth;
+    use serde_json::json;
+    use tempfile::TempDir;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::oneshot;
+    use tokio::time::timeout;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+    use crate::sessions_store;
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    struct Store {
+        _dir: TempDir,
+        path: PathBuf,
+        reader: Database,
+        session_id: String,
+    }
+
+    fn store() -> Store {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("data.db");
+        let mut reader = Database::open(&path, None).expect("database opens");
+        let session_id = sessions_store::create_session(&mut reader).expect("session is stored");
+        Store {
+            _dir: dir,
+            path,
+            reader,
+            session_id,
+        }
+    }
+
+    fn context(store: &Store, api_url: &str) -> ChatContext {
+        ChatContext {
+            database_path: store.path.clone(),
+            database_key: None,
+            client: ApiClient::new(api_url, false, Auth::None),
+            instruct_preset: InstructPreset::default(),
+            reasoning_preset: None,
+            sampling: SamplingParams::default(),
+        }
+    }
+
+    fn deepseek() -> ReasoningPreset {
+        ReasoningPreset {
+            name: "deepseek".to_owned(),
+            prefix: "<think>\n".to_owned(),
+            suffix: "\n</think>".to_owned(),
+            separator: String::new(),
+        }
+    }
+
+    fn sse_line(token: &str) -> String {
+        format!("data: {}\n\n", json!({ "choices": [{ "text": token }] }))
+    }
+
+    fn sse_body(tokens: &[&str]) -> String {
+        let mut body: String = tokens.iter().map(|token| sse_line(token)).collect();
+        body.push_str("data: [DONE]\n\n");
+        body
+    }
+
+    async fn mock_completions(response: ResponseTemplate) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(response)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn api_url(server: &MockServer) -> String {
+        format!("{}/v1", server.uri())
+    }
+
+    async fn next_event(generation: &mut Generation) -> Option<ChatEvent> {
+        timeout(WAIT, generation.events.recv())
+            .await
+            .expect("an event arrives in time")
+    }
+
+    async fn all_events(generation: &mut Generation) -> Vec<ChatEvent> {
+        let mut events = Vec::new();
+        while let Some(event) = next_event(generation).await {
+            events.push(event);
+        }
+        events
+    }
+
+    fn stored(store: &Store) -> Session {
+        store
+            .reader
+            .load_session(&store.session_id)
+            .expect("session loads")
+    }
+
+    fn contents(session: &Session) -> Vec<(Role, String)> {
+        session
+            .tree
+            .nodes()
+            .iter()
+            .map(|node| (node.message.role, node.message.content.clone()))
+            .collect()
+    }
+
+    /// Serves one streamed completion over a raw socket so a test controls when the body ends:
+    /// the headers and `tokens` are sent, then the connection is held open. The receiver
+    /// resolves when the client closes it.
+    async fn stalled_stream(tokens: &[&str]) -> (String, oneshot::Receiver<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("port is bound");
+        let url = format!(
+            "http://{}/v1",
+            listener.local_addr().expect("local address")
+        );
+        let (closed_tx, closed_rx) = oneshot::channel();
+        let chunks: Vec<String> = tokens.iter().map(|token| sse_line(token)).collect();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("client connects");
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = socket.read(&mut buffer).await.expect("request is read");
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let mut response = String::from(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n",
+            );
+            for chunk in chunks {
+                response.push_str(&format!("{:x}\r\n{chunk}\r\n", chunk.len()));
+            }
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("response is written");
+            while socket.read(&mut buffer).await.is_ok_and(|read| read > 0) {}
+            closed_tx.send(()).ok();
+        });
+        (url, closed_rx)
+    }
+
+    #[tokio::test]
+    async fn a_streamed_reply_is_stored_before_it_is_announced() {
+        let store = store();
+        let server = mock_completions(
+            ResponseTemplate::new(200).set_body_string(sse_body(&["Hello", " world"])),
+        )
+        .await;
+        let mut generation = send(
+            &context(&store, &api_url(&server)),
+            &store.session_id,
+            "Hi there",
+        )
+        .expect("generation starts");
+
+        assert_eq!(
+            contents(&stored(&store))[0],
+            (Role::User, "Hi there".to_owned()),
+            "the user message is stored by the time send returns"
+        );
+        let first = next_event(&mut generation).await;
+        assert_eq!(first, Some(ChatEvent::Token("Hello".to_owned())));
+        let second = next_event(&mut generation).await;
+        assert_eq!(second, Some(ChatEvent::Token(" world".to_owned())));
+        let Some(ChatEvent::Finished { node_id }) = next_event(&mut generation).await else {
+            panic!("the reply ends with Finished");
+        };
+
+        let session = stored(&store);
+        assert_eq!(
+            contents(&session),
+            [
+                (Role::User, "Hi there".to_owned()),
+                (Role::Assistant, "Hello world".to_owned())
+            ],
+            "the reply is stored by the time Finished is seen"
+        );
+        assert_eq!(session.tree.head(), Some(node_id));
+        assert_eq!(
+            session.tree.node(node_id).and_then(|n| n.parent),
+            Some(generation.user_node)
+        );
+        assert_eq!(next_event(&mut generation).await, None);
+    }
+
+    #[tokio::test]
+    async fn the_prompt_carries_the_branch_and_the_new_message() {
+        let store = store();
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"]))).await;
+        let ctx = context(&store, &api_url(&server));
+
+        let mut first = send(&ctx, &store.session_id, "first question").expect("first starts");
+        all_events(&mut first).await;
+        let mut second = send(&ctx, &store.session_id, "second question").expect("second starts");
+        all_events(&mut second).await;
+
+        let requests = server
+            .received_requests()
+            .await
+            .expect("requests are recorded");
+        let body: serde_json::Value =
+            serde_json::from_slice(&requests[1].body).expect("request body is JSON");
+        let prompt = body["prompt"].as_str().expect("prompt is text");
+        assert!(prompt.contains("first question"), "prompt: {prompt}");
+        assert!(prompt.contains("second question"), "prompt: {prompt}");
+        assert_eq!(body["stream"], json!(true));
+        let session = stored(&store);
+        assert_eq!(session.tree.node_count(), 4);
+        assert_eq!(session.tree.branch_path().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn stopping_keeps_the_partial_reply_as_a_branch_before_announcing_it() {
+        let store = store();
+        let (url, closed) = stalled_stream(&["partial", " text"]).await;
+        let mut generation = send(&context(&store, &url), &store.session_id, "Tell me more")
+            .expect("generation starts");
+
+        assert_eq!(
+            next_event(&mut generation).await,
+            Some(ChatEvent::Token("partial".to_owned()))
+        );
+        assert_eq!(
+            next_event(&mut generation).await,
+            Some(ChatEvent::Token(" text".to_owned()))
+        );
+        generation.stop.stop();
+        let Some(ChatEvent::Stopped {
+            node_id: Some(node_id),
+        }) = next_event(&mut generation).await
+        else {
+            panic!("stopping reports the stored partial reply");
+        };
+
+        let session = stored(&store);
+        assert_eq!(
+            contents(&session),
+            [
+                (Role::User, "Tell me more".to_owned()),
+                (Role::Assistant, "partial text".to_owned())
+            ]
+        );
+        assert_eq!(
+            session.tree.node(node_id).and_then(|n| n.parent),
+            Some(generation.user_node)
+        );
+        assert_eq!(session.tree.head(), Some(node_id));
+        assert_eq!(next_event(&mut generation).await, None);
+        timeout(WAIT, closed)
+            .await
+            .expect("the request is abandoned")
+            .expect("the server saw the connection close");
+    }
+
+    #[tokio::test]
+    async fn stopping_before_any_text_stores_no_reply() {
+        let store = store();
+        let (url, _closed) = stalled_stream(&[]).await;
+        let mut generation = send(&context(&store, &url), &store.session_id, "Anyone there?")
+            .expect("generation starts");
+
+        generation.stop.stop();
+
+        assert_eq!(
+            next_event(&mut generation).await,
+            Some(ChatEvent::Stopped { node_id: None })
+        );
+        assert_eq!(
+            contents(&stored(&store)),
+            [(Role::User, "Anyone there?".to_owned())]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_error_keeps_the_message_and_reports_url_and_status() {
+        let store = store();
+        let server =
+            mock_completions(ResponseTemplate::new(500).set_body_string("model exploded")).await;
+        let mut generation = send(
+            &context(&store, &api_url(&server)),
+            &store.session_id,
+            "Hello",
+        )
+        .expect("generation starts");
+
+        let events = all_events(&mut generation).await;
+
+        assert_eq!(
+            events,
+            [ChatEvent::Failed {
+                url: format!("{}/v1/completions", server.uri()),
+                status: Some(500),
+                body_excerpt: "model exploded".to_owned(),
+            }]
+        );
+        let session = stored(&store);
+        assert_eq!(contents(&session), [(Role::User, "Hello".to_owned())]);
+        assert_eq!(session.tree.head(), Some(generation.user_node));
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_server_reports_the_connection_error_without_a_status() {
+        let store = store();
+        let unused = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("port is bound");
+        let url = format!("http://{}/v1", unused.local_addr().expect("local address"));
+        drop(unused);
+        let mut generation =
+            send(&context(&store, &url), &store.session_id, "Hello").expect("generation starts");
+
+        let events = all_events(&mut generation).await;
+
+        let [
+            ChatEvent::Failed {
+                url: failed_url,
+                status: None,
+                body_excerpt,
+            },
+        ] = events.as_slice()
+        else {
+            panic!("a connection failure is a single Failed event, got {events:?}");
+        };
+        assert_eq!(failed_url, &format!("{url}/completions"));
+        assert!(!body_excerpt.is_empty());
+        assert_eq!(
+            contents(&stored(&store)),
+            [(Role::User, "Hello".to_owned())]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reply_is_split_into_reasoning_and_answer() {
+        let store = store();
+        let server = mock_completions(
+            ResponseTemplate::new(200)
+                .set_body_string(sse_body(&["plan A", "\n</thi", "nk>", "Answer"])),
+        )
+        .await;
+        let mut ctx = context(&store, &api_url(&server));
+        ctx.reasoning_preset = Some(deepseek());
+        let mut generation = send(&ctx, &store.session_id, "Why?").expect("generation starts");
+
+        let events = all_events(&mut generation).await;
+
+        let reasoning: String = events
+            .iter()
+            .filter_map(|event| match event {
+                ChatEvent::ReasoningToken(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let answer: String = events
+            .iter()
+            .filter_map(|event| match event {
+                ChatEvent::Token(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            (reasoning.as_str(), answer.as_str()),
+            ("\nplan A\n", "Answer")
+        );
+        assert!(matches!(events.last(), Some(ChatEvent::Finished { .. })));
+        assert_eq!(
+            contents(&stored(&store))[1],
+            (
+                Role::Assistant,
+                "<think>\nplan A\n</think>Answer".to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn blank_messages_and_unknown_sessions_are_refused_before_any_request() {
+        let store = store();
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["x"]))).await;
+        let ctx = context(&store, &api_url(&server));
+
+        let blank = send(&ctx, &store.session_id, "  \n ");
+        let unknown = send(&ctx, "no-such-session", "Hello");
+
+        assert!(matches!(blank, Err(ChatError::EmptyMessage)));
+        assert!(matches!(
+            unknown,
+            Err(ChatError::SessionNotFound { id }) if id == "no-such-session"
+        ));
+        assert!(
+            server
+                .received_requests()
+                .await
+                .expect("requests are recorded")
+                .is_empty()
+        );
+        assert_eq!(stored(&store).tree.node_count(), 0);
+    }
+
+    fn push_all(stream: &mut ReplyStream, fragments: &[&str]) -> Vec<ChatEvent> {
+        fragments.iter().flat_map(|f| stream.push(f)).collect()
+    }
+
+    #[test]
+    fn without_a_reasoning_preset_every_fragment_is_reply_text() {
+        let mut stream = ReplyStream::new(None);
+
+        let events = push_all(&mut stream, &["<think>", "a"]);
+
+        assert_eq!(
+            events,
+            [
+                ChatEvent::Token("<think>".to_owned()),
+                ChatEvent::Token("a".to_owned())
+            ]
+        );
+        assert_eq!(stream.stored_content(), "<think>a");
+    }
+
+    #[test]
+    fn a_closing_marker_split_across_fragments_is_never_shown_as_reasoning() {
+        let mut stream = ReplyStream::new(Some(deepseek()));
+
+        let events = push_all(&mut stream, &["idea\n</th", "ink>reply"]);
+
+        assert_eq!(
+            events,
+            [
+                ChatEvent::ReasoningToken("\nidea\n".to_owned()),
+                ChatEvent::Token("reply".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_model_that_echoes_the_opener_is_not_shown_it_twice() {
+        let mut stream = ReplyStream::new(Some(deepseek()));
+
+        let events = push_all(&mut stream, &["<thi", "nk>\nidea"]);
+
+        assert_eq!(events, [ChatEvent::ReasoningToken("\nidea".to_owned())]);
+        assert_eq!(stream.stored_content(), "<think>\nidea");
+    }
+}

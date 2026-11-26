@@ -1,13 +1,15 @@
 //! The root view: the screens that open the data directory, then the three-pane layout, its
 //! persisted state, and the connection to the application crate's backend probes.
 
+use std::future::Future;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use adamantine_app::data_dir::{
     self, DataDirError, DataDirState, Database, OpenedDataDir, UnlockError,
 };
+use adamantine_app::passkey_sources::{self, PasskeySource};
 use adamantine_app::probes::{self, StartupEvent};
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
 use adamantine_app::unlock::KeySet;
@@ -15,7 +17,7 @@ use adamantine_app::update_check::{self, NewerRelease, UpdateCheck};
 use adamantine_core::config::{Config, ThemeMode};
 use adamantine_protocol::client::ApiClient;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, IntoElement, KeyBinding, Pixels, Render,
+    AnyElement, App, Context, Entity, FocusHandle, Global, IntoElement, KeyBinding, Pixels, Render,
     Subscription, Task, Window, WindowBounds, actions, div, prelude::*, px,
 };
 use gpui_component::resizable::{
@@ -63,6 +65,17 @@ const INSPECTOR_PANEL: usize = 2;
 
 const PROBE_EVENT_CAPACITY: usize = 16;
 const TOKENIZER_UPDATE_CAPACITY: usize = 1;
+
+/// The program named by `ADAMANTINE_ASKPASS`, read once at start-up. A GPUI global so the views
+/// need no extra constructor argument and tests can set it per app.
+struct AskpassProgram(Option<PathBuf>);
+
+impl Global for AskpassProgram {}
+
+/// Records the askpass program to try before the unlock screen. Call before opening the window.
+pub fn set_askpass_program(cx: &mut App, program: Option<PathBuf>) {
+    cx.set_global(AskpassProgram(program));
+}
 
 /// Binds the pane toggles: ctrl-b (cmd-b on macOS) for the sidebar and ctrl-alt-b (cmd-alt-b)
 /// for the inspector.
@@ -292,6 +305,10 @@ impl AppView {
                 self.screen = Screen::FirstRun(screen);
             }
             DataDirState::Encrypted => {
+                let askpass = cx
+                    .try_global::<AskpassProgram>()
+                    .and_then(|program| program.0.clone());
+                let sources = passkey_sources::passkey_sources(askpass.as_deref());
                 let screen = cx.new(|cx| UnlockScreen::new(window, cx));
                 self._screen_subscription = Some(cx.subscribe_in(
                     &screen,
@@ -302,7 +319,10 @@ impl AppView {
                         }
                     },
                 ));
-                self.screen = Screen::Unlock(screen);
+                self.screen = Screen::Unlock(screen.clone());
+                if !sources.is_empty() {
+                    self.unlock_automatically(&screen, path, sources, window, cx);
+                }
             }
             DataDirState::Plaintext => match data_dir::open_plaintext(&path) {
                 Ok(database) => self.show_layout(database, None, window, cx),
@@ -570,15 +590,62 @@ impl AppView {
         };
         let passkey = screen.update(cx, |screen, cx| screen.take_passkey(window, cx));
         let work = tokio_bridge::spawn_blocking(cx, move || data_dir::unlock(&path, passkey));
+        self.finish_unlock(
+            screen,
+            async move {
+                match work.await {
+                    Ok(result) => result.map_err(|error| match error {
+                        UnlockError::WrongPasskey => WRONG_PASSKEY_MESSAGE.to_owned(),
+                        other => other.to_string(),
+                    }),
+                    Err(error) => Err(error.to_string()),
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Gets the passkey from the configured sources and unlocks with it while the unlock screen
+    /// shows as busy. A source that fails leaves the screen with the reason, ready for typing.
+    fn unlock_automatically(
+        &mut self,
+        screen: &Entity<UnlockScreen>,
+        path: PathBuf,
+        sources: Vec<PasskeySource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        screen.update(cx, |screen, cx| screen.begin_automatic_unlock(cx));
+        let work = tokio_bridge::spawn_blocking(cx, move || {
+            passkey_sources::unlock_automatically(&path, &sources)
+        });
+        self.finish_unlock(
+            screen,
+            async move {
+                match work.await {
+                    Ok(Some(result)) => result.map_err(|error| error.to_string()),
+                    Ok(None) => Err("no passkey source is configured".to_owned()),
+                    Err(error) => Err(error.to_string()),
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Opens the layout once `outcome` yields the database and keys, or shows its message on
+    /// the unlock screen.
+    fn finish_unlock(
+        &mut self,
+        screen: &Entity<UnlockScreen>,
+        outcome: impl Future<Output = Result<(Database, KeySet), String>> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let screen = screen.downgrade();
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = match work.await {
-                Ok(result) => result.map_err(|error| match error {
-                    UnlockError::WrongPasskey => WRONG_PASSKEY_MESSAGE.to_owned(),
-                    other => other.to_string(),
-                }),
-                Err(error) => Err(error.to_string()),
-            };
+            let outcome = outcome.await;
             this.update_in(cx, |view, window, cx| match outcome {
                 Ok((database, keys)) => view.show_layout(database, Some(keys), window, cx),
                 Err(message) => {

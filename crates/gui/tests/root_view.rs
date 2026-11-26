@@ -6,6 +6,7 @@
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use adamantine_app::data_dir::{
@@ -17,7 +18,7 @@ use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::config::{Auth, Config, ThemeMode};
 use adamantine_gui::app_view::{
     AppView, BackendState, ModelStatus, Screen, TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS,
-    ToggleInspector, ToggleSidebar, UpdateStatus,
+    ToggleInspector, ToggleSidebar, UpdateStatus, set_askpass_program,
 };
 use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, INSPECTOR_SELECTOR, SIDEBAR_SELECTOR};
@@ -78,7 +79,16 @@ fn open_app_with(
     config: Config,
     startup: Startup,
 ) -> (WindowHandle<Root>, Entity<AppView>) {
-    open_app_checking(cx, config, startup, dev_update_check())
+    open_app_configured(cx, config, startup, dev_update_check(), None)
+}
+
+fn open_app_with_askpass(
+    cx: &mut TestAppContext,
+    config: Config,
+    startup: Startup,
+    askpass: Option<PathBuf>,
+) -> (WindowHandle<Root>, Entity<AppView>) {
+    open_app_configured(cx, config, startup, dev_update_check(), askpass)
 }
 
 fn open_app_checking(
@@ -87,7 +97,20 @@ fn open_app_checking(
     startup: Startup,
     update_check: UpdateCheck,
 ) -> (WindowHandle<Root>, Entity<AppView>) {
-    cx.update(|cx| init(cx).expect("GUI initialises"));
+    open_app_configured(cx, config, startup, update_check, None)
+}
+
+fn open_app_configured(
+    cx: &mut TestAppContext,
+    config: Config,
+    startup: Startup,
+    update_check: UpdateCheck,
+    askpass: Option<PathBuf>,
+) -> (WindowHandle<Root>, Entity<AppView>) {
+    cx.update(|cx| {
+        init(cx).expect("GUI initialises");
+        set_askpass_program(cx, askpass);
+    });
     let window = cx
         .update(|cx| open_main_window(cx, config, startup, update_check))
         .expect("main window opens");
@@ -562,6 +585,99 @@ async fn a_wrong_passkey_is_refused_inline_and_a_retry_unlocks(cx: &mut TestAppC
     assert!(view.read_with(&visual, |view, _| view.database().is_some()));
     assert_eq!(rendered(&mut visual, UNLOCK_SELECTOR), None);
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+}
+
+/// Opens an encrypted directory with an askpass program that runs the shell `body`.
+#[cfg(unix)]
+fn open_with_askpass_script(
+    cx: &mut TestAppContext,
+    body: &str,
+) -> (Entity<AppView>, VisualTestContext, TempDir) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tools = tempfile::tempdir().expect("askpass dir");
+    let program = tools.path().join("askpass");
+    std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).expect("askpass script is written");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+        .expect("askpass script is executable");
+    let (window, view) = open_app_with_askpass(
+        cx,
+        Config::default(),
+        encrypted_dir_startup(),
+        Some(program),
+    );
+    let visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    (view, visual, tools)
+}
+
+fn unlock_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    unlock_screen(view, visual).read_with(visual, |screen, _| screen.error().map(str::to_owned))
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_passkey_from_askpass_unlocks_straight_into_the_layout(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _tools) = open_with_askpass_script(cx, &format!("echo '{PASSKEY}'"));
+
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+
+    assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
+    assert!(view.read_with(&visual, |view, _| view.database().is_some()));
+    assert_eq!(rendered(&mut visual, UNLOCK_SELECTOR), None);
+    assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_failing_askpass_falls_through_to_the_unlock_screen_with_the_reason(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _tools) =
+        open_with_askpass_script(cx, "echo 'vault is locked' >&2\nexit 3");
+
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+
+    let note = unlock_error(&view, &visual).expect("the unlock screen names the reason");
+    assert!(note.starts_with("Askpass program failed: "), "{note}");
+    assert!(note.contains("exit status: 3"), "{note}");
+    assert!(note.contains("vault is locked"), "{note}");
+    assert!(rendered(&mut visual, UNLOCK_ERROR_SELECTOR).is_some());
+    assert!(!showing_layout(&view, &visual));
+
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn an_askpass_that_prints_nothing_falls_through_with_the_reason(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _tools) = open_with_askpass_script(cx, "true");
+
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+
+    let note = unlock_error(&view, &visual).expect("the unlock screen names the reason");
+    assert!(note.starts_with("Askpass program failed: "), "{note}");
+    assert!(note.contains("empty passkey"), "{note}");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_wrong_askpass_passkey_falls_through_and_says_so(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _tools) = open_with_askpass_script(cx, "echo not-the-passkey");
+
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+
+    assert_eq!(
+        unlock_error(&view, &visual),
+        Some("Askpass passkey was wrong".to_owned())
+    );
+    assert!(!showing_layout(&view, &visual));
 }
 
 #[gpui::test]

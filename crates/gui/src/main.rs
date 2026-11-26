@@ -4,7 +4,9 @@ use std::cell::Cell;
 use std::process::ExitCode;
 use std::rc::Rc;
 
+use adamantine_app::askpass;
 use adamantine_app::update_check::UpdateCheck;
+use adamantine_gui::app_view;
 use adamantine_gui::launch::{self, Args, Startup};
 use adamantine_gui::startup;
 use clap::Parser as _;
@@ -39,6 +41,7 @@ fn main() -> ExitCode {
     if matches!(launch.startup, Startup::FocusedRunningInstance) {
         return ExitCode::SUCCESS;
     }
+    let askpass = askpass::program_from_env();
     let failed = Rc::new(Cell::new(false));
     let launch_failed = Rc::clone(&failed);
     gpui_platform::application().run(move |cx| {
@@ -48,6 +51,7 @@ fn main() -> ExitCode {
             cx.quit();
             return;
         }
+        app_view::set_askpass_program(cx, askpass);
         if let Err(error) = startup::open_main_window(
             cx,
             launch.config,

@@ -147,6 +147,13 @@ impl UnlockScreen {
         }
     }
 
+    /// Shows the screen as busy while a passkey is obtained without the user typing it.
+    pub fn begin_automatic_unlock(&mut self, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+    }
+
     /// Hands over the typed passkey, clears the field and enters the busy state.
     pub fn take_passkey(
         &mut self,

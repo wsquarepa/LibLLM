@@ -4635,3 +4635,57 @@ async fn a_refused_edit_leaves_the_typed_text_in_the_editor(cx: &mut TestAppCont
     assert_eq!(stored_messages(&id).len(), 2, "nothing was stored");
     assert_eq!(completion_prompts(&runtime, &server).len(), 1);
 }
+
+#[gpui::test]
+async fn copy_takes_the_text_as_shown_while_edit_starts_from_the_stored_text(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    save_chat_config(&server, None);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    pick(
+        &mut visual,
+        NEW_CHAT_WITH_CHARACTER_SELECTOR,
+        new_chat_character_selector("ada-lovelace"),
+    );
+    pick(
+        &mut visual,
+        PERSONA_PICKER_SELECTOR,
+        persona_option_selector(Some("charles")),
+    );
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Good day, Charles. Shall we compute?"]
+    );
+
+    click(&mut visual, leak(copy_selector(0)));
+    let copied = visual.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(
+        copied.as_deref(),
+        Some("Good day, Charles. Shall we compute?")
+    );
+
+    click(&mut visual, leak(edit_selector(0)));
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.editor_text(cx)),
+        Some("Good day, {{user}}. Shall we compute?".to_owned()),
+        "the editor holds what is stored, macros included"
+    );
+    visual.simulate_keystrokes("escape");
+
+    send_message(&view, &mut visual, "Splendid");
+    click(&mut visual, leak(retry_row_selector(2)));
+    wait_for_idle_chat(&view, &mut visual);
+    let prompts = completion_prompts(&runtime, &server);
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[1].contains("Good day, Charles. Shall we compute?"),
+        "{}",
+        prompts[1]
+    );
+    assert!(!prompts[1].contains("{{user}}"), "{}", prompts[1]);
+}

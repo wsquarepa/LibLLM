@@ -3526,8 +3526,9 @@ fn at_bottom(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
 
 #[gpui::test]
 async fn the_list_follows_new_text_only_while_it_is_at_the_bottom(cx: &mut TestAppContext) {
-    let long_reply: Vec<String> = (0..120).map(|line| format!("line {line}\n")).collect();
-    let more: Vec<String> = (0..40).map(|line| format!("more {line}\n")).collect();
+    // Paragraphs, because markdown joins lines that are only separated by a single newline.
+    let long_reply: Vec<String> = (0..120).map(|line| format!("line {line}\n\n")).collect();
+    let more: Vec<String> = (0..40).map(|line| format!("more {line}\n\n")).collect();
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![long_reply, more]);
     cx.executor().allow_parking();
@@ -4751,4 +4752,146 @@ async fn a_display_rule_changes_the_shown_text_but_not_the_stored_text_or_the_ne
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("The colour is red"), "{}", prompts[0]);
     assert!(!prompts[0].contains("The color is red"), "{}", prompts[0]);
+}
+
+const MARKDOWN_REPLY: &str = "# Title\n\nSome *emphasis* and a [link](https://example.com).\n\n- first item\n- second item\n\n> quoted words\n\n```rust\nfn main() {}\n```";
+
+fn rendered_text(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+    index: usize,
+) -> Option<String> {
+    chat_value(view, visual, |chat, cx| chat.rendered_text(index, cx))
+}
+
+#[gpui::test]
+async fn a_reply_is_rendered_as_markdown(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, visual, _) = open_chat_showing(
+        cx,
+        &server,
+        Config::default(),
+        &[(Role::User, "Show me"), (Role::Assistant, MARKDOWN_REPLY)],
+    );
+    visual.run_until_parked();
+
+    let rendered = rendered_text(&view, &visual, 1).expect("the reply is rendered");
+
+    for shown in [
+        "Title",
+        "emphasis",
+        "link",
+        "first item",
+        "second item",
+        "quoted words",
+        "fn main() {}",
+    ] {
+        assert!(
+            rendered.contains(shown),
+            "{shown:?} is missing from {rendered:?}"
+        );
+    }
+    for markup in [
+        "# ",
+        "*emphasis*",
+        "](https://example.com)",
+        "- first",
+        "> quoted",
+        "```",
+    ] {
+        assert!(
+            !rendered.contains(markup),
+            "{markup:?} was not rendered in {rendered:?}"
+        );
+    }
+    assert_eq!(
+        shown_texts(&view, &visual)[1],
+        MARKDOWN_REPLY,
+        "the shown text stays the markdown source that Copy takes"
+    );
+}
+
+#[gpui::test]
+async fn a_user_message_is_rendered_as_markdown_too(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, visual, _) = open_chat_showing(
+        cx,
+        &server,
+        Config::default(),
+        &[(Role::User, "some **bold** words")],
+    );
+    visual.run_until_parked();
+
+    assert_eq!(
+        rendered_text(&view, &visual, 0)
+            .as_deref()
+            .map(str::trim_end),
+        Some("some bold words")
+    );
+}
+
+#[gpui::test]
+async fn a_streaming_reply_is_rendered_as_markdown_as_it_arrives(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(
+        &runtime,
+        vec![
+            phase(&["# Hea"]),
+            phase(&["ding\n\nwith **bo", "ld** text"]),
+        ],
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "# Hea");
+    stream.release();
+    wait_for_draft(&view, &mut visual, "# Heading\n\nwith **bold** text");
+    visual.run_until_parked();
+
+    let rendered = chat_value(&view, &visual, |chat, cx| chat.rendered_draft_text(cx))
+        .expect("the draft is rendered");
+    assert!(rendered.contains("Heading"), "{rendered:?}");
+    assert!(rendered.contains("with bold text"), "{rendered:?}");
+    assert!(!rendered.contains("**"), "{rendered:?}");
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn a_streaming_reply_is_shown_through_the_display_rules(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["the colour red"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        api_url: Some(stream.api_url.clone()),
+        regex: vec![display_rule("colour", "color", RuleTarget::Assistant)],
+        ..Config::default()
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "the colour red");
+    visual.run_until_parked();
+
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.rendered_draft_text(cx))
+            .as_deref()
+            .map(str::trim_end),
+        Some("the color red")
+    );
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
 }

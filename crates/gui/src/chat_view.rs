@@ -5,6 +5,7 @@
 //! reports [`ChatViewEvent::Settled`] when a generation has ended so the owner can reload the
 //! stored session and hand it back through [`ChatView::show`].
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +23,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, InputEvent, Position, Textarea, TextareaState};
+use gpui_component::text::{TextView, TextViewState};
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -44,6 +46,11 @@ pub const EDIT_SAVE_SELECTOR: &str = "chat-edit-save";
 /// Names a message row's root element so headless tests can find where it was laid out.
 pub fn message_selector(index: usize) -> String {
     format!("chat-message-{index}")
+}
+
+/// Names the rendered markdown of a message row.
+pub fn body_selector(index: usize) -> String {
+    format!("chat-message-{index}-body")
 }
 
 pub fn retry_row_selector(index: usize) -> String {
@@ -75,6 +82,8 @@ pub fn branch_indicator_selector(index: usize) -> String {
 /// one tokenize request.
 const ESTIMATE_DEBOUNCE: Duration = Duration::from_millis(300);
 const COMPOSER_MAX_ROWS: usize = 8;
+/// Shown in place of a reply that has not produced any text yet.
+const WAITING_FOR_REPLY: &str = "...";
 /// Fractional scroll offsets and sub-pixel layout leave the viewport a hair short of the end.
 const BOTTOM_TOLERANCE_PX: f32 = 2.0;
 
@@ -315,6 +324,11 @@ struct Editing {
 
 pub struct ChatView {
     display: Arc<DisplaySettings>,
+    /// The parsed markdown of each message row, by position, kept in step with the messages as
+    /// the view renders.
+    bodies: Vec<Entity<TextViewState>>,
+    /// The parsed markdown of the reply streaming in.
+    draft_body: Entity<TextViewState>,
     shown: Option<ShownSession>,
     context: Option<ChatContext>,
     generation: Option<ActiveGeneration>,
@@ -359,8 +373,11 @@ impl ChatView {
                 InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
             },
         );
+        let draft_body = cx.new(|cx| TextViewState::markdown("", cx));
         Self {
             display,
+            bodies: Vec::new(),
+            draft_body,
             shown: None,
             context: None,
             generation: None,
@@ -439,6 +456,22 @@ impl ChatView {
 
     pub fn composer_text(&self, cx: &gpui::App) -> String {
         self.composer.read(cx).value().to_string()
+    }
+
+    /// The text of message row `index` as its markdown renders it: the markup is gone and what it
+    /// stands for (headings, list items, quotes, code) is laid out as text. `None` when there is
+    /// no such row or it has not been drawn yet.
+    pub fn rendered_text(&self, index: usize, cx: &gpui::App) -> Option<String> {
+        self.bodies
+            .get(index)
+            .map(|body| body.read(cx).rendered_text().as_str().to_owned())
+    }
+
+    /// [`ChatView::rendered_text`] of the reply streaming in, while there is one.
+    pub fn rendered_draft_text(&self, cx: &gpui::App) -> Option<String> {
+        self.draft
+            .is_some()
+            .then(|| self.draft_body.read(cx).rendered_text().as_str().to_owned())
     }
 
     /// Whether the list follows new text.
@@ -896,7 +929,13 @@ impl ChatView {
         );
     }
 
-    fn stored_row(&self, index: usize, message: &ChatMessage, cx: &Context<Self>) -> Div {
+    fn stored_row(
+        &self,
+        index: usize,
+        message: &ChatMessage,
+        body_state: &Entity<TextViewState>,
+        cx: &Context<Self>,
+    ) -> Div {
         let idle = self.generation.is_none();
         let connected = self.context.is_some();
         let stored = message.node_id.is_some();
@@ -925,7 +964,10 @@ impl ChatView {
                         ),
                 )
                 .into_any_element(),
-            None => div().child(message.text.clone()).into_any_element(),
+            None => div()
+                .debug_selector(|| body_selector(index))
+                .child(TextView::new(body_state))
+                .into_any_element(),
         };
         let branch = message.branch_label().map(|label| {
             h_flex()
@@ -1022,7 +1064,42 @@ impl ChatView {
             .child(body)
     }
 
-    fn message_row(&self, selector: String, role: Role, text: String, cx: &Context<Self>) -> Div {
+    /// Makes the parsed markdown of every row, and of the reply streaming in, follow the text now
+    /// on screen. A row whose text only grew is appended to rather than parsed again.
+    fn sync_markdown(&mut self, cx: &mut Context<Self>) {
+        let Self {
+            shown,
+            bodies,
+            draft,
+            draft_body,
+            display,
+            ..
+        } = self;
+        let messages = shown.as_ref().map_or(&[][..], |shown| &shown.messages);
+        bodies.truncate(messages.len());
+        while bodies.len() < messages.len() {
+            bodies.push(cx.new(|cx| TextViewState::markdown("", cx)));
+        }
+        for (body, message) in bodies.iter().zip(messages) {
+            body.update(cx, |body, cx| body.set_text(&message.text, cx));
+        }
+        if let Some(draft) = draft {
+            let text = if draft.is_empty() {
+                Cow::Borrowed(WAITING_FOR_REPLY)
+            } else {
+                display.apply_rules(Role::Assistant, draft)
+            };
+            draft_body.update(cx, |body, cx| body.set_text(&text, cx));
+        }
+    }
+
+    fn message_row(
+        &self,
+        selector: String,
+        role: Role,
+        body: &Entity<TextViewState>,
+        cx: &Context<Self>,
+    ) -> Div {
         v_flex()
             .debug_selector(|| selector)
             .gap_1()
@@ -1033,7 +1110,7 @@ impl ChatView {
                     .text_color(cx.theme().muted_foreground)
                     .child(role_label(role)),
             )
-            .child(div().child(text))
+            .child(TextView::new(body))
     }
 }
 
@@ -1042,12 +1119,14 @@ impl Render for ChatView {
         if self.follow.following() {
             self.scroll.scroll_to_bottom();
         }
+        self.sync_markdown(cx);
         let generating = self.generation.is_some();
         let rows: Vec<Div> = self
             .messages()
             .iter()
+            .zip(&self.bodies)
             .enumerate()
-            .map(|(index, message)| self.stored_row(index, message, cx))
+            .map(|(index, (message, body))| self.stored_row(index, message, body, cx))
             .collect();
         let list = div()
             .id("chat-message-list")
@@ -1065,18 +1144,11 @@ impl Render for ChatView {
                 v_flex()
                     .gap_3()
                     .children(rows)
-                    .when_some(self.draft.clone(), |list, draft| {
-                        let text = if draft.is_empty() {
-                            "...".to_owned()
-                        } else {
-                            self.display
-                                .apply_rules(Role::Assistant, &draft)
-                                .into_owned()
-                        };
+                    .when(self.draft.is_some(), |list| {
                         list.child(self.message_row(
                             DRAFT_SELECTOR.to_owned(),
                             Role::Assistant,
-                            text,
+                            &self.draft_body,
                             cx,
                         ))
                     })

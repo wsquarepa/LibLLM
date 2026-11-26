@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
@@ -23,10 +24,31 @@ fn main() {
     println!("cargo:rustc-env=ADAMANTINE_GIT_DIRTY={dirty}");
     println!("cargo:rustc-env=ADAMANTINE_CHANNEL={channel}");
     println!("cargo:rustc-env=ADAMANTINE_VERSION_DESCRIPTOR={descriptor}");
-    println!("cargo:rerun-if-changed=.git/HEAD");
-    println!("cargo:rerun-if-changed=.git/refs/");
-    println!("cargo:rerun-if-changed=.git/index");
+    for path in git_state_files() {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
     println!("cargo:rerun-if-env-changed=ADAMANTINE_CHANNEL");
+}
+
+/// The files whose change moves the commit or dirtiness reported above: `HEAD`, the ref it
+/// points to (or `packed-refs` when that ref is packed) and the index. Resolved through git so
+/// worktrees, where `.git` is a file, work. Only existing files are returned because cargo
+/// reruns a build script on every build when a watched path is missing.
+fn git_state_files() -> Vec<PathBuf> {
+    let current_ref = git_output(&["symbolic-ref", "--quiet", "HEAD"]);
+    ["HEAD", "index", "packed-refs"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(current_ref)
+        .filter_map(|name| git_path(&name))
+        .filter(|path| path.exists())
+        .collect()
+}
+
+fn git_path(name: &str) -> Option<PathBuf> {
+    let printed = git_output(&["rev-parse", "--git-path", name])?;
+    let cwd = std::env::current_dir().ok()?;
+    Some(cwd.join(printed))
 }
 
 fn git_output(args: &[&str]) -> Option<String> {

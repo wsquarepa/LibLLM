@@ -1,5 +1,6 @@
 //! Application entry point and startup orchestration for the LibLLM client.
 
+use libllm_app::writer_lock::WriterLock;
 use libllm_core::character;
 use libllm_core::preset;
 use libllm_core::sampling;
@@ -79,6 +80,37 @@ pub async fn run() -> anyhow::Result<()> {
         }
     }
 
+    let writes_data = debug_action
+        || match &args.command {
+            Some(cli::Command::Import { .. } | cli::Command::Edit { .. }) => true,
+            Some(cli::Command::Recover { command }) => match command {
+                Some(cli::RecoverCommand::Restore { .. } | cli::RecoverCommand::RebuildIndex) => {
+                    true
+                }
+                Some(cli::RecoverCommand::List | cli::RecoverCommand::Verify { .. }) => false,
+                None => crate::interactive::is_interactive(),
+            },
+            Some(cli::Command::Db { command }) => match command {
+                cli::DbSubcommand::Import { .. } => true,
+                cli::DbSubcommand::Sql { write, .. } | cli::DbSubcommand::Shell { write, .. } => {
+                    *write
+                }
+                cli::DbSubcommand::Dump { .. } => false,
+            },
+            Some(cli::Command::Search { .. } | cli::Command::Update { .. }) => false,
+            None => {
+                args.continue_session.is_some() || (args.message.is_some() && args.data.is_some())
+            }
+        };
+    let writer_lock = if writes_data {
+        let data_dir = args.data.clone().unwrap_or_else(libllm_config::data_dir);
+        std::fs::create_dir_all(&data_dir)
+            .with_context(|| format!("failed to create data directory: {}", data_dir.display()))?;
+        Some(WriterLock::acquire(&data_dir)?)
+    } else {
+        None
+    };
+
     if let Some(ref data_path) = args.data {
         let is_existing_dir = validation::validate_data_dir(data_path, args.no_encrypt)?;
         libllm_config::set_data_dir(data_path.clone())?;
@@ -92,11 +124,6 @@ pub async fn run() -> anyhow::Result<()> {
                 anyhow::bail!("Data directory is not encrypted; --passkey cannot be used with it.");
             }
         }
-    }
-
-    #[cfg(debug_assertions)]
-    if args.debug_trigger_destroy_all {
-        return debug_trigger_destroy_all();
     }
 
     let cli_args_joined = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
@@ -123,6 +150,11 @@ pub async fn run() -> anyhow::Result<()> {
         phase = "ensure_dirs" ;
         { libllm_config::ensure_dirs() }
     )?;
+
+    #[cfg(debug_assertions)]
+    if args.debug_trigger_destroy_all {
+        return debug_trigger_destroy_all();
+    }
 
     if let Some(cli::Command::Update { branch, yes }) = &args.command {
         return update::run(branch.clone(), *yes).await;
@@ -152,9 +184,10 @@ pub async fn run() -> anyhow::Result<()> {
         return cli::search::dispatch(&args, query, *limit, *json, *full);
     }
 
-    libllm_config::migrate_config();
-
-    legacy_migration::check_and_run_migration(args.no_encrypt, args.passkey.as_deref()).await?;
+    if writer_lock.is_some() {
+        libllm_config::migrate_config();
+        legacy_migration::check_and_run_migration(args.no_encrypt, args.passkey.as_deref()).await?;
+    }
 
     if let Some(cli::Command::Import { files, kind }) = &args.command {
         let db = resolve_edit_db(&args)?;
@@ -447,11 +480,13 @@ pub async fn run() -> anyhow::Result<()> {
             eprintln!("Session: {id}");
         }
 
-        try_backup(
-            &libllm_config::data_dir(),
-            args.passkey.as_deref(),
-            &cfg.backup,
-        );
+        if writer_lock.is_some() {
+            try_backup(
+                &libllm_config::data_dir(),
+                args.passkey.as_deref(),
+                &cfg.backup,
+            );
+        }
 
         return Ok(());
     }

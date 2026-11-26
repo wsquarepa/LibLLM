@@ -7,7 +7,7 @@ use libllm_core::crypto::chmod_0600;
 use libllm_storage::db::Database;
 
 use super::exit;
-use super::{DbContext, confirm_yes, wal_liveness_check};
+use super::{DbContext, confirm_yes};
 use crate::paths::append_suffix;
 
 pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
@@ -16,11 +16,6 @@ pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
         if !confirm_yes(&prompt)? {
             std::process::exit(exit::USER_DECLINED);
         }
-    }
-
-    if let Err(err) = wal_liveness_check(&ctx.db_path, ctx.key.as_ref()) {
-        eprintln!("{err:#}");
-        std::process::exit(exit::WAL_LIVENESS);
     }
 
     let tmp_path = append_suffix(path, ".tmp");

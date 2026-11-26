@@ -8,8 +8,13 @@ use std::io::Write as _;
 use std::process::{Command, Stdio};
 
 use common::client_bin;
+use libllm_app::writer_lock::WriterLock;
 use libllm_core::persona::PersonaFile;
 use libllm_storage::db::Database;
+#[cfg(target_os = "linux")]
+use wiremock::matchers::{method, path};
+#[cfg(target_os = "linux")]
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[test]
 fn import_rejects_schema_version_mismatch() {
@@ -240,75 +245,165 @@ fn import_creates_backup_first_encrypted() {
 }
 
 #[test]
-fn wal_liveness_refuses_dump_and_import_when_db_is_held() {
+fn writer_lock_refuses_writers_with_pid_but_allows_readers() {
     let dir = common::temp_dir();
     let data_dir = dir.path();
-    let db_path = data_dir.join("data.db");
-    common::seed_persona_db(&db_path);
+    common::seed_persona_db(&data_dir.join("data.db"));
+    let guard = WriterLock::acquire(data_dir).unwrap();
+    let pid = std::process::id();
+
+    let mut writers = vec![
+        vec!["db", "sql", "--write", "SELECT 1;"],
+        vec!["db", "shell", "--write", "--private"],
+        vec!["db", "import", "--yes", "missing.db"],
+        vec!["-m", "hello"],
+        vec!["--continue", "missing-session", "-m", "hello"],
+        vec!["import", "missing.json"],
+        vec!["edit", "character", "missing"],
+        vec!["recover", "restore", "--yes", "missing-backup"],
+        vec!["recover", "rebuild-index"],
+    ];
+    if cfg!(debug_assertions) {
+        writers.push(vec!["--debug-trigger-destroy-all"]);
+    }
+    for command in writers {
+        let output = Command::new(client_bin())
+            .arg("-d")
+            .arg(data_dir)
+            .arg("--no-encrypt")
+            .args(&command)
+            .output()
+            .expect("spawn writer");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(4), "{command:?}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "another process (pid {pid}) is writing to {}",
+                data_dir.display()
+            )),
+            "{command:?}: {stderr}"
+        );
+        assert!(output.stdout.is_empty(), "{command:?}: {:?}", output.stdout);
+    }
+
+    let dump_path = data_dir.join("dump.db");
+    let readers = [
+        vec!["db", "sql", "SELECT 1;"],
+        vec!["db", "shell", "--private"],
+        vec!["db", "dump", dump_path.to_str().unwrap()],
+        vec!["search", "alice"],
+        vec!["recover", "list"],
+        vec!["recover", "verify"],
+    ];
+    for command in readers {
+        let output = Command::new(client_bin())
+            .arg("-d")
+            .arg(data_dir)
+            .arg("--no-encrypt")
+            .args(&command)
+            .output()
+            .expect("spawn reader");
+        assert!(
+            output.status.success(),
+            "{command:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    drop(guard);
+
+    let output = Command::new(client_bin())
+        .arg("-d")
+        .arg(data_dir)
+        .args(["--no-encrypt", "db", "sql", "--write", "SELECT 1;"])
+        .output()
+        .expect("spawn writer after release");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn writer_lock_protects_directory_before_database_creation() {
+    let dir = common::temp_dir();
+    let guard = WriterLock::acquire(dir.path()).unwrap();
+    let output = Command::new(client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .args(["--no-encrypt", "db", "sql", "--write", "SELECT 1;"])
+        .output()
+        .expect("spawn writer before database creation");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(4), "{stderr}");
+    assert!(
+        stderr.contains(&format!("pid {}", std::process::id())),
+        "{stderr}"
+    );
+    assert!(!dir.path().join("data.db").exists());
+    drop(guard);
+
+    let output = Command::new(client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .args(["--no-encrypt", "db", "sql", "--write", "SELECT 1;"])
+        .output()
+        .expect("spawn writer with stale lock file");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn writer_lock_refuses_writer_during_encrypted_initialization() {
+    let dir = common::temp_dir();
+    let _guard = WriterLock::acquire(dir.path()).unwrap();
+    std::fs::write(dir.path().join(".salt"), b"initializing").unwrap();
+    let output = Command::new(client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .args([
+            "--passkey",
+            "test-passkey",
+            "db",
+            "sql",
+            "--write",
+            "SELECT 1;",
+        ])
+        .output()
+        .expect("spawn writer during initialization");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(4), "{stderr}");
+    assert!(
+        stderr.contains(&format!("pid {}", std::process::id())),
+        "{stderr}"
+    );
+    assert!(!dir.path().join("data.db").exists());
+}
+
+#[test]
+fn dump_allows_an_active_sqlite_writer() {
+    let dir = common::temp_dir();
+    common::seed_persona_db(&dir.path().join("data.db"));
+    let holder = rusqlite::Connection::open(dir.path().join("data.db")).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
 
     let dump_path = dir.path().join("dump.db");
     let output = Command::new(client_bin())
-        .args([
-            "-d",
-            data_dir.to_str().unwrap(),
-            "--no-encrypt",
-            "db",
-            "dump",
-            dump_path.to_str().unwrap(),
-        ])
+        .arg("-d")
+        .arg(dir.path())
+        .args(["--no-encrypt", "db", "dump"])
+        .arg(&dump_path)
         .output()
-        .expect("spawn initial dump");
+        .expect("spawn dump");
     assert!(
         output.status.success(),
-        "dump failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
-
-    // Hold an exclusive write transaction on the encrypted db so the liveness
-    // probe sees SQLITE_BUSY.
-    let holder = rusqlite::Connection::open(&db_path).expect("holder open");
-    holder
-        .execute_batch("BEGIN IMMEDIATE;")
-        .expect("hold write lock");
-
-    let dump_again = dir.path().join("dump2.db");
-    let dump_output = Command::new(client_bin())
-        .args([
-            "-d",
-            data_dir.to_str().unwrap(),
-            "--no-encrypt",
-            "db",
-            "dump",
-            dump_again.to_str().unwrap(),
-        ])
-        .output()
-        .expect("spawn second dump");
-    assert_eq!(
-        dump_output.status.code(),
-        Some(4),
-        "dump should exit 4 on busy"
-    );
-
-    let import_output = Command::new(client_bin())
-        .args([
-            "-d",
-            data_dir.to_str().unwrap(),
-            "--no-encrypt",
-            "db",
-            "import",
-            "--yes",
-            dump_path.to_str().unwrap(),
-        ])
-        .output()
-        .expect("spawn import");
-    assert_eq!(
-        import_output.status.code(),
-        Some(4),
-        "import should exit 4 on busy"
-    );
-
-    drop(holder);
+    assert!(dump_path.exists());
 }
 
 #[test]
@@ -797,4 +892,47 @@ fn db_dump_import_round_trips_group_session() {
         chars_stdout.contains("bob"),
         "bob missing from session_characters: {chars_stdout}"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn one_off_prompt_avoids_writer_lock_migration_and_backup() {
+    let root = common::temp_dir();
+    let data_dir = root.path().join("libllm");
+    std::fs::create_dir(&data_dir).unwrap();
+    common::seed_persona_db(&data_dir.join("data.db"));
+    let _guard = WriterLock::acquire(&data_dir).unwrap();
+    let config_root = common::temp_dir();
+    let old_config = config_root.path().join("libllm/config.toml");
+    std::fs::create_dir(old_config.parent().unwrap()).unwrap();
+    std::fs::write(&old_config, "# legacy config\n").unwrap();
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "data: {\"choices\":[{\"text\":\"one-off reply\"}]}\n\ndata: [DONE]\n\n",
+        ))
+        .mount(&server)
+        .await;
+    let mut command = Command::new(client_bin());
+    command
+        .env("XDG_DATA_HOME", root.path())
+        .env("XDG_CONFIG_HOME", config_root.path())
+        .args(["--api-url", &server.uri(), "-m", "hello"]);
+    let output = tokio::task::spawn_blocking(move || command.output())
+        .await
+        .expect("join one-off prompt")
+        .expect("spawn one-off prompt");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if env!("LIBLLM_CHANNEL") == "unknown" {
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("You are running a dev build"), "{stderr}");
+    } else {
+        assert!(output.status.success(), "{stderr}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("one-off reply"));
+    }
+    assert!(!data_dir.join("backups").exists());
+    assert!(!data_dir.join("config.toml").exists());
+    assert!(old_config.exists());
 }

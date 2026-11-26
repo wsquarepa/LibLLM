@@ -9,9 +9,9 @@ pub mod shell;
 pub mod sql;
 
 use std::io::{self, BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use libllm_core::crypto::DerivedKey;
 
 use crate::cli::{Args, DbSubcommand};
@@ -63,41 +63,6 @@ fn resolve_context(args: &Args) -> Result<DbContext> {
     })
 }
 
-/// Probe whether another process holds the database. We attempt to acquire an
-/// immediate write lock; on WAL-mode SQLite this fails with `SQLITE_BUSY` when
-/// another connection has a pending write.
-///
-/// Returns `Ok` without probing when the file does not exist, because
-/// `Connection::open` would otherwise silently create an empty database.
-pub fn wal_liveness_check(db_path: &Path, key: Option<&DerivedKey>) -> Result<()> {
-    if !db_path.exists() {
-        return Ok(());
-    }
-    let conn = rusqlite::Connection::open(db_path).with_context(|| {
-        format!(
-            "failed to open database for liveness check: {}",
-            db_path.display()
-        )
-    })?;
-    if let Some(key) = key {
-        conn.execute_batch(&key.key_pragma())
-            .context("failed to set encryption key for liveness check")?;
-    }
-    conn.busy_timeout(std::time::Duration::from_millis(0))
-        .context("failed to set busy_timeout for liveness check")?;
-    let probe = conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;");
-    if let Err(rusqlite::Error::SqliteFailure(err, _)) = &probe
-        && err.code == rusqlite::ErrorCode::DatabaseBusy
-    {
-        anyhow::bail!(
-            "another LibLLM process appears to be using the database; \
-             close it before running this db subcommand"
-        );
-    }
-    probe.context("liveness check failed")?;
-    Ok(())
-}
-
 /// Prompt the user for `y/N` confirmation. Returns true on `y`/`Y`/`yes`,
 /// false otherwise (including EOF and empty input).
 pub fn confirm_yes(message: &str) -> Result<bool> {
@@ -116,5 +81,5 @@ pub fn confirm_yes(message: &str) -> Result<bool> {
 pub mod exit {
     pub const USER_DECLINED: i32 = 2;
     pub const SCHEMA_MISMATCH: i32 = 3;
-    pub const WAL_LIVENESS: i32 = 4;
+    pub const WRITER_LOCK: i32 = 4;
 }

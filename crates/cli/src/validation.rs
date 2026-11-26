@@ -32,8 +32,9 @@ pub fn is_libllm_data_dir(path: &Path, no_encrypt: bool) -> bool {
 /// Validate and prepare a `--data` directory.
 ///
 /// On success returns whether the directory already contained data
-/// (`true`) or was freshly created / empty (`false`). `no_encrypt` selects the
-/// marker rules applied by [`is_libllm_data_dir`].
+/// (`true`) or was freshly created / empty (`false`). A regular `.lock` file
+/// does not count as data, so a released writer lock cannot prevent initialization.
+/// `no_encrypt` selects the marker rules applied by [`is_libllm_data_dir`].
 pub fn validate_data_dir(data_path: &Path, no_encrypt: bool) -> Result<bool> {
     let path_str = data_path.display().to_string();
     libllm_core::timed_result!(tracing::Level::INFO, "validation.data_dir", path = path_str.as_str(), no_encrypt = no_encrypt ; {
@@ -46,11 +47,15 @@ pub fn validate_data_dir(data_path: &Path, no_encrypt: bool) -> Result<bool> {
                 );
             }
             let is_empty = std::fs::read_dir(data_path)
+                .and_then(|mut entries| {
+                    entries.try_fold(true, |is_empty, entry| {
+                        let entry = entry?;
+                        Ok(is_empty && entry.file_name() == ".lock" && entry.file_type()?.is_file())
+                    })
+                })
                 .with_context(|| {
                     format!("failed to read --data directory: {}", data_path.display())
-                })?
-                .next()
-                .is_none();
+                })?;
             let is_libllm = is_libllm_data_dir(data_path, no_encrypt);
             if !is_empty && !is_libllm {
                 let has_db = data_path.join("data.db").exists();

@@ -1,4 +1,4 @@
-//! `libllm db shell` — interactive SQL REPL.
+//! `admc db shell` — interactive SQL REPL.
 //!
 //! Uses rustyline for line editing, history, and Ctrl+R reverse search on a
 //! TTY. On non-TTY stdin, rustyline transparently falls back to a line-buffered
@@ -11,8 +11,8 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use adamantine_storage::db::{Database, QueryRows};
 use anyhow::{Context, Result};
-use libllm_storage::db::{Database, QueryRows};
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
 
@@ -20,7 +20,7 @@ use super::DbContext;
 use super::format::{Format, RowFormatter};
 use super::parser::{is_statement_complete, touches_query_only_pragma};
 
-const PROMPT_PRIMARY: &str = "libllm> ";
+const PROMPT_PRIMARY: &str = "admc> ";
 const PROMPT_CONTINUE: &str = "   ...> ";
 
 struct ShellState {

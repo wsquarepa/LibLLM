@@ -3,8 +3,8 @@
 use rusqlite::{Connection, params};
 
 use crate::error::{DbError, Result};
-use libllm_core::session::now_iso8601;
-use libllm_core::system_prompt::{BUILTIN_ASSISTANT, BUILTIN_ROLEPLAY, SystemPromptFile};
+use adamantine_core::session::now_iso8601;
+use adamantine_core::system_prompt::{BUILTIN_ASSISTANT, BUILTIN_ROLEPLAY, SystemPromptFile};
 
 pub struct PromptListEntry {
     pub slug: String,
@@ -19,7 +19,7 @@ pub fn insert_prompt(
     builtin: bool,
 ) -> Result<()> {
     let content_bytes = prompt.content.len();
-    libllm_core::timed_result!(
+    adamantine_core::timed_result!(
         tracing::Level::INFO,
         "db.prompt.insert",
         slug = slug,
@@ -41,7 +41,7 @@ pub fn insert_prompt(
 }
 
 pub fn load_prompt(conn: &Connection, slug: &str) -> Result<SystemPromptFile> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.prompt.load", slug = slug ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.prompt.load", slug = slug ; {
         conn.query_row(
             "SELECT name, content FROM system_prompts WHERE slug = ?1",
             params![slug],
@@ -59,7 +59,7 @@ pub fn load_prompt(conn: &Connection, slug: &str) -> Result<SystemPromptFile> {
 }
 
 pub fn list_prompts(conn: &Connection) -> Result<Vec<PromptListEntry>> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.prompt.list", ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.prompt.list", ; {
         let mut stmt = conn
             .prepare("SELECT slug, name, builtin FROM system_prompts ORDER BY builtin DESC, name")
             .map_err(|source| DbError::Query {
@@ -98,7 +98,7 @@ pub fn list_prompts(conn: &Connection) -> Result<Vec<PromptListEntry>> {
 
 pub fn update_prompt(conn: &Connection, slug: &str, prompt: &SystemPromptFile) -> Result<()> {
     let content_bytes = prompt.content.len();
-    libllm_core::timed_result!(
+    adamantine_core::timed_result!(
         tracing::Level::INFO,
         "db.prompt.update",
         slug = slug,
@@ -130,7 +130,7 @@ pub fn rename_prompt(
     prompt: &SystemPromptFile,
 ) -> Result<()> {
     let content_bytes = prompt.content.len();
-    libllm_core::timed_result!(
+    adamantine_core::timed_result!(
         tracing::Level::INFO,
         "db.prompt.rename",
         old_slug = old_slug,
@@ -157,7 +157,7 @@ pub fn rename_prompt(
 }
 
 pub fn delete_prompt(conn: &Connection, slug: &str) -> Result<()> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.prompt.delete", slug = slug ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.prompt.delete", slug = slug ; {
         let affected = conn
             .execute("DELETE FROM system_prompts WHERE slug = ?1", params![slug])
             .map_err(|source| DbError::Query {
@@ -173,7 +173,7 @@ pub fn delete_prompt(conn: &Connection, slug: &str) -> Result<()> {
 }
 
 pub fn ensure_builtins(conn: &Connection) -> Result<()> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.prompt.ensure_builtins", ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.prompt.ensure_builtins", ; {
         let mut inserted = 0usize;
         let mut existed = 0usize;
         for slug in [BUILTIN_ASSISTANT, BUILTIN_ROLEPLAY] {
@@ -209,7 +209,7 @@ mod tests {
     use rusqlite::Connection;
 
     use crate::db::migrations::run_migrations;
-    use libllm_core::system_prompt::{BUILTIN_ASSISTANT, BUILTIN_ROLEPLAY, SystemPromptFile};
+    use adamantine_core::system_prompt::{BUILTIN_ASSISTANT, BUILTIN_ROLEPLAY, SystemPromptFile};
 
     use super::*;
 

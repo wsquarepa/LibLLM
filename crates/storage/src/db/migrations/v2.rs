@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use crate::error::{DbError, Result};
 
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.migrate", phase = "v2" ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.migrate", phase = "v2" ; {
         conn.execute_batch(
             "CREATE TABLE file_summaries (
                 session_id   TEXT NOT NULL,

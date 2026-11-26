@@ -1,5 +1,5 @@
 [package]
-name = "libllm-core"
+name = "adamantine-core"
 version.workspace = true
 edition.workspace = true
 

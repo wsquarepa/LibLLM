@@ -1,11 +1,11 @@
-//! `libllm db import <path>` — replace the encrypted database with the
+//! `admc db import <path>` — replace the encrypted database with the
 //! contents of a plaintext SQLite file at the given path. Always backs up first;
 //! aborts on schema-version mismatch.
 
 use std::path::Path;
 
+use adamantine_core::config::BackupConfig;
 use anyhow::{Context, Result};
-use libllm_core::config::BackupConfig;
 
 use super::exit;
 use super::{DbContext, confirm_yes};
@@ -17,7 +17,7 @@ pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
     }
 
     let plain_version = read_schema_version(path)?;
-    let expected = libllm_storage::db::CURRENT_VERSION;
+    let expected = adamantine_storage::db::CURRENT_VERSION;
     if plain_version != expected {
         eprintln!(
             "plaintext schema version {plain_version} does not match \
@@ -46,8 +46,12 @@ pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
             rebase_threshold_percent: 50,
             rebase_hard_ceiling: 10,
         };
-        libllm_backup::snapshot::create_snapshot(&ctx.data_dir, ctx.keys.as_ref(), &backup_config)
-            .context("mandatory pre-import backup failed; refusing to proceed")?;
+        adamantine_backup::snapshot::create_snapshot(
+            &ctx.data_dir,
+            ctx.keys.as_ref(),
+            &backup_config,
+        )
+        .context("mandatory pre-import backup failed; refusing to proceed")?;
     }
 
     let tmp_path = append_suffix(&ctx.db_path, ".import.tmp");
@@ -102,7 +106,7 @@ fn read_schema_version(path: &Path) -> Result<i64> {
 fn build_replacement(
     tmp_path: &Path,
     plain_path: &Path,
-    key: Option<&libllm_core::crypto::DerivedKey>,
+    key: Option<&adamantine_core::crypto::DerivedKey>,
 ) -> Result<()> {
     let conn = rusqlite::Connection::open(tmp_path)
         .with_context(|| format!("failed to open tmp db: {}", tmp_path.display()))?;

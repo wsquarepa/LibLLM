@@ -11,13 +11,13 @@ mod common;
 
 use std::process::Command;
 
-use libllm_cli::validation;
-use libllm_core::config::Config;
+use adamantine_cli::validation;
+use adamantine_core::config::Config;
 
 fn setup_data_dir() -> tempfile::TempDir {
     let dir = common::temp_dir();
-    libllm_config::set_data_dir(dir.path().to_path_buf()).ok();
-    libllm_config::ensure_dirs().unwrap();
+    adamantine_config::set_data_dir(dir.path().to_path_buf()).ok();
+    adamantine_config::ensure_dirs().unwrap();
     dir
 }
 
@@ -42,7 +42,7 @@ fn message_commands_reject_malformed_config_without_overwriting() {
             .arg(dir.path())
             .args(["--no-encrypt", "--api-url", "http://127.0.0.1:1/v1"])
             .args(args)
-            .env_remove("LIBLLM_PASSKEY")
+            .env_remove("ADAMANTINE_PASSKEY")
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -77,7 +77,7 @@ fn config_save_load_roundtrip() {
         worldbooks: vec!["lore.worldbook".to_owned()],
         tls_skip_verify: true,
         default_persona: Some("tester".to_owned()),
-        sampling: libllm_core::sampling::SamplingOverrides {
+        sampling: adamantine_core::sampling::SamplingOverrides {
             temperature: Some(0.7),
             top_k: Some(40),
             ..Default::default()
@@ -85,8 +85,8 @@ fn config_save_load_roundtrip() {
         ..Config::default()
     };
 
-    libllm_config::save(&cfg).unwrap();
-    let loaded = libllm_config::load().unwrap();
+    adamantine_config::save(&cfg).unwrap();
+    let loaded = adamantine_config::load().unwrap();
 
     assert_eq!(loaded.api_url.as_deref(), Some("http://roundtrip.test/v1"));
     assert_eq!(loaded.api_url(), "http://roundtrip.test/v1");
@@ -105,9 +105,9 @@ fn config_missing_file_returns_default() {
     let dir = setup_data_dir();
     let _root = dir.path();
 
-    assert!(!libllm_config::config_path().exists());
+    assert!(!adamantine_config::config_path().exists());
 
-    let cfg = libllm_config::load().unwrap();
+    let cfg = adamantine_config::load().unwrap();
     assert!(
         cfg.api_url.is_none(),
         "missing config file should yield default (None) api_url, got {:?}",
@@ -122,9 +122,9 @@ fn config_partial_toml() {
     let _key = common::test_key(root);
 
     let partial = "api_url = \"http://partial.test/v1\"\n";
-    std::fs::write(libllm_config::config_path(), partial).unwrap();
+    std::fs::write(adamantine_config::config_path(), partial).unwrap();
 
-    let loaded = libllm_config::load().unwrap();
+    let loaded = adamantine_config::load().unwrap();
     assert_eq!(loaded.api_url.as_deref(), Some("http://partial.test/v1"));
     assert!(loaded.sampling.temperature.is_none());
     assert!(loaded.worldbooks.is_empty());
@@ -138,11 +138,11 @@ fn config_partial_toml() {
 
 #[test]
 fn summarization_config_defaults() {
-    let config: libllm_core::config::Config = toml::from_str("").unwrap();
+    let config: adamantine_core::config::Config = toml::from_str("").unwrap();
     assert!(config.summarization.enabled);
     assert_eq!(
         config.summarization.context_size,
-        libllm_core::config::MAX_SUMMARIZATION_CONTEXT_SIZE
+        adamantine_core::config::MAX_SUMMARIZATION_CONTEXT_SIZE
     );
     assert_eq!(config.summarization.trigger_percent, 90);
     assert_eq!(config.summarization.keep_last, 4);
@@ -161,7 +161,7 @@ trigger_percent = 10
 keep_last = 6
 prompt = "Custom prompt"
 "#;
-    let config: libllm_core::config::Config = toml::from_str(toml_str).unwrap();
+    let config: adamantine_core::config::Config = toml::from_str(toml_str).unwrap();
     assert!(!config.summarization.enabled);
     assert_eq!(
         config.summarization.api_url.as_deref(),
@@ -179,7 +179,7 @@ fn summarization_trigger_percent_clamps_on_out_of_range() {
 [summarization]
 trigger_percent = 250
 "#;
-    let config: libllm_core::config::Config = toml::from_str(toml_str).unwrap();
+    let config: adamantine_core::config::Config = toml::from_str(toml_str).unwrap();
     assert_eq!(config.summarization.trigger_percent, 250);
     assert_eq!(config.summarization.effective_trigger_percent(), 100);
 }
@@ -190,7 +190,7 @@ fn summarization_trigger_percent_clamps_zero() {
 [summarization]
 trigger_percent = 0
 "#;
-    let config: libllm_core::config::Config = toml::from_str(toml_str).unwrap();
+    let config: adamantine_core::config::Config = toml::from_str(toml_str).unwrap();
     assert_eq!(config.summarization.trigger_percent, 0);
     assert_eq!(config.summarization.effective_trigger_percent(), 1);
 }
@@ -209,11 +209,11 @@ fn config_survives_migration() {
         api_url: Some("http://survive.test/v1".to_owned()),
         ..Config::default()
     };
-    libllm_config::save(&cfg).unwrap();
+    adamantine_config::save(&cfg).unwrap();
 
-    libllm_config::migrate_config();
+    adamantine_config::migrate_config();
 
-    let loaded = libllm_config::load().unwrap();
+    let loaded = adamantine_config::load().unwrap();
     assert_eq!(loaded.api_url.as_deref(), Some("http://survive.test/v1"));
 }
 
@@ -240,13 +240,13 @@ fn validate_data_dir_accepts_empty_dir() {
 }
 
 #[test]
-fn validate_data_dir_rejects_non_libllm_dir() {
+fn validate_data_dir_rejects_non_adamantine_dir() {
     let dir = common::temp_dir();
-    std::fs::write(dir.path().join("random.txt"), "not libllm").unwrap();
+    std::fs::write(dir.path().join("random.txt"), "not admc").unwrap();
 
     let err = validation::validate_data_dir(dir.path(), false).unwrap_err();
     assert!(
-        format!("{err}").contains("does not appear to be a libllm data directory"),
+        format!("{err}").contains("does not appear to be an Adamantine Chat data directory"),
         "unexpected error: {err}"
     );
 }
@@ -268,7 +268,7 @@ fn validate_data_dir_rejects_config_only_in_encrypted_mode() {
 
     let err = validation::validate_data_dir(dir.path(), false).unwrap_err();
     assert!(
-        format!("{err}").contains("does not appear to be a libllm data directory"),
+        format!("{err}").contains("does not appear to be an Adamantine Chat data directory"),
         "unexpected error: {err}"
     );
 }
@@ -343,43 +343,43 @@ fn validate_data_dir_rejects_file_path() {
 }
 
 #[test]
-fn is_libllm_data_dir_encrypted_requires_salt_and_data_db() {
+fn is_adamantine_data_dir_encrypted_requires_salt_and_data_db() {
     let dir = common::temp_dir();
-    assert!(!validation::is_libllm_data_dir(dir.path(), false));
+    assert!(!validation::is_adamantine_data_dir(dir.path(), false));
 
     std::fs::write(dir.path().join(".salt"), [0u8; 16]).unwrap();
-    assert!(!validation::is_libllm_data_dir(dir.path(), false));
+    assert!(!validation::is_adamantine_data_dir(dir.path(), false));
 
     std::fs::write(dir.path().join("data.db"), "").unwrap();
-    assert!(validation::is_libllm_data_dir(dir.path(), false));
+    assert!(validation::is_adamantine_data_dir(dir.path(), false));
 }
 
 #[test]
-fn is_libllm_data_dir_plaintext_requires_data_db() {
+fn is_adamantine_data_dir_plaintext_requires_data_db() {
     let dir = common::temp_dir();
-    assert!(!validation::is_libllm_data_dir(dir.path(), true));
+    assert!(!validation::is_adamantine_data_dir(dir.path(), true));
 
     std::fs::write(dir.path().join("config.toml"), "").unwrap();
-    assert!(!validation::is_libllm_data_dir(dir.path(), true));
+    assert!(!validation::is_adamantine_data_dir(dir.path(), true));
 
     std::fs::write(dir.path().join("data.db"), "").unwrap();
-    assert!(validation::is_libllm_data_dir(dir.path(), true));
+    assert!(validation::is_adamantine_data_dir(dir.path(), true));
 }
 
 #[test]
-fn is_libllm_data_dir_detects_legacy_data() {
+fn is_adamantine_data_dir_detects_legacy_data() {
     let dir = common::temp_dir();
     let sessions_dir = dir.path().join("sessions");
     std::fs::create_dir(&sessions_dir).unwrap();
     std::fs::write(sessions_dir.join("session.json"), "{}").unwrap();
-    assert!(validation::is_libllm_data_dir(dir.path(), false));
-    assert!(validation::is_libllm_data_dir(dir.path(), true));
+    assert!(validation::is_adamantine_data_dir(dir.path(), false));
+    assert!(validation::is_adamantine_data_dir(dir.path(), true));
 }
 
 #[test]
 fn log_filter_without_debug_is_a_parse_error() {
     use clap::Parser;
-    let result = libllm_cli::cli::Args::try_parse_from(["libllm", "--log-filter", "info"]);
+    let result = adamantine_cli::cli::Args::try_parse_from(["admc", "--log-filter", "info"]);
     assert!(
         result.is_err(),
         "expected parse failure but parsing succeeded"
@@ -394,8 +394,8 @@ fn log_filter_without_debug_is_a_parse_error() {
 #[test]
 fn log_filter_with_debug_parses() {
     use clap::Parser;
-    let result = libllm_cli::cli::Args::try_parse_from([
-        "libllm",
+    let result = adamantine_cli::cli::Args::try_parse_from([
+        "admc",
         "--debug",
         "/tmp/x.log",
         "--log-filter",

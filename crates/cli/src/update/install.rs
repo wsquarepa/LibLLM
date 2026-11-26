@@ -19,9 +19,9 @@ fn parse_release_hash(body: &str) -> Option<&str> {
 
 pub(super) fn find_asset(release: &Release) -> Result<&Asset> {
     let expected_name = if cfg!(target_os = "windows") {
-        format!("libllm-{TARGET}.exe")
+        format!("admc-{TARGET}.exe")
     } else {
-        format!("libllm-{TARGET}")
+        format!("admc-{TARGET}")
     };
 
     release
@@ -121,7 +121,7 @@ pub(super) async fn update_stable(client: &reqwest::Client) -> Result<()> {
     if let Some(body) = &release.body
         && let Some(remote_hash) = parse_release_hash(body)
     {
-        let current_hash = env!("LIBLLM_COMMIT", "unknown");
+        let current_hash = env!("ADAMANTINE_COMMIT", "unknown");
         if current_hash != "unknown" && current_hash == remote_hash {
             tracing::info!(
                 channel = "stable",
@@ -168,7 +168,7 @@ pub(super) async fn update_to_tag(client: &reqwest::Client, tag: &str) -> Result
         && let Some(body) = &release.body
         && let Some(remote_hash) = parse_release_hash(body)
     {
-        let current_hash = env!("LIBLLM_COMMIT", "unknown");
+        let current_hash = env!("ADAMANTINE_COMMIT", "unknown");
         if current_hash != "unknown" && current_hash == remote_hash {
             tracing::info!(
                 tag = tag,

@@ -103,7 +103,10 @@ pub(super) fn render(ctx: &BannerContext<'_>) -> String {
 
 fn header_line(ctx: &BannerContext<'_>) -> String {
     let descriptor = build_descriptor(ctx.build);
-    let name = format!("LibLLM version {} ({})", ctx.build.version, descriptor);
+    let name = format!(
+        "Adamantine Chat version {} ({})",
+        ctx.build.version, descriptor
+    );
     let wall = ctx.wall_clock;
     let gap = 80usize.saturating_sub(1 + name.len() + wall.len() + 1);
     format!(" {name}{}{wall} ", " ".repeat(gap))
@@ -180,10 +183,10 @@ mod tests {
         let runtime = RuntimeInfo {
             run_mode: "single_message".to_owned(),
             pid: 48291,
-            executable: "/home/astronaut/.cargo/bin/libllm".to_owned(),
+            executable: "/home/astronaut/.cargo/bin/admc".to_owned(),
             working_dir: "/home/astronaut/mission-control".to_owned(),
             cli_args: "-m hello".to_owned(),
-            debug_log_path: "/home/astronaut/libllm-debug.log".to_owned(),
+            debug_log_path: "/home/astronaut/adamantine-debug.log".to_owned(),
             timings_path: "disabled".to_owned(),
             filter_directive: "info".to_owned(),
             filter_source: "default".to_owned(),
@@ -203,7 +206,7 @@ mod tests {
         };
         let out = render(&ctx);
         assert!(out.lines().next().unwrap().starts_with("================"));
-        assert!(out.contains("LibLLM version 1.0.0 (-a1b2c3d)"));
+        assert!(out.contains("Adamantine Chat version 1.0.0 (-a1b2c3d)"));
         assert!(out.contains("2026-04-17 11:12:51"));
         assert!(out.contains("Run mode      single_message"));
         assert!(out.contains("CPU           Saturn V Core (16 logical cores)"));
@@ -236,7 +239,7 @@ mod tests {
             wall_clock: "2026-04-17 11:12:51",
         };
         let out = render(&ctx);
-        assert!(out.contains("LibLLM version 1.0.0 (+a1b2c3d)"));
+        assert!(out.contains("Adamantine Chat version 1.0.0 (+a1b2c3d)"));
         assert!(!out.contains("master"));
     }
 
@@ -254,6 +257,6 @@ mod tests {
             wall_clock: "2026-04-17 11:12:51",
         };
         let out = render(&ctx);
-        assert!(out.contains("LibLLM version 1.0.0 (+deadbee+dirty)"));
+        assert!(out.contains("Adamantine Chat version 1.0.0 (+deadbee+dirty)"));
     }
 }

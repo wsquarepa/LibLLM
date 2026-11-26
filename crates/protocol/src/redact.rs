@@ -116,9 +116,9 @@ mod tests {
 
     #[test]
     fn redacts_query_values_in_url_shaped_error_text() {
-        let raw = "error sending request for url (http://127.0.0.1:9/v1/models?api_key=LIBLLM_SECRET_TOKEN_123): connection refused";
+        let raw = "error sending request for url (http://127.0.0.1:9/v1/models?api_key=ADAMANTINE_SECRET_TOKEN_123): connection refused";
         let out = redact_error_text(raw);
-        assert!(!out.contains("LIBLLM_SECRET_TOKEN_123"));
+        assert!(!out.contains("ADAMANTINE_SECRET_TOKEN_123"));
         assert!(out.contains("api_key="));
         assert!(out.contains("REDACTED") || out.contains("***"));
     }

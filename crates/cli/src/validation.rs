@@ -2,12 +2,12 @@
 
 use std::path::Path;
 
+use adamantine_app::unlock::{KeySet, derive_key_set};
+use adamantine_core::crypto;
 use anyhow::{Context, Result};
-use libllm_app::unlock::{KeySet, derive_key_set};
-use libllm_core::crypto;
 use zeroize::Zeroizing;
 
-/// Check whether a non-empty directory looks like a libllm data directory.
+/// Check whether a non-empty directory looks like an Adamantine Chat data directory.
 ///
 /// In encrypted mode (`no_encrypt=false`), both `.salt` and `data.db` must be
 /// present. A lone `.salt` or a lone `data.db` is refused so a stray marker
@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 ///
 /// A directory containing legacy file-based storage always qualifies so the
 /// migration path remains reachable.
-pub fn is_libllm_data_dir(path: &Path, no_encrypt: bool) -> bool {
+pub fn is_adamantine_data_dir(path: &Path, no_encrypt: bool) -> bool {
     if crate::legacy_migration::has_legacy_data(path) {
         return true;
     }
@@ -67,7 +67,7 @@ pub(crate) fn validate_data_dir_before_lock(data_path: &Path, no_encrypt: bool) 
 /// On success returns whether the directory already contained data
 /// (`true`) or was freshly created / empty (`false`). Regular `.lock` and
 /// `.lock.pid` files do not count as data, so released locks cannot prevent initialization.
-/// `no_encrypt` selects the marker rules applied by [`is_libllm_data_dir`].
+/// `no_encrypt` selects the marker rules applied by [`is_adamantine_data_dir`].
 pub fn validate_data_dir(data_path: &Path, no_encrypt: bool) -> Result<bool> {
     let is_existing = inspect_data_dir(data_path, no_encrypt)?;
     if !data_path.exists() {
@@ -80,7 +80,7 @@ pub fn validate_data_dir(data_path: &Path, no_encrypt: bool) -> Result<bool> {
 
 fn inspect_data_dir(data_path: &Path, no_encrypt: bool) -> Result<bool> {
     let path_str = data_path.display().to_string();
-    libllm_core::timed_result!(tracing::Level::INFO, "validation.data_dir", path = path_str.as_str(), no_encrypt = no_encrypt ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "validation.data_dir", path = path_str.as_str(), no_encrypt = no_encrypt ; {
         if data_path.exists() {
             if !data_path.is_dir() {
                 tracing::warn!(phase = "summary", result = "error", reason = "not_a_dir", path = %data_path.display(), "validation.data_dir");
@@ -99,8 +99,8 @@ fn inspect_data_dir(data_path: &Path, no_encrypt: bool) -> Result<bool> {
                 .with_context(|| {
                     format!("failed to read --data directory: {}", data_path.display())
                 })?;
-            let is_libllm = is_libllm_data_dir(data_path, no_encrypt);
-            if !is_empty && !is_libllm {
+            let is_adamantine = is_adamantine_data_dir(data_path, no_encrypt);
+            if !is_empty && !is_adamantine {
                 let has_db = data_path.join("data.db").exists();
                 let has_salt = data_path.join(".salt").exists();
                 if !no_encrypt && has_db && !has_salt {
@@ -119,13 +119,13 @@ fn inspect_data_dir(data_path: &Path, no_encrypt: bool) -> Result<bool> {
                         data_path.display()
                     );
                 }
-                tracing::warn!(phase = "summary", result = "error", reason = "not_libllm_dir", path = %data_path.display(), no_encrypt = no_encrypt, "validation.data_dir");
+                tracing::warn!(phase = "summary", result = "error", reason = "not_adamantine_dir", path = %data_path.display(), no_encrypt = no_encrypt, "validation.data_dir");
                 anyhow::bail!(
-                    "--data directory is not empty and does not appear to be a libllm data directory: {}",
+                    "--data directory is not empty and does not appear to be an Adamantine Chat data directory: {}",
                     data_path.display()
                 );
             }
-            tracing::info!(phase = "summary", result = "ok", existed = true, is_empty = is_empty, is_libllm_dir = is_libllm, created = false, "validation.data_dir");
+            tracing::info!(phase = "summary", result = "ok", existed = true, is_empty = is_empty, is_adamantine_dir = is_adamantine, created = false, "validation.data_dir");
             Ok(!is_empty)
         } else {
             tracing::info!(phase = "summary", result = "ok", existed = false, created = false, "validation.data_dir");

@@ -11,7 +11,7 @@ mod common;
 
 use std::process::Command;
 
-use libllm_storage::db::Database;
+use adamantine_storage::db::Database;
 
 #[cfg(not(target_os = "windows"))]
 #[test]
@@ -19,7 +19,7 @@ fn destroy_all_creates_snapshot_and_removes_data_dir() {
     let data_dir = tempfile::TempDir::new().unwrap();
     let snapshot_dir = tempfile::TempDir::new().unwrap();
 
-    // Seed a database so the data dir is recognized as a valid libllm dir.
+    // Seed a database so the data dir is recognized as a valid admc dir.
     Database::open(&data_dir.path().join("data.db"), None).expect("seed db");
 
     let output = Command::new(common::client_bin())
@@ -42,7 +42,7 @@ fn destroy_all_creates_snapshot_and_removes_data_dir() {
     let snaps: Vec<_> = std::fs::read_dir(snapshot_dir.path())
         .unwrap()
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().starts_with("libllm-"))
+        .filter(|e| e.file_name().to_string_lossy().starts_with("adamantine-"))
         .collect();
     assert_eq!(
         snaps.len(),

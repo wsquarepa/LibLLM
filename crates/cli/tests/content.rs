@@ -6,8 +6,8 @@ mod common;
 
 use std::path::PathBuf;
 
-use libllm_cli::import::handle_import_command;
-use libllm_storage::db::Database;
+use adamantine_cli::import::handle_import_command;
+use adamantine_storage::db::Database;
 
 #[test]
 fn import_batch_partial_failure() {

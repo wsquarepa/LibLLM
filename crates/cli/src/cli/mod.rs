@@ -6,12 +6,12 @@ pub mod search;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use adamantine_core::sampling::SamplingOverrides;
 use anyhow::{Context, anyhow};
 use clap::{Parser, Subcommand};
-use libllm_core::sampling::SamplingOverrides;
 
-/// Client-side wrapper around `libllm_core::config::AuthKind` for clap's `ValueEnum` parsing.
-/// Keeps CLI-framework concerns out of the `libllm` crate.
+/// Client-side wrapper around `adamantine_core::config::AuthKind` for clap's `ValueEnum` parsing.
+/// Keeps CLI-framework concerns out of the `adamantine-cli` crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 #[clap(rename_all = "lowercase")]
 pub enum AuthKindArg {
@@ -22,14 +22,14 @@ pub enum AuthKindArg {
     Query,
 }
 
-impl From<AuthKindArg> for libllm_core::config::AuthKind {
+impl From<AuthKindArg> for adamantine_core::config::AuthKind {
     fn from(arg: AuthKindArg) -> Self {
         match arg {
-            AuthKindArg::None => libllm_core::config::AuthKind::None,
-            AuthKindArg::Basic => libllm_core::config::AuthKind::Basic,
-            AuthKindArg::Bearer => libllm_core::config::AuthKind::Bearer,
-            AuthKindArg::Header => libllm_core::config::AuthKind::Header,
-            AuthKindArg::Query => libllm_core::config::AuthKind::Query,
+            AuthKindArg::None => adamantine_core::config::AuthKind::None,
+            AuthKindArg::Basic => adamantine_core::config::AuthKind::Basic,
+            AuthKindArg::Bearer => adamantine_core::config::AuthKind::Bearer,
+            AuthKindArg::Header => adamantine_core::config::AuthKind::Header,
+            AuthKindArg::Query => adamantine_core::config::AuthKind::Query,
         }
     }
 }
@@ -46,7 +46,7 @@ pub enum ChatModeArg {
     Directed,
 }
 
-impl From<ChatModeArg> for libllm_core::group_chat::ChatMode {
+impl From<ChatModeArg> for adamantine_core::group_chat::ChatMode {
     fn from(v: ChatModeArg) -> Self {
         match v {
             ChatModeArg::ActionValue => Self::ActionValue,
@@ -68,7 +68,7 @@ pub enum RecoverCommand {
         full: bool,
         #[arg(
             long = "archived-passkey",
-            env = "LIBLLM_ARCHIVED_PASSKEY",
+            env = "ADAMANTINE_ARCHIVED_PASSKEY",
             hide_env_values = true
         )]
         archived_passkey: Option<String>,
@@ -82,7 +82,7 @@ pub enum RecoverCommand {
         yes: bool,
         #[arg(
             long = "archived-passkey",
-            env = "LIBLLM_ARCHIVED_PASSKEY",
+            env = "ADAMANTINE_ARCHIVED_PASSKEY",
             hide_env_values = true,
             help = "Passkey that was active when an archived backup chain was created"
         )]
@@ -156,7 +156,7 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<RecoverCommand>,
     },
-    /// Update libllm to the latest build. Without a branch, opens a
+    /// Update Adamantine Chat to the latest build. Without a branch, opens a
     /// branch picker on a TTY or updates to stable non-interactively.
     Update {
         /// Target branch name (omit for stable / interactive picker)
@@ -187,7 +187,7 @@ pub enum Command {
     },
 }
 
-pub use libllm_core::config::CliOverrides;
+pub use adamantine_core::config::CliOverrides;
 
 /// Parses a `"slug=value,slug=value"` talkativeness override string into a map.
 ///
@@ -238,13 +238,17 @@ pub fn validate_group_chat_args(
     talkativeness: &HashMap<String, f32>,
     card_names_by_slug: &HashMap<String, String>,
 ) -> anyhow::Result<()> {
-    libllm_core::group_chat::validate_group_chat_args(characters, talkativeness, card_names_by_slug)
-        .map_err(|e| anyhow::anyhow!("{e}"))
+    adamantine_core::group_chat::validate_group_chat_args(
+        characters,
+        talkativeness,
+        card_names_by_slug,
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 #[derive(Parser)]
 #[command(
-    name = "libllm",
+    name = "admc",
     about = "CLI chat client for llama.cpp completions API",
     disable_version_flag = true
 )]
@@ -256,7 +260,7 @@ pub struct Args {
     #[arg(short = 'V', long, action = clap::ArgAction::SetTrue)]
     pub version: bool,
 
-    /// Data directory path (initializes libllm structure at this path)
+    /// Data directory path (initializes Adamantine Chat structure at this path)
     #[arg(short = 'd', long)]
     pub data: Option<PathBuf>,
 
@@ -264,10 +268,10 @@ pub struct Args {
     #[arg(long = "continue", requires = "data", requires = "message")]
     pub continue_session: Option<String>,
 
-    /// Passkey for session encryption (or set LIBLLM_PASSKEY env var, requires -d)
+    /// Passkey for session encryption (or set ADAMANTINE_PASSKEY env var, requires -d)
     #[arg(
         long,
-        env = "LIBLLM_PASSKEY",
+        env = "ADAMANTINE_PASSKEY",
         hide_env_values = true,
         requires = "data"
     )]
@@ -302,7 +306,7 @@ pub struct Args {
     pub note_top: bool,
 
     /// API base URL (without /completions suffix)
-    #[arg(long, env = "LIBLLM_API_URL")]
+    #[arg(long, env = "ADAMANTINE_API_URL")]
     pub api_url: Option<String>,
 
     /// Instruct preset (e.g. "Mistral V3-Tekken", "Llama 3 Instruct", "ChatML", "Phi", "Alpaca", "Raw")
@@ -377,7 +381,7 @@ pub struct Args {
     #[arg(long)]
     pub debug: Option<PathBuf>,
 
-    /// EnvFilter directive for the debug log (e.g. "info,libllm_storage::db=debug"). Requires --debug.
+    /// EnvFilter directive for the debug log (e.g. "info,adamantine_storage::db=debug"). Requires --debug.
     #[arg(long, requires = "debug")]
     pub log_filter: Option<String>,
 
@@ -385,7 +389,7 @@ pub struct Args {
     #[arg(long, num_args = 0..=1, default_missing_value = "./timings.log")]
     pub timings: Option<PathBuf>,
 
-    /// Remove LibLLM temporary debug logs and exit
+    /// Remove Adamantine Chat temporary debug logs and exit
     #[arg(long)]
     pub cleanup: bool,
 
@@ -415,7 +419,10 @@ impl Args {
             tls_skip_verify: self.tls_skip_verify,
             sampling: self.sampling_overrides(),
             system_prompt: self.system_prompt.clone(),
-            persona: self.persona.as_deref().map(libllm_core::character::slugify),
+            persona: self
+                .persona
+                .as_deref()
+                .map(adamantine_core::character::slugify),
             characters: self.character.clone(),
             chat_mode: if self.character.len() >= 2 {
                 Some(self.chat_mode.into())
@@ -434,12 +441,12 @@ impl Args {
             no_summarize: false,
             auth_type: self.auth_type.map(Into::into),
             auth_basic_username: self.auth_basic_username.clone(),
-            auth_basic_password: std::env::var("LIBLLM_AUTH_BASIC_PASSWORD").ok(),
-            auth_bearer_token: std::env::var("LIBLLM_AUTH_BEARER_TOKEN").ok(),
+            auth_basic_password: std::env::var("ADAMANTINE_AUTH_BASIC_PASSWORD").ok(),
+            auth_bearer_token: std::env::var("ADAMANTINE_AUTH_BEARER_TOKEN").ok(),
             auth_header_name: self.auth_header_name.clone(),
-            auth_header_value: std::env::var("LIBLLM_AUTH_HEADER_VALUE").ok(),
+            auth_header_value: std::env::var("ADAMANTINE_AUTH_HEADER_VALUE").ok(),
             auth_query_name: self.auth_query_name.clone(),
-            auth_query_value: std::env::var("LIBLLM_AUTH_QUERY_VALUE").ok(),
+            auth_query_value: std::env::var("ADAMANTINE_AUTH_QUERY_VALUE").ok(),
         }
     }
 }
@@ -534,7 +541,7 @@ mod tests {
     #[test]
     fn multiple_characters_parse_in_order() {
         let args = Args::try_parse_from([
-            "libllm", "-c", "alice", "-c", "bob", "-c", "charlie", "-p", "me",
+            "admc", "-c", "alice", "-c", "bob", "-c", "charlie", "-p", "me",
         ])
         .unwrap();
         assert_eq!(args.character, vec!["alice", "bob", "charlie"]);
@@ -542,21 +549,20 @@ mod tests {
 
     #[test]
     fn group_without_persona_is_rejected() {
-        let result = Args::try_parse_from(["libllm", "-c", "alice", "-c", "bob"]);
+        let result = Args::try_parse_from(["admc", "-c", "alice", "-c", "bob"]);
         assert!(result.is_err());
     }
 
     #[test]
     fn chat_mode_default_action_value() {
-        let args =
-            Args::try_parse_from(["libllm", "-c", "alice", "-c", "bob", "-p", "me"]).unwrap();
+        let args = Args::try_parse_from(["admc", "-c", "alice", "-c", "bob", "-p", "me"]).unwrap();
         assert!(matches!(args.chat_mode, ChatModeArg::ActionValue));
     }
 
     #[test]
     fn chat_mode_weighted_random_parses() {
         let args = Args::try_parse_from([
-            "libllm",
+            "admc",
             "-c",
             "alice",
             "-c",
@@ -573,7 +579,7 @@ mod tests {
     #[test]
     fn chat_mode_directed_parses() {
         let args = Args::try_parse_from([
-            "libllm",
+            "admc",
             "-c",
             "alice",
             "-c",

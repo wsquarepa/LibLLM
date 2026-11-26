@@ -6,12 +6,12 @@ mod common;
 
 use std::process::Command;
 
+use adamantine_backup::index::load_index;
+use adamantine_backup::snapshot::create_snapshot;
+use adamantine_core::config::BackupConfig;
+use adamantine_core::persona::PersonaFile;
+use adamantine_storage::db::Database;
 use common::client_bin;
-use libllm_backup::index::load_index;
-use libllm_backup::snapshot::create_snapshot;
-use libllm_core::config::BackupConfig;
-use libllm_core::persona::PersonaFile;
-use libllm_storage::db::Database;
 
 #[test]
 fn recover_list_without_backups() {
@@ -239,7 +239,7 @@ fn recover_rebuild_index_preserves_diff_restore_points() {
     let diff_id = original_index
         .entries
         .iter()
-        .find(|entry| entry.entry_type == libllm_backup::index::BackupType::Diff)
+        .find(|entry| entry.entry_type == adamantine_backup::index::BackupType::Diff)
         .expect("diff entry")
         .id
         .clone();
@@ -336,16 +336,17 @@ fn recover_refuses_legacy_dir_with_data_db_and_no_salt() {
 fn recover_list_labels_archived_chain() {
     let dir_a = common::temp_dir();
     let data_dir_a = dir_a.path();
-    let salt_a = libllm_core::crypto::load_or_create_salt(&data_dir_a.join(".salt"))
+    let salt_a = adamantine_core::crypto::load_or_create_salt(&data_dir_a.join(".salt"))
         .expect("create dir_a salt");
-    let key_a = libllm_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw-a".into()), &salt_a)
-        .expect("derive dir_a key");
+    let key_a =
+        adamantine_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw-a".into()), &salt_a)
+            .expect("derive dir_a key");
     let db_path_a = data_dir_a.join("data.db");
     {
         let db = Database::open(&db_path_a, Some(key_a.db_key())).expect("open encrypted dir_a db");
         db.insert_persona(
             "alice",
-            &libllm_core::persona::PersonaFile {
+            &adamantine_core::persona::PersonaFile {
                 name: "alice".to_owned(),
                 persona: "curious".to_owned(),
             },
@@ -356,9 +357,9 @@ fn recover_list_labels_archived_chain() {
 
     let dir_b = common::temp_dir();
     let data_dir_b = dir_b.path();
-    let salt_b = libllm_core::crypto::load_or_create_salt(&data_dir_b.join(".salt"))
+    let salt_b = adamantine_core::crypto::load_or_create_salt(&data_dir_b.join(".salt"))
         .expect("create dir_b salt");
-    let key_b = libllm_core::crypto::derive_key("pw-b", &salt_b).expect("derive dir_b key");
+    let key_b = adamantine_core::crypto::derive_key("pw-b", &salt_b).expect("derive dir_b key");
     {
         let _db = Database::open(&data_dir_b.join("data.db"), Some(&key_b))
             .expect("create dir_b encrypted db");
@@ -439,8 +440,8 @@ fn recover_rebuild_index_refuses_regression_and_backs_up() {
 
     // Build an encrypted backup so the index has one base entry.
     let salt =
-        libllm_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
-    let key = libllm_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
+        adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
+    let key = adamantine_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
         .expect("derive key");
     {
         let db =
@@ -465,13 +466,13 @@ fn recover_rebuild_index_refuses_regression_and_backs_up() {
     let base = index_before
         .entries
         .iter()
-        .find(|e| e.entry_type == libllm_backup::index::BackupType::Base)
+        .find(|e| e.entry_type == adamantine_backup::index::BackupType::Base)
         .unwrap();
     std::fs::write(backups_dir.join(&base.filename), [0u8; 256]).unwrap();
 
     let output = Command::new(client_bin())
         .args(["-d", data_dir.to_str().unwrap(), "recover", "rebuild-index"])
-        .env("LIBLLM_PASSKEY", "pw")
+        .env("ADAMANTINE_PASSKEY", "pw")
         .output()
         .expect("run rebuild-index");
 
@@ -505,8 +506,8 @@ fn recover_rebuild_index_recovers_encrypted_backup_end_to_end() {
     let data_dir = dir.path();
 
     let salt =
-        libllm_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
-    let key = libllm_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
+        adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
+    let key = adamantine_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
         .expect("derive key");
     {
         let db =
@@ -532,7 +533,7 @@ fn recover_rebuild_index_recovers_encrypted_backup_end_to_end() {
 
     let output = Command::new(client_bin())
         .args(["-d", data_dir.to_str().unwrap(), "recover", "rebuild-index"])
-        .env("LIBLLM_PASSKEY", "pw")
+        .env("ADAMANTINE_PASSKEY", "pw")
         .output()
         .expect("run rebuild-index");
 
@@ -557,8 +558,8 @@ fn recover_restore_with_passkey_holds_writer_lock_and_removes_sidecars() {
     let wal_path = data_dir.join("data.db-wal");
     let shm_path = data_dir.join("data.db-shm");
     let salt =
-        libllm_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
-    let keys = libllm_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
+        adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
+    let keys = adamantine_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
         .expect("derive key set");
     {
         let db = Database::open(&db_path, Some(keys.db_key())).expect("open encrypted db");
@@ -602,12 +603,13 @@ fn recover_restore_with_passkey_holds_writer_lock_and_removes_sidecars() {
                 &snapshot_id,
                 "--yes",
             ])
-            .env("LIBLLM_PASSKEY", "pw")
+            .env("ADAMANTINE_PASSKEY", "pw")
             .output()
             .expect("spawn restore")
     };
 
-    let guard = libllm_app::writer_lock::WriterLock::acquire(data_dir).expect("hold writer lock");
+    let guard =
+        adamantine_app::writer_lock::WriterLock::acquire(data_dir).expect("hold writer lock");
     let refused = restore();
     assert_eq!(
         refused.status.code(),

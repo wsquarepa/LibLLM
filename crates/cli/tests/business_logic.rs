@@ -6,13 +6,13 @@ mod common;
 
 use std::sync::Arc;
 
-use libllm_app::sessions::roll_back_provisional_group;
-use libllm_app::{config, probes, prompt, sessions};
-use libllm_cli::cli::CliOverrides;
-use libllm_core::config::Config;
-use libllm_core::group_chat::{CharacterAttachment, ChatMode};
-use libllm_core::session::{Message, MessageTree, Role, Session};
-use libllm_core::worldinfo::RuntimeWorldBook;
+use adamantine_app::sessions::roll_back_provisional_group;
+use adamantine_app::{config, probes, prompt, sessions};
+use adamantine_cli::cli::CliOverrides;
+use adamantine_core::config::Config;
+use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
+use adamantine_core::session::{Message, MessageTree, Role, Session};
+use adamantine_core::worldinfo::RuntimeWorldBook;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -54,7 +54,7 @@ fn empty_session() -> Session {
         persona: None,
         scenario: None,
         characters: Vec::new(),
-        chat_mode: libllm_core::group_chat::ChatMode::default(),
+        chat_mode: adamantine_core::group_chat::ChatMode::default(),
         author_note: None,
     }
 }
@@ -98,7 +98,7 @@ fn load_tabbed_config_sections_override_precedence() {
 #[test]
 fn config_locked_by_section_tracks_sampling_overrides() {
     let overrides = CliOverrides {
-        sampling: libllm_core::sampling::SamplingOverrides {
+        sampling: adamantine_core::sampling::SamplingOverrides {
             temperature: Some(0.5),
             ..Default::default()
         },
@@ -113,7 +113,7 @@ fn config_locked_by_section_tracks_sampling_overrides() {
 #[test]
 fn apply_tabbed_config_fields_preserves_locked() {
     let dir = tempfile::tempdir().unwrap();
-    libllm_config::set_data_dir(dir.path().to_path_buf()).ok();
+    adamantine_config::set_data_dir(dir.path().to_path_buf()).ok();
     let existing = Config {
         api_url: Some("http://preserve.me/v1".to_owned()),
         ..Config::default()
@@ -165,7 +165,7 @@ fn apply_tabbed_config_fields_preserves_locked() {
         ],
     ];
     config::apply_tabbed_config_fields(&sections, existing, &overrides).unwrap();
-    let saved = libllm_config::load().unwrap();
+    let saved = adamantine_config::load().unwrap();
     assert_eq!(saved.api_url.as_deref(), Some("http://preserve.me/v1"));
 }
 
@@ -298,9 +298,9 @@ fn rollback_provisional_group_clears_session_state() {
 #[test]
 fn session_metadata_loads_without_interface_state() {
     let dir = common::temp_dir();
-    let mut db = libllm_storage::db::Database::open(&dir.path().join("data.db"), None).unwrap();
+    let mut db = adamantine_storage::db::Database::open(&dir.path().join("data.db"), None).unwrap();
     let mut card = common::simple_character("Alice", "An adventurer.");
-    card.author_note = Some(libllm_core::author_note::AuthorNote {
+    card.author_note = Some(adamantine_core::author_note::AuthorNote {
         text: "Stay in character.".to_owned(),
         depth: 4,
         at_top: false,
@@ -308,7 +308,7 @@ fn session_metadata_loads_without_interface_state() {
     db.insert_character("alice", &card).unwrap();
     db.insert_persona(
         "me",
-        &libllm_core::persona::PersonaFile {
+        &adamantine_core::persona::PersonaFile {
             name: "Player".to_owned(),
             persona: "A traveller.".to_owned(),
         },
@@ -331,7 +331,7 @@ fn session_metadata_loads_without_interface_state() {
     assert_eq!(persona.name, "Player");
     assert_eq!(persona.persona, "A traveller.");
     assert!(sessions::load_active_card_author_note(&session, Some(&db)).is_some());
-    let save_mode = libllm_core::session::SaveMode::Database {
+    let save_mode = adamantine_core::session::SaveMode::Database {
         id: "metadata".to_owned(),
     };
     let entries = sessions::refresh_sidebar(&session, &save_mode, Some(&db), &cards);
@@ -388,10 +388,10 @@ async fn startup_probes_preserve_event_order_and_wrapped_channel_backpressure() 
         })))
         .mount(&server)
         .await;
-    let client = libllm_protocol::client::ApiClient::new(
+    let client = adamantine_protocol::client::ApiClient::new(
         &server.uri(),
         false,
-        libllm_core::config::Auth::None,
+        adamantine_core::config::Auth::None,
     );
     let (token_tx, _token_rx) = tokio::sync::mpsc::channel(8);
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);

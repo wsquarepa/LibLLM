@@ -1,17 +1,17 @@
 [package]
-name = "libllm-app"
+name = "adamantine-app"
 version.workspace = true
 edition.workspace = true
 
 [lib]
-name = "libllm_app"
+name = "adamantine_app"
 
 [dependencies]
-libllm-core.workspace = true
-libllm-config.workspace = true
-libllm-storage.workspace = true
-libllm-protocol.workspace = true
-libllm-backup.workspace = true
+adamantine-core.workspace = true
+adamantine-config.workspace = true
+adamantine-storage.workspace = true
+adamantine-protocol.workspace = true
+adamantine-backup.workspace = true
 anyhow.workspace = true
 rusqlite.workspace = true
 time.workspace = true
@@ -21,8 +21,8 @@ thiserror.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-libllm-core = { workspace = true, features = ["test-support"] }
-libllm-config = { workspace = true, features = ["test-support"] }
+adamantine-core = { workspace = true, features = ["test-support"] }
+adamantine-config = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 
 [lints]

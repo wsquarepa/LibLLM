@@ -3,8 +3,8 @@
 use rusqlite::{Connection, params};
 
 use crate::error::{DbError, Result};
-use libllm_core::character::CharacterCard;
-use libllm_core::session::now_iso8601;
+use adamantine_core::character::CharacterCard;
+use adamantine_core::session::now_iso8601;
 
 /// Column tuple selected by `load_character`, in `SELECT` order. The trailing
 /// three columns are the author-note text, depth, and at-top flag.
@@ -30,13 +30,13 @@ fn author_note_columns(card: &CharacterCard) -> (Option<&str>, i64, i64) {
             note.depth as i64,
             note.at_top as i64,
         ),
-        None => (None, libllm_core::author_note::DEFAULT_DEPTH as i64, 0),
+        None => (None, adamantine_core::author_note::DEFAULT_DEPTH as i64, 0),
     }
 }
 
 pub fn insert_character(conn: &Connection, slug: &str, card: &CharacterCard) -> Result<()> {
     let alternate_greetings_count = card.alternate_greetings.len();
-    libllm_core::timed_result!(
+    adamantine_core::timed_result!(
         tracing::Level::INFO,
         "db.character.insert",
         slug = slug,
@@ -81,7 +81,7 @@ pub fn insert_character(conn: &Connection, slug: &str, card: &CharacterCard) -> 
 }
 
 pub fn load_character(conn: &Connection, slug: &str) -> Result<CharacterCard> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.character.load", slug = slug ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.character.load", slug = slug ; {
         let (
             name,
             description,
@@ -134,11 +134,11 @@ pub fn load_character(conn: &Connection, slug: &str) -> Result<CharacterCard> {
                 slug = slug,
                 raw = author_note_depth,
                 "db.character.load: author_note_depth out of range, defaulting to {}",
-                libllm_core::author_note::DEFAULT_DEPTH
+                adamantine_core::author_note::DEFAULT_DEPTH
             );
-            libllm_core::author_note::DEFAULT_DEPTH
+            adamantine_core::author_note::DEFAULT_DEPTH
         });
-        let author_note = libllm_core::author_note::AuthorNote::from_row_parts(
+        let author_note = adamantine_core::author_note::AuthorNote::from_row_parts(
             author_note_text,
             depth,
             author_note_at_top != 0,
@@ -159,7 +159,7 @@ pub fn load_character(conn: &Connection, slug: &str) -> Result<CharacterCard> {
 }
 
 pub fn list_characters(conn: &Connection) -> Result<Vec<(String, String)>> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.character.list", ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.character.list", ; {
         let entries = super::query_slug_name_pairs(
             conn,
             "SELECT slug, name FROM characters ORDER BY name",
@@ -172,7 +172,7 @@ pub fn list_characters(conn: &Connection) -> Result<Vec<(String, String)>> {
 
 pub fn update_character(conn: &Connection, slug: &str, card: &CharacterCard) -> Result<()> {
     let alternate_greetings_count = card.alternate_greetings.len();
-    libllm_core::timed_result!(
+    adamantine_core::timed_result!(
         tracing::Level::INFO,
         "db.character.update",
         slug = slug,
@@ -220,7 +220,7 @@ pub fn update_character(conn: &Connection, slug: &str, card: &CharacterCard) -> 
 }
 
 pub fn delete_character(conn: &Connection, slug: &str) -> Result<()> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.character.delete", slug = slug ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.character.delete", slug = slug ; {
         let affected = conn
             .execute("DELETE FROM characters WHERE slug = ?1", params![slug])
             .map_err(|source| DbError::Query {
@@ -240,7 +240,7 @@ mod tests {
     use rusqlite::Connection;
 
     use crate::db::migrations::run_migrations;
-    use libllm_core::character::CharacterCard;
+    use adamantine_core::character::CharacterCard;
 
     use super::*;
 
@@ -330,7 +330,7 @@ mod tests {
     fn character_author_note_round_trip_some() {
         let conn = setup_db();
         let mut card = make_card();
-        card.author_note = Some(libllm_core::author_note::AuthorNote {
+        card.author_note = Some(adamantine_core::author_note::AuthorNote {
             text: "Stay in scene.".to_owned(),
             depth: 3,
             at_top: false,
@@ -349,7 +349,7 @@ mod tests {
         insert_character(&conn, "aria", &card).unwrap();
 
         let mut updated = card.clone();
-        updated.author_note = Some(libllm_core::author_note::AuthorNote {
+        updated.author_note = Some(adamantine_core::author_note::AuthorNote {
             text: "edit later".to_owned(),
             depth: 1,
             at_top: true,

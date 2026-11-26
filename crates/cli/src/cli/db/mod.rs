@@ -1,4 +1,4 @@
-//! `libllm db` subcommand group: direct inspection and editing of the encrypted
+//! `admc db` subcommand group: direct inspection and editing of the encrypted
 //! database via the existing decryption pipeline.
 
 pub mod dump;
@@ -11,8 +11,8 @@ pub mod sql;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
+use adamantine_app::unlock::KeySet;
 use anyhow::Result;
-use libllm_app::unlock::KeySet;
 use zeroize::Zeroizing;
 
 use crate::cli::{Args, DbSubcommand};
@@ -30,7 +30,7 @@ pub fn dispatch(
     passkey: Option<Zeroizing<String>>,
     command: &DbSubcommand,
 ) -> Result<()> {
-    libllm_storage::db::suppress_sqlcipher_log();
+    adamantine_storage::db::suppress_sqlcipher_log();
     let ctx = resolve_context(args, passkey)?;
     match command {
         DbSubcommand::Sql {
@@ -45,7 +45,10 @@ pub fn dispatch(
 }
 
 fn resolve_context(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<DbContext> {
-    let data_dir = args.data.clone().unwrap_or_else(libllm_config::data_dir);
+    let data_dir = args
+        .data
+        .clone()
+        .unwrap_or_else(adamantine_config::data_dir);
     let db_path = data_dir.join("data.db");
 
     if args.no_encrypt {

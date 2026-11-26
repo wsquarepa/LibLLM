@@ -1,9 +1,9 @@
-//! `libllm db sql <query>` — one-shot SQL runner.
+//! `admc db sql <query>` — one-shot SQL runner.
 
 use std::io::{self, Write};
 
+use adamantine_storage::db::Database;
 use anyhow::{Context, Result};
-use libllm_storage::db::Database;
 
 use super::DbContext;
 use super::format::Format;

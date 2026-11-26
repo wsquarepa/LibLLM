@@ -1,8 +1,8 @@
 //! File import for characters, worldbooks, personas, and system prompts.
 
+use adamantine_core::character;
+use adamantine_storage::db::Database;
 use anyhow::{Context, Result};
-use libllm_core::character;
-use libllm_storage::db::Database;
 
 const MAX_IMPORT_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -71,7 +71,7 @@ fn detect_import_type(path: &std::path::Path, kind: Option<&str>) -> Result<Impo
                 .file_stem()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_default();
-            if libllm_core::worldinfo::parse_worldbook_json(&contents, &fallback_name).is_ok() {
+            if adamantine_core::worldinfo::parse_worldbook_json(&contents, &fallback_name).is_ok() {
                 return Ok(ImportType::Worldbook);
             }
 
@@ -107,7 +107,7 @@ fn import_single_file(
         }
     };
     let path_str = path.display().to_string();
-    libllm_core::timed_result!(
+    adamantine_core::timed_result!(
         tracing::Level::INFO,
         "import.file",
         kind = kind,
@@ -126,7 +126,7 @@ fn import_single_file(
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_default();
-                let wb = libllm_core::worldinfo::parse_worldbook_json(&contents, &fallback_name)?;
+                let wb = adamantine_core::worldinfo::parse_worldbook_json(&contents, &fallback_name)?;
                 let slug = character::slugify(&wb.name);
                 db.insert_worldbook(&slug, &wb)?;
                 Ok(format!("Imported worldbook: \"{}\" ({})", wb.name, slug))
@@ -141,7 +141,7 @@ fn import_single_file(
                         anyhow::anyhow!("{}: invalid filename for persona name", path.display())
                     })?;
                 let slug = character::slugify(&name);
-                let persona = libllm_core::persona::PersonaFile {
+                let persona = adamantine_core::persona::PersonaFile {
                     name: name.clone(),
                     persona: contents,
                 };
@@ -158,7 +158,7 @@ fn import_single_file(
                         anyhow::anyhow!("{}: invalid filename for prompt name", path.display())
                     })?;
                 let slug = character::slugify(&name);
-                let prompt = libllm_core::system_prompt::SystemPromptFile {
+                let prompt = adamantine_core::system_prompt::SystemPromptFile {
                     name: name.clone(),
                     content: contents,
                 };
@@ -187,7 +187,7 @@ pub fn handle_import_command(
     db: &Database,
 ) -> Result<()> {
     if files.is_empty() {
-        anyhow::bail!("No files specified. Usage: libllm import <file>...");
+        anyhow::bail!("No files specified. Usage: admc import <file>...");
     }
 
     tracing::info!(

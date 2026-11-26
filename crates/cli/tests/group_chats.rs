@@ -6,10 +6,10 @@ mod common;
 
 use std::process::Command;
 
+use adamantine_app::sessions;
+use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
+use adamantine_core::session::Session;
 use common::{client_bin, import_card, import_persona, temp_dir};
-use libllm_app::sessions;
-use libllm_core::group_chat::{CharacterAttachment, ChatMode};
-use libllm_core::session::Session;
 
 fn workspace_with(chars: &[(&str, &str)], persona: Option<(&str, &str)>) -> tempfile::TempDir {
     let ws = temp_dir();
@@ -69,7 +69,7 @@ fn legacy_v4_solo_session_loads_with_v5_backfill() {
     let db_path = dir.path().join("sessions.db");
 
     // Open via Database::open, which runs all migrations and creates the current schema.
-    let db = libllm_storage::db::Database::open(&db_path, None).unwrap();
+    let db = adamantine_storage::db::Database::open(&db_path, None).unwrap();
 
     // Insert a solo session using only the legacy columns. No session_characters row is
     // written — this emulates a session written by an older binary before migrations ran.

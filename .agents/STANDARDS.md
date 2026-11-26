@@ -73,14 +73,14 @@ Actual layout:
 ├── assets/
 ├── docs/               # user docs (cli, configuration, install, troubleshooting, usage), releasing, adr/, agents/
 ├── crates/
-│   ├── core/           # libllm-core
-│   ├── config/         # libllm-config
-│   ├── storage/        # libllm-storage
-│   ├── protocol/       # libllm-protocol
-│   ├── diagnostics/    # libllm-diagnostics
-│   ├── app/            # libllm-app
-│   ├── cli/            # libllm-cli (produces the `libllm` binary)
-│   └── backup/         # libllm-backup
+│   ├── core/           # adamantine-core
+│   ├── config/         # adamantine-config
+│   ├── storage/        # adamantine-storage
+│   ├── protocol/       # adamantine-protocol
+│   ├── diagnostics/    # adamantine-diagnostics
+│   ├── app/            # adamantine-app
+│   ├── cli/            # adamantine-cli (produces the `admc` binary)
+│   └── backup/         # adamantine-backup
 └── xtask/              # repository automation: ci, release
 ```
 
@@ -101,7 +101,7 @@ Member crates inherit workspace metadata and dependency versions. They declare
 only crate-specific features, targets, and dependencies.
 
 There is no `test-support` crate. Test support is a cargo *feature*
-(`test-support`) on `libllm-core` and `libllm-config`. There is no proc-macro
+(`test-support`) on `adamantine-core` and `adamantine-config`. There is no proc-macro
 crate.
 
 ## Crate Boundaries
@@ -110,33 +110,33 @@ Crate boundaries reflect architecture boundaries.
 
 Crate roles:
 
-- `libllm-core` (`crates/core`): pure domain — session tree, character,
+- `adamantine-core` (`crates/core`): pure domain — session tree, character,
   persona, world-info, presets, file-ingestion pipeline, crypto, config
   *types*. No database access, no network I/O, no async runtime, and no
   process-global state. Loading user data (character cards, presets, salts)
   from explicit `&Path` arguments is permitted; this crate is the data-model
   layer, not a no-filesystem layer. Logging/diagnostics *infrastructure*
   (subscriber setup, global state, sysinfo collection) does not belong here.
-- `libllm-storage` (`crates/storage`): SQLCipher database access, migrations,
+- `adamantine-storage` (`crates/storage`): SQLCipher database access, migrations,
   repositories, FTS search.
-- `libllm-protocol` (`crates/protocol`): llama.cpp HTTP API client, tokenizer,
+- `adamantine-protocol` (`crates/protocol`): llama.cpp HTTP API client, tokenizer,
   summarization orchestration.
-- `libllm-config` (`crates/config`): process-boundary config — data-directory
+- `adamantine-config` (`crates/config`): process-boundary config — data-directory
   resolution, `config.toml` load/save. Config types live in core; the
   functions that touch the process environment live here.
-- `libllm-diagnostics` (`crates/diagnostics`): diagnostics infrastructure —
+- `adamantine-diagnostics` (`crates/diagnostics`): diagnostics infrastructure —
   tracing-subscriber setup, the sanctioned diagnostics global state, log-file
   management, the `--timings` report, and the startup banner's sysinfo
-  collection. The `timed_result!` macro stays in `libllm-core` because core
+  collection. The `timed_result!` macro stays in `adamantine-core` because core
   itself uses it.
-- `libllm-app` (`crates/app`): headless application layer called by the CLI
+- `adamantine-app` (`crates/app`): headless application layer called by the CLI
   and future GUI. Owns prompt assembly, runtime configuration, backend probes,
   session operations, and `FileSummarizer` orchestration. No UI or terminal
   dependencies. Depends on core, config, storage, protocol, and backup.
-- `libllm-cli` (`crates/cli`): argument parsing, command dispatch, subcommands,
-  startup orchestration, exit-code mapping. Produces the `libllm` binary via an
+- `adamantine-cli` (`crates/cli`): argument parsing, command dispatch, subcommands,
+  startup orchestration, exit-code mapping. Produces the `admc` binary via an
   explicit `[[bin]]` target (the binary name differs from the package name).
-- `libllm-backup` (`crates/backup`): backup and recovery library — snapshots,
+- `adamantine-backup` (`crates/backup`): backup and recovery library — snapshots,
   diff chains, retention, rekey, its own index-format migrations (distinct
   from storage's SQL migrations).
 
@@ -150,7 +150,7 @@ cli -> diagnostics -> core
 Core never depends on an outer crate. Outer crates depend on the concrete
 library crates directly.
 
-All workspace library crates use the `libllm-` package-name prefix.
+All workspace library crates use the `adamantine-` package-name prefix.
 
 Create a new crate when a component has a distinct dependency set, needs an
 independent public API boundary, compiles or tests better in isolation, or maps
@@ -162,7 +162,7 @@ Follow Cargo target conventions:
 
 - `src/lib.rs`: library crate root.
 - `src/main.rs`: binary crate root. In this repo the only binary is
-  `crates/cli/src/main.rs`, which is a thin shim over `libllm_cli::app::run()`.
+  `crates/cli/src/main.rs`, which is a thin shim over `adamantine_cli::app::run()`.
 - `tests/*.rs`: integration test crates, per member crate.
 - `examples/*.rs`: compileable examples.
 
@@ -179,7 +179,7 @@ Module rules:
 
 - `lib.rs` contains crate-level docs and module declarations, not substantial
   implementation logic. Bare `pub mod` lists are the convention: an item's
-  full path (`libllm_core::group_chat::GroupChat`) names the module that owns
+  full path (`adamantine_core::group_chat::GroupChat`) names the module that owns
   it, which is exactly the discoverability this document optimizes for. Do not
   add re-exports to shorten paths. A re-export earns its place only when it
   hides a module that is an implementation detail of its parent.
@@ -205,7 +205,7 @@ goes.
 
 Use Rust naming conventions consistently:
 
-- Package names: `kebab-case` with the `libllm-` prefix for workspace
+- Package names: `kebab-case` with the `adamantine-` prefix for workspace
   libraries.
 - Rust crate identifiers, modules, functions, methods, and variables:
   `snake_case`.
@@ -260,7 +260,7 @@ Rules:
 - Return `Result<T, E>` for recoverable failures.
 - Use `Option<T>` only for expected absence, not for failure with lost context.
 - Library crates expose specific `thiserror` enums with `#[source]` chaining
-  and a `pub type Result<T>` alias. The binary crate (`libllm-cli`) may use
+  and a `pub type Result<T>` alias. The binary crate (`adamantine-cli`) may use
   `anyhow::Result` at the process boundary.
 - Include enough context to debug failures: operation, path or identifier,
   external request parameters where safe, status codes, and response bodies
@@ -294,16 +294,16 @@ Configuration is parsed once, validated once, and passed explicitly.
 Rules:
 
 - Represent configuration as typed structs (`Config` and friends in
-  `libllm-core::config`).
+  `adamantine-core::config`).
 - Keep raw environment variables, CLI strings, and config-file syntax at the
-  process boundary (`libllm-config` and `libllm-cli`).
+  process boundary (`adamantine-config` and `adamantine-cli`).
 - Convert raw inputs into validated domain types before they reach core logic.
 - Do not read environment variables deep inside library code.
 - Avoid global mutable state. The two sanctioned exceptions are: the
-  `OnceLock`-based data-directory override in `libllm-config`, which confines
+  `OnceLock`-based data-directory override in `adamantine-config`, which confines
   process-global path state to the process-boundary crate (see RULES.md for
   its per-process test constraints); and the `OnceLock`-based subscriber and
-  init state in `libllm-diagnostics`, which confines tracing initialization to
+  init state in `adamantine-diagnostics`, which confines tracing initialization to
   the diagnostics crate. Core must hold no process-global state.
 - Keep pure domain functions free of I/O, time, randomness, logging, and
   process state. Data-loading functions in core take explicit `&Path` inputs.
@@ -315,8 +315,8 @@ Concurrency policy belongs at orchestration boundaries.
 Rules:
 
 - The binary crate owns runtime initialization (tokio).
-- `libllm-core` has no async runtime dependency at all.
-- Spawn tasks only in orchestration code (`libllm-app`, `libllm-cli`) or in a
+- `adamantine-core` has no async runtime dependency at all.
+- Spawn tasks only in orchestration code (`adamantine-app`, `adamantine-cli`) or in a
   component explicitly responsible for background work (e.g. the
   `FileSummarizer`).
 - Pass cancellation, timeout, and shutdown signals explicitly.
@@ -341,9 +341,9 @@ Use structured diagnostics via `tracing`. Pick levels by this rubric:
 - `ERROR`: unrecoverable failures.
 
 The default filter is `info`. Users override it via `--log-filter <DIRECTIVE>`
-(requires `--debug`) or `LIBLLM_LOG` (ignored unless `--debug` is set), both
+(requires `--debug`) or `ADAMANTINE_LOG` (ignored unless `--debug` is set), both
 taking `env_logger`-style directives such as
-`info,libllm_storage::db=debug`.
+`info,adamantine_storage::db=debug`.
 
 Rules:
 
@@ -351,7 +351,7 @@ Rules:
 - The CLI writes intentional user output to stdout and diagnostics to stderr.
 - Log dynamic values as fields, not by formatting them into the message string.
 - For timed blocks, use `tracing::info_span!("name", field = value).entered()`
-  or `libllm_core::timed_result!` (which records `elapsed_ms` and
+  or `adamantine_core::timed_result!` (which records `elapsed_ms` and
   `result=ok|error` automatically) so span close feeds the `--timings` report;
   do not write elapsed fields manually.
 - The debug-log target column strips workspace-crate prefixes via
@@ -417,7 +417,7 @@ Rules:
 - Disable default features when a dependency's defaults pull in unnecessary
   runtime, TLS, OS, or serialization support (as done for `reqwest`,
   `minijinja`, `rustls`, `tracing-subscriber`).
-- A crate's dependency list is part of its architecture contract: `libllm-core`
+- A crate's dependency list is part of its architecture contract: `adamantine-core`
   must not grow dependencies that imply infrastructure concerns (runtimes,
   HTTP, database drivers, system introspection).
 - Prefer established crates with active maintenance, clear licensing, and small
@@ -440,7 +440,7 @@ Use:
   invariants.
 - Integration tests under each crate's `tests/` for public API and process
   contracts.
-- Subprocess tests (spawning the compiled `libllm` binary via
+- Subprocess tests (spawning the compiled `admc` binary via
   `common::client_bin()`) for CLI behavior: exit codes, stdout/stderr
   separation, environment handling, multi-process safety.
 - Data-driven or golden tests for parsers, formatters, migrations, importers,
@@ -467,7 +467,7 @@ Rules:
 
 - `lib.rs` explains the crate's purpose and its architectural contract.
 - Rustdoc on public items is advisory: `missing_docs` is not enabled, and
-  `libllm-core` alone has several hundred undocumented public items. Write
+  `adamantine-core` alone has several hundred undocumented public items. Write
   rustdoc for anything whose behavior is not obvious from its signature, and
   always for fallible functions (the error conditions) and for functions that
   can panic on caller input.

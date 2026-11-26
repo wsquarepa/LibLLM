@@ -1,8 +1,8 @@
-use libllm_app::writer_lock::WriterLockError;
+use adamantine_app::writer_lock::WriterLockError;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let result = libllm_cli::app::run().await;
+    let result = adamantine_cli::app::run().await;
     if let Err(error) = &result
         && matches!(
             error.downcast_ref::<WriterLockError>(),
@@ -10,7 +10,7 @@ async fn main() -> anyhow::Result<()> {
         )
     {
         eprintln!("{error}");
-        std::process::exit(libllm_cli::cli::db::exit::WRITER_LOCK);
+        std::process::exit(adamantine_cli::cli::db::exit::WRITER_LOCK);
     }
     result
 }

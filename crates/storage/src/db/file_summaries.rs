@@ -4,9 +4,9 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{DbError, Result};
-use libllm_core::session::now_iso8601;
+use adamantine_core::session::now_iso8601;
 
-pub use libllm_core::files::FileSummaryStatus;
+pub use adamantine_core::files::FileSummaryStatus;
 
 /// Row shape returned by `lookup`.
 #[derive(Debug, Clone)]

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use libllm_core::crypto::CryptoError;
+use adamantine_core::crypto::CryptoError;
 
 /// All errors produced by the backup crate.
 #[derive(Debug, thiserror::Error)]
@@ -173,7 +173,7 @@ pub enum BackupError {
     /// The backup chain is archived under a different passkey.
     #[error(
         "backup chain {target_id} is archived under passkey fingerprint {fingerprint}. \
-         Provide that passkey with --archived-passkey (or LIBLLM_ARCHIVED_PASSKEY) to restore."
+         Provide that passkey with --archived-passkey (or ADAMANTINE_ARCHIVED_PASSKEY) to restore."
     )]
     ArchivedChainKnown {
         target_id: String,
@@ -312,10 +312,10 @@ pub enum BackupError {
     #[error("wrapped DEK too large for base header: {len} bytes exceeds u16::MAX")]
     WrappedDekTooLarge { len: usize },
 
-    // ---- libllm_core::crypto forwarded errors ----
-    /// A call into `libllm_core::crypto` (salt, key derivation, atomic write) failed.
+    // ---- adamantine_core::crypto forwarded errors ----
+    /// A call into `adamantine_core::crypto` (salt, key derivation, atomic write) failed.
     #[error("{0}")]
-    LibllmCrypto(#[source] CryptoError),
+    AdamantineCrypto(#[source] CryptoError),
 
     // ---- rekey errors ----
     /// The rekey journal could not be serialized.
@@ -457,14 +457,14 @@ pub enum BackupError {
     /// Migration of encrypted index was attempted without a KEK.
     #[error(
         "cannot migrate encrypted backup index without a KEK: \
-         re-run with a passkey set (LIBLLM_PASSKEY or --passkey)"
+         re-run with a passkey set (ADAMANTINE_PASSKEY or --passkey)"
     )]
     MigrationEncryptedNoKek,
 
     /// Migration to v3 of encrypted index was attempted without a KEK.
     #[error(
         "cannot migrate encrypted backup index to v3 without a KEK: \
-         re-run with a passkey set (LIBLLM_PASSKEY or --passkey)"
+         re-run with a passkey set (ADAMANTINE_PASSKEY or --passkey)"
     )]
     MigrationV3EncryptedNoKek,
 

@@ -1,4 +1,4 @@
-//! Backup and recovery library for LibLLM database snapshots.
+//! Backup and recovery library for Adamantine Chat database snapshots.
 
 pub mod crypto;
 pub mod diff;
@@ -14,8 +14,8 @@ pub mod retention;
 pub mod snapshot;
 pub mod verify;
 
+pub use adamantine_core::config::BackupConfig;
 pub use error::BackupError;
-pub use libllm_core::config::BackupConfig;
 
 #[cfg(test)]
 mod test_support;

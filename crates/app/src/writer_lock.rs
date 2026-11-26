@@ -4,7 +4,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use libllm_core::crypto::write_atomic;
+use adamantine_core::crypto::write_atomic;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn process_exit_releases_writer_lock() {
-        const CHILD_DATA_DIR: &str = "LIBLLM_WRITER_LOCK_TEST_CHILD_DATA_DIR";
+        const CHILD_DATA_DIR: &str = "ADAMANTINE_WRITER_LOCK_TEST_CHILD_DATA_DIR";
         if let Some(data_dir) = std::env::var_os(CHILD_DATA_DIR) {
             let _guard = WriterLock::acquire(Path::new(&data_dir)).unwrap();
             std::process::exit(0);

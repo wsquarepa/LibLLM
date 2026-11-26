@@ -2,7 +2,7 @@
 
 The desktop app is coming in 4.0; the CLI remains available.
 
-Run `libllm --help` for the exact help text for your installed version.
+Run `admc --help` for the exact help text for your installed version.
 
 ## Top-Level Options
 
@@ -11,7 +11,7 @@ Run `libllm --help` for the exact help text for your installed version.
 | `-V`, `--version` | Print version and exit |
 | `-d`, `--data <PATH>` | Use a specific data directory |
 | `--continue <SESSION_ID>` | Continue a saved session by ID; requires `-m` and `-d` |
-| `--passkey <PASSKEY>` | Passkey for encrypted data; also supports `LIBLLM_PASSKEY` |
+| `--passkey <PASSKEY>` | Passkey for encrypted data; also supports `ADAMANTINE_PASSKEY` |
 | `--no-encrypt` | Use plaintext local data; requires `-d` |
 | `-m`, `--message <TEXT>` | Send one message and exit; use `-` to read stdin |
 | `-r`, `--system-prompt <TEXT>` | Override the system prompt |
@@ -20,7 +20,7 @@ Run `libllm --help` for the exact help text for your installed version.
 | `--note <TEXT>` | Override the session author's note |
 | `--note-depth <N>` | Place the author's note near the Nth message from the end; requires `--note` |
 | `--note-top` | Pin the author's note near the system prompt; requires `--note` |
-| `--api-url <URL>` | API base URL without `/completions`; also supports `LIBLLM_API_URL` |
+| `--api-url <URL>` | API base URL without `/completions`; also supports `ADAMANTINE_API_URL` |
 | `-t`, `--template <NAME>` | Instruct preset, such as `Mistral V3-Tekken`, `Llama 3 Instruct`, `ChatML`, `Phi`, `Alpaca`, or `Raw` |
 | `--temperature <N>` | Sampling temperature |
 | `--top-k <N>` | Top-K sampling |
@@ -40,15 +40,15 @@ Run `libllm --help` for the exact help text for your installed version.
 | `--debug <PATH>` | Write a debug log to a specific path |
 | `--log-filter <FILTER>` | Set the debug log filter; requires `--debug` |
 | `--timings [PATH]` | Write a timings report; defaults to `./timings.log` when no path is given |
-| `--cleanup` | Remove LibLLM temporary debug logs and exit |
+| `--cleanup` | Remove Adamantine Chat temporary debug logs and exit |
 
 Secret auth values come from environment variables so they do not appear in shell history or process listings:
 
 ```sh
-LIBLLM_AUTH_BASIC_PASSWORD=secret libllm --auth-type basic --auth-basic-username alice -m "hello"
-LIBLLM_AUTH_BEARER_TOKEN=sk-... libllm --auth-type bearer -m "hello"
-LIBLLM_AUTH_HEADER_VALUE=secret libllm --auth-type header --auth-header-name X-Api-Key -m "hello"
-LIBLLM_AUTH_QUERY_VALUE=secret libllm --auth-type query --auth-query-name api_key -m "hello"
+ADAMANTINE_AUTH_BASIC_PASSWORD=secret admc --auth-type basic --auth-basic-username alice -m "hello"
+ADAMANTINE_AUTH_BEARER_TOKEN=sk-... admc --auth-type bearer -m "hello"
+ADAMANTINE_AUTH_HEADER_VALUE=secret admc --auth-type header --auth-header-name X-Api-Key -m "hello"
+ADAMANTINE_AUTH_QUERY_VALUE=secret admc --auth-type query --auth-query-name api_key -m "hello"
 ```
 
 CLI flags override matching `config.toml` values for that run.
@@ -56,10 +56,10 @@ CLI flags override matching `config.toml` values for that run.
 ## One-Off And Persistent Messages
 
 ```sh
-libllm -m "hello"
-libllm -m - < prompt.txt
-libllm -d ./data --no-encrypt -m "save this session"
-libllm -d ./data --no-encrypt --continue <session-id> -m "continue it"
+admc -m "hello"
+admc -m - < prompt.txt
+admc -d ./data --no-encrypt -m "save this session"
+admc -d ./data --no-encrypt --continue <session-id> -m "continue it"
 ```
 
 Without `--data`, `-m` does not save the session.
@@ -69,34 +69,34 @@ Without `--data`, `-m` does not save the session.
 ### `update`
 
 ```sh
-libllm update
-libllm update stable
-libllm update preview
-libllm update feature/branch
-libllm update -y feature/branch
+admc update
+admc update stable
+admc update preview
+admc update feature/branch
+admc update -y feature/branch
 ```
 
-`libllm update` opens an interactive picker on a TTY and updates stable in non-interactive shells.
+`admc update` opens an interactive picker on a TTY and updates stable in non-interactive shells.
 
 ### `recover`
 
 ```sh
-libllm recover
-libllm recover list
-libllm recover restore <id>
-libllm recover restore --yes <id>
-libllm recover verify
-libllm recover verify --full
-libllm recover rebuild-index
+admc recover
+admc recover list
+admc recover restore <id>
+admc recover restore --yes <id>
+admc recover verify
+admc recover verify --full
+admc recover rebuild-index
 ```
 
-Use `LIBLLM_ARCHIVED_PASSKEY` or `--archived-passkey` when verifying or restoring archived encrypted backups that were created with a different passkey.
+Use `ADAMANTINE_ARCHIVED_PASSKEY` or `--archived-passkey` when verifying or restoring archived encrypted backups that were created with a different passkey.
 
 ### `edit`
 
 ```sh
-libllm edit character <name>
-libllm edit worldbook <name>
+admc edit character <name>
+admc edit worldbook <name>
 ```
 
 Opens the item in `$EDITOR`.
@@ -104,11 +104,11 @@ Opens the item in `$EDITOR`.
 ### `import`
 
 ```sh
-libllm import card.json
-libllm import card.png
-libllm import --type persona persona.txt
-libllm import --type prompt system.txt
-libllm import card.json lore.json card2.png
+admc import card.json
+admc import card.png
+admc import --type persona persona.txt
+admc import --type prompt system.txt
+admc import card.json lore.json card2.png
 ```
 
 Supported forced types are `character`, `char`, `worldbook`, `wb`, `book`, `persona`, `prompt`, and `system-prompt`.
@@ -116,10 +116,10 @@ Supported forced types are `character`, `char`, `worldbook`, `wb`, `book`, `pers
 ### `search`
 
 ```sh
-libllm search "redact pii"
-libllm search "role:user redact" --limit 50
-libllm search "\"exact phrase\"" --json
-libllm search "after:2025-12-01 before:2026-01-15" --full
+admc search "redact pii"
+admc search "role:user redact" --limit 50
+admc search "\"exact phrase\"" --json
+admc search "after:2025-12-01 before:2026-01-15" --full
 ```
 
 Options:
@@ -130,17 +130,17 @@ Options:
 
 ### `db`
 
-Use `libllm db` for direct database inspection and repair.
+Use `admc db` for direct database inspection and repair.
 
 ```sh
-libllm db sql "SELECT slug, name FROM personas;"
-libllm db sql --write "UPDATE personas SET name = 'Me' WHERE slug = 'me';"
-libllm db shell
-libllm db shell --write
-libllm db dump backup.db
-libllm db dump --yes backup.db
-libllm db import edited.db
-libllm db import --yes edited.db
+admc db sql "SELECT slug, name FROM personas;"
+admc db sql --write "UPDATE personas SET name = 'Me' WHERE slug = 'me';"
+admc db shell
+admc db shell --write
+admc db dump backup.db
+admc db dump --yes backup.db
+admc db import edited.db
+admc db import --yes edited.db
 ```
 
 `sql` and `shell` are read-only unless you pass `--write`. `dump` writes a decrypted SQLite copy. `import` replaces the live database from a plaintext SQLite file and creates a backup first.

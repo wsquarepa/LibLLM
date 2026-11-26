@@ -19,11 +19,11 @@ pub(super) fn resolve_filter(
     match (debug_opted_in, env) {
         (true, Some(e)) => ResolvedFilter {
             directive: e.to_owned(),
-            source: "LIBLLM_LOG",
+            source: "ADAMANTINE_LOG",
         },
         (false, Some(_)) => ResolvedFilter {
             directive: "info".to_owned(),
-            source: "default (LIBLLM_LOG ignored: --debug not set)",
+            source: "default (ADAMANTINE_LOG ignored: --debug not set)",
         },
         _ => ResolvedFilter {
             directive: "info".to_owned(),
@@ -47,14 +47,14 @@ mod tests {
     fn env_used_when_debug_opted_in() {
         let r = resolve_filter(None, Some("trace"), true);
         assert_eq!(r.directive, "trace");
-        assert_eq!(r.source, "LIBLLM_LOG");
+        assert_eq!(r.source, "ADAMANTINE_LOG");
     }
 
     #[test]
     fn env_ignored_without_debug() {
         let r = resolve_filter(None, Some("trace"), false);
         assert_eq!(r.directive, "info");
-        assert!(r.source.contains("LIBLLM_LOG ignored"));
+        assert!(r.source.contains("ADAMANTINE_LOG ignored"));
     }
 
     #[test]

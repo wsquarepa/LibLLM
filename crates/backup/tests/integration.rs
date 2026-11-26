@@ -10,11 +10,11 @@ use common::key_set;
 use std::path::Path;
 use std::time::Duration;
 
-use libllm_backup::BackupConfig;
-use libllm_backup::index::{self, BackupType};
-use libllm_backup::restore;
-use libllm_backup::snapshot;
-use libllm_backup::verify;
+use adamantine_backup::BackupConfig;
+use adamantine_backup::index::{self, BackupType};
+use adamantine_backup::restore;
+use adamantine_backup::snapshot;
+use adamantine_backup::verify;
 
 fn setup_db(dir: &Path) -> std::path::PathBuf {
     let db_path = dir.join("data.db");

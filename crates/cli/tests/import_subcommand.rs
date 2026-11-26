@@ -6,8 +6,8 @@ mod common;
 
 use std::process::Command;
 
+use adamantine_storage::db::Database;
 use common::client_bin;
-use libllm_storage::db::Database;
 
 #[test]
 fn import_persona_from_txt() {

@@ -14,8 +14,8 @@ use anyhow::Result;
 use install::{confirm_channel_switch, confirm_downgrade, update_stable, update_to_tag};
 use version::{is_stable_target, normalize_tag, should_warn_downgrade};
 
-pub const REPO: &str = "wsquarepa/LibLLM";
-pub const CHANNEL: &str = env!("LIBLLM_CHANNEL");
+pub const REPO: &str = "wsquarepa/Adamantine";
+pub const CHANNEL: &str = env!("ADAMANTINE_CHANNEL");
 
 pub const TARGET: &str = const {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

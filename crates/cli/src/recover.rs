@@ -3,15 +3,15 @@
 use std::io::{self, Write};
 use std::path::Path;
 
+use adamantine_app::unlock::KeySet;
 use anyhow::{Context, Result, bail};
 use clap::CommandFactory;
-use libllm_app::unlock::KeySet;
 use zeroize::Zeroizing;
 
-use libllm_backup::index::{BackupType, load_index, open_index};
-use libllm_backup::restore::restore_to_point;
-use libllm_backup::snapshot::rebuild_index;
-use libllm_backup::verify::verify_chain;
+use adamantine_backup::index::{BackupType, load_index, open_index};
+use adamantine_backup::restore::restore_to_point;
+use adamantine_backup::snapshot::rebuild_index;
+use adamantine_backup::verify::verify_chain;
 
 use crate::cli::RecoverCommand;
 use crate::time::format_relative;
@@ -127,7 +127,7 @@ fn run_interactive_menu(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
 
 fn interactive_restore(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     let index_path = data_dir.join("backups").join("index.json");
-    let backup_key = libllm_backup::crypto::resolve_backup_key(keys);
+    let backup_key = adamantine_backup::crypto::resolve_backup_key(keys);
     let index = open_index(&index_path, backup_key)?;
 
     if index.entries.is_empty() {
@@ -136,7 +136,7 @@ fn interactive_restore(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     }
 
     let now = chrono::Utc::now();
-    let current_fp = backup_key.map(libllm_backup::crypto::compute_kek_fingerprint);
+    let current_fp = backup_key.map(adamantine_backup::crypto::compute_kek_fingerprint);
 
     let display_order: Vec<usize> = (0..index.entries.len()).rev().collect();
     let rows: Vec<String> = display_order
@@ -145,8 +145,8 @@ fn interactive_restore(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
             let entry = &index.entries[i];
             let time_col = format_relative(now, entry.created_at);
             let type_col = match entry.entry_type {
-                libllm_backup::index::BackupType::Base => "Base",
-                libllm_backup::index::BackupType::Diff => "Diff",
+                adamantine_backup::index::BackupType::Base => "Base",
+                adamantine_backup::index::BackupType::Diff => "Diff",
             };
             let size_col = format!("{:>8}", format_size(entry.plaintext_size));
             let status_col = if backup_key.is_none() {
@@ -215,7 +215,7 @@ fn interactive_restore(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
         _ => None,
     };
     let entry_type_str = entry.entry_type.to_string();
-    libllm_core::timed_result!(
+    adamantine_core::timed_result!(
         tracing::Level::INFO,
         "recover.restore",
         id = entry.id.as_str(),
@@ -232,10 +232,10 @@ fn interactive_restore(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
 }
 
 fn chain_root_for<'a>(
-    index: &'a libllm_backup::index::BackupIndex,
-    entry: &'a libllm_backup::index::BackupEntry,
-) -> &'a libllm_backup::index::BackupEntry {
-    if entry.entry_type == libllm_backup::index::BackupType::Base {
+    index: &'a adamantine_backup::index::BackupIndex,
+    entry: &'a adamantine_backup::index::BackupEntry,
+) -> &'a adamantine_backup::index::BackupEntry {
+    if entry.entry_type == adamantine_backup::index::BackupType::Base {
         return entry;
     }
     entry
@@ -256,24 +256,28 @@ enum FingerprintStatus<'a> {
 /// they match, `Archived` with the recorded fingerprint when they differ, `ArchivedUnknown`
 /// when the root carries no usable fingerprint, and `Unencrypted` when it carries none at all.
 fn fingerprint_status<'a>(
-    root: &'a libllm_backup::index::BackupEntry,
+    root: &'a adamantine_backup::index::BackupEntry,
     current_fp: Option<&str>,
 ) -> FingerprintStatus<'a> {
     match &root.kek_fingerprint {
-        Some(libllm_backup::index::FingerprintField::Known(fp))
+        Some(adamantine_backup::index::FingerprintField::Known(fp))
             if Some(fp.as_str()) == current_fp =>
         {
             FingerprintStatus::Current
         }
-        Some(libllm_backup::index::FingerprintField::Known(fp)) => FingerprintStatus::Archived(fp),
-        Some(libllm_backup::index::FingerprintField::Unknown) => FingerprintStatus::ArchivedUnknown,
+        Some(adamantine_backup::index::FingerprintField::Known(fp)) => {
+            FingerprintStatus::Archived(fp)
+        }
+        Some(adamantine_backup::index::FingerprintField::Unknown) => {
+            FingerprintStatus::ArchivedUnknown
+        }
         None => FingerprintStatus::Unencrypted,
     }
 }
 
 fn cmd_list(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     let index_path = data_dir.join("backups").join("index.json");
-    let kek = libllm_backup::crypto::resolve_backup_key(keys);
+    let kek = adamantine_backup::crypto::resolve_backup_key(keys);
     let index = open_index(&index_path, kek)?;
     tracing::info!(
         result = "ok",
@@ -286,7 +290,7 @@ fn cmd_list(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
         return Ok(());
     }
 
-    let current_fp = kek.map(libllm_backup::crypto::compute_kek_fingerprint);
+    let current_fp = kek.map(adamantine_backup::crypto::compute_kek_fingerprint);
 
     println!(
         "{:<20} {:<6} {:<12} {:<12} {:<10} {:<26} Status",
@@ -329,7 +333,7 @@ fn cmd_verify(
         drop(archived_passkey);
         None
     };
-    let result = libllm_core::timed_result!(
+    let result = adamantine_core::timed_result!(
         tracing::Level::INFO,
         "recover.verify",
         full = full ;
@@ -368,14 +372,14 @@ fn cmd_restore(
     archived_passkey: Option<Zeroizing<String>>,
 ) -> Result<()> {
     let index_path = data_dir.join("backups").join("index.json");
-    let kek = libllm_backup::crypto::resolve_backup_key(keys);
+    let kek = adamantine_backup::crypto::resolve_backup_key(keys);
     let index = open_index(&index_path, kek)?;
 
     let entry = index
         .find_entry(id)
         .with_context(|| format!("backup id not found: {id}"))?;
 
-    let current_fp = kek.map(libllm_backup::crypto::compute_kek_fingerprint);
+    let current_fp = kek.map(adamantine_backup::crypto::compute_kek_fingerprint);
     let root = chain_root_for(&index, entry);
     let status = match fingerprint_status(root, current_fp.as_deref()) {
         FingerprintStatus::Current => "current".to_string(),
@@ -425,7 +429,7 @@ fn cmd_restore(
         }
     };
     let entry_type_str = entry.entry_type.to_string();
-    libllm_core::timed_result!(
+    adamantine_core::timed_result!(
         tracing::Level::INFO,
         "recover.restore",
         id = id,
@@ -440,14 +444,14 @@ fn cmd_restore(
 }
 
 fn cmd_rebuild_index(data_dir: &Path, keys: Option<&KeySet>, interactive: bool) -> Result<()> {
-    libllm_core::timed_result!(tracing::Level::INFO, "recover.rebuild_index", ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "recover.rebuild_index", ; {
         let backups_dir = data_dir.join("backups");
 
         if !backups_dir.exists() {
             bail!("backups directory does not exist: {}", backups_dir.display());
         }
 
-        let (rebuilt, warnings) = libllm_core::timed_result!(
+        let (rebuilt, warnings) = adamantine_core::timed_result!(
             tracing::Level::INFO,
             "recover.resolve_backup_index",
             has_passkey = keys.is_some() ;
@@ -455,7 +459,7 @@ fn cmd_rebuild_index(data_dir: &Path, keys: Option<&KeySet>, interactive: bool) 
         )?;
 
         for warning in &warnings {
-            let safe = libllm_core::text::strip_terminal_controls(warning);
+            let safe = adamantine_core::text::strip_terminal_controls(warning);
             eprintln!("Warning: {safe}");
         }
 
@@ -522,7 +526,7 @@ fn cmd_rebuild_index(data_dir: &Path, keys: Option<&KeySet>, interactive: bool) 
                 }
             }
         }
-        libllm_backup::index::save_index(&index_path, &rebuilt)?;
+        adamantine_backup::index::save_index(&index_path, &rebuilt)?;
 
         println!("Rebuilt index with {} entry/entries.", rebuilt.entries.len());
         Ok(())
@@ -530,8 +534,8 @@ fn cmd_rebuild_index(data_dir: &Path, keys: Option<&KeySet>, interactive: bool) 
 }
 
 fn needs_archived_keys(data_dir: &Path, keys: Option<&KeySet>) -> Result<bool> {
-    let kek = libllm_backup::crypto::resolve_backup_key(keys);
-    let current_fp = kek.map(libllm_backup::crypto::compute_kek_fingerprint);
+    let kek = adamantine_backup::crypto::resolve_backup_key(keys);
+    let current_fp = kek.map(adamantine_backup::crypto::compute_kek_fingerprint);
     let index = open_index(&data_dir.join("backups/index.json"), kek)?;
     Ok(index.entries.iter().any(|entry| {
         matches!(

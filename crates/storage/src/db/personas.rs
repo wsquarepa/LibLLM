@@ -3,11 +3,11 @@
 use rusqlite::{Connection, params};
 
 use crate::error::{DbError, Result};
-use libllm_core::persona::PersonaFile;
-use libllm_core::session::now_iso8601;
+use adamantine_core::persona::PersonaFile;
+use adamantine_core::session::now_iso8601;
 
 pub fn insert_persona(conn: &Connection, slug: &str, persona: &PersonaFile) -> Result<()> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.persona.insert", slug = slug ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.insert", slug = slug ; {
         let now = now_iso8601();
         conn.execute(
             "INSERT INTO personas (slug, name, persona, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -22,7 +22,7 @@ pub fn insert_persona(conn: &Connection, slug: &str, persona: &PersonaFile) -> R
 }
 
 pub fn load_persona(conn: &Connection, slug: &str) -> Result<PersonaFile> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.persona.load", slug = slug ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.load", slug = slug ; {
         conn.query_row(
             "SELECT name, persona FROM personas WHERE slug = ?1",
             params![slug],
@@ -40,7 +40,7 @@ pub fn load_persona(conn: &Connection, slug: &str) -> Result<PersonaFile> {
 }
 
 pub fn list_personas(conn: &Connection) -> Result<Vec<(String, String)>> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.persona.list", ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.list", ; {
         let entries = super::query_slug_name_pairs(
             conn,
             "SELECT slug, name FROM personas ORDER BY name",
@@ -52,7 +52,7 @@ pub fn list_personas(conn: &Connection) -> Result<Vec<(String, String)>> {
 }
 
 pub fn update_persona(conn: &Connection, slug: &str, persona: &PersonaFile) -> Result<()> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.persona.update", slug = slug ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.update", slug = slug ; {
         let now = now_iso8601();
         let affected = conn
             .execute(
@@ -72,7 +72,7 @@ pub fn update_persona(conn: &Connection, slug: &str, persona: &PersonaFile) -> R
 }
 
 pub fn delete_persona(conn: &Connection, slug: &str) -> Result<()> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.persona.delete", slug = slug ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.delete", slug = slug ; {
         let affected = conn
             .execute("DELETE FROM personas WHERE slug = ?1", params![slug])
             .map_err(|source| DbError::Query {
@@ -92,7 +92,7 @@ mod tests {
     use rusqlite::Connection;
 
     use crate::db::migrations::run_migrations;
-    use libllm_core::persona::PersonaFile;
+    use adamantine_core::persona::PersonaFile;
 
     use super::*;
 

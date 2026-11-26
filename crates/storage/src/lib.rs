@@ -1,4 +1,4 @@
-//! Database persistence layer for LibLLM: schema, migrations, and repositories.
+//! Database persistence layer for Adamantine Chat: schema, migrations, and repositories.
 
 pub mod db;
 pub mod error;

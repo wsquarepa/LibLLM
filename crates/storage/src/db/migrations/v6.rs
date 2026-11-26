@@ -97,7 +97,7 @@ pub(super) fn ensure_author_note_columns(conn: &Connection) -> Result<()> {
 }
 
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.migrate", phase = "v6" ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.migrate", phase = "v6" ; {
         ensure_author_note_columns(conn)
     })
 }

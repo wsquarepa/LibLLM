@@ -42,7 +42,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.migrate", ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.migrate", ; {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_version (
                 version INTEGER NOT NULL

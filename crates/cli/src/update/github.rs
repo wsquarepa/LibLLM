@@ -108,7 +108,7 @@ fn github_token() -> Option<String> {
 }
 
 pub fn build_client() -> Result<reqwest::Client> {
-    libllm_protocol::crypto_provider::install_default_crypto_provider();
+    adamantine_protocol::crypto_provider::install_default_crypto_provider();
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
         reqwest::header::ACCEPT,
@@ -116,7 +116,7 @@ pub fn build_client() -> Result<reqwest::Client> {
     );
     headers.insert(
         reqwest::header::USER_AGENT,
-        reqwest::header::HeaderValue::from_static("libllm-updater"),
+        reqwest::header::HeaderValue::from_static("admc-updater"),
     );
 
     if let Some(token) = github_token() {

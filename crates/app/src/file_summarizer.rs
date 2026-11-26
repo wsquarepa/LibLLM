@@ -2,7 +2,7 @@
 //!
 //! Drives scheduling, persistence, and ready-event broadcasting for the
 //! file-summary cache feature. Pure types and lookup traits live in
-//! `libllm_core::files`; this module owns only the stateful orchestrator that
+//! `adamantine_core::files`; this module owns only the stateful orchestrator that
 //! depends on both the database and the HTTP client.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -13,12 +13,12 @@ use anyhow::{Context as _, Result};
 use rusqlite::Connection;
 use tokio::sync::mpsc;
 
-use libllm_core::files::{
+use adamantine_core::files::{
     FileSummary, FileSummaryStatus, FileToSummarize, ReadyEvent, SessionScopedLookup,
 };
-use libllm_core::sampling::SamplingParams;
-use libllm_protocol::client::ApiClient;
-use libllm_storage::db::file_summaries;
+use adamantine_core::sampling::SamplingParams;
+use adamantine_protocol::client::ApiClient;
+use adamantine_storage::db::file_summaries;
 
 const SUMMARY_STOP_TOKENS: &[&str] = &["\nUser:", "\nAssistant:", "\nSystem:"];
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -403,10 +403,10 @@ async fn run_summary_task(
 }
 
 fn build_summarize_client(
-    config: &libllm_core::config::Config,
-    cli_overrides: &libllm_core::config::CliOverrides,
+    config: &adamantine_core::config::Config,
+    cli_overrides: &adamantine_core::config::CliOverrides,
 ) -> ApiClient {
-    let auth = libllm_core::config::resolve_auth(config, &cli_overrides.auth_overrides());
+    let auth = adamantine_core::config::resolve_auth(config, &cli_overrides.auth_overrides());
     let url = summarize_api_url(config, cli_overrides);
     ApiClient::new(
         &url,
@@ -416,8 +416,8 @@ fn build_summarize_client(
 }
 
 pub fn summarize_api_url(
-    config: &libllm_core::config::Config,
-    cli_overrides: &libllm_core::config::CliOverrides,
+    config: &adamantine_core::config::Config,
+    cli_overrides: &adamantine_core::config::CliOverrides,
 ) -> String {
     cli_overrides
         .api_url
@@ -428,10 +428,10 @@ pub fn summarize_api_url(
 
 pub fn build_file_summarizer(
     db_path: &std::path::Path,
-    key: Option<&std::sync::Arc<libllm_core::crypto::DerivedKey>>,
-    config: &libllm_core::config::Config,
-    cli_overrides: &libllm_core::config::CliOverrides,
-    ready_tx: tokio::sync::mpsc::UnboundedSender<libllm_core::files::ReadyEvent>,
+    key: Option<&std::sync::Arc<adamantine_core::crypto::DerivedKey>>,
+    config: &adamantine_core::config::Config,
+    cli_overrides: &adamantine_core::config::CliOverrides,
+    ready_tx: tokio::sync::mpsc::UnboundedSender<adamantine_core::files::ReadyEvent>,
 ) -> anyhow::Result<std::sync::Arc<FileSummarizer>> {
     let conn = {
         let _span = tracing::info_span!(
@@ -465,8 +465,8 @@ pub fn build_file_summarizer(
 /// Rebuilds a summarizer on its existing connection with current settings and a fresh shutdown latch.
 pub fn reload_file_summarizer(
     existing: &FileSummarizer,
-    config: &libllm_core::config::Config,
-    cli_overrides: &libllm_core::config::CliOverrides,
+    config: &adamantine_core::config::Config,
+    cli_overrides: &adamantine_core::config::CliOverrides,
 ) -> std::sync::Arc<FileSummarizer> {
     std::sync::Arc::new(FileSummarizer::new(
         existing.conn_clone_for_reload(),
@@ -480,7 +480,7 @@ pub fn reload_file_summarizer(
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use libllm_core::files::{FileSummaryStatus, FileToSummarize};
+    use adamantine_core::files::{FileSummaryStatus, FileToSummarize};
     use rusqlite::Connection;
     use tokio::sync::mpsc;
 
@@ -489,7 +489,7 @@ mod tests {
     fn summarizer_conn() -> Arc<Mutex<Connection>> {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        libllm_storage::db::migrations::run_migrations(&conn).unwrap();
+        adamantine_storage::db::migrations::run_migrations(&conn).unwrap();
         conn.execute(
             "INSERT INTO sessions (id, created_at, updated_at) VALUES ('s1', 'now', 'now')",
             [],
@@ -504,10 +504,10 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let summarizer = FileSummarizer::new(
             Arc::clone(&conn),
-            libllm_protocol::client::ApiClient::new(
+            adamantine_protocol::client::ApiClient::new(
                 "http://127.0.0.1:1",
                 true,
-                libllm_core::config::Auth::None,
+                adamantine_core::config::Auth::None,
             ),
             "summarize this".to_owned(),
             tx,
@@ -534,10 +534,10 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let summarizer = FileSummarizer::new(
             Arc::clone(&conn),
-            libllm_protocol::client::ApiClient::new(
+            adamantine_protocol::client::ApiClient::new(
                 "http://127.0.0.1:1",
                 true,
-                libllm_core::config::Auth::None,
+                adamantine_core::config::Auth::None,
             ),
             "summarize this".to_owned(),
             tx,
@@ -560,10 +560,10 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let summarizer = FileSummarizer::new(
             Arc::clone(&conn),
-            libllm_protocol::client::ApiClient::new(
+            adamantine_protocol::client::ApiClient::new(
                 "http://127.0.0.1:1",
                 true,
-                libllm_core::config::Auth::None,
+                adamantine_core::config::Auth::None,
             ),
             "summarize this".to_owned(),
             tx,
@@ -577,10 +577,10 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut summarizer = FileSummarizer::new(
             Arc::clone(&conn),
-            libllm_protocol::client::ApiClient::new(
+            adamantine_protocol::client::ApiClient::new(
                 "http://127.0.0.1:1",
                 true,
-                libllm_core::config::Auth::None,
+                adamantine_core::config::Auth::None,
             ),
             "summarize this".to_owned(),
             tx,
@@ -597,7 +597,7 @@ mod tests {
             .ensure_ready("s1", std::slice::from_ref(&file))
             .await
             .unwrap();
-        let row = libllm_storage::db::file_summaries::lookup(&conn.lock().unwrap(), "s1", "h1")
+        let row = adamantine_storage::db::file_summaries::lookup(&conn.lock().unwrap(), "s1", "h1")
             .unwrap()
             .unwrap();
         assert_ne!(row.status, FileSummaryStatus::Pending);
@@ -609,18 +609,19 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let summarizer = FileSummarizer::new(
             Arc::clone(&conn),
-            libllm_protocol::client::ApiClient::new(
+            adamantine_protocol::client::ApiClient::new(
                 "http://127.0.0.1:1",
                 true,
-                libllm_core::config::Auth::None,
+                adamantine_core::config::Auth::None,
             ),
             "summarize this".to_owned(),
             tx,
         );
         {
             let guard = conn.lock().unwrap();
-            libllm_storage::db::file_summaries::insert_pending(&guard, "s1", "h1", "a.md").unwrap();
-            libllm_storage::db::file_summaries::set_done(&guard, "s1", "h1", "cached").unwrap();
+            adamantine_storage::db::file_summaries::insert_pending(&guard, "s1", "h1", "a.md")
+                .unwrap();
+            adamantine_storage::db::file_summaries::set_done(&guard, "s1", "h1", "cached").unwrap();
         }
 
         let file = FileToSummarize {

@@ -1,9 +1,9 @@
-//! Pure domain layer for LibLLM: conversation/session types, characters,
+//! Pure domain layer for Adamantine Chat: conversation/session types, characters,
 //! personas, world info, presets, the file-ingestion pipeline, crypto, and
 //! configuration types. This crate performs no database access, no network
 //! I/O, has no async runtime, and holds no process-global state. Data-loading
-//! functions take explicit `&Path` inputs; outer crates (`libllm-storage`,
-//! `libllm-protocol`, `libllm-config`, `libllm-diagnostics`) build
+//! functions take explicit `&Path` inputs; outer crates (`adamantine-storage`,
+//! `adamantine-protocol`, `adamantine-config`, `adamantine-diagnostics`) build
 //! infrastructure concerns on top of it.
 
 // Conversation domain

@@ -77,7 +77,7 @@ fn ci() -> Result<(), String> {
     Ok(())
 }
 
-/// `<tempdir>/libllm-ci-YYYYMMDD-HHMMSSmmm-<6 hex>.log`. The millisecond timestamp plus
+/// `<tempdir>/adamantine-ci-YYYYMMDD-HHMMSSmmm-<6 hex>.log`. The millisecond timestamp plus
 /// a random suffix keeps every run's log distinct, so repeated or concurrent runs never
 /// clobber each other.
 fn ci_log_path() -> PathBuf {
@@ -88,7 +88,7 @@ fn ci_log_path() -> PathBuf {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let stamp = Utc::now().format("%Y%m%d-%H%M%S%3f");
-    env::temp_dir().join(format!("libllm-ci-{stamp}-{suffix}.log"))
+    env::temp_dir().join(format!("adamantine-ci-{stamp}-{suffix}.log"))
 }
 
 /// Creates the CI log at `path` exclusively (`O_CREAT|O_EXCL`) with owner-only mode
@@ -264,9 +264,9 @@ mod tests {
         assert!(path.starts_with(std::env::temp_dir()));
         let name = path.file_name().unwrap().to_str().unwrap();
         let stem = name
-            .strip_prefix("libllm-ci-")
+            .strip_prefix("adamantine-ci-")
             .and_then(|rest| rest.strip_suffix(".log"))
-            .expect("filename has the `libllm-ci-<date>-<time>-<rand>.log` shape");
+            .expect("filename has the `adamantine-ci-<date>-<time>-<rand>.log` shape");
         let parts: Vec<&str> = stem.split('-').collect();
         assert_eq!(parts.len(), 3, "expected date-time-suffix, got {stem}");
         assert_eq!(parts[0].len(), 8, "YYYYMMDD");

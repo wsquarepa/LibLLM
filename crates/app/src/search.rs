@@ -1,8 +1,8 @@
 //! Loading sessions and selecting message branches from persisted search hits.
 
-use libllm_core::session::{MessageTree, NodeId, Session};
-use libllm_storage::db::Database;
-use libllm_storage::search::SearchHit;
+use adamantine_core::session::{MessageTree, NodeId, Session};
+use adamantine_storage::db::Database;
+use adamantine_storage::search::SearchHit;
 
 #[derive(Debug)]
 pub enum JumpError {
@@ -65,7 +65,7 @@ fn find_node_for_message(tree: &MessageTree, message_id: i64) -> Option<NodeId> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libllm_core::session::{Message, Role};
+    use adamantine_core::session::{Message, Role};
 
     #[test]
     fn find_node_for_existing_message_id() {

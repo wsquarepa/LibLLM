@@ -1,4 +1,4 @@
-//! LibLLM client binary: headless chat and CLI subcommands.
+//! Adamantine Chat client binary: headless chat and CLI subcommands.
 
 pub mod app;
 pub mod cli;

@@ -8,8 +8,8 @@ use std::io::Write as _;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+use adamantine_cli::cli::{Args, Command};
 use clap::Parser;
-use libllm_cli::cli::{Args, Command};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -30,7 +30,7 @@ fn cli_without_action_prints_help_and_exits_zero() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).expect("help is UTF-8");
-    assert!(stdout.contains("Usage: libllm"), "stdout: {stdout}");
+    assert!(stdout.contains("Usage: admc"), "stdout: {stdout}");
     assert!(stdout.contains("Commands:"), "stdout: {stdout}");
     assert!(
         output.stderr.is_empty(),
@@ -42,7 +42,7 @@ fn cli_without_action_prints_help_and_exits_zero() {
 
 #[test]
 fn parse_removed_no_summarize_flag_errors() {
-    let error = Args::try_parse_from(["libllm", "--no-summarize"])
+    let error = Args::try_parse_from(["admc", "--no-summarize"])
         .err()
         .expect("removed flag must be rejected");
     assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
@@ -50,7 +50,7 @@ fn parse_removed_no_summarize_flag_errors() {
 
 #[test]
 fn parse_sampling_overrides() {
-    let args = Args::try_parse_from(["libllm", "--temperature", "0.5", "--top-k", "10"]).unwrap();
+    let args = Args::try_parse_from(["admc", "--temperature", "0.5", "--top-k", "10"]).unwrap();
     let overrides = args.sampling_overrides();
     assert_eq!(overrides.temperature, Some(0.5));
     assert_eq!(overrides.top_k, Some(10));
@@ -58,20 +58,20 @@ fn parse_sampling_overrides() {
 
 #[test]
 fn parse_cli_overrides_api_url() {
-    let args = Args::try_parse_from(["libllm", "--api-url", "http://example.com/v1"]).unwrap();
+    let args = Args::try_parse_from(["admc", "--api-url", "http://example.com/v1"]).unwrap();
     let overrides = args.cli_overrides();
     assert_eq!(overrides.api_url, Some("http://example.com/v1".to_string()));
 }
 
 #[test]
 fn parse_tls_skip_verify() {
-    let args = Args::try_parse_from(["libllm", "--tls-skip-verify"]).unwrap();
+    let args = Args::try_parse_from(["admc", "--tls-skip-verify"]).unwrap();
     assert!(args.tls_skip_verify);
 }
 
 #[test]
 fn parse_edit_subcommand() {
-    let args = Args::try_parse_from(["libllm", "edit", "character", "my_char"]).unwrap();
+    let args = Args::try_parse_from(["admc", "edit", "character", "my_char"]).unwrap();
     match args.command {
         Some(Command::Edit { kind, name }) => {
             assert_eq!(kind, "character");
@@ -83,7 +83,7 @@ fn parse_edit_subcommand() {
 
 #[test]
 fn parse_import_with_type() {
-    let args = Args::try_parse_from(["libllm", "import", "-t", "persona", "note.txt"]).unwrap();
+    let args = Args::try_parse_from(["admc", "import", "-t", "persona", "note.txt"]).unwrap();
     match args.command {
         Some(Command::Import { kind, .. }) => {
             assert_eq!(kind, Some("persona".to_string()));
@@ -94,13 +94,13 @@ fn parse_import_with_type() {
 
 #[test]
 fn parse_persona_without_character_errors() {
-    let result = Args::try_parse_from(["libllm", "-p", "bar"]);
+    let result = Args::try_parse_from(["admc", "-p", "bar"]);
     assert!(result.is_err(), "-p without -c should be rejected");
 }
 
 #[test]
 fn parse_no_encrypt_without_data_errors() {
-    let result = Args::try_parse_from(["libllm", "--no-encrypt"]);
+    let result = Args::try_parse_from(["admc", "--no-encrypt"]);
     assert!(
         result.is_err(),
         "--no-encrypt without -d should be rejected"
@@ -109,25 +109,25 @@ fn parse_no_encrypt_without_data_errors() {
 
 #[test]
 fn parse_passkey_without_data_errors() {
-    let result = Args::try_parse_from(["libllm", "--passkey", "secret"]);
+    let result = Args::try_parse_from(["admc", "--passkey", "secret"]);
     assert!(result.is_err(), "--passkey without -d should be rejected");
 }
 
 #[test]
 fn parse_continue_without_data_errors() {
-    let result = Args::try_parse_from(["libllm", "--continue", "uuid"]);
+    let result = Args::try_parse_from(["admc", "--continue", "uuid"]);
     assert!(result.is_err(), "--continue without -d should be rejected");
 }
 
 #[test]
 fn parse_continue_without_message_errors() {
-    let result = Args::try_parse_from(["libllm", "-d", "./data", "--continue", "uuid"]);
+    let result = Args::try_parse_from(["admc", "-d", "./data", "--continue", "uuid"]);
     assert!(result.is_err(), "--continue without -m should be rejected");
 }
 
 #[test]
 fn parse_update_without_branch() {
-    let args = Args::try_parse_from(["libllm", "update"]).unwrap();
+    let args = Args::try_parse_from(["admc", "update"]).unwrap();
     match args.command {
         Some(Command::Update { branch, yes }) => {
             assert!(branch.is_none());
@@ -139,7 +139,7 @@ fn parse_update_without_branch() {
 
 #[test]
 fn parse_update_with_branch() {
-    let args = Args::try_parse_from(["libllm", "update", "feat/foo"]).unwrap();
+    let args = Args::try_parse_from(["admc", "update", "feat/foo"]).unwrap();
     match args.command {
         Some(Command::Update { branch, .. }) => assert_eq!(branch.as_deref(), Some("feat/foo")),
         _ => panic!("expected Command::Update"),
@@ -148,7 +148,7 @@ fn parse_update_with_branch() {
 
 #[test]
 fn cli_overrides_persona_is_slugified() {
-    let args = Args::try_parse_from(["libllm", "-c", "Example", "-p", "Alice Cooper"]).unwrap();
+    let args = Args::try_parse_from(["admc", "-c", "Example", "-p", "Alice Cooper"]).unwrap();
     let overrides = args.cli_overrides();
     assert_eq!(
         overrides.persona.as_deref(),
@@ -160,13 +160,13 @@ fn cli_overrides_persona_is_slugified() {
 #[test]
 fn parse_auth_type_accepts_all_variants() {
     for (flag, expected) in [
-        ("none", libllm_cli::cli::AuthKindArg::None),
-        ("basic", libllm_cli::cli::AuthKindArg::Basic),
-        ("bearer", libllm_cli::cli::AuthKindArg::Bearer),
-        ("header", libllm_cli::cli::AuthKindArg::Header),
-        ("query", libllm_cli::cli::AuthKindArg::Query),
+        ("none", adamantine_cli::cli::AuthKindArg::None),
+        ("basic", adamantine_cli::cli::AuthKindArg::Basic),
+        ("bearer", adamantine_cli::cli::AuthKindArg::Bearer),
+        ("header", adamantine_cli::cli::AuthKindArg::Header),
+        ("query", adamantine_cli::cli::AuthKindArg::Query),
     ] {
-        let args = Args::try_parse_from(["libllm", "--auth-type", flag]).unwrap();
+        let args = Args::try_parse_from(["admc", "--auth-type", flag]).unwrap();
         assert_eq!(args.auth_type, Some(expected));
     }
 }
@@ -174,7 +174,7 @@ fn parse_auth_type_accepts_all_variants() {
 #[test]
 fn parse_auth_non_secret_flags_populate_cli_overrides() {
     let args = Args::try_parse_from([
-        "libllm",
+        "admc",
         "--auth-type",
         "header",
         "--auth-basic-username",
@@ -188,7 +188,7 @@ fn parse_auth_non_secret_flags_populate_cli_overrides() {
     let overrides = args.cli_overrides();
     assert_eq!(
         overrides.auth_type,
-        Some(libllm_core::config::AuthKind::Header)
+        Some(adamantine_core::config::AuthKind::Header)
     );
     assert_eq!(overrides.auth_basic_username.as_deref(), Some("alice"));
     assert_eq!(overrides.auth_header_name.as_deref(), Some("X-Api-Key"));
@@ -541,7 +541,7 @@ fn cli_dash_m_still_reads_stdin_as_prompt_with_no_attachment() {
 
 #[test]
 fn note_flag_round_trips_into_overrides() {
-    let args = Args::try_parse_from(["libllm", "--note", "stay terse"]).unwrap();
+    let args = Args::try_parse_from(["admc", "--note", "stay terse"]).unwrap();
     let overrides = args.cli_overrides();
     assert_eq!(overrides.author_note.as_deref(), Some("stay terse"));
     assert_eq!(overrides.author_note_depth, None);
@@ -550,27 +550,27 @@ fn note_flag_round_trips_into_overrides() {
 
 #[test]
 fn note_depth_flag_round_trips_into_overrides() {
-    let args = Args::try_parse_from(["libllm", "--note", "x", "--note-depth", "6"]).unwrap();
+    let args = Args::try_parse_from(["admc", "--note", "x", "--note-depth", "6"]).unwrap();
     let overrides = args.cli_overrides();
     assert_eq!(overrides.author_note_depth, Some(6));
 }
 
 #[test]
 fn note_top_flag_round_trips_into_overrides() {
-    let args = Args::try_parse_from(["libllm", "--note", "x", "--note-top"]).unwrap();
+    let args = Args::try_parse_from(["admc", "--note", "x", "--note-top"]).unwrap();
     let overrides = args.cli_overrides();
     assert_eq!(overrides.author_note_at_top, Some(true));
 }
 
 #[test]
 fn note_depth_without_note_rejected() {
-    let result = Args::try_parse_from(["libllm", "--note-depth", "3"]);
+    let result = Args::try_parse_from(["admc", "--note-depth", "3"]);
     assert!(result.is_err(), "--note-depth requires --note");
 }
 
 #[test]
 fn note_top_without_note_rejected() {
-    let result = Args::try_parse_from(["libllm", "--note-top"]);
+    let result = Args::try_parse_from(["admc", "--note-top"]);
     assert!(result.is_err(), "--note-top requires --note");
 }
 
@@ -582,8 +582,8 @@ fn debug_log_redacts_current_and_archived_passkeys() {
         let log = dir.path().join("debug.log");
         let mut command = std::process::Command::new(common::client_bin());
         command
-            .env_remove("LIBLLM_PASSKEY")
-            .env_remove("LIBLLM_ARCHIVED_PASSKEY");
+            .env_remove("ADAMANTINE_PASSKEY")
+            .env_remove("ADAMANTINE_ARCHIVED_PASSKEY");
         command
             .arg("--data")
             .arg(&data_dir)
@@ -623,7 +623,7 @@ fn debug_log_redacts_current_and_archived_passkeys() {
 #[test]
 fn legacy_migration_passkey_is_only_in_child_environment() {
     let sandbox = tempfile::tempdir().unwrap();
-    let executable = sandbox.path().join("libllm");
+    let executable = sandbox.path().join("admc");
     std::fs::copy(common::client_bin(), &executable).unwrap();
     let migrate = sandbox.path().join("migrate");
     std::fs::write(
@@ -640,7 +640,11 @@ exit 7
     std::fs::create_dir_all(data_dir.join("sessions")).unwrap();
     std::fs::write(data_dir.join("sessions/session.json"), "{}").unwrap();
     std::fs::write(data_dir.join("config.toml"), "").unwrap();
-    std::fs::write(data_dir.join(".salt"), [1; libllm_core::crypto::SALT_LEN]).unwrap();
+    std::fs::write(
+        data_dir.join(".salt"),
+        [1; adamantine_core::crypto::SALT_LEN],
+    )
+    .unwrap();
     let args_path = sandbox.path().join("migration.args");
     let env_path = sandbox.path().join("migration.env");
     let selected_passkey = "migration-test-passkey";
@@ -648,7 +652,7 @@ exit 7
         .arg("--data")
         .arg(&data_dir)
         .args(["--passkey", selected_passkey, "-m", "hello"])
-        .env("LIBLLM_PASSKEY", "superseded-test-passkey")
+        .env("ADAMANTINE_PASSKEY", "superseded-test-passkey")
         .env("MIGRATION_ARGS_PATH", &args_path)
         .env("MIGRATION_ENV_PATH", &env_path)
         .output()

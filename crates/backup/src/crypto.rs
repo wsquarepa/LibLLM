@@ -2,12 +2,12 @@
 
 use std::fmt::Write;
 
+use adamantine_core::crypto::KeySet;
 use chacha20poly1305::{
     XChaCha20Poly1305,
     aead::{Aead, KeyInit},
 };
 use hkdf::Hkdf;
-use libllm_core::crypto::KeySet;
 use rand::Rng;
 use sha2::Sha256;
 
@@ -114,7 +114,7 @@ pub fn unwrap_dek(wrapped: &WrappedDek, kek: &[u8; 32]) -> Result<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libllm_core::crypto::derive_key_set;
+    use adamantine_core::crypto::derive_key_set;
     use zeroize::Zeroizing;
 
     const TEST_PASSKEY: &str = "test-passkey-12345";
@@ -136,7 +136,7 @@ mod tests {
         let backup_key = *derive_key_set(Zeroizing::new(TEST_PASSKEY.to_owned()), TEST_SALT)
             .expect("backup key")
             .backup_key();
-        let db_key = libllm_core::crypto::derive_key(TEST_PASSKEY, TEST_SALT).expect("db key");
+        let db_key = adamantine_core::crypto::derive_key(TEST_PASSKEY, TEST_SALT).expect("db key");
         assert_ne!(backup_key, *db_key.as_bytes());
     }
 

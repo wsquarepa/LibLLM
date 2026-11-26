@@ -11,7 +11,7 @@ use rusqlite::Connection;
 use crate::error::{DbError, Result};
 
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.migrate", phase = "v8" ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.migrate", phase = "v8" ; {
         conn.execute_batch("UPDATE session_characters SET action_points = 0;")
             .map_err(|source| DbError::Query {
                 context: "failed to run migration v8".to_owned(),

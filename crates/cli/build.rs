@@ -11,7 +11,7 @@ fn main() {
         Ok(_) => "+dirty",
         Err(_) => "",
     };
-    let channel = std::env::var("LIBLLM_CHANNEL").unwrap_or_else(|_| "unknown".to_owned());
+    let channel = std::env::var("ADAMANTINE_CHANNEL").unwrap_or_else(|_| "unknown".to_owned());
 
     let descriptor = match (channel.as_str(), hash.as_str()) {
         ("stable", sha) => format!("+{sha}{dirty}"),
@@ -19,14 +19,14 @@ fn main() {
         (_, sha) => format!("-{sha}{dirty}"),
     };
 
-    println!("cargo:rustc-env=LIBLLM_COMMIT={hash}");
-    println!("cargo:rustc-env=LIBLLM_GIT_DIRTY={dirty}");
-    println!("cargo:rustc-env=LIBLLM_CHANNEL={channel}");
-    println!("cargo:rustc-env=LIBLLM_VERSION_DESCRIPTOR={descriptor}");
+    println!("cargo:rustc-env=ADAMANTINE_COMMIT={hash}");
+    println!("cargo:rustc-env=ADAMANTINE_GIT_DIRTY={dirty}");
+    println!("cargo:rustc-env=ADAMANTINE_CHANNEL={channel}");
+    println!("cargo:rustc-env=ADAMANTINE_VERSION_DESCRIPTOR={descriptor}");
     println!("cargo:rerun-if-changed=.git/HEAD");
     println!("cargo:rerun-if-changed=.git/refs/");
     println!("cargo:rerun-if-changed=.git/index");
-    println!("cargo:rerun-if-env-changed=LIBLLM_CHANNEL");
+    println!("cargo:rerun-if-env-changed=ADAMANTINE_CHANNEL");
 }
 
 fn git_output(args: &[&str]) -> Option<String> {

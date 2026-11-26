@@ -1,5 +1,5 @@
 //! Span-timing macro used across the workspace. `#[macro_export]` places
-//! `timed_result!` at the crate root (`libllm_core::timed_result!`).
+//! `timed_result!` at the crate root (`adamantine_core::timed_result!`).
 
 /// Wraps a block in a span at the given level, recording `elapsed_ms` and
 /// `result=ok|error` on completion.

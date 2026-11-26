@@ -6,12 +6,12 @@
 
 use std::path::Path;
 
-use libllm_core::character::CharacterCard;
-use libllm_core::crypto::DerivedKey;
-use libllm_core::persona::PersonaFile;
-use libllm_core::sampling::SamplingOverrides;
-use libllm_core::session::{Message, MessageTree, Role, Session};
-use libllm_core::worldinfo::{Entry, WorldBook};
+use adamantine_core::character::CharacterCard;
+use adamantine_core::crypto::DerivedKey;
+use adamantine_core::persona::PersonaFile;
+use adamantine_core::sampling::SamplingOverrides;
+use adamantine_core::session::{Message, MessageTree, Role, Session};
+use adamantine_core::worldinfo::{Entry, WorldBook};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -30,8 +30,9 @@ pub fn temp_dir() -> tempfile::TempDir {
 /// (typically by opening a `Database` with the returned key).
 pub fn test_key(root: &Path) -> DerivedKey {
     let salt_path = root.join(".salt");
-    let salt = libllm_core::crypto::load_or_create_salt(&salt_path).expect("failed to create salt");
-    libllm_core::crypto::derive_key("test-passkey", &salt).expect("failed to derive key")
+    let salt =
+        adamantine_core::crypto::load_or_create_salt(&salt_path).expect("failed to create salt");
+    adamantine_core::crypto::derive_key("test-passkey", &salt).expect("failed to derive key")
 }
 
 /// Build a user message.
@@ -63,7 +64,7 @@ pub fn linear_session(messages: Vec<Message>) -> Session {
         persona: None,
         scenario: None,
         characters: Vec::new(),
-        chat_mode: libllm_core::group_chat::ChatMode::default(),
+        chat_mode: adamantine_core::group_chat::ChatMode::default(),
         author_note: None,
     }
 }
@@ -129,7 +130,7 @@ pub fn write_json_file(path: &Path, json: &str) {
 ///
 /// Used by integration tests that spawn the CLI as a subprocess.
 pub fn client_bin() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_BIN_EXE_libllm"))
+    std::path::PathBuf::from(env!("CARGO_BIN_EXE_admc"))
 }
 
 /// Start a mock LLM server that returns a successful `/completions` response
@@ -149,13 +150,13 @@ pub async fn start_mock_summarize_server(summary_text: &str) -> MockServer {
 /// Seed a fresh plain-text database with the given (display_name, role, content) rows.
 ///
 /// Opens `Database` first to run migrations, drops it, then inserts rows via a raw
-/// `rusqlite::Connection` (which is callable from outside the `libllm` crate).
+/// `rusqlite::Connection` (which is callable from outside the `adamantine-cli` crate).
 /// Returns the `TempDir` guard; callers must keep it alive for the duration of the test.
 pub fn seed_search_db(rows: &[(&str, &str, &str)]) -> tempfile::TempDir {
     let dir = temp_dir();
     let db_path = dir.path().join("data.db");
     {
-        let _db = libllm_storage::db::Database::open(&db_path, None).expect("open plain db");
+        let _db = adamantine_storage::db::Database::open(&db_path, None).expect("open plain db");
     }
     let conn = rusqlite::Connection::open(&db_path).expect("open conn");
     let mut session_ids: std::collections::BTreeMap<String, i64> =
@@ -188,7 +189,7 @@ pub fn seed_search_db(rows: &[(&str, &str, &str)]) -> tempfile::TempDir {
 /// Opens (and migrates) a plaintext database at `db_path` and inserts one persona,
 /// slug `alice`, named `alice`, so subcommand tests have a row to dump, restore, or list.
 pub fn seed_persona_db(db_path: &Path) {
-    let db = libllm_storage::db::Database::open(db_path, None).expect("open plain db");
+    let db = adamantine_storage::db::Database::open(db_path, None).expect("open plain db");
     db.insert_persona(
         "alice",
         &PersonaFile {

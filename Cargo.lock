@@ -3,6 +3,172 @@
 version = 4
 
 [[package]]
+name = "adamantine-app"
+version = "3.1.5"
+dependencies = [
+ "adamantine-backup",
+ "adamantine-config",
+ "adamantine-core",
+ "adamantine-protocol",
+ "adamantine-storage",
+ "anyhow",
+ "rusqlite",
+ "tempfile",
+ "thiserror 2.0.18",
+ "time",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "adamantine-backup"
+version = "3.1.5"
+dependencies = [
+ "adamantine-core",
+ "base64",
+ "blake3",
+ "bsdiff",
+ "chacha20poly1305",
+ "chrono",
+ "hkdf",
+ "rand 0.10.1",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tracing",
+ "zeroize",
+ "zstd",
+]
+
+[[package]]
+name = "adamantine-cli"
+version = "3.1.5"
+dependencies = [
+ "adamantine-app",
+ "adamantine-backup",
+ "adamantine-config",
+ "adamantine-core",
+ "adamantine-diagnostics",
+ "adamantine-protocol",
+ "adamantine-storage",
+ "anyhow",
+ "chrono",
+ "clap",
+ "crossterm",
+ "dialoguer",
+ "dirs",
+ "regex",
+ "reqwest",
+ "rpassword",
+ "rusqlite",
+ "rustyline",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "toml",
+ "tracing",
+ "uuid",
+ "wiremock",
+ "zeroize",
+]
+
+[[package]]
+name = "adamantine-config"
+version = "3.1.5"
+dependencies = [
+ "adamantine-core",
+ "dirs",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+ "tracing",
+]
+
+[[package]]
+name = "adamantine-core"
+version = "3.1.5"
+dependencies = [
+ "argon2",
+ "base64",
+ "blake3",
+ "chrono",
+ "dirs",
+ "infer",
+ "minijinja",
+ "pdf-extract",
+ "rand 0.10.1",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "strsim",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+ "tracing",
+ "unicode-normalization",
+ "uuid",
+ "walkdir",
+ "xxhash-rust",
+ "zeroize",
+ "zstd",
+]
+
+[[package]]
+name = "adamantine-diagnostics"
+version = "3.1.5"
+dependencies = [
+ "adamantine-core",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.18",
+ "time",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "adamantine-protocol"
+version = "3.1.5"
+dependencies = [
+ "adamantine-core",
+ "futures-util",
+ "lru",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "wiremock",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "adamantine-storage"
+version = "3.1.5"
+dependencies = [
+ "adamantine-core",
+ "anyhow",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "time",
+ "tracing",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1482,172 +1648,6 @@ name = "libc"
 version = "0.2.185"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "52ff2c0fe9bc6cb6b14a0592c2ff4fa9ceb83eea9db979b0487cd054946a2b8f"
-
-[[package]]
-name = "libllm-app"
-version = "3.1.5"
-dependencies = [
- "anyhow",
- "libllm-backup",
- "libllm-config",
- "libllm-core",
- "libllm-protocol",
- "libllm-storage",
- "rusqlite",
- "tempfile",
- "thiserror 2.0.18",
- "time",
- "tokio",
- "tracing",
- "zeroize",
-]
-
-[[package]]
-name = "libllm-backup"
-version = "3.1.5"
-dependencies = [
- "base64",
- "blake3",
- "bsdiff",
- "chacha20poly1305",
- "chrono",
- "hkdf",
- "libllm-core",
- "rand 0.10.1",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "tempfile",
- "thiserror 2.0.18",
- "tracing",
- "zeroize",
- "zstd",
-]
-
-[[package]]
-name = "libllm-cli"
-version = "3.1.5"
-dependencies = [
- "anyhow",
- "chrono",
- "clap",
- "crossterm",
- "dialoguer",
- "dirs",
- "libllm-app",
- "libllm-backup",
- "libllm-config",
- "libllm-core",
- "libllm-diagnostics",
- "libllm-protocol",
- "libllm-storage",
- "regex",
- "reqwest",
- "rpassword",
- "rusqlite",
- "rustyline",
- "semver",
- "serde",
- "serde_json",
- "tempfile",
- "time",
- "tokio",
- "toml",
- "tracing",
- "uuid",
- "wiremock",
- "zeroize",
-]
-
-[[package]]
-name = "libllm-config"
-version = "3.1.5"
-dependencies = [
- "dirs",
- "libllm-core",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
- "tracing",
-]
-
-[[package]]
-name = "libllm-core"
-version = "3.1.5"
-dependencies = [
- "argon2",
- "base64",
- "blake3",
- "chrono",
- "dirs",
- "infer",
- "minijinja",
- "pdf-extract",
- "rand 0.10.1",
- "regex",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "strsim",
- "tar",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
- "tracing",
- "unicode-normalization",
- "uuid",
- "walkdir",
- "xxhash-rust",
- "zeroize",
- "zstd",
-]
-
-[[package]]
-name = "libllm-diagnostics"
-version = "3.1.5"
-dependencies = [
- "libllm-core",
- "sysinfo",
- "tempfile",
- "thiserror 2.0.18",
- "time",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "libllm-protocol"
-version = "3.1.5"
-dependencies = [
- "futures-util",
- "libllm-core",
- "lru",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
- "wiremock",
- "xxhash-rust",
-]
-
-[[package]]
-name = "libllm-storage"
-version = "3.1.5"
-dependencies = [
- "anyhow",
- "libllm-core",
- "rusqlite",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "time",
- "tracing",
-]
 
 [[package]]
 name = "libredox"

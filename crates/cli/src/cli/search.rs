@@ -1,10 +1,10 @@
-//! `libllm search <query>` — full-text search across every stored message.
+//! `admc search <query>` — full-text search across every stored message.
 
 use std::io::{self, IsTerminal, Write};
 
+use adamantine_storage::db::Database;
+use adamantine_storage::search::{self, query as search_query, strip_terminal_controls};
 use anyhow::{Context, Result};
-use libllm_storage::db::Database;
-use libllm_storage::search::{self, query as search_query, strip_terminal_controls};
 use time::format_description::well_known::Rfc3339;
 use zeroize::Zeroizing;
 
@@ -22,7 +22,7 @@ pub fn dispatch(
     json: bool,
     full: bool,
 ) -> Result<()> {
-    libllm_storage::db::suppress_sqlcipher_log();
+    adamantine_storage::db::suppress_sqlcipher_log();
     let db = open_db(args, passkey)?;
     let compiled = match search_query::compile(query, &db) {
         Ok(c) => c,
@@ -42,7 +42,10 @@ pub fn dispatch(
 }
 
 fn open_db(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Database> {
-    let data_dir = args.data.clone().unwrap_or_else(libllm_config::data_dir);
+    let data_dir = args
+        .data
+        .clone()
+        .unwrap_or_else(adamantine_config::data_dir);
     let db_path = data_dir.join("data.db");
 
     let key = if args.no_encrypt {

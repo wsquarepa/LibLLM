@@ -12,7 +12,7 @@ use crate::error::Result;
 use super::v6::ensure_author_note_columns;
 
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.migrate", phase = "v11" ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.migrate", phase = "v11" ; {
         ensure_author_note_columns(conn)
     })
 }

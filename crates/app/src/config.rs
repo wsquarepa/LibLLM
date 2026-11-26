@@ -1,8 +1,8 @@
 //! Effective runtime settings and persistence of configuration edits.
 
-use libllm_core::preset::InstructPreset;
-use libllm_core::sampling::SamplingParams;
-use libllm_protocol::client::ApiClient;
+use adamantine_core::preset::InstructPreset;
+use adamantine_core::sampling::SamplingParams;
+use adamantine_protocol::client::ApiClient;
 
 pub fn non_empty(s: &str) -> Option<String> {
     if s.trim().is_empty() {
@@ -13,17 +13,17 @@ pub fn non_empty(s: &str) -> Option<String> {
 }
 
 pub fn load_tabbed_config_sections(
-    cfg: &libllm_core::config::Config,
-    overrides: &libllm_core::config::CliOverrides,
+    cfg: &adamantine_core::config::Config,
+    overrides: &adamantine_core::config::CliOverrides,
 ) -> Vec<Vec<String>> {
-    let defaults = libllm_core::sampling::SamplingParams::default();
+    let defaults = adamantine_core::sampling::SamplingParams::default();
 
     let general = vec![
         overrides
             .api_url
             .as_deref()
             .or(cfg.api_url.as_deref())
-            .unwrap_or(libllm_core::config::Config::default().api_url())
+            .unwrap_or(adamantine_core::config::Config::default().api_url())
             .to_owned(),
         cfg.auth.kind().to_string(),
         cfg.template_preset
@@ -112,8 +112,8 @@ pub fn load_tabbed_config_sections(
         cfg.files.per_file_bytes.to_string(),
         cfg.files.per_message_bytes.to_string(),
         match cfg.files.summarize_mode {
-            libllm_core::config::FileSummarizeMode::Eager => "eager".to_owned(),
-            libllm_core::config::FileSummarizeMode::Lazy => "lazy".to_owned(),
+            adamantine_core::config::FileSummarizeMode::Eager => "eager".to_owned(),
+            adamantine_core::config::FileSummarizeMode::Lazy => "lazy".to_owned(),
         },
         cfg.files.summary_prompt.clone(),
     ];
@@ -122,7 +122,7 @@ pub fn load_tabbed_config_sections(
 }
 
 pub fn config_locked_fields_by_section(
-    overrides: &libllm_core::config::CliOverrides,
+    overrides: &adamantine_core::config::CliOverrides,
 ) -> Vec<Vec<usize>> {
     let mut general: Vec<usize> = Vec::new();
     let mut sampling: Vec<usize> = Vec::new();
@@ -179,8 +179,8 @@ pub fn config_locked_fields_by_section(
 
 pub fn apply_tabbed_config_fields(
     sections: &[Vec<String>],
-    existing: libllm_core::config::Config,
-    overrides: &libllm_core::config::CliOverrides,
+    existing: adamantine_core::config::Config,
+    overrides: &adamantine_core::config::CliOverrides,
 ) -> anyhow::Result<()> {
     let locked = config_locked_fields_by_section(overrides);
     let general = &sections[0];
@@ -244,7 +244,7 @@ pub fn apply_tabbed_config_fields(
         parse_i64_clamped(&sampling[6], -1, 32767)
     };
 
-    let backup_cfg = libllm_core::config::BackupConfig {
+    let backup_cfg = adamantine_core::config::BackupConfig {
         enabled: backup[0] == "true",
         keep_all_days: parse_u32_clamped(&backup[1], 0, 3650),
         keep_daily_days: parse_u32_clamped(&backup[2], 0, 3650),
@@ -258,25 +258,25 @@ pub fn apply_tabbed_config_fields(
     } else {
         Some(summarization[1].clone())
     };
-    let summarization_cfg = libllm_core::config::SummarizationConfig {
+    let summarization_cfg = adamantine_core::config::SummarizationConfig {
         enabled: summarization[0] == "true",
         api_url: summarization_api_url,
         context_size: parse_usize_clamped(
             &summarization[2],
             512,
-            libllm_core::config::MAX_SUMMARIZATION_CONTEXT_SIZE,
+            adamantine_core::config::MAX_SUMMARIZATION_CONTEXT_SIZE,
         ),
         trigger_percent: parse_u8_clamped(&summarization[3], 1, 100),
         keep_last: parse_usize_clamped(&summarization[4], 1, 100),
         prompt: summarization[5].clone(),
     };
 
-    let cfg = libllm_core::config::Config {
+    let cfg = adamantine_core::config::Config {
         api_url,
         template_preset,
         instruct_preset,
         reasoning_preset,
-        sampling: libllm_core::sampling::SamplingOverrides {
+        sampling: adamantine_core::sampling::SamplingOverrides {
             temperature,
             top_k,
             top_p,
@@ -295,23 +295,23 @@ pub fn apply_tabbed_config_fields(
         summarization: summarization_cfg,
         auth: existing.auth,
         regex: existing.regex,
-        files: libllm_core::config::FilesConfig {
+        files: adamantine_core::config::FilesConfig {
             enabled: files_section[0] == "true",
             per_file_bytes: parse_usize_clamped(&files_section[1], 0, usize::MAX),
             per_message_bytes: parse_usize_clamped(&files_section[2], 0, usize::MAX),
             summarize_mode: match files_section.get(3).map(String::as_str) {
-                Some("lazy") => libllm_core::config::FileSummarizeMode::Lazy,
-                _ => libllm_core::config::FileSummarizeMode::Eager,
+                Some("lazy") => adamantine_core::config::FileSummarizeMode::Lazy,
+                _ => adamantine_core::config::FileSummarizeMode::Eager,
             },
             summary_prompt: match files_section.get(4) {
                 Some(s) => s.clone(),
-                None => libllm_core::config::FilesConfig::default().summary_prompt,
+                None => adamantine_core::config::FilesConfig::default().summary_prompt,
             },
         },
         group_chat: existing.group_chat,
     };
 
-    Ok(libllm_config::save(&cfg)?)
+    Ok(adamantine_config::save(&cfg)?)
 }
 
 fn parse_f64_clamped(s: &str, min: f64, max: f64) -> Option<f64> {
@@ -353,13 +353,13 @@ fn parse_u8_clamped(value: &str, min: u8, max: u8) -> u8 {
 pub struct EffectiveConnectionConfig {
     api_url: String,
     tls_skip_verify: bool,
-    auth: libllm_core::config::Auth,
+    auth: adamantine_core::config::Auth,
 }
 
 impl EffectiveConnectionConfig {
     pub fn from_config(
-        cfg: &libllm_core::config::Config,
-        cli_overrides: &libllm_core::config::CliOverrides,
+        cfg: &adamantine_core::config::Config,
+        cli_overrides: &adamantine_core::config::CliOverrides,
     ) -> Self {
         Self {
             api_url: cli_overrides
@@ -368,7 +368,7 @@ impl EffectiveConnectionConfig {
                 .unwrap_or(cfg.api_url())
                 .to_owned(),
             tls_skip_verify: cli_overrides.tls_skip_verify || cfg.tls_skip_verify,
-            auth: libllm_core::config::resolve_auth(cfg, &cli_overrides.auth_overrides()),
+            auth: adamantine_core::config::resolve_auth(cfg, &cli_overrides.auth_overrides()),
         }
     }
 
@@ -378,9 +378,9 @@ impl EffectiveConnectionConfig {
 }
 
 pub struct RuntimeReloadState {
-    pub config: libllm_core::config::Config,
+    pub config: adamantine_core::config::Config,
     pub instruct_preset: InstructPreset,
-    pub reasoning_preset: Option<libllm_core::preset::ReasoningPreset>,
+    pub reasoning_preset: Option<adamantine_core::preset::ReasoningPreset>,
     pub stop_tokens: Vec<String>,
     pub sampling: SamplingParams,
     pub summarization_enabled: bool,
@@ -392,26 +392,29 @@ pub struct RuntimeReloadState {
 ///
 /// Returns `ConfigError` when the config file cannot be read or parsed.
 pub fn load_runtime_reload_state(
-    cli_overrides: &libllm_core::config::CliOverrides,
-) -> Result<RuntimeReloadState, libllm_config::ConfigError> {
-    let config = libllm_config::load()?;
+    cli_overrides: &adamantine_core::config::CliOverrides,
+) -> Result<RuntimeReloadState, adamantine_config::ConfigError> {
+    let config = adamantine_config::load()?;
     let preset_name = cli_overrides
         .template
         .as_deref()
         .or(config.instruct_preset.as_deref())
         .unwrap_or("Mistral V3-Tekken");
-    let instruct_preset = libllm_core::preset::resolve_instruct_preset(
+    let instruct_preset = adamantine_core::preset::resolve_instruct_preset(
         preset_name,
-        &libllm_config::instruct_presets_dir(),
+        &adamantine_config::instruct_presets_dir(),
     );
     let reasoning_preset = config.reasoning_preset.as_deref().and_then(|n| {
-        libllm_core::preset::resolve_reasoning_preset(n, &libllm_config::reasoning_presets_dir())
+        adamantine_core::preset::resolve_reasoning_preset(
+            n,
+            &adamantine_config::reasoning_presets_dir(),
+        )
     });
 
     Ok(RuntimeReloadState {
         reasoning_preset,
         stop_tokens: instruct_preset.stop_tokens(),
-        sampling: libllm_core::sampling::SamplingParams::default()
+        sampling: adamantine_core::sampling::SamplingParams::default()
             .with_overrides(&config.sampling)
             .with_overrides(&cli_overrides.sampling),
         summarization_enabled: config.summarization.enabled && !cli_overrides.no_summarize,
@@ -425,7 +428,7 @@ pub fn load_runtime_reload_state(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libllm_core::config::{CliOverrides, Config};
+    use adamantine_core::config::{CliOverrides, Config};
 
     #[test]
     fn non_empty_empty_string() {
@@ -446,12 +449,12 @@ mod tests {
     #[test]
     fn runtime_reload_state_applies_summarization_and_connection_overrides() {
         let dir = tempfile::TempDir::new().unwrap();
-        libllm_config::set_data_dir(dir.path().to_path_buf()).ok();
+        adamantine_config::set_data_dir(dir.path().to_path_buf()).ok();
 
-        let cfg = libllm_core::config::Config {
+        let cfg = adamantine_core::config::Config {
             api_url: Some("http://config.example/v1".to_owned()),
             tls_skip_verify: false,
-            summarization: libllm_core::config::SummarizationConfig {
+            summarization: adamantine_core::config::SummarizationConfig {
                 enabled: true,
                 api_url: None,
                 context_size: 4096,
@@ -459,15 +462,15 @@ mod tests {
                 keep_last: 4,
                 prompt: "summarize".to_owned(),
             },
-            ..libllm_core::config::Config::default()
+            ..adamantine_core::config::Config::default()
         };
-        libllm_config::save(&cfg).unwrap();
+        adamantine_config::save(&cfg).unwrap();
 
         let cli_overrides = CliOverrides {
             api_url: Some("http://override.example/v1".to_owned()),
             template: None,
             tls_skip_verify: true,
-            sampling: libllm_core::sampling::SamplingOverrides::default(),
+            sampling: adamantine_core::sampling::SamplingOverrides::default(),
             system_prompt: None,
             persona: None,
             characters: vec![],
@@ -500,7 +503,7 @@ mod tests {
     fn effective_connection_config_resolves_auth_overrides() {
         let cfg = Config {
             api_url: Some("http://config.example/v1".to_owned()),
-            auth: libllm_core::config::Auth::Bearer {
+            auth: adamantine_core::config::Auth::Bearer {
                 token: "config-token".to_owned(),
             },
             ..Config::default()
@@ -509,7 +512,7 @@ mod tests {
             api_url: None,
             template: None,
             tls_skip_verify: false,
-            sampling: libllm_core::sampling::SamplingOverrides::default(),
+            sampling: adamantine_core::sampling::SamplingOverrides::default(),
             system_prompt: None,
             persona: None,
             characters: vec![],
@@ -520,7 +523,7 @@ mod tests {
             author_note_depth: None,
             author_note_at_top: None,
             no_summarize: false,
-            auth_type: Some(libllm_core::config::AuthKind::Header),
+            auth_type: Some(adamantine_core::config::AuthKind::Header),
             auth_basic_username: None,
             auth_basic_password: None,
             auth_bearer_token: None,
@@ -535,7 +538,7 @@ mod tests {
         assert_eq!(connection.api_url, "http://config.example/v1");
         assert_eq!(
             connection.auth,
-            libllm_core::config::Auth::Header {
+            adamantine_core::config::Auth::Header {
                 name: "X-Test-Auth".to_owned(),
                 value: "override-value".to_owned(),
             }
@@ -545,17 +548,17 @@ mod tests {
     #[test]
     fn config_editor_round_trips_files_summarize_fields() {
         let dir = tempfile::TempDir::new().unwrap();
-        libllm_config::set_data_dir(dir.path().to_path_buf()).ok();
+        adamantine_config::set_data_dir(dir.path().to_path_buf()).ok();
 
-        let mut cfg = libllm_core::config::Config::default();
-        cfg.files.summarize_mode = libllm_core::config::FileSummarizeMode::Lazy;
+        let mut cfg = adamantine_core::config::Config::default();
+        cfg.files.summarize_mode = adamantine_core::config::FileSummarizeMode::Lazy;
         cfg.files.summary_prompt = "Custom file summary prompt.".to_owned();
 
         let no_overrides = CliOverrides {
             api_url: None,
             template: None,
             tls_skip_verify: false,
-            sampling: libllm_core::sampling::SamplingOverrides::default(),
+            sampling: adamantine_core::sampling::SamplingOverrides::default(),
             system_prompt: None,
             persona: None,
             characters: vec![],
@@ -579,11 +582,11 @@ mod tests {
         let sections = load_tabbed_config_sections(&cfg, &no_overrides);
         apply_tabbed_config_fields(&sections, cfg, &no_overrides).unwrap();
 
-        let rebuilt = libllm_config::load().unwrap();
+        let rebuilt = adamantine_config::load().unwrap();
 
         assert_eq!(
             rebuilt.files.summarize_mode,
-            libllm_core::config::FileSummarizeMode::Lazy
+            adamantine_core::config::FileSummarizeMode::Lazy
         );
         assert_eq!(rebuilt.files.summary_prompt, "Custom file summary prompt.");
     }

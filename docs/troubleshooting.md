@@ -2,19 +2,19 @@
 
 ## Cannot Connect To The API
 
-LibLLM expects a llama.cpp-compatible text completions server at the configured base URL. The default is `http://localhost:5001/v1`, and LibLLM sends requests to `/v1/completions`.
+Adamantine Chat expects a llama.cpp-compatible text completions server at the configured base URL. The default is `http://localhost:5001/v1`, and Adamantine Chat sends requests to `/v1/completions`.
 
 Check:
 
 - The server is running.
-- The port and host match `--api-url`, `LIBLLM_API_URL`, or `api_url` in `config.toml`.
+- The port and host match `--api-url`, `ADAMANTINE_API_URL`, or `api_url` in `config.toml`.
 - The server supports `/v1/completions`, not only `/v1/chat/completions`.
 - TLS settings are correct if you use HTTPS.
 
 For a self-signed HTTPS server, use:
 
 ```sh
-libllm --tls-skip-verify -m "hello"
+admc --tls-skip-verify -m "hello"
 ```
 
 ## Forgot Passkey
@@ -24,7 +24,7 @@ There is no passkey recovery. Without the passkey, encrypted data cannot be open
 You can start over with a new data directory:
 
 ```sh
-libllm -d ./new-data --no-encrypt -m "hello"
+admc -d ./new-data --no-encrypt -m "hello"
 ```
 
 If you intentionally want a fresh default profile, move the old default data directory out of the way first so you still have a copy.
@@ -34,15 +34,15 @@ If you intentionally want a fresh default profile, move the old default data dir
 Make sure you are using the same data directory and encryption mode as before:
 
 ```sh
-libllm -d ./project-data -m "hello"
-libllm -d ./project-data --no-encrypt -m "hello"
+admc -d ./project-data -m "hello"
+admc -d ./project-data --no-encrypt -m "hello"
 ```
 
 Encrypted sessions also require the same passkey.
 
 ## Plaintext And Encrypted Modes Are Mixed
 
-LibLLM rejects unsafe combinations:
+Adamantine Chat rejects unsafe combinations:
 
 - `--no-encrypt` on an encrypted data directory.
 - `--passkey` on a plaintext data directory.
@@ -52,18 +52,18 @@ Use a different `--data` directory if you want a separate encryption mode.
 
 ## A Character, Persona, Worldbook, Or Session Is Stuck
 
-Use `libllm db` to inspect or repair rows directly:
+Use `admc db` to inspect or repair rows directly:
 
 ```sh
-libllm db sql "SELECT slug, name FROM personas;"
-libllm db shell --write
+admc db sql "SELECT slug, name FROM personas;"
+admc db shell --write
 ```
 
 Before making manual edits, create or verify a backup:
 
 ```sh
-libllm recover list
-libllm db dump backup.db
+admc recover list
+admc db dump backup.db
 ```
 
 ## Another Process Is Writing
@@ -83,14 +83,14 @@ The lock is held on the empty file `<data_dir>/.lock`; its holder's pid is publi
 Check the installed version:
 
 ```sh
-libllm --version
+admc --version
 ```
 
 Try updating a known channel:
 
 ```sh
-libllm update stable
-libllm update preview
+admc update stable
+admc update preview
 ```
 
 For private repository access, set `GITHUB_TOKEN` or `GH_TOKEN`.
@@ -98,35 +98,35 @@ For private repository access, set `GITHUB_TOKEN` or `GH_TOKEN`.
 ## Recover From A Backup
 
 ```sh
-libllm recover list
-libllm recover verify
-libllm recover restore <id>
+admc recover list
+admc recover verify
+admc recover restore <id>
 ```
 
-For encrypted backups from an older passkey, use `--archived-passkey` or `LIBLLM_ARCHIVED_PASSKEY`.
+For encrypted backups from an older passkey, use `--archived-passkey` or `ADAMANTINE_ARCHIVED_PASSKEY`.
 
 ## Debug Logs
 
 Create a debug log for a run:
 
 ```sh
-libllm --debug ./libllm-debug.log -m "hello"
-libllm -m "hello" --debug ./single-run.log
+admc --debug ./adamantine-debug.log -m "hello"
+admc -m "hello" --debug ./single-run.log
 ```
 
 Set the log filter:
 
 ```sh
-libllm --debug ./libllm-debug.log --log-filter debug -m "hello"
-LIBLLM_LOG=info,libllm_storage::db=debug libllm --debug ./libllm-debug.log -m "hello"
+admc --debug ./adamantine-debug.log --log-filter debug -m "hello"
+ADAMANTINE_LOG=info,adamantine_storage::db=debug admc --debug ./adamantine-debug.log -m "hello"
 ```
 
-`LIBLLM_LOG` is ignored unless `--debug` is set.
+`ADAMANTINE_LOG` is ignored unless `--debug` is set.
 
 Clean up temporary logs:
 
 ```sh
-libllm --cleanup
+admc --cleanup
 ```
 
 ## Dev Build Requires `--data`

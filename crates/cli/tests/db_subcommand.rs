@@ -7,10 +7,10 @@ mod common;
 use std::io::Write as _;
 use std::process::{Command, Stdio};
 
+use adamantine_app::writer_lock::WriterLock;
+use adamantine_core::persona::PersonaFile;
+use adamantine_storage::db::Database;
 use common::client_bin;
-use libllm_app::writer_lock::WriterLock;
-use libllm_core::persona::PersonaFile;
-use libllm_storage::db::Database;
 
 #[test]
 fn import_rejects_schema_version_mismatch() {
@@ -190,7 +190,7 @@ fn import_creates_backup_first_encrypted() {
 
     let dump_path = dir.path().join("dump.db");
     let output = Command::new(client_bin())
-        .env("LIBLLM_PASSKEY", "test-passkey")
+        .env("ADAMANTINE_PASSKEY", "test-passkey")
         .args([
             "-d",
             data_dir.to_str().unwrap(),
@@ -212,7 +212,7 @@ fn import_creates_backup_first_encrypted() {
         .unwrap_or_default();
 
     let output = Command::new(client_bin())
-        .env("LIBLLM_PASSKEY", "test-passkey")
+        .env("ADAMANTINE_PASSKEY", "test-passkey")
         .args([
             "-d",
             data_dir.to_str().unwrap(),
@@ -551,7 +551,7 @@ fn dump_round_trip_encrypted() {
     let dump_path = dir.path().join("dump.db");
 
     let output = Command::new(client_bin())
-        .env("LIBLLM_PASSKEY", "test-passkey")
+        .env("ADAMANTINE_PASSKEY", "test-passkey")
         .args([
             "-d",
             data_dir.to_str().unwrap(),
@@ -602,7 +602,7 @@ fn dump_handles_output_path_with_tmp_extension() {
         String::from_utf8_lossy(&output.stderr),
     );
 
-    let dumped = libllm_storage::db::Database::open(&out, None).expect("open dump");
+    let dumped = adamantine_storage::db::Database::open(&out, None).expect("open dump");
     let personas = dumped.list_personas().expect("list");
     assert_eq!(personas.len(), 1);
     assert_eq!(personas[0].0, "alice");
@@ -788,7 +788,7 @@ fn sql_rejects_query_only_pragma_in_read_only_mode() {
 
 #[test]
 fn db_dump_import_round_trips_group_session() {
-    use libllm_core::group_chat::{CharacterAttachment, ChatMode};
+    use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 
     let src = common::temp_dir();
     let src_data = src.path();
@@ -796,7 +796,7 @@ fn db_dump_import_round_trips_group_session() {
         let mut db = Database::open(&src_data.join("data.db"), None).expect("open src db");
         db.insert_session(
             "g1",
-            &libllm_core::session::Session {
+            &adamantine_core::session::Session {
                 characters: vec![
                     CharacterAttachment::new("alice"),
                     CharacterAttachment::new("bob"),
@@ -911,7 +911,7 @@ fn writer_rejects_foreign_data_directory_without_lock_artifacts() {
     assert_eq!(output.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&output.stderr)
-            .contains("does not appear to be a libllm data directory")
+            .contains("does not appear to be an Adamantine Chat data directory")
     );
     assert!(!dir.path().join(".lock").exists());
     assert!(!dir.path().join(".lock.pid").exists());
@@ -970,4 +970,37 @@ fn writer_rechecks_incomplete_initialization_after_acquiring_lock() {
     );
     assert!(!dir.path().join("data.db").exists());
     let _guard = WriterLock::acquire(dir.path()).unwrap();
+}
+
+#[test]
+fn pre_rename_passkey_variable_is_not_read() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path();
+    let key = common::test_key(data_dir);
+    drop(Database::open(&data_dir.join("data.db"), Some(&key)).expect("open enc"));
+
+    let output = Command::new(client_bin())
+        .env("LIBLLM_PASSKEY", "test-passkey")
+        .env_remove("ADAMANTINE_PASSKEY")
+        .stdin(Stdio::null())
+        .args(["-d", data_dir.to_str().unwrap(), "db", "sql", "SELECT 1;"])
+        .output()
+        .expect("spawn sql");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "LIBLLM_PASSKEY alone must not unlock the data directory: stderr={stderr}"
+    );
+
+    let control = Command::new(client_bin())
+        .env("ADAMANTINE_PASSKEY", "test-passkey")
+        .stdin(Stdio::null())
+        .args(["-d", data_dir.to_str().unwrap(), "db", "sql", "SELECT 1;"])
+        .output()
+        .expect("spawn control sql");
+    assert!(
+        control.status.success(),
+        "ADAMANTINE_PASSKEY must unlock the same directory: stderr={}",
+        String::from_utf8_lossy(&control.stderr)
+    );
 }

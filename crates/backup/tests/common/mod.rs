@@ -12,15 +12,16 @@ pub fn open_encrypted_conn(
     salt_path: &Path,
     passkey: &str,
 ) -> rusqlite::Connection {
-    let salt = libllm_core::crypto::load_or_create_salt(salt_path).unwrap();
-    let key = libllm_core::crypto::derive_key(passkey, &salt).unwrap();
+    let salt = adamantine_core::crypto::load_or_create_salt(salt_path).unwrap();
+    let key = adamantine_core::crypto::derive_key(passkey, &salt).unwrap();
     let conn = rusqlite::Connection::open(db_path).unwrap();
     conn.execute_batch(&key.key_pragma()).unwrap();
     conn
 }
 
 /// Derives the key set for an encrypted test data directory.
-pub fn key_set(data_dir: &Path, passkey: &str) -> libllm_core::crypto::KeySet {
-    let salt = libllm_core::crypto::load_or_create_salt(&data_dir.join(".salt")).unwrap();
-    libllm_core::crypto::derive_key_set(zeroize::Zeroizing::new(passkey.to_owned()), &salt).unwrap()
+pub fn key_set(data_dir: &Path, passkey: &str) -> adamantine_core::crypto::KeySet {
+    let salt = adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).unwrap();
+    adamantine_core::crypto::derive_key_set(zeroize::Zeroizing::new(passkey.to_owned()), &salt)
+        .unwrap()
 }

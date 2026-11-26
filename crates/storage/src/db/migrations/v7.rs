@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use crate::error::{DbError, Result};
 
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.migrate", phase = "v7" ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.migrate", phase = "v7" ; {
         let fts_existed: bool = conn
             .query_row(
                 "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type='table' AND name='messages_fts'",

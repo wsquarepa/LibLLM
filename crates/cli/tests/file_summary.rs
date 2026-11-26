@@ -12,14 +12,14 @@
 )]
 mod common;
 
-use libllm_app::file_summarizer::FileSummarizer;
-use libllm_core::files::{
+use adamantine_app::file_summarizer::FileSummarizer;
+use adamantine_core::files::{
     FileToSummarize, NullFileSummaryLookup, build_snapshot_body, content_hash_hex,
     snapshot_inner_text,
 };
-use libllm_core::session::{Message, Role};
-use libllm_protocol::summarize::Summarizer;
-use libllm_storage::db::file_summaries::{self, FileSummaryStatus};
+use adamantine_core::session::{Message, Role};
+use adamantine_protocol::summarize::Summarizer;
+use adamantine_storage::db::file_summaries::{self, FileSummaryStatus};
 use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
@@ -27,7 +27,7 @@ use tokio::sync::mpsc;
 fn setup_summarizer_conn(session_id: &str) -> Arc<Mutex<Connection>> {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-    libllm_storage::db::migrations::run_migrations(&conn).unwrap();
+    adamantine_storage::db::migrations::run_migrations(&conn).unwrap();
     conn.execute(
         "INSERT INTO sessions (id, created_at, updated_at) VALUES (?1, 'now', 'now')",
         rusqlite::params![session_id],
@@ -43,7 +43,11 @@ async fn eager_schedule_transitions_to_done_with_mocked_summary() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let summarizer = FileSummarizer::new(
         Arc::clone(&conn),
-        libllm_protocol::client::ApiClient::new(&mock.uri(), true, libllm_core::config::Auth::None),
+        adamantine_protocol::client::ApiClient::new(
+            &mock.uri(),
+            true,
+            adamantine_core::config::Auth::None,
+        ),
         "Summarize the file.".to_owned(),
         tx,
     );
@@ -75,7 +79,11 @@ async fn permanent_failure_transitions_to_failed() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let summarizer = FileSummarizer::new(
         Arc::clone(&conn),
-        libllm_protocol::client::ApiClient::new(&mock.uri(), true, libllm_core::config::Auth::None),
+        adamantine_protocol::client::ApiClient::new(
+            &mock.uri(),
+            true,
+            adamantine_core::config::Auth::None,
+        ),
         "Summarize the file.".to_owned(),
         tx,
     );
@@ -106,7 +114,11 @@ async fn ensure_ready_waits_for_pending_then_resolves() {
     let (tx, _rx) = mpsc::unbounded_channel();
     let summarizer = FileSummarizer::new(
         Arc::clone(&conn),
-        libllm_protocol::client::ApiClient::new(&mock.uri(), true, libllm_core::config::Auth::None),
+        adamantine_protocol::client::ApiClient::new(
+            &mock.uri(),
+            true,
+            adamantine_core::config::Auth::None,
+        ),
         "Summarize the file.".to_owned(),
         tx,
     );
@@ -136,7 +148,11 @@ async fn summary_substitution_in_summarize_prompt_hides_raw_body() {
     let (tx, _rx) = mpsc::unbounded_channel();
     let summarizer = FileSummarizer::new(
         Arc::clone(&conn),
-        libllm_protocol::client::ApiClient::new(&mock.uri(), true, libllm_core::config::Auth::None),
+        adamantine_protocol::client::ApiClient::new(
+            &mock.uri(),
+            true,
+            adamantine_core::config::Auth::None,
+        ),
         "Summarize the file.".to_owned(),
         tx,
     );
@@ -161,7 +177,7 @@ async fn summary_substitution_in_summarize_prompt_hides_raw_body() {
         Message::new(Role::Assistant, "reply".to_owned()),
     ];
     let refs: Vec<&Message> = msgs.iter().collect();
-    let lookup = libllm_core::files::ScopedFileSummaryLookup {
+    let lookup = adamantine_core::files::ScopedFileSummaryLookup {
         session_id: "s1",
         resolver: &summarizer,
     };
@@ -177,7 +193,11 @@ async fn failed_summary_produces_placeholder_in_prompt() {
     let (tx, _rx) = mpsc::unbounded_channel();
     let summarizer = FileSummarizer::new(
         Arc::clone(&conn),
-        libllm_protocol::client::ApiClient::new(&mock.uri(), true, libllm_core::config::Auth::None),
+        adamantine_protocol::client::ApiClient::new(
+            &mock.uri(),
+            true,
+            adamantine_core::config::Auth::None,
+        ),
         "Summarize the file.".to_owned(),
         tx,
     );
@@ -198,7 +218,7 @@ async fn failed_summary_produces_placeholder_in_prompt() {
 
     let msgs = [Message::new(Role::System, snapshot_body)];
     let refs: Vec<&Message> = msgs.iter().collect();
-    let lookup = libllm_core::files::ScopedFileSummaryLookup {
+    let lookup = adamantine_core::files::ScopedFileSummaryLookup {
         session_id: "s1",
         resolver: &summarizer,
     };
@@ -248,13 +268,13 @@ async fn fresh_encrypted_session_schedules_after_unlock_save() {
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("data.db");
     let salt = [0u8; 16];
-    let key = Arc::new(libllm_core::crypto::derive_key("test-passkey", &salt).unwrap());
+    let key = Arc::new(adamantine_core::crypto::derive_key("test-passkey", &salt).unwrap());
     let session_id = "fresh-session";
 
     {
-        let mut db = libllm_storage::db::Database::open(&db_path, Some(&key)).unwrap();
-        let empty_session = libllm_core::session::Session {
-            tree: libllm_core::session::MessageTree::new(),
+        let mut db = adamantine_storage::db::Database::open(&db_path, Some(&key)).unwrap();
+        let empty_session = adamantine_core::session::Session {
+            tree: adamantine_core::session::MessageTree::new(),
             model: None,
             template: None,
             system_prompt: None,
@@ -263,17 +283,17 @@ async fn fresh_encrypted_session_schedules_after_unlock_save() {
             persona: None,
             scenario: None,
             characters: Vec::new(),
-            chat_mode: libllm_core::group_chat::ChatMode::default(),
+            chat_mode: adamantine_core::group_chat::ChatMode::default(),
             author_note: None,
         };
         db.save_session(session_id, &empty_session).unwrap();
     }
 
-    let mut config = libllm_core::config::Config::default();
+    let mut config = adamantine_core::config::Config::default();
     config.summarization.api_url = Some(mock.uri());
-    let cli_overrides = libllm_cli::cli::CliOverrides::default();
+    let cli_overrides = adamantine_cli::cli::CliOverrides::default();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let summarizer = libllm_app::file_summarizer::build_file_summarizer(
+    let summarizer = adamantine_app::file_summarizer::build_file_summarizer(
         &db_path,
         Some(&key),
         &config,
@@ -302,15 +322,15 @@ fn build_file_summarizer_opens_encrypted_db() {
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("data.db");
     let salt = [0u8; 16];
-    let key = Arc::new(libllm_core::crypto::derive_key("test-passkey", &salt).unwrap());
+    let key = Arc::new(adamantine_core::crypto::derive_key("test-passkey", &salt).unwrap());
 
-    let _ = libllm_storage::db::Database::open(&db_path, Some(&key)).unwrap();
+    let _ = adamantine_storage::db::Database::open(&db_path, Some(&key)).unwrap();
 
     let (tx, _rx) = mpsc::unbounded_channel();
-    let config = libllm_core::config::Config::default();
-    let cli_overrides = libllm_cli::cli::CliOverrides::default();
+    let config = adamantine_core::config::Config::default();
+    let cli_overrides = adamantine_cli::cli::CliOverrides::default();
 
-    let summarizer = libllm_app::file_summarizer::build_file_summarizer(
+    let summarizer = adamantine_app::file_summarizer::build_file_summarizer(
         &db_path,
         Some(&key),
         &config,
@@ -335,10 +355,10 @@ async fn reinit_after_shutdown_restores_schedule() {
     let (tx, _rx) = mpsc::unbounded_channel();
     let summarizer = FileSummarizer::new(
         Arc::clone(&conn),
-        libllm_protocol::client::ApiClient::new(
+        adamantine_protocol::client::ApiClient::new(
             "http://127.0.0.1:1",
             true,
-            libllm_core::config::Auth::None,
+            adamantine_core::config::Auth::None,
         ),
         "Summarize the file.".to_owned(),
         tx.clone(),
@@ -372,19 +392,19 @@ async fn reinit_after_shutdown_restores_schedule() {
         "shut-down instance must refuse new work"
     );
 
-    let config = libllm_core::config::Config {
+    let config = adamantine_core::config::Config {
         api_url: Some("http://127.0.0.1:1".to_owned()),
         tls_skip_verify: true,
-        files: libllm_core::config::FilesConfig {
+        files: adamantine_core::config::FilesConfig {
             summary_prompt: "Summarize the file.".to_owned(),
             ..Default::default()
         },
         ..Default::default()
     };
-    let restored = libllm_app::file_summarizer::reload_file_summarizer(
+    let restored = adamantine_app::file_summarizer::reload_file_summarizer(
         &summarizer,
         &config,
-        &libllm_core::config::CliOverrides::default(),
+        &adamantine_core::config::CliOverrides::default(),
     );
     let file_post = FileToSummarize {
         basename: "post.md".to_owned(),

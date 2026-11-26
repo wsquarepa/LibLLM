@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
+use adamantine_core::crypto::KeySet;
 use chrono::Utc;
-use libllm_core::crypto::KeySet;
 use rand::Rng;
 
 use crate::BackupConfig;
@@ -86,7 +86,7 @@ pub fn create_snapshot(
 
     let (id, filename, file_path) = unique_backup_id(&backups_dir, backup_type);
 
-    libllm_core::crypto::write_atomic(&file_path, &stored).map_err(|source| {
+    adamantine_core::crypto::write_atomic(&file_path, &stored).map_err(|source| {
         BackupError::WriteBackupFile {
             path: file_path.clone(),
             source,
@@ -436,7 +436,8 @@ pub fn rebuild_index(
                                     continue;
                                 }
                             };
-                            if let Err(e) = libllm_core::crypto::write_atomic(&file_path, &new_blob)
+                            if let Err(e) =
+                                adamantine_core::crypto::write_atomic(&file_path, &new_blob)
                             {
                                 let msg = format!(
                                     "skipping {filename}: failed to persist re-encrypted file: {e}"
@@ -569,7 +570,7 @@ pub fn rebuild_index(
                                     }
                                 };
                                 if let Err(e) =
-                                    libllm_core::crypto::write_atomic(&file_path, &new_blob)
+                                    adamantine_core::crypto::write_atomic(&file_path, &new_blob)
                                 {
                                     let msg = format!(
                                         "skipping {filename}: failed to persist re-encrypted file: {e}"
@@ -664,7 +665,7 @@ pub fn rebuild_index(
 /// Strips terminal control sequences from rebuild-index warning text so untrusted
 /// filenames or OS error strings cannot inject ANSI/OSC escapes into caller output.
 fn sanitize_rebuild_warning(text: &str) -> String {
-    libllm_core::text::strip_terminal_controls(text)
+    adamantine_core::text::strip_terminal_controls(text)
 }
 
 fn resolve_chain_dek(index: &BackupIndex, kek: &[u8; 32]) -> Result<[u8; 32]> {
@@ -696,8 +697,8 @@ mod tests {
     }
 
     fn setup_encrypted_test_db(dir: &std::path::Path, passkey: &str) -> std::path::PathBuf {
-        let salt = libllm_core::crypto::load_or_create_salt(&dir.join(".salt")).unwrap();
-        let key = libllm_core::crypto::derive_key(passkey, &salt).unwrap();
+        let salt = adamantine_core::crypto::load_or_create_salt(&dir.join(".salt")).unwrap();
+        let key = adamantine_core::crypto::derive_key(passkey, &salt).unwrap();
         let db_path = dir.join("data.db");
         let conn = rusqlite::Connection::open(&db_path).unwrap();
         conn.execute_batch(&key.key_pragma()).unwrap();
@@ -878,7 +879,7 @@ mod tests {
         // The 128 bytes of zeros are not valid XChaCha20-Poly1305 ciphertext.
         let id = "20260421T040000.000Z".to_string();
         let filename = crate::index::backup_filename(&id, BackupType::Base);
-        libllm_core::crypto::write_atomic(&backups_dir.join(&filename), &[0u8; 128]).unwrap();
+        adamantine_core::crypto::write_atomic(&backups_dir.join(&filename), &[0u8; 128]).unwrap();
 
         let (idx, warnings) = rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();
 
@@ -924,8 +925,8 @@ mod tests {
         let diff_blob = crate::crypto::encrypt_payload(&patch_compressed, &kek).unwrap();
         let base_path = backups_dir.join(&base_filename);
         let diff_path = backups_dir.join(&diff_filename);
-        libllm_core::crypto::write_atomic(&base_path, &base_blob).unwrap();
-        libllm_core::crypto::write_atomic(&diff_path, &diff_blob).unwrap();
+        adamantine_core::crypto::write_atomic(&base_path, &base_blob).unwrap();
+        adamantine_core::crypto::write_atomic(&diff_path, &diff_blob).unwrap();
 
         // Set the base file's mtime earlier than the diff so that rebuild_index processes
         // the base before the diff (it sorts by mtime).
@@ -1062,8 +1063,8 @@ mod tests {
         // Legacy type-1: KEK-direct ciphertext, no type-3 header, no index.
         let base_blob = crate::crypto::encrypt_payload(&base_compressed, &kek).unwrap();
         let diff_blob = crate::crypto::encrypt_payload(&patch_compressed, &kek).unwrap();
-        libllm_core::crypto::write_atomic(&base_path, &base_blob).unwrap();
-        libllm_core::crypto::write_atomic(&diff_path, &diff_blob).unwrap();
+        adamantine_core::crypto::write_atomic(&base_path, &base_blob).unwrap();
+        adamantine_core::crypto::write_atomic(&diff_path, &diff_blob).unwrap();
 
         let base_mtime = std::time::SystemTime::now()
             .checked_sub(std::time::Duration::from_secs(60))
@@ -1111,8 +1112,8 @@ mod tests {
         crate::restore::restore_to_point(data_dir, &diff_id, Some(&key_set(data_dir, "pw")), None)
             .expect("restore_to_point must succeed when rebuilt hashes match plaintext");
 
-        let salt = libllm_core::crypto::load_or_create_salt(&data_dir.join(".salt")).unwrap();
-        let db_key = libllm_core::crypto::derive_key("pw", &salt).unwrap();
+        let salt = adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).unwrap();
+        let db_key = adamantine_core::crypto::derive_key("pw", &salt).unwrap();
         let conn = rusqlite::Connection::open(data_dir.join("data.db")).unwrap();
         conn.execute_batch(&db_key.key_pragma()).unwrap();
         let values: Vec<String> = {
@@ -1329,7 +1330,7 @@ mod tests {
         let payload = crate::crypto::encrypt_payload(b"orphaned-db-bytes", &dek).unwrap();
         let id = "20260601T000000.000Z".to_string();
         let filename = crate::index::backup_filename(&id, BackupType::Base);
-        libllm_core::crypto::write_atomic(&backups_dir.join(&filename), &payload).unwrap();
+        adamantine_core::crypto::write_atomic(&backups_dir.join(&filename), &payload).unwrap();
 
         let (rebuilt, warnings) =
             rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();
@@ -1357,7 +1358,7 @@ mod tests {
         let blob = crate::crypto::encrypt_payload(&compressed, &kek).unwrap();
         let id = "20260601T080000.000Z".to_string();
         let filename = crate::index::backup_filename(&id, BackupType::Base);
-        libllm_core::crypto::write_atomic(&backups_dir.join(&filename), &blob).unwrap();
+        adamantine_core::crypto::write_atomic(&backups_dir.join(&filename), &blob).unwrap();
 
         let (rebuilt, warnings) =
             rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();

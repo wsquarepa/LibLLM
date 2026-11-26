@@ -1,13 +1,13 @@
-//! Application entry point and startup orchestration for the LibLLM client.
+//! Application entry point and startup orchestration for the Adamantine Chat client.
 
-use libllm_app::writer_lock::WriterLock;
-use libllm_core::character;
-use libllm_core::preset;
-use libllm_core::sampling;
-use libllm_core::session;
-use libllm_diagnostics as diagnostics;
-use libllm_protocol::client::ApiClient;
-use libllm_storage::db::Database;
+use adamantine_app::writer_lock::WriterLock;
+use adamantine_core::character;
+use adamantine_core::preset;
+use adamantine_core::sampling;
+use adamantine_core::session;
+use adamantine_diagnostics as diagnostics;
+use adamantine_protocol::client::ApiClient;
+use adamantine_storage::db::Database;
 
 use crate::cli;
 use crate::edit;
@@ -20,20 +20,20 @@ use crate::validation;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::Path;
 
+use adamantine_app::unlock::KeySet;
 use anyhow::{Context, Result};
 #[cfg(debug_assertions)]
 use chrono::Utc;
 use clap::{CommandFactory, Parser};
 use crossterm::execute;
 use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
-use libllm_app::unlock::KeySet;
 use zeroize::Zeroizing;
 
 use cli::Args;
 use session::{Message, Role, SaveMode};
 
 pub async fn run() -> anyhow::Result<()> {
-    libllm_protocol::crypto_provider::install_default_crypto_provider();
+    adamantine_protocol::crypto_provider::install_default_crypto_provider();
     let mut args = Args::parse();
     let passkey = args.passkey.take().map(Zeroizing::new);
     let archived_passkey = match args.command.as_mut() {
@@ -77,9 +77,9 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     {
-        const CHANNEL: &str = env!("LIBLLM_CHANNEL");
+        const CHANNEL: &str = env!("ADAMANTINE_CHANNEL");
         if CHANNEL == "unknown" && args.data.is_none() {
-            let default_data_dir = libllm_config::data_dir();
+            let default_data_dir = adamantine_config::data_dir();
             execute!(
                 io::stderr(),
                 SetAttribute(Attribute::Bold),
@@ -89,7 +89,7 @@ pub async fn run() -> anyhow::Result<()> {
                 SetAttribute(Attribute::Reset),
                 SetForegroundColor(Color::DarkGrey),
                 Print(format!(
-                    "Run with \"libllm --data {}\" to bypass this warning.\n",
+                    "Run with \"admc --data {}\" to bypass this warning.\n",
                     default_data_dir.display()
                 )),
                 ResetColor,
@@ -99,17 +99,20 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     let writes_data = writes_data(&args, debug_action, crate::interactive::is_interactive());
-    let data_dir = args.data.clone().unwrap_or_else(libllm_config::data_dir);
+    let data_dir = args
+        .data
+        .clone()
+        .unwrap_or_else(adamantine_config::data_dir);
     let _writer_lock = prepare_data_dir(&args, passkey.is_some(), &data_dir, writes_data)?;
 
     let cli_args_joined = redact_cli_args(std::env::args().skip(1));
     let build = diagnostics::BuildInfo {
         version: env!("CARGO_PKG_VERSION"),
-        channel: env!("LIBLLM_CHANNEL"),
-        commit: env!("LIBLLM_COMMIT"),
-        dirty: !env!("LIBLLM_GIT_DIRTY").is_empty(),
+        channel: env!("ADAMANTINE_CHANNEL"),
+        commit: env!("ADAMANTINE_COMMIT"),
+        dirty: !env!("ADAMANTINE_GIT_DIRTY").is_empty(),
     };
-    let filter_env = std::env::var("LIBLLM_LOG").ok();
+    let filter_env = std::env::var("ADAMANTINE_LOG").ok();
     let _diagnostics = diagnostics::init(diagnostics::InitParams {
         debug_override: args.debug.as_deref(),
         timings_path: args.timings.as_deref(),
@@ -120,11 +123,11 @@ pub async fn run() -> anyhow::Result<()> {
         filter_env: filter_env.as_deref(),
     })?;
 
-    libllm_core::timed_result!(
+    adamantine_core::timed_result!(
         tracing::Level::INFO,
         "startup.phase",
         phase = "ensure_dirs" ;
-        { libllm_config::ensure_dirs() }
+        { adamantine_config::ensure_dirs() }
     )?;
 
     #[cfg(debug_assertions)]
@@ -141,7 +144,7 @@ pub async fn run() -> anyhow::Result<()> {
             .data
             .as_deref()
             .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(libllm_config::data_dir);
+            .unwrap_or_else(adamantine_config::data_dir);
         let keys = resolve_recover_keys(&args, &data_dir, passkey)?;
         return recover::run(&data_dir, keys.as_ref(), command.as_ref(), archived_passkey);
     }
@@ -161,7 +164,7 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     if writes_data {
-        libllm_config::migrate_config();
+        adamantine_config::migrate_config();
         legacy_migration::check_and_run_migration(
             args.no_encrypt,
             passkey.as_deref().map(String::as_str),
@@ -182,9 +185,9 @@ pub async fn run() -> anyhow::Result<()> {
     let cfg = {
         let _span = tracing::info_span!("startup.phase", phase = "config_load").entered();
         if writes_data {
-            libllm_config::load()?
+            adamantine_config::load()?
         } else {
-            libllm_config::load_read_only()?
+            adamantine_config::load_read_only()?
         }
     };
 
@@ -203,7 +206,7 @@ pub async fn run() -> anyhow::Result<()> {
         )?;
     }
     let cli_overrides = args.cli_overrides();
-    let auth = libllm_core::config::resolve_auth(&cfg, &cli_overrides.auth_overrides());
+    let auth = adamantine_core::config::resolve_auth(&cfg, &cli_overrides.auth_overrides());
     let client = ApiClient::new(api_url, tls_skip_verify, auth);
 
     let preset_name = args
@@ -212,22 +215,21 @@ pub async fn run() -> anyhow::Result<()> {
         .or(cfg.instruct_preset.as_deref())
         .unwrap_or("Mistral V3-Tekken");
     let instruct_preset =
-        preset::resolve_instruct_preset(preset_name, &libllm_config::instruct_presets_dir());
-    let reasoning_preset = cfg
-        .reasoning_preset
-        .as_deref()
-        .and_then(|n| preset::resolve_reasoning_preset(n, &libllm_config::reasoning_presets_dir()));
+        preset::resolve_instruct_preset(preset_name, &adamantine_config::instruct_presets_dir());
+    let reasoning_preset = cfg.reasoning_preset.as_deref().and_then(|n| {
+        preset::resolve_reasoning_preset(n, &adamantine_config::reasoning_presets_dir())
+    });
     let template_preset_name = cfg.template_preset.as_deref().unwrap_or("Default");
     let template_preset = preset::resolve_template_preset(
         template_preset_name,
-        &libllm_config::template_presets_dir(),
+        &adamantine_config::template_presets_dir(),
     );
 
     let sampling = sampling::SamplingParams::default()
         .with_overrides(&cfg.sampling)
         .with_overrides(&args.sampling_overrides());
 
-    let (mut session, mut save_mode, mut db, keys) = libllm_core::timed_result!(
+    let (mut session, mut save_mode, mut db, keys) = adamantine_core::timed_result!(
         tracing::Level::INFO,
         "startup.phase",
         phase = "resolve_session" ;
@@ -249,7 +251,7 @@ pub async fn run() -> anyhow::Result<()> {
             && let Some(ref db) = db
         {
             session.system_prompt = db
-                .load_prompt(libllm_core::system_prompt::BUILTIN_ASSISTANT)
+                .load_prompt(adamantine_core::system_prompt::BUILTIN_ASSISTANT)
                 .ok()
                 .map(|p| p.content);
         }
@@ -258,11 +260,11 @@ pub async fn run() -> anyhow::Result<()> {
             if text.trim().is_empty() {
                 session.author_note = None;
             } else {
-                session.author_note = Some(libllm_core::author_note::AuthorNote {
+                session.author_note = Some(adamantine_core::author_note::AuthorNote {
                     text: text.clone(),
                     depth: args
                         .note_depth
-                        .unwrap_or(libllm_core::author_note::DEFAULT_DEPTH),
+                        .unwrap_or(adamantine_core::author_note::DEFAULT_DEPTH),
                     at_top: args.note_top,
                 });
             }
@@ -276,7 +278,7 @@ pub async fn run() -> anyhow::Result<()> {
             let mut card_names_by_slug = std::collections::HashMap::new();
             let mut loaded_cards: Vec<(String, character::CharacterCard)> = Vec::new();
             for slug in &args.character {
-                let card = libllm_core::timed_result!(
+                let card = adamantine_core::timed_result!(
                     tracing::Level::INFO,
                     "startup.phase",
                     phase = "resolve_character",
@@ -321,7 +323,7 @@ pub async fn run() -> anyhow::Result<()> {
             let mut characters = Vec::new();
             for (slug, _) in &loaded_cards {
                 let mut attachment =
-                    libllm_core::group_chat::CharacterAttachment::new(slug.clone());
+                    adamantine_core::group_chat::CharacterAttachment::new(slug.clone());
                 if let Some(t) = talkativeness_overrides.get(slug.as_str()) {
                     attachment.talkativeness = *t;
                 }
@@ -352,7 +354,7 @@ pub async fn run() -> anyhow::Result<()> {
             let attachment = if bytes.is_empty() {
                 None
             } else {
-                match libllm_core::files::stdin_attachment(bytes, &cfg.files) {
+                match adamantine_core::files::stdin_attachment(bytes, &cfg.files) {
                     Ok(rf) => Some(rf),
                     Err(err) => {
                         eprintln!("{err}");
@@ -372,7 +374,7 @@ pub async fn run() -> anyhow::Result<()> {
 
         let cwd = std::env::current_dir().context("read current working directory")?;
         let prepended = stdin_attachment.into_iter().collect::<Vec<_>>();
-        let resolved_files = match libllm_core::files::resolve_with_prepended_resolved(
+        let resolved_files = match adamantine_core::files::resolve_with_prepended_resolved(
             prepended, &text, &cwd, &cfg.files,
         ) {
             Ok(v) => v,
@@ -385,9 +387,9 @@ pub async fn run() -> anyhow::Result<()> {
         if cfg.summarization.enabled && !resolved_files.is_empty() {
             let (refresh_tx, _refresh_rx) = tokio::sync::mpsc::channel(8);
             let token_counter =
-                libllm_protocol::tokenizer::TokenCounter::new(client.clone(), refresh_tx).await;
+                adamantine_protocol::tokenizer::TokenCounter::new(client.clone(), refresh_tx).await;
             for file in &resolved_files {
-                if let Err(err) = libllm_protocol::summarize::check_file_fits(
+                if let Err(err) = adamantine_protocol::summarize::check_file_fits(
                     &token_counter,
                     file,
                     &cfg.files.summary_prompt,
@@ -402,7 +404,7 @@ pub async fn run() -> anyhow::Result<()> {
         }
 
         let system_messages =
-            match libllm_core::files::assemble_snapshot_messages(resolved_files, &cfg.files) {
+            match adamantine_core::files::assemble_snapshot_messages(resolved_files, &cfg.files) {
                 Ok(v) => v,
                 Err(err) => {
                     eprintln!("{err}");
@@ -411,7 +413,7 @@ pub async fn run() -> anyhow::Result<()> {
             };
 
         let effective_prompt =
-            libllm_app::prompt::build_effective_system_prompt(&session, db.as_ref());
+            adamantine_app::prompt::build_effective_system_prompt(&session, db.as_ref());
 
         let mut parent = session.tree.head();
         for sys_msg in system_messages {
@@ -427,7 +429,7 @@ pub async fn run() -> anyhow::Result<()> {
             .map(|m| match m.role {
                 Role::User => Message {
                     role: m.role,
-                    content: libllm_core::files::rewrite_user_message(&m.content),
+                    content: adamantine_core::files::rewrite_user_message(&m.content),
                     timestamp: m.timestamp.clone(),
                     thought_seconds: m.thought_seconds,
                     speaker: m.speaker.clone(),
@@ -458,14 +460,14 @@ pub async fn run() -> anyhow::Result<()> {
             .tree
             .push(Some(user_node), Message::new(Role::Assistant, response));
 
-        libllm_storage::db::save_session_for_mode(&save_mode, &session, db.as_mut())?;
+        adamantine_storage::db::save_session_for_mode(&save_mode, &session, db.as_mut())?;
 
         if let Some(id) = save_mode.id() {
             eprintln!("Session: {id}");
         }
 
         if writes_data {
-            try_backup(&libllm_config::data_dir(), keys.as_ref(), &cfg.backup);
+            try_backup(&adamantine_config::data_dir(), keys.as_ref(), &cfg.backup);
         }
 
         return Ok(());
@@ -517,10 +519,10 @@ fn prepare_data_dir(
 
     if let Some(ref data_path) = args.data {
         let is_existing_dir = validation::validate_data_dir(data_path, args.no_encrypt)?;
-        libllm_config::set_data_dir(data_path.clone())?;
+        adamantine_config::set_data_dir(data_path.clone())?;
 
         if is_existing_dir {
-            let is_encrypted_dir = libllm_config::salt_path().exists();
+            let is_encrypted_dir = adamantine_config::salt_path().exists();
             if is_encrypted_dir && args.no_encrypt {
                 anyhow::bail!("Data directory is encrypted; --no-encrypt cannot be used with it.");
             }
@@ -584,16 +586,16 @@ fn resolve_session(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Re
         return Ok((session::Session::default(), SaveMode::None, None, None));
     }
 
-    let data_dir = libllm_config::data_dir();
+    let data_dir = adamantine_config::data_dir();
     let db_path = data_dir.join("data.db");
 
     if args.no_encrypt {
         let db = Database::open(&db_path, None)?;
         db.ensure_builtin_prompts()?;
         preset::ensure_default_presets(
-            &libllm_config::instruct_presets_dir(),
-            &libllm_config::reasoning_presets_dir(),
-            &libllm_config::template_presets_dir(),
+            &adamantine_config::instruct_presets_dir(),
+            &adamantine_config::reasoning_presets_dir(),
+            &adamantine_config::template_presets_dir(),
         );
         let id = session::generate_session_id();
         if let Some(ref uuid) = args.continue_session {
@@ -619,9 +621,9 @@ fn resolve_session(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Re
             .context("Wrong passkey (or corrupt database).")?;
         db.ensure_builtin_prompts()?;
         preset::ensure_default_presets(
-            &libllm_config::instruct_presets_dir(),
-            &libllm_config::reasoning_presets_dir(),
-            &libllm_config::template_presets_dir(),
+            &adamantine_config::instruct_presets_dir(),
+            &adamantine_config::reasoning_presets_dir(),
+            &adamantine_config::template_presets_dir(),
         );
         let id = session::generate_session_id();
         if let Some(ref uuid) = args.continue_session {
@@ -700,7 +702,7 @@ fn resolve_recover_keys(
     if !crate::interactive::is_interactive() {
         anyhow::bail!(
             "data directory is encrypted but no passkey was provided; \
-             pass --passkey or set LIBLLM_PASSKEY"
+             pass --passkey or set ADAMANTINE_PASSKEY"
         );
     }
     eprint!("Passkey: ");
@@ -716,7 +718,7 @@ fn resolve_recover_keys(
 }
 
 fn resolve_edit_db(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Database> {
-    let data_dir = libllm_config::data_dir();
+    let data_dir = adamantine_config::data_dir();
     let db_path = data_dir.join("data.db");
 
     if args.no_encrypt {
@@ -730,7 +732,7 @@ fn resolve_edit_db(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Da
 fn try_backup(
     data_dir: &std::path::Path,
     keys: Option<&KeySet>,
-    config: &libllm_core::config::BackupConfig,
+    config: &adamantine_core::config::BackupConfig,
 ) {
     if !config.enabled {
         return;
@@ -744,23 +746,23 @@ fn try_backup(
         return;
     }
 
-    if let Err(err) = libllm_backup::snapshot::create_snapshot(data_dir, keys, config) {
+    if let Err(err) = adamantine_backup::snapshot::create_snapshot(data_dir, keys, config) {
         eprintln!("Warning: backup failed: {err}");
     }
 }
 
 #[cfg(debug_assertions)]
 fn debug_trigger_destroy_all() -> Result<()> {
-    let data_dir = libllm_config::data_dir();
+    let data_dir = adamantine_config::data_dir();
     let snapshot_path = std::env::temp_dir().join(format!(
-        "libllm-{}.tar.zst",
+        "adamantine-{}.tar.zst",
         Utc::now().format("%Y%m%d-%H%M%S-debug")
     ));
-    libllm_core::archive::snapshot_data_dir(&data_dir, &snapshot_path, "backups")
+    adamantine_core::archive::snapshot_data_dir(&data_dir, &snapshot_path, "backups")
         .map_err(|e| anyhow::anyhow!("snapshot failed: {e}"))?;
     std::fs::remove_dir_all(&data_dir).map_err(|e| anyhow::anyhow!("delete failed: {e}"))?;
     eprintln!(
-        "LibLLM data destroyed. Snapshot saved to: {}",
+        "Adamantine Chat data destroyed. Snapshot saved to: {}",
         snapshot_path.display()
     );
     Ok(())
@@ -768,14 +770,14 @@ fn debug_trigger_destroy_all() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use libllm_app::writer_lock::WriterLockError;
+    use adamantine_app::writer_lock::WriterLockError;
 
     use super::*;
 
     #[cfg(target_os = "linux")]
     fn check_ephemeral_default_directory(test_name: &str, with_plaintext_database: bool) {
-        if std::env::var_os("LIBLLM_TEST_EPHEMERAL_CHILD").is_some() {
-            let args = Args::parse_from(["libllm", "-m", "hi"]);
+        if std::env::var_os("ADAMANTINE_TEST_EPHEMERAL_CHILD").is_some() {
+            let args = Args::parse_from(["admc", "-m", "hi"]);
             let (_, save_mode, db, keys) =
                 resolve_session(&args, Some(Zeroizing::new("unused-test-passkey".into())))
                     .expect("ephemeral session must not attempt salt handling");
@@ -785,7 +787,7 @@ mod tests {
             return;
         }
         let sandbox = tempfile::tempdir().unwrap();
-        let data_dir = sandbox.path().join("libllm");
+        let data_dir = sandbox.path().join("adamantine");
         std::fs::create_dir(&data_dir).unwrap();
         let db_path = data_dir.join("data.db");
         let before = if with_plaintext_database {
@@ -799,7 +801,7 @@ mod tests {
         };
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test_name])
-            .env("LIBLLM_TEST_EPHEMERAL_CHILD", "1")
+            .env("ADAMANTINE_TEST_EPHEMERAL_CHILD", "1")
             .env("XDG_DATA_HOME", sandbox.path())
             .output()
             .unwrap();
@@ -847,7 +849,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = "# retained after an interrupted first write\n";
         std::fs::write(dir.path().join("config.toml"), config).unwrap();
-        let args = Args::try_parse_from(["libllm", "db", "sql", "--write", "SELECT 1;"]).unwrap();
+        let args = Args::try_parse_from(["admc", "db", "sql", "--write", "SELECT 1;"]).unwrap();
 
         let _guard = prepare_data_dir(&args, false, dir.path(), writes_data(&args, false, false))
             .unwrap()
@@ -867,12 +869,14 @@ mod tests {
     #[test]
     fn default_data_directory_rebuilds_index_when_database_is_lost() {
         let dir = tempfile::tempdir().unwrap();
-        let salt = libllm_core::crypto::load_or_create_salt(&dir.path().join(".salt")).unwrap();
-        let keys =
-            libllm_app::unlock::derive_key_set(Zeroizing::new("test-passkey".to_owned()), &salt)
-                .unwrap();
+        let salt = adamantine_core::crypto::load_or_create_salt(&dir.path().join(".salt")).unwrap();
+        let keys = adamantine_app::unlock::derive_key_set(
+            Zeroizing::new("test-passkey".to_owned()),
+            &salt,
+        )
+        .unwrap();
         std::fs::create_dir(dir.path().join("backups")).unwrap();
-        let args = Args::try_parse_from(["libllm", "recover", "rebuild-index"]).unwrap();
+        let args = Args::try_parse_from(["admc", "recover", "rebuild-index"]).unwrap();
 
         let _guard = prepare_data_dir(&args, false, dir.path(), writes_data(&args, false, false))
             .unwrap()
@@ -907,9 +911,8 @@ mod tests {
             &["db", "shell", "--write"],
         ];
         for command in commands {
-            let args =
-                Args::try_parse_from(std::iter::once("libllm").chain(command.iter().copied()))
-                    .unwrap();
+            let args = Args::try_parse_from(std::iter::once("admc").chain(command.iter().copied()))
+                .unwrap();
             assert!(writes_data(&args, false, false), "{command:?}");
         }
     }
@@ -928,9 +931,8 @@ mod tests {
             &[],
         ];
         for command in commands {
-            let args =
-                Args::try_parse_from(std::iter::once("libllm").chain(command.iter().copied()))
-                    .unwrap();
+            let args = Args::try_parse_from(std::iter::once("admc").chain(command.iter().copied()))
+                .unwrap();
             assert!(!writes_data(&args, false, false), "{command:?}");
             assert!(!writes_data(&args, false, true), "{command:?}");
         }
@@ -938,10 +940,10 @@ mod tests {
 
     #[test]
     fn writer_classification_covers_interactive_recovery_and_debug_destroy() {
-        let args = Args::try_parse_from(["libllm", "recover"]).unwrap();
+        let args = Args::try_parse_from(["admc", "recover"]).unwrap();
         assert!(!writes_data(&args, false, false));
         assert!(writes_data(&args, false, true));
-        let args = Args::try_parse_from(["libllm"]).unwrap();
+        let args = Args::try_parse_from(["admc"]).unwrap();
         assert!(writes_data(&args, true, false));
     }
 
@@ -953,7 +955,7 @@ mod tests {
         std::fs::write(data_dir.join("data.db"), b"not a real database").expect("write data.db");
         std::fs::write(data_dir.join(".salt"), b"salt-bytes").expect("write .salt");
 
-        let config = libllm_core::config::BackupConfig::default();
+        let config = adamantine_core::config::BackupConfig::default();
         try_backup(data_dir, None, &config);
 
         assert!(

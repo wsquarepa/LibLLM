@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use libllm_core::crypto::KeySet;
+use adamantine_core::crypto::KeySet;
 use zeroize::Zeroizing;
 
 use crate::error::{BackupError, Result};
@@ -192,7 +192,7 @@ pub fn restore_to_point(
     match keys {
         None => {
             remove_database_sidecars(&db_path)?;
-            libllm_core::crypto::write_atomic(&db_path, &plaintext)
+            adamantine_core::crypto::write_atomic(&db_path, &plaintext)
                 .map_err(BackupError::WriteRestoredDatabase)?;
         }
         Some(keys) => {
@@ -296,7 +296,7 @@ mod tests {
 
     fn setup_test_db(
         dir: &Path,
-        key: Option<&libllm_core::crypto::DerivedKey>,
+        key: Option<&adamantine_core::crypto::DerivedKey>,
     ) -> std::path::PathBuf {
         let db_path = dir.join("data.db");
         let conn = rusqlite::Connection::open(&db_path).unwrap();
@@ -616,7 +616,7 @@ mod tests {
         let payload = crate::crypto::encrypt_payload(&compressed, &dek).unwrap();
         let id = "20260601T070000.000Z".to_string();
         let filename = crate::index::backup_filename(&id, crate::index::BackupType::Base);
-        libllm_core::crypto::write_atomic(&backups_dir.join(&filename), &payload).unwrap();
+        adamantine_core::crypto::write_atomic(&backups_dir.join(&filename), &payload).unwrap();
         let wrapped = crate::crypto::wrap_dek(&dek, &kek).unwrap();
 
         let index = crate::index::BackupIndex {
@@ -650,8 +650,8 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let data_dir = dir.path();
 
-        let salt = libllm_core::crypto::load_or_create_salt(&data_dir.join(".salt")).unwrap();
-        let key = libllm_core::crypto::derive_key("pw", &salt).unwrap();
+        let salt = adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).unwrap();
+        let key = adamantine_core::crypto::derive_key("pw", &salt).unwrap();
         let db_path = data_dir.join("data.db");
         let conn = rusqlite::Connection::open(&db_path).unwrap();
         conn.execute_batch(&key.key_pragma()).unwrap();
@@ -706,7 +706,7 @@ mod archived_tests {
         let dek = [7u8; 32];
         let id = "20260421T030000.000Z".to_string();
         let filename = backup_filename(&id, BackupType::Base);
-        libllm_core::crypto::write_atomic(
+        adamantine_core::crypto::write_atomic(
             &backups_dir.join(&filename),
             &encrypt_payload(b"x", &dek).unwrap(),
         )

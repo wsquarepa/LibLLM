@@ -1,4 +1,4 @@
-use libllm_core::crypto::KeySet;
+use adamantine_core::crypto::KeySet;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -27,7 +27,7 @@ pub fn sidecar_path(backups_dir: &Path) -> PathBuf {
 
 pub fn write_journal(backups_dir: &Path, journal: &RekeyJournal) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(journal).map_err(BackupError::RekeyJournalSerialize)?;
-    libllm_core::crypto::write_atomic(&journal_path(backups_dir), &bytes)
+    adamantine_core::crypto::write_atomic(&journal_path(backups_dir), &bytes)
         .map_err(BackupError::RekeyJournalWrite)
 }
 
@@ -153,7 +153,7 @@ pub fn prepare_rekey(data_dir: &Path, old_keys: &KeySet, new_keys: &KeySet) -> R
         let new_wrapped = wrap_dek(&dek, new_kek)?;
         // Diff ciphertext is unchanged: only the base header's KEK wrap is rewritten.
         let new_blob = encode_base_blob(&new_wrapped, &payload)?;
-        libllm_core::crypto::write_atomic(&path, &new_blob).map_err(|source| {
+        adamantine_core::crypto::write_atomic(&path, &new_blob).map_err(|source| {
             BackupError::RekeyRewriteBase {
                 id: entry.id.clone(),
                 path: path.clone(),
@@ -244,7 +244,7 @@ pub fn rollback_rekey(data_dir: &Path) -> Result<()> {
                 continue;
             }
             let restored_blob = encode_base_blob(index_wrapped, payload)?;
-            libllm_core::crypto::write_atomic(&path, &restored_blob).map_err(|source| {
+            adamantine_core::crypto::write_atomic(&path, &restored_blob).map_err(|source| {
                 BackupError::RekeyRewriteBase {
                     id: entry.id.clone(),
                     path: path.clone(),
@@ -336,7 +336,7 @@ mod tests {
         let payload = encrypt_payload(b"hi", &dek).unwrap();
         let wrapped = wrap_dek(&dek, &kek).unwrap();
         let blob = encode_base_blob(&wrapped, &payload).unwrap();
-        libllm_core::crypto::write_atomic(&backups_dir.join(&filename), &blob).unwrap();
+        adamantine_core::crypto::write_atomic(&backups_dir.join(&filename), &blob).unwrap();
         let entry = BackupEntry {
             id: id.clone(),
             entry_type: BackupType::Base,
@@ -376,7 +376,8 @@ mod tests {
         let base_filename = backup_filename(&base_id, BackupType::Base);
         let base_wrapped = wrap_dek(&dek, &kek).unwrap();
         let base_blob = encode_base_blob(&base_wrapped, &base_payload).unwrap();
-        libllm_core::crypto::write_atomic(&backups_dir.join(&base_filename), &base_blob).unwrap();
+        adamantine_core::crypto::write_atomic(&backups_dir.join(&base_filename), &base_blob)
+            .unwrap();
 
         let final_plain = b"base-database-bytes-with-diff";
         let patch = crate::diff::compute_diff(base_plain, final_plain).unwrap();
@@ -384,7 +385,7 @@ mod tests {
         let diff_payload = encrypt_payload(&diff_compressed, &dek).unwrap();
         let diff_id = "20260421T040001.000Z".to_string();
         let diff_filename = backup_filename(&diff_id, BackupType::Diff);
-        libllm_core::crypto::write_atomic(&backups_dir.join(&diff_filename), &diff_payload)
+        adamantine_core::crypto::write_atomic(&backups_dir.join(&diff_filename), &diff_payload)
             .unwrap();
 
         let base_entry = BackupEntry {

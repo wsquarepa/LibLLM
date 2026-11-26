@@ -1,5 +1,5 @@
-use libllm_app::unlock::{KeySet, derive_key_set};
-use libllm_core::crypto::derive_key;
+use adamantine_app::unlock::{KeySet, derive_key_set};
+use adamantine_core::crypto::derive_key;
 use zeroize::Zeroizing;
 
 #[test]

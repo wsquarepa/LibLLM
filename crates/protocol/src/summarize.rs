@@ -5,9 +5,9 @@ use std::time::Instant;
 use crate::client::ApiClient;
 use crate::error::Result as ApiResult;
 use crate::tokenizer::TokenCounter;
-use libllm_core::files::{FileError, ResolvedFile};
-use libllm_core::sampling::SamplingParams;
-use libllm_core::session::{Message, Role};
+use adamantine_core::files::{FileError, ResolvedFile};
+use adamantine_core::sampling::SamplingParams;
+use adamantine_core::session::{Message, Role};
 
 /// Matches `run_summary_task`'s `SamplingParams.max_tokens` — the reserved space for
 /// the response in the file-summary completion call.
@@ -81,7 +81,7 @@ impl Summarizer {
         scenario: Option<&str>,
         instruction: &str,
         messages: &[&Message],
-        file_summaries: &dyn libllm_core::files::FileSummaryLookup,
+        file_summaries: &dyn adamantine_core::files::FileSummaryLookup,
     ) -> String {
         let mut prompt = String::new();
         if let Some(s) = scenario
@@ -120,17 +120,17 @@ impl Summarizer {
         messages: &[&'a Message],
         token_budget: usize,
         counter: &crate::tokenizer::TokenCounter,
-        file_summaries: &dyn libllm_core::files::FileSummaryLookup,
+        file_summaries: &dyn adamantine_core::files::FileSummaryLookup,
     ) -> ApiResult<Vec<&'a Message>> {
         if messages.is_empty() {
             return Ok(Vec::new());
         }
 
-        let droppable = libllm_core::context::droppable_count(messages);
+        let droppable = adamantine_core::context::droppable_count(messages);
         let max_drop = droppable.saturating_sub(1);
 
         let render_at = |k: usize| -> String {
-            let subset = libllm_core::context::drop_oldest_non_summary(messages, k);
+            let subset = adamantine_core::context::drop_oldest_non_summary(messages, k);
             Self::format_prompt(scenario, instruction, &subset, file_summaries)
         };
 
@@ -157,7 +157,7 @@ impl Summarizer {
             }
         }
 
-        Ok(libllm_core::context::drop_oldest_non_summary(
+        Ok(adamantine_core::context::drop_oldest_non_summary(
             messages, best,
         ))
     }
@@ -168,7 +168,7 @@ impl Summarizer {
         messages: &[&Message],
         token_budget: usize,
         counter: &crate::tokenizer::TokenCounter,
-        file_summaries: &dyn libllm_core::files::FileSummaryLookup,
+        file_summaries: &dyn adamantine_core::files::FileSummaryLookup,
     ) -> ApiResult<String> {
         let start = Instant::now();
         tracing::info!(
@@ -237,25 +237,28 @@ impl Summarizer {
 
 fn render_message_content(
     msg: &Message,
-    lookup: &dyn libllm_core::files::FileSummaryLookup,
+    lookup: &dyn adamantine_core::files::FileSummaryLookup,
 ) -> String {
     if msg.role != Role::System {
         return msg.content.clone();
     }
-    let Some(basename) = libllm_core::files::snapshot_basename(&msg.content) else {
+    let Some(basename) = adamantine_core::files::snapshot_basename(&msg.content) else {
         return msg.content.clone();
     };
-    let inner = libllm_core::files::snapshot_inner_text(&msg.content);
-    let hash = libllm_core::files::content_hash_hex(inner.as_bytes());
+    let inner = adamantine_core::files::snapshot_inner_text(&msg.content);
+    let hash = adamantine_core::files::content_hash_hex(inner.as_bytes());
     let lookup_result = lookup.lookup(&hash);
     let branch = match &lookup_result {
         Some(s)
-            if s.status == libllm_core::files::FileSummaryStatus::Done && !s.summary.is_empty() =>
+            if s.status == adamantine_core::files::FileSummaryStatus::Done
+                && !s.summary.is_empty() =>
         {
             "substituted"
         }
-        Some(s) if s.status == libllm_core::files::FileSummaryStatus::Done => "placeholder_empty",
-        Some(s) if s.status == libllm_core::files::FileSummaryStatus::Failed => {
+        Some(s) if s.status == adamantine_core::files::FileSummaryStatus::Done => {
+            "placeholder_empty"
+        }
+        Some(s) if s.status == adamantine_core::files::FileSummaryStatus::Failed => {
             "placeholder_failed"
         }
         Some(_) => "placeholder_pending",
@@ -269,7 +272,7 @@ fn render_message_content(
     );
     match lookup_result {
         Some(summary)
-            if summary.status == libllm_core::files::FileSummaryStatus::Done
+            if summary.status == adamantine_core::files::FileSummaryStatus::Done
                 && !summary.summary.is_empty() =>
         {
             format!(
@@ -284,7 +287,7 @@ fn render_message_content(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libllm_core::files::NullFileSummaryLookup;
+    use adamantine_core::files::NullFileSummaryLookup;
 
     #[test]
     fn format_prompt_basic() {
@@ -365,7 +368,7 @@ mod tests {
         assert!(!trimmed.is_empty());
     }
 
-    use libllm_core::files::{
+    use adamantine_core::files::{
         FileSummary, FileSummaryLookup, FileSummaryStatus, build_snapshot_body,
     };
     use std::collections::HashMap;
@@ -387,8 +390,8 @@ mod tests {
         ];
         let refs: Vec<&Message> = msgs.iter().collect();
 
-        let inner = libllm_core::files::snapshot_inner_text(&snapshot_body);
-        let hash = libllm_core::files::content_hash_hex(inner.as_bytes());
+        let inner = adamantine_core::files::snapshot_inner_text(&snapshot_body);
+        let hash = adamantine_core::files::content_hash_hex(inner.as_bytes());
         let mut map = HashMap::new();
         map.insert(
             hash,
@@ -432,8 +435,8 @@ mod tests {
         let msgs = [Message::new(Role::System, snapshot_body.clone())];
         let refs: Vec<&Message> = msgs.iter().collect();
 
-        let inner = libllm_core::files::snapshot_inner_text(&snapshot_body);
-        let hash = libllm_core::files::content_hash_hex(inner.as_bytes());
+        let inner = adamantine_core::files::snapshot_inner_text(&snapshot_body);
+        let hash = adamantine_core::files::content_hash_hex(inner.as_bytes());
         let mut map = HashMap::new();
         map.insert(
             hash,
@@ -490,8 +493,8 @@ mod tests {
         (counter, rx)
     }
 
-    fn small_file(body: &str) -> libllm_core::files::ResolvedFile {
-        libllm_core::files::ResolvedFile {
+    fn small_file(body: &str) -> adamantine_core::files::ResolvedFile {
+        adamantine_core::files::ResolvedFile {
             raw_token: "@notes.md".to_owned(),
             canonical_path: std::path::PathBuf::from("/tmp/notes.md"),
             basename: "notes.md".to_owned(),
@@ -515,7 +518,7 @@ mod tests {
         let result = check_file_fits(&counter, &file, "Summarize this file.", 4096).await;
         let err = result.expect_err("expected TooLargeForSummary");
         match err {
-            libllm_core::files::FileError::TooLargeForSummary { tokens, limit, .. } => {
+            adamantine_core::files::FileError::TooLargeForSummary { tokens, limit, .. } => {
                 assert!(
                     tokens > limit,
                     "tokens {tokens} should exceed limit {limit}"
@@ -545,7 +548,7 @@ mod tests {
         let file = small_file("tiny");
         let result = check_file_fits(&counter, &file, "Summarize.", 100).await;
         match result {
-            Err(libllm_core::files::FileError::TooLargeForSummary { limit, .. }) => {
+            Err(adamantine_core::files::FileError::TooLargeForSummary { limit, .. }) => {
                 assert_eq!(limit, 0)
             }
             other => panic!("expected TooLargeForSummary with limit=0, got {other:?}"),

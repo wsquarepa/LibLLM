@@ -3,12 +3,12 @@
 use rusqlite::{Connection, params};
 
 use crate::error::{DbError, Result};
-use libllm_core::session::now_iso8601;
-use libllm_core::worldinfo::WorldBook;
+use adamantine_core::session::now_iso8601;
+use adamantine_core::worldinfo::WorldBook;
 
 pub fn insert_worldbook(conn: &Connection, slug: &str, book: &WorldBook) -> Result<()> {
     let entry_count = book.entries.len();
-    libllm_core::timed_result!(
+    adamantine_core::timed_result!(
         tracing::Level::INFO,
         "db.worldbook.insert",
         slug = slug,
@@ -34,7 +34,7 @@ pub fn insert_worldbook(conn: &Connection, slug: &str, book: &WorldBook) -> Resu
 }
 
 pub fn load_worldbook(conn: &Connection, slug: &str) -> Result<WorldBook> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.worldbook.load", slug = slug ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.worldbook.load", slug = slug ; {
         let (name, entries_json): (String, String) = conn
             .query_row(
                 "SELECT name, entries FROM worldbooks WHERE slug = ?1",
@@ -61,7 +61,7 @@ pub fn load_worldbook(conn: &Connection, slug: &str) -> Result<WorldBook> {
 }
 
 pub fn list_worldbooks(conn: &Connection) -> Result<Vec<(String, String)>> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.worldbook.list", ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.worldbook.list", ; {
         let entries = super::query_slug_name_pairs(
             conn,
             "SELECT slug, name FROM worldbooks ORDER BY name",
@@ -74,7 +74,7 @@ pub fn list_worldbooks(conn: &Connection) -> Result<Vec<(String, String)>> {
 
 pub fn update_worldbook(conn: &Connection, slug: &str, book: &WorldBook) -> Result<()> {
     let entry_count = book.entries.len();
-    libllm_core::timed_result!(
+    adamantine_core::timed_result!(
         tracing::Level::INFO,
         "db.worldbook.update",
         slug = slug,
@@ -105,7 +105,7 @@ pub fn update_worldbook(conn: &Connection, slug: &str, book: &WorldBook) -> Resu
 }
 
 pub fn delete_worldbook(conn: &Connection, slug: &str) -> Result<()> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.worldbook.delete", slug = slug ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.worldbook.delete", slug = slug ; {
         let affected = conn
             .execute("DELETE FROM worldbooks WHERE slug = ?1", params![slug])
             .map_err(|source| DbError::Query {
@@ -125,7 +125,7 @@ mod tests {
     use rusqlite::Connection;
 
     use crate::db::migrations::run_migrations;
-    use libllm_core::worldinfo::{Entry, WorldBook};
+    use adamantine_core::worldinfo::{Entry, WorldBook};
 
     use super::*;
 

@@ -2,10 +2,10 @@
 
 use std::collections::HashMap;
 
-use libllm_core::character::CharacterCard;
-use libllm_core::persona::PersonaFile;
-use libllm_core::session::{MessageTree, SaveMode, Session, SessionEntry};
-use libllm_storage::db::Database;
+use adamantine_core::character::CharacterCard;
+use adamantine_core::persona::PersonaFile;
+use adamantine_core::session::{MessageTree, SaveMode, Session, SessionEntry};
+use adamantine_storage::db::Database;
 
 /// Builds a sidebar-style display label for a group session, using card display names
 /// when available and falling back to attachment slugs.
@@ -85,13 +85,13 @@ pub fn load_character_cards(
 pub fn load_active_card_author_note(
     session: &Session,
     db: Option<&Database>,
-) -> Option<libllm_core::author_note::AuthorNote> {
+) -> Option<adamantine_core::author_note::AuthorNote> {
     session
         .character
         .as_deref()
         .and_then(|name| {
             db.and_then(|db| {
-                db.load_character(&libllm_core::character::slugify(name))
+                db.load_character(&adamantine_core::character::slugify(name))
                     .ok()
             })
         })
@@ -102,11 +102,11 @@ pub fn load_active_card_author_note(
 pub fn roll_back_provisional_group(session: &mut Session) {
     session.tree = MessageTree::new();
     session.characters.clear();
-    session.chat_mode = libllm_core::group_chat::ChatMode::default();
+    session.chat_mode = adamantine_core::group_chat::ChatMode::default();
     session.scenario = None;
 }
 
-pub fn ensure_builtin_prompts(save_mode: &SaveMode, db: Option<&libllm_storage::db::Database>) {
+pub fn ensure_builtin_prompts(save_mode: &SaveMode, db: Option<&adamantine_storage::db::Database>) {
     match save_mode {
         SaveMode::Database { .. } => {
             if let Some(db) = db

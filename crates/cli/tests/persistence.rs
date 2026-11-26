@@ -4,12 +4,12 @@
 )]
 mod common;
 
-use libllm_app::search;
-use libllm_app::search::JumpError;
-use libllm_core::crypto;
-use libllm_core::group_chat::{CharacterAttachment, ChatMode};
-use libllm_core::session::{MessageTree, Role, Session};
-use libllm_storage::db::Database;
+use adamantine_app::search;
+use adamantine_app::search::JumpError;
+use adamantine_core::crypto;
+use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
+use adamantine_core::session::{MessageTree, Role, Session};
+use adamantine_storage::db::Database;
 
 #[test]
 fn session_encrypted_database_round_trip() {
@@ -251,8 +251,8 @@ fn search_jump_opens_persisted_session_and_selects_matching_message() {
         .tree
         .push(Some(root), common::assistant_msg("other branch"));
     db.insert_session("search-session", &session).unwrap();
-    let query = libllm_storage::search::query::compile("needle", &db).unwrap();
-    let hits = libllm_storage::search::search(&db, &query, 10).unwrap();
+    let query = adamantine_storage::search::query::compile("needle", &db).unwrap();
+    let hits = adamantine_storage::search::search(&db, &query, 10).unwrap();
     assert_eq!(hits.len(), 1);
     let hit = &hits[0];
     let mut loaded = search::load_search_session(Some(&db), &hit.session_id).unwrap();
@@ -262,7 +262,7 @@ fn search_jump_opens_persisted_session_and_selects_matching_message() {
     assert_eq!(loaded.tree.branch_path()[1].content, "needle");
     assert_eq!(search::jump_to_search_hit(&mut loaded, hit).unwrap(), node);
 
-    let missing = libllm_storage::search::SearchHit {
+    let missing = adamantine_storage::search::SearchHit {
         message_id: -1,
         ..hit.clone()
     };

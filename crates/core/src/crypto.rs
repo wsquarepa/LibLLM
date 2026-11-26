@@ -102,7 +102,7 @@ pub fn chmod_0600(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Returns the Argon2id parameters shared by every LibLLM key derivation.
+/// Returns the Argon2id parameters shared by every Adamantine Chat key derivation.
 ///
 /// Production: `m_cost=65536 KiB, t_cost=3, p_cost=1, output=32`. Under `cfg(test)`
 /// or the `test-support` feature, reduced to `m_cost=8, t_cost=1, p_cost=1` so the

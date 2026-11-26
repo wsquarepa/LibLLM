@@ -493,7 +493,7 @@ pub fn render_html(
 {turns}    </ol>
     <footer class="colophon">
       <span class="mark">§</span>
-      Exported from LibLLM
+      Exported from Adamantine Chat
     </footer>
   </article>
 </body>

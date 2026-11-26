@@ -248,7 +248,7 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), b"a").unwrap();
         let victim = dir.path().join("victim.txt");
         std::fs::write(&victim, b"DO_NOT_TOUCH").unwrap();
-        let link = dir.path().join("libllm-attack.tar.zst");
+        let link = dir.path().join("adamantine-attack.tar.zst");
         fs::symlink(&victim, &link).unwrap();
 
         let err = snapshot_data_dir(dir.path(), &link, "backups")

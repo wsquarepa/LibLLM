@@ -6,12 +6,12 @@ use std::sync::OnceLock;
 use rusqlite::Connection;
 
 use crate::error::{DbError, Result};
-use libllm_core::character::CharacterCard;
-use libllm_core::crypto::DerivedKey;
-use libllm_core::persona::PersonaFile;
-use libllm_core::session::{Node, NodeId, SaveMode, Session};
-use libllm_core::system_prompt::SystemPromptFile;
-use libllm_core::worldinfo::WorldBook;
+use adamantine_core::character::CharacterCard;
+use adamantine_core::crypto::DerivedKey;
+use adamantine_core::persona::PersonaFile;
+use adamantine_core::session::{Node, NodeId, SaveMode, Session};
+use adamantine_core::system_prompt::SystemPromptFile;
+use adamantine_core::worldinfo::WorldBook;
 
 mod characters;
 mod dismissed_templates;
@@ -96,7 +96,7 @@ impl Database {
         suppress_sqlcipher_log();
         let encrypted = key.is_some();
         let path_str = path.display().to_string();
-        libllm_core::timed_result!(
+        adamantine_core::timed_result!(
             tracing::Level::INFO,
             "db.open",
             path = path_str.as_str(),
@@ -108,7 +108,7 @@ impl Database {
                         source,
                     })?;
 
-                libllm_core::crypto::chmod_0600(path)
+                adamantine_core::crypto::chmod_0600(path)
                     .map_err(|source| DbError::Io {
                         context: format!("failed to restrict permissions: {}", path.display()),
                         source,
@@ -139,7 +139,7 @@ impl Database {
                     std::path::PathBuf::from(s)
                 };
                 if path_wal.exists() {
-                    libllm_core::crypto::chmod_0600(&path_wal).map_err(|source| DbError::Io {
+                    adamantine_core::crypto::chmod_0600(&path_wal).map_err(|source| DbError::Io {
                         context: format!(
                             "failed to restrict permissions: {}",
                             path_wal.display()
@@ -148,7 +148,7 @@ impl Database {
                     })?;
                 }
                 if path_shm.exists() {
-                    libllm_core::crypto::chmod_0600(&path_shm).map_err(|source| DbError::Io {
+                    adamantine_core::crypto::chmod_0600(&path_shm).map_err(|source| DbError::Io {
                         context: format!(
                             "failed to restrict permissions: {}",
                             path_shm.display()
@@ -311,7 +311,7 @@ impl Database {
     }
 
     pub fn rekey(&self, new_key: &DerivedKey) -> Result<()> {
-        libllm_core::timed_result!(tracing::Level::INFO, "db.rekey", ; {
+        adamantine_core::timed_result!(tracing::Level::INFO, "db.rekey", ; {
             self.conn
                 .execute_batch(&new_key.rekey_pragma())
                 .map_err(|source| DbError::Query {
@@ -496,10 +496,10 @@ mod tests {
     use tempfile::TempDir;
 
     use super::Database;
-    use libllm_core::crypto::{derive_key, load_or_create_salt};
-    use libllm_core::session::{Message, NodeId, Role, Session};
+    use adamantine_core::crypto::{derive_key, load_or_create_salt};
+    use adamantine_core::session::{Message, NodeId, Role, Session};
 
-    fn make_key(dir: &TempDir) -> libllm_core::crypto::DerivedKey {
+    fn make_key(dir: &TempDir) -> adamantine_core::crypto::DerivedKey {
         let salt_path = dir.path().join(".salt");
         let salt = load_or_create_salt(&salt_path).unwrap();
         derive_key("test-passkey", &salt).unwrap()

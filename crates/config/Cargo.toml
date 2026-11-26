@@ -1,10 +1,10 @@
 [package]
-name = "libllm-config"
+name = "adamantine-config"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-libllm-core = { workspace = true }
+adamantine-core = { workspace = true }
 dirs.workspace = true
 thiserror.workspace = true
 toml.workspace = true

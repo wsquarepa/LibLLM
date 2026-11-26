@@ -1,10 +1,10 @@
 [package]
-name = "libllm-diagnostics"
+name = "adamantine-diagnostics"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-libllm-core.workspace = true
+adamantine-core.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tracing.workspace = true

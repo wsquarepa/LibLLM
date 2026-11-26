@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use libllm_diagnostics::{self as diagnostics, BuildInfo, InitParams};
+use adamantine_diagnostics::{self as diagnostics, BuildInfo, InitParams};
 
 #[test]
 fn banner_and_event_lines_are_rendered() {
@@ -42,7 +42,7 @@ fn assert_log_matches_shape(path: &Path) {
         first.starts_with("================"),
         "first line was {first:?}"
     );
-    assert!(contents.contains("LibLLM version 9.9.9 (-abcdef0)"));
+    assert!(contents.contains("Adamantine Chat version 9.9.9 (-abcdef0)"));
     assert!(contents.contains("Run mode      test"));
     assert!(contents.contains("Filter        info  (source: --log-filter)"));
 

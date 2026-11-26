@@ -1,10 +1,10 @@
 [package]
-name = "libllm-protocol"
+name = "adamantine-protocol"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-libllm-core = { workspace = true }
+adamantine-core = { workspace = true }
 futures-util.workspace = true
 lru.workspace = true
 reqwest.workspace = true

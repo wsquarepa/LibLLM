@@ -1,10 +1,10 @@
-//! `libllm db dump <path>` — write a decrypted SQLite database to the given path.
+//! `admc db dump <path>` — write a decrypted SQLite database to the given path.
 
 use std::path::Path;
 
+use adamantine_core::crypto::chmod_0600;
+use adamantine_storage::db::Database;
 use anyhow::{Context, Result};
-use libllm_core::crypto::chmod_0600;
-use libllm_storage::db::Database;
 
 use super::exit;
 use super::{DbContext, confirm_yes};

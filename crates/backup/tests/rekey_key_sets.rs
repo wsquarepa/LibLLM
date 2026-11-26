@@ -1,9 +1,9 @@
-use libllm_backup::BackupConfig;
-use libllm_backup::index::load_index;
-use libllm_backup::rekey::{finalize_rekey, prepare_rekey};
-use libllm_backup::snapshot::create_snapshot;
-use libllm_backup::verify::verify_chain;
-use libllm_core::crypto::{derive_key_set, load_or_create_salt};
+use adamantine_backup::BackupConfig;
+use adamantine_backup::index::load_index;
+use adamantine_backup::rekey::{finalize_rekey, prepare_rekey};
+use adamantine_backup::snapshot::create_snapshot;
+use adamantine_backup::verify::verify_chain;
+use adamantine_core::crypto::{derive_key_set, load_or_create_salt};
 use zeroize::Zeroizing;
 
 #[test]

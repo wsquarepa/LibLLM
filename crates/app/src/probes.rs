@@ -1,7 +1,7 @@
 //! Backend discovery and ordered startup events delivered through the caller's bounded channel.
 
-use libllm_protocol::client::ApiClient;
-use libllm_protocol::tokenizer::{TokenCountUpdate, TokenCounter};
+use adamantine_protocol::client::ApiClient;
+use adamantine_protocol::tokenizer::{TokenCountUpdate, TokenCounter};
 use tokio::sync::mpsc;
 
 /// Results of headless backend discovery, consumed by the active interface.
@@ -10,7 +10,7 @@ pub enum StartupEvent {
     ServerContextSize(usize),
     TokenizerReloaded(TokenCounter),
     TemplateMatch {
-        outcome: libllm_core::preset::matching::MatchOutcome,
+        outcome: adamantine_core::preset::matching::MatchOutcome,
         server_template_hash: String,
     },
 }
@@ -46,13 +46,13 @@ async fn emit_startup_probe_events<E>(
     if !cli_override_template_set
         && let Some(server_template) = client.fetch_server_chat_template().await
     {
-        let instruct_dir = libllm_config::instruct_presets_dir();
-        let presets: Vec<libllm_core::preset::InstructPreset> =
-            libllm_core::preset::list_instruct_preset_names(&instruct_dir)
+        let instruct_dir = adamantine_config::instruct_presets_dir();
+        let presets: Vec<adamantine_core::preset::InstructPreset> =
+            adamantine_core::preset::list_instruct_preset_names(&instruct_dir)
                 .into_iter()
-                .map(|n| libllm_core::preset::resolve_instruct_preset(&n, &instruct_dir))
+                .map(|n| adamantine_core::preset::resolve_instruct_preset(&n, &instruct_dir))
                 .collect();
-        let outcome = libllm_core::preset::matching::pick_best_match(
+        let outcome = adamantine_core::preset::matching::pick_best_match(
             &server_template,
             &presets,
             &current_preset_name,
@@ -61,7 +61,7 @@ async fn emit_startup_probe_events<E>(
             .send(
                 StartupEvent::TemplateMatch {
                     outcome,
-                    server_template_hash: libllm_core::preset::matching::template_hash(
+                    server_template_hash: adamantine_core::preset::matching::template_hash(
                         &server_template,
                     ),
                 }

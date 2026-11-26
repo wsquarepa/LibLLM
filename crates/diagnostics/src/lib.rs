@@ -1,4 +1,4 @@
-//! LibLLM's diagnostics infrastructure: tracing-subscriber setup, the diagnostics
+//! Adamantine Chat's diagnostics infrastructure: tracing-subscriber setup, the diagnostics
 //! global state, log-file management, the `--timings` report, and the startup
 //! banner's sysinfo collection.
 
@@ -29,7 +29,7 @@ use subscriber::resolve_filter;
 use sysinfo_snapshot::{collect_system, collect_terminal};
 use timings::{TimingCollector, TimingLayer};
 
-const TEMP_LOG_PREFIX: &str = "libllm-debug-";
+const TEMP_LOG_PREFIX: &str = "adamantine-debug-";
 
 /// Errors from diagnostics initialization, log cleanup, log copying, and report writing.
 #[derive(Debug, thiserror::Error)]
@@ -292,7 +292,7 @@ pub fn copy_current_log_to(path: &Path) -> Result<(), DiagnosticsError> {
         context: "failed to flush destination log file".to_owned(),
         source: e,
     })?;
-    libllm_core::crypto::chmod_0600(path).map_err(|source| DiagnosticsError::Io {
+    adamantine_core::crypto::chmod_0600(path).map_err(|source| DiagnosticsError::Io {
         context: format!("failed to set permissions on {}", path.display()),
         source,
     })?;

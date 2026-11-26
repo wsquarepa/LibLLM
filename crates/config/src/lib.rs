@@ -1,12 +1,12 @@
 //! Process-boundary config state: data-directory resolution, config file load/save,
-//! and preset directory helpers. Separated from `libllm-core` so that the
+//! and preset directory helpers. Separated from `adamantine-core` so that the
 //! `test-support` feature (thread-local vs. `OnceLock` toggle) can be activated
 //! by consumers' dev-dependencies without affecting the pure domain crate.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use libllm_core::config::Config;
+use adamantine_core::config::Config;
 
 /// Errors from process-boundary config operations.
 #[derive(Debug, thiserror::Error)]
@@ -45,7 +45,7 @@ pub enum ConfigError {
     Write {
         path: PathBuf,
         #[source]
-        source: libllm_core::crypto::CryptoError,
+        source: adamantine_core::crypto::CryptoError,
     },
 }
 
@@ -244,14 +244,14 @@ pub fn save(cfg: &Config) -> Result<(), ConfigError> {
         elapsed_ms = serialize_elapsed_ms,
         "config.save"
     );
-    libllm_core::timed_result!(
+    adamantine_core::timed_result!(
         tracing::Level::INFO,
         "config.save",
         phase = "write",
         path = path_str.as_str(),
         bytes = toml_str.len()
         ; {
-            libllm_core::crypto::write_atomic(&path, toml_str.as_bytes())
+            adamantine_core::crypto::write_atomic(&path, toml_str.as_bytes())
                 .map_err(|source| ConfigError::Write { path: path.clone(), source })
         }
     )

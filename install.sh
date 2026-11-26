@@ -1,8 +1,8 @@
 #!/bin/sh
 set -e
 
-REPO="wsquarepa/LibLLM"
-BINARY_NAME="libllm"
+REPO="wsquarepa/Adamantine"
+BINARY_NAME="admc"
 
 main() {
     detect_existing_install
@@ -106,7 +106,7 @@ resolve_install_dir() {
         BIN_DIR="$INSTALL_DIR"
     elif [ -n "$EXISTING_BINARY" ]; then
         BIN_DIR=${EXISTING_BINARY%/*}
-        echo "libllm is already installed at ${EXISTING_BINARY}. Reinstalling in place."
+        echo "admc is already installed at ${EXISTING_BINARY}. Reinstalling in place."
     elif [ "$(id -u)" = "0" ]; then
         BIN_DIR="/usr/local/bin"
     else
@@ -228,7 +228,7 @@ install_binary() {
 }
 
 print_success() {
-    echo "Installed libllm (${DISPLAY_CHANNEL}) to ${BIN_DIR}/${BINARY_NAME}"
+    echo "Installed admc (${DISPLAY_CHANNEL}) to ${BIN_DIR}/${BINARY_NAME}"
 
     case ":$PATH:" in
         *":${BIN_DIR}:"*) ;;

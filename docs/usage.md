@@ -7,8 +7,8 @@ The desktop app is coming in 4.0; the CLI remains available.
 Use `-m` for script-friendly prompts:
 
 ```sh
-libllm -m "Summarize this file" < document.txt
-echo "Translate to French: hello world" | libllm -m -
+admc -m "Summarize this file" < document.txt
+echo "Translate to French: hello world" | admc -m -
 ```
 
 Without `--data`, one-off prompts are ephemeral and are not saved.
@@ -18,8 +18,8 @@ Without `--data`, one-off prompts are ephemeral and are not saved.
 Use a data directory to save and continue scripted sessions:
 
 ```sh
-libllm -d ./project-data --no-encrypt -m "Explain quantum computing"
-libllm -d ./project-data --no-encrypt --continue <session-id> -m "Now explain it to a 5-year-old"
+admc -d ./project-data --no-encrypt -m "Explain quantum computing"
+admc -d ./project-data --no-encrypt --continue <session-id> -m "Now explain it to a 5-year-old"
 ```
 
 The first command prints the session ID to stderr.
@@ -31,19 +31,19 @@ Character cards define the assistant character. Personas define the user identit
 Start roleplay mode from the CLI:
 
 ```sh
-libllm -c character_name -p persona_name -m "hello"
+admc -c character_name -p persona_name -m "hello"
 ```
 
 Both `-c` and `-p` are required together.
 
-LibLLM supports JSON character cards and PNG cards with SillyTavern-compatible metadata.
+Adamantine Chat supports JSON character cards and PNG cards with SillyTavern-compatible metadata.
 
 ## Group Chat
 
 Attach two or more character cards to start a group chat:
 
 ```sh
-libllm -c alice -c bob -p me --scenario "Alice and Bob are debating the merits of Rust" -m "Begin the debate"
+admc -c alice -c bob -p me --scenario "Alice and Bob are debating the merits of Rust" -m "Begin the debate"
 ```
 
 ## Author's Note
@@ -51,15 +51,15 @@ libllm -c alice -c bob -p me --scenario "Alice and Bob are debating the merits o
 Keep short steering text attached to the session from the CLI:
 
 ```sh
-libllm --note "Keep replies concise" --note-depth 3 -m "hello"
-libllm --note "Keep replies concise" --note-top -m "hello"
+admc --note "Keep replies concise" --note-depth 3 -m "hello"
+admc --note "Keep replies concise" --note-top -m "hello"
 ```
 
 `--note-depth` controls how close to the latest messages the note is placed. `--note-top` pins it near the system prompt.
 
 ## Worldbooks
 
-Worldbooks add keyword-triggered context. Imported worldbooks can also be managed through `libllm import` and `libllm edit worldbook`.
+Worldbooks add keyword-triggered context. Imported worldbooks can also be managed through `admc import` and `admc edit worldbook`.
 
 ## File Attachments
 
@@ -69,18 +69,18 @@ Use `@<path>` in a message to attach a file snapshot:
 Summarize @notes/project-plan.md
 ```
 
-LibLLM stores the attached snapshot with the message, so retries and branch changes keep using the same file content.
+Adamantine Chat stores the attached snapshot with the message, so retries and branch changes keep using the same file content.
 
 File size limits and summary behavior are configured in `[files]` and `[summarization]`. See [Configuration](configuration.md).
 
 ## Search
 
-Use `libllm search` from the CLI:
+Use `admc search` from the CLI:
 
 ```sh
-libllm search "redact pii"
-libllm search "\"exact phrase\"" --json
-libllm search "after:2025-12-01 before:2026-01-15" --full
+admc search "redact pii"
+admc search "\"exact phrase\"" --json
+admc search "after:2025-12-01 before:2026-01-15" --full
 ```
 
 Query forms:

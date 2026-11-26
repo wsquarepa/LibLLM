@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use crate::error::{DbError, Result};
 
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
-    libllm_core::timed_result!(tracing::Level::INFO, "db.migrate", phase = "v5" ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.migrate", phase = "v5" ; {
         conn.execute_batch(
             "ALTER TABLE sessions ADD COLUMN chat_policy TEXT NOT NULL DEFAULT 'round_robin';
              ALTER TABLE sessions ADD COLUMN card_assembly TEXT NOT NULL DEFAULT 'join_cards';

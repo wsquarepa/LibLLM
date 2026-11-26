@@ -93,7 +93,7 @@ impl TimingCollector {
             }
         })?;
 
-        writeln!(file, "LibLLM Timings Report")?;
+        writeln!(file, "Adamantine Chat Timings Report")?;
         writeln!(file, "Generated: {}", format_timestamp(end_wall))?;
         writeln!(file, "Run started: {}", format_timestamp(self.start_wall))?;
         writeln!(file, "Run ended: {}", format_timestamp(end_wall))?;

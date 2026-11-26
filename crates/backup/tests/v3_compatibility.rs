@@ -1,7 +1,7 @@
-use libllm_backup::index::{BackupType, load_index};
-use libllm_backup::restore::restore_to_point;
-use libllm_backup::verify::verify_chain;
-use libllm_core::crypto::{derive_key_set, load_or_create_salt};
+use adamantine_backup::index::{BackupType, load_index};
+use adamantine_backup::restore::restore_to_point;
+use adamantine_backup::verify::verify_chain;
+use adamantine_core::crypto::{derive_key_set, load_or_create_salt};
 use zeroize::Zeroizing;
 
 #[test]
@@ -22,7 +22,7 @@ fn key_sets_verify_and_restore_a_3x_base_and_diff() {
         let fixture_keys =
             derive_key_set(Zeroizing::new("v3-fixture-passkey".into()), &salt).unwrap();
         let current_keys = if archived {
-            let current_salt = [42; libllm_core::crypto::SALT_LEN];
+            let current_salt = [42; adamantine_core::crypto::SALT_LEN];
             std::fs::write(dir.path().join(".salt"), current_salt).unwrap();
             Some(derive_key_set(Zeroizing::new("current-passkey".into()), &current_salt).unwrap())
         } else {

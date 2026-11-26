@@ -21,7 +21,7 @@ pub(crate) fn has_legacy_data(data_dir: &std::path::Path) -> bool {
 }
 
 pub async fn check_and_run_migration(no_encrypt: bool, passkey: Option<&str>) -> Result<()> {
-    let data_dir = libllm_config::data_dir();
+    let data_dir = adamantine_config::data_dir();
     let db_path = data_dir.join("data.db");
     let db_exists = db_path.exists();
 
@@ -70,7 +70,7 @@ pub async fn check_and_run_migration(no_encrypt: bool, passkey: Option<&str>) ->
         anyhow::bail!(
             "legacy data detected but no encryption choice was provided; \
              pass --no-encrypt to migrate as plaintext, or --passkey \
-             (or set LIBLLM_PASSKEY) to migrate as encrypted"
+             (or set ADAMANTINE_PASSKEY) to migrate as encrypted"
         );
     }
 
@@ -156,7 +156,7 @@ pub async fn check_and_run_migration(no_encrypt: bool, passkey: Option<&str>) ->
     }
 
     let migrate_path_str = migrate_path.display().to_string();
-    let status = libllm_core::timed_result!(
+    let status = adamantine_core::timed_result!(
         tracing::Level::INFO,
         "legacy.migration.run",
         path = migrate_path_str.as_str(),

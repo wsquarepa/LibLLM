@@ -9,8 +9,8 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use libllm_protocol::client::ApiClient;
-use libllm_protocol::tokenizer::TokenCounter;
+use adamantine_protocol::client::ApiClient;
+use adamantine_protocol::tokenizer::TokenCounter;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -31,7 +31,7 @@ async fn count_authoritative_calls_server_on_miss_and_caches_on_hit() {
         .await;
 
     let base = format!("{}/v1", server.uri());
-    let client = ApiClient::new(&base, false, libllm_core::config::Auth::None);
+    let client = ApiClient::new(&base, false, adamantine_core::config::Auth::None);
     let (tx, _rx) = tokio::sync::mpsc::channel(8);
     let counter = TokenCounter::new(client, tx).await;
     let hits_after_probe = hits.load(Ordering::SeqCst);

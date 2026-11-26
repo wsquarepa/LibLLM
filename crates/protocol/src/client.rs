@@ -10,8 +10,8 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use libllm_core::config::{Auth, AuthKind};
-use libllm_core::sampling::SamplingParams;
+use adamantine_core::config::{Auth, AuthKind};
+use adamantine_core::sampling::SamplingParams;
 
 /// Maximum accepted body size for `GET /props`. Real props payloads are a few KB;
 /// 1 MiB bounds hostile servers while remaining well above legitimate templates.
@@ -833,7 +833,7 @@ mod tests {
             .await;
 
         let base = format!("{}/v1", server.uri());
-        let client = ApiClient::new(&base, false, libllm_core::config::Auth::None);
+        let client = ApiClient::new(&base, false, adamantine_core::config::Auth::None);
 
         let count = client.tokenize("hello world", true).await.unwrap();
         assert_eq!(count, 5);
@@ -849,7 +849,7 @@ mod tests {
             .await;
 
         let base = format!("{}/v1", server.uri());
-        let client = ApiClient::new(&base, false, libllm_core::config::Auth::None);
+        let client = ApiClient::new(&base, false, adamantine_core::config::Auth::None);
 
         assert!(client.tokenize("hello", true).await.is_err());
     }
@@ -867,7 +867,7 @@ mod tests {
             .await;
 
         let base = format!("{}/v1", server.uri());
-        let client = ApiClient::new(&base, false, libllm_core::config::Auth::None);
+        let client = ApiClient::new(&base, false, adamantine_core::config::Auth::None);
 
         let count = client.tokenize_kobold("Hello, world!").await.unwrap();
         assert_eq!(count, 5);
@@ -883,7 +883,7 @@ mod tests {
             .await;
 
         let base = format!("{}/v1", server.uri());
-        let client = ApiClient::new(&base, false, libllm_core::config::Auth::None);
+        let client = ApiClient::new(&base, false, adamantine_core::config::Auth::None);
 
         assert!(client.tokenize_kobold("hello").await.is_err());
     }
@@ -900,7 +900,7 @@ mod tests {
             .await;
 
         let base = format!("{}/v1", server.uri());
-        let client = ApiClient::new(&base, false, libllm_core::config::Auth::None);
+        let client = ApiClient::new(&base, false, adamantine_core::config::Auth::None);
 
         assert!(client.tokenize_kobold("hello").await.is_err());
     }
@@ -918,7 +918,7 @@ mod tests {
             .await;
 
         let base = format!("{}/v1", server.uri());
-        let client = ApiClient::new(&base, false, libllm_core::config::Auth::None);
+        let client = ApiClient::new(&base, false, adamantine_core::config::Auth::None);
 
         let template = client.fetch_server_chat_template().await;
         assert!(template.is_some());
@@ -937,7 +937,7 @@ mod tests {
             .await;
 
         let base = format!("{}/v1", server.uri());
-        let client = ApiClient::new(&base, false, libllm_core::config::Auth::None);
+        let client = ApiClient::new(&base, false, adamantine_core::config::Auth::None);
 
         assert!(client.fetch_server_chat_template().await.is_none());
     }
@@ -954,7 +954,7 @@ mod tests {
             .await;
 
         let base = format!("{}/v1", server.uri());
-        let client = ApiClient::new(&base, false, libllm_core::config::Auth::None);
+        let client = ApiClient::new(&base, false, adamantine_core::config::Auth::None);
 
         assert_eq!(
             client.fetch_server_chat_template().await.as_deref(),
@@ -976,7 +976,7 @@ mod tests {
             .await;
 
         let base = format!("{}/v1", server.uri());
-        let client = ApiClient::new(&base, false, libllm_core::config::Auth::None);
+        let client = ApiClient::new(&base, false, adamantine_core::config::Auth::None);
 
         assert!(client.fetch_server_chat_template().await.is_none());
         assert!(client.fetch_server_context_size().await.is_none());
@@ -1222,7 +1222,7 @@ mod tests {
     /// Closed port + Auth::Query must never leak the secret via error Display.
     #[tokio::test]
     async fn query_auth_secret_absent_from_connection_errors() {
-        const SECRET: &str = "LIBLLM_SECRET_TOKEN_123";
+        const SECRET: &str = "ADAMANTINE_SECRET_TOKEN_123";
         let auth = Auth::Query {
             name: "api_key".into(),
             value: SECRET.into(),

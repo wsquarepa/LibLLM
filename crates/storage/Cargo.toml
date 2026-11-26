@@ -1,10 +1,10 @@
 [package]
-name = "libllm-storage"
+name = "adamantine-storage"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-libllm-core = { workspace = true }
+adamantine-core = { workspace = true }
 rusqlite.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

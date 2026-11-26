@@ -4,13 +4,13 @@ The canonical source for this file is `.agents/RULES.md`. Both `CLAUDE.md` and `
 
 ## What This Is
 
-LibLLM is a Rust CLI chat client for the llama.cpp completions API, organized as a Cargo workspace under `crates/`. Read `README.md` for the user-facing overview and `.agents/STANDARDS.md` for crate roles, boundaries, and coding conventions. Domain vocabulary is in `CONTEXT.md`; durable decisions are in `docs/adr/`; the release procedure is in `docs/releasing.md`.
+Adamantine Chat is a Rust CLI chat client for the llama.cpp completions API, organized as a Cargo workspace under `crates/`. Read `README.md` for the user-facing overview and `.agents/STANDARDS.md` for crate roles, boundaries, and coding conventions. Domain vocabulary is in `CONTEXT.md`; durable decisions are in `docs/adr/`; the release procedure is in `docs/releasing.md`.
 
 ## Build and Test
 
 `cargo xtask ci` is the one command for the full verification suite. It runs, in order and stopping at the first failure: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo doc --workspace --no-deps`. CI runs the same checks on every push and PR.
 
-Every step is teed live to your terminal and to a single timestamped log (`<tempdir>/libllm-ci-<date>-<time>-<rand>.log`). The path is printed at the start (`xtask ci: logging to …`) and again on success. Re-running the suite just to see its output burns 1-to-5 minutes of CPU; re-read that log instead.
+Every step is teed live to your terminal and to a single timestamped log (`<tempdir>/adamantine-ci-<date>-<time>-<rand>.log`). The path is printed at the start (`xtask ci: logging to …`) and again on success. Re-running the suite just to see its output burns 1-to-5 minutes of CPU; re-read that log instead.
 
 ### Builds take time
 
@@ -48,7 +48,7 @@ Only re-run `cargo xtask ci` after editing code to fix a failure.
 
 Integration tests live in `crates/cli/tests/` across twelve files: `business_logic`, `cli`, `configuration`, `content`, `danger_subprocess`, `db_subcommand`, `file_summary`, `group_chats`, `import_subcommand`, `persistence`, `recover_subcommand`, `tokenization`. Keep this list in sync when adding or removing a test binary. Shared helpers are in `crates/cli/tests/common/mod.rs`; each binary compiles its own copy of `mod common;` and uses a different subset, so the declaration carries `#[expect(dead_code, reason = "...")]`, never `#[allow]`.
 
-`cli`, `danger_subprocess`, `db_subcommand`, `group_chats`, `import_subcommand`, and `recover_subcommand` spawn the compiled `libllm` binary via `common::client_bin()` to test the CLI contract end-to-end (exit codes, stderr/stdout split, env-var passkey, `--no-encrypt` data dirs). Use `.output()`, not `.status()`, so stderr is captured in failure messages. The `update` subcommand needs network access and the `edit` subcommand needs an `$EDITOR` mock; neither is subprocess-tested.
+`cli`, `danger_subprocess`, `db_subcommand`, `group_chats`, `import_subcommand`, and `recover_subcommand` spawn the compiled `admc` binary via `common::client_bin()` to test the CLI contract end-to-end (exit codes, stderr/stdout split, env-var passkey, `--no-encrypt` data dirs). Use `.output()`, not `.status()`, so stderr is captured in failure messages. The `update` subcommand needs network access and the `edit` subcommand needs an `$EDITOR` mock; neither is subprocess-tested.
 
 ### OnceLock constraint
 

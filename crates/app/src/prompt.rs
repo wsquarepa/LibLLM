@@ -1,9 +1,9 @@
 //! System prompt assembly, worldbook hydration and injection, and template substitution.
 
-use libllm_core::session::{Message, Role, Session};
-use libllm_core::template::apply_template_vars;
-use libllm_core::worldinfo::{ActivatedEntry, RuntimeWorldBook};
-use libllm_storage::db::Database;
+use adamantine_core::session::{Message, Role, Session};
+use adamantine_core::template::apply_template_vars;
+use adamantine_core::worldinfo::{ActivatedEntry, RuntimeWorldBook};
+use adamantine_storage::db::Database;
 
 /// Assembles the final system prompt from session, builtin defaults, and persona.
 ///
@@ -17,9 +17,9 @@ pub fn build_effective_system_prompt(session: &Session, db: Option<&Database>) -
     let session_prompt = session.system_prompt.as_deref().unwrap_or("");
 
     let builtin_name = if is_character {
-        libllm_core::system_prompt::BUILTIN_ROLEPLAY
+        adamantine_core::system_prompt::BUILTIN_ROLEPLAY
     } else {
-        libllm_core::system_prompt::BUILTIN_ASSISTANT
+        adamantine_core::system_prompt::BUILTIN_ASSISTANT
     };
     let resolved_default = db.and_then(|db| db.load_prompt(builtin_name).ok().map(|p| p.content));
     let config_default = resolved_default.as_deref().unwrap_or("");
@@ -82,7 +82,7 @@ pub fn build_effective_system_prompt(session: &Session, db: Option<&Database>) -
 
 pub fn enabled_worldbook_names(
     session: &Session,
-    cfg: &libllm_core::config::Config,
+    cfg: &adamantine_core::config::Config,
 ) -> Vec<String> {
     let mut enabled = cfg.worldbooks.clone();
     for name in &session.worldbooks {
@@ -134,7 +134,7 @@ pub fn inject_loaded_worldbook_entries(
 
     let mut all_activated: Vec<ActivatedEntry> = worldbooks
         .iter()
-        .flat_map(|wb| libllm_core::worldinfo::scan_runtime_entries(wb, &msg_texts))
+        .flat_map(|wb| adamantine_core::worldinfo::scan_runtime_entries(wb, &msg_texts))
         .collect();
 
     if all_activated.is_empty() {
@@ -209,7 +209,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libllm_core::config::Config;
+    use adamantine_core::config::Config;
 
     #[test]
     fn enabled_worldbook_names_session_only() {

@@ -7,7 +7,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::search::query::CompiledQuery;
-use libllm_core::session::Role;
+use adamantine_core::session::Role;
 
 pub const DEFAULT_MAX_HITS: usize = 200;
 
@@ -36,7 +36,7 @@ pub fn search(
     query: &CompiledQuery,
     limit: usize,
 ) -> Result<Vec<SearchHit>, SearchError> {
-    let result = libllm_core::timed_result!(
+    let result = adamantine_core::timed_result!(
         tracing::Level::DEBUG,
         "search.execute",
         terms = query.match_expr.as_str() ;
@@ -171,7 +171,7 @@ fn map_match_error(err: rusqlite::Error) -> SearchError {
     SearchError::Db(err)
 }
 
-pub use libllm_core::text::strip_terminal_controls;
+pub use adamantine_core::text::strip_terminal_controls;
 
 #[cfg(test)]
 mod executor_tests {

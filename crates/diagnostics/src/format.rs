@@ -13,14 +13,14 @@ use tracing_subscriber::layer::Context;
 
 const TARGET_WIDTH: usize = 28;
 const STRIP_PREFIXES: &[&str] = &[
-    "libllm_app::",
-    "libllm_core::",
-    "libllm_storage::",
-    "libllm_protocol::",
-    "libllm_config::",
-    "libllm_diagnostics::",
-    "libllm_backup::",
-    "libllm_cli::",
+    "adamantine_app::",
+    "adamantine_core::",
+    "adamantine_storage::",
+    "adamantine_protocol::",
+    "adamantine_config::",
+    "adamantine_diagnostics::",
+    "adamantine_backup::",
+    "adamantine_cli::",
 ];
 
 pub(super) struct FileLayer {
@@ -207,22 +207,22 @@ mod tests {
     }
 
     #[test]
-    fn target_strips_libllm_prefix_and_pads() {
-        let rendered = format_target("libllm_storage::db::characters");
+    fn target_strips_adamantine_prefix_and_pads() {
+        let rendered = format_target("adamantine_storage::db::characters");
         assert_eq!(rendered.chars().count(), TARGET_WIDTH);
         assert!(rendered.starts_with("db::characters"));
     }
 
     #[test]
     fn target_strips_client_prefix_and_pads() {
-        let rendered = format_target("libllm_cli::app");
+        let rendered = format_target("adamantine_cli::app");
         assert_eq!(rendered.chars().count(), TARGET_WIDTH);
         assert!(rendered.starts_with("app"));
     }
 
     #[test]
     fn target_truncates_with_ellipsis_when_too_long() {
-        let rendered = format_target("libllm_cli::validation::resolve_derived_key");
+        let rendered = format_target("adamantine_cli::validation::resolve_derived_key");
         assert_eq!(rendered.chars().count(), TARGET_WIDTH);
         assert!(rendered.ends_with('…'));
         assert!(rendered.starts_with("validation::resolve"));

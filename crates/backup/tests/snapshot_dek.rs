@@ -7,10 +7,10 @@ mod common;
 
 use common::key_set;
 
-use libllm_backup::crypto::unwrap_dek;
-use libllm_backup::index::{BackupType, FingerprintField, open_index};
-use libllm_backup::snapshot::create_snapshot;
-use libllm_core::config::BackupConfig;
+use adamantine_backup::crypto::unwrap_dek;
+use adamantine_backup::index::{BackupType, FingerprintField, open_index};
+use adamantine_backup::snapshot::create_snapshot;
+use adamantine_core::config::BackupConfig;
 use tempfile::TempDir;
 
 fn dummy_config() -> BackupConfig {
@@ -100,7 +100,7 @@ fn diff_backup_reuses_chain_dek_and_restore_succeeds() {
     );
 
     let last_id = idx.entries.last().unwrap().id.clone();
-    libllm_backup::restore::restore_to_point(
+    adamantine_backup::restore::restore_to_point(
         data_dir,
         &last_id,
         Some(&key_set(data_dir, passkey)),

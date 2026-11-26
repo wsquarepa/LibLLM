@@ -1,9 +1,9 @@
 //! Version string rendered by `--version` and the diagnostics banner.
 
 pub const LONG: &str = concat!(
-    "LibLLM version ",
+    "Adamantine Chat version ",
     env!("CARGO_PKG_VERSION"),
     " (",
-    env!("LIBLLM_VERSION_DESCRIPTOR"),
+    env!("ADAMANTINE_VERSION_DESCRIPTOR"),
     ")"
 );

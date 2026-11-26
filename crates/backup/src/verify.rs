@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use libllm_core::crypto::KeySet;
+use adamantine_core::crypto::KeySet;
 
 use crate::error::Result;
 use crate::index::{FingerprintField, open_index};
@@ -82,7 +82,7 @@ pub fn verify_chain(
     if backup_key.is_none() && index.entries.iter().any(|e| e.encrypted) {
         result.errors.push(
             "cannot replay encrypted backup chain without a passkey: \
-             re-run the verify command with --passkey (or set LIBLLM_PASSKEY)"
+             re-run the verify command with --passkey (or set ADAMANTINE_PASSKEY)"
                 .to_string(),
         );
         return Ok(result);

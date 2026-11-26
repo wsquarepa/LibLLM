@@ -88,7 +88,7 @@ pub(super) fn migrate(
                     id: base_id.clone(),
                 })?;
         let new_blob = crate::format::encode_base_blob(&wrapped, &bytes)?;
-        libllm_core::crypto::write_atomic(&path, &new_blob).map_err(|source| {
+        adamantine_core::crypto::write_atomic(&path, &new_blob).map_err(|source| {
             BackupError::MigrationV3RewriteFile {
                 path: path.clone(),
                 source,
@@ -122,8 +122,8 @@ mod tests {
     use crate::crypto::{encrypt_payload, generate_dek, wrap_dek};
     use crate::index::{BackupEntry, BackupIndex, BackupType, backup_filename, save_index};
     use crate::test_support::key_set;
+    use adamantine_core::crypto::write_atomic;
     use chrono::Utc;
-    use libllm_core::crypto::write_atomic;
     use tempfile::TempDir;
 
     fn type2_base(data_dir: &std::path::Path, kek: &[u8; 32], id: &str) -> (BackupEntry, Vec<u8>) {

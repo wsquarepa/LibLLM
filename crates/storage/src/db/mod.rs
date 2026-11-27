@@ -189,6 +189,9 @@ pub struct Database {
 impl Database {
     /// Opens the database at `path`, creating it when missing, and migrates its schema to
     /// [`CURRENT_VERSION`]. Only a writer, which holds the data directory's lock, may call this.
+    /// A writer must open a data directory through `adamantine_app::data_dir::open_database`:
+    /// this migrates with default [`MigrationInputs`], so a pending preset import would be skipped
+    /// for good.
     pub fn open(path: &Path, key: Option<&DerivedKey>) -> Result<Self> {
         Self::open_with_inputs(path, key, &MigrationInputs::default())
     }

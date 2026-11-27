@@ -11,6 +11,7 @@ mod v1;
 mod v10;
 mod v11;
 mod v12;
+mod v13;
 mod v2;
 mod v3;
 mod v4;
@@ -24,7 +25,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::error::{DbError, Result};
 
-pub const CURRENT_VERSION: i64 = 12;
+pub const CURRENT_VERSION: i64 = 13;
 
 type Migration = fn(&Connection) -> Result<()>;
 
@@ -41,6 +42,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (10, v10::migrate),
     (11, v11::migrate),
     (12, v12::migrate),
+    (13, v13::migrate),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {

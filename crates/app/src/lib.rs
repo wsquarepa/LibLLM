@@ -15,6 +15,7 @@ pub mod display;
 pub mod file_summarizer;
 pub mod passkey_change;
 pub mod passkey_sources;
+mod pictures;
 pub mod probes;
 pub mod prompt;
 pub mod remembered_device;

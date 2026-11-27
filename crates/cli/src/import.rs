@@ -1,5 +1,6 @@
 //! File import for characters, worldbooks, personas, and system prompts.
 
+use adamantine_app::characters::import_character;
 use adamantine_core::character;
 use adamantine_storage::db::Database;
 use anyhow::{Context, Result};
@@ -115,9 +116,7 @@ fn import_single_file(
         bytes = file_bytes ;
         { match import_type {
             ImportType::Character => {
-                let card = character::import_card(path)?;
-                let slug = character::slugify(&card.name);
-                db.insert_character(&slug, &card)?;
+                let (slug, card) = import_character(db, path)?;
                 Ok(format!("Imported character: \"{}\" ({})", card.name, slug))
             }
             ImportType::Worldbook => {

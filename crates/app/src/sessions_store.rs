@@ -2,6 +2,8 @@
 //! persisted before it returns.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::Arc;
 
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::preset::ContextPreset;
@@ -10,7 +12,9 @@ use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use thiserror::Error;
 
-use crate::characters::{binding_for, greeting, require_character, require_persona};
+use crate::characters::{
+    binding_for, character_picture, greeting, require_character, require_persona,
+};
 use crate::sessions::format_relative_age;
 
 #[derive(Debug, Error)]
@@ -48,6 +52,8 @@ pub struct SessionSummary {
     /// The solo character's card name, or its slug when the card no longer exists. `None` for a
     /// session with no character or a group.
     pub character: Option<String>,
+    /// The solo character's uncropped PNG bytes, shared across its session summaries.
+    pub character_picture: Option<Arc<[u8]>>,
     /// RFC 3339 timestamp of the last change to the session.
     pub last_activity: String,
 }
@@ -72,35 +78,43 @@ impl SessionSummary {
 
 /// Every stored session, most recently active first.
 pub fn list_sessions(db: &Database) -> Result<Vec<SessionSummary>, SessionStoreError> {
-    let mut card_names: HashMap<String, String> = HashMap::new();
+    let mut portraits = HashMap::new();
     db.list_sessions()?
         .into_iter()
         .map(|entry| {
-            let character = entry.character.map(|slug| {
-                card_names
-                    .entry(slug.clone())
-                    .or_insert_with(|| card_name(db, &slug))
-                    .clone()
-            });
+            let (character, character_picture) = match entry.character {
+                Some(slug) => {
+                    let (name, picture) = match portraits.entry(slug.clone()) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => entry.insert(card_portrait(db, &slug)?),
+                    };
+                    (Some(name.clone()), picture.clone())
+                }
+                None => (None, None),
+            };
             Ok(SessionSummary {
                 id: entry.id,
                 name: entry.display_name,
                 character,
+                character_picture,
                 last_activity: entry.updated_at,
             })
         })
         .collect()
 }
 
-fn card_name(db: &Database, slug: &str) -> String {
-    match db.load_character(slug) {
+type CardPortrait = (String, Option<Arc<[u8]>>);
+
+fn card_portrait(db: &Database, slug: &str) -> Result<CardPortrait, SessionStoreError> {
+    let name = match db.load_character(slug) {
         Ok(card) => card.name,
-        Err(DbError::CharacterNotFound { .. }) => slug.to_owned(),
+        Err(DbError::CharacterNotFound { .. }) => return Ok((slug.to_owned(), None)),
         Err(error) => {
             tracing::warn!(slug, error = %error, "sessions_store.character_unreadable");
-            slug.to_owned()
+            return Ok((slug.to_owned(), None));
         }
-    }
+    };
+    Ok((name, character_picture(db, slug)?.map(Arc::from)))
 }
 
 /// Stores a blank session and returns its id. Character and persona are chosen later.
@@ -184,6 +198,7 @@ mod tests {
             id: "id".to_owned(),
             name: "Name".to_owned(),
             character: None,
+            character_picture: None,
             last_activity: last_activity.to_owned(),
         }
     }

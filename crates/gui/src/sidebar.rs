@@ -7,14 +7,15 @@
 //! session history renders every row; switch to `gpui_component::list` if that ever measures slow.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use adamantine_app::characters::CharacterEntry;
 use adamantine_app::sessions_store::SessionSummary;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    FocusHandle, Focusable, Image, ImageFormat, InteractiveElement as _, IntoElement,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariant};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
@@ -27,6 +28,7 @@ use crate::keyboard::{
 };
 
 use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR, pane};
+use crate::portrait::portrait;
 use crate::theme;
 
 pub const NEW_CHAT_SELECTOR: &str = "new-chat-button";
@@ -38,6 +40,11 @@ pub const DELETE_DIALOG_SELECTOR: &str = "delete-dialog";
 /// Names a session row's root element so headless tests can find where it was laid out.
 pub fn row_selector(id: &str) -> String {
     format!("session-row-{id}")
+}
+
+/// Names a session row's portrait so headless tests can find it.
+pub fn portrait_selector(id: &str) -> String {
+    format!("session-portrait-{id}")
 }
 
 /// Names a character's entry in the new-chat menu so headless tests can click it.
@@ -67,6 +74,7 @@ struct Renaming {
 
 pub struct Sidebar {
     sessions: Vec<SessionSummary>,
+    pictures: HashMap<String, Arc<Image>>,
     characters: Vec<CharacterEntry>,
     open: Option<String>,
     renaming: Option<Renaming>,
@@ -89,6 +97,7 @@ impl Sidebar {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             sessions: Vec::new(),
+            pictures: HashMap::new(),
             characters: Vec::new(),
             open: None,
             renaming: None,
@@ -137,6 +146,17 @@ impl Sidebar {
                     .remove(&session.id)
                     .unwrap_or_else(|| cx.focus_handle());
                 (session.id.clone(), focus)
+            })
+            .collect();
+        let mut images_by_picture = HashMap::new();
+        self.pictures = sessions
+            .iter()
+            .filter_map(|session| {
+                let png = session.character_picture.as_ref()?;
+                let image = images_by_picture
+                    .entry(Arc::as_ptr(png))
+                    .or_insert_with(|| Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec())));
+                Some((session.id.clone(), image.clone()))
             })
             .collect();
         self.sessions = sessions;
@@ -371,6 +391,9 @@ impl Sidebar {
             }))
             .debug_selector(|| row_selector(&id))
             .w_full()
+            .flex()
+            .items_center()
+            .gap_2()
             .flex_shrink_0()
             .px_2()
             .py_1()
@@ -393,8 +416,16 @@ impl Sidebar {
                         }
                     }))
             })
+            .when_some(summary.character.as_deref(), |row, name| {
+                row.child(
+                    portrait(name, self.pictures.get(&id).cloned(), px(24.))
+                        .debug_selector(|| portrait_selector(&id)),
+                )
+            })
             .child(
                 v_flex()
+                    .flex_1()
+                    .min_w_0()
                     .child(heading)
                     .child(div().text_xs().truncate().child(details)),
             )

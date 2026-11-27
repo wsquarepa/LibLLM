@@ -33,7 +33,7 @@ pub enum CharacterError {
     #[error("unsupported character card format: .{ext} (expected .json or .png)")]
     UnsupportedFormat { ext: String },
 
-    #[error("character card JSON exceeds {limit_mb} MB limit ({bytes} bytes)")]
+    #[error("character card exceeds {limit_mb} MB limit ({bytes} bytes)")]
     FileTooLarge { limit_mb: u64, bytes: u64 },
 
     #[error("failed to read file metadata: {path}: {source}")]
@@ -56,6 +56,8 @@ pub enum CharacterError {
 pub struct CharacterCard {
     pub name: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_notes: Option<String>,
     pub personality: String,
     pub scenario: String,
     pub first_mes: String,
@@ -70,10 +72,20 @@ pub struct CharacterCard {
     pub author_note: Option<crate::author_note::AuthorNote>,
 }
 
+impl CharacterCard {
+    /// The human-facing About text from the card's creator notes, if it contains text.
+    pub fn about(&self) -> Option<&str> {
+        self.creator_notes
+            .as_deref()
+            .filter(|notes| !notes.trim().is_empty())
+    }
+}
+
 #[derive(Deserialize)]
 struct RawCard {
     name: Option<String>,
     description: Option<String>,
+    creator_notes: Option<String>,
     personality: Option<String>,
     scenario: Option<String>,
     first_mes: Option<String>,
@@ -85,6 +97,7 @@ struct RawCard {
 struct RawCardData {
     name: Option<String>,
     description: Option<String>,
+    creator_notes: Option<String>,
     personality: Option<String>,
     scenario: Option<String>,
     first_mes: Option<String>,
@@ -135,6 +148,9 @@ pub fn parse_card_json(json_str: &str) -> Result<CharacterCard, CharacterError> 
             data.and_then(|d| d.description.as_deref()),
             raw.description.as_deref(),
         ),
+        creator_notes: data
+            .and_then(|d| d.creator_notes.clone())
+            .or(raw.creator_notes),
         personality: pick(
             data.and_then(|d| d.personality.as_deref()),
             raw.personality.as_deref(),
@@ -196,11 +212,10 @@ pub fn extract_png_card(png_bytes: &[u8]) -> Result<String, CharacterError> {
         ]) as usize;
         let chunk_type = &png_bytes[offset + 4..offset + 8];
         let data_start = offset + 8;
-        let data_end = data_start + length;
-
-        if data_end + 4 > png_bytes.len() {
+        if length > png_bytes.len() - data_start - 4 {
             break;
         }
+        let data_end = data_start + length;
 
         if chunk_type == b"tEXt" {
             let data = &png_bytes[data_start..data_end];
@@ -233,6 +248,15 @@ const MAX_PNG_CARD_BYTES: u64 = 50 * 1024 * 1024;
 /// Enforces size limits (10 MB for JSON, 50 MB for PNG) and delegates to
 /// `parse_card_json` or `extract_png_card` accordingly.
 pub fn import_card(source: &Path) -> Result<CharacterCard, CharacterError> {
+    import_card_with_picture(source).map(|(card, _)| card)
+}
+
+/// Loads a JSON or PNG card and returns the original file bytes as the picture for a PNG card.
+///
+/// Returns an error for unreadable, oversized or unsupported files, or malformed card metadata.
+pub fn import_card_with_picture(
+    source: &Path,
+) -> Result<(CharacterCard, Option<Vec<u8>>), CharacterError> {
     let ext = source
         .extension()
         .and_then(|e| e.to_str())
@@ -260,7 +284,7 @@ pub fn import_card(source: &Path) -> Result<CharacterCard, CharacterError> {
                     path: source.to_path_buf(),
                     source: e,
                 })?;
-            parse_card_json(&contents)
+            Ok((parse_card_json(&contents)?, None))
         }
         "png" => {
             if file_size > MAX_PNG_CARD_BYTES {
@@ -274,7 +298,7 @@ pub fn import_card(source: &Path) -> Result<CharacterCard, CharacterError> {
                 source: e,
             })?;
             let json = extract_png_card(&bytes)?;
-            parse_card_json(&json)
+            Ok((parse_card_json(&json)?, Some(bytes)))
         }
         _ => Err(CharacterError::UnsupportedFormat { ext }),
     }
@@ -357,6 +381,7 @@ mod tests {
         CharacterCard {
             name: "TestChar".to_string(),
             description: "A test character for integration tests.".to_string(),
+            creator_notes: None,
             personality: "Helpful and precise.".to_string(),
             scenario: "In a testing environment.".to_string(),
             first_mes: "Hello, I am TestChar.".to_string(),
@@ -365,6 +390,24 @@ mod tests {
             post_history_instructions: "Stay in character.".to_string(),
             alternate_greetings: vec!["Greetings!".to_string()],
             author_note: None,
+        }
+    }
+
+    #[test]
+    fn v2_creator_notes_supply_about_separately_from_definition() {
+        let card = parse_card_json(
+            r#"{"data":{"name":"Ada","description":"Definition","creator_notes":"About Ada"}}"#,
+        )
+        .unwrap();
+        assert_eq!(card.about(), Some("About Ada"));
+        assert_eq!(card.description, "Definition");
+
+        for json in [
+            r#"{"data":{"name":"Ada","creator_notes":""}}"#,
+            r#"{"data":{"name":"Ada","creator_notes":" \n "}}"#,
+            r#"{"name":"Ada"}"#,
+        ] {
+            assert_eq!(parse_card_json(json).unwrap().about(), None);
         }
     }
 

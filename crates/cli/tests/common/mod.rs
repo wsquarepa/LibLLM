@@ -74,6 +74,7 @@ pub fn simple_character(name: &str, description: &str) -> CharacterCard {
     CharacterCard {
         name: name.to_string(),
         description: description.to_string(),
+        creator_notes: None,
         personality: String::new(),
         scenario: String::new(),
         first_mes: String::new(),

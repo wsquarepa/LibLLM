@@ -619,6 +619,7 @@ mod tests {
         CharacterCard {
             name: name.to_owned(),
             description: desc.to_owned(),
+            creator_notes: None,
             personality: personality.to_owned(),
             scenario: scenario.to_owned(),
             first_mes: String::new(),
@@ -1487,6 +1488,7 @@ mod tests {
                 CharacterCard {
                     name: "Alice".to_owned(),
                     description: String::new(),
+                    creator_notes: None,
                     personality: String::new(),
                     scenario: String::new(),
                     first_mes: "ALICE_GREETING_INJECTOR".to_owned(),

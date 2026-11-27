@@ -65,7 +65,8 @@ use adamantine_gui::settings_view::{
 };
 use adamantine_gui::sidebar::{
     DELETE_DIALOG_SELECTOR, NEW_CHAT_SELECTOR, NEW_CHAT_WITH_CHARACTER_SELECTOR,
-    RENAME_INPUT_SELECTOR, SETTINGS_BUTTON_SELECTOR, new_chat_character_selector, row_selector,
+    RENAME_INPUT_SELECTOR, SETTINGS_BUTTON_SELECTOR, new_chat_character_selector,
+    portrait_selector, row_selector,
 };
 use adamantine_gui::startup::{APP_ID, WINDOW_TITLE, init, open_main_window, window_options};
 use adamantine_gui::update_notice::{DISMISS_SELECTOR, NOTICE_SELECTOR, OPEN_RELEASE_SELECTOR};
@@ -1262,6 +1263,38 @@ async fn selecting_a_row_opens_that_session_and_remembers_it(cx: &mut TestAppCon
         saved_config().window.last_session.as_deref(),
         Some(ids[0].as_str())
     );
+}
+
+#[gpui::test]
+async fn a_character_session_row_shows_a_two_by_three_portrait(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir).unwrap();
+    let png = include_bytes!("../../cli/tests/fixtures/ada-card.png");
+    let path = dir.join("ada.png");
+    std::fs::write(&path, png).unwrap();
+    let (slug, _) = adamantine_app::characters::import_character(&db, &path).unwrap();
+    let id = sessions_store::create_session_with(
+        &mut db,
+        Some(&slug),
+        None,
+        &adamantine_core::preset::ContextPreset::default(),
+    )
+    .unwrap();
+    drop(db);
+    let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
+
+    let row = rendered(&mut visual, leak(row_selector(&id))).unwrap();
+    let portrait = rendered(&mut visual, leak(portrait_selector(&id)))
+        .expect("a character portrait is rendered");
+    assert!(row.contains(&portrait.origin));
+    assert!(row.contains(&portrait.bottom_right()));
+    assert_eq!(portrait.size.width * 1.5, portrait.size.height);
+    let source = Arc::new(gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        png.to_vec(),
+    ));
+    assert!(view.read_with(&visual, |_, cx| source.is_asset_cached(cx)));
 }
 
 #[gpui::test]

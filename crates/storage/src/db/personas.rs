@@ -44,6 +44,41 @@ pub fn load_persona(conn: &Connection, slug: &str) -> Result<PersonaFile> {
     })
 }
 
+pub fn load_picture(conn: &Connection, slug: &str) -> Result<Option<Vec<u8>>> {
+    conn.query_row(
+        "SELECT picture_png FROM personas WHERE slug = ?1",
+        [slug],
+        |row| row.get(0),
+    )
+    .map_err(|source| match source {
+        rusqlite::Error::QueryReturnedNoRows => DbError::PersonaNotFound {
+            slug: slug.to_owned(),
+        },
+        source => DbError::Query {
+            context: format!("failed to load persona picture: {slug}"),
+            source,
+        },
+    })
+}
+
+pub fn set_picture(conn: &Connection, slug: &str, png: &[u8]) -> Result<()> {
+    let affected = conn
+        .execute(
+            "UPDATE personas SET picture_png = ?1, updated_at = ?2 WHERE slug = ?3",
+            params![png, now_iso8601(), slug],
+        )
+        .map_err(|source| DbError::Query {
+            context: format!("failed to set persona picture: {slug}"),
+            source,
+        })?;
+    if affected == 0 {
+        return Err(DbError::PersonaNotFound {
+            slug: slug.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 pub fn list_personas(conn: &Connection) -> Result<Vec<(String, String)>> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.list", ; {
         let entries = super::query_slug_name_pairs(

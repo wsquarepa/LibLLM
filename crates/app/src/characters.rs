@@ -1,17 +1,117 @@
 //! The characters and personas a session can use, and choosing them for a stored session. Every
 //! operation is persisted before it returns.
 
-use adamantine_core::character::{CharacterCard, build_system_prompt};
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+
+use adamantine_core::character::{
+    CharacterCard, CharacterError, build_system_prompt, import_card_with_picture, slugify,
+};
 use adamantine_core::config::Config;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{ContextPreset, resolve_template_preset};
 use adamantine_core::session::{Message, Role};
+use adamantine_storage::DbError;
 use adamantine_storage::db::{CharacterBinding, Database};
+use image::{ImageFormat, ImageReader};
 
+pub use crate::pictures::PictureError;
+use crate::pictures::encode_png;
 use crate::sessions_store::{SessionStoreError, open_session};
 
 const DEFAULT_TEMPLATE_PRESET: &str = "Default";
 const DESCRIPTION_CHARS: usize = 100;
+
+#[derive(Debug, thiserror::Error)]
+pub enum CharacterImportError {
+    #[error("failed to import character card {path}: {source}")]
+    Card {
+        path: PathBuf,
+        #[source]
+        source: CharacterError,
+    },
+    #[error("failed to decode picture in character card {path}: {source}")]
+    Picture {
+        path: PathBuf,
+        #[source]
+        source: image::ImageError,
+    },
+    #[error("failed to store character card {path}: {source}")]
+    Storage {
+        path: PathBuf,
+        #[source]
+        source: DbError,
+    },
+}
+
+/// Imports a JSON or PNG character card, returning its slug and parsed card. A PNG
+/// card's original picture is stored uncropped with the card in one database write.
+///
+/// Returns an error if the file or picture is invalid, or the card cannot be stored.
+pub fn import_character(
+    db: &Database,
+    path: &Path,
+) -> Result<(String, CharacterCard), CharacterImportError> {
+    let (card, picture) =
+        import_card_with_picture(path).map_err(|source| CharacterImportError::Card {
+            path: path.to_owned(),
+            source,
+        })?;
+    if let Some(png) = &picture {
+        ImageReader::with_format(Cursor::new(png), ImageFormat::Png)
+            .decode()
+            .map_err(|source| CharacterImportError::Picture {
+                path: path.to_owned(),
+                source,
+            })?;
+    }
+    let slug = slugify(&card.name);
+    db.insert_character_with_picture(&slug, &card, picture.as_deref())
+        .map_err(|source| CharacterImportError::Storage {
+            path: path.to_owned(),
+            source,
+        })?;
+    Ok((slug, card))
+}
+
+/// Returns the card's About text if present. Errors for an unknown slug or storage failure.
+pub fn character_about(db: &Database, slug: &str) -> Result<Option<String>, SessionStoreError> {
+    Ok(db.load_character(slug)?.about().map(str::to_owned))
+}
+
+/// Returns the character's optional, uncropped PNG bytes.
+///
+/// Errors for an unknown slug or storage failure.
+pub fn character_picture(db: &Database, slug: &str) -> Result<Option<Vec<u8>>, SessionStoreError> {
+    Ok(db.load_character_picture(slug)?)
+}
+
+/// Returns the persona's optional, uncropped PNG bytes.
+///
+/// Errors for an unknown slug or storage failure.
+pub fn persona_picture(db: &Database, slug: &str) -> Result<Option<Vec<u8>>, SessionStoreError> {
+    Ok(db.load_persona_picture(slug)?)
+}
+
+/// Stores PNG, JPEG, or WebP bytes as uncropped PNG for the character with this slug.
+///
+/// Returns an error if the image cannot be converted or the character cannot be updated.
+pub fn set_character_picture(db: &Database, slug: &str, bytes: &[u8]) -> Result<(), PictureError> {
+    let png = encode_png(bytes)?;
+    db.set_character_picture(slug, &png)
+        .map_err(SessionStoreError::from)?;
+    Ok(())
+}
+
+/// Stores PNG, JPEG, or WebP bytes as uncropped PNG for the persona with this slug.
+///
+/// Returns an error if the image cannot be converted or the persona cannot be updated.
+pub fn set_persona_picture(db: &Database, slug: &str, bytes: &[u8]) -> Result<(), PictureError> {
+    let png = encode_png(bytes)?;
+    db.set_persona_picture(slug, &png)
+        .map_err(SessionStoreError::from)?;
+    Ok(())
+}
 
 /// An imported character card as the picker lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,6 +355,44 @@ pub(crate) mod tests {
 
     fn template() -> ContextPreset {
         resolve_template_preset(DEFAULT_TEMPLATE_PRESET, std::path::Path::new("no-such-dir"))
+    }
+
+    #[test]
+    fn chosen_pictures_are_reencoded_as_uncropped_png_for_characters_and_personas() {
+        let (_dir, db) = database();
+        let character = import_card(&db, "Ada", "", "");
+        let persona = import_persona(&db, "Charles", "");
+        assert_eq!(character_picture(&db, &character).unwrap(), None);
+        assert_eq!(persona_picture(&db, &persona).unwrap(), None);
+
+        let original = image::RgbImage::from_fn(4, 2, |x, y| {
+            image::Rgb([(x * 60) as u8, (y * 200) as u8, 20])
+        });
+        for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
+            let mut input = Cursor::new(Vec::new());
+            original.write_to(&mut input, format).unwrap();
+            let input = input.into_inner();
+            let expected = image::load_from_memory_with_format(&input, format)
+                .unwrap()
+                .into_rgb8();
+
+            set_character_picture(&db, &character, &input).unwrap();
+            set_persona_picture(&db, &persona, &input).unwrap();
+            for stored in [
+                character_picture(&db, &character).unwrap().unwrap(),
+                persona_picture(&db, &persona).unwrap().unwrap(),
+            ] {
+                assert_eq!(image::guess_format(&stored).unwrap(), ImageFormat::Png);
+                let decoded = image::load_from_memory(&stored).unwrap().into_rgb8();
+                assert_eq!(decoded.dimensions(), (4, 2));
+                assert_eq!(decoded, expected);
+            }
+        }
+
+        let previous = persona_picture(&db, &persona).unwrap();
+        assert!(set_persona_picture(&db, &persona, b"GIF89a").is_err());
+        assert!(set_persona_picture(&db, &persona, b"\x89PNG\r\n\x1a\n").is_err());
+        assert_eq!(persona_picture(&db, &persona).unwrap(), previous);
     }
 
     #[test]

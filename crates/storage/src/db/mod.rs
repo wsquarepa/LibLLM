@@ -285,11 +285,33 @@ impl Database {
     }
 
     pub fn insert_character(&self, slug: &str, card: &CharacterCard) -> Result<()> {
-        characters::insert_character(&self.conn, slug, card)
+        self.insert_character_with_picture(slug, card, None)
+    }
+
+    /// Inserts a character and its optional PNG bytes in the same write.
+    ///
+    /// Returns a database error if the row cannot be inserted.
+    pub fn insert_character_with_picture(
+        &self,
+        slug: &str,
+        card: &CharacterCard,
+        picture_png: Option<&[u8]>,
+    ) -> Result<()> {
+        characters::insert_character(&self.conn, slug, card, picture_png)
     }
 
     pub fn load_character(&self, slug: &str) -> Result<CharacterCard> {
         characters::load_character(&self.conn, slug)
+    }
+
+    /// Loads a character's optional PNG bytes. Returns an error for an unknown slug or read failure.
+    pub fn load_character_picture(&self, slug: &str) -> Result<Option<Vec<u8>>> {
+        characters::load_picture(&self.conn, slug)
+    }
+
+    /// Stores validated PNG bytes. Returns an error for an unknown slug or write failure.
+    pub fn set_character_picture(&self, slug: &str, png: &[u8]) -> Result<()> {
+        characters::set_picture(&self.conn, slug, png)
     }
 
     pub fn list_characters(&self) -> Result<Vec<(String, String)>> {
@@ -368,6 +390,16 @@ impl Database {
 
     pub fn load_persona(&self, slug: &str) -> Result<PersonaFile> {
         personas::load_persona(&self.conn, slug)
+    }
+
+    /// Loads a persona's optional PNG bytes. Returns an error for an unknown slug or read failure.
+    pub fn load_persona_picture(&self, slug: &str) -> Result<Option<Vec<u8>>> {
+        personas::load_picture(&self.conn, slug)
+    }
+
+    /// Stores validated PNG bytes. Returns an error for an unknown slug or write failure.
+    pub fn set_persona_picture(&self, slug: &str, png: &[u8]) -> Result<()> {
+        personas::set_picture(&self.conn, slug, png)
     }
 
     pub fn list_personas(&self) -> Result<Vec<(String, String)>> {

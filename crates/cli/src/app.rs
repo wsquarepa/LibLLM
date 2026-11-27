@@ -1,5 +1,6 @@
 //! Application entry point and startup orchestration for the Adamantine Chat client.
 
+use adamantine_app::characters::import_character;
 use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
 use adamantine_app::data_dir_migration::{self, MigrationOutcome};
 use adamantine_app::remembered_device::OsCredentialStore;
@@ -664,12 +665,10 @@ fn resolve_session(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Re
 fn resolve_character(char_arg: &str, db: Option<&Database>) -> Result<character::CharacterCard> {
     let path = std::path::Path::new(char_arg);
     if path.exists() {
-        let card = character::import_card(path)?;
-        if let Some(db) = db {
-            let slug = character::slugify(&card.name);
-            db.insert_character(&slug, &card)?;
-        }
-        return Ok(card);
+        return match db {
+            Some(db) => Ok(import_character(db, path)?.1),
+            None => Ok(character::import_card(path)?),
+        };
     }
 
     let slug = character::slugify(char_arg);

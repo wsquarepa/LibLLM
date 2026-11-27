@@ -6,6 +6,7 @@ mod common;
 
 use std::process::Command;
 
+use adamantine_app::characters::{character_about, character_picture};
 use adamantine_storage::db::Database;
 use common::client_bin;
 
@@ -77,6 +78,42 @@ fn import_character_from_json() {
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
     let card = db.load_character("testchar").expect("load testchar");
     assert_eq!(card.name, "TestChar");
+    assert_eq!(character_picture(&db, "testchar").unwrap(), None);
+    assert_eq!(character_about(&db, "testchar").unwrap(), None);
+}
+
+#[test]
+fn import_character_from_png_keeps_the_original_picture_and_about_text() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let png_path = dir.path().join("ada.png");
+    let original = include_bytes!("fixtures/ada-card.png");
+    std::fs::write(&png_path, original).unwrap();
+
+    let output = Command::new(client_bin())
+        .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
+        .arg(&png_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let db = Database::open(&data_dir.join("data.db"), None).unwrap();
+    assert_eq!(
+        character_picture(&db, "ada").unwrap().as_deref(),
+        Some(original.as_slice())
+    );
+    assert_eq!(
+        character_about(&db, "ada").unwrap().as_deref(),
+        Some("About Ada")
+    );
+    assert_eq!(
+        db.load_character("ada").unwrap().description,
+        "Definition for the model"
+    );
 }
 
 #[test]

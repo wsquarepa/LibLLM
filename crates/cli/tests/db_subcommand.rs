@@ -64,8 +64,11 @@ fn rewind_to_schema_v11(db_path: &std::path::Path) {
     rusqlite::Connection::open(db_path)
         .expect("database opens")
         .execute_batch(
-            "DELETE FROM schema_version WHERE version = 12; \
-             ALTER TABLE sessions DROP COLUMN custom_name;",
+            "DELETE FROM schema_version WHERE version > 11; \
+             ALTER TABLE sessions DROP COLUMN custom_name; \
+             ALTER TABLE characters DROP COLUMN creator_notes; \
+             ALTER TABLE characters DROP COLUMN picture_png; \
+             ALTER TABLE personas DROP COLUMN picture_png;",
         )
         .expect("schema is rewound to v11");
 }

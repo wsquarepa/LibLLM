@@ -6,8 +6,7 @@ use crate::error::{DbError, Result};
 use adamantine_core::character::CharacterCard;
 use adamantine_core::session::now_iso8601;
 
-/// Column tuple selected by `load_character`, in `SELECT` order. The trailing
-/// three columns are the author-note text, depth, and at-top flag.
+/// Column tuple selected by `load_character`, in `SELECT` order.
 type CharacterRow = (
     String,
     String,
@@ -21,6 +20,7 @@ type CharacterRow = (
     Option<String>,
     i64,
     i64,
+    Option<String>,
 );
 
 fn author_note_columns(card: &CharacterCard) -> (Option<&str>, i64, i64) {
@@ -34,7 +34,12 @@ fn author_note_columns(card: &CharacterCard) -> (Option<&str>, i64, i64) {
     }
 }
 
-pub fn insert_character(conn: &Connection, slug: &str, card: &CharacterCard) -> Result<()> {
+pub fn insert_character(
+    conn: &Connection,
+    slug: &str,
+    card: &CharacterCard,
+    picture_png: Option<&[u8]>,
+) -> Result<()> {
     let alternate_greetings_count = card.alternate_greetings.len();
     adamantine_core::timed_result!(
         tracing::Level::INFO,
@@ -51,8 +56,8 @@ pub fn insert_character(conn: &Connection, slug: &str, card: &CharacterCard) -> 
                     })?;
             let (note_text, note_depth, note_at_top) = author_note_columns(card);
             conn.execute(
-                "INSERT INTO characters (slug, name, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, alternate_greetings, created_at, updated_at, author_note, author_note_depth, author_note_at_top)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                "INSERT INTO characters (slug, name, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, alternate_greetings, created_at, updated_at, author_note, author_note_depth, author_note_at_top, creator_notes, picture_png)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     slug,
                     card.name,
@@ -69,6 +74,8 @@ pub fn insert_character(conn: &Connection, slug: &str, card: &CharacterCard) -> 
                     note_text,
                     note_depth,
                     note_at_top,
+                    card.about(),
+                    picture_png,
                 ],
             )
             .map_err(|source| DbError::Query {
@@ -95,10 +102,11 @@ pub fn load_character(conn: &Connection, slug: &str) -> Result<CharacterCard> {
             author_note_text,
             author_note_depth,
             author_note_at_top,
+            creator_notes,
         ): CharacterRow = conn.query_row(
             "SELECT name, description, personality, scenario, first_mes, mes_example,
                     system_prompt, post_history_instructions, alternate_greetings,
-                    author_note, author_note_depth, author_note_at_top
+                    author_note, author_note_depth, author_note_at_top, creator_notes
              FROM characters WHERE slug = ?1",
             params![slug],
             |row| {
@@ -115,6 +123,7 @@ pub fn load_character(conn: &Connection, slug: &str) -> Result<CharacterCard> {
                     row.get(9)?,
                     row.get(10)?,
                     row.get(11)?,
+                    row.get(12)?,
                 ))
             },
         )
@@ -151,6 +160,7 @@ pub fn load_character(conn: &Connection, slug: &str) -> Result<CharacterCard> {
         Ok(CharacterCard {
             name,
             description,
+            creator_notes,
             personality,
             scenario,
             first_mes,
@@ -175,6 +185,41 @@ pub fn list_characters(conn: &Connection) -> Result<Vec<(String, String)>> {
     })
 }
 
+pub fn load_picture(conn: &Connection, slug: &str) -> Result<Option<Vec<u8>>> {
+    conn.query_row(
+        "SELECT picture_png FROM characters WHERE slug = ?1",
+        [slug],
+        |row| row.get(0),
+    )
+    .map_err(|source| match source {
+        rusqlite::Error::QueryReturnedNoRows => DbError::CharacterNotFound {
+            slug: slug.to_owned(),
+        },
+        source => DbError::Query {
+            context: format!("failed to load character picture: {slug}"),
+            source,
+        },
+    })
+}
+
+pub fn set_picture(conn: &Connection, slug: &str, png: &[u8]) -> Result<()> {
+    let affected = conn
+        .execute(
+            "UPDATE characters SET picture_png = ?1, updated_at = ?2 WHERE slug = ?3",
+            params![png, now_iso8601(), slug],
+        )
+        .map_err(|source| DbError::Query {
+            context: format!("failed to set character picture: {slug}"),
+            source,
+        })?;
+    if affected == 0 {
+        return Err(DbError::CharacterNotFound {
+            slug: slug.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 pub fn update_character(conn: &Connection, slug: &str, card: &CharacterCard) -> Result<()> {
     let alternate_greetings_count = card.alternate_greetings.len();
     adamantine_core::timed_result!(
@@ -193,7 +238,7 @@ pub fn update_character(conn: &Connection, slug: &str, card: &CharacterCard) -> 
             let (note_text, note_depth, note_at_top) = author_note_columns(card);
             let affected = conn
                 .execute(
-                    "UPDATE characters SET name = ?1, description = ?2, personality = ?3, scenario = ?4, first_mes = ?5, mes_example = ?6, system_prompt = ?7, post_history_instructions = ?8, alternate_greetings = ?9, updated_at = ?10, author_note = ?11, author_note_depth = ?12, author_note_at_top = ?13 WHERE slug = ?14",
+                    "UPDATE characters SET name = ?1, description = ?2, personality = ?3, scenario = ?4, first_mes = ?5, mes_example = ?6, system_prompt = ?7, post_history_instructions = ?8, alternate_greetings = ?9, updated_at = ?10, author_note = ?11, author_note_depth = ?12, author_note_at_top = ?13, creator_notes = ?14 WHERE slug = ?15",
                     params![
                         card.name,
                         card.description,
@@ -208,6 +253,7 @@ pub fn update_character(conn: &Connection, slug: &str, card: &CharacterCard) -> 
                         note_text,
                         note_depth,
                         note_at_top,
+                        card.about(),
                         slug,
                     ],
                 )
@@ -272,6 +318,7 @@ mod tests {
         CharacterCard {
             name: "Aria".to_owned(),
             description: "A helpful AI companion.".to_owned(),
+            creator_notes: None,
             personality: "Curious and kind.".to_owned(),
             scenario: "Fantasy world.".to_owned(),
             first_mes: "Hello, traveler!".to_owned(),
@@ -288,7 +335,7 @@ mod tests {
         let conn = setup_db();
         let card = make_card();
 
-        insert_character(&conn, "aria", &card).unwrap();
+        insert_character(&conn, "aria", &card, None).unwrap();
         let loaded = load_character(&conn, "aria").unwrap();
 
         assert_eq!(loaded.name, card.name);
@@ -315,8 +362,8 @@ mod tests {
         let mut card_a = make_card();
         card_a.name = "Aria".to_owned();
 
-        insert_character(&conn, "zara", &card_b).unwrap();
-        insert_character(&conn, "aria", &card_a).unwrap();
+        insert_character(&conn, "zara", &card_b, None).unwrap();
+        insert_character(&conn, "aria", &card_a, None).unwrap();
 
         let list = list_characters(&conn).unwrap();
         assert_eq!(list.len(), 2);
@@ -328,7 +375,7 @@ mod tests {
     fn update_and_delete_character() {
         let conn = setup_db();
         let card = make_card();
-        insert_character(&conn, "aria", &card).unwrap();
+        insert_character(&conn, "aria", &card, None).unwrap();
 
         let mut updated = card.clone();
         updated.name = "Aria Updated".to_owned();
@@ -353,7 +400,7 @@ mod tests {
             at_top: false,
         });
 
-        insert_character(&conn, "aria", &card).unwrap();
+        insert_character(&conn, "aria", &card, None).unwrap();
         let loaded = load_character(&conn, "aria").unwrap();
 
         assert_eq!(loaded.author_note, card.author_note);
@@ -363,7 +410,7 @@ mod tests {
     fn character_author_note_update_round_trip() {
         let conn = setup_db();
         let card = make_card();
-        insert_character(&conn, "aria", &card).unwrap();
+        insert_character(&conn, "aria", &card, None).unwrap();
 
         let mut updated = card.clone();
         updated.author_note = Some(adamantine_core::author_note::AuthorNote {

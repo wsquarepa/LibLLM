@@ -131,6 +131,11 @@ pub fn timestamp_selector(index: usize) -> String {
     format!("chat-message-{index}-timestamp")
 }
 
+/// The action row of message row `index`, rendered under this name only while it is visible.
+pub fn shown_actions_selector(index: usize) -> String {
+    format!("chat-shown-actions-{index}")
+}
+
 /// Names the "i/n" branch indicator of a message row, shown when the message has siblings.
 pub fn branch_indicator_selector(index: usize) -> String {
     format!("chat-message-{index}-branch")
@@ -429,6 +434,8 @@ pub struct ChatView {
     draft_reasoning_choice: Option<bool>,
     /// Whether reasoning starts expanded.
     show_thinking: bool,
+    /// The row the pointer is over.
+    hovered_row: Option<usize>,
     shown: Option<ShownSession>,
     context: Option<ChatContext>,
     generation: Option<ActiveGeneration>,
@@ -510,6 +517,7 @@ impl ChatView {
             reasoning_choices: HashMap::new(),
             draft_reasoning_choice: None,
             show_thinking: false,
+            hovered_row: None,
             shown: None,
             context: None,
             generation: None,
@@ -788,6 +796,7 @@ impl ChatView {
             self.editing = None;
             self.raw.clear();
             self.reasoning_choices.clear();
+            self.hovered_row = None;
             self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
             self.follow.resume();
         }
@@ -1185,10 +1194,43 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Copies the text of row `index`, which for the streaming reply is what has arrived.
     fn copy_message(&self, index: usize, cx: &mut Context<Self>) {
-        if let Some(message) = self.messages().get(index) {
-            cx.write_to_clipboard(ClipboardItem::new_string(message.text.clone()));
+        let streaming = self
+            .draft_shown
+            .as_ref()
+            .filter(|_| index == self.messages().len())
+            .map(|draft| &draft.text);
+        let stored = self.messages().get(index).map(|message| &message.text);
+        if let Some(text) = stored.or(streaming) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         }
+    }
+
+    fn hover_row(&mut self, index: usize, hovered: bool, cx: &mut Context<Self>) {
+        if hovered {
+            self.hovered_row = Some(index);
+        } else if self.hovered_row == Some(index) {
+            self.hovered_row = None;
+        } else {
+            return;
+        }
+        cx.notify();
+    }
+
+    /// Gives each message row, the streaming one included, its focus handle. A reply keeps the
+    /// handle it streamed under once it is stored, and a focused row that is gone hands the focus
+    /// to the list.
+    fn size_message_focus(&mut self, rows: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .message_focus
+            .iter()
+            .skip(rows)
+            .any(|focus| focus.contains_focused(window, cx))
+        {
+            window.focus(&self.focus_handle, cx);
+        }
+        self.message_focus.resize_with(rows, || cx.focus_handle());
     }
 
     fn open_editor(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1534,11 +1576,8 @@ impl Render for ChatView {
             self.scroll.scroll_to_bottom();
         }
         self.sync_markdown(cx);
-        let count = self.messages().len();
-        self.message_focus.truncate(count);
-        while self.message_focus.len() < count {
-            self.message_focus.push(cx.focus_handle());
-        }
+        let row_count = self.messages().len() + usize::from(self.draft.is_some());
+        self.size_message_focus(row_count, window, cx);
         let generating = self.generation.is_some();
         let rows: Vec<_> = self
             .messages()

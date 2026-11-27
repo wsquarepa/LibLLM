@@ -78,6 +78,39 @@ impl ChatView {
         format!("{} message by {}", role_label(role), header.name)
     }
 
+    /// What every message row is, stored or still streaming: an article under its header that
+    /// takes the keyboard focus and notices the pointer. A reply has the same element id in both
+    /// states, so a button focused while it streams stays focused once it is stored.
+    fn row_frame(
+        &self,
+        index: usize,
+        role: Role,
+        selector: String,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let header = self.message_header(index, cx);
+        v_flex()
+            .id(("chat-message", index))
+            .flex_shrink_0()
+            .role(gpui::Role::Article)
+            .when_some(header.as_ref(), |row, header| {
+                row.aria_label(Self::row_label(role, header))
+            })
+            .track_focus(&self.message_focus[index])
+            .map(|element| theme::focus_ring(element, false, cx))
+            .focus(|style| theme::focus_ring(style, true, cx))
+            .rounded(cx.theme().radius)
+            .p_1()
+            .gap_1()
+            .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
+                view.hover_row(index, *hovered, cx);
+            }))
+            .debug_selector(move || selector)
+            .when_some(header, |row, header| {
+                row.child(header_line(index, role, header, cx))
+            })
+    }
+
     pub(super) fn stored_row(
         &self,
         index: usize,
@@ -138,24 +171,8 @@ impl ChatView {
                     .into_any_element(),
             },
         };
-        let header = self.message_header(index, cx);
-        let row = v_flex()
-            .id(("chat-message", index))
-            .flex_shrink_0()
-            .role(gpui::Role::Article)
-            .when_some(header.as_ref(), |row, header| {
-                row.aria_label(Self::row_label(message.role, header))
-            })
-            .track_focus(&self.message_focus[index])
-            .map(|element| theme::focus_ring(element, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
-            .rounded(cx.theme().radius)
-            .p_1()
-            .debug_selector(|| message_selector(index))
-            .gap_1()
-            .when_some(header, |row, header| {
-                row.child(header_line(index, message.role, header, cx))
-            })
+        let row = self
+            .row_frame(index, message.role, message_selector(index), cx)
             .when_some(message.reasoning.clone(), |row, reasoning| {
                 row.child(Self::reasoning_section(
                     ("chat-reasoning", index),
@@ -172,7 +189,7 @@ impl ChatView {
             })
             .child(body)
             .child(
-                self.action_row(index, cx)
+                self.action_row(index, window, cx)
                     .when(message.role == Role::User, |actions| actions.justify_end()),
             );
         self.with_message_keys(row, index, window, cx)
@@ -216,13 +233,14 @@ impl ChatView {
     }
 
     pub(super) fn streaming_row(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let index = self.messages().len();
         let reasoning = self
             .draft_shown
             .as_ref()
             .and_then(|draft| draft.reasoning.clone());
         let reasoning = reasoning.map(|reasoning| {
             Self::reasoning_section(
-                "chat-draft-reasoning",
+                ("chat-reasoning", index),
                 thought_label(None),
                 reasoning,
                 self.is_draft_reasoning_open(),
@@ -234,20 +252,8 @@ impl ChatView {
                 cx,
             )
         });
-        let index = self.messages().len();
-        let header = self.message_header(index, cx);
-        v_flex()
-            .id("streaming-message")
-            .flex_shrink_0()
-            .role(gpui::Role::Article)
-            .when_some(header.as_ref(), |row, header| {
-                row.aria_label(Self::row_label(Role::Assistant, header))
-            })
-            .debug_selector(|| DRAFT_SELECTOR.to_owned())
-            .gap_1()
-            .when_some(header, |row, header| {
-                row.child(header_line(index, Role::Assistant, header, cx))
-            })
+        let row = self
+            .row_frame(index, Role::Assistant, DRAFT_SELECTOR.to_owned(), cx)
             .when_some(reasoning, |row, reasoning| row.child(reasoning))
             .child(
                 div()
@@ -264,5 +270,7 @@ impl ChatView {
                             .on_link_click(open_link),
                     ),
             )
+            .child(self.action_row(index, window, cx));
+        self.with_message_keys(row, index, window, cx)
     }
 }

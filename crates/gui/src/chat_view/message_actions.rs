@@ -12,7 +12,7 @@ use gpui_component::{Disableable as _, Selectable as _, Sizable as _, h_flex};
 
 use super::{
     ChatMessage, ChatView, branch_indicator_selector, copy_selector, edit_selector, next_selector,
-    previous_selector, raw_toggle_selector, retry_row_selector,
+    previous_selector, raw_toggle_selector, retry_row_selector, shown_actions_selector,
 };
 use crate::keyboard::{
     CopyMessage, EditMessage, MESSAGE_CONTEXT, NextBranch, PreviousBranch, RetryMessage,
@@ -166,13 +166,34 @@ impl ChatView {
         }
     }
 
+    /// Whether row `index` shows its action row: while the pointer is over it or the keyboard
+    /// focus is in it.
+    fn shows_actions(&self, index: usize, window: &Window, cx: &gpui::App) -> bool {
+        // The focus tree is that of the last frame, which does not yet know a branch button that
+        // /branch has just focused.
+        let branch_controls_focused =
+            self.branch_target == Some(index) && self.branch_focus.is_focused(window);
+        self.hovered_row == Some(index)
+            || self.row_has_focus(index, window, cx)
+            || branch_controls_focused
+    }
+
     /// The buttons of row `index`, with the "i/n" indicator between the two branch buttons.
-    pub(super) fn action_row(&self, index: usize, cx: &Context<Self>) -> Div {
+    pub(super) fn action_row(&self, index: usize, window: &Window, cx: &Context<Self>) -> Div {
+        let shown = self.shows_actions(index, window, cx);
         let branch_label = self
             .messages()
             .get(index)
             .and_then(ChatMessage::branch_label);
-        let mut row = h_flex().gap_1();
+        // Transparent, not invisible: an invisible button is no tab stop and is left out of the
+        // accessibility tree, and its row would change height as it appears.
+        let mut row = h_flex().gap_1().map(|row| {
+            if shown {
+                row.debug_selector(|| shown_actions_selector(index))
+            } else {
+                row.opacity(0.)
+            }
+        });
         for offered in self.message_actions(index) {
             if offered.action == MessageAction::NextBranch
                 && let Some(label) = branch_label.clone()

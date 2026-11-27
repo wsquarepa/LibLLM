@@ -50,7 +50,7 @@ use adamantine_gui::chat_view::{
     body_selector, branch_indicator_selector, copy_selector, drawer_row_selector, edit_selector,
     header_portrait_selector, message_selector, next_selector, previous_selector, raw_selector,
     raw_toggle_selector, reasoning_body_selector, reasoning_toggle_selector, retry_row_selector,
-    suggestion_selector, timestamp_selector,
+    shown_actions_selector, suggestion_selector, timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, ChipKind, Chosen, ComposerChips,
@@ -6488,6 +6488,36 @@ async fn with_show_thinking_saved_the_streaming_reasoning_starts_open_and_a_reco
 }
 
 #[gpui::test]
+async fn a_focused_reasoning_toggle_is_still_focused_once_the_reply_is_stored(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["<think>plan</think>Done"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        api_url: Some(stream.api_url.clone()),
+        ..reasoning_config()
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+    type_message(&mut visual, "Why?");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Done");
+    visual.run_until_parked();
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "tab");
+
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+    visual.run_until_parked();
+    activate_focused(&mut visual);
+
+    assert!(rendered(&mut visual, leak(reasoning_body_selector(1))).is_some());
+}
+
+#[gpui::test]
 async fn the_raw_view_of_a_reply_with_reasoning_shows_the_thinking_markers(
     cx: &mut TestAppContext,
 ) {
@@ -7218,6 +7248,7 @@ async fn slash_branch_focuses_the_branch_controls_and_enter_moves_to_the_other_b
     submit(&mut visual, "/branch");
 
     assert!(branch_controls_focused(&view, &mut visual));
+    assert!(rendered(&mut visual, leak(shown_actions_selector(1))).is_some());
     assert_eq!(chat_note(&view, &visual), None);
     activate_focused(&mut visual);
     assert_eq!(shown_texts(&view, &visual), ["Hello", "first answer"]);
@@ -8716,6 +8747,134 @@ async fn the_streaming_row_is_headed_by_the_character(cx: &mut TestAppContext) {
     assert!(rendered(&mut visual, leak(header_portrait_selector(1))).is_some());
     stream.release();
     wait_for_idle_chat(&view, &mut visual);
+}
+
+/// The rows, among the first `count`, whose action row is visible.
+fn rows_showing_actions(visual: &mut VisualTestContext, count: usize) -> Vec<usize> {
+    (0..count)
+        .filter(|&index| rendered(visual, leak(shown_actions_selector(index))).is_some())
+        .collect()
+}
+
+fn hover(visual: &mut VisualTestContext, selector: &'static str) {
+    let bounds = rendered(visual, selector).unwrap_or_else(|| panic!("{selector} is not rendered"));
+    visual.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+async fn the_action_row_shows_on_hover_and_while_the_message_has_the_focus(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, "Question"), (Role::Assistant, "Answer")],
+    );
+    assert_eq!(rows_showing_actions(&mut visual, 2), Vec::<usize>::new());
+
+    hover(&mut visual, leak(message_selector(1)));
+    assert_eq!(rows_showing_actions(&mut visual, 2), [1]);
+    let body = rendered(&mut visual, leak(body_selector(1))).expect("the reply is drawn");
+    let actions = rendered(&mut visual, leak(shown_actions_selector(1))).expect("shown");
+    assert!(
+        body.bottom() <= actions.top(),
+        "the actions are under the reply"
+    );
+    hover(&mut visual, leak(message_selector(0)));
+    assert_eq!(rows_showing_actions(&mut visual, 2), [0]);
+    hover(&mut visual, COMPOSER_SELECTOR);
+    assert_eq!(rows_showing_actions(&mut visual, 2), Vec::<usize>::new());
+
+    focus_message(&mut visual, 1);
+    assert_eq!(rows_showing_actions(&mut visual, 2), [1]);
+    keys(&mut visual, "up");
+    assert_eq!(rows_showing_actions(&mut visual, 2), [0]);
+    keys(&mut visual, "tab");
+    assert_eq!(
+        rows_showing_actions(&mut visual, 2),
+        [0],
+        "the row keeps its actions while one of them has the focus"
+    );
+    keys(&mut visual, PANE_FOCUS_KEYS[2]);
+    assert_eq!(rows_showing_actions(&mut visual, 2), Vec::<usize>::new());
+}
+
+#[gpui::test]
+async fn the_streaming_row_shows_its_action_on_hover_and_focus_and_keeps_the_focus_once_stored(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Partial"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Partial");
+    visual.run_until_parked();
+    assert_eq!(rows_showing_actions(&mut visual, 2), Vec::<usize>::new());
+
+    hover(&mut visual, DRAFT_SELECTOR);
+    assert_eq!(rows_showing_actions(&mut visual, 2), [1]);
+    click(&mut visual, leak(copy_selector(1)));
+    assert_eq!(clipboard_text(&mut visual).as_deref(), Some("Partial"));
+    for action in [
+        retry_row_selector(1),
+        edit_selector(1),
+        raw_toggle_selector(1),
+    ] {
+        assert_eq!(rendered(&mut visual, leak(action)), None);
+    }
+    hover(&mut visual, COMPOSER_SELECTOR);
+
+    focus_message(&mut visual, 1);
+    assert_eq!(rows_showing_actions(&mut visual, 2), [1]);
+    visual.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+    keys(&mut visual, "c");
+    assert_eq!(clipboard_text(&mut visual).as_deref(), Some("Partial"));
+    keys(&mut visual, "tab");
+
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+    visual.run_until_parked();
+
+    assert_eq!(
+        rows_showing_actions(&mut visual, 2),
+        [1],
+        "the stored reply takes over the focus of the streaming row"
+    );
+    visual.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+    activate_focused(&mut visual);
+    assert_eq!(
+        clipboard_text(&mut visual).as_deref(),
+        Some("Partial"),
+        "the focused Copy button is still focused once the reply is stored"
+    );
+    keys(&mut visual, "e");
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_editing()));
+}
+
+#[gpui::test]
+async fn when_the_focused_row_goes_away_the_message_list_takes_the_focus(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&[])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    focus_message(&mut visual, 1);
+    assert_eq!(rows_showing_actions(&mut visual, 2), [1]);
+
+    keys(&mut visual, "escape");
+    wait_for_idle_chat(&view, &mut visual);
+    visual.run_until_parked();
+    keys(&mut visual, "down");
+
+    assert_eq!(rows_showing_actions(&mut visual, 2), [0]);
 }
 
 #[gpui::test]

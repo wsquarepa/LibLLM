@@ -10,6 +10,7 @@ pub mod form;
 pub mod inspector;
 pub mod keyboard;
 pub mod launch;
+pub mod library;
 pub mod line_breaks;
 pub mod links;
 pub mod palette;

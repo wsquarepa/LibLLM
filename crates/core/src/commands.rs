@@ -60,6 +60,12 @@ pub const COMMANDS: &[CommandInfo] = &[
         description: "Manage user personas",
     },
     CommandInfo {
+        name: "/library",
+        aliases: &[],
+        args: "",
+        description: "Open the Library",
+    },
+    CommandInfo {
         name: "/note",
         aliases: &["/an", "/authornote"],
         args: "",

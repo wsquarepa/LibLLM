@@ -3,6 +3,7 @@
 
 mod closing;
 pub(crate) mod feedback;
+mod library;
 mod palette;
 mod passkey_change;
 mod remembered_device;
@@ -57,6 +58,7 @@ use crate::keyboard::{
     APP_CONTEXT, FocusComposer, FocusInspector, FocusMessages, FocusSidebar, Pane,
 };
 use crate::launch::{Startup, Target};
+use crate::library::Library;
 use crate::panes::InspectorPane;
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
@@ -245,6 +247,8 @@ pub struct AppView {
     passkey_dialog: Option<Entity<PasskeyDialog>>,
     palette: Option<Entity<CommandState>>,
     remembered_device_problem: Option<String>,
+    library: Option<Entity<Library>>,
+    _library_subscription: Option<Subscription>,
     /// Whether the directory has a remembered device (`[unlock] remember_device`), which is the
     /// only time the credential store is consulted.
     remember_device: bool,
@@ -356,6 +360,8 @@ impl AppView {
             passkey_dialog: None,
             palette: None,
             remembered_device_problem: None,
+            library: None,
+            _library_subscription: None,
             remember_device,
             unlock_attempt: 0,
             focus_handle,
@@ -467,6 +473,7 @@ impl AppView {
                     chat.open_role_menu(ChipKind::Persona, window, cx);
                 });
             }
+            Some(Action::Library) => self.open_library(window, cx),
             Some(Action::Config) => self.open_settings(window, cx),
             Some(Action::Passkey) => self.open_passkey_dialog(window, cx),
             Some(Action::Quit) => {
@@ -725,6 +732,13 @@ impl AppView {
                     role_problem: open.role_problem.clone().map(Into::into),
                 })
         });
+        self.show_in_sidebar(sessions, cx);
+        self.chat.update(cx, |chat, cx| chat.show(shown, cx));
+        self.publish_roles(cx);
+    }
+
+    /// Lists `sessions` in the sidebar with their characters' current pictures.
+    fn show_in_sidebar(&mut self, sessions: Vec<SessionSummary>, cx: &mut Context<Self>) {
         let open_id = self.open.as_ref().map(|open| open.id.clone());
         self.portraits.prune();
         let pictures = sessions
@@ -742,8 +756,6 @@ impl AppView {
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.show(sessions, open_id, pictures, cx)
         });
-        self.chat.update(cx, |chat, cx| chat.show(shown, cx));
-        self.publish_roles(cx);
     }
 
     fn role_chips(&self, cx: &Context<Self>) -> Entity<RoleChips> {

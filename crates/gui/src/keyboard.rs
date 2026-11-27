@@ -1,11 +1,14 @@
 //! Application keybindings, registered once by startup alongside the component toolkit's bindings.
 
-use gpui::{App, KeyBinding, actions};
+use gpui::{App, KeyBinding, NoAction, actions};
 use gpui_component::input::Escape;
 
 use crate::app_view::{
     OPEN_PALETTE_KEYS, OPEN_SETTINGS_KEYS, OpenPalette, OpenSettings, TOGGLE_INSPECTOR_KEYS,
     TOGGLE_SIDEBAR_KEYS, ToggleInspector, ToggleSidebar,
+};
+use crate::library::{
+    CloseDetail, CursorDown, CursorLeft, CursorRight, CursorUp, FocusFilter, OpenCard,
 };
 use crate::settings_view::CloseSettings;
 
@@ -14,6 +17,16 @@ pub(crate) const SETTINGS_CONTEXT: &str = "SettingsView";
 pub(crate) const MESSAGES_CONTEXT: &str = "ChatMessages";
 pub(crate) const SIDEBAR_CONTEXT: &str = "Sidebar";
 pub(crate) const SESSION_ROW_CONTEXT: &str = "SessionRow";
+pub(crate) const LIBRARY_CONTEXT: &str = "Library";
+pub(crate) const LIBRARY_RAIL_CONTEXT: &str = "LibraryRail";
+pub(crate) const LIBRARY_GRID_CONTEXT: &str = "LibraryGrid";
+pub(crate) const LIBRARY_DETAIL_VIEW_CONTEXT: &str = "LibraryDetailView";
+
+const FILTER_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-f"
+} else {
+    "ctrl-f"
+};
 
 /// Sidebar, messages, composer and inspector focus shortcuts, in that order.
 pub const PANE_FOCUS_KEYS: [&str; 4] = if cfg!(target_os = "macos") {
@@ -57,6 +70,18 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", ActivateItem, Some(SESSION_ROW_CONTEXT)),
         KeyBinding::new("f2", RenameSession, Some(SESSION_ROW_CONTEXT)),
         KeyBinding::new("delete", DeleteSession, Some(SESSION_ROW_CONTEXT)),
+        KeyBinding::new(FILTER_KEYS, FocusFilter, Some(LIBRARY_CONTEXT)),
+        // The dialog binds Enter to its own confirmation, which would take the key from the
+        // focused button. The Library confirms nothing, so the binding is switched off in it.
+        KeyBinding::new("enter", NoAction, Some(LIBRARY_CONTEXT)),
+        KeyBinding::new("up", PreviousItem, Some(LIBRARY_RAIL_CONTEXT)),
+        KeyBinding::new("down", NextItem, Some(LIBRARY_RAIL_CONTEXT)),
+        KeyBinding::new("left", CursorLeft, Some(LIBRARY_GRID_CONTEXT)),
+        KeyBinding::new("right", CursorRight, Some(LIBRARY_GRID_CONTEXT)),
+        KeyBinding::new("up", CursorUp, Some(LIBRARY_GRID_CONTEXT)),
+        KeyBinding::new("down", CursorDown, Some(LIBRARY_GRID_CONTEXT)),
+        KeyBinding::new("enter", OpenCard, Some(LIBRARY_GRID_CONTEXT)),
+        KeyBinding::new("escape", CloseDetail, Some(LIBRARY_DETAIL_VIEW_CONTEXT)),
     ]);
 }
 

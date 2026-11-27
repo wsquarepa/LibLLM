@@ -127,6 +127,11 @@ impl Sidebar {
         &self.sessions
     }
 
+    /// The portrait picture the row of this session shows, if it has one.
+    pub fn picture(&self, session_id: &str) -> Option<&Arc<Image>> {
+        self.pictures.get(session_id)
+    }
+
     pub fn open_id(&self) -> Option<&str> {
         self.open.as_deref()
     }

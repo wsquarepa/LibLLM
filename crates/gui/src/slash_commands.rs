@@ -11,6 +11,7 @@
 //! | `/branch` | focuses the branch controls of the last message that has siblings |
 //! | `/character` | opens the Character chip's menu |
 //! | `/persona` | opens the Persona chip's menu |
+//! | `/library` | opens the Library |
 //! | `/config` | opens the settings |
 //! | `/passkey` | opens the change-passkey dialog |
 //! | `/quit` | closes the window |
@@ -28,6 +29,7 @@ pub enum Action {
     Character,
     Persona,
     Config,
+    Library,
     Passkey,
     Quit,
 }
@@ -40,6 +42,7 @@ pub fn action_for(command: &CommandInfo) -> Option<Action> {
         "/branch" => Some(Action::Branch),
         "/character" => Some(Action::Character),
         "/persona" => Some(Action::Persona),
+        "/library" => Some(Action::Library),
         "/config" => Some(Action::Config),
         "/passkey" => Some(Action::Passkey),
         "/quit" => Some(Action::Quit),

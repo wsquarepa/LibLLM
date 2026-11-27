@@ -239,6 +239,15 @@ theme_mode = "system"   # "system" follows the operating system and changes live
 
 `theme_mode` defaults to `"system"`. The `theme` and `[theme_colors]` settings from earlier versions were removed in 4.0: a config file that still contains either one fails to load with an error naming the key. Delete them and use `theme_mode`.
 
+## Composer
+
+```toml
+[composer]
+send_with_enter = true   # false: Shift+Enter sends and Enter adds a line
+```
+
+The desktop app's "Send with Enter" switch under Settings, General, writes this key. It affects the composer only; the inline message editor always saves with Enter. Ctrl+Enter (Cmd+Enter on macOS) sends in either case.
+
 ## Window
 
 The desktop app writes this table as you move, resize and collapse things; every key is optional. Sizes are logical pixels.

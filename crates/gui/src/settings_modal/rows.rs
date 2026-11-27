@@ -14,12 +14,15 @@ use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex,
 
 use super::{
     AUTH_SELECTOR, CONNECTION_RESULT_SELECTOR, ConnectionTest, FORGET_DEVICE_SELECTOR, Field,
-    OPEN_PASSKEY_DIALOG_SELECTOR, Row, SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR,
-    THEME_SELECTOR, TLS_SELECTOR, preset_select_selector, settings_row_selector,
+    OPEN_PASSKEY_DIALOG_SELECTOR, Row, SEND_WITH_ENTER_SELECTOR, SettingsEvent, SettingsModal,
+    TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, preset_select_selector,
+    settings_row_selector,
 };
 use crate::form::field_row;
 
 const SELECT_WIDTH: Pixels = px(200.);
+const ENTER_SENDS_NOTE: &str = "Shift+Enter adds a new line.";
+const SHIFT_ENTER_SENDS_NOTE: &str = "Shift+Enter sends, and Enter adds a new line.";
 const PASSKEY_NOTE: &str = "The passkey encrypts this data directory.";
 const REMEMBERED_DEVICE_NOTE: &str =
     "The passkey is not needed to unlock here. Forgetting asks for it again next time.";
@@ -56,6 +59,12 @@ fn select_box(selector: &'static str, select: impl IntoElement) -> gpui::Div {
         .child(select)
 }
 
+fn switch(selector: &'static str, switch: Switch) -> gpui::Div {
+    div()
+        .debug_selector(move || selector.to_owned())
+        .child(switch)
+}
+
 fn button(selector: &'static str, button: Button) -> gpui::Div {
     div()
         .debug_selector(move || selector.to_owned())
@@ -74,6 +83,28 @@ impl SettingsModal {
         let disabled = locked.is_some();
         let locked_note = locked.clone().map(|reason| note(reason, cx));
         let content = match row {
+            Row::SendWithEnter => {
+                let explanation = if self.send_with_enter {
+                    ENTER_SENDS_NOTE
+                } else {
+                    SHIFT_ENTER_SENDS_NOTE
+                };
+                line(
+                    title,
+                    Some(note(explanation, cx)),
+                    switch(
+                        SEND_WITH_ENTER_SELECTOR,
+                        Switch::new("settings-send-with-enter")
+                            .checked(self.send_with_enter)
+                            .accessibility_label(title)
+                            .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                                cx.emit(SettingsEvent::Change(SettingChange::SendWithEnter(
+                                    *checked,
+                                )));
+                            })),
+                    ),
+                )
+            }
             Row::Theme => line(
                 title,
                 None,
@@ -97,7 +128,8 @@ impl SettingsModal {
             Row::TlsSkipVerify => line(
                 title,
                 locked_note,
-                div().debug_selector(|| TLS_SELECTOR.to_owned()).child(
+                switch(
+                    TLS_SELECTOR,
                     Switch::new("settings-tls")
                         .checked(settings.tls_skip_verify.value)
                         .disabled(disabled)

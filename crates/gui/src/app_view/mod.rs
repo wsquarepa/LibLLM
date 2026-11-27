@@ -310,6 +310,9 @@ impl AppView {
         // The reasoning preset lives in the database, so it joins when the directory opens.
         let display = Arc::new(DisplaySettings::new(&config.regex, None));
         let chat = cx.new(|cx| ChatView::new(display.clone(), window, cx));
+        chat.update(cx, |chat, cx| {
+            chat.set_send_with_enter(config.composer.send_with_enter, cx);
+        });
         let mut subscriptions = subscriptions;
         subscriptions.push(cx.subscribe_in(
             &sidebar,

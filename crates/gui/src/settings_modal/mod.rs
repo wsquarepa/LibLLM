@@ -43,6 +43,7 @@ pub const CLOSE_SELECTOR: &str = "settings-close";
 pub const SEARCH_SELECTOR: &str = "settings-search";
 pub const BREADCRUMB_SELECTOR: &str = "settings-breadcrumb";
 pub const EMPTY_SEARCH_SELECTOR: &str = "settings-no-match";
+pub const SEND_WITH_ENTER_SELECTOR: &str = "settings-send-with-enter";
 pub const THEME_SELECTOR: &str = "settings-theme";
 pub const AUTH_SELECTOR: &str = "settings-auth";
 pub const TLS_SELECTOR: &str = "settings-tls-skip-verify";
@@ -220,6 +221,7 @@ pub struct SettingsModal {
     auth_select: ChoiceSelect<AuthKind>,
     presets: PresetSelects,
     effective: Option<EffectiveSettings>,
+    send_with_enter: bool,
     about: About,
     error: Option<SharedString>,
     test: ConnectionTest,
@@ -290,6 +292,7 @@ impl SettingsModal {
             auth_select,
             presets,
             effective: None,
+            send_with_enter: true,
             about,
             error: None,
             test: ConnectionTest::Idle,
@@ -329,6 +332,11 @@ impl SettingsModal {
 
     pub fn query(&self, cx: &App) -> String {
         self.search.read(cx).value().to_string()
+    }
+
+    /// Whether the "Send with Enter" switch is on.
+    pub fn sends_with_enter(&self) -> bool {
+        self.send_with_enter
     }
 
     pub fn about(&self) -> &About {
@@ -402,12 +410,13 @@ impl SettingsModal {
         source.describe()
     }
 
-    /// Replaces what the connection and theme controls display with the saved settings,
+    /// Replaces what every control but the preset selects displays with the saved settings,
     /// discarding unsaved text.
     pub(crate) fn show(
         &mut self,
         settings: EffectiveSettings,
         theme_mode: ThemeMode,
+        send_with_enter: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -418,6 +427,7 @@ impl SettingsModal {
         show_choice(&self.theme_select, &theme_mode, window, cx);
         show_choice(&self.auth_select, &settings.auth.kind.value, window, cx);
         self.effective = Some(settings);
+        self.send_with_enter = send_with_enter;
         cx.notify();
     }
 

@@ -49,6 +49,7 @@ impl Section {
 /// One setting, or one action, as a line of a section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
+    SendWithEnter,
     Theme,
     ApiUrl,
     Authentication,
@@ -65,6 +66,7 @@ pub enum Row {
 impl Row {
     pub(super) fn title(self) -> &'static str {
         match self {
+            Row::SendWithEnter => "Send with Enter",
             Row::Theme => "Theme",
             Row::ApiUrl => Field::ApiUrl.label(),
             Row::Authentication => "Authentication",
@@ -93,6 +95,7 @@ impl Row {
 
     pub(super) fn key(self) -> &'static str {
         match self {
+            Row::SendWithEnter => "send-with-enter",
             Row::Theme => "theme",
             Row::ApiUrl => "api-url",
             Row::Authentication => "authentication",
@@ -126,7 +129,7 @@ pub(super) struct Conditions {
 /// The rows of `section`, top to bottom.
 pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row> {
     match section {
-        Section::General => vec![Row::Theme],
+        Section::General => vec![Row::SendWithEnter, Row::Theme],
         Section::Connection => {
             let fields = Field::AUTH
                 .into_iter()

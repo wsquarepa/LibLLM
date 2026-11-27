@@ -65,7 +65,7 @@ impl AppView {
                 let effective = settings::effective_settings(&file, &self.environment, &self.flags);
                 self.client = Some(effective.connection().build_client());
                 self.effective = Some(effective);
-                self.adopt_preset_choices(file, cx);
+                self.adopt_chat_settings(file, cx);
                 self.connect_chat(cx);
                 self.publish_settings(window, cx);
             }
@@ -80,9 +80,14 @@ impl AppView {
         }
     }
 
-    /// Takes from `file` the default presets Settings can change, which shape the next prompt
-    /// and how replies are shown.
-    fn adopt_preset_choices(&mut self, file: Config, cx: &mut Context<Self>) {
+    /// Takes from `file` what Settings can change about chatting: how the composer sends, and
+    /// the default presets, which shape the next prompt and how replies are shown.
+    fn adopt_chat_settings(&mut self, file: Config, cx: &mut Context<Self>) {
+        let send_with_enter = file.composer.send_with_enter;
+        self.chat.update(cx, |chat, cx| {
+            chat.set_send_with_enter(send_with_enter, cx);
+        });
+        self.chat_config.composer = file.composer;
         let reasoning_changed = self.chat_config.reasoning_preset != file.reasoning_preset;
         self.chat_config.instruct_preset = file.instruct_preset;
         self.chat_config.template_preset = file.template_preset;
@@ -101,7 +106,10 @@ impl AppView {
             return;
         };
         let mode = self.settings.theme_mode();
-        modal.update(cx, |modal, cx| modal.show(effective, mode, window, cx));
+        let send_with_enter = self.chat_config.composer.send_with_enter;
+        modal.update(cx, |modal, cx| {
+            modal.show(effective, mode, send_with_enter, window, cx);
+        });
         self.publish_presets(&modal, window, cx);
         self.publish_security(cx);
     }

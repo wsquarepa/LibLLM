@@ -394,6 +394,8 @@ pub struct ChatView {
     branch_focus: FocusHandle,
     editing: Option<Editing>,
     composer: Entity<TextareaState>,
+    /// Whether Enter sends what is composed. Otherwise Shift+Enter does, and Enter adds a line.
+    send_with_enter: bool,
     roles: Entity<RoleChips>,
     focus_handle: FocusHandle,
     message_focus: Vec<FocusHandle>,
@@ -427,7 +429,13 @@ impl ChatView {
             &composer,
             window,
             |view, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { shift: false, .. } => view.submit_composer(window, cx),
+                // With "Send with Enter" off, the text area also reports the Enter that added
+                // a line.
+                InputEvent::PressEnter { secondary, shift }
+                    if *secondary || (view.send_with_enter && !shift) =>
+                {
+                    view.submit_composer(window, cx);
+                }
                 InputEvent::Change => view.draft_changed(cx),
                 InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
             },
@@ -456,6 +464,7 @@ impl ChatView {
             branch_focus: cx.focus_handle(),
             editing: None,
             composer,
+            send_with_enter: true,
             roles: cx.new(RoleChips::new),
             focus_handle: cx.focus_handle(),
             message_focus: Vec::new(),
@@ -1215,9 +1224,26 @@ impl ChatView {
         Some(acceptance)
     }
 
-    /// Enter completes a partial name, and otherwise goes on to submit the composer.
-    fn enter_in_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Chooses whether Enter or Shift+Enter sends the composer's text.
+    pub(crate) fn set_send_with_enter(&mut self, send_with_enter: bool, cx: &mut Context<Self>) {
+        self.send_with_enter = send_with_enter;
+        self.composer.update(cx, |composer, cx| {
+            composer.set_submit_on_enter(send_with_enter, cx);
+        });
+    }
+
+    /// The key that sends completes a partial command name, and otherwise submits the
+    /// composer.
+    fn enter_in_composer(&mut self, enter: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        let sends = !enter.secondary && enter.shift != self.send_with_enter;
+        if !sends {
+            return;
+        }
         if let Some(Acceptance::Fill(_)) = self.accept_suggestion(window, cx) {
+            cx.stop_propagation();
+        } else if !self.send_with_enter {
+            // Left to the text area, Shift+Enter would add a line before it was sent.
+            self.submit_composer(window, cx);
             cx.stop_propagation();
         }
     }
@@ -1525,11 +1551,7 @@ impl Render for ChatView {
                             .capture_action(cx.listener(|view, _: &MoveDown, _, cx| {
                                 view.move_suggestion(1, cx);
                             }))
-                            .capture_action(cx.listener(|view, action: &Enter, window, cx| {
-                                if !action.shift && !action.secondary {
-                                    view.enter_in_suggestions(window, cx);
-                                }
-                            }))
+                            .capture_action(cx.listener(Self::enter_in_composer))
                             .capture_action(cx.listener(|view, _: &IndentInline, window, cx| {
                                 view.tab_in_suggestions(window, cx);
                             }))

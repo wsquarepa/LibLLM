@@ -26,7 +26,7 @@ use adamantine_app::settings::Environment;
 use adamantine_app::update_check::{NewerRelease, REPO, UpdateCheck};
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::commands::COMMANDS;
-use adamantine_core::config::{Auth, AuthKind, Config, ThemeMode};
+use adamantine_core::config::{Auth, AuthKind, ComposerConfig, Config, ThemeMode};
 use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID,
     builtin_instruct_presets,
@@ -79,8 +79,8 @@ use adamantine_gui::screens::{
 use adamantine_gui::settings_modal::{
     AUTH_SELECTOR, BREADCRUMB_SELECTOR, CLOSE_SELECTOR, ConnectionTest, EMPTY_SEARCH_SELECTOR,
     FORGET_DEVICE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR, Row, SEARCH_SELECTOR,
-    SETTINGS_SELECTOR, SWITCH_AUTH_DIALOG_SELECTOR, Section, SettingsModal,
-    TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, auth_mode_selector,
+    SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SWITCH_AUTH_DIALOG_SELECTOR, Section,
+    SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, auth_mode_selector,
     preset_option_selector, preset_select_selector, section_selector, settings_row_selector,
     theme_mode_selector,
 };
@@ -2098,7 +2098,11 @@ async fn the_filter_shortcut_returns_to_the_settings_search_field(cx: &mut TestA
 }
 
 const SECTION_ROWS: [(Section, &str, &[Row]); 5] = [
-    (Section::General, "Settings / General", &[Row::Theme]),
+    (
+        Section::General,
+        "Settings / General",
+        &[Row::SendWithEnter, Row::Theme],
+    ),
     (
         Section::Connection,
         "Settings / Connection",
@@ -2278,6 +2282,44 @@ async fn the_default_preset_selects_list_names_save_identities_and_shape_the_nex
     send_message(&view, &mut visual, "hi");
     let prompts = completion_prompts(&runtime, &server);
     assert!(prompts[0].contains("<|im_start|>"), "{}", prompts[0]);
+}
+
+#[gpui::test]
+async fn the_send_with_enter_switch_starts_on_saves_and_changes_what_the_composer_does(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), &[]);
+    open_settings(&mut visual);
+    let settings = settings_modal(&view, &visual);
+    assert!(settings.read_with(&visual, |s, _| s.sends_with_enter()));
+
+    click(&mut visual, SEND_WITH_ENTER_SELECTOR);
+    assert!(!settings.read_with(&visual, |s, _| s.sends_with_enter()));
+    assert!(!saved_config().composer.send_with_enter);
+    keys(&mut visual, "escape");
+    type_message(&mut visual, "one");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    assert_eq!(composer_text(&view, &visual), "one\n");
+    assert_eq!(stored_messages(&id), Vec::new());
+
+    open_settings(&mut visual);
+    click(&mut visual, SEND_WITH_ENTER_SELECTOR);
+    assert!(saved_config().composer.send_with_enter);
+    keys(&mut visual, "escape");
+    focus_composer(&mut visual);
+    keys(&mut visual, "ctrl-a");
+    type_text(&mut visual, "two");
+    press_shift_enter(&mut visual);
+    assert_eq!(composer_text(&view, &visual), "two\n");
+    assert_eq!(stored_messages(&id), Vec::new());
+    press_enter(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
 }
 
 #[gpui::test]
@@ -3653,6 +3695,34 @@ fn press_enter(visual: &mut VisualTestContext) {
         is_held: false,
         prefer_character_input: false,
     });
+}
+
+/// Presses Shift+Enter as a platform delivers it, which like Enter is without a character.
+fn press_shift_enter(visual: &mut VisualTestContext) {
+    visual.simulate_event(KeyDownEvent {
+        keystroke: Keystroke {
+            modifiers: Modifiers::shift(),
+            key: "enter".to_owned(),
+            key_char: None,
+        },
+        is_held: false,
+        prefer_character_input: false,
+    });
+    visual.run_until_parked();
+}
+
+/// Opens a chat on `server` with Send with Enter switched off in the saved config.
+fn open_chat_sending_with_shift_enter(
+    cx: &mut TestAppContext,
+    server: &MockServer,
+) -> (Entity<AppView>, VisualTestContext, String) {
+    let config = Config {
+        composer: ComposerConfig {
+            send_with_enter: false,
+        },
+        ..Config::default()
+    };
+    open_chat_showing(cx, server, config, &[])
 }
 
 fn type_message(visual: &mut VisualTestContext, text: &str) {
@@ -6599,6 +6669,71 @@ async fn suggestions_match_aliases_too(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn with_send_with_enter_off_enter_adds_a_line_and_shift_enter_sends(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat_sending_with_shift_enter(cx, &server);
+    type_message(&mut visual, "first line");
+
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    type_text(&mut visual, "second line");
+    assert_eq!(composer_text(&view, &visual), "first line\nsecond line");
+    assert_eq!(stored_messages(&id), Vec::new(), "Enter does not send");
+
+    press_shift_enter(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
+
+    assert_eq!(
+        stored_messages(&id)[0],
+        (Role::User, "first line\nsecond line".to_owned()),
+        "Shift+Enter sends without adding a line of its own"
+    );
+    assert_eq!(composer_text(&view, &visual), "");
+}
+
+#[gpui::test]
+async fn with_send_with_enter_off_the_primary_modifier_and_enter_still_send(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat_sending_with_shift_enter(cx, &server);
+    type_message(&mut visual, "hi");
+
+    keys(&mut visual, primary_enter());
+    wait_for_idle_chat(&view, &mut visual);
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
+
+    assert_eq!(stored_messages(&id)[0], (Role::User, "hi".to_owned()));
+}
+
+#[gpui::test]
+async fn with_send_with_enter_off_shift_enter_completes_a_command_and_then_runs_it(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat_sending_with_shift_enter(cx, &server);
+    type_message(&mut visual, "/ne");
+
+    press_shift_enter(&mut visual);
+    assert_eq!(composer_text(&view, &visual), "/clear");
+    assert_eq!(stored_sessions().len(), 1);
+
+    press_shift_enter(&mut visual);
+    assert_eq!(stored_sessions().len(), 2);
+    assert_eq!(composer_text(&view, &visual), "");
+}
+
+#[gpui::test]
 async fn up_down_and_tab_choose_and_complete_a_suggestion(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
@@ -7676,6 +7811,14 @@ fn library_has_focus(view: &Entity<AppView>, visual: &mut VisualTestContext) -> 
             .focus_handle(cx)
             .contains_focused(window, cx)
     })
+}
+
+fn primary_enter() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    }
 }
 
 fn filter_shortcut() -> &'static str {

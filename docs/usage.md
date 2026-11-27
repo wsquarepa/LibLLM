@@ -33,6 +33,10 @@ focusing a collapsed sidebar or inspector expands it. Focus uses the active them
 | Stop a streaming reply | Escape | Escape |
 | Close suggestions, cancel an inline edit or rename, or close settings / a dialog / a menu | Escape | Escape |
 
+With "Send with Enter" switched off in Settings, Shift+Enter sends from the composer and Enter
+inserts a newline there, and Shift+Enter takes Enter's part in slash-command suggestions. The
+inline message editor keeps the keys above.
+
 In messages, use Up/Down to focus a message, then Tab to reach its previous/next branch,
 Retry, Edit, Raw, Copy and Reasoning controls. Disabled actions are skipped. Enter and Space
 activate the focused action. Sidebar arrows move focus without opening a session; Enter opens it.

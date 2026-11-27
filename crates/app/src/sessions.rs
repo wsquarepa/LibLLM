@@ -191,7 +191,7 @@ pub fn refresh_sidebar(
     if let Some(cid) = save_mode.id()
         && let Some(current_entry) = sessions.iter_mut().find(|e| e.id == cid)
     {
-        if session.characters.len() >= 2 {
+        if session.is_group() {
             current_entry.display_name = group_display_name(session, cards);
         } else if let Some(ref character) = session.character {
             current_entry.display_name.clone_from(character);

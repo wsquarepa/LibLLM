@@ -81,6 +81,11 @@ pub struct Session {
 }
 
 impl Session {
+    /// Whether this is a group chat, which it is from its second attached character.
+    pub fn is_group(&self) -> bool {
+        self.characters.len() >= 2
+    }
+
     pub fn retreat_trailing_assistant(&mut self) {
         while self.tree.head().is_some_and(|id| {
             self.tree
@@ -119,6 +124,20 @@ mod tests {
         assert!(SaveMode::PendingPasskey { id: "x".into() }.needs_passkey());
         assert!(!SaveMode::None.needs_passkey());
         assert!(!SaveMode::Database { id: "x".into() }.needs_passkey());
+    }
+
+    #[test]
+    fn a_session_is_a_group_from_its_second_character() {
+        let with = |count: usize| Session {
+            characters: (0..count)
+                .map(|index| crate::group_chat::CharacterAttachment::new(index.to_string()))
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            [0, 1, 2, 3].map(|count| with(count).is_group()),
+            [false, false, true, true]
+        );
     }
 
     #[test]

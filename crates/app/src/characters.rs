@@ -239,7 +239,7 @@ pub fn set_session_character(
     slug: Option<&str>,
     template: &ContextPreset,
 ) -> Result<(), SessionStoreError> {
-    if open_session(db, session_id)?.characters.len() >= 2 {
+    if open_session(db, session_id)?.is_group() {
         return Err(SessionStoreError::GroupSession {
             id: session_id.to_owned(),
         });

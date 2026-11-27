@@ -138,7 +138,7 @@ fn load_open_session(
         chosen: Chosen {
             character: session.character.clone(),
             persona: session.persona.clone(),
-            group: session.characters.len() >= 2,
+            group: session.is_group(),
         },
         message_count: session.tree.node_count(),
         messages: visible_messages(&session, shown),

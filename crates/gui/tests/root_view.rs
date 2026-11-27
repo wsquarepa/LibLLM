@@ -7506,6 +7506,17 @@ fn library_picture(
     })
 }
 
+fn chip_picture(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+    kind: ChipKind,
+    slug: &str,
+) -> Option<Vec<u8>> {
+    chips_value(view, visual, |chips| {
+        chips.picture(kind, slug).map(|image| image.bytes.clone())
+    })
+}
+
 fn sidebar_picture(
     view: &Entity<AppView>,
     visual: &VisualTestContext,
@@ -7565,6 +7576,10 @@ async fn library_change_picture_updates_every_portrait_of_a_character(cx: &mut T
         );
         assert_eq!(
             sidebar_picture(&view, &visual, &session_id).as_ref(),
+            Some(&png)
+        );
+        assert_eq!(
+            chip_picture(&view, &visual, ChipKind::Character, ADA_SLUG).as_ref(),
             Some(&png)
         );
         assert_eq!(selected_card(&view, &visual).as_deref(), Some(ADA_SLUG));
@@ -7646,6 +7661,10 @@ async fn library_change_picture_stores_a_persona_picture_that_is_shown_again(
     });
     assert_eq!(
         library_picture(&view, &visual, Kind::Persona, CHARLES_SLUG),
+        stored
+    );
+    assert_eq!(
+        chip_picture(&view, &visual, ChipKind::Persona, CHARLES_SLUG),
         stored
     );
 

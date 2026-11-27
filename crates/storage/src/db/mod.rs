@@ -17,6 +17,7 @@ use adamantine_core::worldinfo::WorldBook;
 mod characters;
 mod dismissed_templates;
 pub mod file_summaries;
+mod library;
 pub mod migrations;
 mod personas;
 mod prompts;
@@ -29,6 +30,7 @@ pub use dismissed_templates::{
     record_dismissal as record_template_dismissal,
 };
 pub use file_summaries::{FileSummaryRow, FileSummaryStatus};
+pub use library::LibraryEntry;
 pub use migrations::CURRENT_VERSION;
 pub use prompts::PromptListEntry;
 pub use sessions::{CharacterBinding, SessionListEntry};
@@ -351,6 +353,20 @@ impl Database {
 
     pub fn insert_character(&self, slug: &str, card: &CharacterCard) -> Result<()> {
         self.insert_character_with_picture(slug, card, None)
+    }
+
+    /// Lists characters by name with their session counts and Library detail fields.
+    ///
+    /// Returns an error if the query fails.
+    pub fn library_characters(&self) -> Result<Vec<LibraryEntry>> {
+        library::characters(&self.conn)
+    }
+
+    /// Lists personas by name with their session counts and Library detail fields.
+    ///
+    /// Returns an error if the query fails.
+    pub fn library_personas(&self) -> Result<Vec<LibraryEntry>> {
+        library::personas(&self.conn)
     }
 
     /// Inserts a character and its optional PNG bytes in the same write.

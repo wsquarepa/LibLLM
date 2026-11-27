@@ -15,6 +15,8 @@ use adamantine_storage::DbError;
 use adamantine_storage::db::{CharacterBinding, Database};
 use image::{ImageFormat, ImageReader};
 
+pub use adamantine_storage::db::LibraryEntry;
+
 pub use crate::pictures::PictureError;
 use crate::pictures::encode_png;
 use crate::sessions_store::{SessionStoreError, open_session};
@@ -149,6 +151,21 @@ pub fn set_persona_picture(db: &Database, slug: &str, bytes: &[u8]) -> Result<()
     db.set_persona_picture(slug, &png)
         .map_err(SessionStoreError::from)?;
     Ok(())
+}
+
+/// The authored objects the Library can browse.
+pub struct LibraryEntries {
+    pub characters: Vec<LibraryEntry>,
+    pub personas: Vec<LibraryEntry>,
+}
+
+/// Returns the Library's objects and their session counts in name order.
+/// Returns an error if the database cannot list either kind.
+pub fn list_library(db: &Database) -> Result<LibraryEntries, SessionStoreError> {
+    Ok(LibraryEntries {
+        characters: db.library_characters()?,
+        personas: db.library_personas()?,
+    })
 }
 
 /// An imported character card as the picker lists it.
@@ -413,6 +430,60 @@ pub(crate) mod tests {
         assert!(set_persona_picture(&db, &persona, b"GIF89a").is_err());
         assert!(set_persona_picture(&db, &persona, b"\x89PNG\r\n\x1a\n").is_err());
         assert_eq!(persona_picture(&db, &persona).unwrap(), previous);
+    }
+
+    #[test]
+    fn the_library_counts_each_session_linked_to_a_character_or_persona_once() {
+        let (dir, mut db) = database();
+        let ada = import_card(&db, "Ada", "", "");
+        let zed = import_card(&db, "Zed", "", "");
+        let me = import_persona(&db, "Me", "Mine.");
+        sessions_store::create_session_with(&mut db, Some(&ada), Some(&me), &template())
+            .expect("a solo session is created");
+        let group = sessions_store::create_session(&mut db).expect("session is created");
+        db.save_session(
+            &group,
+            &Session {
+                characters: vec![
+                    CharacterAttachment::new(ada.clone()),
+                    CharacterAttachment::new(zed.clone()),
+                ],
+                ..Session::default()
+            },
+        )
+        .expect("group is stored");
+        let legacy = sessions_store::create_session(&mut db).expect("session is created");
+        let raw = rusqlite::Connection::open(dir.path().join("data.db")).expect("opens");
+        raw.execute(
+            "UPDATE sessions SET character = ?1 WHERE id = ?2",
+            [&zed, &legacy],
+        )
+        .expect("a session without attachment rows is stored");
+        raw.execute(
+            "UPDATE sessions SET character = ?1 WHERE id = ?2",
+            [&"stale".to_owned(), &group],
+        )
+        .expect("a group keeps a legacy column its attachments override");
+        import_card(&db, "Stale", "", "");
+
+        let library = list_library(&db).expect("the Library lists");
+
+        let counts = |entries: &[LibraryEntry]| -> Vec<(String, u32)> {
+            entries
+                .iter()
+                .map(|entry| (entry.name.clone(), entry.chat_count))
+                .collect()
+        };
+        assert_eq!(
+            counts(&library.characters),
+            [
+                ("Ada".to_owned(), 2),
+                ("Stale".to_owned(), 0),
+                ("Zed".to_owned(), 2)
+            ]
+        );
+        assert_eq!(counts(&library.personas), [("Me".to_owned(), 1)]);
+        assert_eq!(library.personas[0].about.as_deref(), Some("Mine."));
     }
 
     #[test]

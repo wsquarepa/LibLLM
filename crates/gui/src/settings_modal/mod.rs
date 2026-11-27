@@ -3,7 +3,7 @@
 //!
 //! The view owns its controls and what it displays and reports what the user asked for as a
 //! [`SettingsEvent`]. [`AppView`](crate::app_view::AppView) opens it in a dialog, writes the
-//! change, rebuilds the client from the new effective settings and calls [`SettingsModal::show`]
+//! change, rebuilds the client from the new effective settings and calls `SettingsModal::show`
 //! with the result, so what the controls hold is always what was saved. Values forced by the
 //! environment or a flag are locked with their source.
 

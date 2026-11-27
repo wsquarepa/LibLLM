@@ -21,7 +21,6 @@ Useful files and directories:
   data.db
   .salt
   backups/
-  presets/
 ```
 
 `config.toml` stores settings. `data.db` stores conversations and user content. `.salt` is required for encrypted data. `backups/` stores recovery points when backups are enabled.
@@ -46,9 +45,6 @@ Important behavior:
 
 ```toml
 api_url = "http://localhost:5001/v1"
-instruct_preset = "Mistral V3-Tekken"
-reasoning_preset = "OFF"
-template_preset = "Default"
 worldbooks = ["fantasy-lore", "tech-terms"]
 tls_skip_verify = false
 theme = "dark"
@@ -113,11 +109,36 @@ ADAMANTINE_AUTH_QUERY_VALUE=secret admc --auth-type query --auth-query-name api_
 
 ## Presets
 
-- `instruct_preset`: prompt format for the model. Default is `Mistral V3-Tekken`.
-- `reasoning_preset`: optional reasoning wrapper. `OFF` disables it.
-- `template_preset`: context template for character/persona formatting. Default is `Default`.
+Instruct, context and reasoning presets live in the database. These `config.toml` settings choose
+one of each by its identity, a UUID:
 
-Built-in instruct presets include `Mistral V3-Tekken`, `Llama 3 Instruct`, `ChatML`, `Phi`, and `Alpaca`.
+- `instruct_preset`: prompt format for the model. The default is `Mistral V3-Tekken`.
+- `template_preset`: context preset for character and persona formatting. The default is `Default`.
+- `reasoning_preset`: how the model's thinking is wrapped. The default is `Off`.
+
+A setting that is absent, or that names no stored preset, gives the default of its kind, and `admc`
+says so on stderr in the second case. The three defaults cannot be deleted.
+
+Built-in instruct presets are `Mistral V3-Tekken`, `Llama 3 Instruct`, `ChatML`, `Phi`, `Alpaca`
+and `Raw`. Built-in reasoning presets include `Off` and `DeepSeek`.
+
+To choose an instruct preset by name for one run, use `admc -t <NAME>`. The name is matched without
+regard to case, and an unknown name stops the run with the list of valid ones.
+
+### Upgrading from preset files
+
+Versions before 4.0 kept presets as JSON files in `<data_dir>/presets/`. The upgrade works once:
+
+- Every file in `presets/instruct/`, `presets/template/` and `presets/reasoning/` is imported and
+  named after the file. A file named like a built-in preset replaces that built-in's content.
+- Preset names in `config.toml` are rewritten to identities. The 3.x aliases `llama2` and
+  `mistral` mean `Mistral V3-Tekken`, and an empty `reasoning_preset` means `Off`. A name that
+  matches no preset is left as it is. If the file cannot be rewritten, the next start tries again.
+- Imported files are then deleted. A file that cannot be read or parsed stays where it is, and
+  `admc` names it on stderr while the desktop app records it in its log.
+
+A run of `admc` with no saved session reads the presets the same way it reads sampling, described
+below. When it cannot read the database, only the built-in presets are available to it.
 
 ## Sampling
 

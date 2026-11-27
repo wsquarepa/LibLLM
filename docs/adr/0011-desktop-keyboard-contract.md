@@ -1,0 +1,30 @@
+# Desktop keyboard contract
+
+Replaces, for the desktop app, the role ADR-0004 had for the terminal UI.
+
+Every surface follows one key contract so users never relearn navigation per dialog. Diverging is a review-blocking issue; a surface that cannot conform is recorded under Exceptions here.
+
+| Key | Action |
+|-----|--------|
+| `Tab` / `Shift+Tab` | Move focus between controls. Modals trap it. |
+| Arrow keys | Move only inside composite widgets: lists, grids, radio groups, tabs, rails. |
+| `Enter` | Activate the focused control. Never confirms a destructive dialog by default. |
+| `Space` | Toggle, or select a row in a multi-select list. |
+| `Ctrl/Cmd+S` | Save the open draft. |
+| `Esc` | Close one layer: popup, then dialog, then the unsaved-changes guard, then the modal. Stops generation in the chat. |
+| `F2`, `Delete`, `Ctrl/Cmd+N`, `Ctrl/Cmd+D` | Rename, delete (confirmed), create, duplicate in the focused list. |
+| `Alt+Up` / `Alt+Down` | Reorder the focused row of an ordered list, announcing the new position. |
+| `Shift+F10`, Menu key | Open the focused row's or message's context menu. |
+| `Ctrl/Cmd+F` | Focus the nearest filter: the open modal's, otherwise the sidebar search. |
+| `Ctrl/Cmd+K` | Open the command drawer above the composer. Inactive while a modal is open. |
+| `Ctrl/Cmd+1/2/3` | Focus the sidebar, the messages, the composer. |
+| `Ctrl/Cmd+Enter` | Next step in a wizard. |
+| `Ctrl/Cmd+Shift+E` | Expand the focused long-text field to fill the modal body. |
+
+A focused message takes `Left`/`Right` (branch), `R` (retry), `E` (edit), `C` (copy), `F` (fork), and shows its hover actions. Every action is either a slash command or a visible control with a shortcut, and every hover action also appears in a context menu, so nothing is reachable only by mouse. A dirty draft is never closed by `Esc` directly: the unsaved-changes guard (Save, Discard, Cancel) is the only place that question is asked. Closing a modal returns focus to the control that opened it.
+
+The terminal contract's Up/Down field navigation was not carried over, because platform users expect Tab to move focus and arrow keys to stay inside widgets.
+
+## Exceptions
+
+None yet.

@@ -33,7 +33,7 @@ A session in which several characters take turns replying.
 ### Prompt shaping
 
 **Character card**:
-An imported character definition (name, description, scenario, greetings) that the model speaks as.
+An imported character definition (name, description, scenario, greetings) that the model speaks as. Its description is the model-facing definition; its human-facing summary, shown in the app, is its About text.
 _Avoid_: bot, agent
 
 **Persona**:
@@ -51,7 +51,10 @@ _Avoid_: lorebook
 A short instruction injected at a fixed depth in the turn prompt.
 
 **Preset**:
-A named bundle of settings applied to a session. Instruct presets define the chat template, context presets define prompt assembly, and reasoning presets define how model thinking is handled.
+A named bundle of settings, identified by a UUID and stored in the database. Instruct presets define the chat template, context presets define prompt assembly, and reasoning presets define how model thinking is handled. Each kind has a default that cannot be deleted.
+
+**Sampling preset**:
+The preset kind holding sampling parameters. Unlike the other kinds, every session links to one; the built-in Default cannot be deleted.
 
 **Regex rule**:
 A pattern-and-replacement applied to message text on display or before sending.
@@ -93,16 +96,30 @@ A point-in-time backup of the database taken before a risky operation.
 A numbered schema upgrade step applied once when the database is opened.
 
 **Override**:
-A setting forced from the command line or environment; the settings view shows it read-only.
+A setting forced from the command line or environment; Settings shows it read-only.
 _Avoid_: flag
 
 ### Interface
 
 **Sidebar**:
-The pane listing sessions.
+The pane listing sessions, with the search field and the Library and New chat buttons.
 
-**Inspector**:
-The collapsible pane for the open session's character, persona, and sampling settings.
+**Library**:
+The modal holding every authored object: characters, personas, world books, system prompts, presets, regex rules, macros, and themes.
 
-**Command palette**:
-The searchable list of every command, built from the same list as slash commands.
+**Settings**:
+The modal holding configuration values only. A setting that picks an authored object links into the Library to edit it.
+_Avoid_: preferences
+
+**Chip**:
+A per-session switch in the composer footer (character or cast, persona, sampling preset, world books, prompt) that opens a menu.
+
+**Command drawer**:
+The searchable list of slash commands docked above the composer, opened by Ctrl/Cmd+K or by typing `/` into an empty composer.
+_Avoid_: command palette
+
+**Docked banner**:
+A message about the open session shown directly above the composer, with actions.
+
+**Unsaved-changes guard**:
+The dialog shown when leaving an editor with unsaved changes, offering Save, Discard, or Cancel.

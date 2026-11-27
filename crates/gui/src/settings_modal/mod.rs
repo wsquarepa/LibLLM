@@ -1,0 +1,771 @@
+//! Settings: the modal of configuration values, with a search field and a rail of sections beside
+//! the rows of the section on screen.
+//!
+//! The view owns its controls and what it displays and reports what the user asked for as a
+//! [`SettingsEvent`]. [`AppView`](crate::app_view::AppView) opens it in a dialog, writes the
+//! change, rebuilds the client from the new effective settings and calls [`SettingsModal::show`]
+//! with the result, so what the controls hold is always what was saved. Values forced by the
+//! environment or a flag are locked with their source.
+
+mod catalog;
+mod choices;
+mod field;
+mod rows;
+
+use adamantine_app::presets::{PresetKind, PresetLibrary};
+use adamantine_app::probes::ConnectionReport;
+use adamantine_app::settings::{EffectiveSettings, SettingChange};
+use adamantine_core::config::{AuthKind, Config, ThemeMode};
+use gpui::{
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Role, ScrollHandle,
+    SharedString, Subscription, Window, actions, div, prelude::*, px,
+};
+use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{
+    ActiveTheme as _, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    window_paddings,
+};
+use uuid::Uuid;
+
+use self::catalog::{Conditions, matching_rows, section_rows, selection_for};
+pub use self::catalog::{Row, Section};
+use self::choices::{Choice, ChoiceSelect, choice_select, show_choice};
+use self::field::Inputs;
+pub use self::field::{Field, FieldView};
+use crate::keyboard::{
+    CursorDirection, NextItem, PreviousItem, SETTINGS_CONTEXT, SETTINGS_RAIL_CONTEXT, cursor_index,
+};
+use crate::theme;
+
+pub const SETTINGS_SELECTOR: &str = "settings";
+pub const CLOSE_SELECTOR: &str = "settings-close";
+pub const SEARCH_SELECTOR: &str = "settings-search";
+pub const BREADCRUMB_SELECTOR: &str = "settings-breadcrumb";
+pub const EMPTY_SEARCH_SELECTOR: &str = "settings-no-match";
+pub const THEME_SELECTOR: &str = "settings-theme";
+pub const AUTH_SELECTOR: &str = "settings-auth";
+pub const TLS_SELECTOR: &str = "settings-tls-skip-verify";
+pub const TEST_CONNECTION_SELECTOR: &str = "settings-test-connection";
+pub const CONNECTION_RESULT_SELECTOR: &str = "settings-connection-result";
+pub const SWITCH_AUTH_DIALOG_SELECTOR: &str = "settings-switch-auth-dialog";
+pub const OPEN_PASSKEY_DIALOG_SELECTOR: &str = "settings-change-passkey";
+pub const FORGET_DEVICE_SELECTOR: &str = "settings-forget-device";
+
+/// The modal's preferred width; the dialog shrinks it to fit the window.
+pub(crate) const DIALOG_WIDTH: Pixels = px(760.);
+const DIALOG_MAX_HEIGHT: Pixels = px(560.);
+/// The dialog surface's border, on each side.
+const DIALOG_BORDER: Pixels = px(1.);
+const PADDING: Pixels = px(16.);
+const GAP: Pixels = px(12.);
+const RAIL_WIDTH: Pixels = px(172.);
+
+const AUTH_KINDS: [AuthKind; 5] = [
+    AuthKind::None,
+    AuthKind::Basic,
+    AuthKind::Bearer,
+    AuthKind::Header,
+    AuthKind::Query,
+];
+const THEME_MODES: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+
+actions!(settings_modal, [FocusSearch]);
+
+/// Names an authentication mode's option in the open select.
+pub fn auth_mode_selector(kind: AuthKind) -> &'static str {
+    match kind {
+        AuthKind::None => "settings-auth-none",
+        AuthKind::Basic => "settings-auth-basic",
+        AuthKind::Bearer => "settings-auth-bearer",
+        AuthKind::Header => "settings-auth-header",
+        AuthKind::Query => "settings-auth-query",
+    }
+}
+
+/// Names a theme mode's option in the open select.
+pub fn theme_mode_selector(mode: ThemeMode) -> &'static str {
+    match mode {
+        ThemeMode::System => "settings-theme-system",
+        ThemeMode::Light => "settings-theme-light",
+        ThemeMode::Dark => "settings-theme-dark",
+    }
+}
+
+/// Names the select of a default preset.
+pub fn preset_select_selector(kind: PresetKind) -> &'static str {
+    match kind {
+        PresetKind::Instruct => "settings-instruct-preset",
+        PresetKind::Context => "settings-context-preset",
+        PresetKind::Reasoning => "settings-reasoning-preset",
+    }
+}
+
+/// Names a preset's option in an open select.
+pub fn preset_option_selector(id: Uuid) -> String {
+    format!("settings-preset-option-{id}")
+}
+
+/// Names a section's rail entry.
+pub fn section_selector(section: Section) -> &'static str {
+    match section {
+        Section::General => "settings-section-general",
+        Section::Connection => "settings-section-connection",
+        Section::Generation => "settings-section-generation",
+        Section::DataSecurity => "settings-section-data-security",
+        Section::About => "settings-section-about",
+    }
+}
+
+/// Names a row while it is on screen.
+pub fn settings_row_selector(row: Row) -> String {
+    format!("settings-row-{}", row.key())
+}
+
+fn auth_label(kind: AuthKind) -> &'static str {
+    match kind {
+        AuthKind::None => "None",
+        AuthKind::Basic => "Basic",
+        AuthKind::Bearer => "Bearer",
+        AuthKind::Header => "Custom header",
+        AuthKind::Query => "Query parameter",
+    }
+}
+
+fn theme_label(mode: ThemeMode) -> &'static str {
+    match mode {
+        ThemeMode::System => "System",
+        ThemeMode::Light => "Light",
+        ThemeMode::Dark => "Dark",
+    }
+}
+
+/// The last "test connection" request.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ConnectionTest {
+    #[default]
+    Idle,
+    Running,
+    Done(ConnectionReport),
+}
+
+impl ConnectionTest {
+    /// The line shown beside the button, or `None` before a test has run.
+    pub fn message(&self) -> Option<String> {
+        match self {
+            ConnectionTest::Idle => None,
+            ConnectionTest::Running => Some("Testing the connection...".to_owned()),
+            ConnectionTest::Done(ConnectionReport::Reachable { model }) => {
+                Some(format!("Connected. Model: {model}"))
+            }
+            ConnectionTest::Done(ConnectionReport::Failed { url, reason }) => {
+                Some(format!("Could not use {url}: {reason}"))
+            }
+        }
+    }
+}
+
+/// What the About section shows of the running build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct About {
+    pub version: String,
+    /// The channel update checks compare this build against.
+    pub channel: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SettingsEvent {
+    Change(SettingChange),
+    ThemeMode(ThemeMode),
+    TestConnection,
+    ChangePasskey,
+    ForgetThisDevice,
+}
+
+/// The select of one kind of default preset, with the names it lists.
+struct PresetSelect {
+    select: ChoiceSelect<Uuid>,
+    names: Vec<String>,
+}
+
+struct PresetSelects {
+    instruct: PresetSelect,
+    context: PresetSelect,
+    reasoning: PresetSelect,
+}
+
+impl PresetSelects {
+    fn get(&self, kind: PresetKind) -> &PresetSelect {
+        match kind {
+            PresetKind::Instruct => &self.instruct,
+            PresetKind::Context => &self.context,
+            PresetKind::Reasoning => &self.reasoning,
+        }
+    }
+
+    fn get_mut(&mut self, kind: PresetKind) -> &mut PresetSelect {
+        match kind {
+            PresetKind::Instruct => &mut self.instruct,
+            PresetKind::Context => &mut self.context,
+            PresetKind::Reasoning => &mut self.reasoning,
+        }
+    }
+}
+
+pub struct SettingsModal {
+    section: Section,
+    search: Entity<InputState>,
+    inputs: Inputs,
+    theme_select: ChoiceSelect<ThemeMode>,
+    auth_select: ChoiceSelect<AuthKind>,
+    presets: PresetSelects,
+    effective: Option<EffectiveSettings>,
+    about: About,
+    error: Option<SharedString>,
+    test: ConnectionTest,
+    pending_auth_switch: Option<String>,
+    device_remembered: bool,
+    /// Why there is no passkey to change, if there is none.
+    passkey_locked: Option<&'static str>,
+    focus: FocusHandle,
+    rail_focus: FocusHandle,
+    scroll: ScrollHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<SettingsEvent> for SettingsModal {}
+
+impl Focusable for SettingsModal {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl SettingsModal {
+    pub(crate) fn new(about: About, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        let search_subscription = cx.subscribe(&search, |view, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                view.follow_search(cx);
+            }
+        });
+        let inputs = Inputs::new(window, cx, Self::commit);
+
+        let themes =
+            THEME_MODES.map(|mode| Choice::new(mode, theme_label(mode), theme_mode_selector(mode)));
+        let (theme_select, theme_subscription) =
+            choice_select(themes.to_vec(), window, cx, |_, mode, _, cx| {
+                cx.emit(SettingsEvent::ThemeMode(mode));
+            });
+        let modes =
+            AUTH_KINDS.map(|kind| Choice::new(kind, auth_label(kind), auth_mode_selector(kind)));
+        let (auth_select, auth_subscription) =
+            choice_select(modes.to_vec(), window, cx, Self::choose_auth_mode);
+
+        let mut subscriptions = vec![search_subscription, theme_subscription, auth_subscription];
+        let mut preset_select = |kind: PresetKind| {
+            let (select, subscription) =
+                choice_select(Vec::new(), window, cx, move |_, id, _, cx| {
+                    cx.emit(SettingsEvent::Change(SettingChange::DefaultPreset(
+                        kind, id,
+                    )));
+                });
+            subscriptions.push(subscription);
+            PresetSelect {
+                select,
+                names: Vec::new(),
+            }
+        };
+        let presets = PresetSelects {
+            instruct: preset_select(PresetKind::Instruct),
+            context: preset_select(PresetKind::Context),
+            reasoning: preset_select(PresetKind::Reasoning),
+        };
+
+        Self {
+            section: Section::General,
+            search,
+            inputs,
+            theme_select,
+            auth_select,
+            presets,
+            effective: None,
+            about,
+            error: None,
+            test: ConnectionTest::Idle,
+            pending_auth_switch: None,
+            device_remembered: false,
+            passkey_locked: None,
+            focus: cx.focus_handle(),
+            // GPUI reads the Tab order from a tracked handle, not from the element.
+            rail_focus: cx.focus_handle().tab_stop(true),
+            scroll: ScrollHandle::new(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub(crate) fn search_focus(&self, cx: &App) -> FocusHandle {
+        self.search.read(cx).focus_handle(cx)
+    }
+
+    /// Shows `section`, ending any search.
+    pub(crate) fn select_section(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search
+            .update(cx, |search, cx| search.set_value("", window, cx));
+        self.section = section;
+        self.scroll.set_offset(gpui::Point::default());
+        cx.notify();
+    }
+
+    /// The trail naming the selected section.
+    pub fn breadcrumb(&self) -> String {
+        format!("Settings / {}", self.section.label())
+    }
+
+    pub fn query(&self, cx: &App) -> String {
+        self.search.read(cx).value().to_string()
+    }
+
+    pub fn about(&self) -> &About {
+        &self.about
+    }
+
+    /// Whether the open directory has a remembered device, which is when "Forget this device" is
+    /// offered.
+    pub fn device_remembered(&self) -> bool {
+        self.device_remembered
+    }
+
+    pub fn connection_test(&self) -> &ConnectionTest {
+        &self.test
+    }
+
+    /// The warning the mode-switch confirmation currently shows.
+    pub fn pending_auth_switch(&self) -> Option<&str> {
+        self.pending_auth_switch.as_deref()
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn is_masked(&self, field: Field, cx: &App) -> bool {
+        self.inputs.get(field).is_masked(cx)
+    }
+
+    /// What `field` shows now and whether it can be edited.
+    pub fn field(&self, field: Field, cx: &App) -> FieldView {
+        FieldView {
+            value: self.inputs.get(field).text(cx),
+            locked_by: self.locked_reason(Row::AuthField(field)),
+        }
+    }
+
+    /// The names the default-preset select of `kind` lists, in order.
+    pub fn preset_names(&self, kind: PresetKind) -> &[String] {
+        &self.presets.get(kind).names
+    }
+
+    /// The preset the default-preset select of `kind` shows as chosen.
+    pub fn chosen_preset(&self, kind: PresetKind, cx: &App) -> Option<Uuid> {
+        self.presets
+            .get(kind)
+            .select
+            .read(cx)
+            .selected_value()
+            .copied()
+    }
+
+    /// The authentication mode the select shows as chosen.
+    pub fn selected_auth(&self, cx: &App) -> Option<AuthKind> {
+        self.auth_select.read(cx).selected_value().copied()
+    }
+
+    /// Why the control of `row` cannot be used, such as "Set by ADAMANTINE_API_URL".
+    pub fn locked_reason(&self, row: Row) -> Option<String> {
+        if row == Row::Passkey {
+            return self.passkey_locked.map(str::to_owned);
+        }
+        let settings = self.effective.as_ref()?;
+        let source = match row {
+            Row::ApiUrl => &settings.api_url.source,
+            Row::Authentication => &settings.auth.kind.source,
+            Row::AuthField(field) => &field.setting(settings).source,
+            Row::TlsSkipVerify => &settings.tls_skip_verify.source,
+            _ => return None,
+        };
+        source.describe()
+    }
+
+    /// Replaces what the connection and theme controls display with the saved settings,
+    /// discarding unsaved text.
+    pub(crate) fn show(
+        &mut self,
+        settings: EffectiveSettings,
+        theme_mode: ThemeMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for field in Field::ALL {
+            let value = &field.setting(&settings).value;
+            self.inputs.get(field).set_text(value, window, cx);
+        }
+        show_choice(&self.theme_select, &theme_mode, window, cx);
+        show_choice(&self.auth_select, &settings.auth.kind.value, window, cx);
+        self.effective = Some(settings);
+        cx.notify();
+    }
+
+    /// Offers the presets of `library` as defaults, showing the ones `config` uses.
+    pub(crate) fn show_presets(
+        &mut self,
+        library: &PresetLibrary,
+        config: &Config,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for kind in [
+            PresetKind::Instruct,
+            PresetKind::Context,
+            PresetKind::Reasoning,
+        ] {
+            let options = library.options(kind);
+            let chosen = library.chosen_id(kind, config);
+            let preset = self.presets.get_mut(kind);
+            preset.names = options.iter().map(|option| option.name.clone()).collect();
+            let choices: Vec<_> = options
+                .into_iter()
+                .map(|option| {
+                    Choice::new(option.id, option.name, preset_option_selector(option.id))
+                })
+                .collect();
+            preset
+                .select
+                .update(cx, |select, cx| select.set_items(choices, window, cx));
+            show_choice(&preset.select, &chosen, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows what "Data & security" has to offer for the open directory.
+    pub(crate) fn show_security(
+        &mut self,
+        device_remembered: bool,
+        passkey_locked: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.device_remembered = device_remembered;
+        self.passkey_locked = passkey_locked;
+        cx.notify();
+    }
+
+    /// Shows why the last change was refused.
+    pub(crate) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.error = Some(message.into());
+        cx.notify();
+    }
+
+    pub(crate) fn clear_error(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn begin_connection_test(&mut self, cx: &mut Context<Self>) {
+        self.test = ConnectionTest::Running;
+        cx.notify();
+    }
+
+    pub(crate) fn finish_connection_test(
+        &mut self,
+        report: ConnectionReport,
+        cx: &mut Context<Self>,
+    ) {
+        self.test = ConnectionTest::Done(report);
+        cx.notify();
+    }
+
+    /// The changes typed into the fields on offer but not yet committed.
+    pub(crate) fn uncommitted_changes(&self, cx: &App) -> Vec<SettingChange> {
+        let Some(settings) = &self.effective else {
+            return Vec::new();
+        };
+        let kind = settings.auth.kind.value;
+        Field::ALL
+            .into_iter()
+            .filter(|field| *field == Field::ApiUrl || field.belongs_to(kind))
+            .filter_map(|field| field.edit(self.inputs.get(field).text(cx), settings))
+            .collect()
+    }
+
+    fn commit(&mut self, field: Field, text: String, cx: &mut Context<Self>) {
+        let change = self
+            .effective
+            .as_ref()
+            .and_then(|settings| field.edit(text, settings));
+        if let Some(change) = change {
+            cx.emit(SettingsEvent::Change(change));
+        }
+    }
+
+    /// Switching the mode deletes the saved credentials of the old one, so when there are any it
+    /// first asks. Cancelling leaves the file and the mode untouched.
+    fn choose_auth_mode(&mut self, kind: AuthKind, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = &self.effective else {
+            return;
+        };
+        let current = settings.auth.kind.value;
+        if kind == current {
+            return;
+        }
+        if !settings.holds_saved_secret() {
+            cx.emit(SettingsEvent::Change(SettingChange::AuthKind(kind)));
+            return;
+        }
+        let message = format!(
+            "The saved {} credentials will be deleted. Switch to {} anyway?",
+            auth_label(current),
+            auth_label(kind)
+        );
+        let this = cx.entity().downgrade();
+        let confirmed = this.clone();
+        self.pending_auth_switch = Some(message.clone());
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let confirmed = confirmed.clone();
+            let closed = this.clone();
+            alert
+                .title("Delete saved credentials")
+                .description(
+                    div()
+                        .debug_selector(|| SWITCH_AUTH_DIALOG_SELECTOR.to_owned())
+                        .child(message.clone()),
+                )
+                .confirm()
+                .ok_text("Switch and delete")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    confirmed
+                        .update(cx, |_, cx| {
+                            cx.emit(SettingsEvent::Change(SettingChange::AuthKind(kind)));
+                        })
+                        .ok();
+                    true
+                })
+                .on_close(move |_, window, cx| {
+                    closed
+                        .update(cx, |view, cx| view.end_auth_switch(window, cx))
+                        .ok();
+                })
+        });
+        cx.notify();
+    }
+
+    /// The select goes back to the saved mode; a confirmed switch moves it again once saved.
+    fn end_auth_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_auth_switch = None;
+        if let Some(settings) = &self.effective {
+            show_choice(&self.auth_select, &settings.auth.kind.value, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn conditions(&self) -> Conditions {
+        Conditions {
+            auth: self
+                .effective
+                .as_ref()
+                .map_or(AuthKind::None, |settings| settings.auth.kind.value),
+            device_remembered: self.device_remembered,
+        }
+    }
+
+    /// The rows on screen: those of the selected section, or while searching every match.
+    fn visible_rows(&self, cx: &App) -> Vec<(Section, Vec<Row>)> {
+        let query = self.query(cx);
+        if query.is_empty() {
+            vec![(self.section, section_rows(self.section, self.conditions()))]
+        } else {
+            matching_rows(&query, self.conditions())
+        }
+    }
+
+    fn follow_search(&mut self, cx: &mut Context<Self>) {
+        self.section = selection_for(self.section, &self.visible_rows(cx));
+        self.scroll.set_offset(gpui::Point::default());
+        cx.notify();
+    }
+
+    fn move_section(
+        &mut self,
+        direction: CursorDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = Section::ALL.iter().position(|s| *s == self.section);
+        if let Some(index) = cursor_index(current, Section::ALL.len(), direction) {
+            self.select_section(Section::ALL[index], window, cx);
+        }
+    }
+
+    fn rail(&self, cx: &Context<Self>) -> impl IntoElement {
+        v_flex()
+            .id("settings-rail")
+            .key_context(SETTINGS_RAIL_CONTEXT)
+            .track_focus(&self.rail_focus)
+            .role(Role::ListBox)
+            .aria_label("Settings sections")
+            .w_full()
+            .flex_1()
+            .gap_1()
+            .map(|rail| theme::focus_ring(rail, false, cx))
+            .focus(|style| theme::focus_ring(style, true, cx))
+            .on_action(cx.listener(|view, _: &PreviousItem, window, cx| {
+                view.move_section(CursorDirection::Previous, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &NextItem, window, cx| {
+                view.move_section(CursorDirection::Next, window, cx);
+            }))
+            .children(Section::ALL.map(|section| {
+                div()
+                    .id(section.key())
+                    .debug_selector(move || section_selector(section).to_owned())
+                    .role(Role::ListBoxOption)
+                    .aria_label(section.label())
+                    .aria_selected(section == self.section)
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .cursor_pointer()
+                    .when(section == self.section, |entry| entry.bg(cx.theme().accent))
+                    .hover(|entry| entry.bg(cx.theme().accent))
+                    .child(section.label())
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.select_section(section, window, cx);
+                        window.focus(&view.rail_focus, cx);
+                    }))
+            }))
+    }
+
+    fn header(&self, cx: &Context<Self>) -> impl IntoElement {
+        h_flex()
+            .justify_between()
+            .child(
+                div()
+                    .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
+                    .text_lg()
+                    .font_semibold()
+                    .child(self.breadcrumb()),
+            )
+            .child(
+                div().debug_selector(|| CLOSE_SELECTOR.to_owned()).child(
+                    Button::new("settings-close")
+                        .small()
+                        .ghost()
+                        .icon(IconName::Close)
+                        .accessibility_label("Close")
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            window.dispatch_action(Box::new(gpui_component::dialog::Cancel), cx);
+                        })),
+                ),
+            )
+    }
+
+    fn content(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let searching = !self.query(cx).is_empty();
+        let sections = self.visible_rows(cx);
+        let empty = sections.is_empty().then(|| {
+            div()
+                .debug_selector(|| EMPTY_SEARCH_SELECTOR.to_owned())
+                .text_color(cx.theme().muted_foreground)
+                .child("No settings match")
+        });
+        let groups = match self.effective.clone() {
+            Some(settings) => sections
+                .into_iter()
+                .map(|(section, rows)| {
+                    let heading = searching.then(|| {
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(section.label())
+                    });
+                    let rows = rows
+                        .into_iter()
+                        .map(|row| self.row(row, &settings, cx))
+                        .collect::<Vec<_>>();
+                    v_flex().gap_4().children(heading).children(rows)
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        v_flex()
+            .id("settings-content")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            // Room for the focus rings of the controls, which the scroll area would clip.
+            .p_1()
+            .gap_6()
+            .children(groups)
+            .children(empty)
+    }
+}
+
+impl Render for SettingsModal {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The height the dialog gives its surface: the preferred one, less a margin around it in
+        // a window too small for that.
+        let viewport = window.viewport_size();
+        let padding = window_paddings(window);
+        let margins = cx.theme().spacing_tokens().lg * 2.;
+        let height =
+            DIALOG_MAX_HEIGHT.min(viewport.height - padding.top - padding.bottom - margins);
+
+        let navigation = v_flex()
+            .w(RAIL_WIDTH)
+            .h_full()
+            .flex_shrink_0()
+            .gap(GAP)
+            .child(
+                div()
+                    .debug_selector(|| SEARCH_SELECTOR.to_owned())
+                    .child(Input::new(&self.search).aria_label("Search settings")),
+            )
+            .child(self.rail(cx));
+        let error = self
+            .error
+            .clone()
+            .map(|message| div().text_color(cx.theme().danger).child(message));
+        let page = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap(GAP)
+            .child(self.header(cx))
+            .children(error)
+            .child(div().flex_1().min_h_0().child(self.content(cx)));
+
+        h_flex()
+            .id("settings")
+            .debug_selector(|| SETTINGS_SELECTOR.to_owned())
+            .role(Role::Group)
+            .aria_label("Settings")
+            .key_context(SETTINGS_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|view, _: &FocusSearch, window, cx| {
+                window.focus(&view.search_focus(cx), cx);
+            }))
+            .w_full()
+            .h(height - DIALOG_BORDER * 2.)
+            .items_start()
+            .p(PADDING)
+            .gap(PADDING)
+            .child(navigation)
+            .child(page)
+    }
+}

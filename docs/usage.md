@@ -16,6 +16,7 @@ focusing a collapsed sidebar or inspector expands it. Focus uses the active them
 | Toggle sidebar | Ctrl+B | Cmd+B |
 | Toggle inspector | Ctrl+Alt+B | Cmd+Option+B |
 | Open settings | Ctrl+, | Cmd+, |
+| Go to the search field of Settings or the Library | Ctrl+F | Cmd+F |
 | Open command palette | Ctrl+K | Cmd+K |
 | Move between controls | Tab / Shift+Tab | Tab / Shift+Tab |
 | Activate a button, picker, toggle or message action | Enter / Space | Enter / Space |

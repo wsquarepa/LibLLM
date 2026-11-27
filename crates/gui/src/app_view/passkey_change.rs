@@ -12,7 +12,7 @@ use super::{AppView, feedback};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
 use crate::tokio_bridge::{self, TokioBridgeError};
 
-const NOT_ENCRYPTED_NOTE: &str =
+pub(super) const NOT_ENCRYPTED_NOTE: &str =
     "This data directory is not encrypted, so there is no passkey to change.";
 const PASSKEY_WHILE_GENERATING_NOTE: &str =
     "Wait for the reply to finish before changing the passkey.";
@@ -39,7 +39,10 @@ impl AppView {
             None
         };
         if let Some(note) = refusal {
-            self.chat.update(cx, |chat, cx| chat.show_note(note, cx));
+            match &self.settings_modal {
+                Some(modal) => modal.update(cx, |modal, cx| modal.fail(note, cx)),
+                None => self.chat.update(cx, |chat, cx| chat.show_note(note, cx)),
+            }
             return;
         }
         let form = cx.new(|cx| PasskeyDialog::new(window, cx));
@@ -157,12 +160,7 @@ impl AppView {
                 self.session.keys = Some(keys);
                 self.connect_chat(cx);
                 let problems = self.finish_passkey_cleanup(&cleanup_failures);
-                let remembered = self.remember_device;
-                if let Some(settings) = &self.settings_view {
-                    settings.update(cx, |settings, cx| {
-                        settings.set_device_remembered(remembered, cx);
-                    });
-                }
+                self.publish_security(cx);
                 self.close_passkey_dialog(window, cx);
                 if problems.is_empty() {
                     feedback::success(

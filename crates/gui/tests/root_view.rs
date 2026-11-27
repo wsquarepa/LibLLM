@@ -15,6 +15,7 @@ use std::time::Duration;
 use adamantine_app::data_dir::{
     DEV_CHANNEL, DataDirState, Database, set_up_passkey, set_up_plaintext,
 };
+use adamantine_app::presets::PresetKind;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::remembered_device::{
     self, CredentialStore, CredentialStoreError, InMemoryCredentialStore,
@@ -26,7 +27,10 @@ use adamantine_app::update_check::{NewerRelease, REPO, UpdateCheck};
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::commands::COMMANDS;
 use adamantine_core::config::{Auth, AuthKind, Config, ThemeMode};
-use adamantine_core::preset::DEEPSEEK_REASONING_PRESET_ID;
+use adamantine_core::preset::{
+    DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID,
+    builtin_instruct_presets,
+};
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
@@ -72,9 +76,13 @@ use adamantine_gui::screens::{
     REMEMBER_NOTE_SELECTOR, REMEMBER_SELECTOR, ScreenEvent, TYPE_PASSKEY_SELECTOR,
     UNLOCK_ERROR_SELECTOR, UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE,
 };
-use adamantine_gui::settings_view::{
-    CLOSE_SELECTOR, ConnectionTest, FORGET_DEVICE_SELECTOR, Field, SETTINGS_SELECTOR, SettingsView,
-    TEST_CONNECTION_SELECTOR, TLS_SELECTOR, auth_mode_selector, theme_mode_selector,
+use adamantine_gui::settings_modal::{
+    AUTH_SELECTOR, BREADCRUMB_SELECTOR, CLOSE_SELECTOR, ConnectionTest, EMPTY_SEARCH_SELECTOR,
+    FORGET_DEVICE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR, Row, SEARCH_SELECTOR,
+    SETTINGS_SELECTOR, SWITCH_AUTH_DIALOG_SELECTOR, Section, SettingsModal,
+    TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, auth_mode_selector,
+    preset_option_selector, preset_select_selector, section_selector, settings_row_selector,
+    theme_mode_selector,
 };
 use adamantine_gui::sidebar::{
     DELETE_DIALOG_SELECTOR, DISMISS_UPDATE_SELECTOR, NEW_CHAT_SELECTOR,
@@ -1934,12 +1942,43 @@ fn open_settings(visual: &mut VisualTestContext) {
     visual.run_until_parked();
 }
 
-fn settings_view(view: &Entity<AppView>, visual: &VisualTestContext) -> Entity<SettingsView> {
+/// Opens Settings and shows `section`.
+fn open_settings_at(visual: &mut VisualTestContext, section: Section) {
+    open_settings(visual);
+    click(visual, section_selector(section));
+}
+
+fn settings_modal(view: &Entity<AppView>, visual: &VisualTestContext) -> Entity<SettingsModal> {
     view.read_with(visual, |view, _| {
-        view.settings_view()
-            .cloned()
-            .expect("the settings view is open")
+        view.settings_modal().cloned().expect("Settings is open")
     })
+}
+
+fn choose_auth(visual: &mut VisualTestContext, kind: AuthKind) {
+    pick(visual, AUTH_SELECTOR, auth_mode_selector(kind).to_owned());
+}
+
+fn row_shown(visual: &mut VisualTestContext, row: Row) -> bool {
+    rendered(visual, leak(settings_row_selector(row))).is_some()
+}
+
+fn breadcrumb(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
+    settings_modal(view, visual).read_with(visual, |settings, _| settings.breadcrumb())
+}
+
+fn settings_has_focus(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
+    let settings = settings_modal(view, visual);
+    visual.update(|window, cx| {
+        settings
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+    })
+}
+
+fn gear_focused(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
+    let sidebar = view.read_with(visual, |view, _| view.sidebar().clone());
+    visual.update(|window, cx| sidebar.read(cx).settings_button_focus().is_focused(window))
 }
 
 fn type_into(visual: &mut VisualTestContext, selector: &'static str, text: &str) {
@@ -1957,26 +1996,335 @@ fn current_client(view: &Entity<AppView>, visual: &VisualTestContext) -> ApiClie
 }
 
 #[gpui::test]
-async fn the_settings_shortcut_and_the_sidebar_button_open_the_view_and_close_returns(
+async fn the_gear_and_the_shortcut_open_settings_over_the_panes_and_escape_returns_to_the_gear(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     assert_eq!(rendered(&mut visual, SETTINGS_SELECTOR), None);
 
-    open_settings(&mut visual);
-    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
-    assert_eq!(rendered(&mut visual, CHAT_SELECTOR), None);
-
-    click(&mut visual, CLOSE_SELECTOR);
-    assert_eq!(rendered(&mut visual, SETTINGS_SELECTOR), None);
-    assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
-
     click(&mut visual, SETTINGS_BUTTON_SELECTOR);
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
-    visual.simulate_keystrokes("escape");
-    assert_eq!(rendered(&mut visual, SETTINGS_SELECTOR), None);
-    assert!(view.read_with(&visual, |view, _| view.settings_view().is_none()));
+    assert!(
+        rendered(&mut visual, CHAT_SELECTOR).is_some(),
+        "the panes stay behind the modal"
+    );
+    assert!(dialog_open(&mut visual));
+    keys(&mut visual, "escape");
+    assert!(!dialog_open(&mut visual));
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
+    assert!(gear_focused(&view, &mut visual));
+
+    let composer = view.read_with(&visual, |view, cx| view.chat().read(cx).composer_focus(cx));
+    visual.update(|window, cx| window.focus(&composer, cx));
+    open_settings(&mut visual);
+    assert!(dialog_open(&mut visual));
+    keys(&mut visual, "escape");
+    assert!(!dialog_open(&mut visual));
+    assert!(gear_focused(&view, &mut visual));
+
+    open_settings(&mut visual);
+    click(&mut visual, CLOSE_SELECTOR);
+    assert!(!dialog_open(&mut visual));
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
+}
+
+#[gpui::test]
+async fn slash_config_returns_to_the_composer_when_settings_closes(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+
+    submit(&mut visual, "/config");
+    keys(&mut visual, "escape");
+
+    assert!(!dialog_open(&mut visual));
+    assert!(composer_focused(&view, &mut visual));
+}
+
+#[gpui::test]
+async fn settings_with_the_sidebar_collapsed_returns_to_what_was_focused(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    view.update(&mut visual, |view, cx| view.toggle_sidebar(cx));
+    focus_composer(&mut visual);
+
+    open_settings(&mut visual);
+    keys(&mut visual, "escape");
+
+    assert!(composer_focused(&view, &mut visual));
+}
+
+#[gpui::test]
+async fn settings_opens_on_its_search_field_and_traps_tab(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+
+    type_text(&mut visual, "theme");
+    assert_eq!(
+        settings_modal(&view, &visual).read_with(&visual, |s, cx| s.query(cx)),
+        "theme",
+        "typing goes into the search field"
+    );
+
+    for section in [Section::General, Section::Connection] {
+        click(&mut visual, section_selector(section));
+        click(&mut visual, SEARCH_SELECTOR);
+        for key in ["tab", "shift-tab"] {
+            for press in 0..16 {
+                keys(&mut visual, key);
+                assert!(
+                    settings_has_focus(&view, &mut visual),
+                    "{key} number {press} left Settings in {section:?}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+async fn the_filter_shortcut_returns_to_the_settings_search_field(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+
+    keys(&mut visual, filter_shortcut());
+    type_text(&mut visual, "tls");
+
+    assert_eq!(
+        settings_modal(&view, &visual).read_with(&visual, |s, cx| s.query(cx)),
+        "tls"
+    );
+}
+
+const SECTION_ROWS: [(Section, &str, &[Row]); 5] = [
+    (Section::General, "Settings / General", &[Row::Theme]),
+    (
+        Section::Connection,
+        "Settings / Connection",
+        &[
+            Row::ApiUrl,
+            Row::Authentication,
+            Row::TlsSkipVerify,
+            Row::TestConnection,
+        ],
+    ),
+    (
+        Section::Generation,
+        "Settings / Generation",
+        &[
+            Row::DefaultPreset(PresetKind::Instruct),
+            Row::DefaultPreset(PresetKind::Context),
+            Row::DefaultPreset(PresetKind::Reasoning),
+        ],
+    ),
+    (
+        Section::DataSecurity,
+        "Settings / Data & security",
+        &[Row::Passkey],
+    ),
+    (
+        Section::About,
+        "Settings / About",
+        &[Row::Version, Row::UpdateChannel],
+    ),
+];
+
+#[gpui::test]
+async fn each_rail_section_shows_its_rows_under_a_breadcrumb(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    assert_eq!(breadcrumb(&view, &visual), "Settings / General");
+
+    for (section, trail, rows) in SECTION_ROWS {
+        click(&mut visual, section_selector(section));
+        assert_eq!(breadcrumb(&view, &visual), trail);
+        assert!(rendered(&mut visual, BREADCRUMB_SELECTOR).is_some());
+        for (_, _, others) in SECTION_ROWS {
+            for row in others {
+                assert_eq!(
+                    row_shown(&mut visual, *row),
+                    rows.contains(row),
+                    "{row:?} in {section:?}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+async fn the_settings_rail_moves_between_sections_with_the_arrow_keys(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::General);
+
+    keys(&mut visual, "down down");
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Generation");
+    keys(&mut visual, "up");
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Connection");
+    assert!(row_shown(&mut visual, Row::ApiUrl));
+}
+
+#[gpui::test]
+async fn searching_filters_rows_across_sections_and_the_breadcrumb_follows(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+
+    type_text(&mut visual, "preset");
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Generation");
+    assert!(row_shown(
+        &mut visual,
+        Row::DefaultPreset(PresetKind::Instruct)
+    ));
+    assert!(!row_shown(&mut visual, Row::Theme));
+
+    keys(&mut visual, "ctrl-a");
+    type_text(&mut visual, "VER");
+    assert!(
+        row_shown(&mut visual, Row::TlsSkipVerify),
+        "any case matches"
+    );
+    assert!(
+        row_shown(&mut visual, Row::Version),
+        "sections are combined"
+    );
+    assert!(!row_shown(&mut visual, Row::ApiUrl));
+    assert_eq!(
+        breadcrumb(&view, &visual),
+        "Settings / Connection",
+        "the selection moves to the first section with a match"
+    );
+
+    keys(&mut visual, "ctrl-a");
+    type_text(&mut visual, "no such setting");
+    assert!(rendered(&mut visual, EMPTY_SEARCH_SELECTOR).is_some());
+
+    click(&mut visual, section_selector(Section::About));
+    assert_eq!(
+        settings_modal(&view, &visual).read_with(&visual, |s, cx| s.query(cx)),
+        "",
+        "choosing a section ends the search"
+    );
+    assert_eq!(breadcrumb(&view, &visual), "Settings / About");
+    assert!(row_shown(&mut visual, Row::UpdateChannel));
+}
+
+#[gpui::test]
+async fn a_search_that_matches_the_open_section_keeps_it_selected(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::About);
+    keys(&mut visual, filter_shortcut());
+
+    type_text(&mut visual, "ver");
+
+    assert_eq!(breadcrumb(&view, &visual), "Settings / About");
+}
+
+#[gpui::test]
+async fn the_default_preset_selects_list_names_save_identities_and_shape_the_next_prompt(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, &mock_backend_url(&server), &[]);
+    let chatml = builtin_instruct_presets()
+        .into_iter()
+        .find(|stored| stored.preset.name == "ChatML")
+        .expect("ChatML is built in")
+        .id;
+    open_settings_at(&mut visual, Section::Generation);
+    let settings = settings_modal(&view, &visual);
+    assert_eq!(
+        settings.read_with(&visual, |s, _| s
+            .preset_names(PresetKind::Reasoning)
+            .to_vec()),
+        ["DeepSeek", "Off"]
+    );
+    assert_eq!(
+        settings.read_with(&visual, |s, cx| s.chosen_preset(PresetKind::Instruct, cx)),
+        Some(DEFAULT_INSTRUCT_PRESET_ID)
+    );
+
+    for (kind, id) in [
+        (PresetKind::Instruct, chatml),
+        (PresetKind::Context, DEFAULT_CONTEXT_PRESET_ID),
+        (PresetKind::Reasoning, DEEPSEEK_REASONING_PRESET_ID),
+    ] {
+        pick(
+            &mut visual,
+            preset_select_selector(kind),
+            preset_option_selector(id),
+        );
+        assert_eq!(
+            settings.read_with(&visual, |s, cx| s.chosen_preset(kind, cx)),
+            Some(id)
+        );
+    }
+
+    let saved = saved_config();
+    assert_eq!(saved.instruct_preset, Some(chatml.to_string()));
+    assert_eq!(
+        saved.reasoning_preset,
+        Some(DEEPSEEK_REASONING_PRESET_ID.to_string())
+    );
+    keys(&mut visual, "escape");
+    send_message(&view, &mut visual, "hi");
+    let prompts = completion_prompts(&runtime, &server);
+    assert!(prompts[0].contains("<|im_start|>"), "{}", prompts[0]);
+}
+
+#[gpui::test]
+async fn about_shows_the_version_and_update_channel_of_this_build(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::About);
+
+    let about = settings_modal(&view, &visual).read_with(&visual, |s, _| s.about().clone());
+
+    assert_eq!(about.version, "4.0.0");
+    assert_eq!(about.channel, DEV_CHANNEL);
+}
+
+#[gpui::test]
+async fn a_value_typed_but_not_entered_is_saved_when_settings_closes(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    click(&mut visual, Field::ApiUrl.selector());
+    keys(&mut visual, "ctrl-a");
+    type_text(&mut visual, "http://left-in-place.test/v1");
+
+    keys(&mut visual, "escape");
+
+    assert!(!dialog_open(&mut visual));
+    assert_eq!(
+        saved_config().api_url.as_deref(),
+        Some("http://left-in-place.test/v1")
+    );
+    assert_eq!(
+        current_client(&view, &visual).base_url(),
+        "http://left-in-place.test/v1"
+    );
+}
+
+#[gpui::test]
+async fn enter_on_a_focused_settings_button_activates_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+
+    // From the search field: the rail, then the Close button.
+    keys(&mut visual, "tab tab");
+    activate_focused(&mut visual);
+
+    assert!(!dialog_open(&mut visual));
 }
 
 #[gpui::test]
@@ -2003,8 +2351,8 @@ async fn a_bearer_token_chosen_in_settings_is_sent_with_the_next_request(cx: &mu
         "the mock only answers requests carrying the token"
     );
 
-    open_settings(&mut visual);
-    click(&mut visual, auth_mode_selector(AuthKind::Bearer));
+    open_settings_at(&mut visual, Section::Connection);
+    choose_auth(&mut visual, AuthKind::Bearer);
     type_into(&mut visual, Field::BearerToken.selector(), BEARER_TOKEN);
 
     assert_eq!(
@@ -2024,7 +2372,7 @@ async fn a_bearer_token_chosen_in_settings_is_sent_with_the_next_request(cx: &mu
 async fn every_auth_mode_shows_its_own_fields(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    open_settings(&mut visual);
+    open_settings_at(&mut visual, Section::Connection);
     let expectations = [
         (AuthKind::None, vec![]),
         (
@@ -2040,7 +2388,7 @@ async fn every_auth_mode_shows_its_own_fields(cx: &mut TestAppContext) {
     ];
 
     for (kind, shown) in expectations {
-        click(&mut visual, auth_mode_selector(kind));
+        choose_auth(&mut visual, kind);
         assert_eq!(saved_config().auth.kind(), kind);
         for field in Field::AUTH {
             assert_eq!(
@@ -2056,8 +2404,8 @@ async fn every_auth_mode_shows_its_own_fields(cx: &mut TestAppContext) {
 async fn secret_fields_are_masked_and_url_is_not(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    open_settings(&mut visual);
-    let settings = settings_view(&view, &visual);
+    open_settings_at(&mut visual, Section::Connection);
+    let settings = settings_modal(&view, &visual);
 
     assert!(!settings.read_with(&visual, |s, cx| s.is_masked(Field::ApiUrl, cx)));
     for field in [
@@ -2080,8 +2428,8 @@ async fn test_connection_reports_the_model_on_success(cx: &mut TestAppContext) {
     mock_models(&runtime, &server, models_response());
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
-    open_settings(&mut visual);
-    let settings = settings_view(&view, &visual);
+    open_settings_at(&mut visual, Section::Connection);
+    let settings = settings_modal(&view, &visual);
     assert_eq!(
         settings.read_with(&visual, |s, _| s.connection_test().clone()),
         ConnectionTest::Idle
@@ -2120,8 +2468,8 @@ async fn test_connection_reports_the_url_and_status_on_failure(cx: &mut TestAppC
     );
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
-    open_settings(&mut visual);
-    let settings = settings_view(&view, &visual);
+    open_settings_at(&mut visual, Section::Connection);
+    let settings = settings_modal(&view, &visual);
 
     click(&mut visual, TEST_CONNECTION_SELECTOR);
     wait_until(&mut visual, |visual| {
@@ -2150,8 +2498,8 @@ async fn a_url_set_by_the_environment_is_read_only_and_names_the_variable(cx: &m
     let (window, view) = open_app_in(cx, Config::default(), plaintext_startup(), environment);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    open_settings(&mut visual);
-    let settings = settings_view(&view, &visual);
+    open_settings_at(&mut visual, Section::Connection);
+    let settings = settings_modal(&view, &visual);
 
     let shown = settings.read_with(&visual, |s, cx| s.field(Field::ApiUrl, cx));
     assert_eq!(shown.value, "http://from-env.test/v1");
@@ -2179,7 +2527,7 @@ async fn a_url_set_by_the_environment_is_read_only_and_names_the_variable(cx: &m
 async fn editing_the_url_saves_it_and_rebuilds_the_client(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    open_settings(&mut visual);
+    open_settings_at(&mut visual, Section::Connection);
 
     type_into(
         &mut visual,
@@ -2201,8 +2549,8 @@ async fn editing_the_url_saves_it_and_rebuilds_the_client(cx: &mut TestAppContex
 async fn an_invalid_url_is_refused_inline_and_not_saved(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    open_settings(&mut visual);
-    let settings = settings_view(&view, &visual);
+    open_settings_at(&mut visual, Section::Connection);
+    let settings = settings_modal(&view, &visual);
 
     type_into(&mut visual, Field::ApiUrl.selector(), "not a url");
 
@@ -2219,7 +2567,7 @@ async fn an_invalid_url_is_refused_inline_and_not_saved(cx: &mut TestAppContext)
 async fn skipping_tls_verification_is_saved_when_ticked(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    open_settings(&mut visual);
+    open_settings_at(&mut visual, Section::Connection);
 
     click(&mut visual, TLS_SELECTOR);
 
@@ -2232,7 +2580,11 @@ async fn the_theme_mode_chosen_in_settings_applies_live_and_is_saved(cx: &mut Te
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
 
-    click(&mut visual, theme_mode_selector(ThemeMode::Dark));
+    pick(
+        &mut visual,
+        THEME_SELECTOR,
+        theme_mode_selector(ThemeMode::Dark).to_owned(),
+    );
 
     assert_eq!(
         visual.update(|_, cx| Theme::global(cx).mode),
@@ -2335,7 +2687,7 @@ fn open_with_saved_auth(
     let (window, view) = open_app_in(cx, Config::default(), startup, Environment::default());
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    open_settings(&mut visual);
+    open_settings_at(&mut visual, Section::Connection);
     (view, visual)
 }
 
@@ -2352,20 +2704,26 @@ async fn cancelling_a_mode_switch_keeps_the_saved_credentials(cx: &mut TestAppCo
     let (view, mut visual) = open_with_saved_auth(cx, bearer.clone());
     let before = saved_config_text();
 
-    click(&mut visual, auth_mode_selector(AuthKind::None));
+    choose_auth(&mut visual, AuthKind::None);
 
     assert!(dialog_open(&mut visual), "the switch asks first");
     assert_eq!(saved_config_text(), before);
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
 
-    assert!(!dialog_open(&mut visual));
+    assert_eq!(rendered(&mut visual, SWITCH_AUTH_DIALOG_SELECTOR), None);
     assert_eq!(saved_config_text(), before);
     assert_eq!(saved_config().auth, bearer);
     assert!(rendered(&mut visual, Field::BearerToken.selector()).is_some());
-    let settings = settings_view(&view, &visual);
+    let settings = settings_modal(&view, &visual);
     let shown = settings.read_with(&visual, |s, cx| s.field(Field::BearerToken, cx));
     assert_eq!(shown.value, BEARER_TOKEN);
+    assert_eq!(
+        settings.read_with(&visual, |s, cx| s.selected_auth(cx)),
+        Some(AuthKind::Bearer),
+        "the select goes back to the saved mode"
+    );
+    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
 }
 
 #[gpui::test]
@@ -2377,9 +2735,9 @@ async fn confirming_a_mode_switch_deletes_the_saved_credentials(cx: &mut TestApp
             token: BEARER_TOKEN.to_owned(),
         },
     );
-    let settings = settings_view(&view, &visual);
+    let settings = settings_modal(&view, &visual);
 
-    click(&mut visual, auth_mode_selector(AuthKind::None));
+    choose_auth(&mut visual, AuthKind::None);
     assert!(dialog_open(&mut visual));
     let warning = settings
         .read_with(&visual, |s, _| s.pending_auth_switch().map(str::to_owned))
@@ -2387,7 +2745,7 @@ async fn confirming_a_mode_switch_deletes_the_saved_credentials(cx: &mut TestApp
     assert!(warning.contains("Bearer"), "{warning}");
     confirm_dialog(&mut visual);
 
-    assert!(!dialog_open(&mut visual));
+    assert_eq!(rendered(&mut visual, SWITCH_AUTH_DIALOG_SELECTOR), None);
     assert_eq!(saved_config().auth, Auth::None);
     assert_eq!(rendered(&mut visual, Field::BearerToken.selector()), None);
 }
@@ -2402,9 +2760,9 @@ async fn switching_away_from_a_mode_without_secrets_is_immediate(cx: &mut TestAp
         },
     );
 
-    click(&mut visual, auth_mode_selector(AuthKind::Basic));
+    choose_auth(&mut visual, AuthKind::Basic);
 
-    assert!(!dialog_open(&mut visual));
+    assert_eq!(rendered(&mut visual, SWITCH_AUTH_DIALOG_SELECTOR), None);
     assert_eq!(saved_config().auth.kind(), AuthKind::Basic);
 }
 
@@ -2422,7 +2780,7 @@ async fn an_invalid_header_name_is_refused_inline_and_not_saved(cx: &mut TestApp
 
     type_into(&mut visual, Field::HeaderName.selector(), "bad name");
 
-    let settings = settings_view(&view, &visual);
+    let settings = settings_modal(&view, &visual);
     let error = settings
         .read_with(&visual, |s, _| s.error().map(str::to_owned))
         .expect("the refusal is shown");
@@ -2751,6 +3109,7 @@ async fn a_missing_remembered_entry_offers_settings_after_unlocking(cx: &mut Tes
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
 }
 
 #[gpui::test]
@@ -2767,6 +3126,7 @@ async fn an_app_without_a_configured_credential_store_offers_settings_after_unlo
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
 }
 
 #[gpui::test]
@@ -2857,9 +3217,7 @@ async fn a_directory_that_never_opted_in_never_consults_the_credential_store(
 }
 
 #[gpui::test]
-async fn the_settings_view_offers_forget_this_device_only_when_one_is_remembered(
-    cx: &mut TestAppContext,
-) {
+async fn settings_offers_forget_this_device_only_when_one_is_remembered(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let store = in_memory_store();
     let (_window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
@@ -2867,12 +3225,12 @@ async fn the_settings_view_offers_forget_this_device_only_when_one_is_remembered
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
-    open_settings(&mut visual);
+    open_settings_at(&mut visual, Section::DataSecurity);
     assert_eq!(rendered(&mut visual, FORGET_DEVICE_SELECTOR), None);
 }
 
 #[gpui::test]
-async fn forgetting_this_device_from_the_settings_view_makes_the_next_launch_ask_for_the_passkey(
+async fn forgetting_this_device_in_settings_makes_the_next_launch_ask_for_the_passkey(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -2880,7 +3238,7 @@ async fn forgetting_this_device_from_the_settings_view_makes_the_next_launch_ask
     let (window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
     wait_until(&mut visual, |visual| is_idle(&view, visual));
     unlock_remembering(&view, &mut visual);
-    open_settings(&mut visual);
+    open_settings_at(&mut visual, Section::DataSecurity);
     assert!(rendered(&mut visual, FORGET_DEVICE_SELECTOR).is_some());
 
     click(&mut visual, FORGET_DEVICE_SELECTOR);
@@ -2964,6 +3322,61 @@ async fn forgetting_when_the_setting_cannot_be_updated_says_the_entry_is_gone_bu
             "setting was not updated",
         ],
     );
+}
+
+#[gpui::test]
+async fn change_passkey_in_settings_opens_its_dialog_over_settings_and_escape_closes_only_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    click(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
+    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_some()));
+
+    keys(&mut visual, "escape");
+    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
+    assert!(settings_has_focus(&view, &mut visual));
+}
+
+#[gpui::test]
+async fn an_unencrypted_directory_locks_change_passkey_with_the_reason(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    let reason =
+        settings_modal(&view, &visual).read_with(&visual, |s, _| s.locked_reason(Row::Passkey));
+    assert_eq!(
+        reason.as_deref(),
+        Some("This data directory is not encrypted, so there is no passkey to change.")
+    );
+    click(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
+    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+}
+
+#[gpui::test]
+async fn a_remembered_device_toast_replaces_an_open_library_with_settings(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) =
+        open_visual_app_with_config(cx, remembering_config(), encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    submit(&mut visual, "/library");
+    assert!(rendered(&mut visual, LIBRARY_SELECTOR).is_some());
+
+    click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+
+    assert_eq!(rendered(&mut visual, LIBRARY_SELECTOR), None);
+    assert!(view.read_with(&visual, |view, _| view.library().is_none()));
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
+    keys(&mut visual, "escape");
+    assert!(!dialog_open(&mut visual));
+    submit(&mut visual, "/library");
+    assert!(rendered(&mut visual, LIBRARY_SELECTOR).is_some());
 }
 
 #[gpui::test]
@@ -3536,8 +3949,8 @@ async fn a_bearer_token_set_in_settings_is_sent_with_the_next_chat_request(
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
     assert!(chat_value(&view, &visual, |chat, _| chat.can_retry()));
 
-    open_settings(&mut visual);
-    click(&mut visual, auth_mode_selector(AuthKind::Bearer));
+    open_settings_at(&mut visual, Section::Connection);
+    choose_auth(&mut visual, AuthKind::Bearer);
     type_into(&mut visual, Field::BearerToken.selector(), BEARER_TOKEN);
     click(&mut visual, CLOSE_SELECTOR);
     click(&mut visual, RETRY_SELECTOR);
@@ -6328,7 +6741,7 @@ async fn slash_config_opens_the_settings(cx: &mut TestAppContext) {
     submit(&mut visual, "/config");
 
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
-    assert!(view.read_with(&visual, |view, _| view.settings_view().is_some()));
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_some()));
 }
 
 #[gpui::test]

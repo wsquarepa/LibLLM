@@ -93,6 +93,8 @@ pub struct Sidebar {
     pending_delete: Option<SessionSummary>,
     error: Option<SharedString>,
     focus_handle: FocusHandle,
+    /// Held so that closing Settings can return the focus to the button that opens it.
+    settings_button_focus: FocusHandle,
     row_focus: HashMap<String, FocusHandle>,
     scroll: ScrollHandle,
     update: Option<UpdateOffer>,
@@ -117,10 +119,16 @@ impl Sidebar {
             pending_delete: None,
             error: None,
             focus_handle: cx.focus_handle(),
+            settings_button_focus: cx.focus_handle().tab_stop(true),
             row_focus: HashMap::new(),
             scroll: ScrollHandle::new(),
             update: None,
         }
+    }
+
+    /// The focus of the button that opens Settings.
+    pub fn settings_button_focus(&self) -> &FocusHandle {
+        &self.settings_button_focus
     }
 
     pub fn sessions(&self) -> &[SessionSummary] {
@@ -536,6 +544,7 @@ impl Sidebar {
             .child(
                 Button::new("open-settings")
                     .debug_selector(|| SETTINGS_BUTTON_SELECTOR.to_owned())
+                    .track_focus(&self.settings_button_focus)
                     .flex_1()
                     .icon(IconName::Settings)
                     .label("Settings")

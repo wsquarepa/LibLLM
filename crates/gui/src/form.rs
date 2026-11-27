@@ -1,4 +1,4 @@
-//! Building blocks shared by the settings view and the inspector's sampling form: a text input
+//! Building blocks shared by Settings and the inspector's sampling form: a text input
 //! that commits on Enter or blur, and a labelled row that says why a value is read-only.
 
 use gpui::{

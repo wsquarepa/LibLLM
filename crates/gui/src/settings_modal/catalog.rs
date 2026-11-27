@@ -1,0 +1,260 @@
+//! What Settings offers: its sections, the rows each one holds and which rows a search keeps.
+
+use adamantine_app::presets::PresetKind;
+use adamantine_core::config::AuthKind;
+
+use super::field::Field;
+
+/// A section of Settings, listed in the rail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    General,
+    Connection,
+    Generation,
+    DataSecurity,
+    About,
+}
+
+impl Section {
+    /// Every section, in the rail's order.
+    pub const ALL: [Section; 5] = [
+        Section::General,
+        Section::Connection,
+        Section::Generation,
+        Section::DataSecurity,
+        Section::About,
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Section::General => "General",
+            Section::Connection => "Connection",
+            Section::Generation => "Generation",
+            Section::DataSecurity => "Data & security",
+            Section::About => "About",
+        }
+    }
+
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Section::General => "general",
+            Section::Connection => "connection",
+            Section::Generation => "generation",
+            Section::DataSecurity => "data-security",
+            Section::About => "about",
+        }
+    }
+}
+
+/// One setting, or one action, as a line of a section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    Theme,
+    ApiUrl,
+    Authentication,
+    AuthField(Field),
+    TlsSkipVerify,
+    TestConnection,
+    DefaultPreset(PresetKind),
+    Passkey,
+    RememberedDevice,
+    Version,
+    UpdateChannel,
+}
+
+impl Row {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Row::Theme => "Theme",
+            Row::ApiUrl => Field::ApiUrl.label(),
+            Row::Authentication => "Authentication",
+            Row::AuthField(field) => field.label(),
+            Row::TlsSkipVerify => "Skip TLS certificate verification",
+            Row::TestConnection => "Test connection",
+            Row::DefaultPreset(PresetKind::Instruct) => "Instruct preset",
+            Row::DefaultPreset(PresetKind::Context) => "Context preset",
+            Row::DefaultPreset(PresetKind::Reasoning) => "Reasoning preset",
+            Row::Passkey => "Passkey",
+            Row::RememberedDevice => "Remembered device",
+            Row::Version => "Version",
+            Row::UpdateChannel => "Update channel",
+        }
+    }
+
+    /// What a search matches besides the title.
+    fn keywords(self) -> &'static str {
+        match self {
+            // "Password" or "Token" alone does not say what it belongs to.
+            Row::AuthField(_) => Row::Authentication.title(),
+            Row::RememberedDevice => "Forget this device",
+            _ => "",
+        }
+    }
+
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Row::Theme => "theme",
+            Row::ApiUrl => "api-url",
+            Row::Authentication => "authentication",
+            Row::AuthField(field) => field.selector(),
+            Row::TlsSkipVerify => "tls",
+            Row::TestConnection => "test-connection",
+            Row::DefaultPreset(PresetKind::Instruct) => "instruct-preset",
+            Row::DefaultPreset(PresetKind::Context) => "context-preset",
+            Row::DefaultPreset(PresetKind::Reasoning) => "reasoning-preset",
+            Row::Passkey => "passkey",
+            Row::RememberedDevice => "remembered-device",
+            Row::Version => "version",
+            Row::UpdateChannel => "update-channel",
+        }
+    }
+
+    fn matches(self, lowercase_query: &str) -> bool {
+        [self.title(), self.keywords()]
+            .iter()
+            .any(|text| text.to_lowercase().contains(lowercase_query))
+    }
+}
+
+/// What decides which of the conditional rows exist.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Conditions {
+    pub(super) auth: AuthKind,
+    pub(super) device_remembered: bool,
+}
+
+/// The rows of `section`, top to bottom.
+pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row> {
+    match section {
+        Section::General => vec![Row::Theme],
+        Section::Connection => {
+            let fields = Field::AUTH
+                .into_iter()
+                .filter(|field| field.belongs_to(conditions.auth))
+                .map(Row::AuthField);
+            [Row::ApiUrl, Row::Authentication]
+                .into_iter()
+                .chain(fields)
+                .chain([Row::TlsSkipVerify, Row::TestConnection])
+                .collect()
+        }
+        Section::Generation => [
+            PresetKind::Instruct,
+            PresetKind::Context,
+            PresetKind::Reasoning,
+        ]
+        .map(Row::DefaultPreset)
+        .to_vec(),
+        Section::DataSecurity => std::iter::once(Row::Passkey)
+            .chain(
+                conditions
+                    .device_remembered
+                    .then_some(Row::RememberedDevice),
+            )
+            .collect(),
+        Section::About => vec![Row::Version, Row::UpdateChannel],
+    }
+}
+
+/// The rows `query` keeps, by section in the rail's order. A section that keeps none is left out.
+pub(super) fn matching_rows(query: &str, conditions: Conditions) -> Vec<(Section, Vec<Row>)> {
+    let query = query.to_lowercase();
+    Section::ALL
+        .into_iter()
+        .map(|section| {
+            let mut rows = section_rows(section, conditions);
+            rows.retain(|row| row.matches(&query));
+            (section, rows)
+        })
+        .filter(|(_, rows)| !rows.is_empty())
+        .collect()
+}
+
+/// The section to select while `matches` is on screen: the one already selected if it has a
+/// match, else the first that has one.
+pub(super) fn selection_for(selected: Section, matches: &[(Section, Vec<Row>)]) -> Section {
+    if matches.iter().any(|(section, _)| *section == selected) {
+        selected
+    } else {
+        matches.first().map_or(selected, |(section, _)| *section)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use adamantine_core::config::AuthKind;
+
+    use super::{Conditions, Field, Row, Section, matching_rows, section_rows, selection_for};
+
+    const NOTHING: Conditions = Conditions {
+        auth: AuthKind::None,
+        device_remembered: false,
+    };
+
+    #[test]
+    fn only_the_fields_of_the_chosen_authentication_have_rows() {
+        let basic = Conditions {
+            auth: AuthKind::Basic,
+            ..NOTHING
+        };
+
+        assert_eq!(
+            section_rows(Section::Connection, basic),
+            [
+                Row::ApiUrl,
+                Row::Authentication,
+                Row::AuthField(Field::BasicUsername),
+                Row::AuthField(Field::BasicPassword),
+                Row::TlsSkipVerify,
+                Row::TestConnection,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_remembered_device_adds_its_row() {
+        let remembered = Conditions {
+            device_remembered: true,
+            ..NOTHING
+        };
+
+        assert_eq!(section_rows(Section::DataSecurity, NOTHING), [Row::Passkey]);
+        assert_eq!(
+            section_rows(Section::DataSecurity, remembered),
+            [Row::Passkey, Row::RememberedDevice]
+        );
+    }
+
+    #[test]
+    fn a_search_ignores_case_and_finds_authentication_fields_by_what_they_belong_to() {
+        let bearer = Conditions {
+            auth: AuthKind::Bearer,
+            ..NOTHING
+        };
+
+        assert_eq!(
+            matching_rows("AUTHENTICATION", bearer),
+            [(
+                Section::Connection,
+                vec![Row::Authentication, Row::AuthField(Field::BearerToken)]
+            )]
+        );
+    }
+
+    #[test]
+    fn a_search_does_not_match_section_names() {
+        assert_eq!(matching_rows("general", NOTHING), []);
+    }
+
+    #[test]
+    fn the_selection_moves_only_when_the_selected_section_has_no_match() {
+        let matches = matching_rows("ver", NOTHING);
+
+        assert_eq!(selection_for(Section::About, &matches), Section::About);
+        assert_eq!(
+            selection_for(Section::General, &matches),
+            Section::Connection
+        );
+        assert_eq!(selection_for(Section::General, &[]), Section::General);
+    }
+}

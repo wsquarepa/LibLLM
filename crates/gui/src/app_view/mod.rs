@@ -43,7 +43,7 @@ use gpui_component::input::Escape;
 use gpui_component::resizable::{
     ResizablePanelEvent, ResizableState, h_resizable, resizable_panel,
 };
-use gpui_component::{ActiveTheme as _, v_flex};
+use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 use tokio::sync::mpsc;
 
 use self::closing::CloseBackup;
@@ -52,6 +52,7 @@ pub use self::feedback::{
     REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text,
 };
 pub use self::remembered_device::set_credential_store;
+use self::settings::ReturnFocus;
 pub use self::unlock::set_askpass_program;
 use crate::chat_view::{ChatMessage, ChatView, ChatViewEvent, ShownSession, visible_messages};
 use crate::inspector::SamplingEvent;
@@ -66,7 +67,7 @@ use crate::portrait::PortraitCache;
 use crate::role_chips::{ChipKind, Chosen, RoleChips, RoleEvent, RolePictures};
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::Settings;
-use crate::settings_view::SettingsView;
+use crate::settings_modal::{Section, SettingsModal};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::slash_commands::{self, Action};
 use crate::{theme, tokio_bridge};
@@ -244,7 +245,7 @@ pub struct AppView {
     client: Option<ApiClient>,
     /// The counter the server's tokenizer probe chose, once it has answered.
     token_counter: Option<TokenCounter>,
-    settings_view: Option<Entity<SettingsView>>,
+    settings_modal: Option<Entity<SettingsModal>>,
     passkey_dialog: Option<Entity<PasskeyDialog>>,
     palette: Option<Entity<CommandState>>,
     remembered_device_problem: Option<String>,
@@ -358,7 +359,7 @@ impl AppView {
             effective: None,
             client: None,
             token_counter: None,
-            settings_view: None,
+            settings_modal: None,
             passkey_dialog: None,
             palette: None,
             remembered_device_problem: None,
@@ -482,8 +483,18 @@ impl AppView {
         }
     }
 
+    /// Closes every dialog and forgets what was shown in them, which closing them one at a time
+    /// would do through their close callbacks.
+    fn close_every_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.close_all_dialogs(cx);
+        self.library = None;
+        self._library_subscription = None;
+        self.passkey_dialog = None;
+        self._passkey_subscription = None;
+        self.palette = None;
+    }
+
     /// Runs a slash command, whether it was typed in the composer or picked from the palette.
-    /// The settings view is closed first so that what the command does is on screen.
     pub fn run_command(
         &mut self,
         command: &'static CommandInfo,
@@ -494,9 +505,6 @@ impl AppView {
             return;
         }
         let action = slash_commands::action_for(command);
-        if action != Some(Action::Config) && self.settings_view.is_some() {
-            self.close_settings(window, cx);
-        }
         match action {
             Some(Action::NewChat) => self.create_session(None, cx),
             Some(Action::Retry) => self.chat.update(cx, |chat, cx| chat.retry_last(window, cx)),
@@ -515,7 +523,9 @@ impl AppView {
                 });
             }
             Some(Action::Library) => self.open_library(window, cx),
-            Some(Action::Config) => self.open_settings(window, cx),
+            Some(Action::Config) => {
+                self.open_settings(Section::General, ReturnFocus::Current, window, cx);
+            }
             Some(Action::Passkey) => self.open_passkey_dialog(window, cx),
             Some(Action::Quit) => {
                 if self.close_requested(true, window, cx) {
@@ -587,7 +597,9 @@ impl AppView {
         match event {
             SidebarEvent::NewChat => self.create_session(None, cx),
             SidebarEvent::NewChatWith(character) => self.create_session(Some(&character), cx),
-            SidebarEvent::OpenSettings => self.open_settings(window, cx),
+            SidebarEvent::OpenSettings => {
+                self.open_settings(Section::General, ReturnFocus::Gear, window, cx);
+            }
             SidebarEvent::DismissUpdate(version) => {
                 self.settings.edit_window(|settings| {
                     settings.dismissed_release = Some(version);
@@ -878,7 +890,7 @@ impl AppView {
     }
 
     fn focus_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.screen, Screen::Main) || self.settings_view.is_some() {
+        if !matches!(self.screen, Screen::Main) {
             return;
         }
         let focus = match pane {
@@ -1024,10 +1036,7 @@ impl Render for AppView {
             Screen::FirstRun(screen) => screen.clone().into_any_element(),
             Screen::Unlock(screen) => screen.clone().into_any_element(),
             Screen::Error(screen) => screen.clone().into_any_element(),
-            Screen::Main => match &self.settings_view {
-                Some(settings) => settings.clone().into_any_element(),
-                None => self.render_layout(),
-            },
+            Screen::Main => self.render_layout(),
         };
         let root_focus = self.focus_handle.clone();
         let ring = cx.theme().ring;
@@ -1071,7 +1080,7 @@ impl Render for AppView {
             .on_action(cx.listener(|view, _: &ToggleSidebar, _, cx| view.toggle_sidebar(cx)))
             .on_action(cx.listener(|view, _: &ToggleInspector, _, cx| view.toggle_inspector(cx)))
             .on_action(cx.listener(|view, _: &OpenSettings, window, cx| {
-                view.open_settings(window, cx);
+                view.open_settings(Section::General, ReturnFocus::Gear, window, cx);
             }))
             .on_action(cx.listener(|view, _: &OpenPalette, window, cx| {
                 view.open_palette(window, cx);

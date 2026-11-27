@@ -10,10 +10,11 @@ use crate::app_view::{
 use crate::library::{
     CloseDetail, CursorDown, CursorLeft, CursorRight, CursorUp, FocusFilter, OpenCard,
 };
-use crate::settings_view::CloseSettings;
+use crate::settings_modal::FocusSearch;
 
 pub(crate) const APP_CONTEXT: &str = "AppView";
-pub(crate) const SETTINGS_CONTEXT: &str = "SettingsView";
+pub(crate) const SETTINGS_CONTEXT: &str = "Settings";
+pub(crate) const SETTINGS_RAIL_CONTEXT: &str = "SettingsRail";
 pub(crate) const MESSAGES_CONTEXT: &str = "ChatMessages";
 pub(crate) const SIDEBAR_CONTEXT: &str = "Sidebar";
 pub(crate) const SESSION_ROW_CONTEXT: &str = "SessionRow";
@@ -61,7 +62,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(OPEN_SETTINGS_KEYS, OpenSettings, Some(APP_CONTEXT)),
         KeyBinding::new(OPEN_PALETTE_KEYS, OpenPalette, Some(APP_CONTEXT)),
         KeyBinding::new("escape", Escape, Some(APP_CONTEXT)),
-        KeyBinding::new("escape", CloseSettings, Some(SETTINGS_CONTEXT)),
         KeyBinding::new("up", PreviousItem, Some(MESSAGES_CONTEXT)),
         KeyBinding::new("down", NextItem, Some(MESSAGES_CONTEXT)),
         KeyBinding::new("up", PreviousItem, Some(SIDEBAR_CONTEXT)),
@@ -82,6 +82,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", CursorDown, Some(LIBRARY_GRID_CONTEXT)),
         KeyBinding::new("enter", OpenCard, Some(LIBRARY_GRID_CONTEXT)),
         KeyBinding::new("escape", CloseDetail, Some(LIBRARY_DETAIL_VIEW_CONTEXT)),
+        KeyBinding::new(FILTER_KEYS, FocusSearch, Some(SETTINGS_CONTEXT)),
+        // As in the Library, Enter belongs to the focused control and confirms nothing.
+        KeyBinding::new("enter", NoAction, Some(SETTINGS_CONTEXT)),
+        KeyBinding::new("up", PreviousItem, Some(SETTINGS_RAIL_CONTEXT)),
+        KeyBinding::new("down", NextItem, Some(SETTINGS_RAIL_CONTEXT)),
     ]);
 }
 

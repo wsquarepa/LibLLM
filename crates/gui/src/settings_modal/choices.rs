@@ -1,0 +1,86 @@
+//! The selects of Settings: a fixed list of titled values with one chosen.
+
+use gpui::{
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Styled as _, Subscription, Window, div,
+};
+use gpui_component::searchable_list::SearchableListItem;
+use gpui_component::select::{SelectEvent, SelectState};
+
+/// One option of a select. Its row in the open list carries `selector` so headless tests can
+/// pick it.
+#[derive(Clone)]
+pub(super) struct Choice<V> {
+    value: V,
+    title: SharedString,
+    selector: SharedString,
+}
+
+impl<V> Choice<V> {
+    pub(super) fn new(
+        value: V,
+        title: impl Into<SharedString>,
+        selector: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            value,
+            title: title.into(),
+            selector: selector.into(),
+        }
+    }
+}
+
+impl<V: Clone + PartialEq + 'static> SearchableListItem for Choice<V> {
+    type Value = V;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &V {
+        &self.value
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let selector = self.selector.to_string();
+        div()
+            .w_full()
+            .debug_selector(move || selector)
+            .child(self.title.clone())
+    }
+}
+
+pub(super) type ChoiceSelect<V> = Entity<SelectState<Vec<Choice<V>>>>;
+
+/// A select over `choices` that reports each value the user confirms to `on_chosen`.
+pub(super) fn choice_select<T: 'static, V: Clone + PartialEq + 'static>(
+    choices: Vec<Choice<V>>,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    on_chosen: impl Fn(&mut T, V, &mut Window, &mut Context<T>) + 'static,
+) -> (ChoiceSelect<V>, Subscription) {
+    let select = cx.new(|cx| SelectState::new(choices, None, window, cx));
+    let subscription = cx.subscribe_in(
+        &select,
+        window,
+        move |view, _, event: &SelectEvent<Vec<Choice<V>>>, window, cx| {
+            let SelectEvent::Confirm(value) = event;
+            if let Some(value) = value {
+                on_chosen(view, value.clone(), window, cx);
+            }
+        },
+    );
+    (select, subscription)
+}
+
+/// Shows `value` as the chosen one, without reporting it as the user's choice.
+pub(super) fn show_choice<V: Clone + PartialEq + 'static>(
+    select: &ChoiceSelect<V>,
+    value: &V,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    select.update(cx, |select, cx| {
+        select.set_selected_value(value, window, cx)
+    });
+}

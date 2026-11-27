@@ -7,6 +7,8 @@ use gpui_component::notification::Notification;
 use gpui_component::{Theme, WindowExt as _};
 
 use super::AppView;
+use super::settings::ReturnFocus;
+use crate::settings_modal::Section;
 
 pub const FEEDBACK_DETAILS_SELECTOR: &str = "feedback-details";
 pub const FEEDBACK_REPORT_SELECTOR: &str = "feedback-report";
@@ -104,8 +106,10 @@ pub(super) fn remembered_device_problem(
             .debug_selector(|| REMEMBERED_DEVICE_SETTINGS_SELECTOR.to_owned())
             .label("Open Settings")
             .on_click(move |_, window, cx| {
-                view.update(cx, |view, cx| view.open_settings(window, cx))
-                    .ok();
+                view.update(cx, |view, cx| {
+                    view.open_settings(Section::DataSecurity, ReturnFocus::Gear, window, cx);
+                })
+                .ok();
             })
     });
     window.push_notification(notification, cx);

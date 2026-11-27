@@ -1,17 +1,31 @@
+use adamantine_app::presets::PresetLibrary;
 use adamantine_app::probes::{self, ConnectionReport};
 use adamantine_app::settings::{self, SettingChange};
-use adamantine_core::config::ThemeMode;
+use adamantine_core::config::{Config, ThemeMode};
 use adamantine_protocol::client::ApiClient;
-use gpui::{AppContext as _, Context, Entity, Focusable as _, Window};
+use gpui::{AppContext as _, Context, Entity, Window, prelude::*, px};
+use gpui_component::WindowExt as _;
+use gpui_component::dialog::DialogEntrance;
 
+use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::{AppView, Screen};
 use crate::inspector::SamplingEvent;
-use crate::settings_view::{SettingsEvent, SettingsView};
+use crate::settings_modal::{About, DIALOG_WIDTH, Section, SettingsEvent, SettingsModal};
 use crate::{theme, tokio_bridge};
 
+/// Where the focus goes when Settings closes.
+#[derive(Clone, Copy)]
+pub(super) enum ReturnFocus {
+    /// The sidebar's Settings button, or what is focused now while the sidebar is collapsed.
+    Gear,
+    /// What is focused now.
+    Current,
+}
+
 impl AppView {
-    pub fn settings_view(&self) -> Option<&Entity<SettingsView>> {
-        self.settings_view.as_ref()
+    /// Settings, while it is open.
+    pub fn settings_modal(&self) -> Option<&Entity<SettingsModal>> {
+        self.settings_modal.as_ref()
     }
 
     /// A request client built from the current effective settings; replaced whenever a setting
@@ -39,17 +53,19 @@ impl AppView {
     }
 
     /// Re-reads `config.toml`, rebuilds the request client from the effective settings and shows
-    /// them in the settings view and the inspector. A file that no longer parses keeps the
-    /// previous settings and says why.
+    /// them in Settings and the inspector. A file that no longer parses keeps the previous
+    /// settings and says why.
     pub(super) fn refresh_effective_settings(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match settings::load_effective_settings(&self.environment, &self.flags) {
-            Ok(effective) => {
+        match adamantine_config::load() {
+            Ok(file) => {
+                let effective = settings::effective_settings(&file, &self.environment, &self.flags);
                 self.client = Some(effective.connection().build_client());
                 self.effective = Some(effective);
+                self.adopt_preset_choices(file, cx);
                 self.connect_chat(cx);
                 self.publish_settings(window, cx);
             }
@@ -64,20 +80,66 @@ impl AppView {
         }
     }
 
+    /// Takes from `file` the default presets Settings can change, which shape the next prompt
+    /// and how replies are shown.
+    fn adopt_preset_choices(&mut self, file: Config, cx: &mut Context<Self>) {
+        let reasoning_changed = self.chat_config.reasoning_preset != file.reasoning_preset;
+        self.chat_config.instruct_preset = file.instruct_preset;
+        self.chat_config.template_preset = file.template_preset;
+        self.chat_config.reasoning_preset = file.reasoning_preset;
+        if reasoning_changed {
+            self.load_display(cx);
+        }
+    }
+
     fn publish_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(effective) = self.effective.clone() else {
             return;
         };
         self.publish_sampling(window, cx);
-        if let Some(view) = self.settings_view.clone() {
-            let mode = self.settings.theme_mode();
-            view.update(cx, |view, cx| view.show(effective, mode, window, cx));
+        let Some(modal) = self.settings_modal.clone() else {
+            return;
+        };
+        let mode = self.settings.theme_mode();
+        modal.update(cx, |modal, cx| modal.show(effective, mode, window, cx));
+        self.publish_presets(&modal, window, cx);
+        self.publish_security(cx);
+    }
+
+    fn publish_presets(
+        &self,
+        modal: &Entity<SettingsModal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(db) = self.database() else {
+            return;
+        };
+        let library = PresetLibrary::load(db);
+        modal.update(cx, |modal, cx| match library {
+            Ok(library) => modal.show_presets(&library, &self.chat_config, window, cx),
+            Err(error) => {
+                tracing::error!(error = %error, "app_view.settings_presets");
+                modal.fail(error.to_string(), cx);
+            }
+        });
+    }
+
+    /// Shows the open Settings whether there is a passkey to change and a device to forget.
+    pub(super) fn publish_security(&mut self, cx: &mut Context<Self>) {
+        let remembered = self.remember_device;
+        let passkey_locked = self.session.keys.is_none().then_some(NOT_ENCRYPTED_NOTE);
+        if let Some(modal) = &self.settings_modal {
+            modal.update(cx, |modal, cx| {
+                modal.show_security(remembered, passkey_locked, cx);
+            });
         }
+        cx.notify();
     }
 
     fn show_settings_error(&mut self, message: String, cx: &mut Context<Self>) {
-        match &self.settings_view {
-            Some(view) => view.update(cx, |view, cx| view.fail(message, cx)),
+        match &self.settings_modal {
+            Some(modal) => modal.update(cx, |modal, cx| modal.fail(message, cx)),
             None => self
                 .sidebar
                 .update(cx, |sidebar, cx| sidebar.fail(message, cx)),
@@ -106,8 +168,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let outcome = settings::write_settings(&self.environment, &self.flags, &[change]);
-        if let Some(view) = &self.settings_view {
-            view.update(cx, |view, cx| view.clear_error(cx));
+        if let Some(modal) = &self.settings_modal {
+            modal.update(cx, |modal, cx| modal.clear_error(cx));
         }
         self.refresh_effective_settings(window, cx);
         if let Err(error) = outcome {
@@ -136,8 +198,25 @@ impl AppView {
         }
     }
 
-    pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.screen, Screen::Main) || self.settings_view.is_some() {
+    /// Opens Settings at `section` over the main screen, replacing any other dialog. While it
+    /// is open already, only the section changes.
+    pub(super) fn open_settings(
+        &mut self,
+        section: Section,
+        return_focus: ReturnFocus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.screen, Screen::Main) {
+            return;
+        }
+        if let Some(modal) = &self.settings_modal {
+            modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
+            return;
+        }
+        // A passkey change in flight has to finish in the dialog that started it.
+        let changing_passkey = self.passkey_dialog.as_ref();
+        if changing_passkey.is_some_and(|form| form.read(cx).is_busy()) {
             return;
         }
         if self.effective.is_none() {
@@ -146,27 +225,64 @@ impl AppView {
         if self.effective.is_none() {
             return;
         }
-        let view = cx.new(|cx| SettingsView::new(window, cx));
+        if window.has_active_dialog(cx) {
+            self.close_every_dialog(window, cx);
+        }
+        if matches!(return_focus, ReturnFocus::Gear) && !self.sidebar_collapsed() {
+            // The dialog hands the focus back to whatever holds it as it opens.
+            let gear = self.sidebar.read(cx).settings_button_focus().clone();
+            window.focus(&gear, cx);
+        }
+
+        let about = About {
+            version: self.update_check.version.clone(),
+            channel: self.update_check.channel.clone(),
+        };
+        let modal = cx.new(|cx| SettingsModal::new(about, window, cx));
         self._settings_subscription = Some(cx.subscribe_in(
-            &view,
+            &modal,
             window,
             |app, _, event: &SettingsEvent, window, cx| {
                 app.settings_event(event.clone(), window, cx);
             },
         ));
-        let focus = view.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
-        let remembered = self.remember_device;
-        view.update(cx, |view, cx| view.set_device_remembered(remembered, cx));
-        self.settings_view = Some(view);
+        let content = modal.clone();
+        let this = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let content = content.clone();
+            let closed = this.clone();
+            dialog
+                .w(DIALOG_WIDTH)
+                .p(px(0.))
+                .centered()
+                .entrance(DialogEntrance::None)
+                .overlay_closable(false)
+                .close_button(false)
+                // Enter activates the focused control and never closes Settings.
+                .on_ok(|_, _, _| false)
+                .content(move |body, _, _| body.child(content.clone()))
+                .on_close(move |_, window, cx| {
+                    closed
+                        .update(cx, |view, cx| view.settings_closed(window, cx))
+                        .ok();
+                })
+        });
+        window.focus(&modal.read(cx).search_focus(cx), cx);
+        modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
+        self.settings_modal = Some(modal);
         self.publish_settings(window, cx);
         cx.notify();
     }
 
-    pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_view = None;
+    /// Closing the dialog must not lose what was typed into a field and not yet committed.
+    fn settings_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modal) = self.settings_modal.take() else {
+            return;
+        };
         self._settings_subscription = None;
-        window.focus(&self.focus_handle, cx);
+        for change in modal.read(cx).uncommitted_changes(cx) {
+            self.apply_setting(change, window, cx);
+        }
         cx.notify();
     }
 
@@ -185,18 +301,18 @@ impl AppView {
                 self.publish_settings(window, cx);
             }
             SettingsEvent::TestConnection => self.test_connection(window, cx),
+            SettingsEvent::ChangePasskey => self.open_passkey_dialog(window, cx),
             SettingsEvent::ForgetThisDevice => self.forget_this_device(window, cx),
-            SettingsEvent::Close => self.close_settings(window, cx),
         }
     }
 
     /// Probes the backend with the saved settings on the tokio runtime and shows the report in
-    /// the settings view.
+    /// Settings.
     fn test_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(client), Some(view)) = (self.client.clone(), self.settings_view.clone()) else {
+        let (Some(client), Some(modal)) = (self.client.clone(), self.settings_modal.clone()) else {
             return;
         };
-        view.update(cx, |view, cx| view.begin_connection_test(cx));
+        modal.update(cx, |modal, cx| modal.begin_connection_test(cx));
         let url = format!("{}/models", client.base_url());
         let work = tokio_bridge::spawn(cx, async move { probes::test_connection(&client).await });
         cx.spawn_in(window, async move |_, cx| {
@@ -204,7 +320,7 @@ impl AppView {
                 url,
                 reason: error.to_string(),
             });
-            view.update(cx, |view, cx| view.finish_connection_test(report, cx));
+            modal.update(cx, |modal, cx| modal.finish_connection_test(report, cx));
         })
         .detach();
     }

@@ -20,7 +20,7 @@ pub mod portrait;
 pub mod role_chips;
 pub mod screens;
 pub mod settings;
-pub mod settings_view;
+pub mod settings_modal;
 pub mod sidebar;
 pub mod single_instance;
 pub mod slash_commands;

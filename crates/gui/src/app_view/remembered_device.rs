@@ -141,7 +141,7 @@ impl AppView {
                         feedback::failure("Could not forget this device", report, window, cx)
                     }
                 }
-                view.publish_device_remembered(cx);
+                view.publish_security(cx);
             })
             .ok();
         })
@@ -165,18 +165,7 @@ impl AppView {
                 cx,
             ),
         }
-        self.publish_device_remembered(cx);
-    }
-
-    /// Shows the open settings view whether there is still a device to forget.
-    pub(super) fn publish_device_remembered(&mut self, cx: &mut Context<Self>) {
-        let remembered = self.remember_device;
-        if let Some(settings) = &self.settings_view {
-            settings.update(cx, |settings, cx| {
-                settings.set_device_remembered(remembered, cx)
-            });
-        }
-        cx.notify();
+        self.publish_security(cx);
     }
 
     /// Turns the remembered device off once its entry is deleted, so the credential store is no

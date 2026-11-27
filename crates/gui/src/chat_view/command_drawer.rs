@@ -1,9 +1,12 @@
 //! The command drawer: a list of slash commands with its own query line, docked to the top of
-//! the composer. It never edits the draft.
+//! the composer. Running a command from it never edits the draft.
 //!
 //! The query is matched by [`commands::matching_commands`], as slash completion is, and the chosen
 //! command is reported like one typed in the composer. The drawer closes when a command is chosen,
 //! on Escape, and when the keyboard focus leaves it.
+//!
+//! A drawer that a typed slash opened also gives way to a second slash typed while its query is
+//! empty: both go to the composer, where `//` starts a message that begins with a slash.
 
 use adamantine_core::commands::{self, CommandInfo};
 use gpui::{
@@ -15,7 +18,7 @@ use gpui_component::command::{Command, CommandItem, CommandState};
 use gpui_component::input::Escape;
 use gpui_component::{ActiveTheme as _, h_flex};
 
-use super::{ChatView, ChatViewEvent};
+use super::{ChatView, ChatViewEvent, DRAWER_TRIGGER};
 use crate::theme;
 
 pub const COMMAND_DRAWER_SELECTOR: &str = "command-drawer";
@@ -32,6 +35,9 @@ pub fn drawer_row_selector(name: &str) -> String {
 /// The open drawer. Each opening gets a new one, so its query starts empty.
 pub(super) struct CommandDrawer {
     list: Entity<CommandState>,
+    opened_by_slash: bool,
+    /// Whether the query held no text after its last change.
+    query_was_empty: bool,
     /// Held by the drawer's root element, so it holds the focus while anything inside does.
     focus: FocusHandle,
     _focus_left: Subscription,
@@ -87,6 +93,8 @@ impl ChatView {
                 });
                 self.drawer = Some(CommandDrawer {
                     list: list.clone(),
+                    opened_by_slash: false,
+                    query_was_empty: true,
                     focus,
                     _focus_left: focus_left,
                 });
@@ -98,6 +106,33 @@ impl ChatView {
         self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
         list.update(cx, |list, cx| list.focus(window, cx));
         cx.notify();
+    }
+
+    /// [`ChatView::open_command_drawer`] for a slash typed into the empty composer, which a
+    /// second slash can undo.
+    pub(super) fn open_command_drawer_on_typed_slash(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_command_drawer(window, cx);
+        if let Some(drawer) = self.drawer.as_mut() {
+            drawer.opened_by_slash = true;
+        }
+    }
+
+    fn drawer_query_changed(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drawer) = self.drawer.as_mut() else {
+            return;
+        };
+        let was_empty = std::mem::replace(&mut drawer.query_was_empty, query.is_empty());
+        let second_slash = drawer.opened_by_slash && was_empty && query == DRAWER_TRIGGER;
+        // A refused message can come back to the composer while the drawer is open, and the
+        // slashes must not replace it.
+        if second_slash && self.composer.read(cx).value().is_empty() {
+            self.close_command_drawer(window, cx);
+            self.start_escaped_message(window, cx);
+        }
     }
 
     /// Closes the drawer and returns the focus to the composer.
@@ -127,12 +162,18 @@ impl ChatView {
         let commands = listed(&drawer.list, cx);
         let query_focused = drawer.list.focus_handle(cx).is_focused(window);
         let this = cx.weak_entity();
+        let queried = this.clone();
         let list = Command::new(&drawer.list)
             .map(|list| theme::focus_ring(list, query_focused, cx))
             .placeholder(QUERY_PLACEHOLDER)
             .max_h(LIST_MAX_HEIGHT)
             .filterable(false)
             .items(commands.iter().copied().map(row))
+            .on_query(move |query, window, cx| {
+                queried
+                    .update(cx, |view, cx| view.drawer_query_changed(query, window, cx))
+                    .ok();
+            })
             .on_confirm(move |index, window, cx| {
                 let Some(&command) = commands.get(index.row) else {
                     return;

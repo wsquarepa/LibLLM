@@ -123,6 +123,8 @@ pub fn branch_indicator_selector(index: usize) -> String {
 
 /// Typed into an empty composer, this opens the command drawer.
 const DRAWER_TRIGGER: &str = "/";
+/// A message that starts with this is sent with one slash rather than read as a command.
+const ESCAPED_SLASH: &str = "//";
 /// Typing pauses this long before the token estimate is requested, so a burst of keystrokes costs
 /// one tokenize request.
 const ESTIMATE_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -1170,9 +1172,18 @@ impl ChatView {
         if self.composer_was_empty && self.composer.read(cx).value() == DRAWER_TRIGGER {
             self.composer
                 .update(cx, |composer, cx| composer.set_value("", window, cx));
-            self.open_command_drawer(window, cx);
+            self.open_command_drawer_on_typed_slash(window, cx);
             return;
         }
+        self.draft_changed(cx);
+    }
+
+    /// Puts [`ESCAPED_SLASH`] in the empty composer with the caret after it.
+    fn start_escaped_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| {
+            composer.set_value(ESCAPED_SLASH, window, cx);
+            composer.set_cursor_position(Position::new(0, u32::MAX), window, cx);
+        });
         self.draft_changed(cx);
     }
 

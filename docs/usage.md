@@ -56,7 +56,9 @@ choosing a command. Window actions are commands too: `/sidebar`, `/composer`, `/
 
 A command name that is pasted into the composer, or typed in front of other text, gets
 suggestions there: they fill a partial name first, and Enter on a complete command runs it.
-To send a message that starts with a slash, paste it with two (`//`).
+To send a message that starts with a slash, begin it with two (`//`). In an empty composer the
+first opens the drawer, and the second, typed while the query is empty, closes it and puts both
+into the composer.
 Escape closes the command drawer, a suggestion list or an inline editor before stopping a reply.
 Text fields also support the platform's usual selection, clipboard and undo shortcuts.
 

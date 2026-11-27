@@ -7809,6 +7809,106 @@ async fn a_slash_typed_into_a_draft_does_not_open_the_drawer(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn typing_two_slashes_sends_a_message_that_starts_with_one(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+
+    type_message(&mut visual, "//");
+    assert!(!drawer_open(&view, &visual));
+    assert_eq!(rendered(&mut visual, COMMAND_DRAWER_SELECTOR), None);
+    assert!(composer_focused(&view, &mut visual));
+    assert_eq!(composer_text(&view, &visual), "//");
+
+    type_into_focus(&mut visual, "hello");
+    assert_eq!(
+        composer_text(&view, &visual),
+        "//hello",
+        "the caret is after the slashes"
+    );
+    press_enter(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(stored_messages(&id)[0], (Role::User, "/hello".to_owned()));
+    let prompts = completion_prompts(&runtime, &server);
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("/hello"), "{prompts:?}");
+    assert!(!prompts[0].contains("//hello"), "{prompts:?}");
+}
+
+#[gpui::test]
+async fn a_slash_typed_once_the_query_is_empty_again_hands_both_back(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    type_message(&mut visual, "/");
+
+    type_into_focus(&mut visual, "lib/");
+    assert!(drawer_open(&view, &visual), "the query is not empty");
+    assert_eq!(composer_text(&view, &visual), "");
+
+    visual.simulate_keystrokes("backspace backspace backspace backspace");
+    visual.run_until_parked();
+    type_into_focus(&mut visual, "/");
+
+    assert!(!drawer_open(&view, &visual));
+    assert_eq!(composer_text(&view, &visual), "//");
+}
+
+#[gpui::test]
+async fn a_slash_in_a_drawer_opened_by_the_shortcut_is_part_of_its_query(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    open_drawer_with_keys(&view, &mut visual);
+
+    type_into_focus(&mut visual, "/");
+
+    assert!(drawer_open(&view, &visual));
+    assert_eq!(composer_text(&view, &visual), "");
+    assert_eq!(drawer_commands(&view, &visual).len(), COMMANDS.len());
+}
+
+#[gpui::test]
+async fn a_second_slash_never_overwrites_a_message_returned_to_the_composer(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    type_message(&mut visual, "Keep me");
+    // The write lock holds the send back until the drawer is open, and the trigger then refuses
+    // the message, which returns it to the empty composer.
+    let blocker = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens");
+    blocker
+        .execute_batch(
+            "BEGIN IMMEDIATE;
+             CREATE TRIGGER refuse_messages BEFORE INSERT ON messages
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+        )
+        .expect("the database is locked");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    type_into_focus(&mut visual, "/");
+    assert!(drawer_open(&view, &visual));
+    blocker
+        .execute_batch("COMMIT")
+        .expect("the lock is released");
+    wait_until(&mut visual, |visual| {
+        composer_text(&view, visual) == "Keep me"
+    });
+
+    type_into_focus(&mut visual, "/");
+
+    assert_eq!(composer_text(&view, &visual), "Keep me");
+    assert!(drawer_open(&view, &visual));
+    assert_eq!(stored_messages(&id), Vec::new());
+}
+
+#[gpui::test]
 async fn slash_sidebar_from_the_drawer_toggles_the_sidebar(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);

@@ -322,6 +322,18 @@ impl Database {
         characters::update_character(&self.conn, slug, card)
     }
 
+    /// Replaces a character with its edited card at a new slug, carrying its picture over.
+    ///
+    /// Returns an error for an unknown source, an occupied destination, or a database failure.
+    pub fn rename_character(
+        &mut self,
+        slug: &str,
+        new_slug: &str,
+        card: &CharacterCard,
+    ) -> Result<()> {
+        characters::rename_character(&mut self.conn, slug, new_slug, card)
+    }
+
     pub fn delete_character(&self, slug: &str) -> Result<()> {
         characters::delete_character(&self.conn, slug)
     }

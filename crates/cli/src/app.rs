@@ -188,8 +188,8 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     if let Some(cli::Command::Edit { kind, name }) = &args.command {
-        let db = resolve_edit_db(&args, passkey)?;
-        return edit::handle_edit_command(kind, name, &db);
+        let mut db = resolve_edit_db(&args, passkey)?;
+        return edit::handle_edit_command(kind, name, &mut db);
     }
 
     let cfg = {

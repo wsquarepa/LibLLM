@@ -5,7 +5,7 @@ use adamantine_storage::db::Database;
 use anyhow::Result;
 use std::io::Write;
 
-pub fn handle_edit_command(kind: &str, name: &str, db: &Database) -> Result<()> {
+pub fn handle_edit_command(kind: &str, name: &str, db: &mut Database) -> Result<()> {
     let slug = character::slugify(name);
     let normalized_kind = match kind {
         "character" | "char" => "character",
@@ -84,15 +84,12 @@ pub fn handle_edit_command(kind: &str, name: &str, db: &Database) -> Result<()> 
             let card: character::CharacterCard = serde_json::from_str(&edited)
                 .map_err(|e| anyhow::anyhow!("Invalid character JSON: {e}"))?;
             let new_slug = character::slugify(&card.name);
-            if new_slug != slug {
-                db.delete_character(&slug)?;
-            }
-            let operation = if db.load_character(&new_slug).is_ok() {
-                db.update_character(&new_slug, &card)?;
+            let operation = if new_slug == slug {
+                db.update_character(&slug, &card)?;
                 "update"
             } else {
-                db.insert_character(&new_slug, &card)?;
-                "insert"
+                db.rename_character(&slug, &new_slug, &card)?;
+                "rename"
             };
             tracing::info!(
                 kind = "character",

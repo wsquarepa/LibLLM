@@ -87,6 +87,54 @@ fn parse_edit_subcommand() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn editing_a_character_name_preserves_the_picture_under_the_new_slug() {
+    let dir = common::temp_dir();
+    let db_path = dir.path().join("data.db");
+    let db = adamantine_storage::db::Database::open(&db_path, None).unwrap();
+    db.insert_character("ada", &common::simple_character("Ada", "A mathematician."))
+        .unwrap();
+    adamantine_app::characters::set_character_picture(
+        &db,
+        "ada",
+        include_bytes!("fixtures/ada-card.png"),
+    )
+    .unwrap();
+    let original = db.load_character_picture("ada").unwrap().unwrap();
+    drop(db);
+
+    let editor = dir.path().join("editor");
+    std::fs::write(
+        &editor,
+        "#!/bin/sh\nsed 's/\"Ada\"/\"Ada Lovelace\"/' \"$1\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let output = std::process::Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .args(["--no-encrypt", "edit", "character", "ada"])
+        .env("EDITOR", &editor)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let db = adamantine_storage::db::Database::open(&db_path, None).unwrap();
+    assert_eq!(
+        db.list_characters().unwrap(),
+        [("ada-lovelace".to_owned(), "Ada Lovelace".to_owned())]
+    );
+    assert_eq!(
+        db.load_character_picture("ada-lovelace").unwrap(),
+        Some(original)
+    );
+}
+
 #[test]
 fn parse_import_with_type() {
     let args = Args::try_parse_from(["admc", "import", "-t", "persona", "note.txt"]).unwrap();

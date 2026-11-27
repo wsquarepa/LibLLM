@@ -1,6 +1,6 @@
 //! Character card CRUD operations against the SQLite characters table.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::error::{DbError, Result};
 use adamantine_core::character::CharacterCard;
@@ -286,6 +286,33 @@ pub fn delete_character(conn: &Connection, slug: &str) -> Result<()> {
     })
 }
 
+pub fn rename_character(
+    conn: &mut Connection,
+    slug: &str,
+    new_slug: &str,
+    card: &CharacterCard,
+) -> Result<()> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|source| DbError::Query {
+            context: format!("failed to begin character rename from {slug} to {new_slug}"),
+            source,
+        })?;
+    let picture = load_picture(&tx, slug)?;
+    delete_character(&tx, slug)?;
+    insert_character(&tx, new_slug, card, picture.as_deref()).map_err(|source| match source {
+        DbError::Query { source, .. } => DbError::Query {
+            context: format!("failed to rename character from {slug} to {new_slug}"),
+            source,
+        },
+        other => other,
+    })?;
+    tx.commit().map_err(|source| DbError::Query {
+        context: format!("failed to commit character rename from {slug} to {new_slug}"),
+        source,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;
@@ -328,6 +355,25 @@ mod tests {
             alternate_greetings: vec!["Greetings!".to_owned(), "Welcome!".to_owned()],
             author_note: None,
         }
+    }
+
+    #[test]
+    fn renaming_to_an_occupied_slug_preserves_both_characters() {
+        let mut conn = setup_db();
+        let original = make_card();
+        let destination = CharacterCard {
+            name: "Other card".to_owned(),
+            ..CharacterCard::default()
+        };
+        insert_character(&conn, "aria", &original, None).unwrap();
+        insert_character(&conn, "other-card", &destination, None).unwrap();
+
+        assert!(rename_character(&mut conn, "aria", "other-card", &destination).is_err());
+        assert_eq!(load_character(&conn, "aria").unwrap().name, original.name);
+        assert_eq!(
+            load_character(&conn, "other-card").unwrap().name,
+            destination.name
+        );
     }
 
     #[test]

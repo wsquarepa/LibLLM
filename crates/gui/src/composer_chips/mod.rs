@@ -24,6 +24,7 @@ use gpui_component::{
 };
 use uuid::Uuid;
 
+pub(crate) use self::sampling::summary as sampling_summary;
 pub use self::sampling::{SamplingChoices, sampling_option_selector};
 use crate::portrait::portrait;
 

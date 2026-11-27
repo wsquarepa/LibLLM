@@ -7,6 +7,7 @@ pub mod app_view;
 pub mod chat_view;
 pub mod command_suggestions;
 pub mod composer_chips;
+pub mod confirm;
 pub mod form;
 pub mod keyboard;
 pub mod launch;

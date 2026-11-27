@@ -30,6 +30,12 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Complete a slash-command suggestion | Tab / Enter | Tab / Enter |
 | Stop a streaming reply | Escape | Escape |
 | Close suggestions, cancel an inline edit or rename, or close settings / a dialog / a menu | Escape | Escape |
+| Open the selected sampling preset in its editor (in a narrow window, show its details) | Enter | Enter |
+| New sampling preset, with the Library on Sampling presets | Ctrl+N | Cmd+N |
+| Duplicate the selected sampling preset | Ctrl+D | Cmd+D |
+| Rename or ask to delete the selected sampling preset | F2 / Delete | F2 / Forward Delete |
+| Open the selected sampling preset's menu | Shift+F10 / Menu | Shift+F10 |
+| Save a sampling preset draft | Ctrl+S | Cmd+S |
 
 With "Send with Enter" switched off in Settings, Shift+Enter sends from the composer and Enter
 inserts a newline there, and Shift+Enter takes Enter's part in slash-command suggestions. The
@@ -44,6 +50,19 @@ The palette can create a session: open it, type `/clear` (alias `/new`), then pr
 Slash-command suggestions fill a partial name first; Enter on a complete command runs it.
 Escape closes an active suggestion list or inline editor before stopping a reply.
 Text fields also support the platform's usual selection, clipboard and undo shortcuts.
+
+## Sampling Presets
+
+A sampling preset is a named set of sampling parameters. Each chat uses one, chosen with the
+Sampling preset chip under the composer or with `/preset`. A change applies from the next
+message, and new chats start on the built-in Default.
+
+Manage presets in the Library under **Sampling presets** (`/library`). Names are free text and
+no two presets share one. The editor has a slider and a number box for each parameter, and
+**Reset to defaults** puts the built-in values back without saving them. Leaving an editor with
+changes that are not saved asks whether to save, discard or keep editing, including when you
+close the window. Deleting a preset moves the chats that use it to Default, after a
+confirmation that says how many there are. Default cannot be deleted.
 
 ## One-Off Prompts
 

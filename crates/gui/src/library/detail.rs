@@ -63,6 +63,19 @@ impl Library {
         })
     }
 
+    /// The way out of the details shown as a view of their own.
+    pub(super) fn detail_back(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        div().debug_selector(|| BACK_SELECTOR.to_owned()).child(
+            Button::new("library-back")
+                .ghost()
+                .label("Back")
+                .track_focus(&self.back_focus)
+                .on_click(cx.listener(|library, _, window, cx| {
+                    library.close_detail_view(window, cx);
+                })),
+        )
+    }
+
     /// The detail panel, empty without a selection. As a view of its own it starts with Back.
     pub(super) fn detail(
         &self,
@@ -84,19 +97,7 @@ impl Library {
                     v_flex()
                         .items_start()
                         .gap_2()
-                        .when(own_view, |detail| {
-                            detail.child(
-                                div().debug_selector(|| BACK_SELECTOR.to_owned()).child(
-                                    Button::new("library-back")
-                                        .ghost()
-                                        .label("Back")
-                                        .track_focus(&self.back_focus)
-                                        .on_click(cx.listener(|library, _, window, cx| {
-                                            library.close_detail_view(window, cx);
-                                        })),
-                                ),
-                            )
-                        })
+                        .when(own_view, |detail| detail.child(self.detail_back(cx)))
                         .child(portrait(&entry.name, picture, PORTRAIT_WIDTH))
                         .child(
                             div()

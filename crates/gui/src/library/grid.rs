@@ -9,8 +9,9 @@ use gpui::{
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex, v_virtual_list};
 
 use super::{
-    CursorDown, CursorLeft, CursorRight, CursorUp, EMPTY_SELECTOR, GAP, Library, LibraryEvent,
-    OpenCard, PictureRequest, PictureTarget, card_label, card_selector, chat_count_label,
+    CardKind, CursorDown, CursorLeft, CursorRight, CursorUp, EMPTY_SELECTOR, GAP, Library,
+    LibraryEvent, OpenCard, PictureRequest, PictureTarget, card_label, card_selector,
+    chat_count_label,
 };
 use crate::keyboard::LIBRARY_GRID_CONTEXT;
 use crate::portrait::portrait;
@@ -80,8 +81,12 @@ impl Library {
     }
 
     /// Asks once for the pictures of the cards at `positions`.
-    fn request_pictures(&mut self, positions: Range<usize>, cx: &mut Context<Self>) {
-        let kind = self.kind;
+    fn request_pictures(
+        &mut self,
+        kind: CardKind,
+        positions: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
         let requests: Vec<PictureRequest> = positions
             .filter_map(|position| self.entry(position))
             .filter_map(|entry| {
@@ -104,7 +109,13 @@ impl Library {
         cx.emit(LibraryEvent::LoadPictures(requests));
     }
 
-    pub(super) fn grid(&self, width: Pixels, narrow: bool, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn grid(
+        &self,
+        cards: CardKind,
+        width: Pixels,
+        narrow: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let width = (width - RING * 2.).max(px(0.));
         let card_width = width.min(CARD_WIDTH);
         let columns = (((width + GAP) / (card_width + GAP)).floor() as usize).max(1);
@@ -138,7 +149,7 @@ impl Library {
                 library.open_card(library.cursor.unwrap_or(0), narrow, window, cx);
             }));
 
-        if let Some(status) = self.status() {
+        if let Some(status) = self.status(cards) {
             return grid.child(
                 div()
                     .debug_selector(|| EMPTY_SELECTOR.to_owned())
@@ -156,6 +167,7 @@ impl Library {
                 move |library, visible, _, cx| {
                     let count = library.filtered.len();
                     library.request_pictures(
+                        cards,
                         visible.start * columns..(visible.end * columns).min(count),
                         cx,
                     );
@@ -170,7 +182,7 @@ impl Library {
                                 .gap(GAP)
                                 .h(row_height)
                                 .children((start..end).filter_map(|position| {
-                                    library.card(position, card_width, narrow, cx)
+                                    library.card(cards, position, card_width, narrow, cx)
                                 }))
                         })
                         .collect()
@@ -181,11 +193,11 @@ impl Library {
     }
 
     /// The line the grid shows instead of cards.
-    fn status(&self) -> Option<SharedString> {
+    fn status(&self, cards: CardKind) -> Option<SharedString> {
         match &self.entries {
             None => Some("Loading the Library\u{2026}".into()),
             Some(Err(error)) => Some(format!("The Library could not be read: {error}").into()),
-            Some(Ok(_)) if self.entries().is_empty() => Some(self.kind.empty_label().into()),
+            Some(Ok(_)) if self.entries().is_empty() => Some(cards.empty_label().into()),
             Some(Ok(_)) if self.filtered.is_empty() => Some("No matches".into()),
             Some(Ok(_)) => None,
         }
@@ -193,6 +205,7 @@ impl Library {
 
     fn card(
         &self,
+        cards: CardKind,
         position: usize,
         width: Pixels,
         narrow: bool,
@@ -200,8 +213,8 @@ impl Library {
     ) -> Option<impl IntoElement + use<>> {
         let entry = self.entry(position)?;
         let selected = self.cursor == Some(position);
-        let selector = card_selector(self.kind, &entry.slug);
-        let picture = self.picture(self.kind, &entry.slug).cloned();
+        let selector = card_selector(cards.kind(), &entry.slug);
+        let picture = self.card_picture(cards, &entry.slug).cloned();
         Some(
             v_flex()
                 .id(SharedString::from(selector.clone()))

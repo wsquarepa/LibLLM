@@ -509,12 +509,7 @@ impl AppView {
                 self.open_settings(Section::General, ReturnFocus::Current, window, cx);
             }
             Some(Action::Passkey) => self.open_passkey_dialog(window, cx),
-            Some(Action::Quit) => {
-                if self.close_requested(true, window, cx) {
-                    window.remove_window();
-                    cx.quit();
-                }
-            }
+            Some(Action::Quit) => self.close_window(true, window, cx),
             None => {
                 let note = slash_commands::unavailable_note(command);
                 self.chat.update(cx, |chat, cx| chat.show_note(note, cx));

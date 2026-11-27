@@ -11,7 +11,9 @@ use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
 
 use super::{AppView, feedback};
-use crate::library::{DIALOG_WIDTH, Kind, Library, LibraryEvent, PictureRequest, PictureTarget};
+use crate::library::{
+    CardKind, DIALOG_WIDTH, Library, LibraryEvent, PictureRequest, PictureTarget,
+};
 use crate::tokio_bridge;
 
 /// Where a worker thread opens its own connection, with the key of an encrypted directory.
@@ -29,8 +31,8 @@ fn read_picture(
 ) -> Result<Option<Vec<u8>>, SessionStoreError> {
     let PictureRequest { target, key } = request;
     match target.kind {
-        Kind::Character => characters::character_picture_for_key(db, &target.slug, key),
-        Kind::Persona => characters::persona_picture_for_key(db, &target.slug, key),
+        CardKind::Character => characters::character_picture_for_key(db, &target.slug, key),
+        CardKind::Persona => characters::persona_picture_for_key(db, &target.slug, key),
     }
 }
 
@@ -39,11 +41,11 @@ fn read_stored(
     PictureTarget { kind, slug }: &PictureTarget,
 ) -> Result<StoredPicture, SessionStoreError> {
     let (key, png) = match kind {
-        Kind::Character => (
+        CardKind::Character => (
             characters::character_picture_key(db, slug)?,
             characters::character_picture(db, slug)?,
         ),
-        Kind::Persona => (
+        CardKind::Persona => (
             characters::persona_picture_key(db, slug)?,
             characters::persona_picture(db, slug)?,
         ),
@@ -67,8 +69,8 @@ fn replace_picture(
     let db = Database::open(&path, key.as_ref()).map_err(|error| failed(&error))?;
     let slug = &target.slug;
     match target.kind {
-        Kind::Character => characters::set_character_picture(&db, slug, &bytes),
-        Kind::Persona => characters::set_persona_picture(&db, slug, &bytes),
+        CardKind::Character => characters::set_character_picture(&db, slug, &bytes),
+        CardKind::Persona => characters::set_persona_picture(&db, slug, &bytes),
     }
     .map_err(|error| {
         // The text shown leaves out the detected format and the decoder's own error.
@@ -89,6 +91,15 @@ impl AppView {
     /// The Library, while it is open.
     pub fn library(&self) -> Option<&Entity<Library>> {
         self.library.as_ref()
+    }
+
+    /// Closes the Library at its own request. Closing the dialog this way runs none of its
+    /// close handlers, so the view is let go here.
+    fn close_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library.take().is_some() {
+            self._library_subscription = None;
+            window.close_dialog(cx);
+        }
     }
 
     fn database_location(&self) -> Option<DatabaseLocation> {
@@ -121,13 +132,20 @@ impl AppView {
                 LibraryEvent::ChangePicture(target) => {
                     view.change_picture(target.clone(), window, cx).detach();
                 }
+                LibraryEvent::SamplingPreset(request) => {
+                    view.library_preset_request(library, request, window, cx);
+                }
+                LibraryEvent::Close => view.close_library(window, cx),
+                LibraryEvent::CloseWindow { quit } => view.close_window(*quit, window, cx),
             },
         ));
         let content = library.clone();
+        let leaving = library.downgrade();
         let this = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
             let content = content.clone();
             let closed = this.clone();
+            let leaving = leaving.clone();
             dialog
                 .w(DIALOG_WIDTH)
                 .p(px(0.))
@@ -137,6 +155,11 @@ impl AppView {
                 .close_button(false)
                 // Enter activates the focused control and never closes the Library.
                 .on_ok(|_, _, _| false)
+                .on_cancel(move |_, window, cx| {
+                    leaving
+                        .update(cx, |library, cx| library.dismissed(window, cx))
+                        .unwrap_or(true)
+                })
                 .content(move |body, _, _| body.child(content.clone()))
                 .on_close(move |_, _, cx| {
                     closed
@@ -148,6 +171,7 @@ impl AppView {
                 })
         });
         window.focus(&library.read(cx).filter_focus(cx), cx);
+        self.show_library_presets(&library, cx);
         let loading = library.downgrade();
         self.library = Some(library);
         cx.spawn(async move |_, cx| {

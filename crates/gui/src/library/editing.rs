@@ -1,0 +1,280 @@
+//! The editor that opens in place inside the Library, and every way of leaving it. A draft that
+//! changed is only left through the unsaved-changes guard.
+
+use adamantine_core::sampling::SamplingPreset;
+use gpui::{
+    App, AppContext as _, Context, Entity, Role, SharedString, Subscription, Window, div,
+    prelude::*,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::{IconName, Sizable as _, h_flex};
+use uuid::Uuid;
+
+use super::sampling_editor::{EditorEvent, SamplingEditor};
+use super::{Kind, Library, LibraryEvent, PresetRequest, SaveDraft};
+use crate::confirm::{self, UnsavedChoice};
+use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
+
+pub const EDITOR_BACK_SELECTOR: &str = "library-editor-back";
+pub const BREADCRUMB_SELECTOR: &str = "library-breadcrumb";
+
+/// Where the user is going when they leave an editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Leave {
+    ToList,
+    CloseLibrary,
+    CloseWindow { quit: bool },
+}
+
+pub(super) struct OpenEditor {
+    pub(super) form: Entity<SamplingEditor>,
+    /// Whether the editor was reached from outside the Library, so that finishing returns there
+    /// rather than to the list.
+    from_outside: bool,
+    /// Where to go once the save in progress succeeds.
+    after_save: Option<Leave>,
+    /// Whether the unsaved-changes guard is open.
+    asking: bool,
+    _subscription: Subscription,
+}
+
+impl OpenEditor {
+    /// Where Save, Cancel and Escape lead.
+    fn finished(&self) -> Leave {
+        if self.from_outside {
+            Leave::CloseLibrary
+        } else {
+            Leave::ToList
+        }
+    }
+}
+
+impl Library {
+    /// The sampling preset editor, while it is open.
+    pub fn sampling_editor(&self) -> Option<&Entity<SamplingEditor>> {
+        self.editor.as_ref().map(|editor| &editor.form)
+    }
+
+    /// The open editor's place in the Library, as its breadcrumb reads.
+    pub fn breadcrumb(&self, cx: &App) -> Option<String> {
+        let editor = self.editor.as_ref()?;
+        Some(format!(
+            "Library / {} / {}",
+            Kind::SamplingPreset.label(),
+            editor.form.read(cx).title()
+        ))
+    }
+
+    pub(super) fn new_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_editor(None, false, window, cx);
+    }
+
+    pub(super) fn edit_preset(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(preset) = self.presets.get(id).cloned() {
+            self.open_editor(Some(preset), false, window, cx);
+        }
+    }
+
+    fn open_editor(
+        &mut self,
+        preset: Option<SamplingPreset>,
+        from_outside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.is_some() {
+            return;
+        }
+        self.presets.settle();
+        let form = cx.new(|cx| SamplingEditor::new(preset, window, cx));
+        let subscription = cx.subscribe_in(
+            &form,
+            window,
+            |library, _, event: &EditorEvent, window, cx| {
+                let Some(finished) = library.editor.as_ref().map(OpenEditor::finished) else {
+                    return;
+                };
+                match event {
+                    EditorEvent::Save => library.save_draft(finished, cx),
+                    EditorEvent::Cancel => library.request_leave(finished, window, cx),
+                }
+            },
+        );
+        window.focus(&form.read(cx).name_focus(cx), cx);
+        self.editor = Some(OpenEditor {
+            form,
+            from_outside,
+            after_save: None,
+            asking: false,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn has_unsaved_draft(&self, cx: &App) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|editor| editor.form.read(cx).is_dirty(cx))
+    }
+
+    /// Answers the dialog's own dismissal: whether the Library may close now. With an editor
+    /// open it may not, and Escape leaves the editor instead.
+    pub(crate) fn dismissed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.editor.as_ref().map(OpenEditor::finished) {
+            Some(finished) => {
+                self.request_leave(finished, window, cx);
+                false
+            }
+            None => true,
+        }
+    }
+
+    /// Leaves the editor for `leave`, asking first if the draft changed.
+    pub(crate) fn request_leave(
+        &mut self,
+        leave: Leave,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dirty = self.has_unsaved_draft(cx);
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        if editor.asking {
+            return;
+        }
+        if !dirty {
+            self.leave(leave, window, cx);
+            return;
+        }
+        editor.asking = true;
+        let name = editor.form.read(cx).title().to_owned();
+        let library = cx.weak_entity();
+        confirm::unsaved_changes(&name, window, cx, move |choice, window, cx| {
+            library
+                .update(cx, |library, cx| {
+                    library.answered(choice, leave, window, cx)
+                })
+                .ok();
+        });
+    }
+
+    fn answered(
+        &mut self,
+        choice: UnsavedChoice,
+        leave: Leave,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = self.editor.as_mut() {
+            editor.asking = false;
+        }
+        match choice {
+            UnsavedChoice::Save => self.save_draft(leave, cx),
+            UnsavedChoice::Discard => self.leave(leave, window, cx),
+            UnsavedChoice::Cancel => {}
+        }
+    }
+
+    /// Asks for the draft to be stored, and goes to `then` once it is. A draft that cannot be
+    /// saved stays open and says why.
+    fn save_draft(&mut self, then: Leave, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        match editor.form.read(cx).draft(cx) {
+            Ok(draft) => {
+                editor.after_save = Some(then);
+                cx.emit(LibraryEvent::SamplingPreset(PresetRequest::Save(draft)));
+            }
+            Err(message) => {
+                editor.form.update(cx, |form, cx| form.fail(message, cx));
+            }
+        }
+    }
+
+    /// Records that the draft was stored under `id`, and leaves for where the save was headed.
+    pub(crate) fn preset_saved(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(then) = self
+            .editor
+            .as_mut()
+            .and_then(|editor| editor.after_save.take())
+        else {
+            return;
+        };
+        self.select_preset(id, cx);
+        self.leave(then, window, cx);
+    }
+
+    pub(crate) fn preset_save_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.as_mut() {
+            editor.after_save = None;
+            editor.form.update(cx, |form, cx| form.fail(message, cx));
+        }
+    }
+
+    /// Drops the editor and its draft.
+    fn leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor = None;
+        match leave {
+            Leave::ToList => {
+                self.detail_view = false;
+                window.focus(&self.presets.focus, cx);
+            }
+            Leave::CloseLibrary => cx.emit(LibraryEvent::Close),
+            Leave::CloseWindow { quit } => {
+                window.focus(&self.presets.focus, cx);
+                cx.emit(LibraryEvent::CloseWindow { quit });
+            }
+        }
+        cx.notify();
+    }
+
+    /// The editor with its header, which takes the whole of the modal.
+    pub(super) fn editor_view(
+        &self,
+        editor: &OpenEditor,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let breadcrumb: SharedString = self.breadcrumb(cx).unwrap_or_default().into();
+        let header = h_flex()
+            .gap_2()
+            .child(
+                div()
+                    .debug_selector(|| EDITOR_BACK_SELECTOR.to_owned())
+                    .child(
+                        Button::new(EDITOR_BACK_SELECTOR)
+                            .small()
+                            .ghost()
+                            .icon(IconName::ArrowLeft)
+                            .label("Back")
+                            .on_click(cx.listener(|library, _, window, cx| {
+                                library.request_leave(Leave::ToList, window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("library-breadcrumb")
+                    .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
+                    .role(Role::Label)
+                    .aria_label(breadcrumb.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(breadcrumb),
+            )
+            .child(self.close_button(cx));
+        gpui_component::v_flex()
+            .key_context(LIBRARY_EDITOR_CONTEXT)
+            .on_action(cx.listener(|library, _: &SaveDraft, _, cx| {
+                if let Some(finished) = library.editor.as_ref().map(OpenEditor::finished) {
+                    library.save_draft(finished, cx);
+                }
+            }))
+            .size_full()
+            .gap(super::GAP)
+            .child(header)
+            .child(div().flex_1().min_h_0().child(editor.form.clone()))
+    }
+}

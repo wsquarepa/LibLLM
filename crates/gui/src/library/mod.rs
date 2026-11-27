@@ -1,20 +1,24 @@
 //! The Library: the modal that browses authored objects, with a rail of kinds, a filterable grid
-//! of portrait cards and a detail panel.
+//! of portrait cards or list of rows, a detail panel, and editors that open in place.
 //!
 //! The view owns what it displays and reports what it needs as an event.
 //! [`AppView`](crate::app_view::AppView) opens it in a dialog, does the work and hands the result
 //! back. Pictures are asked for only for the cards the grid draws.
 
 mod detail;
+mod editing;
 mod grid;
+mod preset_detail;
+mod preset_list;
+mod sampling_editor;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use adamantine_app::characters::{LibraryEntries, LibraryEntry};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Image, Pixels, Render, Role,
-    SharedString, Subscription, Window, actions, div, prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Image, Pixels, Render,
+    Role, SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -22,8 +26,22 @@ use gpui_component::{
     ActiveTheme as _, IconName, Sizable as _, StyledExt as _, VirtualListScrollHandle, h_flex,
     v_flex, window_paddings,
 };
+use uuid::Uuid;
 
 use self::detail::DetailText;
+pub(crate) use self::editing::Leave;
+use self::editing::OpenEditor;
+pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
+pub use self::preset_detail::{
+    PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
+};
+use self::preset_list::PresetList;
+pub use self::preset_list::{PRESET_RENAME_ERROR_SELECTOR, preset_row_selector};
+pub(crate) use self::sampling_editor::PresetDraft;
+pub use self::sampling_editor::{
+    EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_RESET_SELECTOR,
+    EDITOR_SAVE_SELECTOR, EDITOR_SELECTOR, SamplingEditor, parameter_selector, slider_selector,
+};
 use crate::keyboard::{
     CursorDirection, LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT, LIBRARY_RAIL_CONTEXT, NextItem,
     PreviousItem, cursor_index,
@@ -38,6 +56,7 @@ pub const CHANGE_PICTURE_SELECTOR: &str = "library-change-picture";
 pub const PICTURE_ERROR_SELECTOR: &str = "library-picture-error";
 pub const EMPTY_SELECTOR: &str = "library-empty";
 pub const FIRST_MESSAGE_SELECTOR: &str = "library-first-message";
+pub const NEW_SELECTOR: &str = "library-new";
 
 /// The modal's preferred width; the dialog shrinks it to fit the window.
 pub(crate) const DIALOG_WIDTH: Pixels = px(1100.);
@@ -60,7 +79,13 @@ actions!(
         CursorUp,
         CursorDown,
         OpenCard,
-        CloseDetail
+        CloseDetail,
+        NewItem,
+        DuplicateItem,
+        RenameItem,
+        DeleteItem,
+        ShowItemMenu,
+        SaveDraft
     ]
 );
 
@@ -69,23 +94,28 @@ actions!(
 pub enum Kind {
     Character,
     Persona,
+    SamplingPreset,
 }
 
-/// The rail's one group and its kinds, top to bottom.
-const CHAT_CONTENT: (&str, [Kind; 2]) = ("Chat content", [Kind::Character, Kind::Persona]);
+/// A kind shown as a grid of portrait cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum CardKind {
+    Character,
+    Persona,
+}
+
+/// The rail's groups and their kinds, top to bottom.
+const RAIL: [(&str, &[Kind]); 2] = [
+    ("Chat content", &[Kind::Character, Kind::Persona]),
+    ("Generation", &[Kind::SamplingPreset]),
+];
 
 impl Kind {
     fn label(self) -> &'static str {
         match self {
             Self::Character => "Characters",
             Self::Persona => "Personas",
-        }
-    }
-
-    fn empty_label(self) -> &'static str {
-        match self {
-            Self::Character => "No characters",
-            Self::Persona => "No personas",
+            Self::SamplingPreset => "Sampling presets",
         }
     }
 
@@ -93,6 +123,31 @@ impl Kind {
         match self {
             Self::Character => "character",
             Self::Persona => "persona",
+            Self::SamplingPreset => "sampling-preset",
+        }
+    }
+
+    fn cards(self) -> Option<CardKind> {
+        match self {
+            Self::Character => Some(CardKind::Character),
+            Self::Persona => Some(CardKind::Persona),
+            Self::SamplingPreset => None,
+        }
+    }
+}
+
+impl CardKind {
+    fn kind(self) -> Kind {
+        match self {
+            Self::Character => Kind::Character,
+            Self::Persona => Kind::Persona,
+        }
+    }
+
+    fn empty_label(self) -> &'static str {
+        match self {
+            Self::Character => "No characters",
+            Self::Persona => "No personas",
         }
     }
 }
@@ -121,7 +176,7 @@ fn card_label(entry: &LibraryEntry) -> String {
 /// The object a picture belongs to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PictureTarget {
-    pub(crate) kind: Kind,
+    pub(crate) kind: CardKind,
     pub(crate) slug: String,
 }
 
@@ -138,6 +193,27 @@ pub(crate) enum LibraryEvent {
     /// [`Library::show_changed_picture`], [`Library::fail_picture_change`] or
     /// [`Library::cancel_picture_change`].
     ChangePicture(PictureTarget),
+    SamplingPreset(PresetRequest),
+    /// The user is done with what brought them into the Library.
+    Close,
+    /// A window close that was held back for a draft may go ahead.
+    CloseWindow {
+        quit: bool,
+    },
+}
+
+/// A change to the stored sampling presets that the user asked for.
+pub(crate) enum PresetRequest {
+    /// Answered by [`Library::preset_saved`] or [`Library::preset_save_failed`].
+    Save(PresetDraft),
+    /// Answered by [`Library::finish_rename`] or [`Library::fail_rename`].
+    Rename {
+        id: Uuid,
+        name: String,
+    },
+    Duplicate(Uuid),
+    /// Delete the preset once the user confirms it.
+    Delete(Uuid),
 }
 
 struct PictureFailure {
@@ -166,6 +242,8 @@ pub struct Library {
     detail_focus: FocusHandle,
     back_focus: FocusHandle,
     scroll: VirtualListScrollHandle,
+    presets: PresetList,
+    editor: Option<OpenEditor>,
     _filter_subscription: Subscription,
 }
 
@@ -203,6 +281,8 @@ impl Library {
             detail_focus: cx.focus_handle(),
             back_focus: cx.focus_handle().tab_stop(true),
             scroll: VirtualListScrollHandle::new(),
+            presets: PresetList::new(cx),
+            editor: None,
             _filter_subscription: filter_subscription,
         }
     }
@@ -236,6 +316,10 @@ impl Library {
 
     /// The picture shown for the object, once it has arrived.
     pub fn picture(&self, kind: Kind, slug: &str) -> Option<&Arc<Image>> {
+        self.card_picture(kind.cards()?, slug)
+    }
+
+    fn card_picture(&self, kind: CardKind, slug: &str) -> Option<&Arc<Image>> {
         self.pictures
             .get(&PictureTarget {
                 kind,
@@ -313,6 +397,7 @@ impl Library {
             Some(Ok(entries)) => match self.kind {
                 Kind::Character => &entries.characters,
                 Kind::Persona => &entries.personas,
+                Kind::SamplingPreset => &[],
             },
             _ => &[],
         }
@@ -328,10 +413,15 @@ impl Library {
     }
 
     fn selected_target(&self) -> Option<PictureTarget> {
+        let kind = self.kind.cards()?;
         self.selected().map(|entry| PictureTarget {
-            kind: self.kind,
+            kind,
             slug: entry.slug.clone(),
         })
+    }
+
+    fn browsing_presets(&self) -> bool {
+        self.editor.is_none() && self.kind == Kind::SamplingPreset
     }
 
     /// Moves the cursor, or removes it. Leaving an object dismisses the failure it showed.
@@ -354,6 +444,11 @@ impl Library {
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
+        if self.kind == Kind::SamplingPreset {
+            let query = self.filter.read(cx).value().to_string();
+            self.filter_presets(query, cx);
+            return;
+        }
         self.set_cursor(None, cx);
         let query = self.filter.read(cx).value().to_lowercase();
         self.filtered = self
@@ -373,6 +468,7 @@ impl Library {
         }
         // The cursor points into the old kind's entries, so it goes before the kind does.
         self.set_cursor(None, cx);
+        self.presets.settle();
         self.kind = kind;
         self.filter
             .update(cx, |filter, cx| filter.set_value("", window, cx));
@@ -385,7 +481,10 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let kinds = CHAT_CONTENT.1;
+        let kinds: Vec<Kind> = RAIL
+            .iter()
+            .flat_map(|(_, kinds)| kinds.iter().copied())
+            .collect();
         let current = kinds.iter().position(|kind| *kind == self.kind);
         if let Some(index) = cursor_index(current, kinds.len(), direction) {
             self.switch_kind(kinds[index], window, cx);
@@ -419,22 +518,105 @@ impl Library {
         h_flex()
             .justify_between()
             .child(div().text_lg().font_semibold().child("Library"))
+            .child(self.close_button(cx))
+    }
+
+    fn close_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        div().debug_selector(|| CLOSE_SELECTOR.to_owned()).child(
+            Button::new("library-close")
+                .small()
+                .ghost()
+                .icon(IconName::Close)
+                .accessibility_label("Close")
+                .on_click(cx.listener(|library, _, window, cx| {
+                    if library.editor.is_some() {
+                        library.request_leave(Leave::CloseLibrary, window, cx);
+                    } else {
+                        window.dispatch_action(Box::new(gpui_component::dialog::Cancel), cx);
+                    }
+                })),
+        )
+    }
+
+    /// The rail, the filtered cards or rows, and the details of the selected one.
+    fn browser(
+        &self,
+        width: Pixels,
+        narrow: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if narrow && self.detail_view {
+            return div()
+                .id("library-detail-view")
+                .key_context(LIBRARY_DETAIL_VIEW_CONTEXT)
+                .on_action(cx.listener(|library, _: &CloseDetail, window, cx| {
+                    library.close_detail_view(window, cx);
+                }))
+                .size_full()
+                .child(self.details(true, window, cx))
+                .into_any_element();
+        }
+        let detail_width = if narrow { px(0.) } else { DETAIL_WIDTH + GAP };
+        let items_width =
+            (width - (DIALOG_BORDER + PADDING) * 2. - RAIL_WIDTH - GAP - detail_width).max(px(0.));
+        let filter = div()
+            .flex_1()
+            .min_w_0()
+            .child(Input::new(&self.filter).aria_label("Filter by name"));
+        h_flex()
+            .size_full()
+            .items_start()
+            .gap(GAP)
+            .child(self.rail(cx))
             .child(
-                div().debug_selector(|| CLOSE_SELECTOR.to_owned()).child(
-                    Button::new("library-close")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Close)
-                        .accessibility_label("Close")
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            window.dispatch_action(Box::new(gpui_component::dialog::Cancel), cx);
-                        })),
-                ),
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .gap(GAP)
+                    .child(
+                        h_flex()
+                            .gap(GAP)
+                            .child(filter)
+                            .when(self.kind == Kind::SamplingPreset, |bar| {
+                                bar.child(self.new_button(cx))
+                            }),
+                    )
+                    .map(|column| match self.kind.cards() {
+                        Some(cards) => column.child(self.grid(cards, items_width, narrow, cx)),
+                        None => column.child(self.preset_list(items_width, narrow, cx)),
+                    }),
             )
+            .when(!narrow, |body| {
+                body.child(
+                    div()
+                        .w(DETAIL_WIDTH)
+                        .h_full()
+                        .flex_shrink_0()
+                        .child(self.details(false, window, cx)),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn details(&self, own_view: bool, window: &Window, cx: &Context<Self>) -> AnyElement {
+        match self.kind.cards() {
+            Some(_) => self.detail(own_view, window, cx).into_any_element(),
+            None => self.preset_detail(own_view, cx).into_any_element(),
+        }
+    }
+
+    fn new_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        div().debug_selector(|| NEW_SELECTOR.to_owned()).child(
+            Button::new(NEW_SELECTOR)
+                .outline()
+                .label("New")
+                .on_click(cx.listener(|library, _, window, cx| library.new_preset(window, cx))),
+        )
     }
 
     fn rail(&self, cx: &Context<Self>) -> impl IntoElement {
-        let (group, kinds) = CHAT_CONTENT;
         v_flex()
             .id("library-rail")
             .key_context(LIBRARY_RAIL_CONTEXT)
@@ -453,32 +635,38 @@ impl Library {
             .on_action(cx.listener(|library, _: &NextItem, window, cx| {
                 library.move_kind(CursorDirection::Next, window, cx);
             }))
-            .child(
-                div()
-                    .px_2()
-                    .text_xs()
-                    .font_medium()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(group),
-            )
-            .children(kinds.map(|kind| {
-                div()
-                    .id(kind.key())
-                    .debug_selector(move || rail_selector(kind))
-                    .role(Role::ListBoxOption)
-                    .aria_label(kind.label())
-                    .aria_selected(kind == self.kind)
-                    .px_2()
-                    .py_1()
-                    .rounded(cx.theme().radius)
-                    .cursor_pointer()
-                    .when(kind == self.kind, |row| row.bg(cx.theme().accent))
-                    .hover(|row| row.bg(cx.theme().accent))
-                    .child(kind.label())
-                    .on_click(cx.listener(move |library, _, window, cx| {
-                        library.switch_kind(kind, window, cx);
-                        window.focus(&library.rail_focus, cx);
-                    }))
+            .children(RAIL.iter().map(|(group, kinds)| {
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .px_2()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(*group),
+                    )
+                    .children(kinds.iter().map(|kind| self.rail_entry(*kind, cx)))
+            }))
+    }
+
+    fn rail_entry(&self, kind: Kind, cx: &Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .id(kind.key())
+            .debug_selector(move || rail_selector(kind))
+            .role(Role::ListBoxOption)
+            .aria_label(kind.label())
+            .aria_selected(kind == self.kind)
+            .px_2()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .cursor_pointer()
+            .when(kind == self.kind, |row| row.bg(cx.theme().accent))
+            .hover(|row| row.bg(cx.theme().accent))
+            .child(kind.label())
+            .on_click(cx.listener(move |library, _, window, cx| {
+                library.switch_kind(kind, window, cx);
+                window.focus(&library.rail_focus, cx);
             }))
     }
 }
@@ -496,44 +684,19 @@ impl Render for Library {
         let narrow = width < NARROW_BELOW;
         self.adapt_layout(narrow, window, cx);
 
-        let body = if narrow && self.detail_view {
-            div()
-                .id("library-detail-view")
-                .key_context(LIBRARY_DETAIL_VIEW_CONTEXT)
-                .on_action(cx.listener(|library, _: &CloseDetail, window, cx| {
-                    library.close_detail_view(window, cx);
-                }))
+        let content = match &self.editor {
+            Some(editor) => self.editor_view(editor, cx).into_any_element(),
+            None => v_flex()
                 .size_full()
-                .child(self.detail(true, window, cx))
-                .into_any_element()
-        } else {
-            let detail_width = if narrow { px(0.) } else { DETAIL_WIDTH + GAP };
-            let grid_width =
-                width - (DIALOG_BORDER + PADDING) * 2. - RAIL_WIDTH - GAP - detail_width;
-            h_flex()
-                .size_full()
-                .items_start()
                 .gap(GAP)
-                .child(self.rail(cx))
+                .child(self.header(cx))
                 .child(
-                    v_flex()
+                    div()
                         .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .gap(GAP)
-                        .child(Input::new(&self.filter).aria_label("Filter by name"))
-                        .child(self.grid(grid_width.max(px(0.)), narrow, cx)),
+                        .min_h_0()
+                        .child(self.browser(width, narrow, window, cx)),
                 )
-                .when(!narrow, |body| {
-                    body.child(
-                        div()
-                            .w(DETAIL_WIDTH)
-                            .h_full()
-                            .flex_shrink_0()
-                            .child(self.detail(false, window, cx)),
-                    )
-                })
-                .into_any_element()
+                .into_any_element(),
         };
 
         v_flex()
@@ -546,11 +709,10 @@ impl Render for Library {
             .on_action(cx.listener(|library, _: &FocusFilter, window, cx| {
                 library.focus_filter(window, cx);
             }))
+            .map(|library| self.on_preset_keys(library, cx))
             .w_full()
             .h(height - DIALOG_BORDER * 2.)
             .p(PADDING)
-            .gap(GAP)
-            .child(self.header(cx))
-            .child(div().flex_1().min_h_0().child(body))
+            .child(content)
     }
 }

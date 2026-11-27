@@ -136,6 +136,11 @@ impl Parameter {
         }
     }
 
+    /// Where a slider stands for the parameter's value in `params`.
+    pub fn slider_position(self, params: &SamplingParams) -> f32 {
+        self.number(params).approximate() as f32
+    }
+
     /// The text for a slider moved to `position`.
     pub fn slider_text(self, position: f32) -> String {
         match self.number(&SamplingParams::default()) {

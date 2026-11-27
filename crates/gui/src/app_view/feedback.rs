@@ -22,6 +22,10 @@ pub enum FeedbackText {
         title: &'static str,
         body: SharedString,
     },
+    Question {
+        title: &'static str,
+        body: SharedString,
+    },
 }
 
 struct FeedbackTextObserver(Box<dyn Fn(FeedbackText)>);
@@ -38,6 +42,14 @@ fn observe(cx: &App, text: impl FnOnce() -> FeedbackText) {
     if let Some(observer) = cx.try_global::<FeedbackTextObserver>() {
         (observer.0)(text());
     }
+}
+
+/// Records a question asked in a modal, for the same observer as the other feedback.
+pub(crate) fn asked(cx: &App, title: &'static str, body: &SharedString) {
+    observe(cx, || FeedbackText::Question {
+        title,
+        body: body.clone(),
+    });
 }
 
 pub(crate) fn configure(cx: &mut App) {

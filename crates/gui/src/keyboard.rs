@@ -8,7 +8,8 @@ use crate::app_view::{
     ToggleSidebar,
 };
 use crate::library::{
-    CloseDetail, CursorDown, CursorLeft, CursorRight, CursorUp, FocusFilter, OpenCard,
+    CloseDetail, CursorDown, CursorLeft, CursorRight, CursorUp, DeleteItem, DuplicateItem,
+    FocusFilter, NewItem, OpenCard, RenameItem, SaveDraft, ShowItemMenu,
 };
 use crate::settings_modal::{FocusSearch, LeavePasskeyForm};
 
@@ -23,6 +24,30 @@ pub(crate) const LIBRARY_CONTEXT: &str = "Library";
 pub(crate) const LIBRARY_RAIL_CONTEXT: &str = "LibraryRail";
 pub(crate) const LIBRARY_GRID_CONTEXT: &str = "LibraryGrid";
 pub(crate) const LIBRARY_DETAIL_VIEW_CONTEXT: &str = "LibraryDetailView";
+pub(crate) const LIBRARY_LIST_CONTEXT: &str = "LibraryList";
+pub(crate) const LIBRARY_EDITOR_CONTEXT: &str = "LibraryEditor";
+pub(crate) const CONFIRMATION_CONTEXT: &str = "Confirmation";
+
+/// Makes a new Library object.
+pub const NEW_ITEM_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-n"
+} else {
+    "ctrl-n"
+};
+
+/// Duplicates the selected Library object.
+pub const DUPLICATE_ITEM_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-d"
+} else {
+    "ctrl-d"
+};
+
+/// Saves the draft an editor holds.
+pub const SAVE_DRAFT_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-s"
+} else {
+    "ctrl-s"
+};
 
 const FILTER_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-f"
@@ -86,6 +111,18 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", LeavePasskeyForm, Some(SETTINGS_PASSKEY_CONTEXT)),
         KeyBinding::new("up", PreviousItem, Some(SETTINGS_RAIL_CONTEXT)),
         KeyBinding::new("down", NextItem, Some(SETTINGS_RAIL_CONTEXT)),
+        KeyBinding::new(NEW_ITEM_KEYS, NewItem, Some(LIBRARY_CONTEXT)),
+        KeyBinding::new(DUPLICATE_ITEM_KEYS, DuplicateItem, Some(LIBRARY_CONTEXT)),
+        KeyBinding::new("up", PreviousItem, Some(LIBRARY_LIST_CONTEXT)),
+        KeyBinding::new("down", NextItem, Some(LIBRARY_LIST_CONTEXT)),
+        KeyBinding::new("enter", OpenCard, Some(LIBRARY_LIST_CONTEXT)),
+        KeyBinding::new("f2", RenameItem, Some(LIBRARY_LIST_CONTEXT)),
+        KeyBinding::new("delete", DeleteItem, Some(LIBRARY_LIST_CONTEXT)),
+        KeyBinding::new("shift-f10", ShowItemMenu, Some(LIBRARY_LIST_CONTEXT)),
+        KeyBinding::new("menu", ShowItemMenu, Some(LIBRARY_LIST_CONTEXT)),
+        KeyBinding::new(SAVE_DRAFT_KEYS, SaveDraft, Some(LIBRARY_EDITOR_CONTEXT)),
+        // As in the Library, the dialog's own Enter would confirm over the focused button.
+        KeyBinding::new("enter", NoAction, Some(CONFIRMATION_CONTEXT)),
     ]);
 }
 

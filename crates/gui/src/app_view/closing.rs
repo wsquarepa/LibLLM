@@ -5,6 +5,7 @@ use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
 use gpui_component::ActiveTheme as _;
 
 use super::{AppView, feedback};
+use crate::library::Leave;
 use crate::tokio_bridge;
 
 /// Where the backup taken when the window closes stands.
@@ -22,6 +23,9 @@ impl AppView {
     /// closes when it is written. A backup that fails keeps the window open with a report, and
     /// the next request closes without one. A request while the backup is still being written
     /// closes at once, so a slow backup never holds the app open.
+    ///
+    /// A Library draft that changed comes first: the request is refused while the
+    /// unsaved-changes guard asks about it, and is made again once the draft is dealt with.
     pub(super) fn close_requested(
         &mut self,
         quit: bool,
@@ -29,6 +33,14 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> bool {
         self.save_geometry_now(window);
+        if let Some(library) = self.library.clone()
+            && library.read(cx).has_unsaved_draft(cx)
+        {
+            library.update(cx, |library, cx| {
+                library.request_leave(Leave::CloseWindow { quit }, window, cx);
+            });
+            return false;
+        }
         match self.close_backup {
             CloseBackup::NotStarted if self.session.database.is_some() => {
                 self.start_close_backup(quit, window, cx);
@@ -39,6 +51,16 @@ impl AppView {
                 true
             }
             CloseBackup::NotStarted | CloseBackup::Attempted => true,
+        }
+    }
+
+    /// Closes the window, and quits with it if `quit`, once nothing holds the close back.
+    pub(super) fn close_window(&mut self, quit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_requested(quit, window, cx) {
+            window.remove_window();
+            if quit {
+                cx.quit();
+            }
         }
     }
 

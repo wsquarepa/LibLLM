@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 use crate::error::{DbError, Result};
 use adamantine_core::character::CharacterCard;
@@ -82,6 +82,26 @@ fn query_slug_name_pairs(
         .map_err(DbError::Sqlite)
 }
 
+fn apply_key(conn: &Connection, key: &DerivedKey) -> Result<()> {
+    conn.execute_batch(&key.key_pragma())
+        .map_err(|source| DbError::Query {
+            context: "failed to set database encryption key".to_owned(),
+            source,
+        })
+}
+
+fn require_current_schema(conn: &Connection, path: &Path) -> Result<()> {
+    let found = migrations::schema_version(conn)?;
+    if found < CURRENT_VERSION {
+        return Err(DbError::SchemaOutdated {
+            path: path.to_path_buf(),
+            found,
+            current: CURRENT_VERSION,
+        });
+    }
+    Ok(())
+}
+
 /// Opens the connection at `path` with the key, WAL journaling, owner-only file permissions and
 /// foreign keys that every database handle uses. The schema is left as it is.
 fn connect(path: &Path, key: Option<&DerivedKey>) -> Result<Connection> {
@@ -96,11 +116,7 @@ fn connect(path: &Path, key: Option<&DerivedKey>) -> Result<Connection> {
     })?;
 
     if let Some(key) = key {
-        conn.execute_batch(&key.key_pragma())
-            .map_err(|source| DbError::Query {
-                context: "failed to set database encryption key".to_owned(),
-                source,
-            })?;
+        apply_key(&conn, key)?;
     }
 
     conn.execute_batch("PRAGMA journal_mode = WAL;")
@@ -203,14 +219,39 @@ impl Database {
             encrypted = encrypted
             ; {
                 let conn = connect(path, key)?;
-                let found = migrations::schema_version(&conn)?;
-                if found < CURRENT_VERSION {
-                    return Err(DbError::SchemaOutdated {
-                        path: path.to_path_buf(),
-                        found,
-                        current: CURRENT_VERSION,
-                    });
+                require_current_schema(&conn, path)?;
+                Ok(Self { conn })
+            }
+        )
+    }
+
+    /// Opens an existing database through a read-only connection, for a process that holds no
+    /// writer lock and must leave the directory as it found it: nothing is created or migrated and
+    /// the database file is never written. SQLite may still create the WAL sidecar files. Returns
+    /// the schema error of [`Self::open_for_reading`], plus the errors of reading the database,
+    /// which include a key that does not open it.
+    pub fn open_read_only(path: &Path, key: Option<&DerivedKey>) -> Result<Self> {
+        suppress_sqlcipher_log();
+        let encrypted = key.is_some();
+        let path_str = path.display().to_string();
+        adamantine_core::timed_result!(
+            tracing::Level::INFO,
+            "db.open_read_only",
+            path = path_str.as_str(),
+            encrypted = encrypted
+            ; {
+                let conn = Connection::open_with_flags(
+                    path,
+                    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                )
+                .map_err(|source| DbError::Query {
+                    context: format!("failed to open database read-only: {}", path.display()),
+                    source,
+                })?;
+                if let Some(key) = key {
+                    apply_key(&conn, key)?;
                 }
+                require_current_schema(&conn, path)?;
                 Ok(Self { conn })
             }
         )

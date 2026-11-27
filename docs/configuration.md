@@ -132,6 +132,20 @@ leave unspecified come from its linked preset.
 admc --temperature 0.5 --top-p 0.9 --max-tokens 512 -m "hello"
 ```
 
+A run with no saved session, such as the one above, takes the parameters you leave unspecified
+from the first of these that applies:
+
+1. The Default preset, when the database can be read without asking for a passkey. This covers a
+   plaintext directory, and an encrypted one whose key comes from the remembered device or from
+   `ADAMANTINE_ASKPASS`. Reading never creates, upgrades or writes the database. An askpass program
+   that fails, or prints a passkey that does not open the database, stops the run with an error.
+2. The `[sampling]` section of `config.toml`, while it is still there because it has not been
+   imported yet.
+3. The built-in values. If the Default preset is in an encrypted database that could not be read,
+   one line on stderr says so.
+
+A run given `--data` for an encrypted directory has no saved session when no key is available
+without a prompt, so it starts at step 2.
 
 ## Summarization
 

@@ -845,3 +845,236 @@ async fn continuing_a_session_uses_its_preset_with_per_run_flags() {
         DEFAULT_SAMPLING_PRESET_ID,
     );
 }
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test helper fails the test when its fixture cannot be built or observed"
+)]
+/// Sends one message to a mock server and returns what the run printed to stderr together with
+/// the request body it sent. `command` carries everything but the connection and the message.
+async fn send_one_message(mut command: std::process::Command) -> (String, serde_json::Value) {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "data: {\"choices\":[{\"text\":\"reply-marker\"}]}\n\ndata: [DONE]\n\n",
+        ))
+        .mount(&server)
+        .await;
+    command
+        .args(["--api-url", &server.uri(), "-m", "hello"])
+        .stdin(std::process::Stdio::null());
+    let output = tokio::task::spawn_blocking(move || command.output())
+        .await
+        .unwrap()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "stderr: {stderr}");
+    let requests = server.received_requests().await.unwrap();
+    let request = requests
+        .iter()
+        .find(|request| request.url.path() == "/completions")
+        .unwrap();
+    (stderr, serde_json::from_slice(&request.body).unwrap())
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test helper fails the test when its fixture cannot be built or observed"
+)]
+fn temperature_and_top_k(body: &serde_json::Value) -> (f64, i64) {
+    (
+        body["temperature"].as_f64().unwrap(),
+        body["top_k"].as_i64().unwrap(),
+    )
+}
+
+const LOCKED_PRESET_NOTICE: &str =
+    "using built-in sampling because the Default preset is in the encrypted database";
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test helper fails the test when its fixture cannot be built or observed"
+)]
+fn encrypted_directory_with_default(dir: &std::path::Path, params: &SamplingParams) {
+    let (db, _keys) = adamantine_app::data_dir::set_up_passkey(
+        dir,
+        zeroize::Zeroizing::new("test-passkey".to_owned()),
+    )
+    .unwrap();
+    sampling_presets::update(&db, DEFAULT_SAMPLING_PRESET_ID, params).unwrap();
+}
+
+#[tokio::test]
+async fn a_run_without_a_session_on_a_locked_directory_prefers_unimported_config_sampling() {
+    let data = tempfile::tempdir().unwrap();
+    encrypted_directory_with_default(
+        data.path(),
+        &SamplingParams {
+            temperature: 0.11,
+            ..SamplingParams::default()
+        },
+    );
+    std::fs::write(
+        data.path().join("config.toml"),
+        "[sampling]\ntemperature = 0.5\ntop_k = 12\n",
+    )
+    .unwrap();
+
+    let mut command = std::process::Command::new(common::client_bin());
+    command
+        .arg("-d")
+        .arg(data.path())
+        .args(["--top-k", "3"])
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env_remove("ADAMANTINE_ASKPASS");
+    let (stderr, body) = send_one_message(command).await;
+
+    assert_eq!(temperature_and_top_k(&body), (0.5, 3));
+    assert!(!stderr.contains(LOCKED_PRESET_NOTICE), "stderr: {stderr}");
+}
+
+#[tokio::test]
+async fn a_run_without_a_session_on_a_locked_directory_says_it_uses_built_in_sampling() {
+    let data = tempfile::tempdir().unwrap();
+    encrypted_directory_with_default(
+        data.path(),
+        &SamplingParams {
+            temperature: 0.11,
+            ..SamplingParams::default()
+        },
+    );
+
+    let mut command = std::process::Command::new(common::client_bin());
+    command
+        .arg("-d")
+        .arg(data.path())
+        .args(["--top-k", "3"])
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env_remove("ADAMANTINE_ASKPASS");
+    let (stderr, body) = send_one_message(command).await;
+
+    assert_eq!(temperature_and_top_k(&body), (0.8, 3));
+    assert_eq!(
+        stderr.matches(LOCKED_PRESET_NOTICE).count(),
+        1,
+        "stderr: {stderr}"
+    );
+}
+
+/// `admc -m` without `--data`, sandboxed so that the platform default data directory is
+/// `<home>/adamantine`. Only Linux lets the environment move that directory.
+#[cfg(target_os = "linux")]
+fn default_directory_run(home: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new(common::client_bin());
+    command
+        .env("XDG_DATA_HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("platform-config"))
+        .env("ADAMANTINE_DEV_DEFAULT_DATA_DIR", "1")
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env_remove("ADAMANTINE_ASKPASS");
+    command
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn config_sampling_keeps_applying_after_its_import_into_a_plaintext_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("adamantine");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(data.join("config.toml"), "[sampling]\ntemperature = 0.5\n").unwrap();
+    let before_import = send_one_message(default_directory_run(home.path())).await;
+    assert_eq!(temperature_and_top_k(&before_import.1), (0.5, 40));
+    assert!(!data.join("data.db").exists());
+
+    drop(adamantine_app::data_dir::set_up_plaintext(&data).unwrap());
+    assert!(
+        !std::fs::read_to_string(data.join("config.toml"))
+            .unwrap()
+            .contains("sampling")
+    );
+    let database = std::fs::read(data.join("data.db")).unwrap();
+    let mut command = default_directory_run(home.path());
+    command.args(["--top-k", "7"]);
+    let (stderr, body) = send_one_message(command).await;
+
+    assert_eq!(temperature_and_top_k(&body), (0.5, 7));
+    assert!(!stderr.contains(LOCKED_PRESET_NOTICE), "stderr: {stderr}");
+    assert_eq!(std::fs::read(data.join("data.db")).unwrap(), database);
+    assert!(!data.join(".salt").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_run_without_a_session_reads_the_encrypted_default_with_an_askpass_key() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("adamantine");
+    std::fs::create_dir(&data).unwrap();
+    encrypted_directory_with_default(
+        &data,
+        &SamplingParams {
+            temperature: 0.11,
+            top_k: 9,
+            ..SamplingParams::default()
+        },
+    );
+    let askpass = common::askpass_script(home.path(), "echo test-passkey");
+
+    let mut command = default_directory_run(home.path());
+    command.env("ADAMANTINE_ASKPASS", askpass);
+    let (stderr, body) = send_one_message(command).await;
+
+    assert_eq!(temperature_and_top_k(&body), (0.11, 9));
+    assert!(!stderr.contains(LOCKED_PRESET_NOTICE), "stderr: {stderr}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_without_a_session_reports_a_wrong_askpass_key() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("adamantine");
+    std::fs::create_dir(&data).unwrap();
+    encrypted_directory_with_default(&data, &SamplingParams::default());
+    let askpass = common::askpass_script(home.path(), "echo not-the-passkey");
+
+    let output = default_directory_run(home.path())
+        .env("ADAMANTINE_ASKPASS", askpass)
+        .args(["--api-url", "http://127.0.0.1:9", "-m", "hello"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("ADAMANTINE_ASKPASS does not open"),
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_run_without_a_session_never_migrates_an_older_database() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("adamantine");
+    std::fs::create_dir(&data).unwrap();
+    rusqlite::Connection::open(data.join("data.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE schema_version (version INTEGER NOT NULL);
+             INSERT INTO schema_version VALUES (13);",
+        )
+        .unwrap();
+    let config = "[sampling]\ntemperature = 0.5\n";
+    std::fs::write(data.join("config.toml"), config).unwrap();
+    let database = std::fs::read(data.join("data.db")).unwrap();
+
+    let (_stderr, body) = send_one_message(default_directory_run(home.path())).await;
+
+    assert_eq!(temperature_and_top_k(&body), (0.5, 40));
+    assert_eq!(std::fs::read(data.join("data.db")).unwrap(), database);
+    assert_eq!(
+        std::fs::read_to_string(data.join("config.toml")).unwrap(),
+        config
+    );
+}

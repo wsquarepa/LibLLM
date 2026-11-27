@@ -216,7 +216,7 @@ fn require_state(path: &Path, expected: DataDirState) -> Result<(), DataDirError
     }
 }
 
-fn is_not_a_database(error: &DbError) -> bool {
+pub(crate) fn is_not_a_database(error: &DbError) -> bool {
     let code = match error {
         DbError::Query { source, .. } | DbError::Sqlite(source) => source.sqlite_error_code(),
         _ => None,

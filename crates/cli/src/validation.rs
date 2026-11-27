@@ -108,7 +108,7 @@ fn remembered_keys(store: &dyn CredentialStore, data_dir: &Path) -> Option<KeySe
     }
 }
 
-fn derive_keys(data_dir: &Path, passkey: Zeroizing<String>) -> Result<KeySet> {
+pub(crate) fn derive_keys(data_dir: &Path, passkey: Zeroizing<String>) -> Result<KeySet> {
     let salt = crypto::load_or_create_salt(&data_dir.join(".salt"))?;
     Ok(derive_key_set(passkey, &salt)?)
 }

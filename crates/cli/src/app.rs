@@ -10,7 +10,6 @@ use adamantine_app::sampling_presets;
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_core::character;
 use adamantine_core::preset;
-use adamantine_core::sampling;
 use adamantine_core::session;
 use adamantine_diagnostics as diagnostics;
 use adamantine_protocol::client::ApiClient;
@@ -21,6 +20,7 @@ use crate::edit;
 use crate::import;
 use crate::legacy_migration;
 use crate::recover;
+use crate::sessionless_sampling;
 use crate::update;
 use crate::validation;
 
@@ -362,9 +362,12 @@ pub async fn run() -> anyhow::Result<()> {
                     .filter(|id| save_mode.id() == Some(*id));
                 sampling_presets::resolve(db, continued, &flags)?
             }
-            None => sampling::SamplingParams::default()
-                .with_overrides(&cfg.sampling)
-                .with_overrides(&flags),
+            None => {
+                // With --data, resolving the session has already tried every key source.
+                let default_directory = args.data.is_none().then_some(data_dir.as_path());
+                sessionless_sampling::resolve(&OsCredentialStore, default_directory, &cfg)?
+                    .with_overrides(&flags)
+            }
         };
         let (text, stdin_attachment) = if message == "-" {
             let mut buf = String::new();

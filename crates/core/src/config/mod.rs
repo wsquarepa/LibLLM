@@ -34,7 +34,8 @@ pub struct Config {
     pub instruct_preset: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub reasoning_preset: Option<String>,
-    /// Legacy sampling settings awaiting import into the database.
+    /// Legacy sampling settings awaiting import into the database. Until a writer imports them,
+    /// they also apply to runs that cannot read the Default sampling preset.
     #[serde(default, skip_serializing_if = "SamplingOverrides::is_empty")]
     pub sampling: SamplingOverrides,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]

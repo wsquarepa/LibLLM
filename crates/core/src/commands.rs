@@ -140,21 +140,49 @@ pub fn find(name: &str) -> Option<&'static CommandInfo> {
         .find(|command| command.name == name || command.aliases.contains(&name))
 }
 
-/// Returns all commands whose name or aliases start with `prefix`, sorted by shortest match.
-pub fn matching_commands(prefix: &str) -> Vec<&'static CommandInfo> {
-    let mut matches: Vec<&'static CommandInfo> = COMMANDS
+/// The commands that match `query`, which slash completion and the command drawer both list.
+///
+/// A query that starts with a slash is a command name being typed: it matches the start of a name
+/// or alias. Any other query matches the start of a name or alias without its slash, as the slash
+/// form would, and also any part of a description, ignoring case. An empty query matches every
+/// command. Name and alias matches come first, shortest matching name first, and commands matched
+/// only by their description follow in the order of [`COMMANDS`].
+pub fn matching_commands(query: &str) -> Vec<&'static CommandInfo> {
+    let (stem, description_query) = match query.strip_prefix('/') {
+        Some(stem) => (stem.to_owned(), None),
+        None => {
+            let lowercase = query.to_lowercase();
+            (lowercase.clone(), Some(lowercase))
+        }
+    };
+    let mut matches: Vec<(usize, &'static CommandInfo)> = COMMANDS
         .iter()
-        .filter(|c| c.name.starts_with(prefix) || c.aliases.iter().any(|a| a.starts_with(prefix)))
+        .filter_map(|command| {
+            let by_description = || {
+                description_query
+                    .as_ref()
+                    .filter(|part| command.description.to_lowercase().contains(part.as_str()))
+                    .map(|_| usize::MAX)
+            };
+            shortest_name_starting_with(command, &stem)
+                .or_else(by_description)
+                .map(|rank| (rank, command))
+        })
         .collect();
-    matches.sort_by_key(|c| {
-        std::iter::once(c.name)
-            .chain(c.aliases.iter().copied())
-            .filter(|n| n.starts_with(prefix))
-            .map(|n| n.len())
-            .min()
-            .unwrap_or(usize::MAX)
-    });
-    matches
+    matches.sort_by_key(|&(rank, _)| rank);
+    matches.into_iter().map(|(_, command)| command).collect()
+}
+
+/// The length of the shortest name or alias of `command` that starts with `stem` after its slash.
+fn shortest_name_starting_with(command: &CommandInfo, stem: &str) -> Option<usize> {
+    std::iter::once(command.name)
+        .chain(command.aliases.iter().copied())
+        .filter(|name| {
+            name.strip_prefix('/')
+                .is_some_and(|rest| rest.starts_with(stem))
+        })
+        .map(str::len)
+        .min()
 }
 
 /// What a line typed into the composer is.
@@ -245,6 +273,48 @@ mod tests {
             matches[0].name, "/macro",
             "/macro (via /m alias) should rank before /persona (via /me)"
         );
+    }
+
+    fn matched_names(query: &str) -> Vec<&'static str> {
+        matching_commands(query).iter().map(|c| c.name).collect()
+    }
+
+    #[test]
+    fn a_bare_word_matches_a_name_or_an_alias_as_its_slash_form_does() {
+        assert_eq!(matched_names("lorebook"), matched_names("/lorebook"));
+        assert_eq!(matched_names("lorebook"), ["/worldbook"]);
+        assert_eq!(matched_names("qui"), ["/quit"]);
+    }
+
+    #[test]
+    fn a_bare_query_also_matches_descriptions_ignoring_case() {
+        assert_eq!(matched_names("EMPTY chat"), ["/clear"]);
+    }
+
+    #[test]
+    fn a_slash_query_does_not_match_descriptions() {
+        assert!(matched_names("/empty").is_empty());
+    }
+
+    #[test]
+    fn name_matches_rank_before_description_matches() {
+        assert_eq!(
+            matched_names("re"),
+            [
+                "/retry",
+                "/regex",
+                "/report",
+                "/continue",
+                "/branch",
+                "/preset",
+                "/export"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_query_lists_what_a_lone_slash_lists() {
+        assert_eq!(matched_names(""), matched_names("/"));
     }
 
     #[test]

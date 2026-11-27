@@ -6,6 +6,7 @@
 pub mod app_view;
 pub mod chat_view;
 pub mod command_suggestions;
+pub mod composer_chips;
 pub mod form;
 pub mod inspector;
 pub mod keyboard;
@@ -17,7 +18,6 @@ pub mod palette;
 pub mod panes;
 pub mod passkey_dialog;
 pub mod portrait;
-pub mod role_chips;
 pub mod screens;
 pub mod settings;
 pub mod settings_modal;

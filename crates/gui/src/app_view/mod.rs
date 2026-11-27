@@ -55,6 +55,7 @@ pub use self::remembered_device::set_credential_store;
 use self::settings::ReturnFocus;
 pub use self::unlock::set_askpass_program;
 use crate::chat_view::{ChatMessage, ChatView, ChatViewEvent, ShownSession, visible_messages};
+use crate::composer_chips::{ChipEvent, ChipKind, Chosen, ComposerChips, RolePictures};
 use crate::inspector::SamplingEvent;
 use crate::keyboard::{
     APP_CONTEXT, FocusComposer, FocusInspector, FocusMessages, FocusSidebar, Pane,
@@ -64,7 +65,6 @@ use crate::library::Library;
 use crate::panes::InspectorPane;
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
-use crate::role_chips::{ChipKind, Chosen, RoleChips, RoleEvent, RolePictures};
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::Settings;
 use crate::settings_modal::{Section, SettingsModal};
@@ -330,9 +330,9 @@ impl AppView {
                 view.sampling_event(event.clone(), window, cx)
             },
         ));
-        let roles = chat.read(cx).roles().clone();
-        subscriptions.push(cx.subscribe(&roles, |view, _, event: &RoleEvent, cx| {
-            view.role_event(event.clone(), cx)
+        let chips = chat.read(cx).chips().clone();
+        subscriptions.push(cx.subscribe(&chips, |view, _, event: &ChipEvent, cx| {
+            view.chip_event(event.clone(), cx)
         }));
         subscriptions.push(cx.subscribe_in(
             &chat,
@@ -516,12 +516,12 @@ impl AppView {
             }
             Some(Action::Character) => {
                 self.chat.update(cx, |chat, cx| {
-                    chat.open_role_menu(ChipKind::Character, window, cx);
+                    chat.open_chip_menu(ChipKind::Character, window, cx);
                 });
             }
             Some(Action::Persona) => {
                 self.chat.update(cx, |chat, cx| {
-                    chat.open_role_menu(ChipKind::Persona, window, cx);
+                    chat.open_chip_menu(ChipKind::Persona, window, cx);
                 });
             }
             Some(Action::Library) => self.open_library(window, cx),
@@ -683,7 +683,7 @@ impl AppView {
     }
 
     /// Stores the character or persona the user picked for the open session and shows the result.
-    fn role_event(&mut self, event: RoleEvent, cx: &mut Context<Self>) {
+    fn chip_event(&mut self, event: ChipEvent, cx: &mut Context<Self>) {
         let Some(id) = self.open_session_id().map(str::to_owned) else {
             return;
         };
@@ -698,12 +698,12 @@ impl AppView {
             return;
         };
         let stored = match &event {
-            RoleEvent::Character(slug) => characters::context_preset(db, &saved)
+            ChipEvent::Character(slug) => characters::context_preset(db, &saved)
                 .map_err(SessionStoreError::from)
                 .and_then(|template| {
                     characters::set_session_character(db, &id, slug.as_deref(), &template)
                 }),
-            RoleEvent::Persona(slug) => characters::set_session_persona(db, &id, slug.as_deref()),
+            ChipEvent::Persona(slug) => characters::set_session_persona(db, &id, slug.as_deref()),
         };
         match stored {
             Ok(()) => self.refresh_open_session(cx),
@@ -715,8 +715,8 @@ impl AppView {
     }
 
     fn report_role_failure(&mut self, message: String, cx: &mut Context<Self>) {
-        self.role_chips(cx)
-            .update(cx, |roles, cx| roles.fail(message, cx));
+        self.composer_chips(cx)
+            .update(cx, |chips, cx| chips.fail(message, cx));
     }
 
     fn rename_session(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
@@ -818,8 +818,8 @@ impl AppView {
         });
     }
 
-    fn role_chips(&self, cx: &Context<Self>) -> Entity<RoleChips> {
-        self.chat.read(cx).roles().clone()
+    fn composer_chips(&self, cx: &Context<Self>) -> Entity<ComposerChips> {
+        self.chat.read(cx).chips().clone()
     }
 
     /// The pictures of the listed characters and personas. A choice without one draws a
@@ -865,8 +865,8 @@ impl AppView {
                 let message = format!("The characters and personas cannot be listed: {error}");
                 self.sidebar
                     .update(cx, |sidebar, cx| sidebar.show_characters(Vec::new(), cx));
-                self.role_chips(cx)
-                    .update(cx, |roles, cx| roles.show_unavailable(chosen, message, cx));
+                self.composer_chips(cx)
+                    .update(cx, |chips, cx| chips.show_unavailable(chosen, message, cx));
                 return;
             }
         };
@@ -874,8 +874,8 @@ impl AppView {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.show_characters(for_sidebar, cx));
         let pictures = self.role_pictures(&cards, &personas);
-        self.role_chips(cx).update(cx, |roles, cx| {
-            roles.show(cards, personas, pictures, chosen, cx);
+        self.composer_chips(cx).update(cx, |chips, cx| {
+            chips.show(cards, personas, pictures, chosen, cx);
         });
     }
 

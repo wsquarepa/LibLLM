@@ -51,6 +51,11 @@ use adamantine_gui::chat_view::{
     previous_selector, raw_selector, raw_toggle_selector, reasoning_body_selector,
     reasoning_toggle_selector, retry_row_selector, suggestion_selector,
 };
+use adamantine_gui::composer_chips::{
+    CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, ChipKind, Chosen, ComposerChips,
+    PERSONA_CHIP_SELECTOR, character_option_selector, chip_chevron_selector,
+    persona_option_selector,
+};
 use adamantine_gui::inspector::SamplingField;
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::launch::{self, Args, Startup, Target};
@@ -66,10 +71,6 @@ use adamantine_gui::panes::{CHAT_SELECTOR, INSPECTOR_SELECTOR, SIDEBAR_SELECTOR}
 use adamantine_gui::passkey_dialog::{
     CANCEL_PASSKEY_SELECTOR, CHANGE_PASSKEY_SELECTOR, PASSKEY_DIALOG_ERROR_SELECTOR,
     PASSKEY_DIALOG_SELECTOR,
-};
-use adamantine_gui::role_chips::{
-    CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, ChipKind, Chosen, PERSONA_CHIP_SELECTOR,
-    RoleChips, character_option_selector, chip_chevron_selector, persona_option_selector,
 };
 use adamantine_gui::screens::{
     ERROR_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_SELECTOR, REMEMBER_NOTE,
@@ -4675,16 +4676,16 @@ fn startup_with_roles(messages: &[(Role, &str)]) -> (Startup, String) {
     (launch::acquire(&Target::explicit(&dir)), id)
 }
 
-fn role_chips(view: &Entity<AppView>, visual: &VisualTestContext) -> Entity<RoleChips> {
-    view.read_with(visual, |view, cx| view.chat().read(cx).roles().clone())
+fn composer_chips(view: &Entity<AppView>, visual: &VisualTestContext) -> Entity<ComposerChips> {
+    view.read_with(visual, |view, cx| view.chat().read(cx).chips().clone())
 }
 
 fn chips_value<T>(
     view: &Entity<AppView>,
     visual: &VisualTestContext,
-    read: impl FnOnce(&RoleChips) -> T,
+    read: impl FnOnce(&ComposerChips) -> T,
 ) -> T {
-    role_chips(view, visual).read_with(visual, |chips, _| read(chips))
+    composer_chips(view, visual).read_with(visual, |chips, _| read(chips))
 }
 
 fn chosen_roles(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Chosen> {
@@ -4716,11 +4717,11 @@ fn chip_label(view: &Entity<AppView>, visual: &VisualTestContext, kind: ChipKind
 }
 
 fn open_menu(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<ChipKind> {
-    chips_value(view, visual, RoleChips::open_menu_kind)
+    chips_value(view, visual, ComposerChips::open_menu_kind)
 }
 
 fn chip_focused(view: &Entity<AppView>, visual: &mut VisualTestContext, kind: ChipKind) -> bool {
-    let chips = role_chips(view, visual);
+    let chips = composer_chips(view, visual);
     visual.update(|window, cx| chips.read(cx).chip_focused(kind, window))
 }
 

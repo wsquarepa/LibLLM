@@ -1,8 +1,8 @@
-//! The composer footer's Character and Persona chips.
+//! The composer footer's chips: the per-session switches.
 //!
 //! Each chip shows the current choice and opens a filterable menu of portraits and names. The
-//! view owns what it displays and reports the user's pick as a [`RoleEvent`].
-//! [`AppView`](crate::app_view::AppView) stores the change and calls [`RoleChips::show`]
+//! view owns what it displays and reports the user's pick as a [`ChipEvent`].
+//! [`AppView`](crate::app_view::AppView) stores the change and calls [`ComposerChips::show`]
 //! with what is now on record, so a refused change snaps back.
 
 use std::collections::HashMap;
@@ -27,7 +27,7 @@ use crate::portrait::portrait;
 pub const CHARACTER_CHIP_SELECTOR: &str = "character-chip";
 pub const PERSONA_CHIP_SELECTOR: &str = "persona-chip";
 /// Names the label of the checked row of the open menu.
-pub const CHECKED_CHOICE_SELECTOR: &str = "role-menu-checked-choice";
+pub const CHECKED_CHOICE_SELECTOR: &str = "chip-menu-checked-choice";
 
 const NO_CHOICE: &str = "None";
 const CHOOSE_CHARACTER_FIRST: &str = "Choose a character first";
@@ -98,17 +98,17 @@ impl ChipKind {
         }
     }
 
-    fn event(self, slug: Option<String>) -> RoleEvent {
+    fn event(self, slug: Option<String>) -> ChipEvent {
         match self {
-            Self::Character => RoleEvent::Character(slug),
-            Self::Persona => RoleEvent::Persona(slug),
+            Self::Character => ChipEvent::Character(slug),
+            Self::Persona => ChipEvent::Persona(slug),
         }
     }
 }
 
 /// What the user picked. `None` means no character or no persona.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RoleEvent {
+pub enum ChipEvent {
     Character(Option<String>),
     Persona(Option<String>),
 }
@@ -157,7 +157,7 @@ struct OpenMenu {
     list: Entity<CommandState>,
 }
 
-pub struct RoleChips {
+pub struct ComposerChips {
     character_focus: FocusHandle,
     persona_focus: FocusHandle,
     characters: Vec<CharacterEntry>,
@@ -171,9 +171,9 @@ pub struct RoleChips {
     menu: Option<OpenMenu>,
 }
 
-impl EventEmitter<RoleEvent> for RoleChips {}
+impl EventEmitter<ChipEvent> for ComposerChips {}
 
-impl RoleChips {
+impl ComposerChips {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             character_focus: cx.focus_handle(),
@@ -456,7 +456,7 @@ impl RoleChips {
         }
 
         let this = cx.entity().downgrade();
-        let popover = Popover::new(("role-chip-menu", kind as usize))
+        let popover = Popover::new(("composer-chip-menu", kind as usize))
             .anchor(Anchor::BottomLeft)
             .p_0()
             .open(open)
@@ -504,7 +504,7 @@ fn menu_content(
     list: &Entity<CommandState>,
     choices: &[Choice],
     selected: Option<&str>,
-    chips: WeakEntity<RoleChips>,
+    chips: WeakEntity<ComposerChips>,
 ) -> impl IntoElement + use<> {
     let items = choices
         .iter()
@@ -573,7 +573,7 @@ fn menu_item(kind: ChipKind, choice: Choice, checked: bool) -> CommandItem {
         })
 }
 
-impl Render for RoleChips {
+impl Render for ComposerChips {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let chips = ChipKind::ALL.map(|kind| self.chip(kind, cx));
         v_flex()

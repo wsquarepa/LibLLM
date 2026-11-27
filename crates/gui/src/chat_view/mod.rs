@@ -30,10 +30,10 @@ use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 
 use crate::command_suggestions::{Acceptance, Suggestions};
+use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_index};
 use crate::line_breaks::keep_line_breaks;
 use crate::panes::{CHAT_HEADING, CHAT_SELECTOR, pane};
-use crate::role_chips::{ChipKind, RoleChips};
 use crate::theme;
 use crate::tokio_bridge;
 
@@ -396,7 +396,7 @@ pub struct ChatView {
     composer: Entity<TextareaState>,
     /// Whether Enter sends what is composed. Otherwise Shift+Enter does, and Enter adds a line.
     send_with_enter: bool,
-    roles: Entity<RoleChips>,
+    chips: Entity<ComposerChips>,
     focus_handle: FocusHandle,
     message_focus: Vec<FocusHandle>,
     scroll: ScrollHandle,
@@ -465,7 +465,7 @@ impl ChatView {
             editing: None,
             composer,
             send_with_enter: true,
-            roles: cx.new(RoleChips::new),
+            chips: cx.new(ComposerChips::new),
             focus_handle: cx.focus_handle(),
             message_focus: Vec::new(),
             scroll: ScrollHandle::new(),
@@ -477,16 +477,16 @@ impl ChatView {
         }
     }
 
-    /// The Character and Persona chips of the composer footer.
-    pub fn roles(&self) -> &Entity<RoleChips> {
-        &self.roles
+    /// The chips of the composer footer.
+    pub fn chips(&self) -> &Entity<ComposerChips> {
+        &self.chips
     }
 
     /// Opens a chip's menu, or says under the messages why the chip is disabled.
-    pub fn open_role_menu(&mut self, kind: ChipKind, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_chip_menu(&mut self, kind: ChipKind, window: &mut Window, cx: &mut Context<Self>) {
         let opened = self
-            .roles
-            .update(cx, |roles, cx| roles.open_menu(kind, window, cx));
+            .chips
+            .update(cx, |chips, cx| chips.open_menu(kind, window, cx));
         if let Err(reason) = opened {
             self.show_note(reason, cx);
         }
@@ -668,7 +668,7 @@ impl ChatView {
             self.editing = None;
             self.raw.clear();
             self.reasoning_open.clear();
-            self.roles.update(cx, |roles, cx| roles.dismiss_menu(cx));
+            self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
             self.follow.resume();
         }
         self.shown = shown;
@@ -1525,7 +1525,7 @@ impl Render for ChatView {
                                     .flex_shrink_0()
                                     .label("Review roles")
                                     .on_click(cx.listener(|view, _, window, cx| {
-                                        view.open_role_menu(ChipKind::Character, window, cx);
+                                        view.open_chip_menu(ChipKind::Character, window, cx);
                                     })),
                             ),
                     )
@@ -1564,7 +1564,7 @@ impl Render for ChatView {
                         h_flex()
                             .gap_2()
                             .items_end()
-                            .child(div().flex_1().min_w_0().child(self.roles.clone()))
+                            .child(div().flex_1().min_w_0().child(self.chips.clone()))
                             .child(action),
                     ),
             )

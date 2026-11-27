@@ -1,7 +1,7 @@
 //! Sampling preset rows and their session links.
 
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams, SamplingPreset};
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, ffi, params};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, ffi, params, types::Type};
 use uuid::Uuid;
 
 use super::{Database, read_uuid};
@@ -41,6 +41,13 @@ fn validate_parameters(id: Uuid, sampling: &SamplingParams) -> Result<()> {
     Ok(())
 }
 
+fn validate_name(name: &str) -> Result<()> {
+    if name.trim().is_empty() {
+        return Err(DbError::BlankSamplingPresetName);
+    }
+    Ok(())
+}
+
 fn is_constraint(source: &rusqlite::Error, extended_code: i32) -> bool {
     source
         .sqlite_error()
@@ -73,6 +80,7 @@ pub(super) fn insert(
     name: &str,
     sampling: &SamplingParams,
 ) -> Result<()> {
+    validate_name(name)?;
     validate_parameters(id, sampling)?;
     conn.execute(
         "INSERT INTO sampling_presets
@@ -96,9 +104,9 @@ pub(super) fn insert(
 
 impl Database {
     pub fn list_sampling_presets(&self) -> Result<Vec<SamplingPreset>> {
-        let mut statement = self
-            .conn
-            .prepare(&format!("{SELECT_PRESET} ORDER BY name"))?;
+        let mut statement = self.conn.prepare(&format!(
+            "{SELECT_PRESET} ORDER BY name COLLATE NOCASE, name"
+        ))?;
         Ok(statement
             .query_map([], read_preset)?
             .collect::<rusqlite::Result<_>>()?)
@@ -125,6 +133,7 @@ impl Database {
     }
 
     pub fn rename_sampling_preset(&self, id: Uuid, name: &str) -> Result<()> {
+        validate_name(name)?;
         let changed = self
             .conn
             .execute(
@@ -159,6 +168,49 @@ impl Database {
                 source,
             })?;
         require_preset(changed, id)
+    }
+
+    /// Replaces the name and every parameter in one statement.
+    pub fn save_sampling_preset(
+        &self,
+        id: Uuid,
+        name: &str,
+        sampling: &SamplingParams,
+    ) -> Result<()> {
+        validate_name(name)?;
+        validate_parameters(id, sampling)?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE sampling_presets SET name = ?1, temperature = ?2, top_k = ?3, top_p = ?4,
+                 min_p = ?5, repeat_last_n = ?6, repeat_penalty = ?7, max_tokens = ?8
+             WHERE id = ?9",
+                params![
+                    name,
+                    sampling.temperature,
+                    sampling.top_k,
+                    sampling.top_p,
+                    sampling.min_p,
+                    sampling.repeat_last_n,
+                    sampling.repeat_penalty,
+                    sampling.max_tokens,
+                    id.to_string(),
+                ],
+            )
+            .map_err(|source| named_write_error(source, id, name, "save"))?;
+        require_preset(changed, id)
+    }
+
+    pub fn count_sessions_using_sampling_preset(&self, id: Uuid) -> Result<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM sessions WHERE sampling_preset_id = ?1",
+            [id.to_string()],
+            |row| row.get(0),
+        )?;
+        usize::try_from(count).map_err(|source| DbError::Query {
+            context: format!("sampling preset {id} has a session count of {count}"),
+            source: rusqlite::Error::FromSqlConversionFailure(0, Type::Integer, Box::new(source)),
+        })
     }
 
     pub fn delete_sampling_preset(&mut self, id: Uuid) -> Result<usize> {
@@ -221,5 +273,108 @@ impl Database {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use adamantine_core::sampling::SamplingParams;
+    use uuid::Uuid;
+
+    use crate::db::Database;
+    use crate::error::DbError;
+
+    fn database() -> (tempfile::TempDir, Database) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("data.db"), None).unwrap();
+        (dir, db)
+    }
+
+    #[test]
+    fn a_name_of_only_whitespace_is_refused_by_every_write() {
+        let (_dir, db) = database();
+        let params = SamplingParams::default();
+        let id = Uuid::new_v4();
+        db.insert_sampling_preset(id, "Kept", &params).unwrap();
+
+        for result in [
+            db.insert_sampling_preset(Uuid::new_v4(), "", &params),
+            db.rename_sampling_preset(id, " \t "),
+            db.save_sampling_preset(id, "  ", &params),
+        ] {
+            assert!(
+                matches!(result, Err(DbError::BlankSamplingPresetName)),
+                "{result:?}"
+            );
+        }
+        assert_eq!(db.get_sampling_preset(id).unwrap().name, "Kept");
+        assert_eq!(db.list_sampling_presets().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn presets_are_listed_by_name_without_regard_to_case() {
+        let (_dir, db) = database();
+        for name in ["zeta", "Alpha", "beta"] {
+            db.insert_sampling_preset(Uuid::new_v4(), name, &SamplingParams::default())
+                .unwrap();
+        }
+
+        let names: Vec<_> = db
+            .list_sampling_presets()
+            .unwrap()
+            .into_iter()
+            .map(|preset| preset.name)
+            .collect();
+
+        assert_eq!(names, ["Alpha", "beta", "Default", "zeta"]);
+    }
+
+    #[test]
+    fn saving_changes_the_name_and_parameters_together_or_not_at_all() {
+        let (_dir, db) = database();
+        let id = Uuid::new_v4();
+        db.insert_sampling_preset(id, "Draft", &SamplingParams::default())
+            .unwrap();
+        let edited = SamplingParams {
+            temperature: 1.4,
+            ..SamplingParams::default()
+        };
+
+        let taken = db.save_sampling_preset(id, "Default", &edited);
+        assert!(
+            matches!(&taken, Err(DbError::SamplingPresetNameInUse { name }) if name == "Default"),
+            "{taken:?}"
+        );
+        let unchanged = db.get_sampling_preset(id).unwrap();
+        assert_eq!(
+            (unchanged.name.as_str(), &unchanged.params),
+            ("Draft", &SamplingParams::default())
+        );
+
+        db.save_sampling_preset(id, "Final", &edited).unwrap();
+        let saved = db.get_sampling_preset(id).unwrap();
+        assert_eq!((saved.name.as_str(), &saved.params), ("Final", &edited));
+        assert!(matches!(
+            db.save_sampling_preset(Uuid::new_v4(), "Other", &edited),
+            Err(DbError::SamplingPresetNotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn the_sessions_using_a_preset_are_counted() {
+        let (_dir, mut db) = database();
+        let id = Uuid::new_v4();
+        db.insert_sampling_preset(id, "Used", &SamplingParams::default())
+            .unwrap();
+        for session in ["one", "two", "three"] {
+            db.insert_session(session, &adamantine_core::session::Session::default())
+                .unwrap();
+        }
+        db.set_session_sampling_preset("one", id).unwrap();
+        db.set_session_sampling_preset("two", id).unwrap();
+
+        assert_eq!(db.count_sessions_using_sampling_preset(id).unwrap(), 2);
+        assert_eq!(db.delete_sampling_preset(id).unwrap(), 2);
+        assert_eq!(db.count_sessions_using_sampling_preset(id).unwrap(), 0);
     }
 }

@@ -52,6 +52,39 @@ pub fn update(db: &Database, id: Uuid, params: &SamplingParams) -> Result<()> {
     db.update_sampling_preset(id, params)
 }
 
+/// Replaces the name and parameters together, or neither. Returns `SamplingPresetNotFound`,
+/// `BlankSamplingPresetName`, `SamplingPresetNameInUse` or `NonFiniteSamplingParameter`.
+pub fn save(db: &Database, id: Uuid, name: &str, params: &SamplingParams) -> Result<()> {
+    db.save_sampling_preset(id, name, params)
+}
+
+/// The first of "`source` copy", "`source` copy 2", "`source` copy 3" and so on that is not in
+/// `taken`.
+fn copy_name(source: &str, taken: &[&str]) -> String {
+    let base = format!("{source} copy");
+    let mut candidate = base.clone();
+    let mut number = 1_u64;
+    while taken.contains(&candidate.as_str()) {
+        number += 1;
+        candidate = format!("{base} {number}");
+    }
+    candidate
+}
+
+/// Duplicates the preset under a copy of its name that no preset has yet, and returns the new
+/// UUID. Returns `SamplingPresetNotFound` for a missing source.
+pub fn duplicate_as_copy(db: &Database, id: Uuid) -> Result<Uuid> {
+    let source = get(db, id)?;
+    let presets = list(db)?;
+    let taken: Vec<&str> = presets.iter().map(|preset| preset.name.as_str()).collect();
+    create(db, &copy_name(&source.name, &taken), &source.params)
+}
+
+/// The number of sessions that deleting the preset would move to Default.
+pub fn session_count(db: &Database, id: Uuid) -> Result<usize> {
+    db.count_sessions_using_sampling_preset(id)
+}
+
 /// Creates a preset under a new UUID and copies the source's parameters. Returns
 /// `SamplingPresetNotFound` for a missing source or `SamplingPresetNameInUse` for a duplicate name.
 pub fn duplicate(db: &Database, id: Uuid, name: &str) -> Result<Uuid> {
@@ -89,4 +122,35 @@ pub fn resolve(
         None => get(db, DEFAULT_SAMPLING_PRESET_ID)?,
     };
     Ok(preset.params.with_overrides(overrides))
+}
+
+#[cfg(test)]
+mod tests {
+    use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
+    use adamantine_storage::db::Database;
+
+    use super::*;
+
+    #[test]
+    fn a_copy_takes_the_first_free_copy_name() {
+        assert_eq!(copy_name("Creative", &[]), "Creative copy");
+        assert_eq!(
+            copy_name("Creative", &["Creative copy", "Creative copy 2"]),
+            "Creative copy 3"
+        );
+        assert_eq!(copy_name("Creative", &["Creative copy 2"]), "Creative copy");
+    }
+
+    #[test]
+    fn duplicating_as_a_copy_stores_the_parameters_under_a_free_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("data.db"), None).unwrap();
+
+        let first = duplicate_as_copy(&db, DEFAULT_SAMPLING_PRESET_ID).unwrap();
+        let second = duplicate_as_copy(&db, DEFAULT_SAMPLING_PRESET_ID).unwrap();
+
+        assert_eq!(get(&db, first).unwrap().name, "Default copy");
+        assert_eq!(get(&db, second).unwrap().name, "Default copy 2");
+        assert_eq!(get(&db, second).unwrap().params, SamplingParams::default());
+    }
 }

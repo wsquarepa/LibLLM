@@ -31,6 +31,10 @@ pub enum DbError {
     #[error("a sampling preset named {name:?} already exists")]
     SamplingPresetNameInUse { name: String },
 
+    /// The name is empty or holds only whitespace.
+    #[error("a sampling preset needs a name")]
+    BlankSamplingPresetName,
+
     /// Default must always be available to new sessions.
     #[error("the built-in Default sampling preset cannot be deleted")]
     DeleteDefaultSamplingPreset,

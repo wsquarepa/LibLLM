@@ -253,12 +253,19 @@ fn restore(
     archived_keys: Option<&KeySet>,
     preset_loss: PresetLoss,
 ) -> Result<()> {
-    restore_backup(data_dir, id, keys, archived_keys, preset_loss).map_err(|error| match error {
-        RestoreError::Backup(source) => source.into(),
-        refused => anyhow::anyhow!(
+    restore_backup(data_dir, id, keys, archived_keys, preset_loss)
+        .map_err(|error| restore_failure(error, id))
+}
+
+/// What the user is told when the restore of the backup `id` fails.
+fn restore_failure(error: RestoreError, id: &str) -> anyhow::Error {
+    match error {
+        refused @ (RestoreError::WouldDiscardPresets { .. }
+        | RestoreError::LivePresetsUnreadable { .. }) => anyhow::anyhow!(
             "{refused}; to restore it anyway, run `admc recover restore {id} --discard-presets`"
         ),
-    })
+        failure => failure.into(),
+    }
 }
 
 fn chain_root_for<'a>(
@@ -592,4 +599,54 @@ fn resolve_archived_keys(
         data_dir,
         Some(passkey),
     )?))
+}
+
+#[cfg(test)]
+mod tests {
+    use adamantine_app::backup_restore::PresetKinds;
+    use adamantine_storage::DbError;
+
+    use super::*;
+
+    const HINT: &str = "to restore it anyway, run `admc recover restore the-id --discard-presets`";
+
+    fn unreadable() -> DbError {
+        DbError::SamplingPresetNameInUse {
+            name: "any storage error".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_refusal_to_lose_presets_names_the_command_that_accepts_the_loss() {
+        for refusal in [
+            RestoreError::WouldDiscardPresets {
+                kinds: PresetKinds::All,
+                count: 3,
+            },
+            RestoreError::LivePresetsUnreadable {
+                kinds: PresetKinds::All,
+                source: unreadable(),
+            },
+        ] {
+            let message = restore_failure(refusal, "the-id").to_string();
+
+            assert!(message.ends_with(HINT), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_failure_that_is_not_about_losing_presets_does_not_offer_to_discard_them() {
+        let io_error = || io::Error::other("disk full");
+        for failure in [
+            RestoreError::StageBackup(io_error()),
+            RestoreError::BackupVersion(unreadable()),
+            RestoreError::FindLiveDatabase(io_error()),
+        ] {
+            let expected = failure.to_string();
+
+            let message = restore_failure(failure, "the-id").to_string();
+
+            assert_eq!(message, expected);
+        }
+    }
 }

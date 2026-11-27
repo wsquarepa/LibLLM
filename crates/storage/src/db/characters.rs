@@ -1,6 +1,6 @@
 //! Character card CRUD operations against the SQLite characters table.
 
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::error::{DbError, Result};
 use adamantine_core::character::CharacterCard;
@@ -55,9 +55,10 @@ pub fn insert_character(
                         source,
                     })?;
             let (note_text, note_depth, note_at_top) = author_note_columns(card);
+            let picture_key = picture_png.map(picture_key);
             conn.execute(
-                "INSERT INTO characters (slug, name, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, alternate_greetings, created_at, updated_at, author_note, author_note_depth, author_note_at_top, creator_notes, picture_png)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                "INSERT INTO characters (slug, name, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, alternate_greetings, created_at, updated_at, author_note, author_note_depth, author_note_at_top, creator_notes, picture_png, picture_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     slug,
                     card.name,
@@ -76,6 +77,7 @@ pub fn insert_character(
                     note_at_top,
                     card.about(),
                     picture_png,
+                    picture_key,
                 ],
             )
             .map_err(|source| DbError::Query {
@@ -185,28 +187,47 @@ pub fn list_characters(conn: &Connection) -> Result<Vec<(String, String)>> {
     })
 }
 
-pub fn load_picture(conn: &Connection, slug: &str) -> Result<Option<Vec<u8>>> {
+fn picture_key(png: &[u8]) -> String {
+    blake3::hash(png).to_hex().to_string()
+}
+
+pub fn load_picture_key(conn: &Connection, slug: &str) -> Result<Option<String>> {
     conn.query_row(
-        "SELECT picture_png FROM characters WHERE slug = ?1",
+        "SELECT picture_key FROM characters WHERE slug = ?1",
         [slug],
         |row| row.get(0),
     )
-    .map_err(|source| match source {
-        rusqlite::Error::QueryReturnedNoRows => DbError::CharacterNotFound {
+    .optional()
+    .map(Option::flatten)
+    .map_err(|source| DbError::Query {
+        context: format!("failed to load character picture key: {slug}"),
+        source,
+    })
+}
+
+pub fn load_picture(conn: &Connection, slug: &str, key: Option<&str>) -> Result<Option<Vec<u8>>> {
+    match conn.query_row(
+        "SELECT picture_png FROM characters WHERE slug = ?1 AND (?2 IS NULL OR picture_key = ?2)",
+        params![slug, key],
+        |row| row.get(0),
+    ) {
+        Ok(png) => Ok(png),
+        Err(rusqlite::Error::QueryReturnedNoRows) if key.is_some() => Ok(None),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Err(DbError::CharacterNotFound {
             slug: slug.to_owned(),
-        },
-        source => DbError::Query {
+        }),
+        Err(source) => Err(DbError::Query {
             context: format!("failed to load character picture: {slug}"),
             source,
-        },
-    })
+        }),
+    }
 }
 
 pub fn set_picture(conn: &Connection, slug: &str, png: &[u8]) -> Result<()> {
     let affected = conn
         .execute(
-            "UPDATE characters SET picture_png = ?1, updated_at = ?2 WHERE slug = ?3",
-            params![png, now_iso8601(), slug],
+            "UPDATE characters SET picture_png = ?1, updated_at = ?2, picture_key = ?3 WHERE slug = ?4",
+            params![png, now_iso8601(), picture_key(png), slug],
         )
         .map_err(|source| DbError::Query {
             context: format!("failed to set character picture: {slug}"),
@@ -298,7 +319,7 @@ pub fn rename_character(
             context: format!("failed to begin character rename from {slug} to {new_slug}"),
             source,
         })?;
-    let picture = load_picture(&tx, slug)?;
+    let picture = load_picture(&tx, slug, None)?;
     delete_character(&tx, slug)?;
     insert_character(&tx, new_slug, card, picture.as_deref()).map_err(|source| match source {
         DbError::Query { source, .. } => DbError::Query {

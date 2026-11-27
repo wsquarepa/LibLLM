@@ -86,6 +86,27 @@ pub fn character_picture(db: &Database, slug: &str) -> Result<Option<Vec<u8>>, S
     Ok(db.load_character_picture(slug)?)
 }
 
+/// Returns the character picture's content key without loading its PNG bytes.
+///
+/// A missing character or picture returns `None`. A database read failure returns an error.
+pub fn character_picture_key(
+    db: &Database,
+    slug: &str,
+) -> Result<Option<String>, SessionStoreError> {
+    Ok(db.load_character_picture_key(slug)?)
+}
+
+/// Returns uncropped PNG bytes for the given slug and content key, if they still match.
+///
+/// A database read failure returns an error.
+pub fn character_picture_for_key(
+    db: &Database,
+    slug: &str,
+    key: &str,
+) -> Result<Option<Vec<u8>>, SessionStoreError> {
+    Ok(db.load_character_picture_for_key(slug, key)?)
+}
+
 /// Returns the persona's optional, uncropped PNG bytes.
 ///
 /// Errors for an unknown slug or storage failure.

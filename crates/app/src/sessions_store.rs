@@ -2,8 +2,6 @@
 //! persisted before it returns.
 
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
-use std::sync::Arc;
 
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::preset::ContextPreset;
@@ -13,7 +11,7 @@ use adamantine_storage::db::Database;
 use thiserror::Error;
 
 use crate::characters::{
-    binding_for, character_picture, greeting, require_character, require_persona,
+    binding_for, character_picture_key, greeting, require_character, require_persona,
 };
 use crate::sessions::format_relative_age;
 
@@ -52,8 +50,10 @@ pub struct SessionSummary {
     /// The solo character's card name, or its slug when the card no longer exists. `None` for a
     /// session with no character or a group.
     pub character: Option<String>,
-    /// The solo character's uncropped PNG bytes, shared across its session summaries.
-    pub character_picture: Option<Arc<[u8]>>,
+    /// The solo character's stored slug.
+    pub character_slug: Option<String>,
+    /// A content key for the solo character's picture, if present.
+    pub character_picture_key: Option<String>,
     /// RFC 3339 timestamp of the last change to the session.
     pub last_activity: String,
 }
@@ -79,42 +79,49 @@ impl SessionSummary {
 /// Every stored session, most recently active first.
 pub fn list_sessions(db: &Database) -> Result<Vec<SessionSummary>, SessionStoreError> {
     let mut portraits = HashMap::new();
-    db.list_sessions()?
+    Ok(db
+        .list_sessions()?
         .into_iter()
         .map(|entry| {
-            let (character, character_picture) = match entry.character {
-                Some(slug) => {
-                    let (name, picture) = match portraits.entry(slug.clone()) {
-                        Entry::Occupied(entry) => entry.into_mut(),
-                        Entry::Vacant(entry) => entry.insert(card_portrait(db, &slug)?),
-                    };
-                    (Some(name.clone()), picture.clone())
-                }
-                None => (None, None),
-            };
-            Ok(SessionSummary {
+            let (character, picture_key) = entry
+                .character
+                .as_ref()
+                .map(|slug| {
+                    portraits
+                        .entry(slug.clone())
+                        .or_insert_with(|| card_portrait(db, slug))
+                        .clone()
+                })
+                .unzip();
+            SessionSummary {
                 id: entry.id,
                 name: entry.display_name,
                 character,
-                character_picture,
+                character_slug: entry.character,
+                character_picture_key: picture_key.flatten(),
                 last_activity: entry.updated_at,
-            })
+            }
         })
-        .collect()
+        .collect())
 }
 
-type CardPortrait = (String, Option<Arc<[u8]>>);
-
-fn card_portrait(db: &Database, slug: &str) -> Result<CardPortrait, SessionStoreError> {
+fn card_portrait(db: &Database, slug: &str) -> (String, Option<String>) {
     let name = match db.load_character(slug) {
         Ok(card) => card.name,
-        Err(DbError::CharacterNotFound { .. }) => return Ok((slug.to_owned(), None)),
+        Err(DbError::CharacterNotFound { .. }) => return (slug.to_owned(), None),
         Err(error) => {
             tracing::warn!(slug, error = %error, "sessions_store.character_unreadable");
-            return Ok((slug.to_owned(), None));
+            return (slug.to_owned(), None);
         }
     };
-    Ok((name, character_picture(db, slug)?.map(Arc::from)))
+    let key = match character_picture_key(db, slug) {
+        Ok(key) => key,
+        Err(error) => {
+            tracing::warn!(slug, error = %error, "sessions_store.character_picture_unreadable");
+            None
+        }
+    };
+    (name, key)
 }
 
 /// Stores a blank session and returns its id. Character and persona are chosen later.
@@ -198,7 +205,8 @@ mod tests {
             id: "id".to_owned(),
             name: "Name".to_owned(),
             character: None,
-            character_picture: None,
+            character_slug: None,
+            character_picture_key: None,
             last_activity: last_activity.to_owned(),
         }
     }

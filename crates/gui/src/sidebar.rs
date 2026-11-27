@@ -13,9 +13,9 @@ use adamantine_app::characters::CharacterEntry;
 use adamantine_app::sessions_store::SessionSummary;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    FocusHandle, Focusable, Image, InteractiveElement as _, IntoElement, ParentElement, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariant};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
@@ -136,6 +136,7 @@ impl Sidebar {
         &mut self,
         sessions: Vec<SessionSummary>,
         open: Option<String>,
+        pictures: HashMap<String, Arc<Image>>,
         cx: &mut Context<Self>,
     ) {
         let mut previous_focus = std::mem::take(&mut self.row_focus);
@@ -148,17 +149,7 @@ impl Sidebar {
                 (session.id.clone(), focus)
             })
             .collect();
-        let mut images_by_picture = HashMap::new();
-        self.pictures = sessions
-            .iter()
-            .filter_map(|session| {
-                let png = session.character_picture.as_ref()?;
-                let image = images_by_picture
-                    .entry(Arc::as_ptr(png))
-                    .or_insert_with(|| Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec())));
-                Some((session.id.clone(), image.clone()))
-            })
-            .collect();
+        self.pictures = pictures;
         self.sessions = sessions;
         self.open = open;
         let renamed_session_is_gone = self

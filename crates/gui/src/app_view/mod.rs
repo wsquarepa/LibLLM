@@ -54,6 +54,7 @@ use crate::keyboard::{
 use crate::launch::{Startup, Target};
 use crate::panes::InspectorPane;
 use crate::passkey_dialog::PasskeyDialog;
+use crate::portrait::PortraitCache;
 use crate::role_pickers::{Chosen, RoleEvent};
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::Settings;
@@ -226,6 +227,7 @@ pub struct AppView {
     chat_config: Config,
     display: Arc<DisplaySettings>,
     sidebar: Entity<Sidebar>,
+    portraits: PortraitCache,
     chat: Entity<ChatView>,
     inspector: Entity<InspectorPane>,
     pending_geometry_save: Option<Task<()>>,
@@ -332,6 +334,7 @@ impl AppView {
             panes,
             open: None,
             sidebar,
+            portraits: PortraitCache::default(),
             chat,
             inspector,
             pending_geometry_save: None,
@@ -713,8 +716,22 @@ impl AppView {
                 })
         });
         let open_id = self.open.as_ref().map(|open| open.id.clone());
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.show(sessions, open_id, cx));
+        self.portraits.prune();
+        let pictures = sessions
+            .iter()
+            .filter_map(|session| {
+                let db = self.session.database.as_ref()?;
+                let slug = session.character_slug.as_deref()?;
+                let key = session.character_picture_key.as_deref()?;
+                let image = self
+                    .portraits
+                    .get_or_load(key, || characters::character_picture_for_key(db, slug, key))?;
+                Some((session.id.clone(), image))
+            })
+            .collect();
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.show(sessions, open_id, pictures, cx)
+        });
         self.chat.update(cx, |chat, cx| chat.show(shown, cx));
         self.publish_roles(cx);
     }

@@ -306,7 +306,17 @@ impl Database {
 
     /// Loads a character's optional PNG bytes. Returns an error for an unknown slug or read failure.
     pub fn load_character_picture(&self, slug: &str) -> Result<Option<Vec<u8>>> {
-        characters::load_picture(&self.conn, slug)
+        characters::load_picture(&self.conn, slug, None)
+    }
+
+    /// Returns the stored content key for a character's picture, if present.
+    pub fn load_character_picture_key(&self, slug: &str) -> Result<Option<String>> {
+        characters::load_picture_key(&self.conn, slug)
+    }
+
+    /// Loads PNG bytes only if the picture still matches the supplied content key.
+    pub fn load_character_picture_for_key(&self, slug: &str, key: &str) -> Result<Option<Vec<u8>>> {
+        characters::load_picture(&self.conn, slug, Some(key))
     }
 
     /// Stores validated PNG bytes. Returns an error for an unknown slug or write failure.

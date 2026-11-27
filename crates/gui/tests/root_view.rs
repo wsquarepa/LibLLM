@@ -1295,6 +1295,18 @@ async fn a_character_session_row_shows_a_two_by_three_portrait(cx: &mut TestAppC
         png.to_vec(),
     ));
     assert!(view.read_with(&visual, |_, cx| source.is_asset_cached(cx)));
+
+    // Setting the picture re-encodes the imported PNG without the card metadata.
+    let replacement = view.read_with(&visual, |view, _| {
+        let db = view.database().unwrap();
+        adamantine_app::characters::set_character_picture(db, &slug, png).unwrap();
+        db.load_character_picture(&slug).unwrap().unwrap()
+    });
+    assert_ne!(replacement, png);
+    let new_source = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, replacement));
+    assert!(!view.read_with(&visual, |_, cx| new_source.is_asset_cached(cx)));
+    click_row(&mut visual, &id);
+    assert!(view.read_with(&visual, |_, cx| new_source.is_asset_cached(cx)));
 }
 
 #[gpui::test]

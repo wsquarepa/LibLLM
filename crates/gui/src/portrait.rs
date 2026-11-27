@@ -1,15 +1,52 @@
 //! Shared portraits for characters and personas.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 
+use adamantine_app::sessions_store::SessionStoreError;
 use gpui::{
-    Div, Image, ObjectFit, ParentElement, Pixels, Rgba, Styled, StyledImage, div, img, rgb,
+    Div, Image, ImageFormat, ObjectFit, ParentElement, Pixels, Rgba, Styled, StyledImage, div, img,
+    rgb,
 };
 use gpui_component::StyledExt as _;
 
 const MONOGRAM_COLORS: [u32; 8] = [
     0x5a345e, 0x214d4a, 0x794228, 0x32466d, 0x67354c, 0x4d5130, 0x4d3f70, 0x2d4b65,
 ];
+
+/// Shares live portrait images across views by the stored picture's content key.
+#[derive(Default)]
+pub(crate) struct PortraitCache {
+    images: HashMap<String, Weak<Image>>,
+}
+
+impl PortraitCache {
+    /// Resolves a content key, invoking the PNG loader only when there is no live image for it.
+    /// Read failures are logged and return `None` so the caller can show a monogram.
+    pub(crate) fn get_or_load(
+        &mut self,
+        key: &str,
+        load_png: impl FnOnce() -> Result<Option<Vec<u8>>, SessionStoreError>,
+    ) -> Option<Arc<Image>> {
+        if let Some(image) = self.images.get(key).and_then(Weak::upgrade) {
+            return Some(image);
+        }
+        let png = match load_png() {
+            Ok(png) => png?,
+            Err(error) => {
+                tracing::warn!(picture_key = key, error = %error, "portrait.picture_unreadable");
+                return None;
+            }
+        };
+        let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
+        self.images.insert(key.to_owned(), Arc::downgrade(&image));
+        Some(image)
+    }
+
+    pub(crate) fn prune(&mut self) {
+        self.images.retain(|_, image| image.strong_count() > 0);
+    }
+}
 
 /// Draws a 2:3 portrait at the requested width. Pictures use a centered cover crop, and missing
 /// pictures use initials and a background color derived from the display name.
@@ -57,7 +94,21 @@ fn monogram_color(name: &str) -> Rgba {
 
 #[cfg(test)]
 mod tests {
-    use super::monogram_color;
+    use super::{PortraitCache, monogram_color};
+
+    #[test]
+    fn portrait_cache_fetches_bytes_only_when_the_picture_key_changes() {
+        let mut cache = PortraitCache::default();
+        let original = cache.get_or_load("first", || Ok(Some(vec![1]))).unwrap();
+        let unchanged = cache
+            .get_or_load("first", || panic!("unchanged pictures must not be fetched"))
+            .unwrap();
+        assert!(std::sync::Arc::ptr_eq(&original, &unchanged));
+
+        let changed = cache.get_or_load("second", || Ok(Some(vec![2]))).unwrap();
+        assert_eq!(changed.bytes, [2]);
+        assert!(!std::sync::Arc::ptr_eq(&original, &changed));
+    }
 
     #[test]
     fn portrait_monogram_color_is_determined_by_the_name() {

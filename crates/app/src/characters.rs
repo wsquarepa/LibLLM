@@ -20,7 +20,6 @@ use crate::pictures::encode_png;
 use crate::sessions_store::{SessionStoreError, open_session};
 
 const DEFAULT_TEMPLATE_PRESET: &str = "Default";
-const DESCRIPTION_CHARS: usize = 100;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CharacterImportError {
@@ -141,8 +140,6 @@ pub struct CharacterEntry {
     pub slug: String,
     /// The name on the card.
     pub name: String,
-    /// The card's description on one line, cut to a short length.
-    pub description: String,
     /// Why the card cannot be read, when it cannot. Such a card is listed but cannot be chosen.
     pub problem: Option<String>,
 }
@@ -154,8 +151,6 @@ pub struct PersonaEntry {
     pub slug: String,
     /// The name the persona gives the user.
     pub name: String,
-    /// The persona's text on one line, cut to a short length.
-    pub description: String,
     /// Why the persona cannot be read, when it cannot. Such a persona is listed but cannot be
     /// chosen.
     pub problem: Option<String>,
@@ -169,10 +164,9 @@ pub fn list_characters(db: &Database) -> Result<Vec<CharacterEntry>, SessionStor
         .list_characters()?
         .into_iter()
         .map(|(slug, name)| match db.load_character(&slug) {
-            Ok(card) => CharacterEntry {
+            Ok(_) => CharacterEntry {
                 slug,
                 name,
-                description: short_description(&card.description),
                 problem: None,
             },
             Err(error) => {
@@ -180,7 +174,6 @@ pub fn list_characters(db: &Database) -> Result<Vec<CharacterEntry>, SessionStor
                 CharacterEntry {
                     name,
                     slug,
-                    description: String::new(),
                     problem: Some(error.to_string()),
                 }
             }
@@ -195,10 +188,9 @@ pub fn list_personas(db: &Database) -> Result<Vec<PersonaEntry>, SessionStoreErr
         .list_personas()?
         .into_iter()
         .map(|(slug, name)| match db.load_persona(&slug) {
-            Ok(persona) => PersonaEntry {
+            Ok(_) => PersonaEntry {
                 slug,
                 name,
-                description: short_description(&persona.persona),
                 problem: None,
             },
             Err(error) => {
@@ -206,7 +198,6 @@ pub fn list_personas(db: &Database) -> Result<Vec<PersonaEntry>, SessionStoreErr
                 PersonaEntry {
                     name,
                     slug,
-                    description: String::new(),
                     problem: Some(error.to_string()),
                 }
             }
@@ -317,16 +308,6 @@ pub(crate) fn greeting(card: &CharacterCard) -> Option<Message> {
     Some(Message::new(Role::Assistant, card.first_mes.clone()))
 }
 
-fn short_description(text: &str) -> String {
-    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one_line.chars().count() <= DESCRIPTION_CHARS {
-        return one_line;
-    }
-    let mut cut: String = one_line.chars().take(DESCRIPTION_CHARS).collect();
-    cut.push('\u{2026}');
-    cut
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use adamantine_core::character::slugify;
@@ -417,7 +398,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn characters_are_listed_by_name_with_a_one_line_description() {
+    fn characters_are_listed_by_name() {
         let (_dir, db) = database();
         import_card(&db, "Zed", "Last\nin line", "");
         import_card(&db, "Ada Lovelace", "A mathematician.", "");
@@ -430,13 +411,11 @@ pub(crate) mod tests {
                 CharacterEntry {
                     slug: "ada-lovelace".to_owned(),
                     name: "Ada Lovelace".to_owned(),
-                    description: "A mathematician.".to_owned(),
                     problem: None,
                 },
                 CharacterEntry {
                     slug: "zed".to_owned(),
                     name: "Zed".to_owned(),
-                    description: "Last in line".to_owned(),
                     problem: None,
                 },
             ]
@@ -444,35 +423,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_long_description_is_cut_with_an_ellipsis() {
-        let (_dir, db) = database();
-        import_card(&db, "Ada", &"word ".repeat(60), "");
-
-        let description = list_characters(&db)
-            .expect("listing works")
-            .remove(0)
-            .description;
-
-        assert_eq!(description.chars().count(), DESCRIPTION_CHARS + 1);
-        assert!(description.ends_with('\u{2026}'), "{description}");
-    }
-
-    #[test]
-    fn personas_are_listed_by_name_with_a_description() {
+    fn personas_are_listed_by_name() {
         let (_dir, db) = database();
         import_persona(&db, "Me", "A curious person.");
         import_persona(&db, "Alt", "");
 
         let entries = list_personas(&db).expect("listing works");
 
-        let shown: Vec<(&str, &str, &str)> = entries
+        let shown: Vec<(&str, &str)> = entries
             .iter()
-            .map(|e| (e.slug.as_str(), e.name.as_str(), e.description.as_str()))
+            .map(|e| (e.slug.as_str(), e.name.as_str()))
             .collect();
-        assert_eq!(
-            shown,
-            [("alt", "Alt", ""), ("me", "Me", "A curious person.")]
-        );
+        assert_eq!(shown, [("alt", "Alt"), ("me", "Me")]);
     }
 
     #[test]

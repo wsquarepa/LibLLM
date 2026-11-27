@@ -6292,10 +6292,8 @@ async fn slash_quit_closes_the_window_and_saves_the_settings(cx: &mut TestAppCon
 
     submit(&mut visual, "/quit");
 
-    assert!(
-        cx.update(|cx| cx.windows().is_empty()),
-        "the window is closed"
-    );
+    // The window closes once the backup taken on closing is written, on the tokio runtime.
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
     assert!(saved_config().window.sidebar_collapsed);
 }
 

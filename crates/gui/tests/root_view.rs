@@ -9136,6 +9136,31 @@ async fn every_way_out_of_a_changed_draft_asks_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn app_shortcuts_do_not_lead_out_of_a_changed_draft(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    edit_from_list(&mut visual, creative);
+    set_parameter(&mut visual, Parameter::Temperature, "0.1");
+
+    for keys in [OPEN_SETTINGS_KEYS, OPEN_PALETTE_KEYS] {
+        press(&mut visual, keys);
+
+        assert!(!guard_open(&mut visual), "{keys}");
+        assert!(
+            view.read_with(&visual, |view, _| {
+                view.settings_modal().is_none() && view.palette().is_none()
+            }),
+            "{keys}"
+        );
+        assert_eq!(
+            editor_value(&view, &visual, Parameter::Temperature),
+            "0.1",
+            "{keys}"
+        );
+    }
+}
+
+#[gpui::test]
 async fn saving_from_the_guard_stores_the_draft_and_goes_on(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);

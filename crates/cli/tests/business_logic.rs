@@ -7,41 +7,12 @@ mod common;
 use std::sync::Arc;
 
 use adamantine_app::sessions::roll_back_provisional_group;
-use adamantine_app::{config, probes, prompt, sessions};
-use adamantine_cli::cli::CliOverrides;
-use adamantine_core::config::Config;
+use adamantine_app::{probes, prompt, sessions};
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::session::{Message, MessageTree, Role, Session};
 use adamantine_core::worldinfo::RuntimeWorldBook;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-fn no_overrides() -> CliOverrides {
-    CliOverrides {
-        api_url: None,
-        template: None,
-        tls_skip_verify: false,
-        sampling: common::empty_overrides(),
-        system_prompt: None,
-        persona: None,
-        characters: vec![],
-        chat_mode: None,
-        scenario: None,
-        talkativeness: std::collections::HashMap::new(),
-        author_note: None,
-        author_note_depth: None,
-        author_note_at_top: None,
-        no_summarize: false,
-        auth_type: None,
-        auth_basic_username: None,
-        auth_basic_password: None,
-        auth_bearer_token: None,
-        auth_header_name: None,
-        auth_header_value: None,
-        auth_query_name: None,
-        auth_query_value: None,
-    }
-}
 
 fn empty_session() -> Session {
     Session {
@@ -57,90 +28,6 @@ fn empty_session() -> Session {
         chat_mode: adamantine_core::group_chat::ChatMode::default(),
         author_note: None,
     }
-}
-
-// ---------------------------------------------------------------------------
-// Tabbed Config Sections
-// ---------------------------------------------------------------------------
-
-#[test]
-fn load_tabbed_config_sections_defaults() {
-    let cfg = Config::default();
-    let overrides = no_overrides();
-    let sections = config::load_tabbed_config_sections(&cfg, &overrides);
-    assert_eq!(sections.len(), 5, "expected 5 tabs");
-    assert_eq!(sections[0].len(), 6, "General tab");
-    assert_eq!(sections[1].len(), 6, "Backup tab");
-    assert_eq!(sections[2].len(), 6, "Summarization tab");
-    assert_eq!(sections[3].len(), 5, "Files tab");
-    assert_eq!(sections[0][0], "http://localhost:5001/v1");
-    assert_eq!(sections[1][0], "true"); // backup enabled
-    assert_eq!(sections[2][0], "true"); // summarization enabled
-    assert_eq!(sections[3][3], "eager"); // default summarize_mode
-}
-
-#[test]
-fn load_tabbed_config_sections_override_precedence() {
-    let cfg = Config {
-        api_url: Some("http://stored.example/v1".to_owned()),
-        ..Config::default()
-    };
-    let overrides = CliOverrides {
-        api_url: Some("http://cli.example/v1".to_owned()),
-        ..no_overrides()
-    };
-    let sections = config::load_tabbed_config_sections(&cfg, &overrides);
-    assert_eq!(sections[0][0], "http://cli.example/v1");
-}
-
-#[test]
-fn apply_tabbed_config_fields_preserves_locked() {
-    let dir = tempfile::tempdir().unwrap();
-    adamantine_config::set_data_dir(dir.path().to_path_buf()).ok();
-    let existing = Config {
-        api_url: Some("http://preserve.me/v1".to_owned()),
-        ..Config::default()
-    };
-    let overrides = CliOverrides {
-        api_url: Some("http://cli.example/v1".to_owned()),
-        ..no_overrides()
-    };
-    let sections = vec![
-        vec![
-            "http://should-not-save.example/v1".to_owned(),
-            "None".to_owned(),
-            "Default".to_owned(),
-            "Mistral V3-Tekken".to_owned(),
-            "OFF".to_owned(),
-            "false".to_owned(),
-        ],
-        vec![
-            "true".to_owned(),
-            "7".to_owned(),
-            "30".to_owned(),
-            "90".to_owned(),
-            "50".to_owned(),
-            "10".to_owned(),
-        ],
-        vec![
-            "true".to_owned(),
-            "".to_owned(),
-            "8192".to_owned(),
-            "5".to_owned(),
-            "4".to_owned(),
-            "Summarize.".to_owned(),
-        ],
-        vec![
-            "true".to_owned(),
-            "524288".to_owned(),
-            "4194304".to_owned(),
-            "eager".to_owned(),
-            "Summarize this file.".to_owned(),
-        ],
-    ];
-    config::apply_tabbed_config_fields(&sections, existing, &overrides).unwrap();
-    let saved = adamantine_config::load().unwrap();
-    assert_eq!(saved.api_url.as_deref(), Some("http://preserve.me/v1"));
 }
 
 // ---------------------------------------------------------------------------

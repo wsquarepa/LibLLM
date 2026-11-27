@@ -9,7 +9,6 @@ use std::path::Path;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::persona::PersonaFile;
-use adamantine_core::sampling::SamplingOverrides;
 use adamantine_core::session::{Message, MessageTree, Role, Session};
 use adamantine_core::worldinfo::{Entry, WorldBook};
 use wiremock::matchers::{method, path};
@@ -106,19 +105,6 @@ pub fn worldbook_entry(keys: Vec<&str>, content: &str) -> Entry {
         order: 0,
         depth: 4,
         case_sensitive: false,
-    }
-}
-
-/// Build `SamplingOverrides` where every field is `None`.
-pub fn empty_overrides() -> SamplingOverrides {
-    SamplingOverrides {
-        temperature: None,
-        top_k: None,
-        top_p: None,
-        min_p: None,
-        repeat_last_n: None,
-        repeat_penalty: None,
-        max_tokens: None,
     }
 }
 

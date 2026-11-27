@@ -9,6 +9,7 @@ use gpui_component::dialog::DialogEntrance;
 
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::{AppView, Screen};
+use crate::library::Leave;
 use crate::settings_modal::{About, DIALOG_WIDTH, Section, SettingsEvent, SettingsModal};
 use crate::{theme, tokio_bridge};
 
@@ -194,6 +195,16 @@ impl AppView {
             self.refresh_effective_settings(window, cx);
         }
         if self.effective.is_none() {
+            return;
+        }
+        // A Library draft that changed comes first, as when the window closes: the
+        // unsaved-changes guard asks about it and then asks for Settings again.
+        if let Some(library) = self.library.clone()
+            && library.read(cx).has_unsaved_draft(cx)
+        {
+            library.update(cx, |library, cx| {
+                library.request_leave(Leave::OpenSettings(section), window, cx);
+            });
             return;
         }
         if window.has_active_dialog(cx) {

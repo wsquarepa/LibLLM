@@ -9168,6 +9168,61 @@ async fn app_shortcuts_do_not_lead_out_of_a_changed_draft(cx: &mut TestAppContex
     }
 }
 
+/// Takes a changed preset draft by the remembered-device toast, which is drawn over the Library
+/// and opens Settings in place of every other dialog: cancels the guard once, then gives it
+/// `answer`, and returns the names of the presets stored afterwards. A test goes this way once,
+/// because after Settings has closed the headless toast no longer takes clicks over a Library.
+fn leave_a_draft_by_the_toast(cx: &mut TestAppContext, answer: &'static str) -> Vec<String> {
+    let (view, mut visual) =
+        open_visual_app_with_config(cx, remembering_config(), encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    submit(&mut visual, "/library");
+    show_presets(&mut visual);
+    press(&mut visual, NEW_ITEM_KEYS);
+    type_into_focus(&mut visual, "Terse");
+
+    click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+
+    assert!(guard_open(&mut visual));
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
+    click(&mut visual, UNSAVED_CANCEL_SELECTOR);
+    assert_eq!(editor_name(&view, &visual), "Terse");
+
+    click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+    click(&mut visual, answer);
+
+    assert!(library_closed(&view, &visual));
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
+    keys(&mut visual, "escape");
+    assert!(!dialog_open(&mut visual));
+    submit(&mut visual, "/library");
+    show_presets(&mut visual);
+    preset_names(&view, &visual)
+}
+
+#[gpui::test]
+async fn a_toast_way_to_settings_asks_about_a_changed_draft_and_can_discard_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+
+    let stored = leave_a_draft_by_the_toast(cx, UNSAVED_DISCARD_SELECTOR);
+
+    assert_eq!(stored, ["Default"]);
+}
+
+#[gpui::test]
+async fn a_toast_way_to_settings_asks_about_a_changed_draft_and_can_save_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+
+    let stored = leave_a_draft_by_the_toast(cx, UNSAVED_SAVE_SELECTOR);
+
+    assert_eq!(stored, ["Default", "Terse"]);
+}
+
 #[gpui::test]
 async fn saving_from_the_guard_stores_the_draft_and_goes_on(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();

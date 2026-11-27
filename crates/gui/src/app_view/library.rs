@@ -10,6 +10,7 @@ use gpui::{Context, Entity, PathPromptOptions, Task, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
 
+use super::settings::ReturnFocus;
 use super::{AppView, feedback};
 use crate::library::{
     CardKind, DIALOG_WIDTH, EditorStart, Library, LibraryEvent, PictureRequest, PictureTarget,
@@ -153,6 +154,10 @@ impl AppView {
                 }
                 LibraryEvent::Close => view.close_library(window, cx),
                 LibraryEvent::CloseWindow { quit } => view.close_window(*quit, window, cx),
+                // Only the Settings button of a toast can ask while the Library is open.
+                LibraryEvent::OpenSettings(section) => {
+                    view.open_settings(*section, ReturnFocus::Gear, window, cx);
+                }
             },
         ));
         let content = library.clone();

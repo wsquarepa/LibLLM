@@ -46,6 +46,7 @@ use crate::keyboard::{
     CursorDirection, LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT, LIBRARY_RAIL_CONTEXT, NextItem,
     PreviousItem, cursor_index,
 };
+use crate::settings_modal::Section;
 use crate::theme;
 
 pub const LIBRARY_SELECTOR: &str = "library";
@@ -200,6 +201,8 @@ pub(crate) enum LibraryEvent {
     CloseWindow {
         quit: bool,
     },
+    /// Settings that were held back for a draft may open.
+    OpenSettings(Section),
 }
 
 /// A change to the stored sampling presets that the user asked for.

@@ -13,6 +13,7 @@ use super::sampling_editor::{EditorEvent, PresetDraft, SamplingEditor};
 use super::{Kind, Library, LibraryEvent, PresetRequest, SaveDraft};
 use crate::confirm::{self, UnsavedChoice};
 use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
+use crate::settings_modal::Section;
 
 pub const EDITOR_BACK_SELECTOR: &str = "library-editor-back";
 pub const BREADCRUMB_SELECTOR: &str = "library-breadcrumb";
@@ -22,7 +23,11 @@ pub const BREADCRUMB_SELECTOR: &str = "library-breadcrumb";
 pub(crate) enum Leave {
     ToList,
     CloseLibrary,
-    CloseWindow { quit: bool },
+    CloseWindow {
+        quit: bool,
+    },
+    /// Settings, which replaces every other dialog.
+    OpenSettings(Section),
 }
 
 /// What an editor asked for from outside the Library starts on.
@@ -253,6 +258,10 @@ impl Library {
             Leave::CloseWindow { quit } => {
                 window.focus(&self.presets.focus, cx);
                 cx.emit(LibraryEvent::CloseWindow { quit });
+            }
+            Leave::OpenSettings(section) => {
+                window.focus(&self.presets.focus, cx);
+                cx.emit(LibraryEvent::OpenSettings(section));
             }
         }
         cx.notify();

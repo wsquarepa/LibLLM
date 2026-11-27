@@ -13,8 +13,10 @@ use adamantine_protocol::client::validate_header_name;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use thiserror::Error;
+use uuid::Uuid;
 
 use crate::config::EffectiveConnectionConfig;
+use crate::presets::PresetKind;
 use crate::sampling_presets;
 
 pub const API_URL_ENV: &str = "ADAMANTINE_API_URL";
@@ -354,6 +356,11 @@ pub enum SettingChange {
     HeaderValue(String),
     QueryName(String),
     QueryValue(String),
+    /// Nothing outside the file sets this, so it is never refused as overridden.
+    SendWithEnter(bool),
+    /// The preset of a kind that sessions use, stored by identity. Nothing outside the file sets
+    /// it, so it is never refused as overridden.
+    DefaultPreset(PresetKind, Uuid),
 }
 
 impl SettingChange {
@@ -370,6 +377,8 @@ impl SettingChange {
             Self::HeaderValue(_) => "auth.header_value",
             Self::QueryName(_) => "auth.query_name",
             Self::QueryValue(_) => "auth.query_value",
+            Self::SendWithEnter(_) => "composer.send_with_enter",
+            Self::DefaultPreset(kind, _) => kind.setting(),
         }
     }
 
@@ -385,6 +394,7 @@ impl SettingChange {
             Self::HeaderValue(_) => settings.auth.header_value.source,
             Self::QueryName(_) => settings.auth.query_name.source,
             Self::QueryValue(_) => settings.auth.query_value.source,
+            Self::SendWithEnter(_) | Self::DefaultPreset(..) => Source::File,
         }
     }
 }
@@ -562,6 +572,15 @@ fn apply_change(cfg: &mut Config, change: SettingChange) -> Result<(), SettingsW
             };
             cfg.auth = resolve_auth(cfg, &switched);
         }
+        SettingChange::SendWithEnter(send) => cfg.composer.send_with_enter = send,
+        SettingChange::DefaultPreset(kind, id) => {
+            let choice = Some(id.to_string());
+            match kind {
+                PresetKind::Instruct => cfg.instruct_preset = choice,
+                PresetKind::Context => cfg.template_preset = choice,
+                PresetKind::Reasoning => cfg.reasoning_preset = choice,
+            }
+        }
         auth_field => set_auth_field(&mut cfg.auth, auth_field)?,
     }
     Ok(())
@@ -606,6 +625,7 @@ pub fn write_settings(
 mod tests {
     use adamantine_core::config::{Auth, AuthKind, CliOverrides, Config};
     use adamantine_core::sampling::SamplingOverrides;
+    use uuid::Uuid;
 
     use super::*;
 
@@ -839,6 +859,35 @@ mod tests {
             std::fs::read_to_string(adamantine_config::config_path()).unwrap(),
             before
         );
+    }
+
+    #[test]
+    fn the_send_switch_and_the_default_presets_are_saved_beside_any_override() {
+        let _dir = isolated_data_dir();
+        adamantine_config::save(&bearer_config()).unwrap();
+        let env = environment(&[("ADAMANTINE_API_URL", "http://env.test/v1")]);
+        let instruct = Uuid::new_v4();
+        let context = Uuid::new_v4();
+        let reasoning = Uuid::new_v4();
+
+        write_settings(
+            &env,
+            &CliOverrides::default(),
+            &[
+                SettingChange::SendWithEnter(false),
+                SettingChange::DefaultPreset(PresetKind::Instruct, instruct),
+                SettingChange::DefaultPreset(PresetKind::Context, context),
+                SettingChange::DefaultPreset(PresetKind::Reasoning, reasoning),
+            ],
+        )
+        .unwrap();
+
+        let saved = adamantine_config::load().unwrap();
+        assert!(!saved.composer.send_with_enter);
+        assert_eq!(saved.instruct_preset, Some(instruct.to_string()));
+        assert_eq!(saved.template_preset, Some(context.to_string()));
+        assert_eq!(saved.reasoning_preset, Some(reasoning.to_string()));
+        assert_eq!(saved.api_url.as_deref(), Some("http://file.test/v1"));
     }
 
     #[test]

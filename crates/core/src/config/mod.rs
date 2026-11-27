@@ -3,6 +3,7 @@
 
 mod appearance;
 mod auth;
+mod composer;
 mod overrides;
 mod sections;
 mod unlock;
@@ -10,6 +11,7 @@ mod window;
 
 pub use appearance::{AppearanceConfig, ThemeMode};
 pub use auth::{Auth, AuthKind, AuthOverrides, resolve_auth};
+pub use composer::ComposerConfig;
 pub use overrides::CliOverrides;
 pub use sections::{
     BackupConfig, FileSummarizeMode, FilesConfig, GroupChatConfig, MAX_SUMMARIZATION_CONTEXT_SIZE,
@@ -70,6 +72,8 @@ pub struct Config {
     pub window: WindowConfig,
     #[serde(default, skip_serializing_if = "UnlockConfig::is_default")]
     pub unlock: UnlockConfig,
+    #[serde(default, skip_serializing_if = "ComposerConfig::is_default")]
+    pub composer: ComposerConfig,
 }
 
 const DEFAULT_API_URL: &str = "http://localhost:5001/v1";

@@ -38,6 +38,32 @@ fn reasoning_alias(name: &str) -> Option<Uuid> {
 /// any other way.
 pub(crate) type Rewrite<'a> = Box<dyn Fn(&str) -> Option<String> + 'a>;
 
+/// A preset kind that `config.toml` holds a choice for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresetKind {
+    Instruct,
+    Context,
+    Reasoning,
+}
+
+impl PresetKind {
+    /// The `config.toml` key that holds the choice.
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::Instruct => INSTRUCT_SETTING,
+            Self::Context => CONTEXT_SETTING,
+            Self::Reasoning => REASONING_SETTING,
+        }
+    }
+}
+
+/// A preset a choice can name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresetOption {
+    pub id: Uuid,
+    pub name: String,
+}
+
 /// The presets of one kind, with the default that stands in for every choice naming none.
 #[derive(Debug, Clone, PartialEq)]
 struct Shelf<T> {
@@ -93,6 +119,19 @@ impl<T: NamedPreset + Clone> Shelf<T> {
                 used: self.default.preset.name().to_owned(),
             }),
         }
+    }
+
+    fn options(&self) -> Vec<PresetOption> {
+        let mut options: Vec<PresetOption> = self
+            .rows
+            .iter()
+            .map(|row| PresetOption {
+                id: row.id,
+                name: row.preset.name().to_owned(),
+            })
+            .collect();
+        options.sort_by_key(|option| option.name.to_lowercase());
+        options
     }
 
     fn count_absent_from(&self, other: &Self) -> usize
@@ -184,6 +223,25 @@ impl PresetLibrary {
     pub fn reasoning(&self, config: &Config) -> &Stored<ReasoningPreset> {
         self.reasoning
             .chosen(config.reasoning_preset.as_deref(), Some(reasoning_alias))
+    }
+
+    /// Every preset of `kind`, ordered by name without regard to case.
+    pub fn options(&self, kind: PresetKind) -> Vec<PresetOption> {
+        match kind {
+            PresetKind::Instruct => self.instruct.options(),
+            PresetKind::Context => self.context.options(),
+            PresetKind::Reasoning => self.reasoning.options(),
+        }
+    }
+
+    /// The identity of the `kind` preset in use under `config`, which is the kind's default when
+    /// the config names none that exists.
+    pub fn chosen_id(&self, kind: PresetKind, config: &Config) -> Uuid {
+        match kind {
+            PresetKind::Instruct => self.instruct(config).id,
+            PresetKind::Context => self.context(config).id,
+            PresetKind::Reasoning => self.reasoning(config).id,
+        }
     }
 
     /// The instruct preset a user typed the name of, in any case.
@@ -405,6 +463,29 @@ mod tests {
             "unknown instruct preset \"mistral\"; valid names: Alpaca, ChatML, Llama 3 Instruct, \
              Mistral V3-Tekken, Phi, Raw"
         );
+    }
+
+    #[test]
+    fn each_kind_lists_its_presets_by_name_and_names_the_one_in_use() {
+        let library = PresetLibrary::builtin();
+        let config = chosen("raw", "gone", &DEEPSEEK_REASONING_PRESET_ID.to_string());
+
+        for (kind, in_use) in [
+            (PresetKind::Instruct, RAW_INSTRUCT_PRESET_ID),
+            (PresetKind::Context, DEFAULT_CONTEXT_PRESET_ID),
+            (PresetKind::Reasoning, DEEPSEEK_REASONING_PRESET_ID),
+        ] {
+            let options = library.options(kind);
+
+            assert_eq!(library.chosen_id(kind, &config), in_use, "{kind:?}");
+            assert!(options.iter().any(|option| option.id == in_use), "{kind:?}");
+        }
+        let names: Vec<String> = library
+            .options(PresetKind::Reasoning)
+            .into_iter()
+            .map(|option| option.name)
+            .collect();
+        assert_eq!(names, ["DeepSeek", "Off"]);
     }
 
     #[test]

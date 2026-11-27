@@ -105,8 +105,8 @@ use adamantine_gui::startup::{
 };
 use adamantine_protocol::client::ApiClient;
 use gpui::{
-    Bounds, Entity, Focusable as _, Global, Modifiers, MouseButton, Pixels, ScrollDelta,
-    ScrollEvent, TestAppContext, VisualTestContext, WindowHandle, point, px, size,
+    Bounds, ClipboardItem, Entity, Focusable as _, Global, Modifiers, MouseButton, Pixels,
+    ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, WindowHandle, point, px, size,
 };
 use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, MouseDownEvent, MouseUpEvent};
 use gpui_component::command::CommandState;
@@ -6941,6 +6941,59 @@ async fn clicking_a_suggestion_completes_it(cx: &mut TestAppContext) {
     click(&mut visual, leak(suggestion_selector("/next")));
 
     assert_eq!(composer_text(&view, &visual), "/next");
+}
+
+/// Puts `text` into the focused composer in one step, as a paste does.
+fn paste_into_composer(visual: &mut VisualTestContext, text: &str) {
+    focus_composer(visual);
+    visual.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+    visual.simulate_keystrokes(PASTE_KEYS);
+    visual.run_until_parked();
+}
+
+const PASTE_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-v"
+} else {
+    "ctrl-v"
+};
+
+#[gpui::test]
+async fn slash_sidebar_hides_and_shows_the_sidebar(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+
+    paste_into_composer(&mut visual, "/sidebar");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+
+    assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
+    assert!(saved_config().window.sidebar_collapsed);
+
+    paste_into_composer(&mut visual, "/sidebar");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+
+    assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
+    assert!(!saved_config().window.sidebar_collapsed);
+}
+
+#[gpui::test]
+async fn slash_composer_focuses_the_composer(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    visual.simulate_keystrokes(PANE_FOCUS_KEYS[0]);
+    visual.run_until_parked();
+    assert!(!composer_focused(&view, &mut visual));
+    let command = adamantine_core::commands::find("/composer").expect("a command");
+
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| view.run_command(command, window, cx));
+    });
+    visual.run_until_parked();
+
+    assert!(composer_focused(&view, &mut visual));
+    assert_eq!(chat_note(&view, &visual), None);
 }
 
 /// Presses and releases Enter on the focused element, as a click on a button needs both.

@@ -93,7 +93,19 @@ pub const COMMANDS: &[CommandInfo] = &[
         name: "/config",
         aliases: &[],
         args: "",
-        description: "Open configuration dialog",
+        description: "Open Settings",
+    },
+    CommandInfo {
+        name: "/sidebar",
+        aliases: &[],
+        args: "",
+        description: "Show or hide the sidebar",
+    },
+    CommandInfo {
+        name: "/composer",
+        aliases: &[],
+        args: "",
+        description: "Focus the composer",
     },
     CommandInfo {
         name: "/export",

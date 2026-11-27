@@ -14,6 +14,8 @@
 //! | `/preset` | opens the Sampling preset chip's menu |
 //! | `/library` | opens the Library |
 //! | `/config` | opens the settings |
+//! | `/sidebar` | shows or hides the sidebar |
+//! | `/composer` | focuses the composer |
 //! | `/passkey` | opens the change-passkey dialog |
 //! | `/quit` | closes the window |
 //! | everything else (`/system`, `/continue`, `/chat`, `/note`, `/worldbook`, `/export`, `/macro`, `/next`, `/regex`, `/report`) | says it is not available yet |
@@ -32,6 +34,8 @@ pub enum Action {
     SamplingPreset,
     Config,
     Library,
+    Sidebar,
+    Composer,
     Passkey,
     Quit,
 }
@@ -47,6 +51,8 @@ pub fn action_for(command: &CommandInfo) -> Option<Action> {
         "/preset" => Some(Action::SamplingPreset),
         "/library" => Some(Action::Library),
         "/config" => Some(Action::Config),
+        "/sidebar" => Some(Action::Sidebar),
+        "/composer" => Some(Action::Composer),
         "/passkey" => Some(Action::Passkey),
         "/quit" => Some(Action::Quit),
         _ => None,

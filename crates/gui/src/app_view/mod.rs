@@ -510,6 +510,8 @@ impl AppView {
             Some(Action::Config) => {
                 self.open_settings(Section::General, ReturnFocus::Current, window, cx);
             }
+            Some(Action::Sidebar) => self.toggle_sidebar(cx),
+            Some(Action::Composer) => self.focus_pane(Pane::Composer, window, cx),
             Some(Action::Passkey) => self.open_passkey_dialog(window, cx),
             Some(Action::Quit) => self.close_window(true, window, cx),
             None => {

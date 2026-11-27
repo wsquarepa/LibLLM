@@ -3,24 +3,27 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, Row, types::Type};
+use uuid::Uuid;
 
 use crate::error::{DbError, Result};
 use adamantine_core::character::CharacterCard;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::persona::PersonaFile;
-use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Node, NodeId, SaveMode, Session};
 use adamantine_core::system_prompt::SystemPromptFile;
 use adamantine_core::worldinfo::WorldBook;
 
 mod characters;
+mod context_presets;
 mod dismissed_templates;
 pub mod file_summaries;
+mod instruct_presets;
 mod library;
 pub mod migrations;
 mod personas;
 mod prompts;
+mod reasoning_presets;
 mod sampling_presets;
 mod sessions;
 mod worldbooks;
@@ -31,7 +34,7 @@ pub use dismissed_templates::{
 };
 pub use file_summaries::{FileSummaryRow, FileSummaryStatus};
 pub use library::LibraryEntry;
-pub use migrations::CURRENT_VERSION;
+pub use migrations::{CURRENT_VERSION, MigrationInputs, PRESET_IMPORT_VERSION};
 pub use prompts::PromptListEntry;
 pub use sessions::{CharacterBinding, SessionListEntry};
 
@@ -87,6 +90,14 @@ fn query_slug_name_pairs(
         })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(DbError::Sqlite)
+}
+
+/// Reads the UUID stored as text in column `index` of `row`.
+fn read_uuid(row: &Row<'_>, index: usize) -> rusqlite::Result<Uuid> {
+    let id: String = row.get(index)?;
+    Uuid::parse_str(&id).map_err(|source| {
+        rusqlite::Error::FromSqlConversionFailure(index, Type::Text, Box::new(source))
+    })
 }
 
 fn apply_key(conn: &Connection, key: &DerivedKey) -> Result<()> {
@@ -179,15 +190,15 @@ impl Database {
     /// Opens the database at `path`, creating it when missing, and migrates its schema to
     /// [`CURRENT_VERSION`]. Only a writer, which holds the data directory's lock, may call this.
     pub fn open(path: &Path, key: Option<&DerivedKey>) -> Result<Self> {
-        Self::open_with_sampling(path, key, &SamplingParams::default())
+        Self::open_with_inputs(path, key, &MigrationInputs::default())
     }
 
-    /// Opens and migrates the main database as in [`Self::open`], seeding the Default sampling
-    /// preset with `sampling` if its migration is pending.
-    pub fn open_with_sampling(
+    /// Opens and migrates the main database as in [`Self::open`], giving the pending migrations
+    /// `inputs`.
+    pub fn open_with_inputs(
         path: &Path,
         key: Option<&DerivedKey>,
-        sampling: &SamplingParams,
+        inputs: &MigrationInputs,
     ) -> Result<Self> {
         suppress_sqlcipher_log();
         let encrypted = key.is_some();
@@ -199,7 +210,7 @@ impl Database {
             encrypted = encrypted
             ; {
                 let conn = connect(path, key)?;
-                migrations::run_migrations_with_sampling(&conn, sampling)?;
+                migrations::run_migrations_with_inputs(&conn, inputs)?;
                 Ok(Self { conn })
             }
         )

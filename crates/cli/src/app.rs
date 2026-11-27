@@ -1,26 +1,25 @@
 //! Application entry point and startup orchestration for the Adamantine Chat client.
 
 use adamantine_app::characters::import_character;
-use adamantine_app::data_dir::{
-    DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir, open_database,
-};
+use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
 use adamantine_app::data_dir_migration::{self, MigrationOutcome};
+use adamantine_app::presets::PresetLibrary;
 use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::sampling_presets;
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_core::character;
-use adamantine_core::preset;
 use adamantine_core::session;
 use adamantine_diagnostics as diagnostics;
 use adamantine_protocol::client::ApiClient;
 use adamantine_storage::db::Database;
 
 use crate::cli;
+use crate::data_dir::open_database;
 use crate::edit;
 use crate::import;
 use crate::legacy_migration;
 use crate::recover;
-use crate::sessionless_sampling;
+use crate::sessionless;
 use crate::update;
 use crate::validation;
 
@@ -222,28 +221,40 @@ pub async fn run() -> anyhow::Result<()> {
     let auth = adamantine_core::config::resolve_auth(&cfg, &cli_overrides.auth_overrides());
     let client = ApiClient::new(api_url, tls_skip_verify, auth);
 
-    let preset_name = args
-        .template
-        .as_deref()
-        .or(cfg.instruct_preset.as_deref())
-        .unwrap_or("Mistral V3-Tekken");
-    let instruct_preset =
-        preset::resolve_instruct_preset(preset_name, &adamantine_config::instruct_presets_dir());
-    let reasoning_preset = cfg.reasoning_preset.as_deref().and_then(|n| {
-        preset::resolve_reasoning_preset(n, &adamantine_config::reasoning_presets_dir())
-    });
-    let template_preset_name = cfg.template_preset.as_deref().unwrap_or("Default");
-    let template_preset = preset::resolve_template_preset(
-        template_preset_name,
-        &adamantine_config::template_presets_dir(),
-    );
-
     let (mut session, mut save_mode, mut db, keys) = adamantine_core::timed_result!(
         tracing::Level::INFO,
         "startup.phase",
         phase = "resolve_session" ;
         { resolve_session(&args, passkey) }
     )?;
+
+    let flags = args.sampling_overrides();
+    // A run with neither a database nor a message renders nothing, so it must not go looking for
+    // stored presets, which can start a passkey program.
+    let renders = db.is_some() || args.message.is_some();
+    // A run without a session reads its presets, sampling included, from one look at the default
+    // directory, so that a passkey program is asked at most once.
+    let (presets, sessionless_sampling) = match db.as_ref() {
+        Some(db) => (PresetLibrary::load(db)?, None),
+        None if !renders => (PresetLibrary::builtin(), None),
+        None => {
+            // With --data, resolving the session has already tried every key source.
+            let default_directory = args.data.is_none().then_some(data_dir.as_path());
+            let sessionless = sessionless::resolve(&OsCredentialStore, default_directory, &cfg);
+            (sessionless.presets, Some(sessionless.sampling))
+        }
+    };
+    let template_flag = args.template.as_deref().filter(|_| renders);
+    if renders {
+        warn_unresolved_presets(&presets, &cfg, template_flag.is_some());
+    }
+    let instruct_preset = match template_flag {
+        Some(name) => presets.instruct_named(name)?,
+        None => presets.instruct(&cfg),
+    };
+    let instruct_preset = &instruct_preset.preset;
+    let reasoning_preset = &presets.reasoning(&cfg).preset;
+    let context_preset = &presets.context(&cfg).preset;
 
     session.template = Some(instruct_preset.name.clone());
 
@@ -310,7 +321,7 @@ pub async fn run() -> anyhow::Result<()> {
             if args.character.len() == 1 {
                 let (_, card) = &loaded_cards[0];
                 session.system_prompt =
-                    Some(character::build_system_prompt(card, Some(&template_preset)));
+                    Some(character::build_system_prompt(card, Some(context_preset)));
                 session.character = Some(card.name.clone());
                 if session.tree.head().is_none() && !card.first_mes.is_empty() {
                     session
@@ -353,20 +364,17 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     if let Some(ref message) = args.message {
-        let flags = args.sampling_overrides();
-        let sampling = match db.as_ref() {
-            Some(db) => {
+        let sampling = match sessionless_sampling {
+            Some(sampling) => sampling.with_overrides(&flags),
+            None => {
+                let db = db
+                    .as_ref()
+                    .context("a run with a session keeps its database open")?;
                 let continued = args
                     .continue_session
                     .as_deref()
                     .filter(|id| save_mode.id() == Some(*id));
                 sampling_presets::resolve(db, continued, &flags)?
-            }
-            None => {
-                // With --data, resolving the session has already tried every key source.
-                let default_directory = args.data.is_none().then_some(data_dir.as_path());
-                sessionless_sampling::resolve(&OsCredentialStore, default_directory, &cfg)
-                    .with_overrides(&flags)
             }
         };
         let (text, stdin_attachment) = if message == "-" {
@@ -447,8 +455,8 @@ pub async fn run() -> anyhow::Result<()> {
         let prompt_text = adamantine_app::prompt::assemble_completion_prompt(
             &session,
             db.as_ref(),
-            &instruct_preset,
-            reasoning_preset.as_ref(),
+            instruct_preset,
+            Some(reasoning_preset),
         )?;
         let stop_tokens = instruct_preset.stop_tokens();
         let stop_refs: Vec<&str> = stop_tokens.iter().map(String::as_str).collect();
@@ -476,6 +484,25 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+/// Names on stderr each preset choice of `config` that this run replaces with a default.
+/// `template_given` says that `-t` chose the instruct preset, so the config's choice is not used.
+fn warn_unresolved_presets(
+    presets: &PresetLibrary,
+    config: &adamantine_core::config::Config,
+    template_given: bool,
+) {
+    for choice in presets.unresolved_choices(config) {
+        if template_given && choice.setting == "instruct_preset" {
+            continue;
+        }
+        eprintln!(
+            "Warning: the preset {:?} named by {} in config.toml is not available to this run; \
+             using {}.",
+            choice.value, choice.setting, choice.used
+        );
+    }
 }
 
 fn redact_cli_args(args: impl IntoIterator<Item = String>) -> String {
@@ -608,11 +635,6 @@ fn resolve_session(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Re
     if args.no_encrypt {
         let db = open_database(&data_dir, None)?;
         db.ensure_builtin_prompts()?;
-        preset::ensure_default_presets(
-            &adamantine_config::instruct_presets_dir(),
-            &adamantine_config::reasoning_presets_dir(),
-            &adamantine_config::template_presets_dir(),
-        );
         let id = session::generate_session_id();
         if let Some(ref uuid) = args.continue_session {
             let session = db.load_session(uuid)?;
@@ -643,11 +665,6 @@ fn resolve_session(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Re
     if let Some(keys) = keys {
         let db = open_database(&data_dir, Some(keys.db_key()))?;
         db.ensure_builtin_prompts()?;
-        preset::ensure_default_presets(
-            &adamantine_config::instruct_presets_dir(),
-            &adamantine_config::reasoning_presets_dir(),
-            &adamantine_config::template_presets_dir(),
-        );
         let id = session::generate_session_id();
         if let Some(ref uuid) = args.continue_session {
             let session = db.load_session(uuid)?;

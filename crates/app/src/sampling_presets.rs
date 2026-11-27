@@ -1,44 +1,11 @@
 //! Operations on the sampling preset library and per-session choice.
 
-use std::path::Path;
-
-use adamantine_core::crypto::DerivedKey;
 use adamantine_core::sampling::{
     DEFAULT_SAMPLING_PRESET_ID, SamplingOverrides, SamplingParams, SamplingPreset,
 };
-use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::Result;
 use uuid::Uuid;
-
-use crate::data_dir::is_not_a_database;
-
-/// The Default preset as a process without the writer lock finds it.
-#[derive(Debug, Clone, PartialEq)]
-pub enum StoredDefault {
-    Params(SamplingParams),
-    /// No writer has migrated the database far enough to hold sampling presets.
-    NotImported,
-    /// The supplied key does not open the database.
-    WrongKey,
-}
-
-/// Reads Default from the database at `database_path` without migrating or writing it. Returns a
-/// database error if an existing database cannot be read, including an encrypted one read with no
-/// key; a supplied key that does not open it is [`StoredDefault::WrongKey`].
-pub fn read_stored_default(
-    database_path: &Path,
-    key: Option<&DerivedKey>,
-) -> Result<StoredDefault> {
-    match Database::open_read_only(database_path, key) {
-        Ok(db) => Ok(StoredDefault::Params(
-            get(&db, DEFAULT_SAMPLING_PRESET_ID)?.params,
-        )),
-        Err(DbError::SchemaOutdated { .. }) => Ok(StoredDefault::NotImported),
-        Err(error) if key.is_some() && is_not_a_database(&error) => Ok(StoredDefault::WrongKey),
-        Err(error) => Err(error),
-    }
-}
 
 /// Lists sampling presets ordered by name. Returns a database error if the rows cannot be read.
 pub fn list(db: &Database) -> Result<Vec<SamplingPreset>> {

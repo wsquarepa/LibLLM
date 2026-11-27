@@ -12,9 +12,7 @@ use std::sync::Arc;
 use adamantine_core::config::Config;
 use adamantine_core::context::ContextManager;
 use adamantine_core::crypto::DerivedKey;
-use adamantine_core::preset::{
-    InstructPreset, ReasoningPreset, resolve_instruct_preset, resolve_reasoning_preset,
-};
+use adamantine_core::preset::{InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
 use adamantine_core::session::{Message, Node, NodeId, Role, Session};
@@ -28,10 +26,10 @@ use thiserror::Error;
 use tokio::sync::{Notify, mpsc};
 
 use crate::branches::Direction;
+use crate::presets::PresetLibrary;
 use crate::prompt::TurnPrompt;
 use crate::sampling_presets;
 
-const DEFAULT_INSTRUCT_PRESET: &str = "Mistral V3-Tekken";
 const EVENT_BUFFER: usize = 64;
 const TOKEN_BUFFER: usize = 32;
 const BODY_EXCERPT_CHARS: usize = 500;
@@ -59,45 +57,42 @@ pub struct ChatContext {
     pub token_counter: TokenCounter,
 }
 
+/// What the startup probes have learned about the server so far.
+#[derive(Default)]
+pub struct ServerReports {
+    /// The counter the tokenizer probe chose. Until it has answered, prompts are measured with
+    /// the character-based estimate.
+    pub token_counter: Option<TokenCounter>,
+    /// The context the server reported. The prompt is held to the smaller of it and the config's
+    /// `summarization.context_size`, and a report under 1024 tokens is ignored.
+    pub context_size: Option<usize>,
+}
+
 impl ChatContext {
-    /// Builds the context from the connection, per-run sampling overrides and
-    /// the presets `config` names. Presets are read from the configured data directory, so call
-    /// this on the thread that owns it.
-    ///
-    /// `token_counter` is the counter the server's tokenizer probe chose, or `None` before the
-    /// probe has answered, when prompts are measured with the character-based estimate.
-    /// `server_context_size` is the context the server reported: the prompt is held to the smaller
-    /// of it and the config's `summarization.context_size`, and a report under 1024 tokens is
-    /// ignored.
+    /// Builds the context from the connection, per-run sampling overrides and the presets of
+    /// `presets` that `config` chooses.
     pub fn from_config(
         config: &Config,
+        presets: &PresetLibrary,
         client: ApiClient,
         sampling_overrides: SamplingOverrides,
         database_path: PathBuf,
         database_key: Option<DerivedKey>,
-        token_counter: Option<TokenCounter>,
-        server_context_size: Option<usize>,
+        server: ServerReports,
     ) -> Self {
-        let instruct_name = config
-            .instruct_preset
-            .as_deref()
-            .unwrap_or(DEFAULT_INSTRUCT_PRESET);
         Self {
             database_path,
             database_key,
             client,
-            instruct_preset: resolve_instruct_preset(
-                instruct_name,
-                &adamantine_config::instruct_presets_dir(),
-            ),
-            reasoning_preset: config.reasoning_preset.as_deref().and_then(|name| {
-                resolve_reasoning_preset(name, &adamantine_config::reasoning_presets_dir())
-            }),
+            instruct_preset: presets.instruct(config).preset.clone(),
+            reasoning_preset: Some(presets.reasoning(config).preset.clone()),
             sampling_overrides,
             worldbooks: config.worldbooks.clone(),
             regex: config.regex.clone(),
-            context_limit: context_limit(config.summarization.context_size, server_context_size),
-            token_counter: token_counter.unwrap_or_else(estimating_token_counter),
+            context_limit: context_limit(config.summarization.context_size, server.context_size),
+            token_counter: server
+                .token_counter
+                .unwrap_or_else(estimating_token_counter),
         }
     }
 }
@@ -584,7 +579,7 @@ pub(crate) mod tests {
     use adamantine_core::character::CharacterCard;
     use adamantine_core::config::Auth;
     use adamantine_core::persona::PersonaFile;
-    use adamantine_core::preset::resolve_template_preset;
+    use adamantine_core::preset::builtin_context_presets;
     use adamantine_core::regex_rules::{Scope, Target};
     use adamantine_core::worldinfo::{Entry, WorldBook};
     use serde_json::json;
@@ -843,7 +838,7 @@ pub(crate) mod tests {
                 },
             )
             .expect("persona is stored");
-        let template = resolve_template_preset("Default", Path::new("no-such-dir"));
+        let template = builtin_context_presets().remove(0).preset;
         let session_id = sessions_store::create_session_with(
             &mut store.reader,
             Some("ada-lovelace"),
@@ -902,7 +897,7 @@ pub(crate) mod tests {
                 )
                 .expect("persona is stored");
         }
-        let template = resolve_template_preset("Default", Path::new("no-such-dir"));
+        let template = builtin_context_presets().remove(0).preset;
         let session_id = sessions_store::create_session_with(
             &mut store.reader,
             Some("ada-lovelace"),
@@ -961,7 +956,7 @@ pub(crate) mod tests {
             .reader
             .insert_character("ada-lovelace", card)
             .expect("card is stored");
-        let template = resolve_template_preset("Default", Path::new("no-such-dir"));
+        let template = builtin_context_presets().remove(0).preset;
         sessions_store::create_session_with(
             &mut store.reader,
             Some("ada-lovelace"),

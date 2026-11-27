@@ -309,7 +309,7 @@ pub struct Args {
     #[arg(long, env = "ADAMANTINE_API_URL")]
     pub api_url: Option<String>,
 
-    /// Instruct preset (e.g. "Mistral V3-Tekken", "Llama 3 Instruct", "ChatML", "Phi", "Alpaca", "Raw")
+    /// Instruct preset name, matched without regard to case (e.g. "Mistral V3-Tekken", "ChatML", "Raw")
     #[arg(short = 't', long)]
     pub template: Option<String>,
 

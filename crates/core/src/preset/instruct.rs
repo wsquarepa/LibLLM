@@ -1,14 +1,6 @@
-use std::collections::HashSet;
-use std::path::Path;
-
 use serde::{Deserialize, Serialize};
 
 use crate::session::{Message, Role};
-
-use super::{
-    BUILTIN_INSTRUCT, DEFAULT_INSTRUCT_PRESET, backward_compat_alias, list_json_names_in_dir,
-    load_json_from_dir,
-};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RenderMode {
@@ -17,7 +9,7 @@ enum RenderMode {
 }
 
 /// One or more stop sequences that terminate generation, accepting both single and array JSON forms.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum StopSequence {
     Single(String),
@@ -49,7 +41,7 @@ impl StopSequence {
 ///
 /// Controls how multi-turn messages are formatted into a single prompt string for the
 /// completions API. Supports first/last sequence overrides and `system_same_as_user` mode.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct InstructPreset {
     pub name: String,
     #[serde(default)]
@@ -242,69 +234,18 @@ impl InstructPreset {
     }
 }
 
-fn load_builtin_instruct(name: &str) -> Option<InstructPreset> {
-    let name_lower = name.to_lowercase();
-    for (builtin_name, json) in BUILTIN_INSTRUCT {
-        if builtin_name.to_lowercase() == name_lower {
-            return serde_json::from_str(json).ok();
-        }
-    }
-    None
-}
-
-/// Resolves an instruct preset by name, checking user files first, then builtins, then the default.
-///
-/// The special name "Raw" returns a minimal preset with newline-only suffixes. Legacy
-/// aliases like "chatml" are mapped to their canonical names.
-#[expect(
-    clippy::expect_used,
-    reason = "the default preset is embedded at compile time; a parse failure is a build defect"
-)]
-pub fn resolve_instruct_preset(name: &str, presets_dir: &Path) -> InstructPreset {
-    if name.eq_ignore_ascii_case("raw") {
-        return InstructPreset::raw();
-    }
-
-    let resolved_name = backward_compat_alias(name).unwrap_or(name);
-
-    if let Some(preset) = load_json_from_dir(presets_dir, resolved_name) {
-        return preset;
-    }
-
-    if let Some(preset) = load_builtin_instruct(resolved_name) {
-        return preset;
-    }
-
-    load_builtin_instruct(DEFAULT_INSTRUCT_PRESET)
-        .expect("DEFAULT_INSTRUCT_PRESET is a compile-time builtin guaranteed to parse")
-}
-
-/// Returns all available instruct preset names, merging user files with builtins.
-pub fn list_instruct_preset_names(presets_dir: &Path) -> Vec<String> {
-    let mut names = list_json_names_in_dir(presets_dir);
-    let mut seen: HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
-
-    for (builtin_name, _) in BUILTIN_INSTRUCT {
-        if seen.insert(builtin_name.to_lowercase()) {
-            names.push((*builtin_name).to_owned());
-        }
-    }
-
-    if seen.insert("raw".to_owned()) {
-        names.push("Raw".to_owned());
-    }
-
-    names
-}
-
 #[cfg(test)]
 mod tests {
     use crate::session::{Message, Role};
 
     use super::*;
+    use crate::preset::{builtin_instruct_presets, find_by_name};
 
-    fn setup_data_dir() -> tempfile::TempDir {
-        tempfile::tempdir().unwrap()
+    fn built_in(name: &str) -> InstructPreset {
+        find_by_name(&builtin_instruct_presets(), name)
+            .unwrap()
+            .preset
+            .clone()
     }
 
     fn user_msg(content: &str) -> Message {
@@ -336,8 +277,7 @@ mod tests {
 
     #[test]
     fn chatml_render() {
-        let dir = setup_data_dir();
-        let preset = resolve_instruct_preset("ChatML", dir.path());
+        let preset = built_in("ChatML");
         let msgs = [
             system_msg("You are helpful."),
             user_msg("Hi"),
@@ -363,8 +303,7 @@ mod tests {
 
     #[test]
     fn llama3_render() {
-        let dir = setup_data_dir();
-        let preset = resolve_instruct_preset("Llama 3 Instruct", dir.path());
+        let preset = built_in("Llama 3 Instruct");
         let msgs = [user_msg("Hi"), assistant_msg("Hello!")];
         let refs: Vec<&_> = msgs.iter().collect();
         let output = preset.render(&refs, Some("System text"));
@@ -387,8 +326,7 @@ mod tests {
 
     #[test]
     fn system_prompt_injection() {
-        let dir = setup_data_dir();
-        let preset = resolve_instruct_preset("ChatML", dir.path());
+        let preset = built_in("ChatML");
         let msgs = [user_msg("Hi")];
         let refs: Vec<&_> = msgs.iter().collect();
 
@@ -407,8 +345,7 @@ mod tests {
 
     #[test]
     fn stop_tokens_chatml() {
-        let dir = setup_data_dir();
-        let preset = resolve_instruct_preset("ChatML", dir.path());
+        let preset = built_in("ChatML");
         let tokens = preset.stop_tokens();
 
         assert!(
@@ -423,24 +360,13 @@ mod tests {
 
     #[test]
     fn stop_tokens_llama3() {
-        let dir = setup_data_dir();
-        let preset = resolve_instruct_preset("Llama 3 Instruct", dir.path());
+        let preset = built_in("Llama 3 Instruct");
         let tokens = preset.stop_tokens();
 
         assert!(
             tokens.iter().any(|t| t == "<|eot_id|>"),
             "Llama 3 should have <|eot_id|> stop token, got: {tokens:?}"
         );
-    }
-
-    #[test]
-    fn every_bundled_instruct_preset_deserializes() {
-        for (name, json) in crate::preset::BUILTIN_INSTRUCT {
-            let preset: InstructPreset = serde_json::from_str(json).unwrap_or_else(|err| {
-                panic!("bundled instruct preset {name} failed to load: {err}")
-            });
-            assert_eq!(&preset.name, name);
-        }
     }
 
     #[test]
@@ -462,8 +388,7 @@ mod tests {
 
     #[test]
     fn empty_message_list_with_system_prompt() {
-        let dir = setup_data_dir();
-        let preset = resolve_instruct_preset("ChatML", dir.path());
+        let preset = built_in("ChatML");
         let refs: Vec<&Message> = Vec::new();
         let output = preset.render(&refs, Some("System"));
         assert!(
@@ -474,8 +399,7 @@ mod tests {
 
     #[test]
     fn multi_turn_conversation() {
-        let dir = setup_data_dir();
-        let preset = resolve_instruct_preset("ChatML", dir.path());
+        let preset = built_in("ChatML");
         let msgs = [
             user_msg("Turn 1"),
             assistant_msg("Reply 1"),
@@ -504,8 +428,7 @@ mod tests {
 
     #[test]
     fn special_characters_in_messages() {
-        let dir = setup_data_dir();
-        let preset = resolve_instruct_preset("ChatML", dir.path());
+        let preset = built_in("ChatML");
         let msgs = [
             user_msg("line1\nline2\nline3"),
             assistant_msg("<tag>content</tag> | pipe | test"),

@@ -8,11 +8,12 @@
 //! it is stored.
 
 use adamantine_core::config::Config;
-use adamantine_core::preset::{ReasoningPreset, resolve_reasoning_preset};
+use adamantine_core::preset::ReasoningPreset;
 use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile_rules};
 use adamantine_core::session::{Role, Session};
 use adamantine_core::thought::split_first_think_block;
 
+use crate::presets::PresetLibrary;
 use crate::prompt::RoleNames;
 
 /// The rules and the reasoning preset the chat shows messages with.
@@ -29,13 +30,12 @@ impl DisplaySettings {
         }
     }
 
-    /// Takes the rules of `config` and the reasoning preset it names, which is read from the
-    /// configured data directory, so call this on the thread that owns it.
-    pub fn from_config(config: &Config) -> Self {
-        let reasoning = config.reasoning_preset.as_deref().and_then(|name| {
-            resolve_reasoning_preset(name, &adamantine_config::reasoning_presets_dir())
-        });
-        Self::new(&config.regex, reasoning)
+    /// Takes the rules of `config` and the reasoning preset of `presets` that it chooses.
+    pub fn from_config(config: &Config, presets: &PresetLibrary) -> Self {
+        Self::new(
+            &config.regex,
+            Some(presets.reasoning(config).preset.clone()),
+        )
     }
 
     /// A stored message of `role` with text `raw` as the chat shows it. `names` fills

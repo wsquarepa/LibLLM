@@ -483,6 +483,13 @@ impl ChatView {
         }
     }
 
+    /// Changes how messages are shown. A session already shown keeps its text until it is shown
+    /// again.
+    pub fn set_display(&mut self, display: Arc<DisplaySettings>, cx: &mut Context<Self>) {
+        self.display = display;
+        cx.notify();
+    }
+
     pub fn shown(&self) -> Option<&ShownSession> {
         self.shown.as_ref()
     }

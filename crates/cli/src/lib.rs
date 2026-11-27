@@ -2,13 +2,14 @@
 
 pub mod app;
 pub mod cli;
+mod data_dir;
 pub mod edit;
 pub mod import;
 pub mod interactive;
 pub mod legacy_migration;
 pub mod paths;
 pub mod recover;
-mod sessionless_sampling;
+mod sessionless;
 pub mod time;
 pub mod update;
 pub mod validation;

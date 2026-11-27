@@ -1,15 +1,8 @@
-use std::collections::HashSet;
-use std::path::Path;
-
 use serde::{Deserialize, Serialize};
-
-use super::{
-    BUILTIN_TEMPLATE, DEFAULT_TEMPLATE_PRESET, list_json_names_in_dir, load_json_from_dir,
-};
 
 /// A context template that controls how character description, persona, and worldbook entries
 /// are assembled into the story string portion of the system prompt.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ContextPreset {
     pub name: String,
     #[serde(default)]
@@ -123,53 +116,10 @@ fn lookup_var(vars: &ContextVars, name: &str) -> String {
     }
 }
 
-fn load_builtin_template(name: &str) -> Option<ContextPreset> {
-    let name_lower = name.to_lowercase();
-    for (builtin_name, json) in BUILTIN_TEMPLATE {
-        if builtin_name.to_lowercase() == name_lower {
-            return serde_json::from_str(json).ok();
-        }
-    }
-    None
-}
-
-/// Resolves a context template preset by name, falling back to the "Default" builtin.
-#[expect(
-    clippy::expect_used,
-    reason = "the default preset is embedded at compile time; a parse failure is a build defect"
-)]
-pub fn resolve_template_preset(name: &str, presets_dir: &Path) -> ContextPreset {
-    if let Some(preset) = load_json_from_dir(presets_dir, name) {
-        return preset;
-    }
-    if let Some(preset) = load_builtin_template(name) {
-        return preset;
-    }
-    load_builtin_template(DEFAULT_TEMPLATE_PRESET)
-        .expect("DEFAULT_TEMPLATE_PRESET is a compile-time builtin guaranteed to parse")
-}
-
-/// Returns all available context template preset names, merging user files with builtins.
-pub fn list_template_preset_names(presets_dir: &Path) -> Vec<String> {
-    let mut names = list_json_names_in_dir(presets_dir);
-    let mut seen: HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
-
-    for (builtin_name, _) in BUILTIN_TEMPLATE {
-        if seen.insert(builtin_name.to_lowercase()) {
-            names.push((*builtin_name).to_owned());
-        }
-    }
-
-    names
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn setup_data_dir() -> tempfile::TempDir {
-        tempfile::tempdir().unwrap()
-    }
+    use crate::preset::builtin_context_presets;
 
     #[test]
     fn context_preset_ignores_removed_keys() {
@@ -180,8 +130,7 @@ mod tests {
 
     #[test]
     fn render_story_string_populated() {
-        let dir = setup_data_dir();
-        let preset = resolve_template_preset("Default", dir.path());
+        let preset = builtin_context_presets().remove(0).preset;
         let vars = ContextVars {
             system: "SystemText".to_string(),
             description: "DescText".to_string(),
@@ -217,8 +166,7 @@ mod tests {
 
     #[test]
     fn render_story_string_empty_vars() {
-        let dir = setup_data_dir();
-        let preset = resolve_template_preset("Default", dir.path());
+        let preset = builtin_context_presets().remove(0).preset;
         let vars = ContextVars {
             system: String::new(),
             description: String::new(),

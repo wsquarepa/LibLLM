@@ -1157,3 +1157,118 @@ async fn a_run_without_a_session_never_migrates_an_older_database() {
         config
     );
 }
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test helper fails the test when its fixture cannot be built or observed"
+)]
+fn write_preset_file(data: &std::path::Path, folder: &str, stem: &str, json: &str) {
+    let folder = data.join("presets").join(folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(format!("{stem}.json")), json).unwrap();
+    // An empty file is a database no migration has run on, which marks the directory as one of
+    // ours.
+    let database = data.join("data.db");
+    if !database.exists() {
+        std::fs::write(database, "").unwrap();
+    }
+}
+
+fn plaintext_run(data: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new(common::client_bin());
+    command
+        .arg("-d")
+        .arg(data)
+        .arg("--no-encrypt")
+        .env_remove("ADAMANTINE_PASSKEY");
+    command
+}
+
+#[tokio::test]
+async fn the_template_flag_names_an_imported_preset_in_any_case() {
+    let data = tempfile::tempdir().unwrap();
+    write_preset_file(
+        data.path(),
+        "instruct",
+        "My Template",
+        r#"{"name":"ignored","input_sequence":"<mine>","output_sequence":"<reply>"}"#,
+    );
+
+    let mut command = plaintext_run(data.path());
+    command.args(["-t", "my template"]);
+    let (_stderr, body) = send_one_message(command).await;
+
+    let prompt = body["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("<mine>hello") && prompt.ends_with("<reply>"),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn an_unknown_template_name_fails_and_lists_the_valid_names() {
+    let data = tempfile::tempdir().unwrap();
+    write_preset_file(data.path(), "instruct", "My Template", r#"{"name":"x"}"#);
+
+    let output = plaintext_run(data.path())
+        .args(["-t", "llama2", "--api-url", "http://127.0.0.1:9/v1"])
+        .args(["-m", "hello"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("spawn client");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains(
+            "unknown instruct preset \"llama2\"; valid names: Alpaca, ChatML, Llama 3 Instruct, \
+             Mistral V3-Tekken, My Template, Phi, Raw"
+        ),
+        "stderr: {stderr}"
+    );
+}
+
+#[tokio::test]
+async fn importing_preset_files_rewrites_the_config_and_names_the_unreadable_ones() {
+    let data = tempfile::tempdir().unwrap();
+    write_preset_file(
+        data.path(),
+        "instruct",
+        "My Template",
+        r#"{"name":"x","input_sequence":"<mine>"}"#,
+    );
+    write_preset_file(data.path(), "reasoning", "Broken", "{ not json");
+    std::fs::write(
+        data.path().join("config.toml"),
+        "# keep me\ninstruct_preset = \"my template\" # and me\nreasoning_preset = \"OFF\"\n",
+    )
+    .unwrap();
+
+    let (stderr, body) = send_one_message(plaintext_run(data.path())).await;
+
+    assert!(
+        body["prompt"].as_str().unwrap().contains("<mine>hello"),
+        "{body}"
+    );
+    let broken = data.path().join("presets/reasoning/Broken.json");
+    assert!(
+        stderr.contains(&broken.display().to_string()),
+        "stderr: {stderr}"
+    );
+    assert!(broken.exists());
+    assert!(
+        !data
+            .path()
+            .join("presets/instruct/My Template.json")
+            .exists()
+    );
+    let config = std::fs::read_to_string(data.path().join("config.toml")).unwrap();
+    assert!(config.starts_with("# keep me\n"), "{config}");
+    assert!(config.contains("# and me"), "{config}");
+    assert!(!config.contains("my template"), "{config}");
+    assert!(!config.contains("OFF"), "{config}");
+    for line in config.lines().filter(|line| line.contains("_preset = ")) {
+        let value = line.split('"').nth(1).unwrap();
+        uuid::Uuid::parse_str(value).unwrap();
+    }
+}

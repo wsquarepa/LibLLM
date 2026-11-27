@@ -1,6 +1,8 @@
 //! Effective runtime settings and persistence of configuration edits.
 
-use adamantine_core::preset::InstructPreset;
+use adamantine_core::preset::{
+    DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, OFF_REASONING_PRESET_ID,
+};
 use adamantine_protocol::client::ApiClient;
 
 pub fn non_empty(s: &str) -> Option<String> {
@@ -24,16 +26,16 @@ pub fn load_tabbed_config_sections(
             .to_owned(),
         cfg.auth.kind().to_string(),
         cfg.template_preset
-            .as_deref()
-            .unwrap_or("Default")
-            .to_owned(),
+            .clone()
+            .unwrap_or_else(|| DEFAULT_CONTEXT_PRESET_ID.to_string()),
         overrides
             .template
-            .as_deref()
-            .or(cfg.instruct_preset.as_deref())
-            .unwrap_or("Mistral V3-Tekken")
-            .to_owned(),
-        cfg.reasoning_preset.as_deref().unwrap_or("OFF").to_owned(),
+            .clone()
+            .or_else(|| cfg.instruct_preset.clone())
+            .unwrap_or_else(|| DEFAULT_INSTRUCT_PRESET_ID.to_string()),
+        cfg.reasoning_preset
+            .clone()
+            .unwrap_or_else(|| OFF_REASONING_PRESET_ID.to_string()),
         if overrides.tls_skip_verify {
             "true".to_owned()
         } else {
@@ -123,7 +125,7 @@ pub fn apply_tabbed_config_fields(
     } else {
         non_empty(&general[3])
     };
-    let reasoning_preset = non_empty(&general[4]).filter(|v| !v.eq_ignore_ascii_case("OFF"));
+    let reasoning_preset = non_empty(&general[4]);
     let tls_skip_verify = if locked[0].contains(&5) {
         existing.tls_skip_verify
     } else {
@@ -260,50 +262,6 @@ impl EffectiveConnectionConfig {
     }
 }
 
-pub struct RuntimeReloadState {
-    pub config: adamantine_core::config::Config,
-    pub instruct_preset: InstructPreset,
-    pub reasoning_preset: Option<adamantine_core::preset::ReasoningPreset>,
-    pub stop_tokens: Vec<String>,
-    pub summarization_enabled: bool,
-    pub local_context_limit: usize,
-    pub connection: EffectiveConnectionConfig,
-}
-
-/// Rebuilds runtime settings from `config.toml` and CLI overrides.
-///
-/// Returns `ConfigError` when the config file cannot be read or parsed.
-pub fn load_runtime_reload_state(
-    cli_overrides: &adamantine_core::config::CliOverrides,
-) -> Result<RuntimeReloadState, adamantine_config::ConfigError> {
-    let config = adamantine_config::load()?;
-    let preset_name = cli_overrides
-        .template
-        .as_deref()
-        .or(config.instruct_preset.as_deref())
-        .unwrap_or("Mistral V3-Tekken");
-    let instruct_preset = adamantine_core::preset::resolve_instruct_preset(
-        preset_name,
-        &adamantine_config::instruct_presets_dir(),
-    );
-    let reasoning_preset = config.reasoning_preset.as_deref().and_then(|n| {
-        adamantine_core::preset::resolve_reasoning_preset(
-            n,
-            &adamantine_config::reasoning_presets_dir(),
-        )
-    });
-
-    Ok(RuntimeReloadState {
-        reasoning_preset,
-        stop_tokens: instruct_preset.stop_tokens(),
-        summarization_enabled: config.summarization.enabled && !cli_overrides.no_summarize,
-        local_context_limit: config.summarization.context_size,
-        connection: EffectiveConnectionConfig::from_config(&config, cli_overrides),
-        config,
-        instruct_preset,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,59 +281,6 @@ mod tests {
     #[test]
     fn non_empty_with_surrounding_whitespace() {
         assert_eq!(non_empty("  hello  "), Some("  hello  ".to_owned()));
-    }
-
-    #[test]
-    fn runtime_reload_state_applies_summarization_and_connection_overrides() {
-        let dir = tempfile::TempDir::new().unwrap();
-        adamantine_config::set_data_dir(dir.path().to_path_buf()).ok();
-
-        let cfg = adamantine_core::config::Config {
-            api_url: Some("http://config.example/v1".to_owned()),
-            tls_skip_verify: false,
-            summarization: adamantine_core::config::SummarizationConfig {
-                enabled: true,
-                api_url: None,
-                context_size: 4096,
-                trigger_percent: 10,
-                keep_last: 4,
-                prompt: "summarize".to_owned(),
-            },
-            ..adamantine_core::config::Config::default()
-        };
-        adamantine_config::save(&cfg).unwrap();
-
-        let cli_overrides = CliOverrides {
-            api_url: Some("http://override.example/v1".to_owned()),
-            template: None,
-            tls_skip_verify: true,
-            sampling: adamantine_core::sampling::SamplingOverrides::default(),
-            system_prompt: None,
-            persona: None,
-            characters: vec![],
-            chat_mode: None,
-            scenario: None,
-            talkativeness: std::collections::HashMap::new(),
-            author_note: None,
-            author_note_depth: None,
-            author_note_at_top: None,
-            no_summarize: true,
-            auth_type: None,
-            auth_basic_username: None,
-            auth_basic_password: None,
-            auth_bearer_token: None,
-            auth_header_name: None,
-            auth_header_value: None,
-            auth_query_name: None,
-            auth_query_value: None,
-        };
-
-        let runtime = load_runtime_reload_state(&cli_overrides).unwrap();
-
-        assert_eq!(runtime.connection.api_url, "http://override.example/v1");
-        assert!(runtime.connection.tls_skip_verify);
-        assert_eq!(runtime.local_context_limit, 4096);
-        assert!(!runtime.summarization_enabled);
     }
 
     #[test]

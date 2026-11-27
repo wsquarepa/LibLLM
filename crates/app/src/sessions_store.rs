@@ -192,7 +192,7 @@ pub fn open_session(db: &Database, id: &str) -> Result<Session, SessionStoreErro
 
 #[cfg(test)]
 mod tests {
-    use adamantine_core::preset::resolve_template_preset;
+    use adamantine_core::preset::builtin_context_presets;
     use adamantine_core::session::Role;
     use time::macros::datetime;
 
@@ -212,7 +212,7 @@ mod tests {
     }
 
     fn template() -> ContextPreset {
-        resolve_template_preset("Default", std::path::Path::new("no-such-dir"))
+        builtin_context_presets().remove(0).preset
     }
 
     #[test]

@@ -6,8 +6,9 @@ use minijinja::{Environment, UndefinedBehavior, Value};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
+use uuid::Uuid;
 
-use crate::preset::InstructPreset;
+use crate::preset::{InstructPreset, Stored};
 use crate::session::{Message, Role};
 
 const BOS_PREFIXES: &[&str] = &["<|begin_of_text|>", "<|begin▁of▁sentence|>", "[BOS]", "<s>"];
@@ -185,8 +186,8 @@ pub const BEST_GUESS_THRESHOLD: f64 = 0.85;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum MatchOutcome {
-    Confident { preset: String, score: f64 },
-    BestGuess { preset: String, score: f64 },
+    Confident { preset: Uuid, score: f64 },
+    BestGuess { preset: Uuid, score: f64 },
     NoMatch { best_score: f64 },
 }
 
@@ -194,7 +195,7 @@ pub enum MatchOutcome {
 /// score, and return the best outcome. Skips presets that fail to render. Returns
 /// `NoMatch { best_score: 0.0 }` if every preset fails or `presets` is empty.
 ///
-/// `current_preset_name` is the name of the preset currently active in the caller. When it
+/// `current` is the preset currently active in the caller. When it
 /// appears in the tie set, spec edge case 3 applies: the current preset wins so the caller's
 /// "already-current" check suppresses the popup without any user-visible disruption.
 ///
@@ -203,8 +204,8 @@ pub enum MatchOutcome {
 /// 2. alphabetical by `name` (deterministic fallback)
 pub fn pick_best_match(
     server_template: &str,
-    presets: &[InstructPreset],
-    current_preset_name: &str,
+    presets: &[Stored<InstructPreset>],
+    current: Uuid,
 ) -> MatchOutcome {
     // Single user turn, no system message. Omitting system avoids false mismatches on templates
     // that silently drop system messages (e.g., Mistral V3). Both the Jinja side (via
@@ -228,10 +229,10 @@ pub fn pick_best_match(
     };
     let server_norm = normalize(&server_rendered);
 
-    let scored: Vec<(f64, &InstructPreset)> = presets
+    let scored: Vec<(f64, &Stored<InstructPreset>)> = presets
         .iter()
         .map(|p| {
-            let rendered = render_preset(p);
+            let rendered = render_preset(&p.preset);
             let norm = normalize(&rendered);
             (score(&server_norm, &norm), p)
         })
@@ -246,31 +247,31 @@ pub fn pick_best_match(
         .map(|(s, _)| *s)
         .fold(f64::NEG_INFINITY, f64::max);
 
-    let mut top: Vec<&InstructPreset> = scored
+    let mut top: Vec<&Stored<InstructPreset>> = scored
         .iter()
         .filter(|(s, _)| (*s - top_score).abs() < f64::EPSILON)
         .map(|(_, p)| *p)
         .collect();
 
-    let winner = if let Some(current) = top.iter().find(|p| p.name == current_preset_name) {
+    let winner = if let Some(current) = top.iter().find(|p| p.id == current) {
         *current
     } else {
         top.sort_by(|a, b| {
-            sequence_length_sum(a)
-                .cmp(&sequence_length_sum(b))
-                .then_with(|| a.name.cmp(&b.name))
+            sequence_length_sum(&a.preset)
+                .cmp(&sequence_length_sum(&b.preset))
+                .then_with(|| a.preset.name.cmp(&b.preset.name))
         });
         top[0]
     };
 
     if top_score >= CONFIDENT_THRESHOLD {
         MatchOutcome::Confident {
-            preset: winner.name.clone(),
+            preset: winner.id,
             score: top_score,
         }
     } else if top_score >= BEST_GUESS_THRESHOLD {
         MatchOutcome::BestGuess {
-            preset: winner.name.clone(),
+            preset: winner.id,
             score: top_score,
         }
     } else {
@@ -313,6 +314,7 @@ pub fn template_hash(server_template: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preset::{builtin_instruct_presets, find_by_name};
 
     #[test]
     fn strips_trailing_nul() {
@@ -393,20 +395,34 @@ mod tests {
     const MISTRAL_V3_JINJA: &str = include_str!("matching_fixtures/mistral_v3.jinja");
     const NONSENSE_JINJA: &str = include_str!("matching_fixtures/nonsense.jinja");
 
-    fn all_builtin_presets() -> Vec<InstructPreset> {
-        crate::preset::BUILTIN_INSTRUCT
-            .iter()
-            .filter_map(|(_, json)| serde_json::from_str(json).ok())
-            .collect()
+    fn id_of(name: &str) -> Uuid {
+        find_by_name(&builtin_instruct_presets(), name).unwrap().id
+    }
+
+    /// `ChatML` and a copy that renders the same but has longer sequences, longer first.
+    fn chatml_and_a_padded_copy() -> [Stored<InstructPreset>; 2] {
+        let short = find_by_name(&builtin_instruct_presets(), "ChatML")
+            .unwrap()
+            .clone();
+        let mut long = Stored {
+            id: Uuid::new_v4(),
+            preset: short.preset.clone(),
+        };
+        long.preset.name = "ChatML-padded".to_owned();
+        long.preset.stop_sequence = crate::preset::StopSequence::Multiple(vec![
+            "<|im_end|>".to_owned(),
+            "[unused-padding-string-that-does-not-render]".to_owned(),
+        ]);
+        [long, short]
     }
 
     #[test]
     fn pick_best_match_llama3_template_picks_llama3_preset() {
-        let presets = all_builtin_presets();
-        let outcome = pick_best_match(LLAMA3_JINJA, &presets, "");
+        let presets = builtin_instruct_presets();
+        let outcome = pick_best_match(LLAMA3_JINJA, &presets, Uuid::nil());
         match outcome {
             MatchOutcome::Confident { preset, .. } | MatchOutcome::BestGuess { preset, .. } => {
-                assert_eq!(preset, "Llama 3 Instruct");
+                assert_eq!(preset, id_of("Llama 3 Instruct"));
             }
             MatchOutcome::NoMatch { best_score } => {
                 panic!(
@@ -418,11 +434,11 @@ mod tests {
 
     #[test]
     fn pick_best_match_chatml_template_picks_chatml_preset() {
-        let presets = all_builtin_presets();
-        let outcome = pick_best_match(CHATML_JINJA, &presets, "");
+        let presets = builtin_instruct_presets();
+        let outcome = pick_best_match(CHATML_JINJA, &presets, Uuid::nil());
         match outcome {
             MatchOutcome::Confident { preset, .. } | MatchOutcome::BestGuess { preset, .. } => {
-                assert_eq!(preset, "ChatML");
+                assert_eq!(preset, id_of("ChatML"));
             }
             MatchOutcome::NoMatch { best_score } => {
                 panic!("expected match for ChatML template, got NoMatch (best_score={best_score})");
@@ -432,11 +448,11 @@ mod tests {
 
     #[test]
     fn pick_best_match_mistral_template_picks_mistral_preset() {
-        let presets = all_builtin_presets();
-        let outcome = pick_best_match(MISTRAL_V3_JINJA, &presets, "");
+        let presets = builtin_instruct_presets();
+        let outcome = pick_best_match(MISTRAL_V3_JINJA, &presets, Uuid::nil());
         match outcome {
             MatchOutcome::Confident { preset, .. } | MatchOutcome::BestGuess { preset, .. } => {
-                assert_eq!(preset, "Mistral V3-Tekken");
+                assert_eq!(preset, id_of("Mistral V3-Tekken"));
             }
             MatchOutcome::NoMatch { best_score } => {
                 panic!(
@@ -448,8 +464,8 @@ mod tests {
 
     #[test]
     fn pick_best_match_nonsense_template_returns_no_match() {
-        let presets = all_builtin_presets();
-        let outcome = pick_best_match(NONSENSE_JINJA, &presets, "");
+        let presets = builtin_instruct_presets();
+        let outcome = pick_best_match(NONSENSE_JINJA, &presets, Uuid::nil());
         match outcome {
             MatchOutcome::NoMatch { best_score } => {
                 assert!(best_score < BEST_GUESS_THRESHOLD, "score={best_score}");
@@ -460,14 +476,14 @@ mod tests {
 
     #[test]
     fn pick_best_match_empty_preset_list_returns_no_match() {
-        let outcome = pick_best_match(LLAMA3_JINJA, &[], "");
+        let outcome = pick_best_match(LLAMA3_JINJA, &[], Uuid::nil());
         assert_eq!(outcome, MatchOutcome::NoMatch { best_score: 0.0 });
     }
 
     #[test]
     fn pick_best_match_invalid_jinja_returns_no_match() {
-        let presets = all_builtin_presets();
-        let outcome = pick_best_match("{% for m in messages %}{{ m.role }}", &presets, "");
+        let presets = builtin_instruct_presets();
+        let outcome = pick_best_match("{% for m in messages %}{{ m.role }}", &presets, Uuid::nil());
         assert_eq!(outcome, MatchOutcome::NoMatch { best_score: 0.0 });
     }
 
@@ -476,22 +492,14 @@ mod tests {
         // Two synthetic presets with identical rendering but different total sequence lengths.
         // stop_sequence is included in sequence_length_sum but never appears in the rendered
         // prompt, so padding it creates a length difference without changing rendered output.
-        let short_preset: InstructPreset = crate::preset::BUILTIN_INSTRUCT
-            .iter()
-            .find(|(name, _)| *name == "ChatML")
-            .and_then(|(_, json)| serde_json::from_str(json).ok())
-            .expect("ChatML builtin must exist");
-        let mut long_preset = short_preset.clone();
-        long_preset.name = "ChatML-padded".to_owned();
-        long_preset.stop_sequence = crate::preset::StopSequence::Multiple(vec![
-            "<|im_end|>".to_owned(),
-            "[unused-padding-string-that-does-not-render]".to_owned(),
-        ]);
-        let presets = vec![long_preset, short_preset];
-        let outcome = pick_best_match(CHATML_JINJA, &presets, "");
+        let presets = chatml_and_a_padded_copy();
+        let outcome = pick_best_match(CHATML_JINJA, &presets, Uuid::nil());
         match outcome {
             MatchOutcome::Confident { preset, .. } | MatchOutcome::BestGuess { preset, .. } => {
-                assert_eq!(preset, "ChatML", "expected shorter preset to win tiebreak");
+                assert_eq!(
+                    preset, presets[1].id,
+                    "expected shorter preset to win tiebreak"
+                );
             }
             other => panic!("expected match, got {other:?}"),
         }
@@ -503,23 +511,12 @@ mod tests {
         // Normally ChatML wins (shorter sequence sum). Here we set current to ChatML-padded,
         // which would lose the tiebreak — but the current-in-tie-set rule must return it instead
         // so the caller's "already-current" check suppresses any popup.
-        let short_preset: InstructPreset = crate::preset::BUILTIN_INSTRUCT
-            .iter()
-            .find(|(name, _)| *name == "ChatML")
-            .and_then(|(_, json)| serde_json::from_str(json).ok())
-            .expect("ChatML builtin must exist");
-        let mut long_preset = short_preset.clone();
-        long_preset.name = "ChatML-padded".to_owned();
-        long_preset.stop_sequence = crate::preset::StopSequence::Multiple(vec![
-            "<|im_end|>".to_owned(),
-            "[unused-padding-string-that-does-not-render]".to_owned(),
-        ]);
-        let presets = vec![long_preset, short_preset];
-        let outcome = pick_best_match(CHATML_JINJA, &presets, "ChatML-padded");
+        let presets = chatml_and_a_padded_copy();
+        let outcome = pick_best_match(CHATML_JINJA, &presets, presets[0].id);
         match outcome {
             MatchOutcome::Confident { preset, .. } | MatchOutcome::BestGuess { preset, .. } => {
                 assert_eq!(
-                    preset, "ChatML-padded",
+                    preset, presets[0].id,
                     "current-in-tie-set should win over tiebreak winner"
                 );
             }

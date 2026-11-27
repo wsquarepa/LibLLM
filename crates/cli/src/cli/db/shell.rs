@@ -11,7 +11,6 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use adamantine_app::data_dir::open_database;
 use adamantine_storage::db::{Database, QueryRows};
 use anyhow::{Context, Result};
 use rustyline::DefaultEditor;
@@ -20,6 +19,7 @@ use rustyline::error::ReadlineError;
 use super::DbContext;
 use super::format::{Format, RowFormatter};
 use super::parser::{is_statement_complete, touches_query_only_pragma};
+use crate::data_dir::open_database;
 
 const PROMPT_PRIMARY: &str = "admc> ";
 const PROMPT_CONTINUE: &str = "   ...> ";

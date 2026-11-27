@@ -19,9 +19,10 @@ use std::sync::Arc;
 
 use adamantine_app::branches::{self, Direction};
 use adamantine_app::characters::{self, CharacterEntry, PersonaEntry};
-use adamantine_app::chat::ChatContext;
+use adamantine_app::chat::{ChatContext, ServerReports};
 use adamantine_app::data_dir::{Database, OpenedDataDir};
 use adamantine_app::display::{DisplaySettings, shown_branch};
+use adamantine_app::presets::PresetLibrary;
 use adamantine_app::probes::{self, StartupEvent};
 use adamantine_app::prompt::RoleNames;
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
@@ -305,7 +306,8 @@ impl AppView {
         let remember_device = config.unlock.remember_device;
         theme::apply(config.appearance.theme_mode, window, cx);
         let sidebar = cx.new(Sidebar::new);
-        let display = Arc::new(DisplaySettings::from_config(&config));
+        // The reasoning preset lives in the database, so it joins when the directory opens.
+        let display = Arc::new(DisplaySettings::new(&config.regex, None));
         let chat = cx.new(|cx| ChatView::new(display.clone(), window, cx));
         let mut subscriptions = subscriptions;
         subscriptions.push(cx.subscribe_in(
@@ -419,26 +421,65 @@ impl AppView {
     }
 
     /// Gives the chat pane its current connection settings. The chat resolves sampling when the
-    /// request starts, and reads the prompt presets here on the thread that owns the data directory
-    /// setting.
+    /// request starts, and takes the prompt presets read here.
     fn connect_chat(&mut self, cx: &mut Context<Self>) {
         let context = match (
             self.session.directory.as_ref(),
             self.client.clone(),
             self.session.database.as_ref(),
         ) {
-            (Some(directory), Some(client), Some(_)) => Some(ChatContext::from_config(
-                &self.chat_config,
-                client,
-                self.flags.sampling.clone(),
-                directory.database_path(),
-                self.session.keys.as_ref().map(|keys| keys.db_key().clone()),
-                self.token_counter.clone(),
-                self.backend.context_size,
-            )),
-            _ => None,
+            (Some(directory), Some(client), Some(db)) => PresetLibrary::load(db).map(|presets| {
+                Some(ChatContext::from_config(
+                    &self.chat_config,
+                    &presets,
+                    client,
+                    self.flags.sampling.clone(),
+                    directory.database_path(),
+                    self.session.keys.as_ref().map(|keys| keys.db_key().clone()),
+                    ServerReports {
+                        token_counter: self.token_counter.clone(),
+                        context_size: self.backend.context_size,
+                    },
+                ))
+            }),
+            _ => Ok(None),
         };
-        self.chat.update(cx, |chat, cx| chat.connect(context, cx));
+        self.chat.update(cx, |chat, cx| match context {
+            Ok(context) => chat.connect(context, cx),
+            Err(error) => {
+                tracing::error!(error = %error, "app_view.chat_presets");
+                chat.disconnect(error.to_string(), cx);
+            }
+        });
+    }
+
+    /// Rebuilds how the chat shows messages, with the reasoning preset of the open database.
+    fn load_display(&mut self, cx: &mut Context<Self>) {
+        let Some(db) = self.session.database.as_ref() else {
+            return;
+        };
+        match PresetLibrary::load(db) {
+            Ok(presets) => {
+                for choice in presets.unresolved_choices(&self.chat_config) {
+                    tracing::warn!(
+                        setting = choice.setting,
+                        value = %choice.value,
+                        used = %choice.used,
+                        "app_view.preset_choice_unresolved"
+                    );
+                }
+                self.display = Arc::new(DisplaySettings::from_config(&self.chat_config, &presets));
+                let display = self.display.clone();
+                self.chat
+                    .update(cx, |chat, cx| chat.set_display(display, cx));
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "app_view.display_presets");
+                let message = error.to_string();
+                self.sidebar
+                    .update(cx, |sidebar, cx| sidebar.fail(message, cx));
+            }
+        }
     }
 
     /// Runs a slash command, whether it was typed in the composer or picked from the palette.
@@ -600,9 +641,12 @@ impl AppView {
                 return;
             }
         };
-        let template = characters::context_preset(&saved);
         let Some(db) = self.session.database.as_mut() else {
             return;
+        };
+        let template = match characters::context_preset(db, &saved) {
+            Ok(template) => template,
+            Err(error) => return self.report_session_error("create", &error.into(), cx),
         };
         let persona = saved.default_persona.as_deref();
         match sessions_store::create_session_with(db, character, persona, &template) {
@@ -629,34 +673,36 @@ impl AppView {
         let Some(id) = self.open_session_id().map(str::to_owned) else {
             return;
         };
-        let template = match adamantine_config::load() {
-            Ok(saved) => characters::context_preset(&saved),
+        let saved = match adamantine_config::load() {
+            Ok(saved) => saved,
             Err(error) => {
                 tracing::error!(error = %error, "app_view.roles_config");
-                let message = error.to_string();
-                self.role_chips(cx)
-                    .update(cx, |roles, cx| roles.fail(message, cx));
-                return;
+                return self.report_role_failure(error.to_string(), cx);
             }
         };
         let Some(db) = self.session.database.as_mut() else {
             return;
         };
         let stored = match &event {
-            RoleEvent::Character(slug) => {
-                characters::set_session_character(db, &id, slug.as_deref(), &template)
-            }
+            RoleEvent::Character(slug) => characters::context_preset(db, &saved)
+                .map_err(SessionStoreError::from)
+                .and_then(|template| {
+                    characters::set_session_character(db, &id, slug.as_deref(), &template)
+                }),
             RoleEvent::Persona(slug) => characters::set_session_persona(db, &id, slug.as_deref()),
         };
         match stored {
             Ok(()) => self.refresh_open_session(cx),
             Err(error) => {
                 tracing::error!(error = %error, "app_view.roles");
-                let message = error.to_string();
-                self.role_chips(cx)
-                    .update(cx, |roles, cx| roles.fail(message, cx));
+                self.report_role_failure(error.to_string(), cx);
             }
         }
+    }
+
+    fn report_role_failure(&mut self, message: String, cx: &mut Context<Self>) {
+        self.role_chips(cx)
+            .update(cx, |roles, cx| roles.fail(message, cx));
     }
 
     fn rename_session(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
@@ -901,9 +947,9 @@ impl AppView {
         let (events_tx, mut events_rx) = mpsc::channel(PROBE_EVENT_CAPACITY);
         let (tokenizer_tx, _tokenizer_rx) = mpsc::channel(TOKENIZER_UPDATE_CAPACITY);
         // The probes call `tokio::spawn`, so they must be started from inside the runtime.
-        // Template matching is skipped (`true`) because the root view manages no instruct presets.
+        // No template candidates are passed because the root view does not offer to switch presets.
         let launched = tokio_bridge::spawn(cx, async move {
-            probes::spawn_startup_probes(client, tokenizer_tx, events_tx, true, String::new());
+            probes::spawn_startup_probes(client, tokenizer_tx, events_tx, None);
         });
         cx.spawn(async move |this, cx| {
             if let Err(error) = launched.await {

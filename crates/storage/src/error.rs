@@ -43,6 +43,10 @@ pub enum DbError {
         value: f64,
     },
 
+    /// A preset table is missing the row every other choice falls back on.
+    #[error("the {kind} presets are missing their default {id}")]
+    DefaultPresetMissing { kind: &'static str, id: Uuid },
+
     /// The requested character was not found.
     #[error("character not found: {slug}")]
     CharacterNotFound { slug: String },

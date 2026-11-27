@@ -68,6 +68,9 @@ fn rewind_to_schema_v11(db_path: &std::path::Path) {
              DROP INDEX idx_sessions_sampling_preset; \
              ALTER TABLE sessions DROP COLUMN sampling_preset_id; \
              DROP TABLE sampling_presets; \
+             DROP TABLE instruct_presets; \
+             DROP TABLE context_presets; \
+             DROP TABLE reasoning_presets; \
              ALTER TABLE sessions DROP COLUMN custom_name; \
              ALTER TABLE characters DROP COLUMN creator_notes; \
              ALTER TABLE characters DROP COLUMN picture_png; \

@@ -1,5 +1,5 @@
-//! Process-boundary config state: data-directory resolution, config file load/save,
-//! and preset directory helpers. Separated from `adamantine-core` so that the
+//! Process-boundary config state: data-directory resolution and config file load/save.
+//! Separated from `adamantine-core` so that the
 //! `test-support` feature (thread-local vs. `OnceLock` toggle) can be activated
 //! by consumers' dev-dependencies without affecting the pure domain crate.
 
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use adamantine_core::config::Config;
-use toml_edit::DocumentMut;
+use toml_edit::{DocumentMut, Item, Value};
 
 /// Errors from process-boundary config operations.
 #[derive(Debug, thiserror::Error)]
@@ -156,18 +156,6 @@ pub fn data_dir() -> PathBuf {
 
 pub fn salt_path() -> PathBuf {
     data_dir().join(".salt")
-}
-
-pub fn instruct_presets_dir() -> PathBuf {
-    data_dir().join("presets").join("instruct")
-}
-
-pub fn reasoning_presets_dir() -> PathBuf {
-    data_dir().join("presets").join("reasoning")
-}
-
-pub fn template_presets_dir() -> PathBuf {
-    data_dir().join("presets").join("template")
 }
 
 pub fn ensure_dirs() -> Result<(), ConfigError> {
@@ -359,6 +347,26 @@ pub fn rewrite_config(
         )?;
     }
     Ok(())
+}
+
+/// Replaces the string under `key` with what `replacement` returns for it, keeping the comments
+/// around the value. Returns whether it changed. A missing key, a value that is not a string, and
+/// a `None` from `replacement` all leave the document as it is.
+pub fn replace_string(
+    document: &mut DocumentMut,
+    key: &str,
+    replacement: impl FnOnce(&str) -> Option<String>,
+) -> bool {
+    let Some(value) = document.get_mut(key).and_then(Item::as_value_mut) else {
+        return false;
+    };
+    let Some(new) = value.as_str().and_then(replacement) else {
+        return false;
+    };
+    let decor = value.decor().clone();
+    *value = Value::from(new);
+    *value.decor_mut() = decor;
+    true
 }
 
 #[cfg(test)]

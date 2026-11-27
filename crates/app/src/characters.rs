@@ -9,7 +9,7 @@ use adamantine_core::character::{
 };
 use adamantine_core::config::Config;
 use adamantine_core::persona::PersonaFile;
-use adamantine_core::preset::{ContextPreset, resolve_template_preset};
+use adamantine_core::preset::ContextPreset;
 use adamantine_core::session::{Message, Role};
 use adamantine_storage::DbError;
 use adamantine_storage::db::{CharacterBinding, Database};
@@ -19,9 +19,8 @@ pub use adamantine_storage::db::LibraryEntry;
 
 pub use crate::pictures::PictureError;
 use crate::pictures::encode_png;
+use crate::presets::PresetLibrary;
 use crate::sessions_store::{SessionStoreError, open_session};
-
-const DEFAULT_TEMPLATE_PRESET: &str = "Default";
 
 #[derive(Debug, thiserror::Error)]
 pub enum CharacterImportError {
@@ -240,17 +239,10 @@ pub fn list_personas(db: &Database) -> Result<Vec<PersonaEntry>, SessionStoreErr
         .collect())
 }
 
-/// The context template the config names, which shapes a character's system prompt. A name
-/// that matches no preset gives the default one. Reads preset files from the configured data
-/// directory, so call this on the thread that owns it.
-pub fn context_preset(config: &Config) -> ContextPreset {
-    resolve_template_preset(
-        config
-            .template_preset
-            .as_deref()
-            .unwrap_or(DEFAULT_TEMPLATE_PRESET),
-        &adamantine_config::template_presets_dir(),
-    )
+/// The context preset the config chooses, which shapes a character's system prompt. A choice
+/// that matches no preset gives the default one. Errors if the library cannot be read.
+pub fn context_preset(db: &Database, config: &Config) -> Result<ContextPreset, DbError> {
+    Ok(PresetLibrary::load(db)?.context(config).preset.clone())
 }
 
 /// Binds the stored session to the character with `slug`, or to none with `None`. The
@@ -347,6 +339,7 @@ pub(crate) fn greeting(card: &CharacterCard) -> Option<Message> {
 pub(crate) mod tests {
     use adamantine_core::character::slugify;
     use adamantine_core::group_chat::CharacterAttachment;
+    use adamantine_core::preset::builtin_context_presets;
     use adamantine_core::session::Session;
     use tempfile::TempDir;
 
@@ -391,7 +384,7 @@ pub(crate) mod tests {
     }
 
     fn template() -> ContextPreset {
-        resolve_template_preset(DEFAULT_TEMPLATE_PRESET, std::path::Path::new("no-such-dir"))
+        builtin_context_presets().remove(0).preset
     }
 
     #[test]

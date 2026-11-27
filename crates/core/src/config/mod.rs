@@ -28,10 +28,15 @@ use crate::sampling::SamplingOverrides;
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub api_url: Option<String>,
+    /// The UUID of the context preset for new sessions; unset means Default. Like the other two
+    /// preset choices, it holds a name only until the config rewrite after the preset import has
+    /// succeeded.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub template_preset: Option<String>,
+    /// The UUID of the instruct preset; unset means Mistral V3-Tekken.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub instruct_preset: Option<String>,
+    /// The UUID of the reasoning preset; unset means Off.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub reasoning_preset: Option<String>,
     /// Legacy sampling settings awaiting import into the database. Until a writer imports them,

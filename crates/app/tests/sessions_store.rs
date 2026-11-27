@@ -9,6 +9,10 @@ use adamantine_app::sessions_store::{
 };
 use adamantine_core::character::CharacterCard;
 use adamantine_core::crypto::DerivedKey;
+use adamantine_core::preset::{
+    DEEPSEEK_REASONING_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, NamedPreset, OFF_REASONING_PRESET_ID,
+    RAW_INSTRUCT_PRESET_ID, Stored, builtin_context_presets, builtin_instruct_presets,
+};
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingOverrides, SamplingParams};
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_storage::DbError;
@@ -229,6 +233,10 @@ fn operations_persist_across_reopening_the_database() {
     );
 }
 
+fn alpaca_id() -> uuid::Uuid {
+    id_named(&builtin_instruct_presets(), "Alpaca")
+}
+
 /// Leaves the database at `db_path` as a schema v12 build would, holding one session `legacy`.
 fn rewind_to_schema_v12(db_path: &std::path::Path, key: Option<&DerivedKey>) {
     drop(Database::open(db_path, key).unwrap());
@@ -242,6 +250,9 @@ fn rewind_to_schema_v12(db_path: &std::path::Path, key: Option<&DerivedKey>) {
              DROP INDEX idx_sessions_sampling_preset;
              ALTER TABLE sessions DROP COLUMN sampling_preset_id;
              DROP TABLE sampling_presets;
+             DROP TABLE instruct_presets;
+             DROP TABLE context_presets;
+             DROP TABLE reasoning_presets;
              ALTER TABLE characters DROP COLUMN creator_notes;
              ALTER TABLE characters DROP COLUMN picture_png;
              ALTER TABLE characters DROP COLUMN picture_key;
@@ -283,7 +294,10 @@ fn opening_a_v12_directory_migrates_sampling_and_backfills_sessions() {
 
     let rewritten = std::fs::read_to_string(config).unwrap();
     assert!(!rewritten.contains("[sampling]"), "{rewritten}");
-    assert!(rewritten.contains("Alpaca"), "{rewritten}");
+    assert_eq!(
+        rewritten,
+        format!("instruct_preset = \"{}\"\n", alpaca_id()),
+    );
 }
 
 #[test]
@@ -349,9 +363,139 @@ fn a_stale_config_is_rewritten_without_reseeding_the_database() {
     );
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
-        "# Keep this comment\ninstruct_preset = \"Alpaca\"\n",
+        format!(
+            "# Keep this comment\ninstruct_preset = \"{}\"\n",
+            alpaca_id()
+        ),
     );
     assert_eq!(sampling_presets::list(&db).unwrap().len(), 1);
+}
+
+fn write_preset_file(dir: &std::path::Path, folder: &str, stem: &str, json: &str) {
+    let folder = dir.join("presets").join(folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(format!("{stem}.json")), json).unwrap();
+}
+
+fn id_named<T: NamedPreset>(rows: &[Stored<T>], name: &str) -> uuid::Uuid {
+    rows.iter()
+        .find(|row| row.preset.name() == name)
+        .unwrap_or_else(|| panic!("no preset named {name}"))
+        .id
+}
+
+#[test]
+fn upgrading_a_directory_imports_its_preset_files_and_points_the_config_at_them() {
+    let dir = tempfile::tempdir().unwrap();
+    rewind_to_schema_v12(&dir.path().join("data.db"), None);
+    write_preset_file(
+        dir.path(),
+        "instruct",
+        "ChatML",
+        r#"{"name":"ChatML","input_sequence":"<edited>"}"#,
+    );
+    write_preset_file(dir.path(), "instruct", "My Own", r#"{"name":"inner"}"#);
+    write_preset_file(
+        dir.path(),
+        "template",
+        "Story",
+        r#"{"name":"Story","story_string":"{{description}}"}"#,
+    );
+    write_preset_file(dir.path(), "reasoning", "Broken", "{ not json");
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "# Keep this comment\ninstruct_preset = \"mistral\" # and this one\n\
+         template_preset = \"story\"\nreasoning_preset = \"OFF\"\n",
+    )
+    .unwrap();
+
+    let opened = adamantine_app::data_dir::open_database(dir.path(), None).unwrap();
+
+    let broken = dir.path().join("presets/reasoning/Broken.json");
+    assert_eq!(opened.rejected_presets.len(), 1);
+    assert_eq!(opened.rejected_presets[0].path, broken);
+    assert!(broken.exists());
+    for imported in [
+        "instruct/ChatML.json",
+        "instruct/My Own.json",
+        "template/Story.json",
+    ] {
+        assert!(
+            !dir.path().join("presets").join(imported).exists(),
+            "{imported}"
+        );
+    }
+
+    let db = opened.database;
+    let instruct = db.list_instruct_presets().unwrap();
+    assert_eq!(instruct.len(), builtin_instruct_presets().len() + 1);
+    let chatml = instruct
+        .iter()
+        .find(|row| row.preset.name == "ChatML")
+        .unwrap();
+    assert_eq!(chatml.id, id_named(&builtin_instruct_presets(), "ChatML"));
+    assert_eq!(chatml.preset.input_sequence, "<edited>");
+    let story = id_named(&db.list_context_presets().unwrap(), "Story");
+    assert!(!builtin_context_presets().iter().any(|row| row.id == story));
+    assert_ne!(id_named(&instruct, "My Own"), id_named(&instruct, "ChatML"));
+
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        format!(
+            "# Keep this comment\ninstruct_preset = \"{DEFAULT_INSTRUCT_PRESET_ID}\" # and this one\n\
+             template_preset = \"{story}\"\nreasoning_preset = \"{OFF_REASONING_PRESET_ID}\"\n"
+        ),
+    );
+}
+
+#[test]
+fn preset_names_left_in_the_config_are_rewritten_on_the_next_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let _directory = adamantine_app::data_dir::open_data_dir(dir.path()).unwrap();
+    let db = adamantine_app::data_dir::set_up_plaintext(dir.path()).unwrap();
+    let rows = db.list_reasoning_presets().unwrap();
+    drop(db);
+    // A committed migration can leave the old file behind if the rewrite failed.
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "instruct_preset = \"llama2\"\nreasoning_preset = \"deepseek\"\n\
+         template_preset = \"Never imported\"\n",
+    )
+    .unwrap();
+    // Only the migration imports files, so one that appears later is left alone.
+    write_preset_file(dir.path(), "reasoning", "Later", r#"{"name":"Later"}"#);
+
+    let db = adamantine_app::data_dir::open_plaintext(dir.path()).unwrap();
+
+    assert_eq!(db.list_reasoning_presets().unwrap(), rows);
+    assert!(dir.path().join("presets/reasoning/Later.json").exists());
+    let rewritten = format!(
+        "instruct_preset = \"{DEFAULT_INSTRUCT_PRESET_ID}\"\n\
+         reasoning_preset = \"{DEEPSEEK_REASONING_PRESET_ID}\"\n\
+         template_preset = \"Never imported\"\n"
+    );
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), rewritten);
+
+    drop(db);
+    drop(adamantine_app::data_dir::open_plaintext(dir.path()).unwrap());
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), rewritten);
+}
+
+#[test]
+fn a_new_encrypted_directory_imports_the_preset_files_already_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    write_preset_file(dir.path(), "reasoning", "Mine", r#"{"name":"Mine"}"#);
+
+    let (db, _keys) = adamantine_app::data_dir::set_up_passkey(
+        dir.path(),
+        zeroize::Zeroizing::new("test-passkey".to_owned()),
+    )
+    .unwrap();
+
+    id_named(&db.list_reasoning_presets().unwrap(), "Mine");
+    assert!(!dir.path().join("presets/reasoning/Mine.json").exists());
 }
 
 #[cfg(unix)]
@@ -363,8 +507,9 @@ fn a_config_that_cannot_be_replaced_blocks_neither_the_migration_nor_later_opens
     let database = dir.path().join("data.db");
     rewind_to_schema_v12(&database, None);
     let config = dir.path().join("config.toml");
-    let stale = "[sampling]\ntemperature = 0.37\n";
+    let stale = "instruct_preset = \"raw\"\n[sampling]\ntemperature = 0.37\n";
     std::fs::write(&config, stale).unwrap();
+    write_preset_file(dir.path(), "instruct", "Mine", r#"{"name":"Mine"}"#);
     let set_mode = |mode| {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
     };
@@ -395,8 +540,13 @@ fn a_config_that_cannot_be_replaced_blocks_neither_the_migration_nor_later_opens
         assert_eq!(params.unwrap().temperature, 0.37);
     }
     assert_eq!(std::fs::read_to_string(&config).unwrap(), stale);
+    // The rewrite ran, if without success, so the committed import's files are gone.
+    assert!(!dir.path().join("presets/instruct/Mine.json").exists());
     drop(adamantine_app::data_dir::open_plaintext(dir.path()).unwrap());
-    assert_eq!(std::fs::read_to_string(&config).unwrap(), "");
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        format!("instruct_preset = \"{RAW_INSTRUCT_PRESET_ID}\"\n"),
+    );
 }
 
 #[test]

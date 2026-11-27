@@ -1,10 +1,10 @@
-//! Sampling for a run that opens no session database, such as `admc -m` without `--data`.
+//! Presets for a run that opens no session database, such as `admc -m` without `--data`.
 
 use std::path::Path;
 
 use adamantine_app::data_dir::read_salt;
+use adamantine_app::presets::{self, PresetLibrary, StoredPresets, StoredRead};
 use adamantine_app::remembered_device::{self, CredentialStore};
-use adamantine_app::sampling_presets::{self, StoredDefault};
 use adamantine_core::config::Config;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
@@ -12,20 +12,27 @@ use anyhow::{Context, Result};
 
 use crate::validation::{self, PasskeyKind};
 
-/// What a run without a session can learn about the Default preset.
-enum DefaultPreset {
-    Read(SamplingParams),
-    /// There is no database, none that has imported sampling, or one whose read failed and has
-    /// been reported.
+/// What a run without a session can learn about the stored presets.
+enum Lookup {
+    Read(Box<StoredPresets>),
+    /// There is no database, none that has imported the presets, or one whose read failed and
+    /// has been reported.
     Unavailable,
     /// The database is encrypted and no usable key for it is available without a prompt.
     Locked,
 }
 
-/// The sampling of a run without a session, before its command-line flags: the Default preset of
-/// `default_directory` when it is readable without a prompt, else the `[sampling]` settings still
-/// awaiting import in `config`, else the built-in values. Says so on stderr when the built-in
-/// values stand in for a Default preset it could not unlock.
+/// What a run without a session renders and samples with, before its command-line flags.
+pub(crate) struct Sessionless {
+    /// The Default sampling preset of the database when it could be read, else the `[sampling]`
+    /// settings still awaiting import in the config, else the built-in values.
+    pub(crate) sampling: SamplingParams,
+    /// The preset library of the database when it could be read, else the built-ins.
+    pub(crate) presets: PresetLibrary,
+}
+
+/// Reads the presets of `default_directory` when that needs no prompt. Says so on stderr when
+/// the built-in sampling values stand in for a Default preset it could not unlock.
 ///
 /// Pass `None` for `default_directory` when the run's directory has already been found locked.
 /// Reading never migrates or writes the database. The lookup never fails the run: whatever stops
@@ -34,63 +41,70 @@ pub(crate) fn resolve(
     store: &dyn CredentialStore,
     default_directory: Option<&Path>,
     config: &Config,
-) -> SamplingParams {
-    let preset = match default_directory {
-        Some(data_dir) => read_default_preset(store, data_dir, config.unlock.remember_device)
-            .unwrap_or_else(|error| {
+) -> Sessionless {
+    let lookup = match default_directory {
+        Some(data_dir) => {
+            look_up(store, data_dir, config.unlock.remember_device).unwrap_or_else(|error| {
                 warn_lookup_failed(&error);
-                DefaultPreset::Unavailable
-            }),
-        None => DefaultPreset::Locked,
+                Lookup::Unavailable
+            })
+        }
+        None => Lookup::Locked,
     };
-    let (params, locked_out) = choose(preset, &config.sampling);
+    let (sessionless, locked_out) = choose(lookup, &config.sampling);
     if locked_out {
         eprintln!(
             "Warning: using built-in sampling because the Default preset is in the encrypted database."
         );
     }
-    params
+    sessionless
 }
 
 fn warn_lookup_failed(error: &anyhow::Error) {
-    eprintln!("Warning: the Default sampling preset was not read: {error:#}");
+    eprintln!("Warning: the stored presets were not read: {error:#}");
 }
 
-/// The sampling to use, and whether it is the built-in values only because Default is locked.
-fn choose(preset: DefaultPreset, unimported: &SamplingOverrides) -> (SamplingParams, bool) {
-    match preset {
-        DefaultPreset::Read(params) => (params, false),
+/// What to run with, and whether its sampling is the built-in values only because Default is
+/// locked.
+fn choose(lookup: Lookup, unimported: &SamplingOverrides) -> (Sessionless, bool) {
+    match lookup {
+        Lookup::Read(stored) => (
+            Sessionless {
+                sampling: stored.sampling,
+                presets: stored.library,
+            },
+            false,
+        ),
         other => (
-            SamplingParams::default().with_overrides(unimported),
-            unimported.is_empty() && matches!(other, DefaultPreset::Locked),
+            Sessionless {
+                sampling: SamplingParams::default().with_overrides(unimported),
+                presets: PresetLibrary::builtin(),
+            },
+            unimported.is_empty() && matches!(other, Lookup::Locked),
         ),
     }
 }
 
-fn read_default_preset(
-    store: &dyn CredentialStore,
-    data_dir: &Path,
-    remember_device: bool,
-) -> Result<DefaultPreset> {
+fn look_up(store: &dyn CredentialStore, data_dir: &Path, remember_device: bool) -> Result<Lookup> {
     let database = data_dir.join("data.db");
     if !exists(&database)? {
-        return Ok(DefaultPreset::Unavailable);
+        return Ok(Lookup::Unavailable);
     }
     // A salt marks the directory as encrypted. Keys are only derived below it, so reading never
     // creates one.
     if !exists(&data_dir.join(".salt"))? {
         return Ok(match read_with_key(&database, None)? {
-            StoredDefault::Params(params) => DefaultPreset::Read(params),
-            StoredDefault::NotImported | StoredDefault::WrongKey => DefaultPreset::Unavailable,
+            StoredRead::Presets(stored) => Lookup::Read(stored),
+            StoredRead::NotImported | StoredRead::WrongKey => Lookup::Unavailable,
         });
     }
     if remember_device {
         let salt = read_salt(data_dir)?;
         match remembered_device::recall(store, data_dir, &salt) {
             Ok(Some(keys)) => match read_with_key(&database, Some(keys.db_key()))? {
-                StoredDefault::Params(params) => return Ok(DefaultPreset::Read(params)),
-                StoredDefault::NotImported => return Ok(DefaultPreset::Unavailable),
-                StoredDefault::WrongKey => eprintln!(
+                StoredRead::Presets(stored) => return Ok(Lookup::Read(stored)),
+                StoredRead::NotImported => return Ok(Lookup::Unavailable),
+                StoredRead::WrongKey => eprintln!(
                     "Warning: Remembered device not used: the remembered keys do not open this database"
                 ),
             },
@@ -99,24 +113,24 @@ fn read_default_preset(
         }
     }
     if !validation::askpass_configured() {
-        return Ok(DefaultPreset::Locked);
+        return Ok(Lookup::Locked);
     }
     Ok(
         read_with_askpass(data_dir, &database).unwrap_or_else(|error| {
             warn_lookup_failed(&error);
-            DefaultPreset::Locked
+            Lookup::Locked
         }),
     )
 }
 
-/// Reads Default with the key derived from the askpass program's passkey. Errors when the program
+/// Reads the presets with the key derived from the askpass program's passkey. Errors when the program
 /// fails, no key can be derived, the passkey does not open the database, or the read fails.
-fn read_with_askpass(data_dir: &Path, database: &Path) -> Result<DefaultPreset> {
+fn read_with_askpass(data_dir: &Path, database: &Path) -> Result<Lookup> {
     let keys = validation::derive_keys(data_dir, validation::read_passkey(PasskeyKind::Current)?)?;
     match read_with_key(database, Some(keys.db_key()))? {
-        StoredDefault::Params(params) => Ok(DefaultPreset::Read(params)),
-        StoredDefault::NotImported => Ok(DefaultPreset::Unavailable),
-        StoredDefault::WrongKey => anyhow::bail!(
+        StoredRead::Presets(stored) => Ok(Lookup::Read(stored)),
+        StoredRead::NotImported => Ok(Lookup::Unavailable),
+        StoredRead::WrongKey => anyhow::bail!(
             "the passkey from the program named by ADAMANTINE_ASKPASS does not open {}",
             database.display()
         ),
@@ -128,28 +142,28 @@ fn exists(path: &Path) -> Result<bool> {
         .with_context(|| format!("failed to inspect {}", path.display()))
 }
 
-fn read_with_key(database: &Path, key: Option<&DerivedKey>) -> Result<StoredDefault> {
-    sampling_presets::read_stored_default(database, key).with_context(|| {
-        format!(
-            "failed to read the Default sampling preset from {}",
-            database.display()
-        )
-    })
+fn read_with_key(database: &Path, key: Option<&DerivedKey>) -> Result<StoredRead> {
+    presets::read_stored(database, key)
+        .with_context(|| format!("failed to read the presets from {}", database.display()))
 }
 
 #[cfg(test)]
 mod tests {
     use adamantine_app::data_dir::set_up_passkey;
     use adamantine_app::remembered_device::InMemoryCredentialStore;
+    use adamantine_app::sampling_presets;
     use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
     use zeroize::Zeroizing;
 
     use super::*;
 
     #[test]
-    fn a_remembered_device_unlocks_the_default_preset() {
+    fn a_remembered_device_unlocks_the_stored_presets() {
         let store = InMemoryCredentialStore::new();
         let dir = tempfile::tempdir().unwrap();
+        let instruct = dir.path().join("presets").join("instruct");
+        std::fs::create_dir_all(&instruct).unwrap();
+        std::fs::write(instruct.join("Mine.json"), r#"{"name":"Mine"}"#).unwrap();
         let (database, keys) =
             set_up_passkey(dir.path(), Zeroizing::new("test-passkey".to_owned())).unwrap();
         let stored = SamplingParams {
@@ -164,6 +178,7 @@ mod tests {
 
         let resolved = resolve(&store, Some(dir.path()), &config);
 
-        assert_eq!(resolved, stored);
+        assert_eq!(resolved.sampling, stored);
+        assert!(resolved.presets.instruct_named("mine").is_ok());
     }
 }

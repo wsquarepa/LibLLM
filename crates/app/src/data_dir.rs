@@ -14,19 +14,25 @@ use std::path::{Path, PathBuf};
 
 use adamantine_config::ConfigError;
 use adamantine_core::crypto::{self, CryptoError, DerivedKey, KeySet, SALT_LEN};
+pub use adamantine_core::preset::RejectedPresetFile;
+use adamantine_core::preset::{PresetScan, PresetScanError, scan_preset_files};
 use adamantine_core::sampling::SamplingParams;
 use adamantine_storage::DbError;
 pub use adamantine_storage::db::Database;
+use adamantine_storage::db::{MigrationInputs, PRESET_IMPORT_VERSION};
 use rusqlite::ErrorCode;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::data_dir_validation::has_legacy_data;
+use crate::presets::PresetLibrary;
 use crate::unlock::derive_key_set;
 use crate::writer_lock::{WriterLock, WriterLockError};
 
 const DATABASE_FILE: &str = "data.db";
 const SALT_FILE: &str = ".salt";
+/// Where presets lived before the database held them. Only the import reads it.
+const PRESET_FILES_DIR: &str = "presets";
 const SQLITE_SIDECAR_SUFFIXES: [&str; 2] = ["-wal", "-shm"];
 
 /// The release channel of a build that was not given one: a developer build.
@@ -79,6 +85,8 @@ pub enum DataDirError {
     Salt(#[from] CryptoError),
     #[error(transparent)]
     Config(#[from] ConfigError),
+    #[error(transparent)]
+    PresetFiles(#[from] PresetScanError),
     #[error(
         "the database in {} cannot be read as plaintext; if it is encrypted, its .salt file is missing: {source}",
         .path.display()
@@ -111,6 +119,19 @@ pub enum UnlockError {
         #[source]
         source: DbError,
     },
+}
+
+/// The main database as [`open_database`] leaves it.
+pub struct MainDatabase {
+    pub database: Database,
+    /// The preset files a migration run by this call could not import. They are still on disk.
+    pub rejected_presets: Vec<RejectedPresetFile>,
+}
+
+/// A database that has just been opened, with what its migrations took from the preset files.
+struct Opening {
+    database: Database,
+    presets: PresetScan,
 }
 
 /// A data directory whose writer lock this process holds.
@@ -248,7 +269,7 @@ pub fn read_salt(path: &Path) -> Result<[u8; SALT_LEN], DataDirError> {
 pub fn unlock_with_keys(path: &Path, keys: KeySet) -> Result<(Database, KeySet), UnlockError> {
     require_state(path, DataDirState::Encrypted)?;
     match open_database(path, Some(keys.db_key())) {
-        Ok(database) => Ok((database, keys)),
+        Ok(opened) => Ok((opened.database, keys)),
         Err(DataDirError::Storage { source, .. }) if is_not_a_database(&source) => {
             Err(UnlockError::WrongPasskey)
         }
@@ -265,20 +286,19 @@ pub fn set_up_passkey(
     passkey: Zeroizing<String>,
 ) -> Result<(Database, KeySet), DataDirError> {
     require_state(path, DataDirState::FirstRun)?;
-    let (database, keys) =
+    let (opening, keys) =
         create_encrypted(path, passkey).inspect_err(|_| discard_partial_setup(path))?;
-    finish_preset_migration(path);
-    Ok((database, keys))
+    Ok((finish_preset_migration(path, opening).database, keys))
 }
 
 fn create_encrypted(
     path: &Path,
     passkey: Zeroizing<String>,
-) -> Result<(Database, KeySet), DataDirError> {
+) -> Result<(Opening, KeySet), DataDirError> {
     let salt: [u8; SALT_LEN] = crypto::load_or_create_salt(&path.join(SALT_FILE))?;
     let keys = derive_key_set(passkey, &salt)?;
-    let database = migrate_database(path, Some(keys.db_key()))?;
-    Ok((database, keys))
+    let opening = migrate_database(path, Some(keys.db_key()), 0)?;
+    Ok((opening, keys))
 }
 
 /// Opens the database of a plaintext directory.
@@ -287,24 +307,26 @@ fn create_encrypted(
 /// is what an encrypted database looks like when its salt has been lost.
 pub fn open_plaintext(path: &Path) -> Result<Database, DataDirError> {
     require_state(path, DataDirState::Plaintext)?;
-    open_database(path, None)
+    Ok(open_database(path, None)?.database)
 }
 
 /// Creates a plaintext database in a first-run directory.
 pub fn set_up_plaintext(path: &Path) -> Result<Database, DataDirError> {
     require_state(path, DataDirState::FirstRun)?;
-    let database = migrate_database(path, None).inspect_err(|_| discard_partial_setup(path))?;
-    finish_preset_migration(path);
-    Ok(database)
+    let opening = migrate_database(path, None, 0).inspect_err(|_| discard_partial_setup(path))?;
+    Ok(finish_preset_migration(path, opening).database)
 }
 
 /// Opens the main database in a directory whose writer lock the caller holds, applying database
-/// and config migrations. A config rewrite that fails after the database has committed is logged
-/// and retried on the next open. Errors if the database cannot be opened or if a pending migration
-/// fails.
+/// and config migrations. Preset files are imported by the migration that creates the preset
+/// tables, then deleted; those it cannot read or parse are left on disk, logged and returned. A
+/// config rewrite that fails after the database has committed is logged and retried on the next
+/// open. Errors if the database cannot be opened, if a pending migration fails, or if a preset
+/// folder cannot be listed.
 /// An already-migrated database can open while its config is unreadable or has invalid TOML.
-pub fn open_database(path: &Path, key: Option<&DerivedKey>) -> Result<Database, DataDirError> {
+pub fn open_database(path: &Path, key: Option<&DerivedKey>) -> Result<MainDatabase, DataDirError> {
     let db_path = path.join(DATABASE_FILE);
+    let mut schema_version = 0;
     if db_path
         .try_exists()
         .map_err(|source| DataDirError::Inspect {
@@ -314,23 +336,47 @@ pub fn open_database(path: &Path, key: Option<&DerivedKey>) -> Result<Database, 
     {
         match Database::open_current(&db_path, key) {
             Ok(database) => {
-                finish_preset_migration(path);
-                return Ok(database);
+                let opening = Opening {
+                    database,
+                    presets: PresetScan::default(),
+                };
+                return Ok(finish_preset_migration(path, opening));
             }
-            Err(DbError::SchemaOutdated { .. }) => {}
+            Err(DbError::SchemaOutdated { found, .. }) => schema_version = found,
             Err(source) => return Err(database_open_error(path, key, source)),
         }
     }
-    let database = migrate_database(path, key)?;
-    finish_preset_migration(path);
-    Ok(database)
+    let opening = migrate_database(path, key, schema_version)?;
+    Ok(finish_preset_migration(path, opening))
 }
 
-fn migrate_database(path: &Path, key: Option<&DerivedKey>) -> Result<Database, DataDirError> {
+/// Migrates a database at `schema_version`. The preset files are read first, and only while the
+/// import is still pending: a file that appears after it must never be taken for an imported one.
+fn migrate_database(
+    path: &Path,
+    key: Option<&DerivedKey>,
+    schema_version: i64,
+) -> Result<Opening, DataDirError> {
     let config = adamantine_config::load_at(&path.join("config.toml"))?;
-    let sampling = SamplingParams::default().with_overrides(&config.sampling);
-    Database::open_with_sampling(&path.join(DATABASE_FILE), key, &sampling)
-        .map_err(|source| database_open_error(path, key, source))
+    let presets = if schema_version < PRESET_IMPORT_VERSION {
+        scan_preset_files(&path.join(PRESET_FILES_DIR))?
+    } else {
+        PresetScan::default()
+    };
+    let inputs = MigrationInputs {
+        sampling: SamplingParams::default().with_overrides(&config.sampling),
+        preset_files: presets.files.clone(),
+    };
+    let database = Database::open_with_inputs(&path.join(DATABASE_FILE), key, &inputs)
+        .map_err(|source| database_open_error(path, key, source))?;
+    for rejected in &presets.rejected {
+        tracing::warn!(
+            path = %rejected.path.display(),
+            reason = %rejected.reason,
+            "preset_migration.file_not_imported"
+        );
+    }
+    Ok(Opening { database, presets })
 }
 
 fn database_open_error(path: &Path, key: Option<&DerivedKey>, source: DbError) -> DataDirError {
@@ -347,15 +393,49 @@ fn database_open_error(path: &Path, key: Option<&DerivedKey>, source: DbError) -
     }
 }
 
-/// Drops the imported `[sampling]` section from `config.toml`. The database has already committed
+/// Finishes what the committed migrations left outside the database: `config.toml` is rewritten,
+/// then the preset files they imported are deleted, whether or not the rewrite succeeded.
+fn finish_preset_migration(path: &Path, opening: Opening) -> MainDatabase {
+    let Opening { database, presets } = opening;
+    rewrite_preset_config(path, &database);
+    delete_imported_files(&presets.imported);
+    MainDatabase {
+        database,
+        rejected_presets: presets.rejected,
+    }
+}
+
+/// Drops the imported `[sampling]` section from `config.toml` and turns preset names into
+/// identities. Each step changes nothing once it has been done. The database has already committed
 /// by now, so a file that cannot be read, parsed or replaced is logged and left for the next open
 /// to retry. Settings loading reports an unreadable file on its own.
-fn finish_preset_migration(path: &Path) {
+fn rewrite_preset_config(path: &Path, database: &Database) {
+    let library = PresetLibrary::load(database)
+        .inspect_err(|error| tracing::warn!(error = %error, "preset_migration.library_unreadable"))
+        .ok();
     let rewritten = adamantine_config::rewrite_config(&path.join("config.toml"), |document| {
-        document.remove("sampling").is_some()
+        let mut changed = document.remove("sampling").is_some();
+        if let Some(library) = &library {
+            for (key, rewrite) in library.config_rewrites() {
+                changed |= adamantine_config::replace_string(document, key, rewrite);
+            }
+        }
+        changed
     });
     if let Err(error) = rewritten {
         tracing::warn!(error = %error, "preset_migration.config_rewrite_failed");
+    }
+}
+
+fn delete_imported_files(files: &[PathBuf]) {
+    for file in files {
+        if let Err(error) = std::fs::remove_file(file) {
+            tracing::warn!(
+                path = %file.display(),
+                error = %error,
+                "preset_migration.imported_file_not_deleted"
+            );
+        }
     }
 }
 

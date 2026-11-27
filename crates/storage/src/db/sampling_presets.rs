@@ -1,10 +1,10 @@
 //! Sampling preset rows and their session links.
 
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams, SamplingPreset};
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, ffi, params, types::Type};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, ffi, params};
 use uuid::Uuid;
 
-use super::Database;
+use super::{Database, read_uuid};
 use crate::error::{DbError, Result};
 
 const SELECT_PRESET: &str = "SELECT id, name, temperature, top_k, top_p, min_p,
@@ -12,11 +12,8 @@ const SELECT_PRESET: &str = "SELECT id, name, temperature, top_k, top_p, min_p,
                             FROM sampling_presets";
 
 fn read_preset(row: &Row<'_>) -> rusqlite::Result<SamplingPreset> {
-    let id: String = row.get(0)?;
     Ok(SamplingPreset {
-        id: Uuid::parse_str(&id).map_err(|source| {
-            rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(source))
-        })?,
+        id: read_uuid(row, 0)?,
         name: row.get(1)?,
         params: SamplingParams {
             temperature: row.get(2)?,

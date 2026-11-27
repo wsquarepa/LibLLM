@@ -160,6 +160,7 @@ impl AppView {
         self.session.keys = keys;
         self.settings.allow_writes();
         self.settings.flush();
+        self.load_display(cx);
         self.refresh_effective_settings(window, cx);
         self._screen_subscription = None;
         self.screen = Screen::Main;

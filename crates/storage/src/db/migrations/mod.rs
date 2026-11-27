@@ -14,6 +14,7 @@ mod v12;
 mod v13;
 mod v14;
 mod v15;
+mod v16;
 mod v2;
 mod v3;
 mod v4;
@@ -23,14 +24,28 @@ mod v7;
 mod v8;
 mod v9;
 
+use adamantine_core::preset::PresetFiles;
 use adamantine_core::sampling::SamplingParams;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::error::{DbError, Result};
 
-pub const CURRENT_VERSION: i64 = v15::VERSION;
+pub const CURRENT_VERSION: i64 = v16::VERSION;
 
-type Migration = fn(&Connection, &SamplingParams) -> Result<()>;
+/// The migration that imports the preset files: [`MigrationInputs::preset_files`] only reaches a
+/// database whose schema is older than this.
+pub const PRESET_IMPORT_VERSION: i64 = v16::VERSION;
+
+/// What the migrations take from outside the database. Every migration is handed all of it.
+#[derive(Debug, Default, Clone)]
+pub struct MigrationInputs {
+    /// Seeds the Default sampling preset.
+    pub sampling: SamplingParams,
+    /// The user's preset files, imported into the preset tables.
+    pub preset_files: PresetFiles,
+}
+
+type Migration = fn(&Connection, &MigrationInputs) -> Result<()>;
 
 const MIGRATIONS: &[(i64, Migration)] = &[
     (1, |conn, _| v1::migrate(conn)),
@@ -48,15 +63,16 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (13, |conn, _| v13::migrate(conn)),
     (v14::VERSION, v14::migrate),
     (v15::VERSION, |conn, _| v15::migrate(conn)),
+    (v16::VERSION, v16::migrate),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {
-    run_migrations_with_sampling(conn, &SamplingParams::default())
+    run_migrations_with_inputs(conn, &MigrationInputs::default())
 }
 
-pub(super) fn run_migrations_with_sampling(
+pub(super) fn run_migrations_with_inputs(
     conn: &Connection,
-    sampling: &SamplingParams,
+    inputs: &MigrationInputs,
 ) -> Result<()> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.migrate", ; {
         conn.execute_batch(
@@ -83,7 +99,7 @@ pub(super) fn run_migrations_with_sampling(
         let mut applied = 0usize;
         for &(target, migrate) in MIGRATIONS {
             if version < target {
-                let apply = || apply_migration(conn, target, |conn| migrate(conn, sampling));
+                let apply = || apply_migration(conn, target, |conn| migrate(conn, inputs));
                 if target == v14::VERSION {
                     without_foreign_keys(conn, apply)?;
                 } else {
@@ -205,8 +221,7 @@ mod tests {
     use rusqlite::Connection;
 
     use super::run_migrations;
-    use super::{CURRENT_VERSION, MIGRATIONS};
-    use adamantine_core::sampling::SamplingParams;
+    use super::{CURRENT_VERSION, MIGRATIONS, MigrationInputs};
 
     #[test]
     fn migration_table_is_strictly_ascending_and_ends_at_current_version() {
@@ -867,7 +882,7 @@ mod tests {
         conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
             .unwrap();
         for (target, migrate) in super::MIGRATIONS.iter().filter(|(v, _)| *v <= version) {
-            migrate(conn, &SamplingParams::default()).unwrap();
+            migrate(conn, &MigrationInputs::default()).unwrap();
             conn.execute(
                 "INSERT INTO schema_version (version) VALUES (?1)",
                 rusqlite::params![target],

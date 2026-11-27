@@ -26,6 +26,7 @@ use adamantine_app::update_check::{NewerRelease, REPO, UpdateCheck};
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::commands::COMMANDS;
 use adamantine_core::config::{Auth, AuthKind, Config, ThemeMode};
+use adamantine_core::preset::DEEPSEEK_REASONING_PRESET_ID;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
@@ -5586,7 +5587,7 @@ async fn the_raw_view_follows_the_message_to_its_new_row_when_the_branch_changes
 
 fn reasoning_config() -> Config {
     Config {
-        reasoning_preset: Some("DeepSeek".to_owned()),
+        reasoning_preset: Some(DEEPSEEK_REASONING_PRESET_ID.to_string()),
         ..Config::default()
     }
 }

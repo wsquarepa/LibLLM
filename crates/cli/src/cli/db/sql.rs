@@ -2,13 +2,13 @@
 
 use std::io::{self, Write};
 
-use adamantine_app::data_dir::open_database;
 use adamantine_storage::db::Database;
 use anyhow::{Context, Result};
 
 use super::DbContext;
 use super::format::Format;
 use super::parser::{is_single_statement, touches_query_only_pragma};
+use crate::data_dir::open_database;
 
 pub fn run(ctx: &DbContext, write: bool, format: &str, query: &str) -> Result<()> {
     if !is_single_statement(query) {

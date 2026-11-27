@@ -1,8 +1,10 @@
 //! Backend discovery and ordered startup events delivered through the caller's bounded channel.
 
+use adamantine_core::preset::{InstructPreset, Stored};
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::tokenizer::{TokenCountUpdate, TokenCounter};
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 /// Results of headless backend discovery, consumed by the active interface.
 pub enum StartupEvent {
@@ -15,12 +17,18 @@ pub enum StartupEvent {
     },
 }
 
+/// What the server's chat template is matched against.
+pub struct TemplateCandidates {
+    pub presets: Vec<Stored<InstructPreset>>,
+    /// The instruct preset in use, which wins a tie.
+    pub current: Uuid,
+}
+
 async fn emit_startup_probe_events<E>(
     client: ApiClient,
     tokenizer_tx: mpsc::Sender<TokenCountUpdate>,
     bg_tx: mpsc::Sender<E>,
-    cli_override_template_set: bool,
-    current_preset_name: String,
+    template_candidates: Option<TemplateCandidates>,
 ) where
     E: From<StartupEvent> + Send + 'static,
 {
@@ -43,19 +51,13 @@ async fn emit_startup_probe_events<E>(
             .await;
     }
 
-    if !cli_override_template_set
+    if let Some(candidates) = template_candidates
         && let Some(server_template) = client.fetch_server_chat_template().await
     {
-        let instruct_dir = adamantine_config::instruct_presets_dir();
-        let presets: Vec<adamantine_core::preset::InstructPreset> =
-            adamantine_core::preset::list_instruct_preset_names(&instruct_dir)
-                .into_iter()
-                .map(|n| adamantine_core::preset::resolve_instruct_preset(&n, &instruct_dir))
-                .collect();
         let outcome = adamantine_core::preset::matching::pick_best_match(
             &server_template,
-            &presets,
-            &current_preset_name,
+            &candidates.presets,
+            candidates.current,
         );
         let _ = bg_tx
             .send(
@@ -99,24 +101,17 @@ pub async fn test_connection(client: &ApiClient) -> ConnectionReport {
 
 /// Emits startup results into the caller's bounded channel, awaiting its capacity.
 /// The channel item type can wrap `StartupEvent` through `From<StartupEvent>`.
+/// Without `template_candidates` the server's chat template is not asked for.
 pub fn spawn_startup_probes<E>(
     client: ApiClient,
     tokenizer_tx: mpsc::Sender<TokenCountUpdate>,
     bg_tx: mpsc::Sender<E>,
-    cli_override_template_set: bool,
-    current_preset_name: String,
+    template_candidates: Option<TemplateCandidates>,
 ) where
     E: From<StartupEvent> + Send + 'static,
 {
     tokio::spawn(async move {
-        emit_startup_probe_events(
-            client,
-            tokenizer_tx,
-            bg_tx,
-            cli_override_template_set,
-            current_preset_name,
-        )
-        .await;
+        emit_startup_probe_events(client, tokenizer_tx, bg_tx, template_candidates).await;
     });
 }
 
@@ -137,6 +132,10 @@ where
 #[cfg(test)]
 mod tests {
     use adamantine_core::config::Auth;
+    use adamantine_core::preset::matching::MatchOutcome;
+    use adamantine_core::preset::{
+        DEFAULT_INSTRUCT_PRESET_ID, builtin_instruct_presets, find_by_name,
+    };
     use serde_json::json;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -204,5 +203,50 @@ mod tests {
         };
         assert_eq!(url, "http://127.0.0.1:9/v1/models");
         assert!(!reason.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_server_template_is_matched_to_a_preset_identity() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "data": [{ "id": "tiny" }] })),
+            )
+            .mount(&server)
+            .await;
+        let chatml = "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}";
+        Mock::given(method("GET"))
+            .and(path("/props"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "chat_template": chatml })),
+            )
+            .mount(&server)
+            .await;
+        let presets = builtin_instruct_presets();
+        let expected = find_by_name(&presets, "ChatML").unwrap().id;
+        let (tokenizer_tx, _tokenizer_rx) = mpsc::channel(8);
+        let (events_tx, mut events) = mpsc::channel::<StartupEvent>(8);
+
+        spawn_startup_probes(
+            client(&server, Auth::None),
+            tokenizer_tx,
+            events_tx,
+            Some(TemplateCandidates {
+                presets,
+                current: DEFAULT_INSTRUCT_PRESET_ID,
+            }),
+        );
+
+        let mut matched = None;
+        while let Some(event) = events.recv().await {
+            if let StartupEvent::TemplateMatch { outcome, .. } = event {
+                matched = Some(outcome);
+            }
+        }
+        assert!(
+            matches!(matched, Some(MatchOutcome::Confident { preset, .. }) if preset == expected),
+            "{matched:?}"
+        );
     }
 }

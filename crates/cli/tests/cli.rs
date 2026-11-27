@@ -1029,27 +1029,106 @@ async fn a_run_without_a_session_reads_the_encrypted_default_with_an_askpass_key
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn a_run_without_a_session_reports_a_wrong_askpass_key() {
+#[tokio::test]
+async fn a_run_without_a_session_survives_a_wrong_askpass_key_and_says_so() {
     let home = tempfile::tempdir().unwrap();
     let data = home.path().join("adamantine");
     std::fs::create_dir(&data).unwrap();
-    encrypted_directory_with_default(&data, &SamplingParams::default());
+    encrypted_directory_with_default(
+        &data,
+        &SamplingParams {
+            temperature: 0.11,
+            ..SamplingParams::default()
+        },
+    );
     let askpass = common::askpass_script(home.path(), "echo not-the-passkey");
 
-    let output = default_directory_run(home.path())
-        .env("ADAMANTINE_ASKPASS", askpass)
-        .args(["--api-url", "http://127.0.0.1:9", "-m", "hello"])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+    let mut command = default_directory_run(home.path());
+    command.env("ADAMANTINE_ASKPASS", askpass);
+    let (stderr, body) = send_one_message(command).await;
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "stderr: {stderr}");
+    assert_eq!(temperature_and_top_k(&body), (0.8, 40));
     assert!(
         stderr.contains("ADAMANTINE_ASKPASS does not open"),
         "stderr: {stderr}"
     );
+    assert_eq!(
+        stderr.matches(LOCKED_PRESET_NOTICE).count(),
+        1,
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_run_without_a_session_survives_a_failing_askpass_and_keeps_config_sampling() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("adamantine");
+    std::fs::create_dir(&data).unwrap();
+    encrypted_directory_with_default(&data, &SamplingParams::default());
+    std::fs::write(data.join("config.toml"), "[sampling]\ntemperature = 0.5\n").unwrap();
+    let askpass = common::askpass_script(home.path(), "echo vault-is-locked >&2; exit 1");
+
+    let mut command = default_directory_run(home.path());
+    command.env("ADAMANTINE_ASKPASS", askpass);
+    let (stderr, body) = send_one_message(command).await;
+
+    assert_eq!(temperature_and_top_k(&body), (0.5, 40));
+    assert_eq!(stderr.matches("Warning:").count(), 1, "stderr: {stderr}");
+    assert!(stderr.contains("vault-is-locked"), "stderr: {stderr}");
+    assert!(!stderr.contains(LOCKED_PRESET_NOTICE), "stderr: {stderr}");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_run_without_a_session_survives_a_directory_it_cannot_read() {
+    type Damage = fn(&std::path::Path);
+    let cases: [(&str, Damage, &str); 3] = [
+        (
+            "a plaintext data.db that is not a database",
+            |data| std::fs::write(data.join("data.db"), [0x5a; 4096]).unwrap(),
+            "file is not a database",
+        ),
+        (
+            "a data.db that cannot be inspected",
+            |data| std::os::unix::fs::symlink("data.db", data.join("data.db")).unwrap(),
+            "failed to inspect",
+        ),
+        (
+            "a remembered device whose salt has the wrong length",
+            |data| {
+                std::fs::write(data.join("data.db"), [0x5a; 4096]).unwrap();
+                std::fs::write(data.join(".salt"), b"short").unwrap();
+                std::fs::write(
+                    data.join("config.toml"),
+                    "[unlock]\nremember_device = true\n",
+                )
+                .unwrap();
+            },
+            "salt",
+        ),
+    ];
+
+    for (case, damage, problem) in cases {
+        let home = tempfile::tempdir().unwrap();
+        let data = home.path().join("adamantine");
+        std::fs::create_dir(&data).unwrap();
+        damage(&data);
+
+        let (stderr, body) = send_one_message(default_directory_run(home.path())).await;
+
+        assert_eq!(temperature_and_top_k(&body), (0.8, 40), "{case}");
+        assert_eq!(
+            stderr.matches("Warning:").count(),
+            1,
+            "{case}, stderr: {stderr}"
+        );
+        assert!(stderr.contains(problem), "{case}, stderr: {stderr}");
+        assert!(
+            !stderr.contains(LOCKED_PRESET_NOTICE),
+            "{case}, stderr: {stderr}"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]

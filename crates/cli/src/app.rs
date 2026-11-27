@@ -365,7 +365,7 @@ pub async fn run() -> anyhow::Result<()> {
             None => {
                 // With --data, resolving the session has already tried every key source.
                 let default_directory = args.data.is_none().then_some(data_dir.as_path());
-                sessionless_sampling::resolve(&OsCredentialStore, default_directory, &cfg)?
+                sessionless_sampling::resolve(&OsCredentialStore, default_directory, &cfg)
                     .with_overrides(&flags)
             }
         };

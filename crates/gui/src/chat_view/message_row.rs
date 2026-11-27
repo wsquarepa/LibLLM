@@ -20,12 +20,10 @@ use super::{
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
     body_selector, branch_indicator_selector, copy_selector, edit_selector, message_selector,
     next_selector, previous_selector, raw_selector, raw_toggle_selector, reasoning_body_selector,
-    reasoning_toggle_selector, retry_row_selector,
+    reasoning_toggle_selector, retry_row_selector, thought_label,
 };
 use crate::links::open_link;
 use crate::theme;
-
-const REASONING_LABEL: &str = "Reasoning";
 
 fn role_label(role: Role) -> &'static str {
     match role {
@@ -240,6 +238,7 @@ impl ChatView {
             .when_some(message.reasoning.clone(), |row, reasoning| {
                 row.child(Self::reasoning_section(
                     ("chat-reasoning", index),
+                    self.reasoning_label(index).unwrap_or_default(),
                     reasoning,
                     reasoning_open,
                     (
@@ -254,10 +253,11 @@ impl ChatView {
         self.with_message_keys(row, index, window, cx)
     }
 
-    /// The collapsed "Reasoning" section that shows `text` while `open`. `toggle` runs when the
-    /// label is clicked.
+    /// The collapsible reasoning section, a toggle reading `label` that shows `text` while
+    /// `open`. `toggle` runs when the label is clicked.
     fn reasoning_section(
         id: impl Into<ElementId>,
+        label: String,
         text: String,
         open: bool,
         selectors: (String, String),
@@ -270,7 +270,7 @@ impl ChatView {
             .child(
                 div().debug_selector(|| toggle_selector).child(
                     Button::new(id)
-                        .label(REASONING_LABEL)
+                        .label(label)
                         .ghost()
                         .xsmall()
                         .selected(open)
@@ -280,6 +280,10 @@ impl ChatView {
             .content(
                 div()
                     .debug_selector(|| body_selector)
+                    .ml_2()
+                    .pl_3()
+                    .border_l_1()
+                    .border_color(cx.theme().border)
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(text),
@@ -294,8 +298,9 @@ impl ChatView {
         let reasoning = reasoning.map(|reasoning| {
             Self::reasoning_section(
                 "chat-draft-reasoning",
+                thought_label(None),
                 reasoning,
-                self.draft_reasoning_open,
+                self.is_draft_reasoning_open(),
                 (
                     DRAFT_REASONING_TOGGLE_SELECTOR.to_owned(),
                     DRAFT_REASONING_BODY_SELECTOR.to_owned(),

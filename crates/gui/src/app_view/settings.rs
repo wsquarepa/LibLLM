@@ -80,14 +80,18 @@ impl AppView {
         }
     }
 
-    /// Takes from `file` what Settings can change about chatting: how the composer sends, and
-    /// the default presets, which shape the next prompt and how replies are shown.
+    /// Takes from `file` what Settings can change about chatting: how the composer sends,
+    /// whether reasoning starts expanded, and the default presets, which shape the next prompt
+    /// and how replies are shown.
     fn adopt_chat_settings(&mut self, file: Config, cx: &mut Context<Self>) {
         let send_with_enter = file.composer.send_with_enter;
+        let show_thinking = file.messages.show_thinking;
         self.chat.update(cx, |chat, cx| {
             chat.set_send_with_enter(send_with_enter, cx);
+            chat.set_show_thinking(show_thinking, cx);
         });
         self.chat_config.composer = file.composer;
+        self.chat_config.messages = file.messages;
         let reasoning_changed = self.chat_config.reasoning_preset != file.reasoning_preset;
         self.chat_config.instruct_preset = file.instruct_preset;
         self.chat_config.template_preset = file.template_preset;
@@ -105,9 +109,10 @@ impl AppView {
             return;
         };
         let mode = self.settings.theme_mode();
-        let send_with_enter = self.chat_config.composer.send_with_enter;
+        let composer = &self.chat_config.composer;
+        let messages = &self.chat_config.messages;
         modal.update(cx, |modal, cx| {
-            modal.show(effective, mode, send_with_enter, window, cx);
+            modal.show(effective, mode, composer, messages, window, cx);
         });
         self.publish_presets(&modal, window, cx);
         self.publish_security(cx);

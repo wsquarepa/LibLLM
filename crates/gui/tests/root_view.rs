@@ -27,7 +27,7 @@ use adamantine_app::settings::Environment;
 use adamantine_app::update_check::{NewerRelease, REPO, UpdateCheck};
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::commands::COMMANDS;
-use adamantine_core::config::{Auth, AuthKind, ComposerConfig, Config, ThemeMode};
+use adamantine_core::config::{Auth, AuthKind, ComposerConfig, Config, MessagesConfig, ThemeMode};
 use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID,
     builtin_instruct_presets,
@@ -88,7 +88,7 @@ use adamantine_gui::screens::{
 use adamantine_gui::settings_modal::{
     AUTH_SELECTOR, BREADCRUMB_SELECTOR, CLOSE_SELECTOR, ConnectionTest, EMPTY_SEARCH_SELECTOR,
     FORGET_DEVICE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR, Row, SEARCH_SELECTOR,
-    SEND_WITH_ENTER_SELECTOR, SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR,
+    SEND_WITH_ENTER_SELECTOR, SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR, SHOW_THINKING_SELECTOR,
     SWITCH_AUTH_DIALOG_SELECTOR, Section, SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR,
     TLS_SELECTOR, auth_mode_selector, preset_option_selector, preset_select_selector,
     section_selector, settings_row_selector, theme_mode_selector,
@@ -2088,7 +2088,7 @@ const SECTION_ROWS: [(Section, &str, &[Row]); 5] = [
     (
         Section::General,
         "Settings / General",
-        &[Row::SendWithEnter, Row::Theme],
+        &[Row::SendWithEnter, Row::ShowThinking, Row::Theme],
     ),
     (
         Section::Connection,
@@ -6306,6 +6306,177 @@ async fn a_stored_reasoning_is_collapsed_above_the_reply_and_expands(cx: &mut Te
         rendered(&mut visual, leak(reasoning_body_selector(1))),
         None
     );
+}
+
+fn reasoning_label(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+    index: usize,
+) -> Option<String> {
+    chat_value(view, visual, |chat, _| chat.reasoning_label(index))
+}
+
+#[gpui::test]
+async fn a_reply_that_thought_in_this_run_says_for_how_long(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(
+        &runtime,
+        vec![phase(&["plan"]), phase(&["\n</think>\n\n", "Done."])],
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        api_url: Some(stream.api_url.clone()),
+        ..reasoning_config()
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    let (startup, id) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+
+    type_message(&mut visual, "Why?");
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.reasoning().contains("plan"))
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        reasoning_label(&view, &visual, 1).as_deref(),
+        Some("Thought"),
+        "there is no duration while the model is thinking"
+    );
+
+    // The duration is measured on the wall clock and whole seconds are recorded.
+    std::thread::sleep(Duration::from_millis(1100));
+    stream.release();
+    wait_until(&mut visual, |visual| {
+        draft(&view, visual).is_some_and(|text| text.trim() == "Done.")
+    });
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
+    visual.run_until_parked();
+
+    assert_eq!(
+        reasoning_label(&view, &visual, 1).as_deref(),
+        Some("Thought for 1s")
+    );
+    assert_eq!(reasoning_label(&view, &visual, 0), None);
+}
+
+fn switch_show_thinking(visual: &mut VisualTestContext) {
+    open_settings(visual);
+    click(visual, SHOW_THINKING_SELECTOR);
+    keys(visual, "escape");
+}
+
+#[gpui::test]
+async fn show_thinking_by_default_is_off_and_sets_whether_reasoning_starts_open(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat_showing(
+        cx,
+        &server,
+        reasoning_config(),
+        &[
+            (Role::User, "Why?"),
+            (Role::Assistant, THINKING_REPLY),
+            (Role::User, "And then?"),
+            (Role::Assistant, THINKING_REPLY),
+        ],
+    );
+    assert_eq!(
+        reasoning_label(&view, &visual, 1).as_deref(),
+        Some("Thought"),
+        "no duration was recorded for this stored reply"
+    );
+    assert!(!reasoning_open(&view, &visual, 1));
+    open_settings(&mut visual);
+    let settings = settings_modal(&view, &visual);
+    assert!(!settings.read_with(&visual, |s, _| s.shows_thinking()));
+
+    click(&mut visual, SHOW_THINKING_SELECTOR);
+
+    assert!(settings.read_with(&visual, |s, _| s.shows_thinking()));
+    assert!(saved_config().messages.show_thinking);
+    keys(&mut visual, "escape");
+    assert!(reasoning_open(&view, &visual, 1));
+    assert!(rendered(&mut visual, leak(reasoning_body_selector(3))).is_some());
+
+    click(&mut visual, leak(reasoning_toggle_selector(1)));
+    assert!(!reasoning_open(&view, &visual, 1));
+    assert!(
+        reasoning_open(&view, &visual, 3),
+        "each block has its own toggle"
+    );
+
+    switch_show_thinking(&mut visual);
+    assert!(!saved_config().messages.show_thinking);
+    assert!(!reasoning_open(&view, &visual, 1));
+    assert!(!reasoning_open(&view, &visual, 3));
+    click(&mut visual, leak(reasoning_toggle_selector(3)));
+    switch_show_thinking(&mut visual);
+    assert!(
+        !reasoning_open(&view, &visual, 1),
+        "a block the user closed stays closed"
+    );
+    assert!(reasoning_open(&view, &visual, 3));
+}
+
+#[gpui::test]
+async fn with_show_thinking_saved_the_streaming_reasoning_starts_open_and_a_recorded_duration_shows(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["plan"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        api_url: Some(stream.api_url.clone()),
+        messages: MessagesConfig {
+            show_thinking: true,
+        },
+        ..reasoning_config()
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    let dir = adamantine_config::data_dir();
+    let (startup, id) = startup_with_roles(&[]);
+    let mut db = Database::open(&dir.join("data.db"), None).expect("the database opens");
+    let mut session = sessions_store::open_session(&db, &id).expect("session opens");
+    let question = session.tree.push(
+        None,
+        adamantine_core::session::Message::new(Role::User, "Before".to_owned()),
+    );
+    session.tree.push(
+        Some(question),
+        adamantine_core::session::Message::new(Role::Assistant, THINKING_REPLY.to_owned())
+            .with_thought_seconds(Some(42)),
+    );
+    db.save_session(&id, &session).expect("session is stored");
+    drop(db);
+    let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+
+    assert_eq!(
+        reasoning_label(&view, &visual, 1).as_deref(),
+        Some("Thought for 42s")
+    );
+    assert!(rendered(&mut visual, leak(reasoning_body_selector(1))).is_some());
+
+    type_message(&mut visual, "Why?");
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.reasoning().contains("plan"))
+    });
+    visual.run_until_parked();
+
+    assert!(rendered(&mut visual, DRAFT_REASONING_BODY_SELECTOR).is_some());
+    click(&mut visual, DRAFT_REASONING_TOGGLE_SELECTOR);
+    assert_eq!(rendered(&mut visual, DRAFT_REASONING_BODY_SELECTOR), None);
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
 }
 
 #[gpui::test]

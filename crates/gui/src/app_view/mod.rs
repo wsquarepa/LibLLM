@@ -303,6 +303,7 @@ impl AppView {
         let chat = cx.new(|cx| ChatView::new(display.clone(), window, cx));
         chat.update(cx, |chat, cx| {
             chat.set_send_with_enter(config.composer.send_with_enter, cx);
+            chat.set_show_thinking(config.messages.show_thinking, cx);
         });
         let mut subscriptions = subscriptions;
         subscriptions.push(cx.subscribe_in(

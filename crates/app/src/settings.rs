@@ -291,6 +291,9 @@ pub enum SettingChange {
     QueryValue(String),
     /// Nothing outside the file sets this, so it is never refused as overridden.
     SendWithEnter(bool),
+    /// Whether a message's reasoning starts expanded. Nothing outside the file sets it, so it
+    /// is never refused as overridden.
+    ShowThinking(bool),
     /// The preset of a kind that sessions use, stored by identity. Nothing outside the file sets
     /// it, so it is never refused as overridden.
     DefaultPreset(PresetKind, Uuid),
@@ -311,6 +314,7 @@ impl SettingChange {
             Self::QueryName(_) => "auth.query_name",
             Self::QueryValue(_) => "auth.query_value",
             Self::SendWithEnter(_) => "composer.send_with_enter",
+            Self::ShowThinking(_) => "messages.show_thinking",
             Self::DefaultPreset(kind, _) => kind.setting(),
         }
     }
@@ -327,7 +331,9 @@ impl SettingChange {
             Self::HeaderValue(_) => settings.auth.header_value.source,
             Self::QueryName(_) => settings.auth.query_name.source,
             Self::QueryValue(_) => settings.auth.query_value.source,
-            Self::SendWithEnter(_) | Self::DefaultPreset(..) => Source::File,
+            Self::SendWithEnter(_) | Self::ShowThinking(_) | Self::DefaultPreset(..) => {
+                Source::File
+            }
         }
     }
 }
@@ -401,6 +407,7 @@ fn apply_change(cfg: &mut Config, change: SettingChange) -> Result<(), SettingsW
             cfg.auth = resolve_auth(cfg, &switched);
         }
         SettingChange::SendWithEnter(send) => cfg.composer.send_with_enter = send,
+        SettingChange::ShowThinking(show) => cfg.messages.show_thinking = show,
         SettingChange::DefaultPreset(kind, id) => {
             let choice = Some(id.to_string());
             match kind {
@@ -689,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn the_send_switch_and_the_default_presets_are_saved_beside_any_override() {
+    fn the_general_switches_and_the_default_presets_are_saved_beside_any_override() {
         let _dir = isolated_data_dir();
         adamantine_config::save(&bearer_config()).unwrap();
         let env = environment(&[("ADAMANTINE_API_URL", "http://env.test/v1")]);
@@ -702,6 +709,7 @@ mod tests {
             &CliOverrides::default(),
             &[
                 SettingChange::SendWithEnter(false),
+                SettingChange::ShowThinking(true),
                 SettingChange::DefaultPreset(PresetKind::Instruct, instruct),
                 SettingChange::DefaultPreset(PresetKind::Context, context),
                 SettingChange::DefaultPreset(PresetKind::Reasoning, reasoning),
@@ -711,6 +719,7 @@ mod tests {
 
         let saved = adamantine_config::load().unwrap();
         assert!(!saved.composer.send_with_enter);
+        assert!(saved.messages.show_thinking);
         assert_eq!(saved.instruct_preset, Some(instruct.to_string()));
         assert_eq!(saved.template_preset, Some(context.to_string()));
         assert_eq!(saved.reasoning_preset, Some(reasoning.to_string()));

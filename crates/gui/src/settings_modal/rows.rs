@@ -14,9 +14,9 @@ use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex,
 
 use super::{
     AUTH_SELECTOR, CONNECTION_RESULT_SELECTOR, ConnectionTest, FORGET_DEVICE_SELECTOR, Field,
-    OPEN_PASSKEY_DIALOG_SELECTOR, Row, SEND_WITH_ENTER_SELECTOR, SettingsEvent, SettingsModal,
-    TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, preset_select_selector,
-    settings_row_selector,
+    OPEN_PASSKEY_DIALOG_SELECTOR, Row, SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR,
+    SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
+    preset_select_selector, settings_row_selector,
 };
 use crate::form::field_row;
 
@@ -105,6 +105,19 @@ impl SettingsModal {
                     ),
                 )
             }
+            Row::ShowThinking => line(
+                title,
+                None,
+                switch(
+                    SHOW_THINKING_SELECTOR,
+                    Switch::new("settings-show-thinking")
+                        .checked(self.show_thinking)
+                        .accessibility_label(title)
+                        .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                            cx.emit(SettingsEvent::Change(SettingChange::ShowThinking(*checked)));
+                        })),
+                ),
+            ),
             Row::Theme => line(
                 title,
                 None,

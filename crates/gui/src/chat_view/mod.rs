@@ -5,7 +5,7 @@
 //! reports [`ChatViewEvent::Settled`] when a generation has ended so the owner can reload the
 //! stored session and hand it back through [`ChatView::show`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -147,8 +147,10 @@ pub struct ChatMessage {
     pub text: String,
     /// `text` as handed to the markdown renderer, with its single newlines kept as line breaks.
     markdown: String,
-    /// The model's thinking, shown collapsed above the text.
+    /// The model's thinking, shown above the text and collapsible.
     pub reasoning: Option<String>,
+    /// How long the thinking took, when that was recorded.
+    pub thought_seconds: Option<u32>,
     /// The text as stored, which is what an edit starts from.
     pub stored_text: String,
     /// Zero-based position among the messages that share this one's parent.
@@ -166,6 +168,7 @@ impl ChatMessage {
             markdown: keep_line_breaks(&text).into_owned(),
             text,
             reasoning: None,
+            thought_seconds: None,
             sibling_index: 0,
             sibling_count: 1,
         }
@@ -202,6 +205,7 @@ pub fn visible_messages(session: &Session, shown: Vec<ShownMessage>) -> Vec<Chat
                 markdown: keep_line_breaks(&shown.text).into_owned(),
                 text: shown.text,
                 reasoning: shown.reasoning,
+                thought_seconds: node.message.thought_seconds,
                 stored_text: node.message.content.clone(),
                 sibling_index,
                 sibling_count,
@@ -264,6 +268,13 @@ impl AutoFollow {
 
 fn at_bottom(offset_y: f32, max_offset_y: f32) -> bool {
     -offset_y >= max_offset_y - BOTTOM_TOLERANCE_PX
+}
+
+fn thought_label(seconds: Option<u32>) -> String {
+    match seconds {
+        Some(seconds) => format!("Thought for {seconds}s"),
+        None => "Thought".to_owned(),
+    }
 }
 
 /// What the user is told when a request did not produce a reply.
@@ -378,9 +389,12 @@ pub struct ChatView {
     /// The messages whose stored text is shown instead of the rendered message, each in a
     /// read-only field so it can be selected.
     raw: HashMap<NodeId, Entity<TextareaState>>,
-    /// The messages whose reasoning is expanded. Reasoning starts collapsed.
-    reasoning_open: HashSet<NodeId>,
-    draft_reasoning_open: bool,
+    /// The messages whose reasoning the user opened or closed, and which of the two. The others
+    /// follow `show_thinking`.
+    reasoning_choices: HashMap<NodeId, bool>,
+    draft_reasoning_choice: Option<bool>,
+    /// Whether reasoning starts expanded.
+    show_thinking: bool,
     shown: Option<ShownSession>,
     context: Option<ChatContext>,
     generation: Option<ActiveGeneration>,
@@ -459,8 +473,9 @@ impl ChatView {
             draft_body,
             draft_shown: None,
             raw: HashMap::new(),
-            reasoning_open: HashSet::new(),
-            draft_reasoning_open: false,
+            reasoning_choices: HashMap::new(),
+            draft_reasoning_choice: None,
+            show_thinking: false,
             shown: None,
             context: None,
             generation: None,
@@ -621,7 +636,33 @@ impl ChatView {
         self.messages()
             .get(index)
             .and_then(|message| message.node_id)
-            .is_some_and(|node_id| self.reasoning_open.contains(&node_id))
+            .is_some_and(|node_id| {
+                self.reasoning_choices
+                    .get(&node_id)
+                    .copied()
+                    .unwrap_or(self.show_thinking)
+            })
+    }
+
+    fn is_draft_reasoning_open(&self) -> bool {
+        self.draft_reasoning_choice.unwrap_or(self.show_thinking)
+    }
+
+    /// The text of the toggle over the reasoning of row `index`, when it has reasoning. The row
+    /// after the last message is the reply streaming in, whose thinking has not been timed.
+    pub fn reasoning_label(&self, index: usize) -> Option<String> {
+        match self.messages().get(index) {
+            Some(message) => message
+                .reasoning
+                .as_ref()
+                .map(|_| thought_label(message.thought_seconds)),
+            None => self
+                .draft_shown
+                .as_ref()
+                .filter(|_| index == self.messages().len())
+                .and_then(|draft| draft.reasoning.as_ref())
+                .map(|_| thought_label(None)),
+        }
     }
 
     fn raw_state(&self, index: usize) -> Option<&Entity<TextareaState>> {
@@ -681,7 +722,7 @@ impl ChatView {
             self.message_focus.clear();
             self.editing = None;
             self.raw.clear();
-            self.reasoning_open.clear();
+            self.reasoning_choices.clear();
             self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
             self.follow.resume();
         }
@@ -868,7 +909,7 @@ impl ChatView {
         self.note = None;
         self.draft = request.generates().then(String::new);
         self.reasoning.clear();
-        self.draft_reasoning_open = false;
+        self.draft_reasoning_choice = None;
         self.follow.resume();
         if self.focus_handle.contains_focused(window, cx) {
             window.focus(&self.composer_focus(cx), cx);
@@ -1069,14 +1110,13 @@ impl ChatView {
         let Some(node_id) = self.message_node(index) else {
             return;
         };
-        if !self.reasoning_open.remove(&node_id) {
-            self.reasoning_open.insert(node_id);
-        }
+        let open = self.is_reasoning_open(index);
+        self.reasoning_choices.insert(node_id, !open);
         cx.notify();
     }
 
     fn toggle_draft_reasoning(&mut self, cx: &mut Context<Self>) {
-        self.draft_reasoning_open = !self.draft_reasoning_open;
+        self.draft_reasoning_choice = Some(!self.is_draft_reasoning_open());
         cx.notify();
     }
 
@@ -1260,6 +1300,12 @@ impl ChatView {
             cx.notify();
         }
         Some(acceptance)
+    }
+
+    /// Chooses whether reasoning the user has not opened or closed is expanded.
+    pub(crate) fn set_show_thinking(&mut self, show_thinking: bool, cx: &mut Context<Self>) {
+        self.show_thinking = show_thinking;
+        cx.notify();
     }
 
     /// Chooses whether Enter or Shift+Enter sends the composer's text.

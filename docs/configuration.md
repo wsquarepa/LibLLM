@@ -248,6 +248,15 @@ send_with_enter = true   # false: Shift+Enter sends and Enter adds a line
 
 The desktop app's "Send with Enter" switch under Settings, General, writes this key. It affects the composer only; the inline message editor always saves with Enter. Ctrl+Enter (Cmd+Enter on macOS) sends in either case.
 
+## Messages
+
+```toml
+[messages]
+show_thinking = false   # true: a reply's reasoning starts expanded
+```
+
+The desktop app's "Show thinking by default" switch under Settings, General, writes this key. Opening or closing one reply's reasoning by hand overrides it for that reply while the chat stays open.
+
 ## Window
 
 The desktop app writes this table as you move, resize and collapse things; every key is optional. Sizes are logical pixels.

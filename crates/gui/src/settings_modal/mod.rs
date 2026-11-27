@@ -18,7 +18,7 @@ mod rows;
 use adamantine_app::presets::{PresetKind, PresetLibrary};
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::settings::{EffectiveSettings, SettingChange};
-use adamantine_core::config::{AuthKind, Config, ThemeMode};
+use adamantine_core::config::{AuthKind, ComposerConfig, Config, MessagesConfig, ThemeMode};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Role, ScrollHandle,
     SharedString, Subscription, Window, actions, div, prelude::*, px,
@@ -50,6 +50,7 @@ pub const SEARCH_SELECTOR: &str = "settings-search";
 pub const BREADCRUMB_SELECTOR: &str = "settings-breadcrumb";
 pub const EMPTY_SEARCH_SELECTOR: &str = "settings-no-match";
 pub const SEND_WITH_ENTER_SELECTOR: &str = "settings-send-with-enter";
+pub const SHOW_THINKING_SELECTOR: &str = "settings-show-thinking";
 pub const THEME_SELECTOR: &str = "settings-theme";
 pub const AUTH_SELECTOR: &str = "settings-auth";
 pub const TLS_SELECTOR: &str = "settings-tls-skip-verify";
@@ -234,6 +235,7 @@ pub struct SettingsModal {
     presets: PresetSelects,
     effective: Option<EffectiveSettings>,
     send_with_enter: bool,
+    show_thinking: bool,
     about: About,
     error: Option<SharedString>,
     test: ConnectionTest,
@@ -308,6 +310,7 @@ impl SettingsModal {
             presets,
             effective: None,
             send_with_enter: true,
+            show_thinking: false,
             about,
             error: None,
             test: ConnectionTest::Idle,
@@ -403,6 +406,11 @@ impl SettingsModal {
         self.send_with_enter
     }
 
+    /// Whether the "Show thinking by default" switch is on.
+    pub fn shows_thinking(&self) -> bool {
+        self.show_thinking
+    }
+
     pub fn about(&self) -> &About {
         &self.about
     }
@@ -480,7 +488,8 @@ impl SettingsModal {
         &mut self,
         settings: EffectiveSettings,
         theme_mode: ThemeMode,
-        send_with_enter: bool,
+        composer: &ComposerConfig,
+        messages: &MessagesConfig,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -491,7 +500,8 @@ impl SettingsModal {
         show_choice(&self.theme_select, &theme_mode, window, cx);
         show_choice(&self.auth_select, &settings.auth.kind.value, window, cx);
         self.effective = Some(settings);
-        self.send_with_enter = send_with_enter;
+        self.send_with_enter = composer.send_with_enter;
+        self.show_thinking = messages.show_thinking;
         cx.notify();
     }
 

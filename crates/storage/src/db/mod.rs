@@ -34,7 +34,9 @@ pub use dismissed_templates::{
 };
 pub use file_summaries::{FileSummaryRow, FileSummaryStatus};
 pub use library::LibraryEntry;
-pub use migrations::{CURRENT_VERSION, MigrationInputs, PRESET_IMPORT_VERSION};
+pub use migrations::{
+    CURRENT_VERSION, MigrationInputs, PRESET_IMPORT_VERSION, SAMPLING_PRESET_VERSION,
+};
 pub use prompts::PromptListEntry;
 pub use sessions::{CharacterBinding, SessionListEntry};
 
@@ -252,6 +254,17 @@ impl Database {
     /// the schema error of [`Self::open_for_reading`], plus the errors of reading the database,
     /// which include a key that does not open it.
     pub fn open_read_only(path: &Path, key: Option<&DerivedKey>) -> Result<Self> {
+        let (database, _version) = Self::open_read_only_at_any_version(path, key)?;
+        require_current_schema(&database.conn, path)?;
+        Ok(database)
+    }
+
+    /// [`Self::open_read_only`] without the demand for a current schema, returning the schema
+    /// version found. The caller may only read what a database of that version holds.
+    pub fn open_read_only_at_any_version(
+        path: &Path,
+        key: Option<&DerivedKey>,
+    ) -> Result<(Self, i64)> {
         suppress_sqlcipher_log();
         let encrypted = key.is_some();
         let path_str = path.display().to_string();
@@ -272,8 +285,8 @@ impl Database {
                 if let Some(key) = key {
                     apply_key(&conn, key)?;
                 }
-                require_current_schema(&conn, path)?;
-                Ok(Self { conn })
+                let version = migrations::schema_version(&conn)?;
+                Ok((Self { conn }, version))
             }
         )
     }

@@ -1,6 +1,6 @@
 //! v14 adds sampling presets and links all sessions to the seeded Default row.
 
-use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
+use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME};
 use rusqlite::Connection;
 
 use super::MigrationInputs;
@@ -31,7 +31,7 @@ pub(super) fn migrate(conn: &Connection, inputs: &MigrationInputs) -> Result<()>
     sampling_presets::insert(
         conn,
         DEFAULT_SAMPLING_PRESET_ID,
-        "Default",
+        DEFAULT_SAMPLING_PRESET_NAME,
         &inputs.sampling,
     )?;
 

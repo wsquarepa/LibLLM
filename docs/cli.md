@@ -117,7 +117,7 @@ admc recover rebuild-index
 
 Use `ADAMANTINE_ARCHIVED_PASSKEY` or `--archived-passkey` when verifying or restoring archived encrypted backups that were created with a different passkey.
 
-A backup from before presets were kept in the database holds none of them, and the upgrade deleted the preset files. `restore` therefore refuses such a backup once the live database has been upgraded, or when the live database cannot be read to tell, and says how many of your presets would be lost. `--discard-presets` restores it anyway. The interactive menu cannot discard presets, so it prints the command to run.
+A backup made before a kind of preset was kept in the database holds none of that kind, and the upgrade removed the `[sampling]` section and preset files they came from. Sampling presets moved into the database before the instruct, context and reasoning presets did. `restore` refuses a backup that lacks a kind the live database holds, and says which kinds and how many of your presets would be lost: those you made, and built-ins you changed. It also refuses an old backup when the live database cannot be read to tell. `--discard-presets` restores it anyway. The interactive menu cannot discard presets, so it prints the command to run.
 
 ### `edit`
 

@@ -22,7 +22,7 @@ After the migrations commit, `config.toml` is rewritten atomically: preset names
 ## Consequences
 
 - Backups snapshot only `data.db`, so presets are covered by backups for the first time.
-- A backup from before the preset import holds no presets, and the files they came from are deleted, so restoring one over a database that has been through the import is refused unless the user accepts losing them (`admc recover restore --discard-presets`).
+- A backup older than a preset table holds none of those presets. Sampling presets reached the database in an earlier migration than the other kinds, and neither the `[sampling]` section nor the preset files they were first made from outlive their migration. Restoring a backup that lacks any preset table the live database has is therefore refused unless the user accepts the loss (`admc recover restore --discard-presets`).
 - Server-template matching returns preset UUIDs instead of names. `dismissed_template_prompts` is keyed by the server template's hash and is unaffected.
 - Sharing goes through Library export and import: an exported preset is a file, and importing one always assigns a new UUID.
 - Files keyed by name were rejected because a rename would have to rewrite every reference, and because loose files would sit outside encryption and backups.

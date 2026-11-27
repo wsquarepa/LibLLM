@@ -5,6 +5,8 @@ use uuid::{Uuid, uuid};
 
 /// The built-in sampling preset that every new session links to.
 pub const DEFAULT_SAMPLING_PRESET_ID: Uuid = uuid!("6df1ea60-a736-4bd7-8dcf-517de2fdca53");
+/// The name that preset is seeded under.
+pub const DEFAULT_SAMPLING_PRESET_NAME: &str = "Default";
 
 /// A named sampling preset persisted under a stable identity.
 #[derive(Debug, Clone, PartialEq)]

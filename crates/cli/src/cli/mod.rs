@@ -80,7 +80,7 @@ pub enum RecoverCommand {
         /// Skip confirmation prompt
         #[arg(long, short = 'y')]
         yes: bool,
-        /// Restore a backup from before presets were in the database, losing your presets
+        /// Restore a backup that predates presets the live database holds, losing them
         #[arg(long)]
         discard_presets: bool,
         #[arg(

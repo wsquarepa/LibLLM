@@ -12,6 +12,7 @@ use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{InstructPreset, PresetFiles, ReasoningPreset};
+use adamantine_core::sampling::SamplingParams;
 use adamantine_storage::db::{Database, MigrationInputs};
 use common::client_bin;
 
@@ -801,7 +802,8 @@ fn restoring_a_backup_from_before_the_preset_import_is_refused() {
     assert!(!output.status.success(), "stderr: {stderr}");
     assert!(
         stderr.contains(
-            "this backup predates presets in the database; restoring it would discard your 2 presets"
+            "this backup predates instruct, context and reasoning presets in the database; \
+             restoring it would discard your 2 presets"
         ),
         "stderr: {stderr}"
     );
@@ -813,6 +815,59 @@ fn restoring_a_backup_from_before_the_preset_import_is_refused() {
     );
     assert_eq!(std::fs::read(data_dir.join("data.db")).unwrap(), live);
     assert!(!data_dir.join("pre_restore").exists());
+}
+
+#[test]
+fn a_backup_from_before_sampling_presets_is_refused_for_the_sampling_presets_alone() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path();
+    let db_path = data_dir.join("data.db");
+    common::seed_persona_db(&db_path);
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM schema_version WHERE version > 13; \
+             DROP TABLE instruct_presets; \
+             DROP TABLE context_presets; \
+             DROP TABLE reasoning_presets; \
+             ALTER TABLE personas DROP COLUMN picture_key; \
+             DROP INDEX idx_sessions_sampling_preset; \
+             ALTER TABLE sessions DROP COLUMN sampling_preset_id; \
+             DROP TABLE sampling_presets;",
+        )
+        .unwrap();
+    create_snapshot(data_dir, None, &BackupConfig::default()).unwrap();
+    let snapshot_id = load_index(&data_dir.join("backups").join("index.json"))
+        .unwrap()
+        .entries[0]
+        .id
+        .clone();
+    let live = Database::open(&db_path, None).unwrap();
+    for name in ["One", "Two", "Three", "Four", "Five"] {
+        live.insert_sampling_preset(uuid::Uuid::new_v4(), name, &SamplingParams::default())
+            .unwrap();
+    }
+    drop(live);
+
+    let output = restore(data_dir, &[&snapshot_id, "--yes"]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains(
+            "this backup predates sampling, instruct, context and reasoning presets in the \
+             database; restoring it would discard your 5 presets"
+        ),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        Database::open(&db_path, None)
+            .unwrap()
+            .list_sampling_presets()
+            .unwrap()
+            .len(),
+        6
+    );
 }
 
 #[test]

@@ -32,6 +32,9 @@ use crate::error::{DbError, Result};
 
 pub const CURRENT_VERSION: i64 = v16::VERSION;
 
+/// The migration that creates the sampling preset table.
+pub const SAMPLING_PRESET_VERSION: i64 = v14::VERSION;
+
 /// The migration that imports the preset files: [`MigrationInputs::preset_files`] only reaches a
 /// database whose schema is older than this.
 pub const PRESET_IMPORT_VERSION: i64 = v16::VERSION;

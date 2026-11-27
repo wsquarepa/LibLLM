@@ -7951,6 +7951,23 @@ async fn slash_library_from_the_drawer_opens_the_library(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn slash_preset_from_the_drawer_opens_the_sampling_chip_menu(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    type_message(&mut visual, DRAFT);
+
+    run_from_drawer(&view, &mut visual, "preset");
+
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Sampling));
+    assert_eq!(composer_text(&view, &visual), DRAFT);
+
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert_eq!(open_menu(&view, &visual), None);
+    assert!(chip_focused(&view, &mut visual, ChipKind::Sampling));
+}
+
+#[gpui::test]
 async fn slash_composer_from_the_drawer_focuses_the_composer(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);

@@ -1,9 +1,21 @@
 //! Sampling parameter types and CLI override merging for the completions API.
 
 use serde::{Deserialize, Serialize};
+use uuid::{Uuid, uuid};
+
+/// The built-in sampling preset that every new session links to.
+pub const DEFAULT_SAMPLING_PRESET_ID: Uuid = uuid!("6df1ea60-a736-4bd7-8dcf-517de2fdca53");
+
+/// A named sampling preset persisted under a stable identity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SamplingPreset {
+    pub id: Uuid,
+    pub name: String,
+    pub params: SamplingParams,
+}
 
 /// Resolved sampling parameters sent to the completions API.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SamplingParams {
     pub temperature: f64,
     pub top_k: i64,
@@ -29,7 +41,7 @@ impl Default for SamplingParams {
 }
 
 /// Optional per-field overrides from CLI flags or config, merged onto `SamplingParams` defaults.
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SamplingOverrides {
     pub temperature: Option<f64>,
     pub top_k: Option<i64>,
@@ -38,6 +50,12 @@ pub struct SamplingOverrides {
     pub repeat_last_n: Option<i64>,
     pub repeat_penalty: Option<f64>,
     pub max_tokens: Option<i64>,
+}
+
+impl SamplingOverrides {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 impl SamplingParams {

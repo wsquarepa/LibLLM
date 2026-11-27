@@ -1,7 +1,6 @@
 use adamantine_app::probes::{self, ConnectionReport};
 use adamantine_app::settings::{self, SettingChange};
 use adamantine_core::config::ThemeMode;
-use adamantine_core::sampling::SamplingParams;
 use adamantine_protocol::client::ApiClient;
 use gpui::{AppContext as _, Context, Entity, Focusable as _, Window};
 
@@ -9,13 +8,6 @@ use super::{AppView, Screen};
 use crate::inspector::SamplingEvent;
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::{theme, tokio_bridge};
-
-/// Which form a setting was edited in, so a refusal is shown where the user is looking.
-#[derive(Clone, Copy)]
-enum SettingsEditor {
-    SettingsView,
-    Inspector,
-}
 
 impl AppView {
     pub fn settings_view(&self) -> Option<&Entity<SettingsView>> {
@@ -26,13 +18,6 @@ impl AppView {
     /// changes, so the next request uses the new values.
     pub fn client(&self) -> Option<&ApiClient> {
         self.client.as_ref()
-    }
-
-    /// The sampling the next request uses.
-    pub fn sampling(&self) -> Option<SamplingParams> {
-        self.effective
-            .as_ref()
-            .map(|effective| effective.sampling.params())
     }
 
     pub fn theme_mode(&self) -> ThemeMode {
@@ -83,12 +68,7 @@ impl AppView {
         let Some(effective) = self.effective.clone() else {
             return;
         };
-        let sampling = effective.sampling.clone();
-        self.inspector
-            .read(cx)
-            .sampling()
-            .clone()
-            .update(cx, |editor, cx| editor.show(sampling, window, cx));
+        self.publish_sampling(window, cx);
         if let Some(view) = self.settings_view.clone() {
             let mode = self.settings.theme_mode();
             view.update(cx, |view, cx| view.show(effective, mode, window, cx));
@@ -104,43 +84,35 @@ impl AppView {
         }
     }
 
-    /// Saves `change` and shows the result, or says why it was refused and puts the saved value
-    /// back in the field it came from.
+    fn publish_sampling(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(db) = self.database() else {
+            return;
+        };
+        let outcome = settings::load_default_sampling(db, &self.flags.sampling);
+        let editor = self.inspector.read(cx).sampling().clone();
+        editor.update(cx, |editor, cx| match outcome {
+            Ok(sampling) => editor.show(sampling, window, cx),
+            Err(error) => {
+                tracing::error!(error = %error, "app_view.sampling_load");
+                editor.fail(error.to_string(), cx);
+            }
+        });
+    }
+
     fn apply_setting(
         &mut self,
         change: SettingChange,
-        editor: SettingsEditor,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let outcome = settings::write_settings(&self.environment, &self.flags, &[change]);
-        let refusal = outcome.as_ref().err().map(ToString::to_string);
-        if let Some(message) = &refusal {
-            tracing::warn!(error = %message, "app_view.settings_write");
-        }
-        self.clear_settings_errors(cx);
-        self.refresh_effective_settings(window, cx);
-        match (refusal, editor) {
-            (Some(message), SettingsEditor::SettingsView) => self.show_settings_error(message, cx),
-            (Some(message), SettingsEditor::Inspector) => {
-                self.inspector
-                    .read(cx)
-                    .sampling()
-                    .clone()
-                    .update(cx, |editor, cx| editor.fail(message, cx));
-            }
-            (None, _) => {}
-        }
-    }
-
-    fn clear_settings_errors(&mut self, cx: &mut Context<Self>) {
-        self.inspector
-            .read(cx)
-            .sampling()
-            .clone()
-            .update(cx, |editor, cx| editor.clear_error(cx));
         if let Some(view) = &self.settings_view {
             view.update(cx, |view, cx| view.clear_error(cx));
+        }
+        self.refresh_effective_settings(window, cx);
+        if let Err(error) = outcome {
+            tracing::warn!(error = %error, "app_view.settings_write");
+            self.show_settings_error(error.to_string(), cx);
         }
     }
 
@@ -151,7 +123,17 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let SamplingEvent::Change(change) = event;
-        self.apply_setting(change, SettingsEditor::Inspector, window, cx);
+        let Some(db) = self.database() else {
+            return;
+        };
+        let outcome = settings::write_default_sampling(db, &self.flags.sampling, change);
+        let editor = self.inspector.read(cx).sampling().clone();
+        editor.update(cx, |editor, cx| editor.clear_error(cx));
+        self.publish_sampling(window, cx);
+        if let Err(error) = outcome {
+            tracing::warn!(error = %error, "app_view.sampling_write");
+            editor.update(cx, |editor, cx| editor.fail(error.to_string(), cx));
+        }
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -196,7 +178,7 @@ impl AppView {
     ) {
         match event {
             SettingsEvent::Change(change) => {
-                self.apply_setting(change, SettingsEditor::SettingsView, window, cx);
+                self.apply_setting(change, window, cx);
             }
             SettingsEvent::ThemeMode(mode) => {
                 self.set_theme_mode(mode, window, cx);

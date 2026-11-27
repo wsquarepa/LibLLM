@@ -388,20 +388,19 @@ impl AppView {
         self.session.directory.as_ref().map(OpenedDataDir::path)
     }
 
-    /// Gives the chat pane what it needs to reach the data and the model: the client and sampling
-    /// of the current effective settings, so the next request uses what the user last saved.
-    /// Presets are read here, on the foreground thread that owns the data directory setting. The
-    /// chat stays unconnected until the settings have loaded once.
+    /// Gives the chat pane its current connection settings. The chat resolves sampling when the
+    /// request starts, and reads the prompt presets here on the thread that owns the data directory
+    /// setting.
     fn connect_chat(&mut self, cx: &mut Context<Self>) {
         let context = match (
             self.session.directory.as_ref(),
             self.client.clone(),
-            self.sampling(),
+            self.session.database.as_ref(),
         ) {
-            (Some(directory), Some(client), Some(sampling)) => Some(ChatContext::from_config(
+            (Some(directory), Some(client), Some(_)) => Some(ChatContext::from_config(
                 &self.chat_config,
                 client,
-                sampling,
+                self.flags.sampling.clone(),
                 directory.database_path(),
                 self.session.keys.as_ref().map(|keys| keys.db_key().clone()),
                 self.token_counter.clone(),

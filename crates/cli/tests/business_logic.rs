@@ -68,17 +68,15 @@ fn load_tabbed_config_sections_defaults() {
     let cfg = Config::default();
     let overrides = no_overrides();
     let sections = config::load_tabbed_config_sections(&cfg, &overrides);
-    assert_eq!(sections.len(), 6, "expected 6 tabs");
+    assert_eq!(sections.len(), 5, "expected 5 tabs");
     assert_eq!(sections[0].len(), 6, "General tab");
-    assert_eq!(sections[1].len(), 7, "Sampling tab");
-    assert_eq!(sections[2].len(), 6, "Backup tab");
-    assert_eq!(sections[3].len(), 6, "Summarization tab");
-    assert_eq!(sections[4].len(), 5, "Files tab");
+    assert_eq!(sections[1].len(), 6, "Backup tab");
+    assert_eq!(sections[2].len(), 6, "Summarization tab");
+    assert_eq!(sections[3].len(), 5, "Files tab");
     assert_eq!(sections[0][0], "http://localhost:5001/v1");
-    assert_eq!(sections[1][0], "0.8"); // default temperature
-    assert_eq!(sections[2][0], "true"); // backup enabled
-    assert_eq!(sections[3][0], "true"); // summarization enabled
-    assert_eq!(sections[4][3], "eager"); // default summarize_mode
+    assert_eq!(sections[1][0], "true"); // backup enabled
+    assert_eq!(sections[2][0], "true"); // summarization enabled
+    assert_eq!(sections[3][3], "eager"); // default summarize_mode
 }
 
 #[test]
@@ -93,21 +91,6 @@ fn load_tabbed_config_sections_override_precedence() {
     };
     let sections = config::load_tabbed_config_sections(&cfg, &overrides);
     assert_eq!(sections[0][0], "http://cli.example/v1");
-}
-
-#[test]
-fn config_locked_by_section_tracks_sampling_overrides() {
-    let overrides = CliOverrides {
-        sampling: adamantine_core::sampling::SamplingOverrides {
-            temperature: Some(0.5),
-            ..Default::default()
-        },
-        ..no_overrides()
-    };
-    let locked = config::config_locked_fields_by_section(&overrides);
-    assert_eq!(locked.len(), 6);
-    assert!(locked[1].contains(&0));
-    assert!(locked[0].is_empty());
 }
 
 #[test]
@@ -130,15 +113,6 @@ fn apply_tabbed_config_fields_preserves_locked() {
             "Mistral V3-Tekken".to_owned(),
             "OFF".to_owned(),
             "false".to_owned(),
-        ],
-        vec![
-            "1".to_owned(),
-            "40".to_owned(),
-            "0.9".to_owned(),
-            "0.1".to_owned(),
-            "64".to_owned(),
-            "1.1".to_owned(),
-            "512".to_owned(),
         ],
         vec![
             "true".to_owned(),

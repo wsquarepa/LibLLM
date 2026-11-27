@@ -65,6 +65,9 @@ fn rewind_to_schema_v11(db_path: &std::path::Path) {
         .expect("database opens")
         .execute_batch(
             "DELETE FROM schema_version WHERE version > 11; \
+             DROP INDEX idx_sessions_sampling_preset; \
+             ALTER TABLE sessions DROP COLUMN sampling_preset_id; \
+             DROP TABLE sampling_presets; \
              ALTER TABLE sessions DROP COLUMN custom_name; \
              ALTER TABLE characters DROP COLUMN creator_notes; \
              ALTER TABLE characters DROP COLUMN picture_png; \

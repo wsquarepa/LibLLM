@@ -1,7 +1,7 @@
 //! Versioned database migration runner.
 //!
 //! Each migration lives in its own file (`v1.rs`, `v2.rs`, ...) and exposes a
-//! single `pub(super) fn migrate(conn: &Connection) -> Result<()>`. `run_migrations`
+//! migration function. `run_migrations`
 //! reads the current schema version, runs every missing step in order, and
 //! stamps each one as it finishes. Adding a new migration takes four edits: a
 //! new file, a `mod vN;` declaration, an entry in the `MIGRATIONS` table below,
@@ -12,6 +12,7 @@ mod v10;
 mod v11;
 mod v12;
 mod v13;
+mod v14;
 mod v2;
 mod v3;
 mod v4;
@@ -21,31 +22,40 @@ mod v7;
 mod v8;
 mod v9;
 
+use adamantine_core::sampling::SamplingParams;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::error::{DbError, Result};
 
-pub const CURRENT_VERSION: i64 = 13;
+pub const CURRENT_VERSION: i64 = v14::VERSION;
 
-type Migration = fn(&Connection) -> Result<()>;
+type Migration = fn(&Connection, &SamplingParams) -> Result<()>;
 
 const MIGRATIONS: &[(i64, Migration)] = &[
-    (1, v1::migrate),
-    (2, v2::migrate),
-    (3, v3::migrate),
-    (4, v4::migrate),
-    (5, v5::migrate),
-    (6, v6::migrate),
-    (7, v7::migrate),
-    (8, v8::migrate),
-    (9, v9::migrate),
-    (10, v10::migrate),
-    (11, v11::migrate),
-    (12, v12::migrate),
-    (13, v13::migrate),
+    (1, |conn, _| v1::migrate(conn)),
+    (2, |conn, _| v2::migrate(conn)),
+    (3, |conn, _| v3::migrate(conn)),
+    (4, |conn, _| v4::migrate(conn)),
+    (5, |conn, _| v5::migrate(conn)),
+    (6, |conn, _| v6::migrate(conn)),
+    (7, |conn, _| v7::migrate(conn)),
+    (8, |conn, _| v8::migrate(conn)),
+    (9, |conn, _| v9::migrate(conn)),
+    (10, |conn, _| v10::migrate(conn)),
+    (11, |conn, _| v11::migrate(conn)),
+    (12, |conn, _| v12::migrate(conn)),
+    (13, |conn, _| v13::migrate(conn)),
+    (v14::VERSION, v14::migrate),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {
+    run_migrations_with_sampling(conn, &SamplingParams::default())
+}
+
+pub(super) fn run_migrations_with_sampling(
+    conn: &Connection,
+    sampling: &SamplingParams,
+) -> Result<()> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.migrate", ; {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_version (
@@ -71,7 +81,12 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
         let mut applied = 0usize;
         for &(target, migrate) in MIGRATIONS {
             if version < target {
-                apply_migration(conn, target, migrate)?;
+                let apply = || apply_migration(conn, target, |conn| migrate(conn, sampling));
+                if target == v14::VERSION {
+                    without_foreign_keys(conn, apply)?;
+                } else {
+                    apply()?;
+                }
                 applied += 1;
             }
         }
@@ -127,7 +142,11 @@ fn stamp_version(conn: &Connection, version: i64) -> Result<()> {
 
 /// Runs one migration and records its version in a single transaction so a crash
 /// mid-upgrade rolls back instead of leaving a half-applied schema.
-fn apply_migration(conn: &Connection, version: i64, migrate: Migration) -> Result<()> {
+fn apply_migration(
+    conn: &Connection,
+    version: i64,
+    migrate: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<()> {
     let tx =
         Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(|source| {
             DbError::Query {
@@ -144,12 +163,23 @@ fn apply_migration(conn: &Connection, version: i64, migrate: Migration) -> Resul
     Ok(())
 }
 
+/// SQLite requires foreign keys to be disabled outside the transaction when adding a
+/// reference with a non-NULL default to a populated table.
+fn without_foreign_keys(conn: &Connection, migrate: impl FnOnce() -> Result<()>) -> Result<()> {
+    let enabled: bool = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+    conn.pragma_update(None, "foreign_keys", false)?;
+    let result = migrate();
+    conn.pragma_update(None, "foreign_keys", enabled)?;
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;
 
     use super::run_migrations;
     use super::{CURRENT_VERSION, MIGRATIONS};
+    use adamantine_core::sampling::SamplingParams;
 
     #[test]
     fn migration_table_is_strictly_ascending_and_ends_at_current_version() {
@@ -749,7 +779,7 @@ mod tests {
         conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
             .unwrap();
         for (target, migrate) in super::MIGRATIONS.iter().filter(|(v, _)| *v <= version) {
-            migrate(conn).unwrap();
+            migrate(conn, &SamplingParams::default()).unwrap();
             conn.execute(
                 "INSERT INTO schema_version (version) VALUES (?1)",
                 rusqlite::params![target],

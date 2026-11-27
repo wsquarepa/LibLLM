@@ -9,6 +9,7 @@ use crate::error::{DbError, Result};
 use adamantine_core::character::CharacterCard;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::persona::PersonaFile;
+use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Node, NodeId, SaveMode, Session};
 use adamantine_core::system_prompt::SystemPromptFile;
 use adamantine_core::worldinfo::WorldBook;
@@ -19,6 +20,7 @@ pub mod file_summaries;
 pub mod migrations;
 mod personas;
 mod prompts;
+mod sampling_presets;
 mod sessions;
 mod worldbooks;
 
@@ -154,6 +156,16 @@ impl Database {
     /// Opens the database at `path`, creating it when missing, and migrates its schema to
     /// [`CURRENT_VERSION`]. Only a writer, which holds the data directory's lock, may call this.
     pub fn open(path: &Path, key: Option<&DerivedKey>) -> Result<Self> {
+        Self::open_with_sampling(path, key, &SamplingParams::default())
+    }
+
+    /// Opens and migrates the main database as in [`Self::open`], seeding the Default sampling
+    /// preset with `sampling` if its migration is pending.
+    pub fn open_with_sampling(
+        path: &Path,
+        key: Option<&DerivedKey>,
+        sampling: &SamplingParams,
+    ) -> Result<Self> {
         suppress_sqlcipher_log();
         let encrypted = key.is_some();
         let path_str = path.display().to_string();
@@ -164,7 +176,7 @@ impl Database {
             encrypted = encrypted
             ; {
                 let conn = connect(path, key)?;
-                migrations::run_migrations(&conn)?;
+                migrations::run_migrations_with_sampling(&conn, sampling)?;
                 Ok(Self { conn })
             }
         )
@@ -174,6 +186,13 @@ impl Database {
     /// migrate: the schema is never changed. Errors with [`DbError::SchemaOutdated`] when the
     /// schema is older than [`CURRENT_VERSION`], plus the errors of [`Database::open`].
     pub fn open_for_reading(path: &Path, key: Option<&DerivedKey>) -> Result<Self> {
+        Self::open_current(path, key)
+    }
+
+    /// Opens a connection without running migrations. The caller must hold the writer lock
+    /// to write through this handle. Returns [`DbError::SchemaOutdated`] if the main connection
+    /// has yet to apply the latest migration, plus any errors opening the connection.
+    pub fn open_current(path: &Path, key: Option<&DerivedKey>) -> Result<Self> {
         suppress_sqlcipher_log();
         let encrypted = key.is_some();
         let path_str = path.display().to_string();

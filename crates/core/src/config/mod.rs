@@ -34,7 +34,8 @@ pub struct Config {
     pub instruct_preset: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub reasoning_preset: Option<String>,
-    #[serde(default)]
+    /// Legacy sampling settings awaiting import into the database.
+    #[serde(default, skip_serializing_if = "SamplingOverrides::is_empty")]
     pub sampling: SamplingOverrides,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub worldbooks: Vec<String>,

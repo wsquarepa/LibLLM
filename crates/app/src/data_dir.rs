@@ -12,7 +12,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use adamantine_core::crypto::{self, CryptoError, KeySet, SALT_LEN};
+use adamantine_config::ConfigError;
+use adamantine_core::crypto::{self, CryptoError, DerivedKey, KeySet, SALT_LEN};
+use adamantine_core::sampling::SamplingParams;
 use adamantine_storage::DbError;
 pub use adamantine_storage::db::Database;
 use rusqlite::ErrorCode;
@@ -75,6 +77,8 @@ pub enum DataDirError {
     },
     #[error(transparent)]
     Salt(#[from] CryptoError),
+    #[error(transparent)]
+    Config(#[from] ConfigError),
     #[error(
         "the database in {} cannot be read as plaintext; if it is encrypted, its .salt file is missing: {source}",
         .path.display()
@@ -243,13 +247,13 @@ pub fn read_salt(path: &Path) -> Result<[u8; SALT_LEN], DataDirError> {
 /// Errors with [`UnlockError::WrongPasskey`] when the keys do not decrypt the database.
 pub fn unlock_with_keys(path: &Path, keys: KeySet) -> Result<(Database, KeySet), UnlockError> {
     require_state(path, DataDirState::Encrypted)?;
-    match Database::open(&path.join(DATABASE_FILE), Some(keys.db_key())) {
+    match open_database(path, Some(keys.db_key())) {
         Ok(database) => Ok((database, keys)),
-        Err(error) if is_not_a_database(&error) => Err(UnlockError::WrongPasskey),
-        Err(source) => Err(UnlockError::Storage {
-            path: path.to_path_buf(),
-            source,
-        }),
+        Err(DataDirError::Storage { source, .. }) if is_not_a_database(&source) => {
+            Err(UnlockError::WrongPasskey)
+        }
+        Err(DataDirError::Storage { path, source }) => Err(UnlockError::Storage { path, source }),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -261,7 +265,10 @@ pub fn set_up_passkey(
     passkey: Zeroizing<String>,
 ) -> Result<(Database, KeySet), DataDirError> {
     require_state(path, DataDirState::FirstRun)?;
-    create_encrypted(path, passkey).inspect_err(|_| discard_partial_setup(path))
+    let (database, keys) =
+        create_encrypted(path, passkey).inspect_err(|_| discard_partial_setup(path))?;
+    finish_preset_migration(path)?;
+    Ok((database, keys))
 }
 
 fn create_encrypted(
@@ -270,7 +277,7 @@ fn create_encrypted(
 ) -> Result<(Database, KeySet), DataDirError> {
     let salt: [u8; SALT_LEN] = crypto::load_or_create_salt(&path.join(SALT_FILE))?;
     let keys = derive_key_set(passkey, &salt)?;
-    let database = open_database(path, Some(&keys))?;
+    let database = migrate_database(path, Some(keys.db_key()))?;
     Ok((database, keys))
 }
 
@@ -286,22 +293,73 @@ pub fn open_plaintext(path: &Path) -> Result<Database, DataDirError> {
 /// Creates a plaintext database in a first-run directory.
 pub fn set_up_plaintext(path: &Path) -> Result<Database, DataDirError> {
     require_state(path, DataDirState::FirstRun)?;
-    open_database(path, None).inspect_err(|_| discard_partial_setup(path))
+    let database = migrate_database(path, None).inspect_err(|_| discard_partial_setup(path))?;
+    finish_preset_migration(path)?;
+    Ok(database)
 }
 
-fn open_database(path: &Path, keys: Option<&KeySet>) -> Result<Database, DataDirError> {
-    Database::open(&path.join(DATABASE_FILE), keys.map(KeySet::db_key)).map_err(|source| {
-        if keys.is_none() && is_not_a_database(&source) {
-            DataDirError::PlaintextUnreadable {
-                path: path.to_path_buf(),
-                source,
+/// Opens the main database in a directory whose writer lock the caller holds, applying database
+/// and config migrations. If the config rewrite fails, reopening retries it after the committed
+/// database migrations. Errors if the database cannot be opened or if a pending migration fails.
+/// An already-migrated database can open while its config is unreadable or has invalid TOML.
+pub fn open_database(path: &Path, key: Option<&DerivedKey>) -> Result<Database, DataDirError> {
+    let db_path = path.join(DATABASE_FILE);
+    if db_path
+        .try_exists()
+        .map_err(|source| DataDirError::Inspect {
+            path: db_path.clone(),
+            source,
+        })?
+    {
+        match Database::open_current(&db_path, key) {
+            Ok(database) => {
+                retry_config_rewrite(path)?;
+                return Ok(database);
             }
-        } else {
-            DataDirError::Storage {
-                path: path.to_path_buf(),
-                source,
-            }
+            Err(DbError::SchemaOutdated { .. }) => {}
+            Err(source) => return Err(database_open_error(path, key, source)),
         }
+    }
+    let database = migrate_database(path, key)?;
+    finish_preset_migration(path)?;
+    Ok(database)
+}
+
+fn migrate_database(path: &Path, key: Option<&DerivedKey>) -> Result<Database, DataDirError> {
+    let config = adamantine_config::load_at(&path.join("config.toml"))?;
+    let sampling = SamplingParams::default().with_overrides(&config.sampling);
+    Database::open_with_sampling(&path.join(DATABASE_FILE), key, &sampling)
+        .map_err(|source| database_open_error(path, key, source))
+}
+
+fn database_open_error(path: &Path, key: Option<&DerivedKey>, source: DbError) -> DataDirError {
+    if key.is_none() && is_not_a_database(&source) {
+        DataDirError::PlaintextUnreadable {
+            path: path.to_path_buf(),
+            source,
+        }
+    } else {
+        DataDirError::Storage {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+}
+
+fn retry_config_rewrite(path: &Path) -> Result<(), ConfigError> {
+    match finish_preset_migration(path) {
+        Err(error @ (ConfigError::Read { .. } | ConfigError::RewriteParse { .. })) => {
+            // Settings loading reports these errors independently of unlocking the database.
+            tracing::warn!(error = %error, "preset_migration.config_unreadable");
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+fn finish_preset_migration(path: &Path) -> Result<(), ConfigError> {
+    adamantine_config::rewrite_config(&path.join("config.toml"), |document| {
+        document.remove("sampling").is_some()
     })
 }
 

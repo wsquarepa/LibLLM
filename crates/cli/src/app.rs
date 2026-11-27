@@ -1,9 +1,12 @@
 //! Application entry point and startup orchestration for the Adamantine Chat client.
 
 use adamantine_app::characters::import_character;
-use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
+use adamantine_app::data_dir::{
+    DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir, open_database,
+};
 use adamantine_app::data_dir_migration::{self, MigrationOutcome};
 use adamantine_app::remembered_device::OsCredentialStore;
+use adamantine_app::sampling_presets;
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_core::character;
 use adamantine_core::preset;
@@ -235,10 +238,6 @@ pub async fn run() -> anyhow::Result<()> {
         &adamantine_config::template_presets_dir(),
     );
 
-    let sampling = sampling::SamplingParams::default()
-        .with_overrides(&cfg.sampling)
-        .with_overrides(&args.sampling_overrides());
-
     let (mut session, mut save_mode, mut db, keys) = adamantine_core::timed_result!(
         tracing::Level::INFO,
         "startup.phase",
@@ -354,6 +353,19 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     if let Some(ref message) = args.message {
+        let flags = args.sampling_overrides();
+        let sampling = match db.as_ref() {
+            Some(db) => {
+                let continued = args
+                    .continue_session
+                    .as_deref()
+                    .filter(|id| save_mode.id() == Some(*id));
+                sampling_presets::resolve(db, continued, &flags)?
+            }
+            None => sampling::SamplingParams::default()
+                .with_overrides(&cfg.sampling)
+                .with_overrides(&flags),
+        };
         let (text, stdin_attachment) = if message == "-" {
             let mut buf = String::new();
             io::stdin().read_to_string(&mut buf)?;
@@ -589,10 +601,9 @@ fn resolve_session(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Re
     }
 
     let data_dir = adamantine_config::data_dir();
-    let db_path = data_dir.join("data.db");
 
     if args.no_encrypt {
-        let db = Database::open(&db_path, None)?;
+        let db = open_database(&data_dir, None)?;
         db.ensure_builtin_prompts()?;
         preset::ensure_default_presets(
             &adamantine_config::instruct_presets_dir(),
@@ -627,8 +638,7 @@ fn resolve_session(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Re
         None => None,
     };
     if let Some(keys) = keys {
-        let db = Database::open(&db_path, Some(keys.db_key()))
-            .context("Wrong passkey (or corrupt database).")?;
+        let db = open_database(&data_dir, Some(keys.db_key()))?;
         db.ensure_builtin_prompts()?;
         preset::ensure_default_presets(
             &adamantine_config::instruct_presets_dir(),
@@ -653,6 +663,11 @@ fn resolve_session(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Re
         ));
     }
 
+    if let Some(id) = &args.continue_session {
+        anyhow::bail!(
+            "cannot continue session {id} without opening its database; supply a passkey or use --no-encrypt for a plaintext directory"
+        );
+    }
     let id = session::generate_session_id();
     Ok((
         session::Session::default(),
@@ -730,14 +745,13 @@ fn resolve_recover_keys(
 
 fn resolve_edit_db(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Database> {
     let data_dir = adamantine_config::data_dir();
-    let db_path = data_dir.join("data.db");
 
     if args.no_encrypt {
-        return Ok(Database::open(&db_path, None)?);
+        return Ok(open_database(&data_dir, None)?);
     }
 
     let keys = validation::resolve_derived_key(&OsCredentialStore, &data_dir, passkey)?;
-    Database::open(&db_path, Some(keys.db_key())).context("Wrong passkey (or corrupt database).")
+    Ok(open_database(&data_dir, Some(keys.db_key()))?)
 }
 
 fn try_backup(

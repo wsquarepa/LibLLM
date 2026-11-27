@@ -11,6 +11,7 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use adamantine_app::data_dir::open_database;
 use adamantine_storage::db::{Database, QueryRows};
 use anyhow::{Context, Result};
 use rustyline::DefaultEditor;
@@ -47,7 +48,7 @@ pub fn run(ctx: &DbContext, write: bool, private: bool) -> Result<()> {
     let key = ctx.keys.as_ref().map(|keys| keys.db_key());
     // Only --write holds the writer lock, which migrating the schema needs.
     let db = if write {
-        Database::open(&ctx.db_path, key)?
+        open_database(&ctx.data_dir, key)?
     } else {
         Database::open_for_reading(&ctx.db_path, key)?
     };

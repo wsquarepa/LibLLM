@@ -16,7 +16,7 @@ use adamantine_core::preset::{
     InstructPreset, ReasoningPreset, resolve_instruct_preset, resolve_reasoning_preset,
 };
 use adamantine_core::regex_rules::RegexRule;
-use adamantine_core::sampling::SamplingParams;
+use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
 use adamantine_core::session::{Message, Node, NodeId, Role, Session};
 use adamantine_core::thought::{normalize_assistant_content, split_first_think_block};
 use adamantine_protocol::ApiError;
@@ -29,6 +29,7 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::branches::Direction;
 use crate::prompt::TurnPrompt;
+use crate::sampling_presets;
 
 const DEFAULT_INSTRUCT_PRESET: &str = "Mistral V3-Tekken";
 const EVENT_BUFFER: usize = 64;
@@ -48,7 +49,7 @@ pub struct ChatContext {
     pub client: ApiClient,
     pub instruct_preset: InstructPreset,
     pub reasoning_preset: Option<ReasoningPreset>,
-    pub sampling: SamplingParams,
+    pub sampling_overrides: SamplingOverrides,
     /// The world books the config enables for every session; a session's own are added to them.
     pub worldbooks: Vec<String>,
     /// The config's regex rules. Those of the prompt-send scope rewrite the text sent.
@@ -59,7 +60,7 @@ pub struct ChatContext {
 }
 
 impl ChatContext {
-    /// Builds the context from the connection and sampling the caller currently has in effect and
+    /// Builds the context from the connection, per-run sampling overrides and
     /// the presets `config` names. Presets are read from the configured data directory, so call
     /// this on the thread that owns it.
     ///
@@ -71,7 +72,7 @@ impl ChatContext {
     pub fn from_config(
         config: &Config,
         client: ApiClient,
-        sampling: SamplingParams,
+        sampling_overrides: SamplingOverrides,
         database_path: PathBuf,
         database_key: Option<DerivedKey>,
         token_counter: Option<TokenCounter>,
@@ -92,7 +93,7 @@ impl ChatContext {
             reasoning_preset: config.reasoning_preset.as_deref().and_then(|name| {
                 resolve_reasoning_preset(name, &adamantine_config::reasoning_presets_dir())
             }),
-            sampling,
+            sampling_overrides,
             worldbooks: config.worldbooks.clone(),
             regex: config.regex.clone(),
             context_limit: context_limit(config.summarization.context_size, server_context_size),
@@ -255,7 +256,7 @@ pub(crate) fn open_session(
     ctx: &ChatContext,
     session_id: &str,
 ) -> Result<(Database, Session), ChatError> {
-    let db = Database::open(&ctx.database_path, ctx.database_key.as_ref())?;
+    let db = Database::open_current(&ctx.database_path, ctx.database_key.as_ref())?;
     let session = load_existing(&db, session_id)?;
     Ok((db, session))
 }
@@ -287,6 +288,7 @@ pub(crate) fn start_generation(
         ctx.reasoning_preset.as_ref(),
     )?;
 
+    let sampling = sampling_presets::resolve(&db, Some(session_id), &ctx.sampling_overrides)?;
     let (events_tx, events) = mpsc::channel(EVENT_BUFFER);
     let task = GenerationTask {
         storage: ReplyStorage {
@@ -300,7 +302,7 @@ pub(crate) fn start_generation(
         context_limit: ctx.context_limit,
         client: ctx.client.clone(),
         instruct_preset: ctx.instruct_preset.clone(),
-        sampling: ctx.sampling.clone(),
+        sampling,
         reply: ReplyStream::new(ctx.reasoning_preset.clone()),
         events: events_tx,
         stop,
@@ -626,7 +628,7 @@ pub(crate) mod tests {
             client: ApiClient::new(api_url, false, Auth::None),
             instruct_preset: InstructPreset::default(),
             reasoning_preset: None,
-            sampling: SamplingParams::default(),
+            sampling_overrides: SamplingOverrides::default(),
             worldbooks: Vec::new(),
             regex: Vec::new(),
             context_limit: 8192,

@@ -53,15 +53,6 @@ worldbooks = ["fantasy-lore", "tech-terms"]
 tls_skip_verify = false
 theme = "dark"
 
-[sampling]
-temperature = 0.8
-top_k = 40
-top_p = 0.95
-min_p = 0.05
-repeat_last_n = 64
-repeat_penalty = 1.0
-max_tokens = -1
-
 [auth]
 type = "none"
 
@@ -130,13 +121,17 @@ Built-in instruct presets include `Mistral V3-Tekken`, `Llama 3 Instruct`, `Chat
 
 ## Sampling
 
-Set defaults under `[sampling]` or override them per run:
+Sampling presets live in the database. The first upgrade imports any existing `[sampling]`
+settings into the built-in Default preset and removes that section from `config.toml`. Every
+existing and new session starts out linked to Default. Edit Default in the desktop inspector.
+
+CLI flags override individual parameters for one run. For a saved session, any parameters you
+leave unspecified come from its linked preset.
 
 ```sh
 admc --temperature 0.5 --top-p 0.9 --max-tokens 512 -m "hello"
 ```
 
-CLI sampling flags take priority over config values for that run.
 
 ## Summarization
 

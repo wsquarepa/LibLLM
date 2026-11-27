@@ -1,12 +1,10 @@
 //! The inspector's sampling form.
 //!
-//! Sampling is not stored per session in this codebase (`Session` carries no sampling and the
-//! stored format is shared with `admc`), so these values are the `[sampling]` section of
-//! `config.toml` and apply to every session, the open one included. The editor owns its inputs
-//! and reports a [`SamplingEvent`]; [`AppView`](crate::app_view::AppView) writes the change and
-//! calls [`SamplingEditor::show`] with the saved values.
+//! The form edits the built-in Default preset. The editor owns its inputs and reports a
+//! [`SamplingEvent`]. [`AppView`](crate::app_view::AppView) saves the change and calls
+//! [`SamplingEditor::show`] with the saved values.
 
-use adamantine_app::settings::{SamplingSettings, SettingChange, Source, Sourced};
+use adamantine_app::settings::{SamplingChange, SamplingSettings, Source, Sourced};
 use gpui::{
     Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement, Render,
     SharedString, Styled, Window, div,
@@ -93,7 +91,7 @@ impl SamplingField {
     }
 
     /// The change that sets this value to `text`, or why `text` is not a number of its kind.
-    fn change(self, text: &str) -> Result<SettingChange, String> {
+    fn change(self, text: &str) -> Result<SamplingChange, String> {
         let text = text.trim();
         let name = self.name();
         let real = || {
@@ -105,20 +103,20 @@ impl SamplingField {
                 .map_err(|_| format!("{name}: {text:?} is not a whole number"))
         };
         match self {
-            SamplingField::Temperature => real().map(SettingChange::Temperature),
-            SamplingField::TopP => real().map(SettingChange::TopP),
-            SamplingField::TopK => whole().map(SettingChange::TopK),
-            SamplingField::MinP => real().map(SettingChange::MinP),
-            SamplingField::RepeatPenalty => real().map(SettingChange::RepeatPenalty),
-            SamplingField::RepeatLastN => whole().map(SettingChange::RepeatLastN),
-            SamplingField::MaxTokens => whole().map(SettingChange::MaxTokens),
+            SamplingField::Temperature => real().map(SamplingChange::Temperature),
+            SamplingField::TopP => real().map(SamplingChange::TopP),
+            SamplingField::TopK => whole().map(SamplingChange::TopK),
+            SamplingField::MinP => real().map(SamplingChange::MinP),
+            SamplingField::RepeatPenalty => real().map(SamplingChange::RepeatPenalty),
+            SamplingField::RepeatLastN => whole().map(SamplingChange::RepeatLastN),
+            SamplingField::MaxTokens => whole().map(SamplingChange::MaxTokens),
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SamplingEvent {
-    Change(SettingChange),
+    Change(SamplingChange),
 }
 
 struct Inputs([CommitInput; 7]);
@@ -205,7 +203,7 @@ impl SamplingEditor {
             return;
         };
         let (current, source) = field.saved(saved);
-        if source != Source::File || current == text.trim() {
+        if source != Source::Preset || current == text.trim() {
             return;
         }
         match field.change(text) {
@@ -229,7 +227,7 @@ impl Render for SamplingEditor {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Saved in the config file; applies to every chat."),
+                    .child("Default sampling preset"),
             );
         let Some(saved) = &self.saved else {
             return form;

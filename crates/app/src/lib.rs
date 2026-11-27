@@ -19,6 +19,7 @@ mod pictures;
 pub mod probes;
 pub mod prompt;
 pub mod remembered_device;
+pub mod sampling_presets;
 pub mod search;
 pub mod session_backup;
 pub mod sessions;

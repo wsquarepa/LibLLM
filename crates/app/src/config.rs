@@ -1,7 +1,6 @@
 //! Effective runtime settings and persistence of configuration edits.
 
 use adamantine_core::preset::InstructPreset;
-use adamantine_core::sampling::SamplingParams;
 use adamantine_protocol::client::ApiClient;
 
 pub fn non_empty(s: &str) -> Option<String> {
@@ -16,8 +15,6 @@ pub fn load_tabbed_config_sections(
     cfg: &adamantine_core::config::Config,
     overrides: &adamantine_core::config::CliOverrides,
 ) -> Vec<Vec<String>> {
-    let defaults = adamantine_core::sampling::SamplingParams::default();
-
     let general = vec![
         overrides
             .api_url
@@ -42,51 +39,6 @@ pub fn load_tabbed_config_sections(
         } else {
             cfg.tls_skip_verify.to_string()
         },
-    ];
-
-    let sampling = vec![
-        overrides
-            .sampling
-            .temperature
-            .or(cfg.sampling.temperature)
-            .unwrap_or(defaults.temperature)
-            .to_string(),
-        overrides
-            .sampling
-            .top_k
-            .or(cfg.sampling.top_k)
-            .unwrap_or(defaults.top_k)
-            .to_string(),
-        overrides
-            .sampling
-            .top_p
-            .or(cfg.sampling.top_p)
-            .unwrap_or(defaults.top_p)
-            .to_string(),
-        overrides
-            .sampling
-            .min_p
-            .or(cfg.sampling.min_p)
-            .unwrap_or(defaults.min_p)
-            .to_string(),
-        overrides
-            .sampling
-            .repeat_last_n
-            .or(cfg.sampling.repeat_last_n)
-            .unwrap_or(defaults.repeat_last_n)
-            .to_string(),
-        overrides
-            .sampling
-            .repeat_penalty
-            .or(cfg.sampling.repeat_penalty)
-            .unwrap_or(defaults.repeat_penalty)
-            .to_string(),
-        overrides
-            .sampling
-            .max_tokens
-            .or(cfg.sampling.max_tokens)
-            .unwrap_or(defaults.max_tokens)
-            .to_string(),
     ];
 
     let backup = vec![
@@ -118,14 +70,13 @@ pub fn load_tabbed_config_sections(
         cfg.files.summary_prompt.clone(),
     ];
 
-    vec![general, sampling, backup, summarization, files, Vec::new()]
+    vec![general, backup, summarization, files, Vec::new()]
 }
 
 pub fn config_locked_fields_by_section(
     overrides: &adamantine_core::config::CliOverrides,
 ) -> Vec<Vec<usize>> {
     let mut general: Vec<usize> = Vec::new();
-    let mut sampling: Vec<usize> = Vec::new();
     if overrides.api_url.is_some() {
         general.push(0);
     }
@@ -146,35 +97,7 @@ pub fn config_locked_fields_by_section(
     if overrides.tls_skip_verify {
         general.push(5);
     }
-    if overrides.sampling.temperature.is_some() {
-        sampling.push(0);
-    }
-    if overrides.sampling.top_k.is_some() {
-        sampling.push(1);
-    }
-    if overrides.sampling.top_p.is_some() {
-        sampling.push(2);
-    }
-    if overrides.sampling.min_p.is_some() {
-        sampling.push(3);
-    }
-    if overrides.sampling.repeat_last_n.is_some() {
-        sampling.push(4);
-    }
-    if overrides.sampling.repeat_penalty.is_some() {
-        sampling.push(5);
-    }
-    if overrides.sampling.max_tokens.is_some() {
-        sampling.push(6);
-    }
-    vec![
-        general,
-        sampling,
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-    ]
+    vec![general, Vec::new(), Vec::new(), Vec::new(), Vec::new()]
 }
 
 pub fn apply_tabbed_config_fields(
@@ -184,10 +107,9 @@ pub fn apply_tabbed_config_fields(
 ) -> anyhow::Result<()> {
     let locked = config_locked_fields_by_section(overrides);
     let general = &sections[0];
-    let sampling = &sections[1];
-    let backup = &sections[2];
-    let summarization = &sections[3];
-    let files_section = &sections[4];
+    let backup = &sections[1];
+    let summarization = &sections[2];
+    let files_section = &sections[3];
 
     let api_url = if locked[0].contains(&0) {
         existing.api_url.clone()
@@ -206,42 +128,6 @@ pub fn apply_tabbed_config_fields(
         existing.tls_skip_verify
     } else {
         general[5] == "true"
-    };
-
-    let temperature = if locked[1].contains(&0) {
-        existing.sampling.temperature
-    } else {
-        parse_f64_clamped(&sampling[0], 0.0, 2.0)
-    };
-    let top_k = if locked[1].contains(&1) {
-        existing.sampling.top_k
-    } else {
-        parse_i64_clamped(&sampling[1], 1, 100)
-    };
-    let top_p = if locked[1].contains(&2) {
-        existing.sampling.top_p
-    } else {
-        parse_f64_clamped(&sampling[2], 0.0, 1.0)
-    };
-    let min_p = if locked[1].contains(&3) {
-        existing.sampling.min_p
-    } else {
-        parse_f64_clamped(&sampling[3], 0.0, 1.0)
-    };
-    let repeat_last_n = if locked[1].contains(&4) {
-        existing.sampling.repeat_last_n
-    } else {
-        parse_i64_clamped(&sampling[4], -1, 32767)
-    };
-    let repeat_penalty = if locked[1].contains(&5) {
-        existing.sampling.repeat_penalty
-    } else {
-        parse_f64_clamped(&sampling[5], 0.0, 2.0)
-    };
-    let max_tokens = if locked[1].contains(&6) {
-        existing.sampling.max_tokens
-    } else {
-        parse_i64_clamped(&sampling[6], -1, 32767)
     };
 
     let backup_cfg = adamantine_core::config::BackupConfig {
@@ -276,15 +162,7 @@ pub fn apply_tabbed_config_fields(
         template_preset,
         instruct_preset,
         reasoning_preset,
-        sampling: adamantine_core::sampling::SamplingOverrides {
-            temperature,
-            top_k,
-            top_p,
-            min_p,
-            repeat_last_n,
-            repeat_penalty,
-            max_tokens,
-        },
+        sampling: existing.sampling,
         worldbooks: existing.worldbooks,
         tls_skip_verify,
         default_persona: existing.default_persona,
@@ -313,14 +191,6 @@ pub fn apply_tabbed_config_fields(
     };
 
     Ok(adamantine_config::save(&cfg)?)
-}
-
-fn parse_f64_clamped(s: &str, min: f64, max: f64) -> Option<f64> {
-    s.parse::<f64>().ok().map(|v| v.clamp(min, max))
-}
-
-fn parse_i64_clamped(s: &str, min: i64, max: i64) -> Option<i64> {
-    s.parse::<i64>().ok().map(|v| v.clamp(min, max))
 }
 
 fn parse_u32_clamped(value: &str, min: u32, max: u32) -> u32 {
@@ -395,7 +265,6 @@ pub struct RuntimeReloadState {
     pub instruct_preset: InstructPreset,
     pub reasoning_preset: Option<adamantine_core::preset::ReasoningPreset>,
     pub stop_tokens: Vec<String>,
-    pub sampling: SamplingParams,
     pub summarization_enabled: bool,
     pub local_context_limit: usize,
     pub connection: EffectiveConnectionConfig,
@@ -427,9 +296,6 @@ pub fn load_runtime_reload_state(
     Ok(RuntimeReloadState {
         reasoning_preset,
         stop_tokens: instruct_preset.stop_tokens(),
-        sampling: adamantine_core::sampling::SamplingParams::default()
-            .with_overrides(&config.sampling)
-            .with_overrides(&cli_overrides.sampling),
         summarization_enabled: config.summarization.enabled && !cli_overrides.no_summarize,
         local_context_limit: config.summarization.context_size,
         connection: EffectiveConnectionConfig::from_config(&config, cli_overrides),

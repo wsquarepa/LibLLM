@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use uuid::Uuid;
+
 /// All errors produced by the storage layer.
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -20,6 +22,26 @@ pub enum DbError {
     /// The requested session was not found.
     #[error("session not found: {id}")]
     SessionNotFound { id: String },
+
+    /// The sampling preset ID does not exist.
+    #[error("sampling preset not found: {id}")]
+    SamplingPresetNotFound { id: Uuid },
+
+    /// Another sampling preset already uses this exact name.
+    #[error("a sampling preset named {name:?} already exists")]
+    SamplingPresetNameInUse { name: String },
+
+    /// Default must always be available to new sessions.
+    #[error("the built-in Default sampling preset cannot be deleted")]
+    DeleteDefaultSamplingPreset,
+
+    /// Preset parameters sent as JSON must have finite numeric values.
+    #[error("sampling preset {id} requires a finite {field}, got {value}")]
+    NonFiniteSamplingParameter {
+        id: Uuid,
+        field: &'static str,
+        value: f64,
+    },
 
     /// The requested character was not found.
     #[error("character not found: {slug}")]

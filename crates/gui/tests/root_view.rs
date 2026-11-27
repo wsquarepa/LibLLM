@@ -19,6 +19,7 @@ use adamantine_app::probes::ConnectionReport;
 use adamantine_app::remembered_device::{
     self, CredentialStore, CredentialStoreError, InMemoryCredentialStore,
 };
+use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self, SessionSummary};
 use adamantine_app::settings::Environment;
 use adamantine_app::update_check::{NewerRelease, REPO, UpdateCheck};
@@ -26,6 +27,7 @@ use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::commands::COMMANDS;
 use adamantine_core::config::{Auth, AuthKind, Config, ThemeMode};
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
+use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
     AppView, BackendState, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
@@ -2239,18 +2241,17 @@ async fn a_sampling_edit_in_the_inspector_is_saved_and_used_by_the_next_request(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = runtime.block_on(MockServer::start());
+    let server = start_mock_backend(&runtime);
     runtime.block_on(
         Mock::given(method("POST"))
             .and(path("/v1/completions"))
             .and(body_partial_json(
                 json!({ "temperature": 0.3, "max_tokens": 128 }),
             ))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({ "choices": [{ "text": "ok" }] })),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"])))
             .mount(&server),
     );
+    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("Alpha", 1)]);
     adamantine_config::save(&Config {
@@ -2264,18 +2265,22 @@ async fn a_sampling_edit_in_the_inspector_is_saved_and_used_by_the_next_request(
     type_into(&mut visual, SamplingField::Temperature.selector(), "0.3");
     type_into(&mut visual, SamplingField::MaxTokens.selector(), "128");
 
-    let saved = saved_config().sampling;
-    assert_eq!(saved.temperature, Some(0.3));
-    assert_eq!(saved.max_tokens, Some(128));
-    let sampling = view
-        .read_with(&visual, |view, _| view.sampling())
-        .expect("sampling is resolved");
-    assert_eq!(sampling.temperature, 0.3);
-    let client = current_client(&view, &visual);
-    let reply = runtime
-        .block_on(client.complete("hi", &[], &sampling))
-        .expect("the request body carried the edited sampling");
-    assert_eq!(reply, "ok");
+    let saved = view.read_with(&visual, |view, _| {
+        sampling_presets::get(
+            view.database().expect("database is open"),
+            DEFAULT_SAMPLING_PRESET_ID,
+        )
+        .expect("Default exists")
+        .params
+    });
+    assert_eq!(saved.temperature, 0.3);
+    assert_eq!(saved.max_tokens, 128);
+    assert!(saved_config().sampling.is_empty());
+    send_message(&view, &mut visual, "hi");
+    assert_eq!(
+        shown_texts(&view, &visual).last().map(String::as_str),
+        Some("ok")
+    );
 }
 
 #[gpui::test]
@@ -2296,7 +2301,16 @@ async fn an_unreadable_sampling_value_is_refused_and_the_old_one_kept(cx: &mut T
         editor.read_with(&visual, |editor, cx| editor.value(SamplingField::TopP, cx)),
         "0.95"
     );
-    assert_eq!(saved_config().sampling.top_p, None);
+    let saved = view.read_with(&visual, |view, _| {
+        sampling_presets::get(
+            view.database().expect("database is open"),
+            DEFAULT_SAMPLING_PRESET_ID,
+        )
+        .expect("Default exists")
+        .params
+    });
+    assert_eq!(saved.top_p, 0.95);
+    assert!(saved_config().sampling.is_empty());
 }
 
 fn open_with_saved_auth(

@@ -172,6 +172,7 @@ fn config_failure(error: &ConfigError) -> Failure {
         ConfigError::Read { .. } => "Make the file readable, then start the app again.",
         ConfigError::DataDirAlreadySet
         | ConfigError::CreateDataDir { .. }
+        | ConfigError::RewriteParse { .. }
         | ConfigError::Serialize(_)
         | ConfigError::Write { .. } => "Fix the problem, then start the app again.",
     };

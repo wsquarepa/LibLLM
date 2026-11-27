@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use adamantine_core::config::Config;
+use toml_edit::DocumentMut;
 
 /// Errors from process-boundary config operations.
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +43,13 @@ pub enum ConfigError {
     RemovedKeys {
         path: PathBuf,
         keys: Vec<&'static str>,
+    },
+    /// The config could not be parsed as an editable TOML document.
+    #[error("failed to parse config for migration at {path}: {source}")]
+    RewriteParse {
+        path: PathBuf,
+        #[source]
+        source: Box<toml_edit::TomlError>,
     },
     /// The config could not be serialized to TOML.
     #[error("failed to serialize config: {0}")]
@@ -213,7 +221,12 @@ pub fn migrate_config() {
 /// Returns defaults only when the file is missing. Returns a `ConfigError` for
 /// other read failures or invalid TOML, including the path and parse location.
 pub fn load() -> Result<Config, ConfigError> {
-    load_from_paths(&config_path(), None)
+    load_at(&config_path())
+}
+
+/// Loads the config at an explicit path with the same defaults and errors as [`load`].
+pub fn load_at(path: &Path) -> Result<Config, ConfigError> {
+    load_from_paths(path, None)
 }
 
 /// Reads config.toml from the data directory, or the legacy config location when
@@ -312,6 +325,40 @@ pub fn save(cfg: &Config) -> Result<(), ConfigError> {
                 .map_err(|source| ConfigError::Write { path: path.clone(), source })
         }
     )
+}
+
+/// Edits an existing config document and atomically replaces it if `edit` returns true.
+/// Missing files are left absent. Read, parse and write failures include the config path.
+pub fn rewrite_config(
+    path: &Path,
+    edit: impl FnOnce(&mut DocumentMut) -> bool,
+) -> Result<(), ConfigError> {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(ConfigError::Read {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let mut document =
+        contents
+            .parse::<DocumentMut>()
+            .map_err(|source| ConfigError::RewriteParse {
+                path: path.to_path_buf(),
+                source: Box::new(source),
+            })?;
+    if edit(&mut document) {
+        adamantine_core::crypto::write_atomic(path, document.to_string().as_bytes()).map_err(
+            |source| ConfigError::Write {
+                path: path.to_path_buf(),
+                source,
+            },
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -8,7 +8,11 @@ use std::io::Write as _;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+use adamantine_app::sampling_presets;
 use adamantine_cli::cli::{Args, Command};
+use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
+use adamantine_core::session::Session;
+use adamantine_storage::db::Database;
 use clap::Parser;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -753,4 +757,91 @@ fn passkey_is_rejected_for_plaintext_data_directory() {
             "{command:?}: {stderr}"
         );
     }
+}
+
+#[tokio::test]
+async fn continuing_a_session_uses_its_preset_with_per_run_flags() {
+    let data = tempfile::tempdir().unwrap();
+    let db_path = data.path().join("data.db");
+    let mut db = Database::open(&db_path, None).unwrap();
+    db.insert_session("existing", &Session::default()).unwrap();
+    let preset = sampling_presets::create(
+        &db,
+        "For this session",
+        &SamplingParams {
+            top_k: 19,
+            temperature: 0.52,
+            ..SamplingParams::default()
+        },
+    )
+    .unwrap();
+    sampling_presets::set_for_session(&db, "existing", preset).unwrap();
+    sampling_presets::update(
+        &db,
+        DEFAULT_SAMPLING_PRESET_ID,
+        &SamplingParams {
+            top_k: 28,
+            ..SamplingParams::default()
+        },
+    )
+    .unwrap();
+    drop(db);
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "data: {\"choices\":[{\"text\":\"reply-marker\"}]}\n\ndata: [DONE]\n\n",
+        ))
+        .mount(&server)
+        .await;
+
+    for args in [
+        &["--continue", "existing", "--temperature", "0.21"][..],
+        &["--continue", "existing"],
+        &[],
+    ] {
+        let mut command = std::process::Command::new(common::client_bin());
+        command
+            .arg("-d")
+            .arg(data.path())
+            .args(["--no-encrypt", "--api-url", &server.uri(), "-m", "hello"])
+            .args(args)
+            .env_remove("ADAMANTINE_PASSKEY");
+        let output = tokio::task::spawn_blocking(move || command.output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    let requests = server.received_requests().await.unwrap();
+    let sampling: Vec<_> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/completions")
+        .map(|request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            (
+                body["temperature"].as_f64().unwrap(),
+                body["top_k"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(sampling, [(0.21, 19), (0.52, 19), (0.8, 28)]);
+
+    let db = Database::open_for_reading(&db_path, None).unwrap();
+    let new = db
+        .list_sessions()
+        .unwrap()
+        .into_iter()
+        .find(|session| session.id != "existing")
+        .unwrap();
+    assert_eq!(
+        sampling_presets::for_session(&db, &new.id).unwrap().id,
+        DEFAULT_SAMPLING_PRESET_ID,
+    );
 }

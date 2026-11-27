@@ -3,11 +3,14 @@
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
+use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{
     SessionStoreError, create_session, delete_session, list_sessions, open_session, rename_session,
 };
 use adamantine_core::character::CharacterCard;
+use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingOverrides, SamplingParams};
 use adamantine_core::session::{Message, Role, Session};
+use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use tempfile::TempDir;
 
@@ -223,4 +226,193 @@ fn operations_persist_across_reopening_the_database() {
         (listed[0].id.as_str(), listed[0].name.as_str()),
         (id.as_str(), "Kept")
     );
+}
+
+/// Leaves the database at `db_path` as a schema v12 build would, holding one session `legacy`.
+fn rewind_to_schema_v12(db_path: &std::path::Path) {
+    drop(Database::open(db_path, None).unwrap());
+    rusqlite::Connection::open(db_path)
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM schema_version WHERE version > 12;
+             DROP INDEX idx_sessions_sampling_preset;
+             ALTER TABLE sessions DROP COLUMN sampling_preset_id;
+             DROP TABLE sampling_presets;
+             ALTER TABLE characters DROP COLUMN creator_notes;
+             ALTER TABLE characters DROP COLUMN picture_png;
+             ALTER TABLE characters DROP COLUMN picture_key;
+             ALTER TABLE personas DROP COLUMN picture_png;
+             INSERT INTO sessions (id, created_at, updated_at) VALUES ('legacy', 'now', 'now');",
+        )
+        .unwrap();
+}
+
+#[test]
+fn opening_a_v12_directory_migrates_sampling_and_backfills_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "instruct_preset = \"Alpaca\"\n[sampling]\ntemperature = 0.37\ntop_k = 23\ntop_p = 0.85\nmin_p = 0.07\nrepeat_last_n = 42\nrepeat_penalty = 1.2\nmax_tokens = 256\n",
+    )
+    .unwrap();
+    rewind_to_schema_v12(&dir.path().join("data.db"));
+
+    let _directory = adamantine_app::data_dir::open_data_dir(dir.path()).unwrap();
+    let db = adamantine_app::data_dir::open_plaintext(dir.path()).unwrap();
+    let preset = sampling_presets::for_session(&db, "legacy").unwrap();
+    assert_eq!(preset.id, DEFAULT_SAMPLING_PRESET_ID);
+    assert_eq!(preset.name, "Default");
+    assert_eq!(
+        preset.params,
+        SamplingParams {
+            temperature: 0.37,
+            top_k: 23,
+            top_p: 0.85,
+            min_p: 0.07,
+            repeat_last_n: 42,
+            repeat_penalty: 1.2,
+            max_tokens: 256,
+        },
+    );
+
+    let rewritten = std::fs::read_to_string(config).unwrap();
+    assert!(!rewritten.contains("[sampling]"), "{rewritten}");
+    assert!(rewritten.contains("Alpaca"), "{rewritten}");
+}
+
+#[test]
+fn a_stale_config_is_rewritten_without_reseeding_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let _directory = adamantine_app::data_dir::open_data_dir(dir.path()).unwrap();
+    let db = adamantine_app::data_dir::set_up_plaintext(dir.path()).unwrap();
+    let edited = SamplingParams {
+        temperature: 0.63,
+        ..SamplingParams::default()
+    };
+    sampling_presets::update(&db, DEFAULT_SAMPLING_PRESET_ID, &edited).unwrap();
+    drop(db);
+
+    // A committed migration can leave the old file behind if the rewrite failed.
+    std::fs::write(
+        &path,
+        "# Keep this comment\ninstruct_preset = \"Alpaca\"\n\n[sampling]\ntemperature = 0.37\n",
+    )
+    .unwrap();
+    let db = adamantine_app::data_dir::open_plaintext(dir.path()).unwrap();
+
+    assert_eq!(
+        sampling_presets::get(&db, DEFAULT_SAMPLING_PRESET_ID)
+            .unwrap()
+            .params,
+        edited,
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# Keep this comment\ninstruct_preset = \"Alpaca\"\n",
+    );
+    assert_eq!(sampling_presets::list(&db).unwrap().len(), 1);
+}
+
+#[test]
+fn deleting_a_preset_in_use_moves_its_sessions_to_default() {
+    let (_dir, mut db) = database();
+    let first = create_session(&mut db).unwrap();
+    let second = create_session(&mut db).unwrap();
+    let preset =
+        sampling_presets::create(&db, "Creative writing", &SamplingParams::default()).unwrap();
+
+    assert_eq!(
+        sampling_presets::for_session(&db, &first).unwrap().id,
+        DEFAULT_SAMPLING_PRESET_ID
+    );
+    sampling_presets::set_for_session(&db, &first, preset).unwrap();
+    sampling_presets::set_for_session(&db, &second, preset).unwrap();
+    assert_eq!(
+        sampling_presets::for_session(&db, &first).unwrap().id,
+        preset
+    );
+
+    assert!(matches!(
+        sampling_presets::delete(&mut db, DEFAULT_SAMPLING_PRESET_ID),
+        Err(DbError::DeleteDefaultSamplingPreset),
+    ));
+    assert_eq!(sampling_presets::delete(&mut db, preset).unwrap(), 2);
+    assert!(matches!(
+        sampling_presets::get(&db, preset),
+        Err(DbError::SamplingPresetNotFound { id }) if id == preset,
+    ));
+    for session in [first, second] {
+        assert_eq!(
+            sampling_presets::for_session(&db, &session).unwrap().id,
+            DEFAULT_SAMPLING_PRESET_ID
+        );
+    }
+}
+
+#[test]
+fn renaming_and_duplicating_sampling_presets_preserves_identity_and_values() {
+    let (_dir, db) = database();
+    let params = SamplingParams {
+        top_k: 19,
+        ..SamplingParams::default()
+    };
+    let original = sampling_presets::create(&db, "First name", &params).unwrap();
+    sampling_presets::rename(&db, original, "Second name").unwrap();
+    let copy = sampling_presets::duplicate(&db, original, "First name").unwrap();
+
+    assert_ne!(copy, original);
+    assert_eq!(sampling_presets::get(&db, copy).unwrap().params, params);
+    assert_eq!(
+        sampling_presets::get(&db, original).unwrap().name,
+        "Second name"
+    );
+    for duplicate_name in [
+        sampling_presets::create(&db, "Second name", &params).map(drop),
+        sampling_presets::rename(&db, copy, "Second name"),
+        sampling_presets::duplicate(&db, original, "Second name").map(drop),
+    ] {
+        assert!(matches!(
+            duplicate_name,
+            Err(DbError::SamplingPresetNameInUse { name }) if name == "Second name",
+        ));
+    }
+}
+
+#[test]
+fn sampling_resolution_uses_the_link_with_run_only_overrides() {
+    let (_dir, mut db) = database();
+    let id = create_session(&mut db).unwrap();
+    let params = SamplingParams {
+        temperature: 0.42,
+        top_k: 19,
+        ..SamplingParams::default()
+    };
+    let preset = sampling_presets::create(&db, "Linked", &params).unwrap();
+    sampling_presets::set_for_session(&db, &id, preset).unwrap();
+
+    let resolved = sampling_presets::resolve(
+        &db,
+        Some(&id),
+        &SamplingOverrides {
+            temperature: Some(0.12),
+            ..SamplingOverrides::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(resolved.temperature, 0.12);
+    assert_eq!(resolved.top_k, 19);
+    assert_eq!(sampling_presets::get(&db, preset).unwrap().params, params);
+    assert_eq!(
+        sampling_presets::resolve(&db, None, &SamplingOverrides::default()).unwrap(),
+        SamplingParams::default(),
+    );
+    let absent = uuid::Uuid::new_v4();
+    assert!(matches!(
+        sampling_presets::set_for_session(&db, &id, absent),
+        Err(DbError::SamplingPresetNotFound { id }) if id == absent,
+    ));
+    assert_eq!(sampling_presets::for_session(&db, &id).unwrap().id, preset);
 }

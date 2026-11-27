@@ -7906,6 +7906,13 @@ fn library(view: &Entity<AppView>, visual: &VisualTestContext) -> Entity<Library
         .expect("the Library is open")
 }
 
+/// The Library reads on the GUI's tokio runtime as soon as it opens, and a read can finish
+/// before the test first waits for it. The test executor accepts that wake only if parking was
+/// already allowed, so call this before anything that opens the Library.
+fn allow_library_reads(visual: &VisualTestContext) {
+    visual.executor().allow_parking();
+}
+
 /// Opens the Library from the composer of a window `width` wide and waits for it to load.
 fn open_library(
     cx: &mut TestAppContext,
@@ -7916,6 +7923,7 @@ fn open_library(
     cx.simulate_window_resize(window.into(), size(px(width), px(720.)));
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
+    allow_library_reads(&visual);
     submit(&mut visual, "/library");
     let library = library(&view, &visual);
     wait_until(&mut visual, |visual| {
@@ -9392,6 +9400,7 @@ async fn a_narrow_library_shows_a_presets_details_before_its_editor(cx: &mut Tes
 
 /// Opens the Sampling preset chip's menu and clicks `selector` in it.
 fn from_sampling_menu(visual: &mut VisualTestContext, selector: String) {
+    allow_library_reads(visual);
     click(visual, SAMPLING_CHIP_SELECTOR);
     click(visual, leak(selector));
 }
@@ -9521,6 +9530,7 @@ async fn the_sampling_menu_edits_duplicates_and_creates_by_keyboard(cx: &mut Tes
     let _data_dir = isolated_data_dir();
     let (startup, id, _) = startup_with_preset();
     let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
 
     for (keystrokes, title) in [
         ("f2", "Creative"),
@@ -9550,6 +9560,7 @@ async fn enter_on_a_row_action_reached_by_tab_runs_it_without_choosing_a_preset(
     let _data_dir = isolated_data_dir();
     let (startup, id, _) = startup_with_preset();
     let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
     click(&mut visual, SAMPLING_CHIP_SELECTOR);
     press(&mut visual, "down tab");
 

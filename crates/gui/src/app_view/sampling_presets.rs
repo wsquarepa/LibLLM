@@ -7,7 +7,7 @@ use uuid::Uuid;
 use super::{AppView, feedback};
 use crate::composer_chips::SamplingChoices;
 use crate::confirm;
-use crate::library::{Library, PresetDraft, PresetRequest};
+use crate::library::{EditorStart, Library, PresetDraft, PresetRequest};
 
 const DATABASE_CLOSED: &str = "The data directory is not open.";
 
@@ -180,8 +180,8 @@ impl AppView {
         }
     }
 
-    /// Stores a copy of the preset and opens its editor.
-    pub(super) fn duplicate_and_edit_preset(
+    /// Opens an editor on a copy of the preset, which only a save stores.
+    pub(super) fn edit_preset_copy(
         &mut self,
         id: Uuid,
         window: &mut Window,
@@ -190,10 +190,14 @@ impl AppView {
         let Some(db) = self.session.database.as_ref() else {
             return;
         };
-        match sampling_presets::duplicate_as_copy(db, id) {
-            Ok(copy) => {
-                self.publish_sampling_chip(cx);
-                self.open_preset_editor(Some(copy), window, cx);
+        match sampling_presets::copy_of(db, id) {
+            Ok((name, params)) => {
+                let draft = PresetDraft {
+                    id: None,
+                    name,
+                    params,
+                };
+                self.open_preset_editor(EditorStart::Unsaved(draft), window, cx);
             }
             Err(error) => duplicate_failed(&error, window, cx),
         }

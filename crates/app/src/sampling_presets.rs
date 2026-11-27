@@ -71,13 +71,21 @@ fn copy_name(source: &str, taken: &[&str]) -> String {
     candidate
 }
 
-/// Duplicates the preset under a copy of its name that no preset has yet, and returns the new
-/// UUID. Returns `SamplingPresetNotFound` for a missing source.
-pub fn duplicate_as_copy(db: &Database, id: Uuid) -> Result<Uuid> {
+/// The name and parameters a copy of the preset starts with: a copy of its name that no preset
+/// has yet, and its parameters. Stores nothing. Returns `SamplingPresetNotFound` for a missing
+/// source.
+pub fn copy_of(db: &Database, id: Uuid) -> Result<(String, SamplingParams)> {
     let source = get(db, id)?;
     let presets = list(db)?;
     let taken: Vec<&str> = presets.iter().map(|preset| preset.name.as_str()).collect();
-    create(db, &copy_name(&source.name, &taken), &source.params)
+    Ok((copy_name(&source.name, &taken), source.params))
+}
+
+/// Stores the copy [`copy_of`] describes and returns its UUID. Returns `SamplingPresetNotFound`
+/// for a missing source.
+pub fn duplicate_as_copy(db: &Database, id: Uuid) -> Result<Uuid> {
+    let (name, params) = copy_of(db, id)?;
+    create(db, &name, &params)
 }
 
 /// The number of sessions that deleting the preset would move to Default.

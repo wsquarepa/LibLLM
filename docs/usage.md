@@ -58,7 +58,9 @@ A sampling preset is a named set of sampling parameters. Each chat uses one, cho
 Sampling preset chip under the composer or with `/preset`. A change applies from the next
 message, and new chats start on the built-in Default. The chip's menu also has **Edit** and
 **Duplicate** on each preset and **+ New preset…** below them. These open the preset's editor
-in the Library, and Save or Cancel brings you back to the chat.
+in the Library, and Save or Cancel brings you back to the chat. Duplicating from the chip opens
+an unsaved copy, which Save creates and Cancel discards, while **Duplicate** in the Library
+stores the copy at once.
 
 Manage presets in the Library under **Sampling presets** (`/library`). Names are free text and
 no two presets share one. The editor has a slider and a number box for each parameter, and

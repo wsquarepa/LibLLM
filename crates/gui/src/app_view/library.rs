@@ -9,11 +9,10 @@ use adamantine_core::crypto::DerivedKey;
 use gpui::{Context, Entity, PathPromptOptions, Task, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
-use uuid::Uuid;
 
 use super::{AppView, feedback};
 use crate::library::{
-    CardKind, DIALOG_WIDTH, Library, LibraryEvent, PictureRequest, PictureTarget,
+    CardKind, DIALOG_WIDTH, EditorStart, Library, LibraryEvent, PictureRequest, PictureTarget,
 };
 use crate::tokio_bridge;
 
@@ -94,18 +93,18 @@ impl AppView {
         self.library.as_ref()
     }
 
-    /// Opens the Library straight at the editor of `preset`, or of a new preset, so that
-    /// finishing there returns to where the user was.
+    /// Opens the Library straight at a sampling preset editor, so that finishing there returns
+    /// to where the user was.
     pub(super) fn open_preset_editor(
         &mut self,
-        preset: Option<Uuid>,
+        start: EditorStart,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.open_library(window, cx);
         if let Some(library) = self.library.clone() {
             library.update(cx, |library, cx| {
-                library.edit_preset_from_outside(preset, window, cx);
+                library.edit_preset_from_outside(start, window, cx);
             });
         }
     }

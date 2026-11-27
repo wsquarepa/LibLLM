@@ -42,12 +42,23 @@ pub fn slider_selector(parameter: Parameter) -> String {
     format!("{}-slider", parameter_selector(parameter))
 }
 
-/// What a save stores. `id` is `None` for a preset that does not exist yet.
-#[derive(Clone, Debug, PartialEq)]
+/// What a save stores. `id` is `None` for a preset that does not exist yet. The default is an
+/// unnamed new preset with the built-in parameters.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PresetDraft {
     pub(crate) id: Option<Uuid>,
     pub(crate) name: String,
     pub(crate) params: SamplingParams,
+}
+
+impl From<SamplingPreset> for PresetDraft {
+    fn from(preset: SamplingPreset) -> Self {
+        Self {
+            id: Some(preset.id),
+            name: preset.name,
+            params: preset.params,
+        }
+    }
 }
 
 pub(super) enum EditorEvent {
@@ -73,25 +84,8 @@ pub struct SamplingEditor {
 impl EventEmitter<EditorEvent> for SamplingEditor {}
 
 impl SamplingEditor {
-    /// A form for `preset`, or for a new preset that starts unnamed with the built-in
-    /// parameters.
-    pub(super) fn new(
-        preset: Option<SamplingPreset>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let original = preset.map_or_else(
-            || PresetDraft {
-                id: None,
-                name: String::new(),
-                params: SamplingParams::default(),
-            },
-            |preset| PresetDraft {
-                id: Some(preset.id),
-                name: preset.name,
-                params: preset.params,
-            },
-        );
+    /// A form that starts as `original` and is unchanged until the user changes it.
+    pub(super) fn new(original: PresetDraft, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Preset name"));
         name.update(cx, |name, cx| {
             name.set_value(original.name.clone(), window, cx);
@@ -154,11 +148,12 @@ impl SamplingEditor {
         self.name.read(cx).focus_handle(cx)
     }
 
-    /// The name of the preset being edited, or that it is a new one.
+    /// The name the draft started with, or that it is a new preset when it started unnamed.
     pub(super) fn title(&self) -> &str {
-        match self.original.id {
-            Some(_) => &self.original.name,
-            None => NEW_PRESET_TITLE,
+        if self.original.name.is_empty() {
+            NEW_PRESET_TITLE
+        } else {
+            &self.original.name
         }
     }
 

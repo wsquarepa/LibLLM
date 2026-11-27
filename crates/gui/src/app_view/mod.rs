@@ -59,7 +59,7 @@ use crate::chat_view::{ChatMessage, ChatView, ChatViewEvent, ShownSession, visib
 use crate::composer_chips::{ChipEvent, ChipKind, Chosen, ComposerChips, RolePictures};
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane};
 use crate::launch::{Startup, Target};
-use crate::library::Library;
+use crate::library::{EditorStart, Library, PresetDraft};
 use crate::panes::{CHAT_MIN_WIDTH, SIDEBAR_MIN_WIDTH};
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
@@ -667,12 +667,15 @@ impl AppView {
             }
             ChipEvent::SamplingPreset(preset) => self.set_session_sampling(&id, preset, cx),
             ChipEvent::EditSamplingPreset(preset) => {
-                self.open_preset_editor(Some(preset), window, cx);
+                self.open_preset_editor(EditorStart::Stored(preset), window, cx);
             }
             ChipEvent::DuplicateSamplingPreset(preset) => {
-                self.duplicate_and_edit_preset(preset, window, cx);
+                self.edit_preset_copy(preset, window, cx);
             }
-            ChipEvent::NewSamplingPreset => self.open_preset_editor(None, window, cx),
+            ChipEvent::NewSamplingPreset => {
+                let blank = EditorStart::Unsaved(PresetDraft::default());
+                self.open_preset_editor(blank, window, cx);
+            }
         }
     }
 

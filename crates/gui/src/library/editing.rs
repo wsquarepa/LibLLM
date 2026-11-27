@@ -1,7 +1,6 @@
 //! The editor that opens in place inside the Library, and every way of leaving it. A draft that
 //! changed is only left through the unsaved-changes guard.
 
-use adamantine_core::sampling::SamplingPreset;
 use gpui::{
     App, AppContext as _, Context, Entity, Role, SharedString, Subscription, Window, div,
     prelude::*,
@@ -10,7 +9,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{IconName, Sizable as _, h_flex};
 use uuid::Uuid;
 
-use super::sampling_editor::{EditorEvent, SamplingEditor};
+use super::sampling_editor::{EditorEvent, PresetDraft, SamplingEditor};
 use super::{Kind, Library, LibraryEvent, PresetRequest, SaveDraft};
 use crate::confirm::{self, UnsavedChoice};
 use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
@@ -24,6 +23,13 @@ pub(crate) enum Leave {
     ToList,
     CloseLibrary,
     CloseWindow { quit: bool },
+}
+
+/// What an editor asked for from outside the Library starts on.
+pub(crate) enum EditorStart {
+    Stored(Uuid),
+    /// A draft that only a save stores.
+    Unsaved(PresetDraft),
 }
 
 pub(super) struct OpenEditor {
@@ -66,41 +72,40 @@ impl Library {
     }
 
     pub(super) fn new_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_editor(None, false, window, cx);
+        self.open_editor(PresetDraft::default(), false, window, cx);
     }
 
     pub(super) fn edit_preset(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(preset) = self.presets.get(id).cloned() {
-            self.open_editor(Some(preset), false, window, cx);
+            self.open_editor(preset.into(), false, window, cx);
         }
     }
 
-    /// Shows the Sampling presets and opens the editor of `preset`, or of a new preset, for a
-    /// user who asked for it from outside the Library. A preset that is not stored leaves the
-    /// list showing.
+    /// Shows the Sampling presets and opens an editor on `start`, for a user who asked for it
+    /// from outside the Library. A preset that is not stored leaves the list showing.
     pub(crate) fn edit_preset_from_outside(
         &mut self,
-        preset: Option<Uuid>,
+        start: EditorStart,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.switch_kind(Kind::SamplingPreset, window, cx);
-        let preset = match preset {
-            Some(id) => {
+        let draft = match start {
+            EditorStart::Stored(id) => {
                 let Some(preset) = self.presets.get(id).cloned() else {
                     return;
                 };
                 self.select_preset(id, cx);
-                Some(preset)
+                preset.into()
             }
-            None => None,
+            EditorStart::Unsaved(draft) => draft,
         };
-        self.open_editor(preset, true, window, cx);
+        self.open_editor(draft, true, window, cx);
     }
 
     fn open_editor(
         &mut self,
-        preset: Option<SamplingPreset>,
+        draft: PresetDraft,
         from_outside: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -109,7 +114,7 @@ impl Library {
             return;
         }
         self.presets.settle();
-        let form = cx.new(|cx| SamplingEditor::new(preset, window, cx));
+        let form = cx.new(|cx| SamplingEditor::new(draft, window, cx));
         let subscription = cx.subscribe_in(
             &form,
             window,

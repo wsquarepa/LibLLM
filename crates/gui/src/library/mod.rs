@@ -29,9 +29,9 @@ use gpui_component::{
 use uuid::Uuid;
 
 use self::detail::DetailText;
-pub(crate) use self::editing::Leave;
 use self::editing::OpenEditor;
 pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
+pub(crate) use self::editing::{EditorStart, Leave};
 pub use self::preset_detail::{
     PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
 };

@@ -9480,7 +9480,7 @@ async fn back_from_an_editor_opened_from_the_chip_shows_the_list(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn duplicating_from_the_chip_stores_a_copy_and_opens_its_editor(cx: &mut TestAppContext) {
+async fn duplicating_from_the_chip_stores_nothing_until_the_copy_is_saved(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, id, creative) = startup_with_preset();
     let (view, mut visual) = open_visual_app_with(cx, startup);
@@ -9491,13 +9491,24 @@ async fn duplicating_from_the_chip_stores_a_copy_and_opens_its_editor(cx: &mut T
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Sampling presets / Creative copy")
     );
+    assert_eq!(editor_name(&view, &visual), "Creative copy");
     assert_eq!(editor_value(&view, &visual, Parameter::Temperature), "1.3");
+    assert_eq!(stored_preset_names(), ["Creative", "Default"]);
     click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(back_in_the_chat(&view, &mut visual));
-    assert_eq!(
-        stored_preset_names(),
-        ["Creative", "Creative copy", "Default"]
-    );
+    assert_eq!(stored_preset_names(), ["Creative", "Default"]);
+
+    from_sampling_menu(&mut visual, format!("sampling-duplicate-{creative}"));
+    click(&mut visual, EDITOR_SAVE_SELECTOR);
+
+    assert!(back_in_the_chat(&view, &mut visual));
+    let stored = sampling_presets::list(&stored_database()).expect("presets are listed");
+    let copy = stored
+        .iter()
+        .find(|preset| preset.name == "Creative copy")
+        .expect("the copy is stored");
+    assert_eq!(copy.params, stored_preset(creative).params);
+    assert_eq!(stored.len(), 3);
     assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
 }
 
@@ -9550,6 +9561,7 @@ async fn the_sampling_menu_edits_duplicates_and_creates_by_keyboard(cx: &mut Tes
         press(&mut visual, "escape");
         assert!(back_in_the_chat(&view, &mut visual), "{keystrokes}");
     }
+    assert_eq!(stored_preset_names(), ["Creative", "Default"]);
     assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
 }
 

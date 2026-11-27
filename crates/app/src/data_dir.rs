@@ -267,7 +267,7 @@ pub fn set_up_passkey(
     require_state(path, DataDirState::FirstRun)?;
     let (database, keys) =
         create_encrypted(path, passkey).inspect_err(|_| discard_partial_setup(path))?;
-    finish_preset_migration(path)?;
+    finish_preset_migration(path);
     Ok((database, keys))
 }
 
@@ -294,7 +294,7 @@ pub fn open_plaintext(path: &Path) -> Result<Database, DataDirError> {
 pub fn set_up_plaintext(path: &Path) -> Result<Database, DataDirError> {
     require_state(path, DataDirState::FirstRun)?;
     let database = migrate_database(path, None).inspect_err(|_| discard_partial_setup(path))?;
-    finish_preset_migration(path)?;
+    finish_preset_migration(path);
     Ok(database)
 }
 
@@ -314,7 +314,7 @@ pub fn open_database(path: &Path, key: Option<&DerivedKey>) -> Result<Database, 
     {
         match Database::open_current(&db_path, key) {
             Ok(database) => {
-                finish_preset_migration(path)?;
+                finish_preset_migration(path);
                 return Ok(database);
             }
             Err(DbError::SchemaOutdated { .. }) => {}
@@ -322,7 +322,7 @@ pub fn open_database(path: &Path, key: Option<&DerivedKey>) -> Result<Database, 
         }
     }
     let database = migrate_database(path, key)?;
-    finish_preset_migration(path)?;
+    finish_preset_migration(path);
     Ok(database)
 }
 
@@ -350,20 +350,12 @@ fn database_open_error(path: &Path, key: Option<&DerivedKey>, source: DbError) -
 /// Drops the imported `[sampling]` section from `config.toml`. The database has already committed
 /// by now, so a file that cannot be read, parsed or replaced is logged and left for the next open
 /// to retry. Settings loading reports an unreadable file on its own.
-fn finish_preset_migration(path: &Path) -> Result<(), ConfigError> {
+fn finish_preset_migration(path: &Path) {
     let rewritten = adamantine_config::rewrite_config(&path.join("config.toml"), |document| {
         document.remove("sampling").is_some()
     });
-    match rewritten {
-        Err(
-            error @ (ConfigError::Read { .. }
-            | ConfigError::RewriteParse { .. }
-            | ConfigError::Write { .. }),
-        ) => {
-            tracing::warn!(error = %error, "preset_migration.config_rewrite_failed");
-            Ok(())
-        }
-        result => result,
+    if let Err(error) = rewritten {
+        tracing::warn!(error = %error, "preset_migration.config_rewrite_failed");
     }
 }
 

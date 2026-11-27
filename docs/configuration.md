@@ -272,7 +272,7 @@ inspector_collapsed = false
 remember_device = false   # true while this directory has a remembered device
 ```
 
-The desktop app sets `remember_device` to `true` after "Remember on this device" stores the key set in the system credential store, and back to `false` when you forget the device. The credential store is only consulted while it is `true`; with `false` neither `adamantine` nor `admc` touches it. Do not set it by hand: with no entry in the store, a `true` value shows "Remembered device not used: no remembered entry found".
+The desktop app sets `remember_device` to `true` after "Remember on this device" stores the key set in the system credential store, and back to `false` when you forget the device. If the store cannot be reached while forgetting, the setting is still turned off, and the app says that the entry may remain in the store under the service `dev.wsquarepa.Adamantine`, where you can remove it. The credential store is only consulted while it is `true`; with `false` neither `adamantine` nor `admc` touches it. Do not set it by hand: with no entry in the store, a `true` value shows "Remembered device not used: no remembered entry found".
 
 ## Macros
 

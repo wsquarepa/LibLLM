@@ -3122,9 +3122,9 @@ async fn an_unavailable_credential_store_is_reported_and_typing_still_works(
     assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
     assert_report_text(
         &feedback,
-        "Could not forget this device",
+        "Could not remove the stored key",
         &[
-            "entry is still in the credential store",
+            "may remain in the system credential store",
             "no Secret Service",
         ],
     );
@@ -3331,6 +3331,105 @@ async fn a_device_that_cannot_be_recorded_is_removed_from_the_store_again(cx: &m
         &feedback,
         "Could not remember this device",
         &["keys were removed from the credential store", "config.toml"],
+    );
+}
+
+fn unavailable_store() -> Arc<InMemoryCredentialStore> {
+    Arc::new(InMemoryCredentialStore::unavailable("no Secret Service"))
+}
+
+#[gpui::test]
+async fn forgetting_with_an_unavailable_store_turns_remembering_off_and_says_the_entry_may_remain(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let store = unavailable_store();
+    let startup = encrypted_dir_startup();
+    adamantine_config::save(&remembering_config()).expect("config is saved");
+    let (window, view, mut visual) = open_with_config(cx, saved_config(), startup, &store, None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+
+    click(&mut visual, FORGET_DEVICE_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, FEEDBACK_DETAILS_SELECTOR).is_some()
+    });
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+
+    assert!(!saved_config().unlock.remember_device);
+    assert_eq!(rendered(&mut visual, FORGET_DEVICE_SELECTOR), None);
+    assert_toast_text(&feedback, "Could not remove the stored key");
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
+    assert_report_text(
+        &feedback,
+        "Could not remove the stored key",
+        &[
+            "no longer remembered",
+            "may remain in the system credential store",
+            "remove it there",
+            remembered_device::SERVICE,
+            "no Secret Service",
+        ],
+    );
+    close_app(window, view, visual, cx);
+
+    let (_window, view, mut visual) = relaunch_with_store(cx, &store);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    assert_eq!(unlock_error(&view, &visual), None);
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    assert_eq!(
+        rendered(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR),
+        None,
+        "the notice does not come back"
+    );
+}
+
+#[gpui::test]
+async fn forgetting_with_an_unavailable_store_keeps_remembering_when_the_setting_cannot_be_written(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let store = unavailable_store();
+    let (_window, view, mut visual) = open_with_config(
+        cx,
+        remembering_config(),
+        encrypted_dir_startup(),
+        &store,
+        None,
+    );
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    open_settings_at(&mut visual, Section::DataSecurity);
+    corrupt_config();
+
+    click(&mut visual, FORGET_DEVICE_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, FEEDBACK_DETAILS_SELECTOR).is_some()
+    });
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+
+    assert!(
+        rendered(&mut visual, FORGET_DEVICE_SELECTOR).is_some(),
+        "the device is still remembered"
+    );
+    assert_toast_text(&feedback, "Could not forget this device");
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_report_text(
+        &feedback,
+        "Could not forget this device",
+        &[
+            "entry is still in the credential store",
+            "no Secret Service",
+            "setting was not updated",
+            "config.toml",
+        ],
     );
 }
 

@@ -1,12 +1,14 @@
+use std::fmt::Display;
 use std::path::Path;
 use std::sync::Arc;
 
-use adamantine_app::remembered_device::{self, CredentialStore};
+use adamantine_app::remembered_device::{self, CredentialStore, RememberedDeviceError};
 use adamantine_app::unlock::KeySet;
+use adamantine_config::ConfigError;
 use gpui::{App, Context, Global, Window};
 
 use super::{AppView, feedback};
-use crate::tokio_bridge;
+use crate::tokio_bridge::{self, TokioBridgeError};
 
 /// The credential store that holds the remembered device. A GPUI global for the same reasons as
 /// the askpass program; `main` installs the operating system's, tests an in-memory one.
@@ -31,7 +33,7 @@ pub(super) enum Remembering {
     NotAsked,
     /// The keys are in the credential store; the opt-in still has to be recorded.
     Stored,
-    Failed(remembered_device::RememberedDeviceError),
+    Failed(RememberedDeviceError),
 }
 
 /// Stores `keys` in `store` when the user asked for it (`store` is then `Some`).
@@ -54,6 +56,53 @@ pub(super) const NO_STORE: &str =
 
 const FORGOTTEN_WITHOUT_STORE: &str = "This device is no longer remembered. This app has no \
     credential store, so an entry saved earlier could not be deleted.";
+
+const COULD_NOT_FORGET: &str = "Could not forget this device";
+const KEY_NOT_REMOVED: &str = "Could not remove the stored key";
+
+/// The failure toast about forgetting this device: its title and the report behind "Details".
+#[derive(Debug)]
+struct ForgetProblem {
+    title: &'static str,
+    report: String,
+}
+
+impl ForgetProblem {
+    fn could_not_forget(report: String) -> Self {
+        Self {
+            title: COULD_NOT_FORGET,
+            report,
+        }
+    }
+}
+
+fn still_stored_report(reason: impl Display) -> String {
+    format!("Could not forget this device, its entry is still in the credential store. {reason}")
+}
+
+/// How forgetting went when the credential store could not be reached to delete the entry.
+/// `recorded` is whether the device was still switched off in `config.toml`.
+fn unreachable_store_problem(message: String, recorded: Result<(), ConfigError>) -> ForgetProblem {
+    match recorded {
+        Ok(()) => ForgetProblem {
+            title: KEY_NOT_REMOVED,
+            report: format!(
+                "This device is no longer remembered, so the passkey is needed to unlock next \
+                 time. The stored key could not be removed and may remain in the system \
+                 credential store, under the service {}. You can remove it there. The system \
+                 credential store is unavailable: {message}",
+                remembered_device::SERVICE
+            ),
+        },
+        Err(error) => {
+            let unavailable = RememberedDeviceError::Unavailable { message };
+            ForgetProblem::could_not_forget(format!(
+                "{} The setting was not updated either. {error}",
+                still_stored_report(unavailable)
+            ))
+        }
+    }
+}
 
 /// The notice after remembered keys were stored but could not be switched on: whether they were
 /// taken out of the credential store again, and why switching on failed.
@@ -110,8 +159,9 @@ impl AppView {
         .detach();
     }
 
-    /// Deletes the remembered device's entry for this directory and says so. Without a
-    /// credential store there is nothing to delete from, so this only turns the setting off.
+    /// Deletes the remembered device's entry for this directory, turns the setting off and says
+    /// so. Without a credential store, or with one that is unavailable, the setting is still
+    /// turned off so the store is no longer consulted.
     pub(super) fn forget_this_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.data_dir().map(Path::to_path_buf) else {
             feedback::failure("Nothing to forget", NO_STORE, window, cx);
@@ -125,21 +175,15 @@ impl AppView {
             remembered_device::forget(store.as_ref(), &path)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = match work.await {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) => Err(error.to_string()),
-                Err(error) => Err(error.to_string()),
-            };
+            let deleted = work.await;
             this.update_in(cx, |view, window, cx| {
-                match view.finish_forgetting(outcome) {
+                match view.finish_forgetting(deleted) {
                     Ok(()) => feedback::success(
                         "This device is forgotten. The passkey is needed to unlock next time.",
                         window,
                         cx,
                     ),
-                    Err(report) => {
-                        feedback::failure("Could not forget this device", report, window, cx)
-                    }
+                    Err(problem) => feedback::failure(problem.title, problem.report, window, cx),
                 }
                 view.publish_security(cx);
             })
@@ -153,13 +197,10 @@ impl AppView {
             feedback::failure("Nothing to forget", NO_STORE, window, cx);
             return;
         }
-        match remembered_device::set_enabled(false) {
-            Ok(()) => {
-                self.remember_device = false;
-                feedback::success(FORGOTTEN_WITHOUT_STORE, window, cx);
-            }
+        match self.stop_remembering() {
+            Ok(()) => feedback::success(FORGOTTEN_WITHOUT_STORE, window, cx),
             Err(error) => feedback::failure(
-                "Could not forget this device",
+                COULD_NOT_FORGET,
                 format!("The setting could not be updated. {error}"),
                 window,
                 cx,
@@ -168,23 +209,33 @@ impl AppView {
         self.publish_security(cx);
     }
 
-    /// Turns the remembered device off once its entry is deleted, so the credential store is no
-    /// longer consulted, and says how it went.
-    fn finish_forgetting(&mut self, deleted: Result<(), String>) -> Result<(), String> {
-        if let Err(reason) = deleted {
-            return Err(format!(
-                "Could not forget this device, its entry is still in the credential store. {reason}"
-            ));
-        }
-        match remembered_device::set_enabled(false) {
-            Ok(()) => {
-                self.remember_device = false;
-                Ok(())
+    /// Turns the remembered device off, so the credential store is no longer consulted. On an
+    /// error neither the file nor the app changes.
+    fn stop_remembering(&mut self) -> Result<(), ConfigError> {
+        remembered_device::set_enabled(false)?;
+        self.remember_device = false;
+        Ok(())
+    }
+
+    /// Turns the remembered device off once its entry is deleted, or cannot be because the
+    /// store is unavailable. After any other failure the device stays remembered.
+    fn finish_forgetting(
+        &mut self,
+        deleted: Result<Result<(), RememberedDeviceError>, TokioBridgeError>,
+    ) -> Result<(), ForgetProblem> {
+        match deleted {
+            Ok(Ok(())) => self.stop_remembering().map_err(|error| {
+                ForgetProblem::could_not_forget(format!(
+                    "The entry was removed from the credential store but the setting was not \
+                     updated, so the passkey is still needed to unlock. {error}"
+                ))
+            }),
+            Ok(Err(RememberedDeviceError::Unavailable { message })) => {
+                let recorded = self.stop_remembering();
+                Err(unreachable_store_problem(message, recorded))
             }
-            Err(error) => Err(format!(
-                "The entry was removed from the credential store but the setting was not updated, \
-                 so the passkey is still needed to unlock. {error}"
-            )),
+            Ok(Err(error)) => Err(ForgetProblem::could_not_forget(still_stored_report(error))),
+            Err(error) => Err(ForgetProblem::could_not_forget(still_stored_report(error))),
         }
     }
 }

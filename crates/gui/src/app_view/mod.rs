@@ -7,6 +7,7 @@ mod library;
 mod palette;
 mod passkey_change;
 mod remembered_device;
+mod sampling_presets;
 mod settings;
 mod unlock;
 mod updates;
@@ -173,6 +174,12 @@ fn pictures_by_slug<'a>(
             Some((slug.to_owned(), image))
         })
         .collect()
+}
+
+/// A new character or persona for the open session, by slug, or none.
+enum RoleChange {
+    Character(Option<String>),
+    Persona(Option<String>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -524,6 +531,11 @@ impl AppView {
                     chat.open_chip_menu(ChipKind::Persona, window, cx);
                 });
             }
+            Some(Action::SamplingPreset) => {
+                self.chat.update(cx, |chat, cx| {
+                    chat.open_chip_menu(ChipKind::Sampling, window, cx);
+                });
+            }
             Some(Action::Library) => self.open_library(window, cx),
             Some(Action::Config) => {
                 self.open_settings(Section::General, ReturnFocus::Current, window, cx);
@@ -682,11 +694,23 @@ impl AppView {
         }
     }
 
-    /// Stores the character or persona the user picked for the open session and shows the result.
+    /// Stores what the user picked for the open session and shows the result.
     fn chip_event(&mut self, event: ChipEvent, cx: &mut Context<Self>) {
         let Some(id) = self.open_session_id().map(str::to_owned) else {
             return;
         };
+        match event {
+            ChipEvent::Character(character) => {
+                self.set_session_role(&id, &RoleChange::Character(character), cx);
+            }
+            ChipEvent::Persona(persona) => {
+                self.set_session_role(&id, &RoleChange::Persona(persona), cx);
+            }
+            ChipEvent::SamplingPreset(preset) => self.set_session_sampling(&id, preset, cx),
+        }
+    }
+
+    fn set_session_role(&mut self, id: &str, change: &RoleChange, cx: &mut Context<Self>) {
         let saved = match adamantine_config::load() {
             Ok(saved) => saved,
             Err(error) => {
@@ -697,13 +721,13 @@ impl AppView {
         let Some(db) = self.session.database.as_mut() else {
             return;
         };
-        let stored = match &event {
-            ChipEvent::Character(slug) => characters::context_preset(db, &saved)
+        let stored = match change {
+            RoleChange::Character(slug) => characters::context_preset(db, &saved)
                 .map_err(SessionStoreError::from)
                 .and_then(|template| {
-                    characters::set_session_character(db, &id, slug.as_deref(), &template)
+                    characters::set_session_character(db, id, slug.as_deref(), &template)
                 }),
-            ChipEvent::Persona(slug) => characters::set_session_persona(db, &id, slug.as_deref()),
+            RoleChange::Persona(slug) => characters::set_session_persona(db, id, slug.as_deref()),
         };
         match stored {
             Ok(()) => self.refresh_open_session(cx),
@@ -795,6 +819,7 @@ impl AppView {
         self.show_in_sidebar(sessions, cx);
         self.chat.update(cx, |chat, cx| chat.show(shown, cx));
         self.publish_roles(cx);
+        self.publish_sampling_chip(cx);
     }
 
     /// Lists `sessions` in the sidebar with their characters' current pictures.

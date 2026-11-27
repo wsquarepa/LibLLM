@@ -60,6 +60,12 @@ pub const COMMANDS: &[CommandInfo] = &[
         description: "Manage user personas",
     },
     CommandInfo {
+        name: "/preset",
+        aliases: &[],
+        args: "",
+        description: "Select a sampling preset",
+    },
+    CommandInfo {
         name: "/library",
         aliases: &[],
         args: "",

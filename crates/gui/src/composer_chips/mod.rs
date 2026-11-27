@@ -1,9 +1,10 @@
 //! The composer footer's chips: the per-session switches.
 //!
-//! Each chip shows the current choice and opens a filterable menu of portraits and names. The
-//! view owns what it displays and reports the user's pick as a [`ChipEvent`].
+//! Each chip shows the current choice and opens a filterable menu of the choices. The view owns what it displays and reports the user's pick as a [`ChipEvent`].
 //! [`AppView`](crate::app_view::AppView) stores the change and calls [`ComposerChips::show`]
 //! with what is now on record, so a refused change snaps back.
+
+mod sampling;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,11 +22,14 @@ use gpui_component::popover::Popover;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
+use uuid::Uuid;
 
+pub use self::sampling::{SamplingChoices, sampling_option_selector};
 use crate::portrait::portrait;
 
 pub const CHARACTER_CHIP_SELECTOR: &str = "character-chip";
 pub const PERSONA_CHIP_SELECTOR: &str = "persona-chip";
+pub const SAMPLING_CHIP_SELECTOR: &str = "sampling-chip";
 /// Names the label of the checked row of the open menu.
 pub const CHECKED_CHOICE_SELECTOR: &str = "chip-menu-checked-choice";
 
@@ -33,6 +37,7 @@ const NO_CHOICE: &str = "None";
 const CHOOSE_CHARACTER_FIRST: &str = "Choose a character first";
 const NO_OPEN_CHAT: &str = "No chat is open";
 const CHOICES_UNLISTED: &str = "The characters and personas cannot be listed";
+const PRESETS_UNLISTED: &str = "The sampling presets cannot be listed";
 const MENU_WIDTH: Pixels = px(280.);
 const MENU_LIST_MAX_HEIGHT: Pixels = px(320.);
 const MENU_PORTRAIT_WIDTH: Pixels = px(24.);
@@ -58,15 +63,18 @@ pub fn chip_chevron_selector(kind: ChipKind, open: bool) -> String {
 pub enum ChipKind {
     Character,
     Persona,
+    Sampling,
 }
 
 impl ChipKind {
-    const ALL: [ChipKind; 2] = [ChipKind::Character, ChipKind::Persona];
+    /// The chips left to right, which is also their Tab order.
+    const ALL: [ChipKind; 3] = [ChipKind::Character, ChipKind::Persona, ChipKind::Sampling];
 
     fn title(self) -> &'static str {
         match self {
             Self::Character => "Character",
             Self::Persona => "Persona",
+            Self::Sampling => "Sampling preset",
         }
     }
 
@@ -74,6 +82,7 @@ impl ChipKind {
         match self {
             Self::Character => CHARACTER_CHIP_SELECTOR,
             Self::Persona => PERSONA_CHIP_SELECTOR,
+            Self::Sampling => SAMPLING_CHIP_SELECTOR,
         }
     }
 
@@ -81,6 +90,7 @@ impl ChipKind {
         match self {
             Self::Character => "No character",
             Self::Persona => "No persona",
+            Self::Sampling => "No sampling preset",
         }
     }
 
@@ -88,9 +98,19 @@ impl ChipKind {
         match self {
             Self::Character => "Filter characters",
             Self::Persona => "Filter personas",
+            Self::Sampling => "Filter sampling presets",
         }
     }
+}
 
+/// A character or a persona, which a session takes by slug or goes without.
+#[derive(Clone, Copy)]
+enum RoleKind {
+    Character,
+    Persona,
+}
+
+impl RoleKind {
     fn option_selector(self, slug: Option<&str>) -> String {
         match self {
             Self::Character => character_option_selector(slug),
@@ -106,11 +126,22 @@ impl ChipKind {
     }
 }
 
-/// What the user picked. `None` means no character or no persona.
+impl ChipKind {
+    fn role(self) -> Option<RoleKind> {
+        match self {
+            Self::Character => Some(RoleKind::Character),
+            Self::Persona => Some(RoleKind::Persona),
+            Self::Sampling => None,
+        }
+    }
+}
+
+/// What the user picked. For a character or persona, `None` means going without one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChipEvent {
     Character(Option<String>),
     Persona(Option<String>),
+    SamplingPreset(Uuid),
 }
 
 /// The character and persona on record for the open session.
@@ -127,10 +158,10 @@ impl Chosen {
         self.group || self.character.is_some()
     }
 
-    fn slug(&self, kind: ChipKind) -> Option<&str> {
+    fn slug(&self, kind: RoleKind) -> Option<&str> {
         match kind {
-            ChipKind::Character => self.character.as_deref(),
-            ChipKind::Persona => self.persona.as_deref(),
+            RoleKind::Character => self.character.as_deref(),
+            RoleKind::Persona => self.persona.as_deref(),
         }
     }
 }
@@ -160,13 +191,16 @@ struct OpenMenu {
 pub struct ComposerChips {
     character_focus: FocusHandle,
     persona_focus: FocusHandle,
+    sampling_focus: FocusHandle,
     characters: Vec<CharacterEntry>,
     personas: Vec<PersonaEntry>,
     pictures: RolePictures,
     /// `None` while no session is open, which leaves the chips disabled.
     chosen: Option<Chosen>,
-    /// Set when the choices could not be listed, which leaves the chips disabled.
+    /// Set when the characters and personas could not be listed, which disables their chips.
     unavailable: bool,
+    /// `None` when the presets could not be listed, which disables the Sampling preset chip.
+    sampling: Option<SamplingChoices>,
     error: Option<SharedString>,
     menu: Option<OpenMenu>,
 }
@@ -178,11 +212,13 @@ impl ComposerChips {
         Self {
             character_focus: cx.focus_handle(),
             persona_focus: cx.focus_handle(),
+            sampling_focus: cx.focus_handle(),
             characters: Vec::new(),
             personas: Vec::new(),
             pictures: RolePictures::default(),
             chosen: None,
             unavailable: false,
+            sampling: Some(SamplingChoices::default()),
             error: None,
             menu: None,
         }
@@ -206,10 +242,19 @@ impl ComposerChips {
     }
 
     pub fn picture(&self, kind: ChipKind, slug: &str) -> Option<&Arc<Image>> {
+        self.role_picture(kind.role()?, slug)
+    }
+
+    fn role_picture(&self, kind: RoleKind, slug: &str) -> Option<&Arc<Image>> {
         match kind {
-            ChipKind::Character => self.pictures.characters.get(slug),
-            ChipKind::Persona => self.pictures.personas.get(slug),
+            RoleKind::Character => self.pictures.characters.get(slug),
+            RoleKind::Persona => self.pictures.personas.get(slug),
         }
+    }
+
+    /// The sampling presets on offer, or `None` when they could not be listed.
+    pub fn sampling(&self) -> Option<&SamplingChoices> {
+        self.sampling.as_ref()
     }
 
     /// The character and persona shown as chosen, or `None` when no session is open.
@@ -227,14 +272,41 @@ impl ComposerChips {
         if self.needs_character(kind) {
             return CHOOSE_CHARACTER_FIRST.into();
         }
-        match self.chosen.as_ref().and_then(|chosen| chosen.slug(kind)) {
+        let Some(role) = kind.role() else {
+            return self
+                .sampling
+                .as_ref()
+                .and_then(SamplingChoices::active_preset)
+                .map_or_else(
+                    || kind.nothing_chosen().into(),
+                    |preset| preset.name.clone().into(),
+                );
+        };
+        match self.chosen.as_ref().and_then(|chosen| chosen.slug(role)) {
             None => kind.nothing_chosen().into(),
             Some(slug) => self
-                .choices(kind)
+                .choices(role)
                 .into_iter()
                 .find(|choice| choice.slug.as_deref() == Some(slug))
                 .map_or_else(|| slug.to_owned().into(), |choice| choice.label),
         }
+    }
+
+    /// Replaces the sampling presets on offer, or shows why they could not be listed.
+    pub fn show_sampling(
+        &mut self,
+        listed: Result<SamplingChoices, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match listed {
+            Ok(choices) => self.sampling = Some(choices),
+            Err(message) => {
+                self.sampling = None;
+                self.error = Some(message.into());
+            }
+        }
+        self.close_disabled_menu();
+        cx.notify();
     }
 
     /// Replaces the choices on offer and what is chosen for the open session.
@@ -349,6 +421,7 @@ impl ComposerChips {
         match kind {
             ChipKind::Character => &self.character_focus,
             ChipKind::Persona => &self.persona_focus,
+            ChipKind::Sampling => &self.sampling_focus,
         }
     }
 
@@ -364,6 +437,8 @@ impl ComposerChips {
     fn disabled_reason(&self, kind: ChipKind) -> Option<&'static str> {
         if self.chosen.is_none() {
             Some(NO_OPEN_CHAT)
+        } else if kind == ChipKind::Sampling {
+            self.sampling.is_none().then_some(PRESETS_UNLISTED)
         } else if self.unavailable {
             Some(CHOICES_UNLISTED)
         } else if self.needs_character(kind) {
@@ -374,7 +449,7 @@ impl ComposerChips {
     }
 
     /// "None" first, then one choice per stored character or persona.
-    fn choices(&self, kind: ChipKind) -> Vec<Choice> {
+    fn choices(&self, kind: RoleKind) -> Vec<Choice> {
         let none = Choice {
             slug: None,
             label: NO_CHOICE.into(),
@@ -384,16 +459,16 @@ impl ComposerChips {
         let stored = |slug: &str, name: &str, problem: Option<&str>| Choice {
             slug: Some(slug.to_owned()),
             label: name.to_owned().into(),
-            picture: self.picture(kind, slug).cloned(),
+            picture: self.role_picture(kind, slug).cloned(),
             problem: problem.map(|problem| problem.to_owned().into()),
         };
         let entries: Vec<Choice> = match kind {
-            ChipKind::Character => self
+            RoleKind::Character => self
                 .characters
                 .iter()
                 .map(|e| stored(&e.slug, &e.name, e.problem.as_deref()))
                 .collect(),
-            ChipKind::Persona => self
+            RoleKind::Persona => self
                 .personas
                 .iter()
                 .map(|e| stored(&e.slug, &e.name, e.problem.as_deref()))
@@ -402,16 +477,43 @@ impl ComposerChips {
         std::iter::once(none).chain(entries).collect()
     }
 
+    /// The event that picking row `row` of the unfiltered menu reports, if the row can be
+    /// picked.
+    fn picked(&self, kind: ChipKind, row: usize) -> Option<ChipEvent> {
+        match kind.role() {
+            Some(role) => {
+                let choice = self.choices(role).into_iter().nth(row)?;
+                choice.problem.is_none().then(|| role.event(choice.slug))
+            }
+            None => {
+                let preset = self.sampling.as_ref()?.presets.get(row)?;
+                Some(ChipEvent::SamplingPreset(preset.id))
+            }
+        }
+    }
+
     /// Reports the choice in row `row` of the unfiltered menu and closes the menu.
     fn choose(&mut self, kind: ChipKind, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(choice) = self.choices(kind).into_iter().nth(row) else {
+        let Some(event) = self.picked(kind, row) else {
             return;
         };
-        if choice.problem.is_some() {
-            return;
-        }
         self.close_menu(window, cx);
-        cx.emit(kind.event(choice.slug));
+        cx.emit(event);
+    }
+
+    fn menu_rows(&self, kind: ChipKind) -> MenuRows {
+        match kind.role() {
+            Some(role) => MenuRows::Role {
+                kind: role,
+                choices: self.choices(role),
+                selected: self
+                    .chosen
+                    .as_ref()
+                    .and_then(|chosen| chosen.slug(role))
+                    .map(str::to_owned),
+            },
+            None => MenuRows::Sampling(self.sampling.clone().unwrap_or_default()),
+        }
     }
 
     fn chip(&self, kind: ChipKind, cx: &mut Context<Self>) -> AnyElement {
@@ -419,11 +521,10 @@ impl ComposerChips {
         let open = menu.is_some();
         let disabled = self.disabled_reason(kind).is_some();
         let label = self.label(kind);
-        let chosen = self
-            .chosen
-            .as_ref()
-            .and_then(|chosen| chosen.slug(kind))
-            .filter(|_| !self.needs_character(kind));
+        let portrayed = kind.role().and_then(|role| {
+            let slug = self.chosen.as_ref()?.slug(role)?;
+            (!self.needs_character(kind)).then_some((role, slug))
+        });
         let chevron = if open {
             IconName::ChevronUp
         } else {
@@ -436,10 +537,10 @@ impl ComposerChips {
             .accessibility_label(format!("{}: {label}", kind.title()))
             .aria_expanded(open)
             .disabled(disabled)
-            .when_some(chosen, |button, slug| {
+            .when_some(portrayed, |button, (role, slug)| {
                 button.child(portrait(
                     &label,
-                    self.picture(kind, slug).cloned(),
+                    self.role_picture(role, slug).cloned(),
                     CHIP_PORTRAIT_WIDTH,
                 ))
             })
@@ -474,18 +575,11 @@ impl ComposerChips {
             return chip.child(popover).into_any_element();
         };
         let list = menu.list.clone();
-        let choices = self.choices(kind);
-        let selected = self
-            .chosen
-            .as_ref()
-            .and_then(|chosen| chosen.slug(kind))
-            .map(str::to_owned);
+        let rows = self.menu_rows(kind);
         chip.child(
             popover
                 .track_focus(&list.focus_handle(cx))
-                .content(move |_, _, _| {
-                    menu_content(kind, &list, &choices, selected.as_deref(), this.clone())
-                }),
+                .content(move |_, _, _| menu_content(kind, &list, rows.items(), this.clone())),
         )
         .into_any_element()
     }
@@ -499,16 +593,42 @@ fn new_list(window: &mut Window, cx: &mut App) -> Entity<CommandState> {
     list
 }
 
+/// What an open menu lists, kept as plain data because the popover builds the menu's entries
+/// on every render.
+enum MenuRows {
+    Role {
+        kind: RoleKind,
+        choices: Vec<Choice>,
+        selected: Option<String>,
+    },
+    Sampling(SamplingChoices),
+}
+
+impl MenuRows {
+    fn items(&self) -> Vec<CommandItem> {
+        match self {
+            Self::Role {
+                kind,
+                choices,
+                selected,
+            } => choices
+                .iter()
+                .map(|choice| {
+                    let checked = choice.slug == *selected;
+                    role_item(*kind, choice.clone(), checked)
+                })
+                .collect(),
+            Self::Sampling(choices) => sampling::items(choices),
+        }
+    }
+}
+
 fn menu_content(
     kind: ChipKind,
     list: &Entity<CommandState>,
-    choices: &[Choice],
-    selected: Option<&str>,
+    items: Vec<CommandItem>,
     chips: WeakEntity<ComposerChips>,
 ) -> impl IntoElement + use<> {
-    let items = choices
-        .iter()
-        .map(|choice| menu_item(kind, choice.clone(), choice.slug.as_deref() == selected));
     let confirmed = chips.clone();
     div()
         .w(MENU_WIDTH)
@@ -533,7 +653,7 @@ fn menu_content(
         )
 }
 
-fn menu_item(kind: ChipKind, choice: Choice, checked: bool) -> CommandItem {
+fn role_item(kind: RoleKind, choice: Choice, checked: bool) -> CommandItem {
     CommandItem::new()
         .label(choice.label.clone())
         .checked(checked)

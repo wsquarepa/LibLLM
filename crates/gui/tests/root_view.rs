@@ -32,7 +32,7 @@ use adamantine_core::preset::{
     builtin_instruct_presets,
 };
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
-use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
+use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
     AppView, BackendState, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
@@ -53,8 +53,8 @@ use adamantine_gui::chat_view::{
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, ChipKind, Chosen, ComposerChips,
-    PERSONA_CHIP_SELECTOR, character_option_selector, chip_chevron_selector,
-    persona_option_selector,
+    PERSONA_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, character_option_selector,
+    chip_chevron_selector, persona_option_selector, sampling_option_selector,
 };
 use adamantine_gui::inspector::SamplingField;
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
@@ -107,6 +107,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
+use uuid::Uuid;
 use wiremock::matchers::{body_partial_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 use zeroize::Zeroizing;
@@ -8639,4 +8640,159 @@ async fn library_details_of_another_card_start_at_the_top(cx: &mut TestAppContex
         rendered(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR).map(|button| button.top()),
         Some(top)
     );
+}
+
+/// Stores a sampling preset with the built-in parameters and this temperature.
+fn store_preset(db: &Database, name: &str, temperature: f64) -> Uuid {
+    let params = SamplingParams {
+        temperature,
+        ..SamplingParams::default()
+    };
+    sampling_presets::create(db, name, &params).expect("the preset is stored")
+}
+
+/// A plaintext start-up with one stored session and a preset "Creative" at temperature 1.3.
+fn startup_with_preset() -> (Startup, String, Uuid) {
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir).expect("plaintext database is created");
+    let creative = store_preset(&db, "Creative", 1.3);
+    let session = adamantine_core::session::Session::default();
+    let id = adamantine_core::session::generate_session_id();
+    db.insert_session(&id, &session).expect("session is stored");
+    sessions_store::rename_session(&db, &id, CHAT_NAME).expect("session is renamed");
+    drop(db);
+    (launch::acquire(&Target::explicit(&dir)), id, creative)
+}
+
+fn stored_database() -> Database {
+    Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens")
+}
+
+fn linked_preset(session_id: &str) -> Uuid {
+    sampling_presets::for_session(&stored_database(), session_id)
+        .expect("the session has a preset")
+        .id
+}
+
+fn completion_temperatures(runtime: &Runtime, server: &MockServer) -> Vec<f64> {
+    runtime
+        .block_on(server.received_requests())
+        .expect("requests are recorded")
+        .iter()
+        .filter(|request| request.url.path() == "/v1/completions")
+        .map(|request| {
+            let body: serde_json::Value =
+                serde_json::from_slice(&request.body).expect("the request body is JSON");
+            body["temperature"]
+                .as_f64()
+                .expect("the temperature is a number")
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn choosing_a_sampling_preset_relinks_the_session_from_the_next_request(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, id, creative) = startup_with_preset();
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    send_message(&view, &mut visual, "first");
+
+    submit(&mut visual, "/preset");
+    click(&mut visual, sampling_option(creative));
+
+    assert_eq!(linked_preset(&id), creative);
+    send_message(&view, &mut visual, "second");
+    assert_eq!(completion_temperatures(&runtime, &server), [0.8, 1.3]);
+}
+
+fn sampling_option(id: Uuid) -> &'static str {
+    leak(sampling_option_selector(id))
+}
+
+#[gpui::test]
+async fn the_sampling_chip_shows_the_sessions_preset_and_checks_only_its_row(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    assert_eq!(chip_label(&view, &visual, ChipKind::Sampling), "Default");
+
+    for active in [DEFAULT_SAMPLING_PRESET_ID, creative] {
+        click(&mut visual, SAMPLING_CHIP_SELECTOR);
+        assert_eq!(open_menu(&view, &visual), Some(ChipKind::Sampling));
+        assert!(chevron_rendered(&mut visual, ChipKind::Sampling, true));
+        let checked = rendered(&mut visual, CHECKED_CHOICE_SELECTOR).expect("a row is checked");
+        for option in [DEFAULT_SAMPLING_PRESET_ID, creative] {
+            let row = rendered(&mut visual, sampling_option(option)).expect("the row renders");
+            assert_eq!(
+                row.contains(&checked.center()),
+                option == active,
+                "{option} while {active} is active"
+            );
+        }
+        click(&mut visual, sampling_option(creative));
+        assert_eq!(open_menu(&view, &visual), None);
+    }
+
+    assert_eq!(chip_label(&view, &visual, ChipKind::Sampling), "Creative");
+}
+
+#[gpui::test]
+async fn the_sampling_chip_follows_the_persona_chip_and_chooses_by_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id) = startup_with_roles(&[]);
+    let creative = store_preset(&stored_database(), "Creative", 1.3);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    pick(
+        &mut visual,
+        CHARACTER_CHIP_SELECTOR,
+        character_option_selector(Some("ada-lovelace")),
+    );
+    focus_composer(&mut visual);
+
+    press(&mut visual, "tab tab tab");
+    assert!(chip_focused(&view, &mut visual, ChipKind::Sampling));
+    activate_focused(&mut visual);
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Sampling));
+    press(&mut visual, "escape");
+    assert_eq!(open_menu(&view, &visual), None);
+    assert!(chip_focused(&view, &mut visual, ChipKind::Sampling));
+
+    activate_focused(&mut visual);
+    type_into_focus(&mut visual, "creat");
+    activate_focused(&mut visual);
+
+    assert_eq!(linked_preset(&id), creative);
+    assert_eq!(open_menu(&view, &visual), None);
+    assert!(chip_focused(&view, &mut visual, ChipKind::Sampling));
+    press(&mut visual, "shift-tab");
+    assert!(chip_focused(&view, &mut visual, ChipKind::Persona));
+}
+
+#[gpui::test]
+async fn the_sampling_chip_shows_each_sessions_own_preset(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, first, creative) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    pick(
+        &mut visual,
+        SAMPLING_CHIP_SELECTOR,
+        sampling_option_selector(creative),
+    );
+
+    click(&mut visual, NEW_CHAT_SELECTOR);
+
+    assert_ne!(open_id(&view, &visual), Some(first.clone()));
+    assert_eq!(chip_label(&view, &visual, ChipKind::Sampling), "Default");
+    click_row(&mut visual, &first);
+    assert_eq!(chip_label(&view, &visual, ChipKind::Sampling), "Creative");
 }

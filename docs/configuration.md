@@ -137,8 +137,9 @@ Versions before 4.0 kept presets as JSON files in `<data_dir>/presets/`. The upg
 - Preset names in `config.toml` are rewritten to identities. The 3.x aliases `llama2` and
   `mistral` mean `Mistral V3-Tekken`, and an empty `reasoning_preset` means `Off`. A name that
   matches no preset is left as it is. If the file cannot be rewritten, the next start tries again.
-- Imported files are then deleted. A file that cannot be read or parsed stays where it is, and
-  `admc` names it on stderr while the desktop app records it in its log.
+- Imported files are then deleted, along with the preset folders that leaves empty. A file that
+  cannot be read or parsed stays where it is, and `admc` names it on stderr while the desktop app
+  records it in its log.
 
 A run of `admc` with no saved session reads the presets the same way it reads sampling, described
 below. When it cannot read the database, only the built-in presets are available to it.

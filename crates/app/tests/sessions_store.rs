@@ -426,6 +426,12 @@ fn upgrading_a_directory_imports_its_preset_files_and_points_the_config_at_them(
             "{imported}"
         );
     }
+    for emptied in ["instruct", "template"] {
+        assert!(
+            !dir.path().join("presets").join(emptied).exists(),
+            "{emptied}"
+        );
+    }
 
     let db = opened.database;
     let instruct = db.list_instruct_presets().unwrap();
@@ -495,7 +501,24 @@ fn a_new_encrypted_directory_imports_the_preset_files_already_in_it() {
     .unwrap();
 
     id_named(&db.list_reasoning_presets().unwrap(), "Mine");
-    assert!(!dir.path().join("presets/reasoning/Mine.json").exists());
+    assert!(!dir.path().join("presets").exists());
+}
+
+#[test]
+fn the_import_leaves_folders_that_still_hold_something_and_later_opens_leave_empty_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    write_preset_file(dir.path(), "instruct", "Mine", r#"{"name":"Mine"}"#);
+    std::fs::write(dir.path().join("presets/notes.txt"), "kept").unwrap();
+
+    drop(adamantine_app::data_dir::set_up_plaintext(dir.path()).unwrap());
+
+    assert!(!dir.path().join("presets/instruct").exists());
+    assert!(dir.path().join("presets/notes.txt").is_file());
+
+    std::fs::create_dir(dir.path().join("presets/instruct")).unwrap();
+    drop(adamantine_app::data_dir::open_plaintext(dir.path()).unwrap());
+
+    assert!(dir.path().join("presets/instruct").is_dir());
 }
 
 #[cfg(unix)]

@@ -12,7 +12,8 @@ use uuid::{Uuid, uuid};
 
 pub use context::{ContextPreset, ContextVars};
 pub use import::{
-    PresetFiles, PresetScan, PresetScanError, RejectedPresetFile, imported_rows, scan_preset_files,
+    PRESET_FOLDERS, PresetFiles, PresetScan, PresetScanError, RejectedPresetFile, imported_rows,
+    scan_preset_files,
 };
 pub use instruct::{InstructPreset, StopSequence};
 pub use reasoning::ReasoningPreset;

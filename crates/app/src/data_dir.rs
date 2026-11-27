@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use adamantine_config::ConfigError;
 use adamantine_core::crypto::{self, CryptoError, DerivedKey, KeySet, SALT_LEN};
 pub use adamantine_core::preset::RejectedPresetFile;
-use adamantine_core::preset::{PresetScan, PresetScanError, scan_preset_files};
+use adamantine_core::preset::{PRESET_FOLDERS, PresetScan, PresetScanError, scan_preset_files};
 use adamantine_core::sampling::SamplingParams;
 use adamantine_storage::DbError;
 pub use adamantine_storage::db::Database;
@@ -128,10 +128,11 @@ pub struct MainDatabase {
     pub rejected_presets: Vec<RejectedPresetFile>,
 }
 
-/// A database that has just been opened, with what its migrations took from the preset files.
+/// A database that has just been opened.
 struct Opening {
     database: Database,
-    presets: PresetScan,
+    /// What the migrations took from the preset files, if the preset import ran just now.
+    import: Option<PresetScan>,
 }
 
 /// A data directory whose writer lock this process holds.
@@ -346,7 +347,7 @@ pub fn open_database(path: &Path, key: Option<&DerivedKey>) -> Result<MainDataba
             Ok(database) => {
                 let opening = Opening {
                     database,
-                    presets: PresetScan::default(),
+                    import: None,
                 };
                 return Ok(finish_preset_migration(path, opening));
             }
@@ -366,25 +367,26 @@ fn migrate_database(
     schema_version: i64,
 ) -> Result<Opening, DataDirError> {
     let config = adamantine_config::load_at(&path.join("config.toml"))?;
-    let presets = if schema_version < PRESET_IMPORT_VERSION {
-        scan_preset_files(&path.join(PRESET_FILES_DIR))?
-    } else {
-        PresetScan::default()
-    };
+    let import = (schema_version < PRESET_IMPORT_VERSION)
+        .then(|| scan_preset_files(&path.join(PRESET_FILES_DIR)))
+        .transpose()?;
     let inputs = MigrationInputs {
         sampling: SamplingParams::default().with_overrides(&config.sampling),
-        preset_files: presets.files.clone(),
+        preset_files: import
+            .as_ref()
+            .map(|scan| scan.files.clone())
+            .unwrap_or_default(),
     };
     let database = Database::open_with_inputs(&path.join(DATABASE_FILE), key, &inputs)
         .map_err(|source| database_open_error(path, key, source))?;
-    for rejected in &presets.rejected {
+    for rejected in import.iter().flat_map(|scan| &scan.rejected) {
         tracing::warn!(
             path = %rejected.path.display(),
             reason = %rejected.reason,
             "preset_migration.file_not_imported"
         );
     }
-    Ok(Opening { database, presets })
+    Ok(Opening { database, import })
 }
 
 fn database_open_error(path: &Path, key: Option<&DerivedKey>, source: DbError) -> DataDirError {
@@ -402,14 +404,19 @@ fn database_open_error(path: &Path, key: Option<&DerivedKey>, source: DbError) -
 }
 
 /// Finishes what the committed migrations left outside the database: `config.toml` is rewritten,
-/// then the preset files they imported are deleted, whether or not the rewrite succeeded.
+/// then, whether or not the rewrite succeeded, the imported preset files are deleted along with
+/// the preset folders that leaves empty.
 fn finish_preset_migration(path: &Path, opening: Opening) -> MainDatabase {
-    let Opening { database, presets } = opening;
+    let Opening { database, import } = opening;
     rewrite_preset_config(path, &database);
-    delete_imported_files(&presets.imported);
+    let rejected_presets = import.map_or_else(Vec::new, |scan| {
+        delete_imported_files(&scan.imported);
+        remove_empty_preset_folders(&path.join(PRESET_FILES_DIR));
+        scan.rejected
+    });
     MainDatabase {
         database,
-        rejected_presets: presets.rejected,
+        rejected_presets,
     }
 }
 
@@ -443,6 +450,29 @@ fn delete_imported_files(files: &[PathBuf]) {
                 error = %error,
                 "preset_migration.imported_file_not_deleted"
             );
+        }
+    }
+}
+
+fn remove_empty_preset_folders(presets_dir: &Path) {
+    let folders = PRESET_FOLDERS.map(|folder| presets_dir.join(folder));
+    for folder in folders
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(std::iter::once(presets_dir))
+    {
+        match std::fs::remove_dir(folder) {
+            Ok(()) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+                ) => {}
+            Err(error) => tracing::warn!(
+                path = %folder.display(),
+                error = %error,
+                "preset_migration.empty_folder_not_removed"
+            ),
         }
     }
 }

@@ -45,16 +45,23 @@ pub struct PresetScanError {
     source: io::Error,
 }
 
-/// Reads every `*.json` file of the `instruct`, `template` (context presets) and `reasoning`
-/// folders inside `presets_dir`, in file name order. A file that cannot be read or parsed is
+const INSTRUCT_FOLDER: &str = "instruct";
+const CONTEXT_FOLDER: &str = "template";
+const REASONING_FOLDER: &str = "reasoning";
+
+/// The folders of the preset directory that held preset files.
+pub const PRESET_FOLDERS: [&str; 3] = [INSTRUCT_FOLDER, CONTEXT_FOLDER, REASONING_FOLDER];
+
+/// Reads every `*.json` file of the [`PRESET_FOLDERS`] inside `presets_dir` (context presets are
+/// in `template`), in file name order. A file that cannot be read or parsed is
 /// reported in [`PresetScan::rejected`]. A missing folder holds no presets.
 ///
 /// Errors when a folder exists but cannot be listed, so that its files are not passed over.
 pub fn scan_preset_files(presets_dir: &Path) -> Result<PresetScan, PresetScanError> {
     let mut scan = PresetScan::default();
-    let instruct = scan_folder(&presets_dir.join("instruct"), &mut scan)?;
-    let context = scan_folder(&presets_dir.join("template"), &mut scan)?;
-    let reasoning = scan_folder(&presets_dir.join("reasoning"), &mut scan)?;
+    let instruct = scan_folder(&presets_dir.join(INSTRUCT_FOLDER), &mut scan)?;
+    let context = scan_folder(&presets_dir.join(CONTEXT_FOLDER), &mut scan)?;
+    let reasoning = scan_folder(&presets_dir.join(REASONING_FOLDER), &mut scan)?;
     scan.files = PresetFiles {
         instruct,
         context,

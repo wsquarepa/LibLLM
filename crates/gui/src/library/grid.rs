@@ -84,13 +84,14 @@ impl Library {
         let kind = self.kind;
         let requests: Vec<PictureRequest> = positions
             .filter_map(|position| self.entry(position))
-            .filter(|entry| kind == super::Kind::Persona || entry.picture_key.is_some())
-            .map(|entry| PictureRequest {
-                target: PictureTarget {
-                    kind,
-                    slug: entry.slug.clone(),
-                },
-                key: entry.picture_key.clone(),
+            .filter_map(|entry| {
+                Some(PictureRequest {
+                    key: entry.picture_key.clone()?,
+                    target: PictureTarget {
+                        kind,
+                        slug: entry.slug.clone(),
+                    },
+                })
             })
             .filter(|request| !self.pictures.contains_key(&request.target))
             .collect();

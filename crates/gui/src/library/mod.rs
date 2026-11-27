@@ -125,12 +125,11 @@ pub(crate) struct PictureTarget {
     pub(crate) slug: String,
 }
 
-/// A picture the grid is about to draw. `key` is a character picture's content key; a persona
-/// picture has none.
+/// A picture the grid is about to draw, with its stored content key.
 #[derive(Clone, Debug)]
 pub(crate) struct PictureRequest {
     pub(crate) target: PictureTarget,
-    pub(crate) key: Option<String>,
+    pub(crate) key: String,
 }
 
 pub(crate) enum LibraryEvent {

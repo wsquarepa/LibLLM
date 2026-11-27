@@ -14,7 +14,7 @@ pub struct LibraryEntry {
     pub about: Option<String>,
     /// A character's greeting as written; `None` for a persona.
     pub first_message: Option<String>,
-    /// The content key of a character's picture; `None` without one, and for a persona.
+    /// The content key of the object's picture; `None` without one.
     pub picture_key: Option<String>,
 }
 
@@ -43,7 +43,7 @@ pub(super) fn personas(conn: &Connection) -> Result<Vec<LibraryEntry>> {
         "WITH counts AS (
             SELECT persona, COUNT(*) AS n FROM sessions WHERE persona IS NOT NULL GROUP BY persona
          )
-         SELECT p.slug, p.name, COALESCE(counts.n, 0), p.persona, NULL, NULL
+         SELECT p.slug, p.name, COALESCE(counts.n, 0), p.persona, NULL, p.picture_key
          FROM personas p LEFT JOIN counts ON counts.persona = p.slug
          ORDER BY p.name COLLATE NOCASE, p.slug",
         "failed to list Library personas",

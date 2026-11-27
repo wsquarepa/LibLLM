@@ -1,13 +1,12 @@
 //! Opening the Library, and the database work behind what it asks for.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use adamantine_app::characters::{self, PictureError};
 use adamantine_app::data_dir::Database;
 use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::crypto::DerivedKey;
-use gpui::{Context, Entity, Image, ImageFormat, PathPromptOptions, Task, Window, prelude::*, px};
+use gpui::{Context, Entity, PathPromptOptions, Task, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
 
@@ -18,7 +17,7 @@ use crate::tokio_bridge;
 /// Where a worker thread opens its own connection, with the key of an encrypted directory.
 type DatabaseLocation = (PathBuf, Option<DerivedKey>);
 
-/// A picture as stored after a change, with a character picture's new content key.
+/// A picture as stored after a change, with its new content key.
 struct StoredPicture {
     key: Option<String>,
     png: Option<Vec<u8>>,
@@ -28,12 +27,28 @@ fn read_picture(
     db: &Database,
     request: &PictureRequest,
 ) -> Result<Option<Vec<u8>>, SessionStoreError> {
-    let slug = &request.target.slug;
-    match (request.target.kind, &request.key) {
-        (Kind::Character, Some(key)) => characters::character_picture_for_key(db, slug, key),
-        (Kind::Character, None) => Ok(None),
-        (Kind::Persona, _) => characters::persona_picture(db, slug),
+    let PictureRequest { target, key } = request;
+    match target.kind {
+        Kind::Character => characters::character_picture_for_key(db, &target.slug, key),
+        Kind::Persona => characters::persona_picture_for_key(db, &target.slug, key),
     }
+}
+
+fn read_stored(
+    db: &Database,
+    PictureTarget { kind, slug }: &PictureTarget,
+) -> Result<StoredPicture, SessionStoreError> {
+    let (key, png) = match kind {
+        Kind::Character => (
+            characters::character_picture_key(db, slug)?,
+            characters::character_picture(db, slug)?,
+        ),
+        Kind::Persona => (
+            characters::persona_picture_key(db, slug)?,
+            characters::persona_picture(db, slug)?,
+        ),
+    };
+    Ok(StoredPicture { key, png })
 }
 
 /// Stores the picture in `file` for `target` and reads it back. The error is the text the
@@ -61,18 +76,8 @@ fn replace_picture(
         }
         error => failed(&error),
     })?;
-    let stored = match target.kind {
-        Kind::Character => characters::character_picture_key(&db, slug).and_then(|key| {
-            Ok(StoredPicture {
-                png: characters::character_picture(&db, slug)?,
-                key,
-            })
-        }),
-        Kind::Persona => {
-            characters::persona_picture(&db, slug).map(|png| StoredPicture { key: None, png })
-        }
-    };
-    stored.map_err(|error| format!("{name} was stored but could not be shown: {error}"))
+    read_stored(&db, target)
+        .map_err(|error| format!("{name} was stored but could not be shown: {error}"))
 }
 
 impl AppView {
@@ -154,21 +159,33 @@ impl AppView {
         .detach();
     }
 
-    /// Reads the requested pictures off the foreground. One that cannot be read is logged and
-    /// leaves its monogram.
+    /// Shows the requested pictures that another view already holds, and reads the others off
+    /// the foreground. One that cannot be read is logged and leaves its monogram.
     fn load_library_pictures(
-        &self,
+        &mut self,
         library: &Entity<Library>,
         requests: Vec<PictureRequest>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
+        let mut unread = Vec::new();
+        for request in requests {
+            match self.portraits.get(&request.key) {
+                Some(picture) => library.update(cx, |library, cx| {
+                    library.show_loaded_picture(request.target, Some(picture), cx);
+                }),
+                None => unread.push(request),
+            }
+        }
+        if unread.is_empty() {
+            return Task::ready(());
+        }
         let Some((path, key)) = self.database_location() else {
             return Task::ready(());
         };
         let reading = tokio_bridge::spawn_blocking(cx, move || {
             let db = Database::open_for_reading(&path, key.as_ref())?;
             Ok::<_, SessionStoreError>(
-                requests
+                unread
                     .into_iter()
                     .map(|request| {
                         let png = read_picture(&db, &request);
@@ -192,7 +209,7 @@ impl AppView {
             };
             this.update(cx, |view, cx| {
                 for (request, png) in read {
-                    let picture = view.shared_picture(request.key.as_deref(), || png);
+                    let picture = view.portraits.get_or_load(&request.key, || png);
                     library
                         .update(cx, |library, cx| {
                             library.show_loaded_picture(request.target, picture, cx);
@@ -202,25 +219,6 @@ impl AppView {
             })
             .ok();
         })
-    }
-
-    /// The image of stored PNG bytes. A picture with a content key is shared with every view
-    /// that shows it.
-    fn shared_picture(
-        &mut self,
-        key: Option<&str>,
-        png: impl FnOnce() -> Result<Option<Vec<u8>>, SessionStoreError>,
-    ) -> Option<Arc<Image>> {
-        match key {
-            Some(key) => self.portraits.get_or_load(key, png),
-            None => match png() {
-                Ok(png) => png.map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png))),
-                Err(error) => {
-                    tracing::warn!(error = %error, "portrait.picture_unreadable");
-                    None
-                }
-            },
-        }
     }
 
     /// Asks for a picture file with the platform's dialog, which cannot filter by type, so the
@@ -281,7 +279,7 @@ impl AppView {
         let library = self.library.clone();
         match outcome {
             Ok(Some(StoredPicture { key, png })) => {
-                let picture = self.shared_picture(key.as_deref(), || Ok(png));
+                let picture = key.and_then(|key| self.portraits.get_or_load(&key, || Ok(png)));
                 if let Some(library) = library {
                     library.update(cx, |library, cx| {
                         library.show_changed_picture(target, picture, cx);

@@ -7661,6 +7661,61 @@ async fn library_change_picture_stores_a_persona_picture_that_is_shown_again(
 }
 
 #[gpui::test]
+async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let picture = include_bytes!("../../cli/tests/fixtures/ada-card.png");
+    let (window, view) = open_app_with(cx, Config::default(), startup);
+    cx.simulate_window_resize(window.into(), size(px(WIDE_WINDOW), px(720.)));
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let db = view.database().expect("the database is open");
+        adamantine_app::characters::set_character_picture(db, ADA_SLUG, picture)
+            .expect("the character picture is stored");
+        adamantine_app::characters::set_persona_picture(db, CHARLES_SLUG, picture)
+            .expect("the persona picture is stored");
+    });
+    click(&mut visual, NEW_CHAT_SELECTOR);
+    let chip_pictures = [
+        (Kind::Character, ChipKind::Character, ADA_SLUG),
+        (Kind::Persona, ChipKind::Persona, CHARLES_SLUG),
+    ]
+    .map(|(kind, chip, slug)| {
+        let shown = chips_value(&view, &visual, |chips| chips.picture(chip, slug).cloned())
+            .expect("the chips have the picture");
+        (kind, slug, shown)
+    });
+    // Bytes that change under the same content key show up only if they are read again.
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute_batch(
+            "UPDATE characters SET picture_png = x'00' WHERE picture_png IS NOT NULL;
+             UPDATE personas SET picture_png = x'00' WHERE picture_png IS NOT NULL;",
+        )
+        .expect("the bytes are replaced");
+
+    focus_composer(&mut visual);
+    submit(&mut visual, "/library");
+    let opened = library(&view, &visual);
+    wait_until(&mut visual, |visual| {
+        opened.read_with(visual, |library, _| library.is_loaded())
+    });
+
+    for (kind, slug, chip_picture) in chip_pictures {
+        click(&mut visual, leak(rail_selector(kind)));
+        wait_until(&mut visual, |visual| {
+            library_picture(&view, visual, kind, slug).is_some()
+        });
+        let shown = opened.read_with(&visual, |library, _| library.picture(kind, slug).cloned());
+        assert!(
+            shown.is_some_and(|shown| Arc::ptr_eq(&shown, &chip_picture)),
+            "{slug}"
+        );
+    }
+}
+
+#[gpui::test]
 async fn library_details_of_another_card_start_at_the_top(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let dir = adamantine_config::data_dir();

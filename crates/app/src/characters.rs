@@ -484,6 +484,17 @@ pub(crate) mod tests {
         );
         assert_eq!(counts(&library.personas), [("Me".to_owned(), 1)]);
         assert_eq!(library.personas[0].about.as_deref(), Some("Mine."));
+        assert_eq!(library.personas[0].picture_key, None);
+        set_persona_picture(
+            &db,
+            &me,
+            include_bytes!("../../cli/tests/fixtures/ada-card.png"),
+        )
+        .expect("the persona picture is stored");
+        assert_eq!(
+            list_library(&db).expect("the Library lists").personas[0].picture_key,
+            persona_picture_key(&db, &me).expect("the key is read")
+        );
     }
 
     #[test]

@@ -28,7 +28,7 @@ impl PortraitCache {
         key: &str,
         load_png: impl FnOnce() -> Result<Option<Vec<u8>>, SessionStoreError>,
     ) -> Option<Arc<Image>> {
-        if let Some(image) = self.images.get(key).and_then(Weak::upgrade) {
+        if let Some(image) = self.get(key) {
             return Some(image);
         }
         let png = match load_png() {
@@ -41,6 +41,11 @@ impl PortraitCache {
         let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
         self.images.insert(key.to_owned(), Arc::downgrade(&image));
         Some(image)
+    }
+
+    /// The image for a content key that some view still holds.
+    pub(crate) fn get(&self, key: &str) -> Option<Arc<Image>> {
+        self.images.get(key).and_then(Weak::upgrade)
     }
 
     pub(crate) fn prune(&mut self) {

@@ -7,6 +7,7 @@ use crate::app_view::{
     OPEN_PALETTE_KEYS, OPEN_SETTINGS_KEYS, OpenPalette, OpenSettings, TOGGLE_SIDEBAR_KEYS,
     ToggleSidebar,
 };
+use crate::composer_chips::{DuplicatePreset, EditPreset, NewPreset};
 use crate::library::{
     CloseDetail, CursorDown, CursorLeft, CursorRight, CursorUp, DeleteItem, DuplicateItem,
     FocusFilter, NewItem, OpenCard, RenameItem, SaveDraft, ShowItemMenu,
@@ -27,6 +28,8 @@ pub(crate) const LIBRARY_DETAIL_VIEW_CONTEXT: &str = "LibraryDetailView";
 pub(crate) const LIBRARY_LIST_CONTEXT: &str = "LibraryList";
 pub(crate) const LIBRARY_EDITOR_CONTEXT: &str = "LibraryEditor";
 pub(crate) const CONFIRMATION_CONTEXT: &str = "Confirmation";
+pub(crate) const SAMPLING_MENU_CONTEXT: &str = "SamplingMenu";
+pub(crate) const CHIP_ROW_ACTION_CONTEXT: &str = "ChipRowAction";
 
 /// Makes a new Library object.
 pub const NEW_ITEM_KEYS: &str = if cfg!(target_os = "macos") {
@@ -123,6 +126,14 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(SAVE_DRAFT_KEYS, SaveDraft, Some(LIBRARY_EDITOR_CONTEXT)),
         // As in the Library, the dialog's own Enter would confirm over the focused button.
         KeyBinding::new("enter", NoAction, Some(CONFIRMATION_CONTEXT)),
+        KeyBinding::new("f2", EditPreset, Some(SAMPLING_MENU_CONTEXT)),
+        KeyBinding::new(
+            DUPLICATE_ITEM_KEYS,
+            DuplicatePreset,
+            Some(SAMPLING_MENU_CONTEXT),
+        ),
+        KeyBinding::new(NEW_ITEM_KEYS, NewPreset, Some(SAMPLING_MENU_CONTEXT)),
+        KeyBinding::new("enter", NoAction, Some(CHIP_ROW_ACTION_CONTEXT)),
     ]);
 }
 

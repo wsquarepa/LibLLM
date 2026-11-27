@@ -75,6 +75,29 @@ impl Library {
         }
     }
 
+    /// Shows the Sampling presets and opens the editor of `preset`, or of a new preset, for a
+    /// user who asked for it from outside the Library. A preset that is not stored leaves the
+    /// list showing.
+    pub(crate) fn edit_preset_from_outside(
+        &mut self,
+        preset: Option<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.switch_kind(Kind::SamplingPreset, window, cx);
+        let preset = match preset {
+            Some(id) => {
+                let Some(preset) = self.presets.get(id).cloned() else {
+                    return;
+                };
+                self.select_preset(id, cx);
+                Some(preset)
+            }
+            None => None,
+        };
+        self.open_editor(preset, true, window, cx);
+    }
+
     fn open_editor(
         &mut self,
         preset: Option<SamplingPreset>,

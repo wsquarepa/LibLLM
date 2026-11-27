@@ -9364,3 +9364,175 @@ async fn a_narrow_library_shows_a_presets_details_before_its_editor(cx: &mut Tes
 
     assert_eq!(editor_name(&view, &visual), "Creative");
 }
+
+/// Opens the Sampling preset chip's menu and clicks `selector` in it.
+fn from_sampling_menu(visual: &mut VisualTestContext, selector: String) {
+    click(visual, SAMPLING_CHIP_SELECTOR);
+    click(visual, leak(selector));
+}
+
+fn back_in_the_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
+    library_closed(view, visual)
+        && !dialog_open(visual)
+        && chip_focused(view, visual, ChipKind::Sampling)
+}
+
+#[gpui::test]
+async fn editing_from_the_chip_opens_the_editor_and_save_or_cancel_returns_to_the_chat(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, creative) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    from_sampling_menu(&mut visual, format!("sampling-edit-{creative}"));
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / Creative")
+    );
+    assert_eq!(open_menu(&view, &visual), None);
+    assert_eq!(
+        linked_preset(&id),
+        DEFAULT_SAMPLING_PRESET_ID,
+        "editing a preset does not choose it"
+    );
+    set_parameter(&mut visual, Parameter::Temperature, "0.4");
+    click(&mut visual, EDITOR_SAVE_SELECTOR);
+    assert!(back_in_the_chat(&view, &mut visual));
+    assert_eq!(stored_preset(creative).params.temperature, 0.4);
+
+    from_sampling_menu(&mut visual, format!("sampling-edit-{creative}"));
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
+    assert!(back_in_the_chat(&view, &mut visual));
+}
+
+#[gpui::test]
+async fn a_changed_draft_opened_from_the_chip_is_guarded_on_the_way_back(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    for answer in [UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR] {
+        from_sampling_menu(&mut visual, format!("sampling-edit-{creative}"));
+        set_parameter(&mut visual, Parameter::Temperature, "0.2");
+        press(&mut visual, "escape");
+        assert!(guard_open(&mut visual));
+
+        click(&mut visual, answer);
+
+        assert!(library_closed(&view, &visual), "{answer}");
+        assert!(!dialog_open(&mut visual), "{answer}");
+    }
+    assert_eq!(stored_preset(creative).params.temperature, 0.2);
+}
+
+#[gpui::test]
+async fn back_from_an_editor_opened_from_the_chip_shows_the_list(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    from_sampling_menu(&mut visual, format!("sampling-edit-{creative}"));
+    let library = library(&view, &visual);
+    wait_until(&mut visual, |visual| {
+        library.read_with(visual, |library, _| library.is_loaded())
+    });
+
+    click(&mut visual, EDITOR_BACK_SELECTOR);
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(preset_names(&view, &visual), ["Creative", "Default"]);
+    assert_eq!(selected_preset(&view, &visual), Some(creative));
+}
+
+#[gpui::test]
+async fn duplicating_from_the_chip_stores_a_copy_and_opens_its_editor(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, creative) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    from_sampling_menu(&mut visual, format!("sampling-duplicate-{creative}"));
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / Creative copy")
+    );
+    assert_eq!(editor_value(&view, &visual, Parameter::Temperature), "1.3");
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
+    assert!(back_in_the_chat(&view, &mut visual));
+    assert_eq!(
+        stored_preset_names(),
+        ["Creative", "Creative copy", "Default"]
+    );
+    assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
+}
+
+#[gpui::test]
+async fn a_new_preset_from_the_chip_returns_to_the_chat_when_saved(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    from_sampling_menu(&mut visual, "sampling-new".to_owned());
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / New preset")
+    );
+    type_into_focus(&mut visual, "Terse");
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert!(back_in_the_chat(&view, &mut visual));
+    assert_eq!(stored_preset_names(), ["Creative", "Default", "Terse"]);
+    assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+    let offered = chips_value(&view, &visual, |chips| {
+        chips.sampling().expect("presets are listed").presets.len()
+    });
+    assert_eq!(offered, 3);
+}
+
+#[gpui::test]
+async fn the_sampling_menu_edits_duplicates_and_creates_by_keyboard(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    for (keystrokes, title) in [
+        ("f2", "Creative"),
+        (DUPLICATE_ITEM_KEYS, "Creative copy"),
+        (NEW_ITEM_KEYS, "New preset"),
+    ] {
+        click(&mut visual, SAMPLING_CHIP_SELECTOR);
+        type_into_focus(&mut visual, "creat");
+
+        press(&mut visual, keystrokes);
+
+        assert_eq!(
+            editor_breadcrumb(&view, &visual),
+            Some(format!("Library / Sampling presets / {title}")),
+            "{keystrokes}"
+        );
+        press(&mut visual, "escape");
+        assert!(back_in_the_chat(&view, &mut visual), "{keystrokes}");
+    }
+    assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
+}
+
+#[gpui::test]
+async fn enter_on_a_row_action_reached_by_tab_runs_it_without_choosing_a_preset(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+    press(&mut visual, "down tab");
+
+    activate_focused(&mut visual);
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / Creative")
+    );
+    assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
+}

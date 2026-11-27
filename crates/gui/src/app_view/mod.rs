@@ -311,9 +311,11 @@ impl AppView {
             },
         ));
         let chips = chat.read(cx).chips().clone();
-        subscriptions.push(cx.subscribe(&chips, |view, _, event: &ChipEvent, cx| {
-            view.chip_event(event.clone(), cx)
-        }));
+        subscriptions.push(cx.subscribe_in(
+            &chips,
+            window,
+            |view, _, event: &ChipEvent, window, cx| view.chip_event(event.clone(), window, cx),
+        ));
         subscriptions.push(cx.subscribe_in(
             &chat,
             window,
@@ -650,8 +652,9 @@ impl AppView {
         }
     }
 
-    /// Stores what the user picked for the open session and shows the result.
-    fn chip_event(&mut self, event: ChipEvent, cx: &mut Context<Self>) {
+    /// Stores what the user picked for the open session and shows the result, or opens the
+    /// Library at what they asked to manage.
+    fn chip_event(&mut self, event: ChipEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.open_session_id().map(str::to_owned) else {
             return;
         };
@@ -663,6 +666,13 @@ impl AppView {
                 self.set_session_role(&id, &RoleChange::Persona(persona), cx);
             }
             ChipEvent::SamplingPreset(preset) => self.set_session_sampling(&id, preset, cx),
+            ChipEvent::EditSamplingPreset(preset) => {
+                self.open_preset_editor(Some(preset), window, cx);
+            }
+            ChipEvent::DuplicateSamplingPreset(preset) => {
+                self.duplicate_and_edit_preset(preset, window, cx);
+            }
+            ChipEvent::NewSamplingPreset => self.open_preset_editor(None, window, cx),
         }
     }
 

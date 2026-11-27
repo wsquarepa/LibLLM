@@ -294,7 +294,11 @@ impl Library {
     /// Shows the stored objects, or why they could not be read.
     pub(crate) fn load(&mut self, entries: Result<LibraryEntries, String>, cx: &mut Context<Self>) {
         self.entries = Some(entries);
-        self.refilter(cx);
+        // The presets do not wait for these, so a selection among them is left alone.
+        match self.kind.cards() {
+            Some(_) => self.refilter(cx),
+            None => cx.notify(),
+        }
     }
 
     /// Whether the stored objects, or the reason they cannot be read, have arrived.

@@ -180,6 +180,25 @@ impl AppView {
         }
     }
 
+    /// Stores a copy of the preset and opens its editor.
+    pub(super) fn duplicate_and_edit_preset(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(db) = self.session.database.as_ref() else {
+            return;
+        };
+        match sampling_presets::duplicate_as_copy(db, id) {
+            Ok(copy) => {
+                self.publish_sampling_chip(cx);
+                self.open_preset_editor(Some(copy), window, cx);
+            }
+            Err(error) => duplicate_failed(&error, window, cx),
+        }
+    }
+
     /// Asks before deleting, naming how many sessions would move to Default.
     fn confirm_preset_deletion(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let Some(db) = self.session.database.as_ref() else {

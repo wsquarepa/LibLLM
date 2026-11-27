@@ -25,7 +25,11 @@ use gpui_component::{
 use uuid::Uuid;
 
 pub(crate) use self::sampling::summary as sampling_summary;
-pub use self::sampling::{SamplingChoices, sampling_option_selector};
+pub(crate) use self::sampling::{DuplicatePreset, EditPreset, NewPreset};
+pub use self::sampling::{
+    SAMPLING_NEW_SELECTOR, SamplingChoices, sampling_duplicate_selector, sampling_edit_selector,
+    sampling_option_selector,
+};
 use crate::portrait::portrait;
 
 pub const CHARACTER_CHIP_SELECTOR: &str = "character-chip";
@@ -137,12 +141,16 @@ impl ChipKind {
     }
 }
 
-/// What the user picked. For a character or persona, `None` means going without one.
+/// What the user asked of a chip: a choice, where `None` means going without a character or a
+/// persona, or to manage the sampling presets themselves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChipEvent {
     Character(Option<String>),
     Persona(Option<String>),
     SamplingPreset(Uuid),
+    EditSamplingPreset(Uuid),
+    DuplicateSamplingPreset(Uuid),
+    NewSamplingPreset,
 }
 
 /// The character and persona on record for the open session.
@@ -486,10 +494,7 @@ impl ComposerChips {
                 let choice = self.choices(role).into_iter().nth(row)?;
                 choice.problem.is_none().then(|| role.event(choice.slug))
             }
-            None => {
-                let preset = self.sampling.as_ref()?.presets.get(row)?;
-                Some(ChipEvent::SamplingPreset(preset.id))
-            }
+            None => self.preset_at(row).map(ChipEvent::SamplingPreset),
         }
     }
 
@@ -580,7 +585,7 @@ impl ComposerChips {
         chip.child(
             popover
                 .track_focus(&list.focus_handle(cx))
-                .content(move |_, _, _| menu_content(kind, &list, rows.items(), this.clone())),
+                .content(move |_, _, _| menu_content(kind, &list, rows.items(&this), this.clone())),
         )
         .into_any_element()
     }
@@ -606,7 +611,7 @@ enum MenuRows {
 }
 
 impl MenuRows {
-    fn items(&self) -> Vec<CommandItem> {
+    fn items(&self, chips: &WeakEntity<ComposerChips>) -> Vec<CommandItem> {
         match self {
             Self::Role {
                 kind,
@@ -619,7 +624,7 @@ impl MenuRows {
                     role_item(*kind, choice.clone(), checked)
                 })
                 .collect(),
-            Self::Sampling(choices) => sampling::items(choices),
+            Self::Sampling(choices) => sampling::items(choices, chips),
         }
     }
 }
@@ -631,8 +636,25 @@ fn menu_content(
     chips: WeakEntity<ComposerChips>,
 ) -> impl IntoElement + use<> {
     let confirmed = chips.clone();
+    let commands = Command::new(list)
+        .placeholder(kind.filter_placeholder())
+        .max_h(MENU_LIST_MAX_HEIGHT)
+        .items(items)
+        .on_confirm(move |index, window, cx| {
+            confirmed
+                .update(cx, |chips, cx| chips.choose(kind, index.row, window, cx))
+                .ok();
+        })
+        .into_any_element();
+    let (width, menu) = match kind.role() {
+        Some(_) => (MENU_WIDTH, commands),
+        None => (
+            sampling::MENU_WIDTH,
+            sampling::menu(commands, list, &chips).into_any_element(),
+        ),
+    };
     div()
-        .w(MENU_WIDTH)
+        .w(width)
         // The filter field and the chat would otherwise take Escape: the first to clear its
         // text, the second to stop the reply.
         .capture_action(move |_: &Escape, window, cx| {
@@ -641,17 +663,7 @@ fn menu_content(
                 .update(cx, |chips, cx| chips.close_menu(window, cx))
                 .ok();
         })
-        .child(
-            Command::new(list)
-                .placeholder(kind.filter_placeholder())
-                .max_h(MENU_LIST_MAX_HEIGHT)
-                .items(items)
-                .on_confirm(move |index, window, cx| {
-                    confirmed
-                        .update(cx, |chips, cx| chips.choose(kind, index.row, window, cx))
-                        .ok();
-                }),
-        )
+        .child(menu)
 }
 
 fn role_item(kind: RoleKind, choice: Choice, checked: bool) -> CommandItem {

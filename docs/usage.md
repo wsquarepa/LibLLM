@@ -36,6 +36,7 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Rename or ask to delete the selected sampling preset | F2 / Delete | F2 / Forward Delete |
 | Open the selected sampling preset's menu | Shift+F10 / Menu | Shift+F10 |
 | Save a sampling preset draft | Ctrl+S | Cmd+S |
+| Edit, duplicate or create a preset from the Sampling preset chip's menu | F2 / Ctrl+D / Ctrl+N | F2 / Cmd+D / Cmd+N |
 
 With "Send with Enter" switched off in Settings, Shift+Enter sends from the composer and Enter
 inserts a newline there, and Shift+Enter takes Enter's part in slash-command suggestions. The
@@ -55,7 +56,9 @@ Text fields also support the platform's usual selection, clipboard and undo shor
 
 A sampling preset is a named set of sampling parameters. Each chat uses one, chosen with the
 Sampling preset chip under the composer or with `/preset`. A change applies from the next
-message, and new chats start on the built-in Default.
+message, and new chats start on the built-in Default. The chip's menu also has **Edit** and
+**Duplicate** on each preset and **+ New preset…** below them. These open the preset's editor
+in the Library, and Save or Cancel brings you back to the chat.
 
 Manage presets in the Library under **Sampling presets** (`/library`). Names are free text and
 no two presets share one. The editor has a slider and a number box for each parameter, and

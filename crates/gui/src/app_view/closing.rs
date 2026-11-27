@@ -24,8 +24,10 @@ impl AppView {
     /// the next request closes without one. A request while the backup is still being written
     /// closes at once, so a slow backup never holds the app open.
     ///
-    /// A Library draft that changed comes first: the request is refused while the
-    /// unsaved-changes guard asks about it, and is made again once the draft is dealt with.
+    /// A Library draft that changed comes first: the request is refused and the unsaved-changes
+    /// guard asks about the draft. Discarding it, or saving it successfully, makes the request
+    /// again. A guard already open for another way out keeps its own destination, so the close
+    /// has to be asked for again afterwards.
     pub(super) fn close_requested(
         &mut self,
         quit: bool,

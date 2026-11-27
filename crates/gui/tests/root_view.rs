@@ -2985,6 +2985,48 @@ async fn forgetting_without_a_credential_store_says_there_is_nothing_to_forget(
     assert_report_text(&feedback, "Nothing to forget", &["credential store"]);
 }
 
+#[gpui::test]
+async fn forgetting_without_a_credential_store_turns_remembering_off_for_good(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let startup = encrypted_dir_startup();
+    adamantine_config::save(&remembering_config()).expect("config is saved");
+    let (window, view) = open_app_with(cx, saved_config(), startup);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+
+    click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+    click(&mut visual, FORGET_DEVICE_SELECTOR);
+
+    assert!(!saved_config().unlock.remember_device);
+    assert_eq!(rendered(&mut visual, FORGET_DEVICE_SELECTOR), None);
+    assert_toast_text(
+        &feedback,
+        "This device is no longer remembered. This app has no credential store, so an entry \
+         saved earlier could not be deleted.",
+    );
+    close_app(window, view, visual, cx);
+
+    let startup = launch::acquire(&Target::explicit(adamantine_config::data_dir()));
+    let (window, view) = open_app_with(cx, saved_config(), startup);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    assert_eq!(
+        rendered(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR),
+        None
+    );
+}
+
 /// An askpass program that waits for `release` to exist, then runs the shell `after`.
 #[cfg(unix)]
 fn hung_askpass(after: &str) -> (PathBuf, PathBuf, TempDir) {

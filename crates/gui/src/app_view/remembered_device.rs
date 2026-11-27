@@ -52,6 +52,9 @@ pub(super) fn remember_if_asked(
 pub(super) const NO_STORE: &str =
     "This app has no credential store, so no device can be remembered.";
 
+const FORGOTTEN_WITHOUT_STORE: &str = "This device is no longer remembered. This app has no \
+    credential store, so an entry saved earlier could not be deleted.";
+
 /// The notice after remembered keys were stored but could not be switched on: whether they were
 /// taken out of the credential store again, and why switching on failed.
 fn take_back_report(recording_error: &str, deleted: Result<(), String>) -> String {
@@ -107,12 +110,15 @@ impl AppView {
         .detach();
     }
 
-    /// Deletes the remembered device's entry for this directory and says so.
+    /// Deletes the remembered device's entry for this directory and says so. Without a
+    /// credential store there is nothing to delete from, so this only turns the setting off.
     pub(super) fn forget_this_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(store), Some(path)) =
-            (credential_store(cx), self.data_dir().map(Path::to_path_buf))
-        else {
+        let Some(path) = self.data_dir().map(Path::to_path_buf) else {
             feedback::failure("Nothing to forget", NO_STORE, window, cx);
+            return;
+        };
+        let Some(store) = credential_store(cx) else {
+            self.forget_without_store(window, cx);
             return;
         };
         let work = tokio_bridge::spawn_blocking(cx, move || {
@@ -135,17 +141,42 @@ impl AppView {
                         feedback::failure("Could not forget this device", report, window, cx)
                     }
                 }
-                let remembered = view.remember_device;
-                if let Some(settings) = &view.settings_view {
-                    settings.update(cx, |settings, cx| {
-                        settings.set_device_remembered(remembered, cx)
-                    });
-                }
-                cx.notify();
+                view.publish_device_remembered(cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    fn forget_without_store(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.remember_device {
+            feedback::failure("Nothing to forget", NO_STORE, window, cx);
+            return;
+        }
+        match remembered_device::set_enabled(false) {
+            Ok(()) => {
+                self.remember_device = false;
+                feedback::success(FORGOTTEN_WITHOUT_STORE, window, cx);
+            }
+            Err(error) => feedback::failure(
+                "Could not forget this device",
+                format!("The setting could not be updated. {error}"),
+                window,
+                cx,
+            ),
+        }
+        self.publish_device_remembered(cx);
+    }
+
+    /// Shows the open settings view whether there is still a device to forget.
+    pub(super) fn publish_device_remembered(&mut self, cx: &mut Context<Self>) {
+        let remembered = self.remember_device;
+        if let Some(settings) = &self.settings_view {
+            settings.update(cx, |settings, cx| {
+                settings.set_device_remembered(remembered, cx)
+            });
+        }
+        cx.notify();
     }
 
     /// Turns the remembered device off once its entry is deleted, so the credential store is no

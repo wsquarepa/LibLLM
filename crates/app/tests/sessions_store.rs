@@ -8,6 +8,7 @@ use adamantine_app::sessions_store::{
     SessionStoreError, create_session, delete_session, list_sessions, open_session, rename_session,
 };
 use adamantine_core::character::CharacterCard;
+use adamantine_core::crypto::DerivedKey;
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingOverrides, SamplingParams};
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_storage::DbError;
@@ -229,10 +230,13 @@ fn operations_persist_across_reopening_the_database() {
 }
 
 /// Leaves the database at `db_path` as a schema v12 build would, holding one session `legacy`.
-fn rewind_to_schema_v12(db_path: &std::path::Path) {
-    drop(Database::open(db_path, None).unwrap());
-    rusqlite::Connection::open(db_path)
-        .unwrap()
+fn rewind_to_schema_v12(db_path: &std::path::Path, key: Option<&DerivedKey>) {
+    drop(Database::open(db_path, key).unwrap());
+    let connection = rusqlite::Connection::open(db_path).unwrap();
+    if let Some(key) = key {
+        connection.execute_batch(&key.key_pragma()).unwrap();
+    }
+    connection
         .execute_batch(
             "DELETE FROM schema_version WHERE version > 12;
              DROP INDEX idx_sessions_sampling_preset;
@@ -256,7 +260,7 @@ fn opening_a_v12_directory_migrates_sampling_and_backfills_sessions() {
         "instruct_preset = \"Alpaca\"\n[sampling]\ntemperature = 0.37\ntop_k = 23\ntop_p = 0.85\nmin_p = 0.07\nrepeat_last_n = 42\nrepeat_penalty = 1.2\nmax_tokens = 256\n",
     )
     .unwrap();
-    rewind_to_schema_v12(&dir.path().join("data.db"));
+    rewind_to_schema_v12(&dir.path().join("data.db"), None);
 
     let _directory = adamantine_app::data_dir::open_data_dir(dir.path()).unwrap();
     let db = adamantine_app::data_dir::open_plaintext(dir.path()).unwrap();
@@ -279,6 +283,40 @@ fn opening_a_v12_directory_migrates_sampling_and_backfills_sessions() {
     let rewritten = std::fs::read_to_string(config).unwrap();
     assert!(!rewritten.contains("[sampling]"), "{rewritten}");
     assert!(rewritten.contains("Alpaca"), "{rewritten}");
+}
+
+#[test]
+fn migrating_an_encrypted_v12_directory_links_sessions_and_keeps_foreign_keys_enforced() {
+    let dir = tempfile::tempdir().unwrap();
+    let (database, keys) = adamantine_app::data_dir::set_up_passkey(
+        dir.path(),
+        zeroize::Zeroizing::new("test-passkey".to_owned()),
+    )
+    .unwrap();
+    drop(database);
+    rewind_to_schema_v12(&dir.path().join("data.db"), Some(keys.db_key()));
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[sampling]\ntemperature = 0.37\n",
+    )
+    .unwrap();
+
+    let (db, _keys) = adamantine_app::data_dir::unlock_with_keys(dir.path(), keys).unwrap();
+
+    let preset = sampling_presets::for_session(&db, "legacy").unwrap();
+    assert_eq!(preset.id, DEFAULT_SAMPLING_PRESET_ID);
+    assert_eq!(
+        preset.params,
+        SamplingParams {
+            temperature: 0.37,
+            ..SamplingParams::default()
+        },
+    );
+    let missing = uuid::Uuid::new_v4();
+    assert!(matches!(
+        sampling_presets::set_for_session(&db, "legacy", missing),
+        Err(DbError::SamplingPresetNotFound { id }) if id == missing,
+    ));
 }
 
 #[test]

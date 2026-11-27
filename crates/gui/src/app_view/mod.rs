@@ -2,12 +2,13 @@
 //! persisted state, and the connection to the application crate's backend probes.
 
 mod closing;
+pub(crate) mod feedback;
 mod palette;
 mod passkey_change;
 mod remembered_device;
 mod settings;
 mod unlock;
-mod update_notice;
+mod updates;
 mod window_geometry;
 
 use std::ops::Range;
@@ -46,7 +47,6 @@ use self::closing::CloseBackup;
 pub use self::remembered_device::set_credential_store;
 pub use self::unlock::set_askpass_program;
 use crate::chat_view::{ChatMessage, ChatView, ChatViewEvent, ShownSession, visible_messages};
-use crate::device_notice::{self, DeviceNotice};
 use crate::inspector::SamplingEvent;
 use crate::keyboard::{
     APP_CONTEXT, FocusComposer, FocusInspector, FocusMessages, FocusSidebar, Pane,
@@ -110,13 +110,13 @@ const PROBE_EVENT_CAPACITY: usize = 16;
 const TOKENIZER_UPDATE_CAPACITY: usize = 1;
 
 /// Reads the stored session `id` and renders its visible branch as the chat shows it. A card or
-/// persona that exists but cannot be read leaves the messages' macros as stored; the second value
-/// is then the error, for the chat to show.
+/// persona that exists but cannot be read leaves the messages' macros as stored and gives the
+/// chat the reason to show above the composer.
 fn load_open_session(
     db: &Database,
     id: String,
     display: &DisplaySettings,
-) -> Result<(OpenSession, Option<String>), SessionStoreError> {
+) -> Result<OpenSession, SessionStoreError> {
     let session = sessions_store::open_session(db, &id)?;
     let (names, names_error) = match RoleNames::of(&session, Some(db)) {
         Ok(names) => (names, None),
@@ -129,7 +129,7 @@ fn load_open_session(
         }
     };
     let shown = shown_branch(&session, names.as_ref(), display);
-    let open = OpenSession {
+    Ok(OpenSession {
         id,
         chosen: Chosen {
             character: session.character.clone(),
@@ -138,8 +138,8 @@ fn load_open_session(
         message_count: session.tree.node_count(),
         messages: visible_messages(&session, shown),
         names,
-    };
-    Ok((open, names_error))
+        role_problem: names_error,
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -194,6 +194,7 @@ struct OpenSession {
     message_count: usize,
     messages: Vec<ChatMessage>,
     names: Option<RoleNames>,
+    role_problem: Option<String>,
 }
 
 pub struct AppView {
@@ -204,7 +205,6 @@ pub struct AppView {
     settings: Settings,
     update_check: UpdateCheck,
     update_status: UpdateStatus,
-    update_notice_dismissed: bool,
     environment: Environment,
     /// The app takes no connection flags, so nothing on the command line overrides a setting.
     flags: CliOverrides,
@@ -215,7 +215,7 @@ pub struct AppView {
     settings_view: Option<Entity<SettingsView>>,
     passkey_dialog: Option<Entity<PasskeyDialog>>,
     palette: Option<Entity<CommandState>>,
-    device_notice: Option<DeviceNotice>,
+    remembered_device_problem: Option<String>,
     /// Whether the directory has a remembered device (`[unlock] remember_device`), which is the
     /// only time the credential store is consulted.
     remember_device: bool,
@@ -304,6 +304,7 @@ impl AppView {
                     view.switch_branch(node_id, direction, cx);
                 }
                 ChatViewEvent::Command(command) => view.run_command(command, window, cx),
+                ChatViewEvent::ReviewRoles => view.focus_pane(Pane::Inspector, window, cx),
             },
         ));
         let focus_handle = cx.focus_handle();
@@ -318,7 +319,6 @@ impl AppView {
             settings: Settings::new(config),
             update_check,
             update_status: UpdateStatus::NotStarted,
-            update_notice_dismissed: false,
             environment,
             flags: CliOverrides::default(),
             effective: None,
@@ -327,7 +327,7 @@ impl AppView {
             settings_view: None,
             passkey_dialog: None,
             palette: None,
-            device_notice: None,
+            remembered_device_problem: None,
             remember_device,
             unlock_attempt: 0,
             focus_handle,
@@ -523,6 +523,12 @@ impl AppView {
             SidebarEvent::NewChat => self.create_session(None, cx),
             SidebarEvent::NewChatWith(character) => self.create_session(Some(&character), cx),
             SidebarEvent::OpenSettings => self.open_settings(window, cx),
+            SidebarEvent::DismissUpdate(version) => {
+                self.settings.edit_window(|settings| {
+                    settings.dismissed_release = Some(version);
+                });
+                self.settings.flush();
+            }
             SidebarEvent::Open(id) => {
                 if let Some(sessions) = self.list_sessions(cx) {
                     self.open_session(Some(id), sessions, cx);
@@ -678,13 +684,9 @@ impl AppView {
         sessions: Vec<SessionSummary>,
         cx: &mut Context<Self>,
     ) {
-        let mut names_error = None;
         self.open = match (id, self.session.database.as_ref()) {
             (Some(id), Some(db)) => match load_open_session(db, id, &self.display) {
-                Ok((open, error)) => {
-                    names_error = error;
-                    Some(open)
-                }
+                Ok(open) => Some(open),
                 Err(error) => {
                     self.report_session_error("open", &error, cx);
                     None
@@ -696,10 +698,6 @@ impl AppView {
         self.settings.set_last_session(remembered.as_deref());
         self.settings.flush();
         self.publish_sessions(sessions, cx);
-        if let Some(message) = names_error {
-            self.chat
-                .update(cx, |chat, cx| chat.show_error(message, cx));
-        }
     }
 
     fn publish_sessions(&mut self, sessions: Vec<SessionSummary>, cx: &mut Context<Self>) {
@@ -713,6 +711,7 @@ impl AppView {
                     message_count: open.message_count,
                     messages: open.messages.clone(),
                     names: open.names.clone(),
+                    role_problem: open.role_problem.clone().map(Into::into),
                 })
         });
         let open_id = self.open.as_ref().map(|open| open.id.clone());
@@ -897,7 +896,7 @@ impl AppView {
 }
 
 impl AppView {
-    fn render_layout(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_layout(&self) -> AnyElement {
         let layout = self.settings.window();
         let sidebar = resizable_panel()
             .size(px(layout.sidebar_width))
@@ -919,14 +918,7 @@ impl AppView {
             .child(sidebar)
             .child(chat)
             .child(inspector);
-        v_flex()
-            .size_full()
-            .children(
-                self.update_notice()
-                    .map(|release| crate::update_notice::render(release, cx)),
-            )
-            .child(div().flex_1().min_h_0().child(panes))
-            .into_any_element()
+        panes.into_any_element()
     }
 }
 
@@ -938,7 +930,7 @@ impl Render for AppView {
             Screen::Error(screen) => screen.clone().into_any_element(),
             Screen::Main => match &self.settings_view {
                 Some(settings) => settings.clone().into_any_element(),
-                None => self.render_layout(cx),
+                None => self.render_layout(),
             },
         };
         let root_focus = self.focus_handle.clone();
@@ -988,7 +980,9 @@ impl Render for AppView {
             .on_action(cx.listener(|view, _: &OpenPalette, window, cx| {
                 view.open_palette(window, cx);
             }))
-            .on_action(cx.listener(|view, _: &ForgetThisDevice, _, cx| view.forget_this_device(cx)))
+            .on_action(cx.listener(|view, _: &ForgetThisDevice, window, cx| {
+                view.forget_this_device(window, cx);
+            }))
             .size_full()
             .relative()
             .bg(cx.theme().background)
@@ -996,12 +990,8 @@ impl Render for AppView {
             .child(
                 v_flex()
                     .size_full()
-                    .children(
-                        self.device_notice
-                            .as_ref()
-                            .map(|notice| device_notice::render(notice, cx)),
-                    )
-                    .child(div().flex_1().min_h_0().child(content)),
+                    .child(div().flex_1().min_h_0().child(content))
+                    .children(self.close_backup_progress(cx)),
             )
             .child(focus_outline)
     }

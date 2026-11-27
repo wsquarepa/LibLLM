@@ -1,4 +1,4 @@
-use adamantine_app::update_check::{self, NewerRelease};
+use adamantine_app::update_check;
 use gpui::Context;
 
 use super::{AppView, UpdateStatus};
@@ -32,6 +32,17 @@ impl AppView {
                 }
             };
             this.update(cx, |view, cx| {
+                if let UpdateStatus::Newer(release) = &status
+                    && view.settings.window().dismissed_release.as_ref() != Some(&release.version)
+                {
+                    view.sidebar.update(cx, |sidebar, cx| {
+                        sidebar.offer_update(
+                            release.clone(),
+                            view.update_check.version.clone(),
+                            cx,
+                        );
+                    });
+                }
                 view.update_status = status;
                 cx.notify();
             })
@@ -42,26 +53,5 @@ impl AppView {
 
     pub fn update_status(&self) -> &UpdateStatus {
         &self.update_status
-    }
-
-    /// The newer release to announce, until the user dismisses it.
-    pub fn update_notice(&self) -> Option<&NewerRelease> {
-        match &self.update_status {
-            UpdateStatus::Newer(release) if !self.update_notice_dismissed => Some(release),
-            _ => None,
-        }
-    }
-
-    /// Opens the announced release's page with the platform's URL opener.
-    pub fn open_release_page(&self, cx: &mut Context<Self>) {
-        if let Some(release) = self.update_notice() {
-            cx.open_url(&release.html_url);
-        }
-    }
-
-    /// Hides the notice for the rest of the session.
-    pub fn dismiss_update_notice(&mut self, cx: &mut Context<Self>) {
-        self.update_notice_dismissed = true;
-        cx.notify();
     }
 }

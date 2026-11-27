@@ -11,16 +11,18 @@ use std::sync::Arc;
 
 use adamantine_app::characters::CharacterEntry;
 use adamantine_app::sessions_store::SessionSummary;
+use adamantine_app::update_check::NewerRelease;
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter,
+    Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, Image, InteractiveElement as _, IntoElement, ParentElement, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::{Button, ButtonVariant};
+use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
-use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, v_flex};
+use gpui_component::popover::Popover;
+use gpui_component::{ActiveTheme as _, IconName, StyledExt as _, WindowExt as _, h_flex, v_flex};
 
 use crate::keyboard::{
     ActivateItem, CursorDirection, DeleteSession, NextItem, PreviousItem, RenameSession,
@@ -64,6 +66,12 @@ pub enum SidebarEvent {
     },
     Delete(String),
     OpenSettings,
+    DismissUpdate(String),
+}
+
+struct UpdateOffer {
+    release: NewerRelease,
+    running_version: String,
 }
 
 struct Renaming {
@@ -83,6 +91,7 @@ pub struct Sidebar {
     focus_handle: FocusHandle,
     row_focus: HashMap<String, FocusHandle>,
     scroll: ScrollHandle,
+    update: Option<UpdateOffer>,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -106,6 +115,7 @@ impl Sidebar {
             focus_handle: cx.focus_handle(),
             row_focus: HashMap::new(),
             scroll: ScrollHandle::new(),
+            update: None,
         }
     }
 
@@ -496,6 +506,93 @@ impl Sidebar {
     }
 }
 
+impl Sidebar {
+    pub(crate) fn offer_update(
+        &mut self,
+        release: NewerRelease,
+        running_version: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.update = Some(UpdateOffer {
+            release,
+            running_version,
+        });
+        cx.notify();
+    }
+
+    fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                Button::new("open-settings")
+                    .debug_selector(|| SETTINGS_BUTTON_SELECTOR.to_owned())
+                    .flex_1()
+                    .icon(IconName::Settings)
+                    .label("Settings")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::OpenSettings))),
+            )
+            .children(
+                self.update
+                    .as_ref()
+                    .map(|update| self.update_popover(update, cx)),
+            )
+    }
+
+    fn update_popover(&self, update: &UpdateOffer, cx: &mut Context<Self>) -> Popover {
+        let summary = format!(
+            "Adamantine Chat {} is available. You have {}.",
+            update.release.version, update.running_version
+        );
+        let url = update.release.html_url.clone();
+        let sidebar = cx.weak_entity();
+        Popover::new("update-popover")
+            .anchor(Anchor::TopLeft)
+            .trigger(
+                Button::new("update-button")
+                    .debug_selector(|| "update-button".to_owned())
+                    .label("Update"),
+            )
+            .content(move |_, _, cx| {
+                let url = url.clone();
+                let sidebar = sidebar.clone();
+                v_flex()
+                    .debug_selector(|| "update-popover".to_owned())
+                    .max_w(px(320.))
+                    .gap_3()
+                    .child(div().child(summary.clone()))
+                    .child(
+                        h_flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("dismiss-update")
+                                    .debug_selector(|| "dismiss-update".to_owned())
+                                    .label("Dismiss")
+                                    .on_click(cx.listener(move |state, _, window, cx| {
+                                        state.dismiss(window, cx);
+                                        sidebar.update(cx, Sidebar::dismiss_update).ok();
+                                    })),
+                            )
+                            .child(
+                                Button::new("open-release-page")
+                                    .debug_selector(|| "open-release-page".to_owned())
+                                    .label("Open release page")
+                                    .primary()
+                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                            ),
+                    )
+            })
+    }
+
+    fn dismiss_update(&mut self, cx: &mut Context<Self>) {
+        if let Some(offer) = self.update.take() {
+            cx.emit(SidebarEvent::DismissUpdate(offer.release.version));
+            cx.notify();
+        }
+    }
+}
+
 impl Render for Sidebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows: Vec<_> = self
@@ -553,18 +650,6 @@ impl Render for Sidebar {
                 pane.child(div().text_sm().child("No chats yet").px(px(8.)))
             })
             .child(list)
-            .child(
-                div()
-                    .debug_selector(|| SETTINGS_BUTTON_SELECTOR.to_owned())
-                    .w_full()
-                    .child(
-                        Button::new("open-settings")
-                            .w_full()
-                            .label("Settings")
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::OpenSettings)),
-                            ),
-                    ),
-            )
+            .child(self.footer(cx))
     }
 }

@@ -7,9 +7,8 @@ use adamantine_app::unlock::KeySet;
 use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 
-use super::AppView;
 use super::remembered_device::credential_store;
-use crate::device_notice::DeviceNotice;
+use super::{AppView, feedback};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
 use crate::tokio_bridge::{self, TokioBridgeError};
 
@@ -157,7 +156,7 @@ impl AppView {
             }) => {
                 self.session.keys = Some(keys);
                 self.connect_chat(cx);
-                self.device_notice = Some(self.passkey_changed_notice(&cleanup_failures));
+                let problems = self.finish_passkey_cleanup(&cleanup_failures);
                 let remembered = self.remember_device;
                 if let Some(settings) = &self.settings_view {
                     settings.update(cx, |settings, cx| {
@@ -165,6 +164,20 @@ impl AppView {
                     });
                 }
                 self.close_passkey_dialog(window, cx);
+                if problems.is_empty() {
+                    feedback::success(
+                        "The passkey is changed. Use the new one to unlock next time.",
+                        window,
+                        cx,
+                    );
+                } else {
+                    feedback::failure(
+                        "The passkey changed, but cleanup failed",
+                        format!("The passkey is changed. {}", problems.join(". ")),
+                        window,
+                        cx,
+                    );
+                }
             }
             Err(error) => {
                 self.session.keys = Some(old_keys);
@@ -185,9 +198,8 @@ impl AppView {
         }
     }
 
-    /// Turns the remembered device off, now that its keys no longer open the directory, and says
-    /// what happened.
-    fn passkey_changed_notice(&mut self, cleanup_failures: &[CleanupFailure]) -> DeviceNotice {
+    /// Turns the remembered device off and returns any cleanup problems.
+    fn finish_passkey_cleanup(&mut self, cleanup_failures: &[CleanupFailure]) -> Vec<String> {
         let mut problems: Vec<String> = cleanup_failures.iter().map(ToString::to_string).collect();
         if self.remember_device {
             match remembered_device::set_enabled(false) {
@@ -197,10 +209,6 @@ impl AppView {
                 )),
             }
         }
-        if problems.is_empty() {
-            DeviceNotice::info("The passkey is changed. Use the new one to unlock next time.")
-        } else {
-            DeviceNotice::failure(format!("The passkey is changed. {}", problems.join(". ")))
-        }
+        problems
     }
 }

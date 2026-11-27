@@ -203,7 +203,7 @@ impl AppView {
                 self.publish_settings(window, cx);
             }
             SettingsEvent::TestConnection => self.test_connection(window, cx),
-            SettingsEvent::ForgetThisDevice => self.forget_this_device(cx),
+            SettingsEvent::ForgetThisDevice => self.forget_this_device(window, cx),
             SettingsEvent::Close => self.close_settings(window, cx),
         }
     }

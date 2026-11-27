@@ -1,10 +1,10 @@
 use std::path::Path;
 
 use adamantine_app::session_backup;
-use gpui::{Context, Window};
+use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
+use gpui_component::ActiveTheme as _;
 
-use super::AppView;
-use crate::device_notice::DeviceNotice;
+use super::{AppView, feedback};
 use crate::tokio_bridge;
 
 /// Where the backup taken when the window closes stands.
@@ -19,7 +19,7 @@ pub(super) enum CloseBackup {
 impl AppView {
     /// Whether the window may close now; `quit` says the app quits with it. Once a data
     /// directory has been unlocked, the first request takes the end-of-session backup instead and
-    /// closes when it is written. A backup that fails keeps the window open with a notice, and
+    /// closes when it is written. A backup that fails keeps the window open with a report, and
     /// the next request closes without one. A request while the backup is still being written
     /// closes at once, so a slow backup never holds the app open.
     pub(super) fn close_requested(
@@ -56,12 +56,11 @@ impl AppView {
         let backup = match adamantine_config::load() {
             Ok(config) => config.backup,
             Err(error) => {
-                self.close_backup_failed(&data_dir, error.to_string(), cx);
+                self.close_backup_failed(&data_dir, error.to_string(), window, cx);
                 return;
             }
         };
         self.close_backup = CloseBackup::Running;
-        self.device_notice = Some(DeviceNotice::info("Taking a backup before closing…"));
         cx.notify();
         let keys = self.session.keys.clone();
         let snapshot_dir = data_dir.clone();
@@ -82,19 +81,39 @@ impl AppView {
                         cx.quit();
                     }
                 }
-                Err(error) => view.close_backup_failed(&data_dir, error, cx),
+                Err(error) => view.close_backup_failed(&data_dir, error, window, cx),
             })
             .ok();
         })
         .detach();
     }
 
-    fn close_backup_failed(&mut self, data_dir: &Path, error: String, cx: &mut Context<Self>) {
+    pub(super) fn close_backup_progress(&self, cx: &App) -> Option<Div> {
+        (self.close_backup == CloseBackup::Running).then(|| {
+            div()
+                .px_3()
+                .py_1()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Taking a backup before closing…")
+        })
+    }
+
+    fn close_backup_failed(
+        &mut self,
+        data_dir: &Path,
+        error: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         tracing::error!(data_dir = %data_dir.display(), error = %error, "app_view.close_backup");
         self.close_backup = CloseBackup::Attempted;
-        self.device_notice = Some(DeviceNotice::failure(format!(
-            "The backup taken on closing failed: {error} Close the window again to quit without it."
-        )));
+        feedback::show_report(
+            "The backup taken on closing failed",
+            format!("{error}\n\nClose the window again to quit without a backup.").into(),
+            window,
+            cx,
+        );
         cx.notify();
     }
 }

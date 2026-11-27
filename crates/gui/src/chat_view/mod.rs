@@ -208,6 +208,7 @@ pub struct ShownSession {
     pub messages: Vec<ChatMessage>,
     /// The names that fill the macros of the reply streaming in, as they filled the messages.
     pub names: Option<RoleNames>,
+    pub(crate) role_problem: Option<SharedString>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +217,7 @@ pub enum ChatViewEvent {
     Settled,
     /// A slash command was submitted from the composer. The owner runs it.
     Command(&'static CommandInfo),
+    ReviewRoles,
     /// The user asked to move to the sibling of this message in the given direction.
     SwitchBranch {
         node_id: NodeId,
@@ -1450,6 +1452,32 @@ impl Render for ChatView {
                         .child(reason),
                 )
             })
+            .when_some(
+                self.shown
+                    .as_ref()
+                    .and_then(|shown| shown.role_problem.clone()),
+                |pane, problem| {
+                    pane.child(
+                        h_flex()
+                            .debug_selector(|| "docked-banner".to_owned())
+                            .items_center()
+                            .gap_2()
+                            .p_2()
+                            .rounded(cx.theme().radius)
+                            .bg(cx.theme().muted)
+                            .child(div().flex_1().min_w_0().child(problem))
+                            .child(
+                                Button::new("review-session-roles")
+                                    .debug_selector(|| "review-session-roles".to_owned())
+                                    .flex_shrink_0()
+                                    .label("Review roles")
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(ChatViewEvent::ReviewRoles)
+                                    })),
+                            ),
+                    )
+                },
+            )
             .child(
                 v_flex()
                     .gap_1()

@@ -65,6 +65,7 @@ pub fn window_options(window: &WindowConfig, cx: &App) -> WindowOptions {
 /// opening a window.
 pub fn init(cx: &mut App) -> Result<(), TokioBridgeError> {
     gpui_component::init(cx);
+    crate::app_view::feedback::configure(cx);
     keyboard::bind_keys(cx);
     tokio_bridge::init(cx)
 }

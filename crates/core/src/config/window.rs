@@ -29,6 +29,9 @@ pub struct WindowConfig {
     pub inspector_collapsed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_session: Option<String>,
+    /// The release hidden with Dismiss in the desktop update popover.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dismissed_release: Option<String>,
 }
 
 impl Default for WindowConfig {
@@ -43,6 +46,7 @@ impl Default for WindowConfig {
             sidebar_collapsed: false,
             inspector_collapsed: false,
             last_session: None,
+            dismissed_release: None,
         }
     }
 }
@@ -81,6 +85,7 @@ mod tests {
             sidebar_collapsed: true,
             inspector_collapsed: true,
             last_session: Some("0f6f4a52-2b52-4a7e-9d3a-6f5e0c1f9a11".to_owned()),
+            dismissed_release: Some("4.1.0".to_owned()),
         };
         let text = toml::to_string(&window).unwrap();
         assert_eq!(toml::from_str::<WindowConfig>(&text).unwrap(), window);

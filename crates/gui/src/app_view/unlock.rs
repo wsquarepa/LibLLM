@@ -8,9 +8,8 @@ use adamantine_app::unlock::KeySet;
 use gpui::{App, AppContext as _, Context, Entity, Global, Window};
 use tokio::sync::mpsc;
 
-use super::remembered_device::{Remembering, credential_store, remember_if_asked};
-use super::{AppView, Screen};
-use crate::device_notice::DeviceNotice;
+use super::remembered_device::{NO_STORE, Remembering, credential_store, remember_if_asked};
+use super::{AppView, Screen, feedback};
 use crate::launch::{self, Failure, Opened, Startup};
 use crate::screens::{
     ErrorScreen, FirstRunScreen, ScreenEvent, UnlockScreen, WRONG_PASSKEY_MESSAGE,
@@ -34,15 +33,12 @@ struct Unlocked {
     database: Database,
     keys: KeySet,
     remembering: Remembering,
-    /// Why a source tried before this one was not used.
-    notice: Option<DeviceNotice>,
 }
 
-/// The notice for sources that were tried and not used before one worked.
-fn skipped_notice(skipped: &[AutomaticUnlockError]) -> Option<DeviceNotice> {
-    (!skipped.is_empty()).then(|| {
-        let reasons: Vec<String> = skipped.iter().map(ToString::to_string).collect();
-        DeviceNotice::failure(reasons.join("\n"))
+fn remembered_device_problem(errors: &[AutomaticUnlockError]) -> Option<String> {
+    errors.iter().find_map(|error| match error {
+        AutomaticUnlockError::Remembered(error) => Some(error.to_string()),
+        _ => None,
     })
 }
 
@@ -106,6 +102,8 @@ impl AppView {
                     .try_global::<AskpassProgram>()
                     .and_then(|program| program.0.clone());
                 let store = credential_store(cx);
+                self.remembered_device_problem =
+                    (self.remember_device && store.is_none()).then(|| NO_STORE.to_owned());
                 let sources = passkey_sources::key_sources(
                     store.clone(),
                     self.remember_device,
@@ -200,19 +198,19 @@ impl AppView {
                     database,
                     keys,
                     remembering,
-                    notice: None,
                 }
             })
         });
         self.finish_unlock(
             screen,
             async move {
-                match work.await {
+                let result = match work.await {
                     Ok(Ok(unlocked)) => Ok(unlocked),
                     Ok(Err(UnlockError::WrongPasskey)) => Err(WRONG_PASSKEY_MESSAGE.to_owned()),
                     Ok(Err(error)) => Err(error.to_string()),
                     Err(error) => Err(error.to_string()),
-                }
+                };
+                (result, None)
             },
             window,
             cx,
@@ -238,15 +236,20 @@ impl AppView {
             screen,
             async move {
                 match work.await {
-                    Ok(Some(Ok(unlocked))) => Ok(Unlocked {
-                        database: unlocked.database,
-                        keys: unlocked.keys,
-                        remembering: Remembering::NotAsked,
-                        notice: skipped_notice(&unlocked.skipped),
-                    }),
-                    Ok(Some(Err(failure))) => Err(failure.to_string()),
-                    Ok(None) => Err("no passkey source is configured".to_owned()),
-                    Err(error) => Err(error.to_string()),
+                    Ok(Some(Ok(unlocked))) => (
+                        Ok(Unlocked {
+                            database: unlocked.database,
+                            keys: unlocked.keys,
+                            remembering: Remembering::NotAsked,
+                        }),
+                        remembered_device_problem(&unlocked.skipped),
+                    ),
+                    Ok(Some(Err(failure))) => (
+                        Err(failure.to_string()),
+                        remembered_device_problem(failure.errors()),
+                    ),
+                    Ok(None) => (Err("no passkey source is configured".to_owned()), None),
+                    Err(error) => (Err(error.to_string()), None),
                 }
             },
             window,
@@ -260,7 +263,7 @@ impl AppView {
     fn finish_unlock(
         &mut self,
         screen: &Entity<UnlockScreen>,
-        outcome: impl Future<Output = Result<Unlocked, String>> + 'static,
+        outcome: impl Future<Output = (Result<Unlocked, String>, Option<String>)> + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -268,10 +271,13 @@ impl AppView {
         let attempt = self.unlock_attempt;
         let screen = screen.downgrade();
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = outcome.await;
+            let (outcome, remembered_problem) = outcome.await;
             this.update_in(cx, |view, window, cx| {
                 if view.unlock_attempt != attempt {
                     return;
+                }
+                if remembered_problem.is_some() {
+                    view.remembered_device_problem = remembered_problem;
                 }
                 match outcome {
                     Ok(unlocked) => view.open_unlocked(unlocked, window, cx),
@@ -292,21 +298,28 @@ impl AppView {
             database,
             keys,
             remembering,
-            mut notice,
         } = unlocked;
         self.show_layout(database, Some(keys), window, cx);
+        let remembered_problem = self.remembered_device_problem.take();
         match remembering {
-            Remembering::NotAsked => {}
-            Remembering::Failed(failure) => notice = Some(failure),
+            Remembering::NotAsked => {
+                if let Some(problem) = remembered_problem {
+                    feedback::remembered_device_problem(problem, window, cx);
+                }
+            }
+            Remembering::Failed(error) => {
+                feedback::failure(
+                    "Could not remember this device",
+                    error.to_string(),
+                    window,
+                    cx,
+                );
+            }
             Remembering::Stored => match remembered_device::set_enabled(true) {
                 Ok(()) => self.remember_device = true,
-                Err(error) => {
-                    self.take_back_remembered_keys(error.to_string(), cx);
-                    return;
-                }
+                Err(error) => self.take_back_remembered_keys(error.to_string(), window, cx),
             },
         }
-        self.device_notice = notice;
         cx.notify();
     }
 
@@ -345,7 +358,6 @@ impl AppView {
                     database,
                     keys,
                     remembering,
-                    notice: None,
                 }
             })
         });

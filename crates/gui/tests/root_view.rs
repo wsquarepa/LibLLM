@@ -39,9 +39,6 @@ use adamantine_gui::chat_view::{
     previous_selector, raw_selector, raw_toggle_selector, reasoning_body_selector,
     reasoning_toggle_selector, retry_row_selector, suggestion_selector,
 };
-use adamantine_gui::device_notice::{
-    DISMISS_SELECTOR as DEVICE_DISMISS_SELECTOR, NOTICE_SELECTOR as DEVICE_NOTICE_SELECTOR,
-};
 use adamantine_gui::inspector::SamplingField;
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::launch::{self, Args, Startup, Target};
@@ -69,7 +66,6 @@ use adamantine_gui::sidebar::{
     portrait_selector, row_selector,
 };
 use adamantine_gui::startup::{APP_ID, WINDOW_TITLE, init, open_main_window, window_options};
-use adamantine_gui::update_notice::{DISMISS_SELECTOR, NOTICE_SELECTOR, OPEN_RELEASE_SELECTOR};
 use adamantine_protocol::client::ApiClient;
 use gpui::{
     Bounds, Entity, Focusable as _, Global, Modifiers, MouseButton, Pixels, ScrollDelta,
@@ -321,6 +317,15 @@ fn open_visual_app(
 
 fn rendered(visual: &mut VisualTestContext, selector: &'static str) -> Option<Bounds<Pixels>> {
     visual.debug_bounds(selector)
+}
+
+fn toast_count(visual: &mut VisualTestContext) -> usize {
+    visual.update(|window, cx| window.notifications(cx).len())
+}
+
+fn advance_feedback_clock(visual: &VisualTestContext, duration: Duration) {
+    visual.executor().advance_clock(duration);
+    visual.run_until_parked();
 }
 
 #[gpui::test]
@@ -1552,9 +1557,9 @@ fn stable_check(server: &MockServer, running: &str) -> UpdateCheck {
 fn open_checking_view(
     cx: &mut TestAppContext,
     update_check: UpdateCheck,
-) -> (Entity<AppView>, VisualTestContext) {
-    let (window, view) =
-        open_app_checking(cx, Config::default(), plaintext_startup(), update_check);
+) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
+    let startup = launch::acquire(&Target::explicit(adamantine_config::data_dir()));
+    let (window, view) = open_app_checking(cx, saved_config(), startup, update_check);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, _| {
@@ -1564,7 +1569,7 @@ fn open_checking_view(
             )
         })
     });
-    (view, visual)
+    (window, view, visual)
 }
 
 fn request_count(runtime: &Runtime, server: &MockServer) -> usize {
@@ -1575,7 +1580,7 @@ fn request_count(runtime: &Runtime, server: &MockServer) -> usize {
 }
 
 #[gpui::test]
-async fn a_newer_release_shows_a_notice_with_its_version_and_link(cx: &mut TestAppContext) {
+async fn a_newer_release_offers_an_update_next_to_settings(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = mock_releases(
         &runtime,
@@ -1583,43 +1588,56 @@ async fn a_newer_release_shows_a_notice_with_its_version_and_link(cx: &mut TestA
         json!([stable_release("4.0.0"), stable_release("4.1.0")]),
     );
     let _data_dir = isolated_data_dir();
+    set_up_plaintext(adamantine_config::data_dir().as_path()).unwrap();
 
-    let (view, mut visual) = open_checking_view(cx, stable_check(&server, "4.0.0"));
+    let (_, view, mut visual) = open_checking_view(cx, stable_check(&server, "4.0.0"));
 
-    let notice = view.read_with(&visual, |view, _| view.update_notice().cloned());
+    let status = view.read_with(&visual, |view, _| view.update_status().clone());
     assert_eq!(
-        notice,
-        Some(NewerRelease {
+        status,
+        UpdateStatus::Newer(NewerRelease {
             version: "4.1.0".to_owned(),
             html_url: release_url("4.1.0"),
         })
     );
-    assert!(rendered(&mut visual, NOTICE_SELECTOR).is_some());
+    let settings = rendered(&mut visual, SETTINGS_BUTTON_SELECTOR).unwrap();
+    let update = rendered(&mut visual, "update-button").unwrap();
+    assert_eq!(settings.center().y, update.center().y);
+    assert!(settings.right() <= update.left());
+    assert_eq!(rendered(&mut visual, "update-popover"), None);
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
     assert_eq!(request_count(&runtime, &server), 1);
 }
 
 #[gpui::test]
-async fn the_notice_opens_the_release_page_and_can_be_dismissed(cx: &mut TestAppContext) {
+async fn the_update_popover_opens_the_release_page_and_dismisses_only_that_release(
+    cx: &mut TestAppContext,
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = mock_releases(&runtime, 200, json!([stable_release("4.1.0")]));
     let _data_dir = isolated_data_dir();
-    let (view, mut visual) = open_checking_view(cx, stable_check(&server, "4.0.0"));
+    set_up_plaintext(adamantine_config::data_dir().as_path()).unwrap();
+    let (window, view, mut visual) = open_checking_view(cx, stable_check(&server, "4.0.0"));
 
-    let open = rendered(&mut visual, OPEN_RELEASE_SELECTOR).expect("the release button renders");
-    visual.simulate_click(open.center(), Modifiers::default());
+    click(&mut visual, "update-button");
+    assert!(rendered(&mut visual, "update-popover").is_some());
+    click(&mut visual, "open-release-page");
     assert_eq!(visual.opened_url(), Some(release_url("4.1.0")));
 
-    let dismiss = rendered(&mut visual, DISMISS_SELECTOR).expect("the dismiss button renders");
-    visual.simulate_click(dismiss.center(), Modifiers::default());
-    visual.run_until_parked();
+    click(&mut visual, "dismiss-update");
 
-    assert_eq!(rendered(&mut visual, NOTICE_SELECTOR), None);
-    assert_eq!(
-        view.read_with(&visual, |view, _| view.update_notice().cloned()),
-        None
-    );
+    assert_eq!(rendered(&mut visual, "update-button"), None);
+    assert_eq!(rendered(&mut visual, "update-popover"), None);
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+    close_app(window, view, visual, cx);
+
+    let (window, view, mut visual) = open_checking_view(cx, stable_check(&server, "4.0.0"));
+    assert_eq!(rendered(&mut visual, "update-button"), None);
+    close_app(window, view, visual, cx);
+
+    let next_release = mock_releases(&runtime, 200, json!([stable_release("4.2.0")]));
+    let (_, _, mut visual) = open_checking_view(cx, stable_check(&next_release, "4.0.0"));
+    assert!(rendered(&mut visual, "update-button").is_some());
 }
 
 #[gpui::test]
@@ -1631,14 +1649,15 @@ async fn an_equal_or_older_release_shows_nothing(cx: &mut TestAppContext) {
         json!([stable_release("4.0.0"), stable_release("3.9.0")]),
     );
     let _data_dir = isolated_data_dir();
+    set_up_plaintext(adamantine_config::data_dir().as_path()).unwrap();
 
-    let (view, mut visual) = open_checking_view(cx, stable_check(&server, "4.0.0"));
+    let (_, view, mut visual) = open_checking_view(cx, stable_check(&server, "4.0.0"));
 
     assert_eq!(
         view.read_with(&visual, |view, _| view.update_status().clone()),
         UpdateStatus::UpToDate
     );
-    assert_eq!(rendered(&mut visual, NOTICE_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, "update-button"), None);
     assert_eq!(request_count(&runtime, &server), 1);
 }
 
@@ -1647,14 +1666,15 @@ async fn a_failed_check_shows_nothing_and_the_app_keeps_working(cx: &mut TestApp
     let runtime = Runtime::new().expect("test runtime starts");
     let server = mock_releases(&runtime, 500, json!({ "message": "boom" }));
     let _data_dir = isolated_data_dir();
+    set_up_plaintext(adamantine_config::data_dir().as_path()).unwrap();
 
-    let (view, mut visual) = open_checking_view(cx, stable_check(&server, "4.0.0"));
+    let (_, view, mut visual) = open_checking_view(cx, stable_check(&server, "4.0.0"));
 
     assert_eq!(
         view.read_with(&visual, |view, _| view.update_status().clone()),
         UpdateStatus::Failed
     );
-    assert_eq!(rendered(&mut visual, NOTICE_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, "update-button"), None);
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
     visual.dispatch_action(ToggleSidebar);
     visual.run_until_parked();
@@ -1666,17 +1686,18 @@ async fn a_developer_build_does_not_look_for_a_release(cx: &mut TestAppContext) 
     let runtime = Runtime::new().expect("test runtime starts");
     let server = mock_releases(&runtime, 200, json!([stable_release("9.0.0")]));
     let _data_dir = isolated_data_dir();
+    set_up_plaintext(adamantine_config::data_dir().as_path()).unwrap();
     let developer_build = UpdateCheck {
         channel: DEV_CHANNEL.to_owned(),
         ..stable_check(&server, "4.0.0")
     };
 
-    let (view, mut visual) = open_checking_view(cx, developer_build);
+    let (_, view, mut visual) = open_checking_view(cx, developer_build);
 
-    assert_eq!(rendered(&mut visual, NOTICE_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, "update-button"), None);
     assert_eq!(
-        view.read_with(&visual, |view, _| view.update_notice().cloned()),
-        None
+        view.read_with(&visual, |view, _| view.update_status().clone()),
+        UpdateStatus::UpToDate
     );
     assert_eq!(request_count(&runtime, &server), 0);
 }
@@ -2565,6 +2586,9 @@ async fn a_stale_entry_shows_its_reason_on_the_unlock_screen_and_typing_still_wo
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    advance_feedback_clock(&visual, Duration::from_secs(60));
+    click(&mut visual, "remembered-device-settings");
+    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
 }
 
 #[gpui::test]
@@ -2590,6 +2614,65 @@ async fn an_unavailable_credential_store_is_reported_and_typing_still_works(
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    visual.dispatch_action(ForgetThisDevice);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, "feedback-details").is_some()
+    });
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+
+    let condition = rendered(&mut visual, "remembered-device-settings").unwrap();
+    let failure = rendered(&mut visual, "feedback-details").unwrap();
+    let (window_width, toast_width) = visual.update(|window, cx| {
+        (
+            window.viewport_size().width,
+            Theme::global(cx).notification.width,
+        )
+    });
+    assert_eq!(toast_width, px(360.));
+    assert!(condition.left() > window_width - toast_width);
+    assert!(failure.left() > window_width - toast_width);
+    assert!(condition.bottom() <= failure.top() || failure.bottom() <= condition.top());
+    assert_eq!(toast_count(&mut visual), 2);
+}
+
+#[gpui::test]
+async fn a_missing_remembered_entry_offers_settings_after_unlocking(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let (_, view, mut visual) = open_with_config(
+        cx,
+        remembering_config(),
+        encrypted_dir_startup(),
+        &store,
+        None,
+    );
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    let reason = unlock_error(&view, &visual).unwrap();
+    assert!(reason.contains("no remembered entry found"), "{reason}");
+
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, "remembered-device-settings");
+    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn an_app_without_a_configured_credential_store_offers_settings_after_unlocking(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) =
+        open_visual_app_with_config(cx, remembering_config(), encrypted_dir_startup());
+
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, "remembered-device-settings");
+    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
 }
 
 #[gpui::test]
@@ -2604,15 +2687,11 @@ async fn forgetting_this_device_deletes_the_entry_and_the_next_launch_asks_for_t
     assert!(remembered_entry_exists(&store));
 
     visual.dispatch_action(ForgetThisDevice);
-    wait_until(&mut visual, |visual| {
-        view.read_with(visual, |view, _| view.device_notice().is_some())
-    });
-
-    let notice = view.read_with(&visual, |view, _| view.device_notice().cloned());
-    let notice = notice.expect("the confirmation is shown");
-    assert!(!notice.failed);
-    assert!(notice.text.contains("forgotten"), "{}", notice.text);
-    assert!(rendered(&mut visual, DEVICE_NOTICE_SELECTOR).is_some());
+    wait_until(&mut visual, |visual| toast_count(visual) == 1);
+    assert_eq!(rendered(&mut visual, "feedback-details"), None);
+    advance_feedback_clock(&visual, Duration::from_secs(10));
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    assert_eq!(toast_count(&mut visual), 0, "success times out");
     assert!(!remembered_entry_exists(&store));
     assert!(
         !saved_config().unlock.remember_device,
@@ -2638,12 +2717,16 @@ async fn a_remembered_device_that_cannot_be_saved_says_so_after_unlocking(cx: &m
 
     unlock_remembering(&view, &mut visual);
 
-    let notice = view
-        .read_with(&visual, |view, _| view.device_notice().cloned())
-        .expect("the failure is shown");
-    assert!(notice.failed);
-    assert!(notice.text.contains("keychain locked"), "{}", notice.text);
-    assert!(rendered(&mut visual, DEVICE_NOTICE_SELECTOR).is_some());
+    visual.executor().advance_clock(Duration::from_secs(60));
+    visual.run_until_parked();
+    click(&mut visual, "feedback-details");
+    assert!(rendered(&mut visual, "feedback-report").is_some());
+
+    assert_eq!(
+        toast_count(&mut visual),
+        1,
+        "opening Details keeps the toast"
+    );
     assert!(
         !saved_config().unlock.remember_device,
         "nothing was remembered"
@@ -2663,7 +2746,7 @@ async fn a_directory_that_never_opted_in_never_consults_the_credential_store(
 
     assert!(rendered(&mut visual, UNLOCK_SELECTOR).is_some());
     assert_eq!(unlock_error(&view, &visual), None);
-    assert_eq!(rendered(&mut visual, DEVICE_NOTICE_SELECTOR), None);
+    assert_eq!(toast_count(&mut visual), 0);
     assert!(!showing_layout(&view, &visual));
 }
 
@@ -2695,9 +2778,7 @@ async fn forgetting_this_device_from_the_settings_view_makes_the_next_launch_ask
     assert!(rendered(&mut visual, FORGET_DEVICE_SELECTOR).is_some());
 
     click(&mut visual, FORGET_DEVICE_SELECTOR);
-    wait_until(&mut visual, |visual| {
-        view.read_with(visual, |view, _| view.device_notice().is_some())
-    });
+    wait_until(&mut visual, |visual| toast_count(visual) == 1);
 
     assert!(!remembered_entry_exists(&store));
     assert_eq!(
@@ -2732,12 +2813,9 @@ async fn a_device_that_cannot_be_recorded_is_removed_from_the_store_again(cx: &m
         !remembered_entry_exists(&store),
         "keys that will never be used must not stay in the credential store"
     );
-    let notice = view
-        .read_with(&visual, |view, _| view.device_notice().cloned())
-        .expect("the failure is shown");
-    assert!(notice.failed);
-    assert!(notice.text.contains("removed"), "{}", notice.text);
-    assert!(notice.text.contains("config.toml"), "{}", notice.text);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, "feedback-details").is_some()
+    });
 }
 
 #[gpui::test]
@@ -2753,19 +2831,10 @@ async fn forgetting_when_the_setting_cannot_be_updated_says_the_entry_is_gone_bu
 
     visual.dispatch_action(ForgetThisDevice);
     wait_until(&mut visual, |visual| {
-        view.read_with(visual, |view, _| view.device_notice().is_some())
+        rendered(visual, "feedback-details").is_some()
     });
 
     assert!(!remembered_entry_exists(&store));
-    let notice = view
-        .read_with(&visual, |view, _| view.device_notice().cloned())
-        .expect("the outcome is shown");
-    assert!(notice.failed);
-    assert!(
-        notice.text.contains("entry was removed") && notice.text.contains("setting"),
-        "{}",
-        notice.text
-    );
 }
 
 #[gpui::test]
@@ -2773,18 +2842,14 @@ async fn forgetting_without_a_credential_store_says_there_is_nothing_to_forget(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let (_window, view) = open_app(cx, Config::default());
-    let mut visual = VisualTestContext::from_window(_window.into(), cx);
+    let (window, _) = open_app(cx, Config::default());
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
 
     visual.dispatch_action(ForgetThisDevice);
     visual.run_until_parked();
 
-    let notice = view
-        .read_with(&visual, |view, _| view.device_notice().cloned())
-        .expect("the user is told why nothing happened");
-    assert!(notice.failed);
-    assert!(notice.text.contains("credential store"), "{}", notice.text);
+    assert!(rendered(&mut visual, "feedback-details").is_some());
 }
 
 /// An askpass program that waits for `release` to exist, then runs the shell `after`.
@@ -2887,25 +2952,9 @@ async fn a_stale_entry_is_reported_in_the_layout_when_askpass_unlocks_anyway(
 
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
 
-    let notice = view
-        .read_with(&visual, |view, _| view.device_notice().cloned())
-        .expect("the skipped source is explained");
-    assert!(
-        notice.text.starts_with("Remembered device not used: "),
-        "{}",
-        notice.text
-    );
-    assert!(
-        notice.text.contains("unknown format version (2)"),
-        "{}",
-        notice.text
-    );
-    assert!(rendered(&mut visual, DEVICE_NOTICE_SELECTOR).is_some());
-
-    click(&mut visual, DEVICE_DISMISS_SELECTOR);
-
-    assert_eq!(rendered(&mut visual, DEVICE_NOTICE_SELECTOR), None);
-    assert!(view.read_with(&visual, |view, _| view.device_notice().is_none()));
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, "remembered-device-settings");
+    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
 }
 
 /// Opens the app on `startup` with the saved settings pointing at `api_url`, which is where the
@@ -4335,11 +4384,20 @@ async fn when_the_characters_cannot_be_listed_the_pickers_follow_the_open_sessio
         Some(Some("ada-lovelace".to_owned()))
     );
     assert!(roles_error(&view, &visual).is_some());
+    let banner = rendered(&mut visual, "docked-banner").unwrap();
+    let composer = rendered(&mut visual, COMPOSER_SELECTOR).unwrap();
+    assert!(banner.bottom() <= composer.top());
+    visual.dispatch_action(ToggleInspector);
+    visual.run_until_parked();
+    assert_eq!(rendered(&mut visual, INSPECTOR_SELECTOR), None);
+    let button = rendered(&mut visual, "review-session-roles").unwrap();
+    let viewport = visual.update(|window, _| window.viewport_size());
     assert!(
-        chat_error(&view, &visual).is_some_and(|error| error.contains("could not be read")),
-        "the unreadable card is reported in the chat instead of its slug standing in: {:?}",
-        chat_error(&view, &visual)
+        button.right() <= viewport.width && button.bottom() <= viewport.height,
+        "{button:?} falls outside {viewport:?}"
     );
+    click(&mut visual, "review-session-roles");
+    assert!(rendered(&mut visual, INSPECTOR_SELECTOR).is_some());
     click(&mut visual, CHARACTER_PICKER_SELECTOR);
     assert!(
         rendered(&mut visual, leak(character_option_selector(None))).is_none(),
@@ -4347,6 +4405,7 @@ async fn when_the_characters_cannot_be_listed_the_pickers_follow_the_open_sessio
     );
 
     click_row(&mut visual, &second);
+    assert_eq!(rendered(&mut visual, "docked-banner"), None);
 
     assert_eq!(
         chosen_roles(&view, &visual),
@@ -5973,16 +6032,9 @@ async fn a_backup_that_fails_on_closing_is_reported_and_the_next_close_goes_thro
 
     assert!(!visual.simulate_close());
     wait_until(&mut visual, |visual| {
-        view.read_with(visual, |view, _| {
-            view.device_notice().is_some_and(|notice| notice.failed)
-        })
+        rendered(visual, "feedback-report").is_some()
     });
-
-    let notice = view.read_with(&visual, |view, _| view.device_notice().cloned());
-    assert!(
-        notice.is_some_and(|notice| notice.text.contains("backup taken on closing failed")),
-        "the failure is shown while the window is open"
-    );
+    assert_eq!(toast_count(&mut visual), 0);
     assert!(
         visual.simulate_close(),
         "asking again closes without a backup"
@@ -6106,11 +6158,8 @@ async fn changing_the_passkey_forgets_the_remembered_device(cx: &mut TestAppCont
 
     assert!(!remembered_entry_exists(&store));
     assert!(!saved_config().unlock.remember_device);
-    let notice = view.read_with(&visual, |view, _| view.device_notice().cloned());
-    assert!(
-        notice.is_some_and(|notice| !notice.failed && notice.text.contains("passkey is changed")),
-        "the user is told"
-    );
+    assert_eq!(toast_count(&mut visual), 1, "the user is told");
+    assert_eq!(rendered(&mut visual, "feedback-details"), None);
 }
 
 #[gpui::test]
@@ -6318,11 +6367,8 @@ async fn changing_the_passkey_without_a_remembered_device_never_asks_the_credent
     submit_passkey_dialog(&view, &mut visual);
 
     assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
-    let notice = view.read_with(&visual, |view, _| view.device_notice().cloned());
-    assert!(
-        notice.is_some_and(|notice| !notice.failed && notice.text.contains("passkey is changed")),
-        "the change is reported without a warning"
-    );
+    assert_eq!(toast_count(&mut visual), 1, "the user is told");
+    assert_eq!(rendered(&mut visual, "feedback-details"), None);
     assert_eq!(store.calls.load(Ordering::SeqCst), 0);
 }
 

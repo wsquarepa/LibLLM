@@ -30,10 +30,6 @@ fn instruct_alias(name: &str) -> Option<Uuid> {
     matches!(name, "llama2" | "mistral").then_some(DEFAULT_INSTRUCT_PRESET_ID)
 }
 
-fn context_alias(_name: &str) -> Option<Uuid> {
-    None
-}
-
 fn reasoning_alias(name: &str) -> Option<Uuid> {
     name.is_empty().then_some(OFF_REASONING_PRESET_ID)
 }
@@ -67,16 +63,16 @@ impl<T: NamedPreset + Clone> Shelf<T> {
 
     /// The row a stored choice names: by identity, or by the name a config holds until it has
     /// been rewritten.
-    fn named_by(&self, choice: &str, alias: LegacyAlias) -> Option<&Stored<T>> {
+    fn named_by(&self, choice: &str, alias: Option<LegacyAlias>) -> Option<&Stored<T>> {
         let with_id = |id| self.rows.iter().find(|row| row.id == id);
         Uuid::parse_str(choice)
             .ok()
             .and_then(with_id)
-            .or_else(|| alias(choice).and_then(with_id))
+            .or_else(|| alias.and_then(|alias| alias(choice)).and_then(with_id))
             .or_else(|| find_by_name(&self.rows, choice))
     }
 
-    fn chosen(&self, choice: Option<&str>, alias: LegacyAlias) -> &Stored<T> {
+    fn chosen(&self, choice: Option<&str>, alias: Option<LegacyAlias>) -> &Stored<T> {
         choice
             .and_then(|choice| self.named_by(choice, alias))
             .unwrap_or(&self.default)
@@ -86,7 +82,7 @@ impl<T: NamedPreset + Clone> Shelf<T> {
         &self,
         setting: &'static str,
         choice: Option<&str>,
-        alias: LegacyAlias,
+        alias: Option<LegacyAlias>,
     ) -> Option<UnresolvedChoice> {
         let value = choice?;
         match self.named_by(value, alias) {
@@ -110,7 +106,7 @@ impl<T: NamedPreset + Clone> Shelf<T> {
     }
 
     /// The identity to store in place of `choice`, when it names a preset in any other way.
-    fn rewritten(&self, choice: &str, alias: LegacyAlias) -> Option<String> {
+    fn rewritten(&self, choice: &str, alias: Option<LegacyAlias>) -> Option<String> {
         let id = self.named_by(choice, alias)?.id.to_string();
         (id != choice).then_some(id)
     }
@@ -176,19 +172,18 @@ impl PresetLibrary {
     /// The instruct preset `config` chooses, or the default when it chooses none that exists.
     pub fn instruct(&self, config: &Config) -> &Stored<InstructPreset> {
         self.instruct
-            .chosen(config.instruct_preset.as_deref(), instruct_alias)
+            .chosen(config.instruct_preset.as_deref(), Some(instruct_alias))
     }
 
     /// The context preset `config` chooses, or the default when it chooses none that exists.
     pub fn context(&self, config: &Config) -> &Stored<ContextPreset> {
-        self.context
-            .chosen(config.template_preset.as_deref(), context_alias)
+        self.context.chosen(config.template_preset.as_deref(), None)
     }
 
     /// The reasoning preset `config` chooses, or Off when it chooses none that exists.
     pub fn reasoning(&self, config: &Config) -> &Stored<ReasoningPreset> {
         self.reasoning
-            .chosen(config.reasoning_preset.as_deref(), reasoning_alias)
+            .chosen(config.reasoning_preset.as_deref(), Some(reasoning_alias))
     }
 
     /// The instruct preset a user typed the name of, in any case.
@@ -226,17 +221,14 @@ impl PresetLibrary {
             self.instruct.unresolved(
                 INSTRUCT_SETTING,
                 config.instruct_preset.as_deref(),
-                instruct_alias,
+                Some(instruct_alias),
             ),
-            self.context.unresolved(
-                CONTEXT_SETTING,
-                config.template_preset.as_deref(),
-                context_alias,
-            ),
+            self.context
+                .unresolved(CONTEXT_SETTING, config.template_preset.as_deref(), None),
             self.reasoning.unresolved(
                 REASONING_SETTING,
                 config.reasoning_preset.as_deref(),
-                reasoning_alias,
+                Some(reasoning_alias),
             ),
         ]
         .into_iter()
@@ -249,15 +241,15 @@ impl PresetLibrary {
         [
             (
                 INSTRUCT_SETTING,
-                Box::new(|choice| self.instruct.rewritten(choice, instruct_alias)),
+                Box::new(|choice| self.instruct.rewritten(choice, Some(instruct_alias))),
             ),
             (
                 CONTEXT_SETTING,
-                Box::new(|choice| self.context.rewritten(choice, context_alias)),
+                Box::new(|choice| self.context.rewritten(choice, None)),
             ),
             (
                 REASONING_SETTING,
-                Box::new(|choice| self.reasoning.rewritten(choice, reasoning_alias)),
+                Box::new(|choice| self.reasoning.rewritten(choice, Some(reasoning_alias))),
             ),
         ]
     }

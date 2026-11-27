@@ -374,6 +374,15 @@ fn a_config_that_cannot_be_replaced_blocks_neither_the_migration_nor_later_opens
         .execute_batch("PRAGMA journal_mode = WAL; SELECT * FROM sessions;")
         .unwrap();
     set_mode(0o500);
+    // Root, and anyone else who may override file permissions, can still write here.
+    if std::fs::write(dir.path().join("write-probe"), "").is_ok() {
+        set_mode(0o700);
+        eprintln!(
+            "skipped: this user can write into a read-only directory, so the config rewrite \
+             cannot be made to fail"
+        );
+        return;
+    }
 
     let opened = [(); 2].map(|()| {
         adamantine_app::data_dir::open_plaintext(dir.path())

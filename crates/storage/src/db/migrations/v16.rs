@@ -91,9 +91,8 @@ fn keep_default(conn: &Connection, kind: &str, id: Uuid) -> Result<()> {
 mod tests {
     use adamantine_core::preset::{
         DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, InstructPreset, NamedPreset,
-        OFF_REASONING_PRESET_ID, PresetFiles, RAW_INSTRUCT_PRESET_ID, ReasoningPreset,
-        StopSequence, Stored, builtin_context_presets, builtin_instruct_presets,
-        builtin_reasoning_presets,
+        OFF_REASONING_PRESET_ID, PresetFiles, ReasoningPreset, StopSequence, Stored,
+        builtin_context_presets, builtin_instruct_presets, builtin_reasoning_presets, find_by_name,
     };
 
     use crate::db::{Database, MigrationInputs};
@@ -127,7 +126,7 @@ mod tests {
     fn imported_files_become_rows_and_a_built_in_name_keeps_its_identity() {
         let dir = tempfile::tempdir().unwrap();
         let shadow = InstructPreset {
-            name: "raw".to_owned(),
+            name: "chatml".to_owned(),
             input_sequence: "<shadow>".to_owned(),
             stop_sequence: StopSequence::Single("</s>".to_owned()),
             wrap: true,
@@ -157,15 +156,14 @@ mod tests {
 
         let instruct = db.list_instruct_presets().unwrap();
         assert_eq!(instruct.len(), builtin_instruct_presets().len() + 1);
-        let raw = instruct
-            .iter()
-            .find(|row| row.preset.name == "Raw")
-            .unwrap();
-        assert_eq!(raw.id, RAW_INSTRUCT_PRESET_ID);
+        let built_in_id = find_by_name(&builtin_instruct_presets(), "ChatML")
+            .unwrap()
+            .id;
+        let shadowed = instruct.iter().find(|row| row.id == built_in_id).unwrap();
         assert_eq!(
-            raw.preset,
+            shadowed.preset,
             InstructPreset {
-                name: "Raw".to_owned(),
+                name: "ChatML".to_owned(),
                 ..shadow
             }
         );

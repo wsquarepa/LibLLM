@@ -130,7 +130,10 @@ regard to case, and an unknown name stops the run with the list of valid ones.
 Versions before 4.0 kept presets as JSON files in `<data_dir>/presets/`. The upgrade works once:
 
 - Every file in `presets/instruct/`, `presets/template/` and `presets/reasoning/` is imported and
-  named after the file. A file named like a built-in preset replaces that built-in's content.
+  named after the file. A file named like a built-in preset replaces that built-in's content. The
+  exceptions are an instruct file named `Raw` and a reasoning file named `Off`, which earlier
+  versions never read: each is imported as a preset of your own, called `Raw (imported)` or
+  `Off (imported)`, with a number added if that name is taken.
 - Preset names in `config.toml` are rewritten to identities. The 3.x aliases `llama2` and
   `mistral` mean `Mistral V3-Tekken`, and an empty `reasoning_preset` means `Off`. A name that
   matches no preset is left as it is. If the file cannot be rewritten, the next start tries again.

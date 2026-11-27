@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use super::{ContextPreset, InstructPreset, NamedPreset, ReasoningPreset, Stored};
+use super::{
+    ContextPreset, InstructPreset, NamedPreset, OFF_REASONING_PRESET_ID, RAW_INSTRUCT_PRESET_ID,
+    ReasoningPreset, Stored, find_by_name,
+};
 
 /// The parsed preset files of a data directory, each named by its file stem, which was the
 /// identity the file had.
@@ -111,16 +114,32 @@ fn read_preset_file<T: DeserializeOwned + NamedPreset>(path: &Path) -> Result<T,
     Ok(preset)
 }
 
+/// Raw and Off stood for "no template" and "no reasoning split" before the library held them as
+/// rows, and a file of either name was never read in their place.
+const NEVER_REPLACED: [Uuid; 2] = [RAW_INSTRUCT_PRESET_ID, OFF_REASONING_PRESET_ID];
+
 /// The rows a preset table starts with. A file whose name matches a built-in's, in any case,
 /// replaces that row's content and leaves its name and identity, because such a file stood in for
-/// the built-in. Every other file becomes a new row under a new UUID.
+/// the built-in. A file named like Raw or Off never did, so it becomes a new row renamed
+/// `<name> (imported)`, or `<name> (imported N)` with the first free `N` from 2. Every other file
+/// becomes a new row under a new UUID.
 pub fn imported_rows<T: NamedPreset>(
     built_ins: Vec<Stored<T>>,
     mut files: Vec<T>,
 ) -> Vec<Stored<T>> {
     // Exact names go first, so a differently cased twin cannot take the built-in from them.
     files.sort_by_key(|file| !built_ins.iter().any(|row| row.preset.name() == file.name()));
-    let mut replaceable: Vec<usize> = (0..built_ins.len()).collect();
+    let mut replaceable: Vec<usize> = (0..built_ins.len())
+        .filter(|&row| !NEVER_REPLACED.contains(&built_ins[row].id))
+        .collect();
+    let reserved: Vec<String> = built_ins
+        .iter()
+        .filter(|row| NEVER_REPLACED.contains(&row.id))
+        .map(|row| row.preset.name().to_lowercase())
+        .collect();
+    let (to_rename, files): (Vec<T>, Vec<T>) = files
+        .into_iter()
+        .partition(|file| reserved.contains(&file.name().to_lowercase()));
     let mut rows = built_ins;
     for mut file in files {
         let name = file.name().to_lowercase();
@@ -133,13 +152,33 @@ pub fn imported_rows<T: NamedPreset>(
                 file.set_name(rows[row].preset.name().to_owned());
                 rows[row].preset = file;
             }
-            None => rows.push(Stored {
-                id: Uuid::new_v4(),
-                preset: file,
-            }),
+            None => rows.push(new_row(file)),
         }
     }
+    // These go last, so that no name they are given can be one a file already has.
+    for mut file in to_rename {
+        file.set_name(free_imported_name(&rows, file.name()));
+        rows.push(new_row(file));
+    }
     rows
+}
+
+fn new_row<T>(preset: T) -> Stored<T> {
+    Stored {
+        id: Uuid::new_v4(),
+        preset,
+    }
+}
+
+/// The first of `<name> (imported)`, `<name> (imported 2)` and so on that no row has in any case.
+fn free_imported_name<T: NamedPreset>(rows: &[Stored<T>], name: &str) -> String {
+    let mut candidate = format!("{name} (imported)");
+    let mut number = 1;
+    while find_by_name(rows, &candidate).is_some() {
+        number += 1;
+        candidate = format!("{name} (imported {number})");
+    }
+    candidate
 }
 
 #[cfg(test)]
@@ -147,7 +186,10 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::preset::{ReasoningPreset, Stored};
+    use crate::preset::{
+        InstructPreset, ReasoningPreset, Stored, builtin_instruct_presets,
+        builtin_reasoning_presets,
+    };
 
     fn write(root: &Path, folder: &str, file: &str, contents: &str) {
         let folder = root.join(folder);
@@ -266,6 +308,70 @@ mod tests {
         );
         assert_eq!(rows[0].id, built_in.id);
         assert_ne!(rows[1].id, built_in.id);
+    }
+
+    #[test]
+    fn a_file_named_like_raw_or_off_is_imported_beside_the_built_in() {
+        let raw = InstructPreset {
+            name: "raw".to_owned(),
+            input_sequence: "<mine>".to_owned(),
+            ..InstructPreset::default()
+        };
+
+        let instruct = imported_rows(builtin_instruct_presets(), vec![raw.clone()]);
+        let reasoning = imported_rows(builtin_reasoning_presets(), vec![reasoning("OFF", "mine")]);
+
+        let built_in_count = builtin_instruct_presets().len();
+        assert_eq!(&instruct[..built_in_count], builtin_instruct_presets());
+        assert_eq!(
+            instruct[built_in_count].preset,
+            InstructPreset {
+                name: "raw (imported)".to_owned(),
+                ..raw
+            }
+        );
+        let built_in_count = builtin_reasoning_presets().len();
+        assert_eq!(&reasoning[..built_in_count], builtin_reasoning_presets());
+        assert_eq!(
+            names_and_prefixes(&reasoning[built_in_count..]),
+            [("OFF (imported)", "mine")]
+        );
+    }
+
+    #[test]
+    fn a_sentinel_named_file_takes_the_next_free_imported_name() {
+        let files = vec![
+            reasoning("Off", "first"),
+            reasoning("off (Imported)", "a file of that name"),
+            reasoning("OFF", "second"),
+            reasoning("Off (imported 3)", "another"),
+            reasoning("off", "third"),
+        ];
+
+        let rows = imported_rows(builtin_reasoning_presets(), files);
+
+        assert_eq!(
+            names_and_prefixes(&rows[builtin_reasoning_presets().len()..]),
+            [
+                ("off (Imported)", "a file of that name"),
+                ("Off (imported 3)", "another"),
+                ("Off (imported 2)", "first"),
+                ("OFF (imported 4)", "second"),
+                ("off (imported 5)", "third"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_a_sentinel_of_another_kind_is_an_ordinary_name() {
+        let off = InstructPreset {
+            name: "Off".to_owned(),
+            ..InstructPreset::default()
+        };
+
+        let rows = imported_rows(builtin_instruct_presets(), vec![off]);
+
+        assert_eq!(rows.last().unwrap().preset.name, "Off");
     }
 
     #[test]

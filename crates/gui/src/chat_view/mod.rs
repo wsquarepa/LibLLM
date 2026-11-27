@@ -41,6 +41,8 @@ mod message_row;
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
 pub const DRAFT_SELECTOR: &str = "chat-draft";
 pub const COMPOSER_SELECTOR: &str = "chat-composer";
+pub const DOCKED_BANNER_SELECTOR: &str = "docked-banner";
+pub const REVIEW_SESSION_ROLES_SELECTOR: &str = "review-session-roles";
 pub const RETRY_SELECTOR: &str = "chat-retry";
 pub const SEND_SELECTOR: &str = "chat-send";
 pub const STOP_SELECTOR: &str = "chat-stop";
@@ -217,6 +219,7 @@ pub enum ChatViewEvent {
     Settled,
     /// A slash command was submitted from the composer. The owner runs it.
     Command(&'static CommandInfo),
+    /// The user asked to inspect the session roles named by the docked banner.
     ReviewRoles,
     /// The user asked to move to the sibling of this message in the given direction.
     SwitchBranch {
@@ -1459,7 +1462,7 @@ impl Render for ChatView {
                 |pane, problem| {
                     pane.child(
                         h_flex()
-                            .debug_selector(|| "docked-banner".to_owned())
+                            .debug_selector(|| DOCKED_BANNER_SELECTOR.to_owned())
                             .items_center()
                             .gap_2()
                             .p_2()
@@ -1467,8 +1470,8 @@ impl Render for ChatView {
                             .bg(cx.theme().muted)
                             .child(div().flex_1().min_w_0().child(problem))
                             .child(
-                                Button::new("review-session-roles")
-                                    .debug_selector(|| "review-session-roles".to_owned())
+                                Button::new(REVIEW_SESSION_ROLES_SELECTOR)
+                                    .debug_selector(|| REVIEW_SESSION_ROLES_SELECTOR.to_owned())
                                     .flex_shrink_0()
                                     .label("Review roles")
                                     .on_click(cx.listener(|_, _, _, cx| {

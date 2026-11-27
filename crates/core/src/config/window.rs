@@ -13,7 +13,8 @@ const DEFAULT_INSPECTOR_WIDTH: f32 = 320.0;
 ///
 /// Defaults: `width` 1200, `height` 800, no saved position (the window manager or the app
 /// centres the window), `sidebar_width` 260, `inspector_width` 320, both panes expanded, no
-/// `last_session` (the id of the session open when the app last ran; the app reopens it on launch).
+/// `last_session` (the id of the session open when the app last ran; the app reopens it on launch),
+/// and no `dismissed_release`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowConfig {

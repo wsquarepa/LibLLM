@@ -36,6 +36,10 @@ use crate::theme;
 pub const NEW_CHAT_SELECTOR: &str = "new-chat-button";
 pub const NEW_CHAT_WITH_CHARACTER_SELECTOR: &str = "new-chat-with-character-button";
 pub const SETTINGS_BUTTON_SELECTOR: &str = "settings-button";
+pub const UPDATE_BUTTON_SELECTOR: &str = "update-button";
+pub const UPDATE_POPOVER_SELECTOR: &str = "update-popover";
+pub const DISMISS_UPDATE_SELECTOR: &str = "dismiss-update";
+pub const OPEN_RELEASE_PAGE_SELECTOR: &str = "open-release-page";
 pub const RENAME_INPUT_SELECTOR: &str = "rename-input";
 pub const DELETE_DIALOG_SELECTOR: &str = "delete-dialog";
 
@@ -546,18 +550,18 @@ impl Sidebar {
         );
         let url = update.release.html_url.clone();
         let sidebar = cx.weak_entity();
-        Popover::new("update-popover")
-            .anchor(Anchor::TopLeft)
+        Popover::new(UPDATE_POPOVER_SELECTOR)
+            .anchor(Anchor::BottomLeft)
             .trigger(
-                Button::new("update-button")
-                    .debug_selector(|| "update-button".to_owned())
+                Button::new(UPDATE_BUTTON_SELECTOR)
+                    .debug_selector(|| UPDATE_BUTTON_SELECTOR.to_owned())
                     .label("Update"),
             )
             .content(move |_, _, cx| {
                 let url = url.clone();
                 let sidebar = sidebar.clone();
                 v_flex()
-                    .debug_selector(|| "update-popover".to_owned())
+                    .debug_selector(|| UPDATE_POPOVER_SELECTOR.to_owned())
                     .max_w(px(320.))
                     .gap_3()
                     .child(div().child(summary.clone()))
@@ -566,8 +570,8 @@ impl Sidebar {
                             .justify_end()
                             .gap_2()
                             .child(
-                                Button::new("dismiss-update")
-                                    .debug_selector(|| "dismiss-update".to_owned())
+                                Button::new(DISMISS_UPDATE_SELECTOR)
+                                    .debug_selector(|| DISMISS_UPDATE_SELECTOR.to_owned())
                                     .label("Dismiss")
                                     .on_click(cx.listener(move |state, _, window, cx| {
                                         state.dismiss(window, cx);
@@ -575,11 +579,14 @@ impl Sidebar {
                                     })),
                             )
                             .child(
-                                Button::new("open-release-page")
-                                    .debug_selector(|| "open-release-page".to_owned())
+                                Button::new(OPEN_RELEASE_PAGE_SELECTOR)
+                                    .debug_selector(|| OPEN_RELEASE_PAGE_SELECTOR.to_owned())
                                     .label("Open release page")
                                     .primary()
-                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                                    .on_click(cx.listener(move |state, _, window, cx| {
+                                        state.dismiss(window, cx);
+                                        cx.open_url(&url);
+                                    })),
                             ),
                     )
             })

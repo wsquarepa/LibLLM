@@ -168,3 +168,20 @@ impl AppView {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::take_back_report;
+
+    #[test]
+    fn a_failed_rollback_reports_that_the_keys_remain_and_names_both_errors() {
+        let report = take_back_report(
+            "config.toml is read-only",
+            Err("keychain locked".to_owned()),
+        );
+
+        assert!(report.contains("keys are still in the credential store"));
+        assert!(report.contains("config.toml is read-only"));
+        assert!(report.contains("keychain locked"));
+    }
+}

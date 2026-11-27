@@ -44,6 +44,10 @@ use gpui_component::{ActiveTheme as _, v_flex};
 use tokio::sync::mpsc;
 
 use self::closing::CloseBackup;
+pub use self::feedback::{
+    FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
+    REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text,
+};
 pub use self::remembered_device::set_credential_store;
 pub use self::unlock::set_askpass_program;
 use crate::chat_view::{ChatMessage, ChatView, ChatViewEvent, ShownSession, visible_messages};

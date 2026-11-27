@@ -1,5 +1,5 @@
 use gpui::{
-    Anchor, App, Context, InteractiveElement as _, ParentElement as _, SharedString,
+    Anchor, App, Context, Global, InteractiveElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::button::Button;
@@ -8,6 +8,36 @@ use gpui_component::{Theme, WindowExt as _};
 
 use super::AppView;
 
+pub const FEEDBACK_DETAILS_SELECTOR: &str = "feedback-details";
+pub const FEEDBACK_REPORT_SELECTOR: &str = "feedback-report";
+pub const REMEMBERED_DEVICE_SETTINGS_SELECTOR: &str = "remembered-device-settings";
+
+#[doc(hidden)]
+#[derive(Debug, PartialEq, Eq)]
+pub enum FeedbackText {
+    Toast(SharedString),
+    Report {
+        title: &'static str,
+        body: SharedString,
+    },
+}
+
+struct FeedbackTextObserver(Box<dyn Fn(FeedbackText)>);
+
+impl Global for FeedbackTextObserver {}
+
+/// Lets headless tests inspect the text passed to the toolkit's feedback controls.
+#[doc(hidden)]
+pub fn observe_feedback_text(cx: &mut App, observer: impl Fn(FeedbackText) + 'static) {
+    cx.set_global(FeedbackTextObserver(Box::new(observer)));
+}
+
+fn observe(cx: &App, text: impl FnOnce() -> FeedbackText) {
+    if let Some(observer) = cx.try_global::<FeedbackTextObserver>() {
+        (observer.0)(text());
+    }
+}
+
 pub(crate) fn configure(cx: &mut App) {
     let settings = &mut Theme::global_mut(cx).notification;
     settings.placement = Anchor::TopRight;
@@ -15,6 +45,8 @@ pub(crate) fn configure(cx: &mut App) {
 }
 
 pub(super) fn success(message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    let message = message.into();
+    observe(cx, || FeedbackText::Toast(message.clone()));
     window.push_notification(Notification::success(message), cx);
 }
 
@@ -25,10 +57,11 @@ pub(super) fn failure(
     cx: &mut App,
 ) {
     let report = report.into();
+    observe(cx, || FeedbackText::Toast(title.into()));
     let notification = Notification::error(title).action(move |_, _, _| {
         let report = report.clone();
-        Button::new("feedback-details")
-            .debug_selector(|| "feedback-details".to_owned())
+        Button::new(FEEDBACK_DETAILS_SELECTOR)
+            .debug_selector(|| FEEDBACK_DETAILS_SELECTOR.to_owned())
             .label("Details")
             .on_click(move |_, window, cx| show_report(title, report.clone(), window, cx))
     });
@@ -41,11 +74,15 @@ pub(super) fn show_report(
     window: &mut Window,
     cx: &mut App,
 ) {
+    observe(cx, || FeedbackText::Report {
+        title,
+        body: report.clone(),
+    });
     window.open_dialog(cx, move |dialog, _, _| {
         dialog.title(title).child(
             div()
-                .id("feedback-report")
-                .debug_selector(|| "feedback-report".to_owned())
+                .id(FEEDBACK_REPORT_SELECTOR)
+                .debug_selector(|| FEEDBACK_REPORT_SELECTOR.to_owned())
                 .max_h(px(320.))
                 .overflow_y_scroll()
                 .child(report.clone()),
@@ -58,11 +95,13 @@ pub(super) fn remembered_device_problem(
     window: &mut Window,
     cx: &mut Context<AppView>,
 ) {
+    let message: SharedString = message.into();
+    observe(cx, || FeedbackText::Toast(message.clone()));
     let view = cx.weak_entity();
     let notification = Notification::warning(message).action(move |_, _, _| {
         let view = view.clone();
-        Button::new("remembered-device-settings")
-            .debug_selector(|| "remembered-device-settings".to_owned())
+        Button::new(REMEMBERED_DEVICE_SETTINGS_SELECTOR)
+            .debug_selector(|| REMEMBERED_DEVICE_SETTINGS_SELECTOR.to_owned())
             .label("Open Settings")
             .on_click(move |_, window, cx| {
                 view.update(cx, |view, cx| view.open_settings(window, cx))

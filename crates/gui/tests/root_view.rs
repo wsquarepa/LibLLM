@@ -6,7 +6,9 @@
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,14 +28,17 @@ use adamantine_core::config::{Auth, AuthKind, Config, ThemeMode};
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
-    AppView, BackendState, ForgetThisDevice, ModelStatus, OPEN_PALETTE_KEYS, OPEN_SETTINGS_KEYS,
-    Screen, TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS, ToggleInspector, ToggleSidebar,
-    UpdateStatus, set_askpass_program, set_credential_store,
+    AppView, BackendState, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
+    ForgetThisDevice, ModelStatus, OPEN_PALETTE_KEYS, OPEN_SETTINGS_KEYS,
+    REMEMBERED_DEVICE_SETTINGS_SELECTOR, Screen, TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS,
+    ToggleInspector, ToggleSidebar, UpdateStatus, observe_feedback_text, set_askpass_program,
+    set_credential_store,
 };
 use adamantine_gui::chat_view::{
-    CHAT_ERROR_SELECTOR, COMMAND_NOTE_SELECTOR, COMPOSER_SELECTOR, ChatView, DRAFT_BODY_SELECTOR,
-    DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR,
-    EDIT_SAVE_SELECTOR, MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
+    CHAT_ERROR_SELECTOR, COMMAND_NOTE_SELECTOR, COMPOSER_SELECTOR, ChatView,
+    DOCKED_BANNER_SELECTOR, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
+    DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, MESSAGE_LIST_SELECTOR,
+    RETRY_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
     SUGGESTIONS_SELECTOR, TOKEN_ESTIMATE_SELECTOR, UNAVAILABLE_SELECTOR, body_selector,
     branch_indicator_selector, copy_selector, edit_selector, message_selector, next_selector,
     previous_selector, raw_selector, raw_toggle_selector, reasoning_body_selector,
@@ -61,9 +66,10 @@ use adamantine_gui::settings_view::{
     TEST_CONNECTION_SELECTOR, TLS_SELECTOR, auth_mode_selector, theme_mode_selector,
 };
 use adamantine_gui::sidebar::{
-    DELETE_DIALOG_SELECTOR, NEW_CHAT_SELECTOR, NEW_CHAT_WITH_CHARACTER_SELECTOR,
-    RENAME_INPUT_SELECTOR, SETTINGS_BUTTON_SELECTOR, new_chat_character_selector,
-    portrait_selector, row_selector,
+    DELETE_DIALOG_SELECTOR, DISMISS_UPDATE_SELECTOR, NEW_CHAT_SELECTOR,
+    NEW_CHAT_WITH_CHARACTER_SELECTOR, OPEN_RELEASE_PAGE_SELECTOR, RENAME_INPUT_SELECTOR,
+    SETTINGS_BUTTON_SELECTOR, UPDATE_BUTTON_SELECTOR, UPDATE_POPOVER_SELECTOR,
+    new_chat_character_selector, portrait_selector, row_selector,
 };
 use adamantine_gui::startup::{APP_ID, WINDOW_TITLE, init, open_main_window, window_options};
 use adamantine_protocol::client::ApiClient;
@@ -321,6 +327,51 @@ fn rendered(visual: &mut VisualTestContext, selector: &'static str) -> Option<Bo
 
 fn toast_count(visual: &mut VisualTestContext) -> usize {
     visual.update(|window, cx| window.notifications(cx).len())
+}
+
+fn capture_feedback(cx: &mut TestAppContext) -> Rc<RefCell<Vec<FeedbackText>>> {
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    let captured = shown.clone();
+    cx.update(|cx| observe_feedback_text(cx, move |text| captured.borrow_mut().push(text)));
+    shown
+}
+
+fn assert_toast_text(shown: &RefCell<Vec<FeedbackText>>, text: &str) {
+    assert_eq!(
+        shown.borrow().last(),
+        Some(&FeedbackText::Toast(text.to_owned().into()))
+    );
+}
+
+fn assert_toast_mentions(shown: &RefCell<Vec<FeedbackText>>, fragments: &[&str]) {
+    let shown = shown.borrow();
+    let Some(FeedbackText::Toast(text)) = shown.last() else {
+        panic!("expected a toast, observed {shown:?}");
+    };
+    for fragment in fragments {
+        assert!(
+            text.contains(fragment),
+            "{fragment:?} is missing from {text:?}"
+        );
+    }
+}
+
+fn assert_report_text(shown: &RefCell<Vec<FeedbackText>>, title: &str, fragments: &[&str]) {
+    let shown = shown.borrow();
+    let Some(FeedbackText::Report {
+        title: actual,
+        body,
+    }) = shown.last()
+    else {
+        panic!("expected the report {title:?}, observed {shown:?}");
+    };
+    assert_eq!(*actual, title);
+    for fragment in fragments {
+        assert!(
+            body.contains(fragment),
+            "{fragment:?} is missing from {body:?}"
+        );
+    }
 }
 
 fn advance_feedback_clock(visual: &VisualTestContext, duration: Duration) {
@@ -1601,10 +1652,10 @@ async fn a_newer_release_offers_an_update_next_to_settings(cx: &mut TestAppConte
         })
     );
     let settings = rendered(&mut visual, SETTINGS_BUTTON_SELECTOR).unwrap();
-    let update = rendered(&mut visual, "update-button").unwrap();
+    let update = rendered(&mut visual, UPDATE_BUTTON_SELECTOR).unwrap();
     assert_eq!(settings.center().y, update.center().y);
     assert!(settings.right() <= update.left());
-    assert_eq!(rendered(&mut visual, "update-popover"), None);
+    assert_eq!(rendered(&mut visual, UPDATE_POPOVER_SELECTOR), None);
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
     assert_eq!(request_count(&runtime, &server), 1);
 }
@@ -1619,25 +1670,29 @@ async fn the_update_popover_opens_the_release_page_and_dismisses_only_that_relea
     set_up_plaintext(adamantine_config::data_dir().as_path()).unwrap();
     let (window, view, mut visual) = open_checking_view(cx, stable_check(&server, "4.0.0"));
 
-    click(&mut visual, "update-button");
-    assert!(rendered(&mut visual, "update-popover").is_some());
-    click(&mut visual, "open-release-page");
+    click(&mut visual, UPDATE_BUTTON_SELECTOR);
+    let popover = rendered(&mut visual, UPDATE_POPOVER_SELECTOR).unwrap();
+    let update = rendered(&mut visual, UPDATE_BUTTON_SELECTOR).unwrap();
+    assert!(popover.bottom() <= update.top());
+    click(&mut visual, OPEN_RELEASE_PAGE_SELECTOR);
     assert_eq!(visual.opened_url(), Some(release_url("4.1.0")));
+    assert_eq!(rendered(&mut visual, UPDATE_POPOVER_SELECTOR), None);
 
-    click(&mut visual, "dismiss-update");
+    click(&mut visual, UPDATE_BUTTON_SELECTOR);
+    click(&mut visual, DISMISS_UPDATE_SELECTOR);
 
-    assert_eq!(rendered(&mut visual, "update-button"), None);
-    assert_eq!(rendered(&mut visual, "update-popover"), None);
+    assert_eq!(rendered(&mut visual, UPDATE_BUTTON_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, UPDATE_POPOVER_SELECTOR), None);
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
     close_app(window, view, visual, cx);
 
     let (window, view, mut visual) = open_checking_view(cx, stable_check(&server, "4.0.0"));
-    assert_eq!(rendered(&mut visual, "update-button"), None);
+    assert_eq!(rendered(&mut visual, UPDATE_BUTTON_SELECTOR), None);
     close_app(window, view, visual, cx);
 
     let next_release = mock_releases(&runtime, 200, json!([stable_release("4.2.0")]));
     let (_, _, mut visual) = open_checking_view(cx, stable_check(&next_release, "4.0.0"));
-    assert!(rendered(&mut visual, "update-button").is_some());
+    assert!(rendered(&mut visual, UPDATE_BUTTON_SELECTOR).is_some());
 }
 
 #[gpui::test]
@@ -1657,7 +1712,7 @@ async fn an_equal_or_older_release_shows_nothing(cx: &mut TestAppContext) {
         view.read_with(&visual, |view, _| view.update_status().clone()),
         UpdateStatus::UpToDate
     );
-    assert_eq!(rendered(&mut visual, "update-button"), None);
+    assert_eq!(rendered(&mut visual, UPDATE_BUTTON_SELECTOR), None);
     assert_eq!(request_count(&runtime, &server), 1);
 }
 
@@ -1674,7 +1729,7 @@ async fn a_failed_check_shows_nothing_and_the_app_keeps_working(cx: &mut TestApp
         view.read_with(&visual, |view, _| view.update_status().clone()),
         UpdateStatus::Failed
     );
-    assert_eq!(rendered(&mut visual, "update-button"), None);
+    assert_eq!(rendered(&mut visual, UPDATE_BUTTON_SELECTOR), None);
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
     visual.dispatch_action(ToggleSidebar);
     visual.run_until_parked();
@@ -1694,7 +1749,7 @@ async fn a_developer_build_does_not_look_for_a_release(cx: &mut TestAppContext) 
 
     let (_, view, mut visual) = open_checking_view(cx, developer_build);
 
-    assert_eq!(rendered(&mut visual, "update-button"), None);
+    assert_eq!(rendered(&mut visual, UPDATE_BUTTON_SELECTOR), None);
     assert_eq!(
         view.read_with(&visual, |view, _| view.update_status().clone()),
         UpdateStatus::UpToDate
@@ -2562,6 +2617,7 @@ async fn remembering_on_first_run_lets_the_next_launch_open_straight_into_the_la
 async fn a_stale_entry_shows_its_reason_on_the_unlock_screen_and_typing_still_works(
     cx: &mut TestAppContext,
 ) {
+    let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let store = in_memory_store();
     let startup = encrypted_dir_startup();
@@ -2587,7 +2643,11 @@ async fn a_stale_entry_shows_its_reason_on_the_unlock_screen_and_typing_still_wo
     visual.simulate_keystrokes("enter");
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
     advance_feedback_clock(&visual, Duration::from_secs(60));
-    click(&mut visual, "remembered-device-settings");
+    assert_toast_mentions(
+        &feedback,
+        &["Remembered device not used: ", "unknown format version (2)"],
+    );
+    click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
 }
 
@@ -2595,6 +2655,7 @@ async fn a_stale_entry_shows_its_reason_on_the_unlock_screen_and_typing_still_wo
 async fn an_unavailable_credential_store_is_reported_and_typing_still_works(
     cx: &mut TestAppContext,
 ) {
+    let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let store: Arc<InMemoryCredentialStore> =
         Arc::new(InMemoryCredentialStore::unavailable("no Secret Service"));
@@ -2617,12 +2678,12 @@ async fn an_unavailable_credential_store_is_reported_and_typing_still_works(
     advance_feedback_clock(&visual, Duration::from_secs(1));
     visual.dispatch_action(ForgetThisDevice);
     wait_until(&mut visual, |visual| {
-        rendered(visual, "feedback-details").is_some()
+        rendered(visual, FEEDBACK_DETAILS_SELECTOR).is_some()
     });
     advance_feedback_clock(&visual, Duration::from_secs(1));
 
-    let condition = rendered(&mut visual, "remembered-device-settings").unwrap();
-    let failure = rendered(&mut visual, "feedback-details").unwrap();
+    let condition = rendered(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR).unwrap();
+    let failure = rendered(&mut visual, FEEDBACK_DETAILS_SELECTOR).unwrap();
     let (window_width, toast_width) = visual.update(|window, cx| {
         (
             window.viewport_size().width,
@@ -2634,6 +2695,16 @@ async fn an_unavailable_credential_store_is_reported_and_typing_still_works(
     assert!(failure.left() > window_width - toast_width);
     assert!(condition.bottom() <= failure.top() || failure.bottom() <= condition.top());
     assert_eq!(toast_count(&mut visual), 2);
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
+    assert_report_text(
+        &feedback,
+        "Could not forget this device",
+        &[
+            "entry is still in the credential store",
+            "no Secret Service",
+        ],
+    );
 }
 
 #[gpui::test]
@@ -2655,7 +2726,7 @@ async fn a_missing_remembered_entry_offers_settings_after_unlocking(cx: &mut Tes
     visual.simulate_keystrokes("enter");
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
     advance_feedback_clock(&visual, Duration::from_secs(1));
-    click(&mut visual, "remembered-device-settings");
+    click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
 }
 
@@ -2671,7 +2742,7 @@ async fn an_app_without_a_configured_credential_store_offers_settings_after_unlo
     visual.simulate_keystrokes("enter");
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
     advance_feedback_clock(&visual, Duration::from_secs(1));
-    click(&mut visual, "remembered-device-settings");
+    click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
 }
 
@@ -2679,6 +2750,7 @@ async fn an_app_without_a_configured_credential_store_offers_settings_after_unlo
 async fn forgetting_this_device_deletes_the_entry_and_the_next_launch_asks_for_the_passkey(
     cx: &mut TestAppContext,
 ) {
+    let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let store = in_memory_store();
     let (window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
@@ -2688,7 +2760,11 @@ async fn forgetting_this_device_deletes_the_entry_and_the_next_launch_asks_for_t
 
     visual.dispatch_action(ForgetThisDevice);
     wait_until(&mut visual, |visual| toast_count(visual) == 1);
-    assert_eq!(rendered(&mut visual, "feedback-details"), None);
+    assert_toast_text(
+        &feedback,
+        "This device is forgotten. The passkey is needed to unlock next time.",
+    );
+    assert_eq!(rendered(&mut visual, FEEDBACK_DETAILS_SELECTOR), None);
     advance_feedback_clock(&visual, Duration::from_secs(10));
     advance_feedback_clock(&visual, Duration::from_secs(1));
     assert_eq!(toast_count(&mut visual), 0, "success times out");
@@ -2709,6 +2785,7 @@ async fn forgetting_this_device_deletes_the_entry_and_the_next_launch_asks_for_t
 
 #[gpui::test]
 async fn a_remembered_device_that_cannot_be_saved_says_so_after_unlocking(cx: &mut TestAppContext) {
+    let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let store: Arc<InMemoryCredentialStore> =
         Arc::new(InMemoryCredentialStore::unavailable("keychain locked"));
@@ -2719,8 +2796,14 @@ async fn a_remembered_device_that_cannot_be_saved_says_so_after_unlocking(cx: &m
 
     visual.executor().advance_clock(Duration::from_secs(60));
     visual.run_until_parked();
-    click(&mut visual, "feedback-details");
-    assert!(rendered(&mut visual, "feedback-report").is_some());
+    assert_toast_text(&feedback, "Could not remember this device");
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
+    assert_report_text(
+        &feedback,
+        "Could not remember this device",
+        &["keychain locked"],
+    );
 
     assert_eq!(
         toast_count(&mut visual),
@@ -2801,6 +2884,7 @@ fn corrupt_config() {
 
 #[gpui::test]
 async fn a_device_that_cannot_be_recorded_is_removed_from_the_store_again(cx: &mut TestAppContext) {
+    let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let store = in_memory_store();
     let (_window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
@@ -2809,19 +2893,29 @@ async fn a_device_that_cannot_be_recorded_is_removed_from_the_store_again(cx: &m
 
     unlock_remembering(&view, &mut visual);
 
+    wait_until(&mut visual, |visual| {
+        rendered(visual, FEEDBACK_DETAILS_SELECTOR).is_some()
+    });
+    advance_feedback_clock(&visual, Duration::from_secs(1));
     assert!(
         !remembered_entry_exists(&store),
         "keys that will never be used must not stay in the credential store"
     );
-    wait_until(&mut visual, |visual| {
-        rendered(visual, "feedback-details").is_some()
-    });
+    assert_toast_text(&feedback, "Could not remember this device");
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
+    assert_report_text(
+        &feedback,
+        "Could not remember this device",
+        &["keys were removed from the credential store", "config.toml"],
+    );
 }
 
 #[gpui::test]
 async fn forgetting_when_the_setting_cannot_be_updated_says_the_entry_is_gone_but_the_setting_stayed(
     cx: &mut TestAppContext,
 ) {
+    let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let store = in_memory_store();
     let (_window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
@@ -2831,25 +2925,41 @@ async fn forgetting_when_the_setting_cannot_be_updated_says_the_entry_is_gone_bu
 
     visual.dispatch_action(ForgetThisDevice);
     wait_until(&mut visual, |visual| {
-        rendered(visual, "feedback-details").is_some()
+        rendered(visual, FEEDBACK_DETAILS_SELECTOR).is_some()
     });
 
     assert!(!remembered_entry_exists(&store));
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    assert_toast_text(&feedback, "Could not forget this device");
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
+    assert_report_text(
+        &feedback,
+        "Could not forget this device",
+        &[
+            "entry was removed from the credential store",
+            "setting was not updated",
+        ],
+    );
 }
 
 #[gpui::test]
 async fn forgetting_without_a_credential_store_says_there_is_nothing_to_forget(
     cx: &mut TestAppContext,
 ) {
+    let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let (window, _) = open_app(cx, Config::default());
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
 
     visual.dispatch_action(ForgetThisDevice);
-    visual.run_until_parked();
+    advance_feedback_clock(&visual, Duration::from_secs(1));
 
-    assert!(rendered(&mut visual, "feedback-details").is_some());
+    assert_toast_text(&feedback, "Nothing to forget");
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
+    assert_report_text(&feedback, "Nothing to forget", &["credential store"]);
 }
 
 /// An askpass program that waits for `release` to exist, then runs the shell `after`.
@@ -2936,6 +3046,7 @@ async fn a_stale_entry_is_reported_in_the_layout_when_askpass_unlocks_anyway(
 ) {
     use std::os::unix::fs::PermissionsExt;
 
+    let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let tools = tempfile::tempdir().expect("askpass dir");
     let program = tools.path().join("askpass");
@@ -2953,7 +3064,11 @@ async fn a_stale_entry_is_reported_in_the_layout_when_askpass_unlocks_anyway(
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
 
     advance_feedback_clock(&visual, Duration::from_secs(1));
-    click(&mut visual, "remembered-device-settings");
+    assert_toast_mentions(
+        &feedback,
+        &["Remembered device not used: ", "unknown format version (2)"],
+    );
+    click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
 }
 
@@ -4384,19 +4499,19 @@ async fn when_the_characters_cannot_be_listed_the_pickers_follow_the_open_sessio
         Some(Some("ada-lovelace".to_owned()))
     );
     assert!(roles_error(&view, &visual).is_some());
-    let banner = rendered(&mut visual, "docked-banner").unwrap();
+    let banner = rendered(&mut visual, DOCKED_BANNER_SELECTOR).unwrap();
     let composer = rendered(&mut visual, COMPOSER_SELECTOR).unwrap();
     assert!(banner.bottom() <= composer.top());
     visual.dispatch_action(ToggleInspector);
     visual.run_until_parked();
     assert_eq!(rendered(&mut visual, INSPECTOR_SELECTOR), None);
-    let button = rendered(&mut visual, "review-session-roles").unwrap();
+    let button = rendered(&mut visual, REVIEW_SESSION_ROLES_SELECTOR).unwrap();
     let viewport = visual.update(|window, _| window.viewport_size());
     assert!(
         button.right() <= viewport.width && button.bottom() <= viewport.height,
         "{button:?} falls outside {viewport:?}"
     );
-    click(&mut visual, "review-session-roles");
+    click(&mut visual, REVIEW_SESSION_ROLES_SELECTOR);
     assert!(rendered(&mut visual, INSPECTOR_SELECTOR).is_some());
     click(&mut visual, CHARACTER_PICKER_SELECTOR);
     assert!(
@@ -4405,7 +4520,7 @@ async fn when_the_characters_cannot_be_listed_the_pickers_follow_the_open_sessio
     );
 
     click_row(&mut visual, &second);
-    assert_eq!(rendered(&mut visual, "docked-banner"), None);
+    assert_eq!(rendered(&mut visual, DOCKED_BANNER_SELECTOR), None);
 
     assert_eq!(
         chosen_roles(&view, &visual),
@@ -6018,6 +6133,7 @@ async fn closing_the_window_after_a_chat_takes_a_backup_that_verifies_with_the_k
 async fn a_backup_that_fails_on_closing_is_reported_and_the_next_close_goes_through(
     cx: &mut TestAppContext,
 ) {
+    let feedback = capture_feedback(cx);
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
     cx.executor().allow_parking();
@@ -6032,9 +6148,17 @@ async fn a_backup_that_fails_on_closing_is_reported_and_the_next_close_goes_thro
 
     assert!(!visual.simulate_close());
     wait_until(&mut visual, |visual| {
-        rendered(visual, "feedback-report").is_some()
+        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
     });
     assert_eq!(toast_count(&mut visual), 0);
+    assert_report_text(
+        &feedback,
+        "The backup taken on closing failed",
+        &[
+            "backups",
+            "Close the window again to quit without a backup.",
+        ],
+    );
     assert!(
         visual.simulate_close(),
         "asking again closes without a backup"
@@ -6142,6 +6266,7 @@ async fn a_wrong_current_passkey_or_mismatched_confirmation_is_refused_in_the_di
 
 #[gpui::test]
 async fn changing_the_passkey_forgets_the_remembered_device(cx: &mut TestAppContext) {
+    let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let store = in_memory_store();
     let (window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
@@ -6159,7 +6284,11 @@ async fn changing_the_passkey_forgets_the_remembered_device(cx: &mut TestAppCont
     assert!(!remembered_entry_exists(&store));
     assert!(!saved_config().unlock.remember_device);
     assert_eq!(toast_count(&mut visual), 1, "the user is told");
-    assert_eq!(rendered(&mut visual, "feedback-details"), None);
+    assert_toast_text(
+        &feedback,
+        "The passkey is changed. Use the new one to unlock next time.",
+    );
+    assert_eq!(rendered(&mut visual, FEEDBACK_DETAILS_SELECTOR), None);
 }
 
 #[gpui::test]
@@ -6347,6 +6476,7 @@ impl CredentialStore for UnreachableStore {
 async fn changing_the_passkey_without_a_remembered_device_never_asks_the_credential_store(
     cx: &mut TestAppContext,
 ) {
+    let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let store = Arc::new(UnreachableStore::default());
     let (window, view) = open_app_configured(
@@ -6368,7 +6498,11 @@ async fn changing_the_passkey_without_a_remembered_device_never_asks_the_credent
 
     assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
     assert_eq!(toast_count(&mut visual), 1, "the user is told");
-    assert_eq!(rendered(&mut visual, "feedback-details"), None);
+    assert_toast_text(
+        &feedback,
+        "The passkey is changed. Use the new one to unlock next time.",
+    );
+    assert_eq!(rendered(&mut visual, FEEDBACK_DETAILS_SELECTOR), None);
     assert_eq!(store.calls.load(Ordering::SeqCst), 0);
 }
 

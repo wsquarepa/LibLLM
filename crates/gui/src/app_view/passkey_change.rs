@@ -22,11 +22,12 @@ const PASSKEY_WHILE_GENERATING_NOTE: &str =
 type PasskeyOutcome = (Database, KeySet, Result<PasskeyChange, PasskeyChangeError>);
 
 impl AppView {
-    /// The change-passkey dialog's form, while the dialog is open.
+    /// The change-passkey form, while it is open in its own dialog or in Settings.
     pub fn passkey_dialog(&self) -> Option<&Entity<PasskeyDialog>> {
         self.passkey_dialog.as_ref()
     }
 
+    /// Starts a passkey change: in place while Settings is open, else in a dialog of its own.
     pub(super) fn open_passkey_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.passkey_dialog.is_some() {
             return;
@@ -55,11 +56,25 @@ impl AppView {
             },
         ));
         let focus = form.read(cx).current_focus(cx);
+        match &self.settings_modal {
+            Some(modal) => modal.update(cx, |modal, cx| modal.show_passkey_form(form.clone(), cx)),
+            None => self.open_passkey_window(form.clone(), window, cx),
+        }
+        self.passkey_dialog = Some(form);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn open_passkey_window(
+        &self,
+        form: Entity<PasskeyDialog>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let this = cx.weak_entity();
-        let content = form.clone();
         window.open_dialog(cx, move |dialog, _, _| {
-            let shown = content.clone();
-            let busy = content.clone();
+            let shown = form.clone();
+            let busy = form.clone();
             let closed = this.clone();
             dialog
                 .title("Change passkey")
@@ -67,23 +82,23 @@ impl AppView {
                 .content(move |body, _, _| body.child(shown.clone()))
                 .on_cancel(move |_, _, cx| !busy.read(cx).is_busy())
                 .on_close(move |_, _, cx| {
-                    closed
-                        .update(cx, |view, _| {
-                            view.passkey_dialog = None;
-                            view._passkey_subscription = None;
-                        })
-                        .ok();
+                    closed.update(cx, |view, _| view.forget_passkey_form()).ok();
                 })
         });
-        self.passkey_dialog = Some(form);
-        window.focus(&focus, cx);
-        cx.notify();
+    }
+
+    /// Drops the passkey form, once whatever showed it is gone.
+    pub(super) fn forget_passkey_form(&mut self) {
+        self.passkey_dialog = None;
+        self._passkey_subscription = None;
     }
 
     fn close_passkey_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.passkey_dialog = None;
-        self._passkey_subscription = None;
-        window.close_dialog(cx);
+        self.forget_passkey_form();
+        match &self.settings_modal {
+            Some(modal) => modal.update(cx, |modal, cx| modal.close_passkey_form(window, cx)),
+            None => window.close_dialog(cx),
+        }
         cx.notify();
     }
 

@@ -1,8 +1,8 @@
 //! The change-passkey dialog's form: the current passkey, the new one and its confirmation.
 //!
 //! The form owns its masked inputs and reports a [`PasskeyDialogEvent`];
-//! [`AppView`](crate::app_view::AppView) opens it in a dialog, does the work and tells the form
-//! how it went.
+//! [`AppView`](crate::app_view::AppView) shows it in a dialog of its own or in place in
+//! Settings, does the work and tells the form how it went.
 
 use gpui::{
     Context, Entity, EventEmitter, FocusHandle, Focusable as _, InteractiveElement as _,

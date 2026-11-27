@@ -149,6 +149,7 @@ impl SettingsModal {
                 button(
                     OPEN_PASSKEY_DIALOG_SELECTOR,
                     Button::new("settings-change-passkey")
+                        .track_focus(&self.passkey_button_focus)
                         .label("Change passkey")
                         .disabled(disabled)
                         .on_click(cx.listener(|_, _, _, cx| {

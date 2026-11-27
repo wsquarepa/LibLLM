@@ -492,8 +492,7 @@ impl AppView {
         window.close_all_dialogs(cx);
         self.library = None;
         self._library_subscription = None;
-        self.passkey_dialog = None;
-        self._passkey_subscription = None;
+        self.forget_passkey_form();
         self.palette = None;
     }
 

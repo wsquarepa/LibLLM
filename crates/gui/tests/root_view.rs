@@ -79,10 +79,10 @@ use adamantine_gui::screens::{
 use adamantine_gui::settings_modal::{
     AUTH_SELECTOR, BREADCRUMB_SELECTOR, CLOSE_SELECTOR, ConnectionTest, EMPTY_SEARCH_SELECTOR,
     FORGET_DEVICE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR, Row, SEARCH_SELECTOR,
-    SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SWITCH_AUTH_DIALOG_SELECTOR, Section,
-    SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, auth_mode_selector,
-    preset_option_selector, preset_select_selector, section_selector, settings_row_selector,
-    theme_mode_selector,
+    SEND_WITH_ENTER_SELECTOR, SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR,
+    SWITCH_AUTH_DIALOG_SELECTOR, Section, SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR,
+    TLS_SELECTOR, auth_mode_selector, preset_option_selector, preset_select_selector,
+    section_selector, settings_row_selector, theme_mode_selector,
 };
 use adamantine_gui::sidebar::{
     DELETE_DIALOG_SELECTOR, DISMISS_UPDATE_SELECTOR, NEW_CHAT_SELECTOR,
@@ -3366,22 +3366,143 @@ async fn forgetting_when_the_setting_cannot_be_updated_says_the_entry_is_gone_bu
     );
 }
 
-#[gpui::test]
-async fn change_passkey_in_settings_opens_its_dialog_over_settings_and_escape_closes_only_it(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
+/// Unlocks an encrypted directory, opens Settings and starts a passkey change there.
+fn open_passkey_form_in_settings(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestContext) {
     let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     open_settings_at(&mut visual, Section::DataSecurity);
-
     click(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
-    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_some()));
+    (view, visual)
+}
+
+#[gpui::test]
+async fn change_passkey_opens_in_place_in_settings_and_back_returns_to_its_button(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_passkey_form_in_settings(cx);
+
+    assert!(rendered(&mut visual, PASSKEY_DIALOG_SELECTOR).is_some());
+    assert_eq!(
+        breadcrumb(&view, &visual),
+        "Settings / Data & security / Change passkey"
+    );
+    assert!(
+        !row_shown(&mut visual, Row::Passkey),
+        "the form takes the rows' place"
+    );
+
+    click(&mut visual, SETTINGS_BACK_SELECTOR);
+
+    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert_eq!(rendered(&mut visual, PASSKEY_DIALOG_SELECTOR), None);
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
+    activate_focused(&mut visual);
+    assert!(
+        view.read_with(&visual, |view, _| view.passkey_dialog().is_some()),
+        "the focus is back on Change passkey"
+    );
+}
+
+#[gpui::test]
+async fn escape_leaves_the_passkey_form_and_then_closes_settings(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_passkey_form_in_settings(cx);
+    type_text(&mut visual, "typed into the current passkey");
 
     keys(&mut visual, "escape");
+
     assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
     assert!(settings_has_focus(&view, &mut visual));
+    keys(&mut visual, "escape");
+    assert!(!dialog_open(&mut visual));
+}
+
+#[gpui::test]
+async fn tab_stays_in_settings_while_it_shows_the_passkey_form(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_passkey_form_in_settings(cx);
+
+    for key in ["tab", "shift-tab"] {
+        for press in 0..8 {
+            keys(&mut visual, key);
+            assert!(
+                settings_has_focus(&view, &mut visual),
+                "{key} number {press} left Settings"
+            );
+        }
+    }
+}
+
+/// An empty credential store whose deletions wait to be released. A passkey change deletes the
+/// remembered device's entry, so this holds one in flight.
+#[derive(Debug)]
+struct HeldDeleteStore {
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl CredentialStore for HeldDeleteStore {
+    fn get(&self, _account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, CredentialStoreError> {
+        Ok(None)
+    }
+
+    fn set(&self, _account: &str, _secret: &[u8]) -> Result<(), CredentialStoreError> {
+        Ok(())
+    }
+
+    fn delete(&self, _account: &str) -> Result<(), CredentialStoreError> {
+        // A dropped sender releases too, so a failing test does not leave the thread waiting.
+        let _released = self
+            .release
+            .lock()
+            .expect("the release channel is not poisoned")
+            .recv();
+        Ok(())
+    }
+}
+
+#[gpui::test]
+async fn a_passkey_changed_in_settings_cannot_be_abandoned_midway_and_returns_to_the_rows(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (release, held) = std::sync::mpsc::channel();
+    let store = Arc::new(HeldDeleteStore {
+        release: std::sync::Mutex::new(held),
+    });
+    let (window, view) = open_app_configured(
+        cx,
+        remembering_config(),
+        encrypted_dir_startup(),
+        dev_update_check(),
+        None,
+        Environment::default(),
+        Some(store),
+    );
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
+    type_passkey_entries(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+    let form = passkey_form(&view, &visual);
+
+    click(&mut visual, CHANGE_PASSKEY_SELECTOR);
+    keys(&mut visual, "escape");
+    click(&mut visual, SETTINGS_BACK_SELECTOR);
+    click(&mut visual, CLOSE_SELECTOR);
+    assert!(form.read_with(&visual, |form, _| form.is_busy()));
+    assert!(rendered(&mut visual, PASSKEY_DIALOG_SELECTOR).is_some());
+
+    release.send(()).expect("the store is waiting");
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.passkey_dialog().is_none())
+    });
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
+    assert!(row_shown(&mut visual, Row::Passkey));
+    assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
 }
 
 #[gpui::test]
@@ -6960,6 +7081,17 @@ fn fill_passkey_dialog(
     submit(visual, "/passkey");
     assert!(dialog_open(visual), "the dialog is open");
     assert!(rendered(visual, PASSKEY_DIALOG_SELECTOR).is_some());
+    type_passkey_entries(view, visual, current, new, confirmation);
+}
+
+/// Types the three entries into the form on screen, whose first field has the focus.
+fn type_passkey_entries(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    current: &str,
+    new: &str,
+    confirmation: &str,
+) {
     let form = passkey_form(view, visual);
     type_into_focus(visual, current);
     for (handle, text) in [

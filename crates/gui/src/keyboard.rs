@@ -10,11 +10,12 @@ use crate::app_view::{
 use crate::library::{
     CloseDetail, CursorDown, CursorLeft, CursorRight, CursorUp, FocusFilter, OpenCard,
 };
-use crate::settings_modal::FocusSearch;
+use crate::settings_modal::{FocusSearch, LeavePasskeyForm};
 
 pub(crate) const APP_CONTEXT: &str = "AppView";
 pub(crate) const SETTINGS_CONTEXT: &str = "Settings";
 pub(crate) const SETTINGS_RAIL_CONTEXT: &str = "SettingsRail";
+pub(crate) const SETTINGS_PASSKEY_CONTEXT: &str = "SettingsPasskeyForm";
 pub(crate) const MESSAGES_CONTEXT: &str = "ChatMessages";
 pub(crate) const SIDEBAR_CONTEXT: &str = "Sidebar";
 pub(crate) const SESSION_ROW_CONTEXT: &str = "SessionRow";
@@ -85,6 +86,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(FILTER_KEYS, FocusSearch, Some(SETTINGS_CONTEXT)),
         // As in the Library, Enter belongs to the focused control and confirms nothing.
         KeyBinding::new("enter", NoAction, Some(SETTINGS_CONTEXT)),
+        KeyBinding::new("escape", LeavePasskeyForm, Some(SETTINGS_PASSKEY_CONTEXT)),
         KeyBinding::new("up", PreviousItem, Some(SETTINGS_RAIL_CONTEXT)),
         KeyBinding::new("down", NextItem, Some(SETTINGS_RAIL_CONTEXT)),
     ]);

@@ -222,7 +222,7 @@ impl AppView {
             modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
             return;
         }
-        // A passkey change in flight has to finish in the dialog that started it.
+        // A passkey change running in its own dialog has to finish there.
         let changing_passkey = self.passkey_dialog.as_ref();
         if changing_passkey.is_some_and(|form| form.read(cx).is_busy()) {
             return;
@@ -258,6 +258,7 @@ impl AppView {
         let this = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
             let content = content.clone();
+            let changing = content.clone();
             let closed = this.clone();
             dialog
                 .w(DIALOG_WIDTH)
@@ -269,6 +270,7 @@ impl AppView {
                 // Enter activates the focused control and never closes Settings.
                 .on_ok(|_, _, _| false)
                 .content(move |body, _, _| body.child(content.clone()))
+                .on_cancel(move |_, _, cx| !changing.read(cx).is_changing_passkey(cx))
                 .on_close(move |_, window, cx| {
                     closed
                         .update(cx, |view, cx| view.settings_closed(window, cx))
@@ -288,6 +290,7 @@ impl AppView {
             return;
         };
         self._settings_subscription = None;
+        self.forget_passkey_form();
         for change in modal.read(cx).uncommitted_changes(cx) {
             self.apply_setting(change, window, cx);
         }

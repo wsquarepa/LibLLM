@@ -1,6 +1,9 @@
 //! Settings: the modal of configuration values, with a search field and a rail of sections beside
 //! the rows of the section on screen.
 //!
+//! Changing the passkey is an editor of its own: its form takes the place of the rail and the
+//! rows, with a way back, so that no second modal stacks over Settings.
+//!
 //! The view owns its controls and what it displays and reports what the user asked for as a
 //! [`SettingsEvent`]. [`AppView`](crate::app_view::AppView) opens it in a dialog, writes the
 //! change, rebuilds the client from the new effective settings and calls `SettingsModal::show`
@@ -23,8 +26,8 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{
-    ActiveTheme as _, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
-    window_paddings,
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _,
+    h_flex, v_flex, window_paddings,
 };
 use uuid::Uuid;
 
@@ -34,12 +37,15 @@ use self::choices::{Choice, ChoiceSelect, choice_select, show_choice};
 use self::field::Inputs;
 pub use self::field::{Field, FieldView};
 use crate::keyboard::{
-    CursorDirection, NextItem, PreviousItem, SETTINGS_CONTEXT, SETTINGS_RAIL_CONTEXT, cursor_index,
+    CursorDirection, NextItem, PreviousItem, SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT,
+    SETTINGS_RAIL_CONTEXT, cursor_index,
 };
+use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
 use crate::theme;
 
 pub const SETTINGS_SELECTOR: &str = "settings";
 pub const CLOSE_SELECTOR: &str = "settings-close";
+pub const SETTINGS_BACK_SELECTOR: &str = "settings-back";
 pub const SEARCH_SELECTOR: &str = "settings-search";
 pub const BREADCRUMB_SELECTOR: &str = "settings-breadcrumb";
 pub const EMPTY_SEARCH_SELECTOR: &str = "settings-no-match";
@@ -71,7 +77,7 @@ const AUTH_KINDS: [AuthKind; 5] = [
 ];
 const THEME_MODES: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
 
-actions!(settings_modal, [FocusSearch]);
+actions!(settings_modal, [FocusSearch, LeavePasskeyForm]);
 
 /// Names an authentication mode's option in the open select.
 pub fn auth_mode_selector(kind: AuthKind) -> &'static str {
@@ -213,6 +219,12 @@ impl PresetSelects {
     }
 }
 
+/// The change-passkey form while it is shown in place, redrawn as its state changes.
+struct ShownPasskeyForm {
+    form: Entity<PasskeyDialog>,
+    _redraw: Subscription,
+}
+
 pub struct SettingsModal {
     section: Section,
     search: Entity<InputState>,
@@ -229,6 +241,9 @@ pub struct SettingsModal {
     device_remembered: bool,
     /// Why there is no passkey to change, if there is none.
     passkey_locked: Option<&'static str>,
+    passkey_form: Option<ShownPasskeyForm>,
+    /// Where the focus returns when the passkey form is left.
+    passkey_button_focus: FocusHandle,
     focus: FocusHandle,
     rail_focus: FocusHandle,
     scroll: ScrollHandle,
@@ -299,6 +314,8 @@ impl SettingsModal {
             pending_auth_switch: None,
             device_remembered: false,
             passkey_locked: None,
+            passkey_form: None,
+            passkey_button_focus: cx.focus_handle().tab_stop(true),
             focus: cx.focus_handle(),
             // GPUI reads the Tab order from a tracked handle, not from the element.
             rail_focus: cx.focus_handle().tab_stop(true),
@@ -325,9 +342,56 @@ impl SettingsModal {
         cx.notify();
     }
 
-    /// The trail naming the selected section.
+    /// The trail naming what is on screen: the selected section, or the passkey form.
     pub fn breadcrumb(&self) -> String {
-        format!("Settings / {}", self.section.label())
+        match self.passkey_form {
+            Some(_) => format!(
+                "Settings / {} / Change passkey",
+                Section::DataSecurity.label()
+            ),
+            None => format!("Settings / {}", self.section.label()),
+        }
+    }
+
+    pub(crate) fn show_passkey_form(
+        &mut self,
+        form: Entity<PasskeyDialog>,
+        cx: &mut Context<Self>,
+    ) {
+        let redraw = cx.observe(&form, |_, _, cx| cx.notify());
+        self.passkey_form = Some(ShownPasskeyForm {
+            form,
+            _redraw: redraw,
+        });
+        self.error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn close_passkey_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.passkey_form.take().is_some() {
+            window.focus(&self.passkey_button_focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Whether a passkey change is running, which must finish before its form can be left or
+    /// Settings closed.
+    pub(crate) fn is_changing_passkey(&self, cx: &App) -> bool {
+        self.passkey_form
+            .as_ref()
+            .is_some_and(|shown| shown.form.read(cx).is_busy())
+    }
+
+    /// Leaves the passkey form as its Cancel button does.
+    fn leave_passkey_form(&mut self, cx: &mut Context<Self>) {
+        if self.is_changing_passkey(cx) {
+            return;
+        }
+        if let Some(shown) = &self.passkey_form {
+            shown
+                .form
+                .update(cx, |_, cx| cx.emit(PasskeyDialogEvent::Cancel));
+        }
     }
 
     pub fn query(&self, cx: &App) -> String {
@@ -661,14 +725,29 @@ impl SettingsModal {
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement {
+        let back = self.passkey_form.is_some().then(|| {
+            div()
+                .debug_selector(|| SETTINGS_BACK_SELECTOR.to_owned())
+                .child(
+                    Button::new("settings-back")
+                        .small()
+                        .ghost()
+                        .icon(IconName::ArrowLeft)
+                        .label("Back")
+                        .disabled(self.is_changing_passkey(cx))
+                        .on_click(cx.listener(|view, _, _, cx| view.leave_passkey_form(cx))),
+                )
+        });
         h_flex()
             .justify_between()
             .child(
-                div()
-                    .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
-                    .text_lg()
-                    .font_semibold()
-                    .child(self.breadcrumb()),
+                h_flex().gap_2().children(back).child(
+                    div()
+                        .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
+                        .text_lg()
+                        .font_semibold()
+                        .child(self.breadcrumb()),
+                ),
             )
             .child(
                 div().debug_selector(|| CLOSE_SELECTOR.to_owned()).child(
@@ -736,6 +815,7 @@ impl Render for SettingsModal {
         let height =
             DIALOG_MAX_HEIGHT.min(viewport.height - padding.top - padding.bottom - margins);
 
+        let shown_form = self.passkey_form.as_ref().map(|shown| shown.form.clone());
         let navigation = v_flex()
             .w(RAIL_WIDTH)
             .h_full()
@@ -758,24 +838,36 @@ impl Render for SettingsModal {
             .gap(GAP)
             .child(self.header(cx))
             .children(error)
-            .child(div().flex_1().min_h_0().child(self.content(cx)));
+            .child(div().flex_1().min_h_0().child(match &shown_form {
+                Some(form) => form.clone().into_any_element(),
+                None => self.content(cx).into_any_element(),
+            }));
+        let key_context = match &shown_form {
+            Some(_) => format!("{SETTINGS_CONTEXT} {SETTINGS_PASSKEY_CONTEXT}"),
+            None => SETTINGS_CONTEXT.to_owned(),
+        };
 
         h_flex()
             .id("settings")
             .debug_selector(|| SETTINGS_SELECTOR.to_owned())
             .role(Role::Group)
             .aria_label("Settings")
-            .key_context(SETTINGS_CONTEXT)
+            .key_context(key_context.as_str())
             .track_focus(&self.focus)
             .on_action(cx.listener(|view, _: &FocusSearch, window, cx| {
-                window.focus(&view.search_focus(cx), cx);
+                if view.passkey_form.is_none() {
+                    window.focus(&view.search_focus(cx), cx);
+                }
+            }))
+            .on_action(cx.listener(|view, _: &LeavePasskeyForm, _, cx| {
+                view.leave_passkey_form(cx);
             }))
             .w_full()
             .h(height - DIALOG_BORDER * 2.)
             .items_start()
             .p(PADDING)
             .gap(PADDING)
-            .child(navigation)
+            .when(shown_form.is_none(), |settings| settings.child(navigation))
             .child(page)
     }
 }

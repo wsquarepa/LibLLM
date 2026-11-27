@@ -1,0 +1,206 @@
+use std::path::Path;
+
+use adamantine_app::data_dir::Database;
+use adamantine_app::passkey_change::{self, CleanupFailure, PasskeyChange, PasskeyChangeError};
+use adamantine_app::remembered_device;
+use adamantine_app::unlock::KeySet;
+use gpui::{Context, Entity, Window, prelude::*, px};
+use gpui_component::WindowExt as _;
+
+use super::AppView;
+use super::remembered_device::credential_store;
+use crate::device_notice::DeviceNotice;
+use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
+use crate::tokio_bridge::{self, TokioBridgeError};
+
+const NOT_ENCRYPTED_NOTE: &str =
+    "This data directory is not encrypted, so there is no passkey to change.";
+const PASSKEY_WHILE_GENERATING_NOTE: &str =
+    "Wait for the reply to finish before changing the passkey.";
+
+/// What the worker thread of a passkey change hands back: the database and keys it was lent and
+/// how the change went.
+type PasskeyOutcome = (Database, KeySet, Result<PasskeyChange, PasskeyChangeError>);
+
+impl AppView {
+    /// The change-passkey dialog's form, while the dialog is open.
+    pub fn passkey_dialog(&self) -> Option<&Entity<PasskeyDialog>> {
+        self.passkey_dialog.as_ref()
+    }
+
+    pub(super) fn open_passkey_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.passkey_dialog.is_some() {
+            return;
+        }
+        let refusal = if self.session.keys.is_none() {
+            Some(NOT_ENCRYPTED_NOTE)
+        } else if self.chat.read(cx).is_generating() {
+            Some(PASSKEY_WHILE_GENERATING_NOTE)
+        } else {
+            None
+        };
+        if let Some(note) = refusal {
+            self.chat.update(cx, |chat, cx| chat.show_note(note, cx));
+            return;
+        }
+        let form = cx.new(|cx| PasskeyDialog::new(window, cx));
+        self._passkey_subscription = Some(cx.subscribe_in(
+            &form,
+            window,
+            |view, _, event: &PasskeyDialogEvent, window, cx| match event {
+                PasskeyDialogEvent::Submit => view.submit_passkey_change(window, cx),
+                PasskeyDialogEvent::Cancel => view.close_passkey_dialog(window, cx),
+            },
+        ));
+        let focus = form.read(cx).current_focus(cx);
+        let this = cx.weak_entity();
+        let content = form.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let shown = content.clone();
+            let busy = content.clone();
+            let closed = this.clone();
+            dialog
+                .title("Change passkey")
+                .w(px(460.))
+                .content(move |body, _, _| body.child(shown.clone()))
+                .on_cancel(move |_, _, cx| !busy.read(cx).is_busy())
+                .on_close(move |_, _, cx| {
+                    closed
+                        .update(cx, |view, _| {
+                            view.passkey_dialog = None;
+                            view._passkey_subscription = None;
+                        })
+                        .ok();
+                })
+        });
+        self.passkey_dialog = Some(form);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn close_passkey_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.passkey_dialog = None;
+        self._passkey_subscription = None;
+        window.close_dialog(cx);
+        cx.notify();
+    }
+
+    /// Checks the typed current passkey and changes it to the new one on the worker thread. The
+    /// database and the keys travel with the work and come back with its result, because the
+    /// database is re-keyed in place and nothing else may use it meanwhile.
+    fn submit_passkey_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.passkey_dialog.clone() else {
+            return;
+        };
+        let Some(path) = self.data_dir().map(Path::to_path_buf) else {
+            return;
+        };
+        let Some((current_passkey, new_passkey)) =
+            form.update(cx, |form, cx| form.take_entries(window, cx))
+        else {
+            return;
+        };
+        let (Some(database), Some(keys)) = (self.session.database.take(), self.session.keys.take())
+        else {
+            form.update(cx, |form, cx| {
+                form.fail("The data directory is not open.", window, cx);
+            });
+            return;
+        };
+        let store = credential_store(cx).filter(|_| self.remember_device);
+        let work = tokio_bridge::spawn_blocking(cx, move || {
+            let outcome = passkey_change::verify_current_passkey(&path, &keys, current_passkey)
+                .and_then(|()| {
+                    passkey_change::change_passkey(
+                        &path,
+                        &database,
+                        &keys,
+                        new_passkey,
+                        store.as_deref(),
+                    )
+                });
+            (database, keys, outcome)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let joined = work.await;
+            this.update_in(cx, |view, window, cx| {
+                view.finish_passkey_change(joined, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_passkey_change(
+        &mut self,
+        joined: Result<PasskeyOutcome, TokioBridgeError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (database, old_keys, outcome) = match joined {
+            Ok(returned) => returned,
+            Err(error) => {
+                tracing::error!(error = %error, "app_view.passkey_change");
+                self.fail_passkey_dialog(
+                    format!("The passkey change did not finish ({error}). Restart the app."),
+                    window,
+                    cx,
+                );
+                return;
+            }
+        };
+        self.session.database = Some(database);
+        match outcome {
+            Ok(PasskeyChange {
+                keys,
+                cleanup_failures,
+            }) => {
+                self.session.keys = Some(keys);
+                self.connect_chat(cx);
+                self.device_notice = Some(self.passkey_changed_notice(&cleanup_failures));
+                let remembered = self.remember_device;
+                if let Some(settings) = &self.settings_view {
+                    settings.update(cx, |settings, cx| {
+                        settings.set_device_remembered(remembered, cx);
+                    });
+                }
+                self.close_passkey_dialog(window, cx);
+            }
+            Err(error) => {
+                self.session.keys = Some(old_keys);
+                tracing::warn!(error = %error, "app_view.passkey_change");
+                self.fail_passkey_dialog(error.to_string(), window, cx);
+            }
+        }
+    }
+
+    fn fail_passkey_dialog(
+        &mut self,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(form) = self.passkey_dialog.clone() {
+            form.update(cx, |form, cx| form.fail(message, window, cx));
+        }
+    }
+
+    /// Turns the remembered device off, now that its keys no longer open the directory, and says
+    /// what happened.
+    fn passkey_changed_notice(&mut self, cleanup_failures: &[CleanupFailure]) -> DeviceNotice {
+        let mut problems: Vec<String> = cleanup_failures.iter().map(ToString::to_string).collect();
+        if self.remember_device {
+            match remembered_device::set_enabled(false) {
+                Ok(()) => self.remember_device = false,
+                Err(error) => problems.push(format!(
+                    "The remembered device could not be switched off in config.toml: {error}"
+                )),
+            }
+        }
+        if problems.is_empty() {
+            DeviceNotice::info("The passkey is changed. Use the new one to unlock next time.")
+        } else {
+            DeviceNotice::failure(format!("The passkey is changed. {}", problems.join(". ")))
+        }
+    }
+}

@@ -1,42 +1,40 @@
 //! The root view: the screens that open the data directory, then the three-pane layout, its
 //! persisted state, and the connection to the application crate's backend probes.
 
-use std::future::Future;
+mod closing;
+mod palette;
+mod passkey_change;
+mod remembered_device;
+mod settings;
+mod unlock;
+mod update_notice;
+mod window_geometry;
+
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use adamantine_app::branches::{self, Direction};
 use adamantine_app::characters;
 use adamantine_app::chat::ChatContext;
-use adamantine_app::data_dir::{
-    self, DataDirError, DataDirState, Database, OpenedDataDir, UnlockError,
-};
+use adamantine_app::data_dir::{Database, OpenedDataDir};
 use adamantine_app::display::{DisplaySettings, shown_branch};
-use adamantine_app::passkey_change::{self, CleanupFailure, PasskeyChange, PasskeyChangeError};
-use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
-use adamantine_app::probes::{self, ConnectionReport, StartupEvent};
+use adamantine_app::probes::{self, StartupEvent};
 use adamantine_app::prompt::RoleNames;
-use adamantine_app::remembered_device::{self, CredentialStore};
-use adamantine_app::session_backup;
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
-use adamantine_app::settings::{self, EffectiveSettings, Environment, SettingChange};
+use adamantine_app::settings::{EffectiveSettings, Environment};
 use adamantine_app::unlock::KeySet;
-use adamantine_app::update_check::{self, NewerRelease, UpdateCheck};
+use adamantine_app::update_check::{NewerRelease, UpdateCheck};
 use adamantine_core::commands::CommandInfo;
-use adamantine_core::config::{CliOverrides, Config, ThemeMode};
-use adamantine_core::sampling::SamplingParams;
+use adamantine_core::config::{CliOverrides, Config};
 use adamantine_core::session::NodeId;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::tokenizer::TokenCounter;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, Global, IntoElement, Pixels,
-    Render, Subscription, Task, Window, WindowBounds, actions, div, prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, Focusable as _, IntoElement, Pixels, Render,
+    Subscription, Task, Window, actions, div, prelude::*, px,
 };
-use gpui_component::IndexPath;
-use gpui_component::WindowExt as _;
-use gpui_component::command::{Command, CommandState};
+use gpui_component::command::CommandState;
 use gpui_component::input::Escape;
 use gpui_component::resizable::{
     ResizablePanelEvent, ResizableState, h_resizable, resizable_panel,
@@ -44,27 +42,25 @@ use gpui_component::resizable::{
 use gpui_component::{ActiveTheme as _, v_flex};
 use tokio::sync::mpsc;
 
+use self::closing::CloseBackup;
+pub use self::remembered_device::set_credential_store;
+pub use self::unlock::set_askpass_program;
 use crate::chat_view::{ChatMessage, ChatView, ChatViewEvent, ShownSession, visible_messages};
 use crate::device_notice::{self, DeviceNotice};
 use crate::inspector::SamplingEvent;
 use crate::keyboard::{
     APP_CONTEXT, FocusComposer, FocusInspector, FocusMessages, FocusSidebar, Pane,
 };
-use crate::launch::{self, Failure, Opened, Startup, Target};
-use crate::palette;
+use crate::launch::{Startup, Target};
 use crate::panes::InspectorPane;
-use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
+use crate::passkey_dialog::PasskeyDialog;
 use crate::role_pickers::{Chosen, RoleEvent};
-use crate::screens::{
-    ErrorScreen, FirstRunScreen, ScreenEvent, UnlockScreen, WRONG_PASSKEY_MESSAGE,
-};
+use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::Settings;
-use crate::settings_view::{SettingsEvent, SettingsView};
+use crate::settings_view::SettingsView;
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::slash_commands::{self, Action};
-use crate::theme;
-use crate::tokio_bridge::{self, TokioBridgeError};
-use crate::update_notice;
+use crate::{theme, tokio_bridge};
 
 actions!(
     adamantine,
@@ -101,13 +97,9 @@ pub const OPEN_PALETTE_KEYS: &str = if cfg!(target_os = "macos") {
     "ctrl-k"
 };
 
-const PALETTE_WIDTH: Pixels = px(560.);
 const SIDEBAR_WIDTH_RANGE: Range<Pixels> = px(160.)..px(480.);
 const INSPECTOR_WIDTH_RANGE: Range<Pixels> = px(200.)..px(640.);
 const CHAT_MIN_WIDTH: Pixels = px(320.);
-
-/// Window moves and resizes arrive continuously; the config is written once they pause.
-const GEOMETRY_SAVE_DELAY: Duration = Duration::from_millis(500);
 
 /// Panel positions in the horizontal group, left to right.
 const SIDEBAR_PANEL: usize = 0;
@@ -115,94 +107,6 @@ const INSPECTOR_PANEL: usize = 2;
 
 const PROBE_EVENT_CAPACITY: usize = 16;
 const TOKENIZER_UPDATE_CAPACITY: usize = 1;
-
-/// The program named by `ADAMANTINE_ASKPASS`, read once at start-up. A GPUI global so the views
-/// need no extra constructor argument and tests can set it per app.
-struct AskpassProgram(Option<PathBuf>);
-
-impl Global for AskpassProgram {}
-
-/// Records the askpass program to try before the unlock screen. Call before opening the window.
-pub fn set_askpass_program(cx: &mut App, program: Option<PathBuf>) {
-    cx.set_global(AskpassProgram(program));
-}
-
-/// The credential store that holds the remembered device. A GPUI global for the same reasons as
-/// the askpass program; `main` installs the operating system's, tests an in-memory one.
-struct InstalledCredentialStore(Arc<dyn CredentialStore>);
-
-impl Global for InstalledCredentialStore {}
-
-/// Installs the store the remembered device lives in. Without one the app offers no "Remember on
-/// this device". Call before opening the window.
-pub fn set_credential_store(cx: &mut App, store: Arc<dyn CredentialStore>) {
-    cx.set_global(InstalledCredentialStore(store));
-}
-
-fn credential_store(cx: &App) -> Option<Arc<dyn CredentialStore>> {
-    cx.try_global::<InstalledCredentialStore>()
-        .map(|installed| Arc::clone(&installed.0))
-}
-
-/// What happened to the remembered device while unlocking.
-enum Remembering {
-    /// The user did not ask to remember it.
-    NotAsked,
-    /// The keys are in the credential store; the opt-in still has to be recorded.
-    Stored,
-    Failed(DeviceNotice),
-}
-
-/// The directory's keys and database once a source unlocked it, and what to tell the user about
-/// remembering them.
-struct Unlocked {
-    database: Database,
-    keys: KeySet,
-    remembering: Remembering,
-    /// Why a source tried before this one was not used.
-    notice: Option<DeviceNotice>,
-}
-
-/// Stores `keys` in `store` when the user asked for it (`store` is then `Some`).
-fn remember_if_asked(
-    store: Option<&dyn CredentialStore>,
-    path: &Path,
-    keys: &KeySet,
-) -> Remembering {
-    let Some(store) = store else {
-        return Remembering::NotAsked;
-    };
-    match remembered_device::remember_directory(store, path, keys) {
-        Ok(()) => Remembering::Stored,
-        Err(error) => Remembering::Failed(DeviceNotice::failure(format!(
-            "Could not remember this device. {error}"
-        ))),
-    }
-}
-
-const NOT_ENCRYPTED_NOTE: &str =
-    "This data directory is not encrypted, so there is no passkey to change.";
-const PASSKEY_WHILE_GENERATING_NOTE: &str =
-    "Wait for the reply to finish before changing the passkey.";
-
-/// What the worker thread of a passkey change hands back: the database and keys it was lent and
-/// how the change went.
-type PasskeyOutcome = (Database, KeySet, Result<PasskeyChange, PasskeyChangeError>);
-
-const NO_STORE: &str = "This app has no credential store, so no device can be remembered.";
-
-/// The notice after remembered keys were stored but could not be switched on: whether they were
-/// taken out of the credential store again, and why switching on failed.
-fn take_back_notice(recording_error: &str, deleted: Result<(), String>) -> DeviceNotice {
-    match deleted {
-        Ok(()) => DeviceNotice::failure(format!(
-            "The device could not be remembered: the setting could not be recorded, so the keys were removed from the credential store again. {recording_error}"
-        )),
-        Err(delete_error) => DeviceNotice::failure(format!(
-            "The device could not be remembered and its keys are still in the credential store: the setting could not be recorded and the entry could not be removed. {recording_error} {delete_error}"
-        )),
-    }
-}
 
 /// Reads the stored session `id` and renders its visible branch as the chat shows it. A card or
 /// persona that exists but cannot be read leaves the messages' macros as stored; the second value
@@ -237,29 +141,12 @@ fn load_open_session(
     Ok((open, names_error))
 }
 
-/// The notice for sources that were tried and not used before one worked.
-fn skipped_notice(skipped: &[AutomaticUnlockError]) -> Option<DeviceNotice> {
-    (!skipped.is_empty()).then(|| {
-        let reasons: Vec<String> = skipped.iter().map(ToString::to_string).collect();
-        DeviceNotice::failure(reasons.join("\n"))
-    })
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ModelStatus {
     #[default]
     Pending,
     Ready(String),
     Failed(String),
-}
-
-/// Where the backup taken when the window closes stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CloseBackup {
-    NotStarted,
-    Running,
-    /// It was written or it failed; either way the next close request closes.
-    Attempted,
 }
 
 /// What the last backend probe reported.
@@ -297,13 +184,6 @@ struct Session {
     directory: Option<OpenedDataDir>,
     database: Option<Database>,
     keys: Option<KeySet>,
-}
-
-/// Which form a setting was edited in, so a refusal is shown where the user is looking.
-#[derive(Clone, Copy)]
-enum SettingsEditor {
-    SettingsView,
-    Inspector,
 }
 
 /// The session the chat pane shows.
@@ -484,23 +364,6 @@ impl AppView {
         &self.inspector
     }
 
-    pub fn settings_view(&self) -> Option<&Entity<SettingsView>> {
-        self.settings_view.as_ref()
-    }
-
-    /// A request client built from the current effective settings; replaced whenever a setting
-    /// changes, so the next request uses the new values.
-    pub fn client(&self) -> Option<&ApiClient> {
-        self.client.as_ref()
-    }
-
-    /// The sampling the next request uses.
-    pub fn sampling(&self) -> Option<SamplingParams> {
-        self.effective
-            .as_ref()
-            .map(|effective| effective.sampling.params())
-    }
-
     pub fn sidebar(&self) -> &Entity<Sidebar> {
         &self.sidebar
     }
@@ -516,190 +379,6 @@ impl AppView {
 
     pub fn data_dir(&self) -> Option<&Path> {
         self.session.directory.as_ref().map(OpenedDataDir::path)
-    }
-
-    fn start(&mut self, startup: Startup, window: &mut Window, cx: &mut Context<Self>) {
-        match startup {
-            Startup::Ready(opened) => self.begin(opened, window, cx),
-            Startup::Failed(failure) => self.show_failure(failure, window, cx),
-            Startup::FocusedRunningInstance => cx.quit(),
-        }
-    }
-
-    /// Brings this window to the front whenever a second launch asks.
-    fn serve_focus_requests(
-        &mut self,
-        mut requests: mpsc::UnboundedReceiver<()>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self._focus_requests = Some(cx.spawn_in(window, async move |this, cx| {
-            while requests.recv().await.is_some() {
-                let alive = this.update_in(cx, |_, window, cx| {
-                    window.activate_window();
-                    cx.activate(true);
-                });
-                if alive.is_err() {
-                    return;
-                }
-            }
-        }));
-    }
-
-    /// Takes the opened directory and shows the screen its kind calls for. A plaintext directory
-    /// goes straight to the layout.
-    fn begin(&mut self, opened: Opened, window: &mut Window, cx: &mut Context<Self>) {
-        let Opened {
-            directory,
-            focus_requests,
-        } = opened;
-        let state = directory.state();
-        let path = directory.path().to_path_buf();
-        self.session.directory = Some(directory);
-        if let Some(requests) = focus_requests {
-            self.serve_focus_requests(requests, window, cx);
-        }
-        match state {
-            DataDirState::FirstRun => {
-                let can_remember = credential_store(cx).is_some();
-                let screen = cx.new(|cx| FirstRunScreen::new(can_remember, window, cx));
-                self._screen_subscription = Some(cx.subscribe_in(
-                    &screen,
-                    window,
-                    |view, screen, event: &ScreenEvent, window, cx| {
-                        view.first_run_event(screen, *event, window, cx);
-                    },
-                ));
-                self.screen = Screen::FirstRun(screen);
-            }
-            DataDirState::Encrypted => {
-                let askpass = cx
-                    .try_global::<AskpassProgram>()
-                    .and_then(|program| program.0.clone());
-                let store = credential_store(cx);
-                let sources = passkey_sources::key_sources(
-                    store.clone(),
-                    self.remember_device,
-                    askpass.as_deref(),
-                );
-                let screen = cx.new(|cx| UnlockScreen::new(store.is_some(), window, cx));
-                self._screen_subscription = Some(cx.subscribe_in(
-                    &screen,
-                    window,
-                    |view, screen, event: &ScreenEvent, window, cx| match event {
-                        ScreenEvent::Unlock => view.submit_unlock(screen, window, cx),
-                        ScreenEvent::TypePasskey => view.unlock_attempt += 1,
-                        _ => {}
-                    },
-                ));
-                self.screen = Screen::Unlock(screen.clone());
-                if !sources.is_empty() {
-                    self.unlock_automatically(&screen, path, sources, window, cx);
-                }
-            }
-            DataDirState::Plaintext => match data_dir::open_plaintext(&path) {
-                Ok(database) => self.show_layout(database, None, window, cx),
-                Err(error) => self.show_failure(Failure::fatal(error.to_string()), window, cx),
-            },
-        }
-        cx.notify();
-    }
-
-    fn show_failure(&mut self, failure: Failure, window: &mut Window, cx: &mut Context<Self>) {
-        let can_retry = failure.retry.is_some();
-        self.retry = failure.retry;
-        let screen = cx.new(|_| ErrorScreen::new(failure.message, can_retry));
-        self._screen_subscription = Some(cx.subscribe_in(
-            &screen,
-            window,
-            |view, _, event: &ScreenEvent, window, cx| {
-                if *event == ScreenEvent::Retry {
-                    view.retry(window, cx);
-                }
-            },
-        ));
-        self.screen = Screen::Error(screen);
-        cx.notify();
-    }
-
-    fn show_layout(
-        &mut self,
-        database: Database,
-        keys: Option<KeySet>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.session.database = Some(database);
-        self.session.keys = keys;
-        self.settings.allow_writes();
-        self.settings.flush();
-        self.refresh_effective_settings(window, cx);
-        self._screen_subscription = None;
-        self.screen = Screen::Main;
-        self.reopen_remembered_session(cx);
-        window.focus(&self.focus_handle, cx);
-        self.check_for_update(cx);
-        cx.notify();
-    }
-
-    /// Looks for a newer release in the background, once per session. A failed lookup is logged
-    /// and leaves the window as it was.
-    fn check_for_update(&mut self, cx: &mut Context<Self>) {
-        if self.update_status != UpdateStatus::NotStarted {
-            return;
-        }
-        self.update_status = UpdateStatus::Checking;
-        let check = self.update_check.clone();
-        let lookup =
-            tokio_bridge::spawn(
-                cx,
-                async move { update_check::check_for_update(&check).await },
-            );
-        cx.spawn(async move |this, cx| {
-            let outcome = match lookup.await {
-                Ok(result) => result.map_err(|error| error.to_string()),
-                Err(error) => Err(error.to_string()),
-            };
-            let status = match outcome {
-                Ok(Some(release)) => UpdateStatus::Newer(release),
-                Ok(None) => UpdateStatus::UpToDate,
-                Err(error) => {
-                    tracing::warn!(error = %error, "app_view.update_check");
-                    UpdateStatus::Failed
-                }
-            };
-            this.update(cx, |view, cx| {
-                view.update_status = status;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    pub fn update_status(&self) -> &UpdateStatus {
-        &self.update_status
-    }
-
-    /// The newer release to announce, until the user dismisses it.
-    pub fn update_notice(&self) -> Option<&NewerRelease> {
-        match &self.update_status {
-            UpdateStatus::Newer(release) if !self.update_notice_dismissed => Some(release),
-            _ => None,
-        }
-    }
-
-    /// Opens the announced release's page with the platform's URL opener.
-    pub fn open_release_page(&self, cx: &mut Context<Self>) {
-        if let Some(release) = self.update_notice() {
-            cx.open_url(&release.html_url);
-        }
-    }
-
-    /// Hides the notice for the rest of the session.
-    pub fn dismiss_update_notice(&mut self, cx: &mut Context<Self>) {
-        self.update_notice_dismissed = true;
-        cx.notify();
     }
 
     /// Gives the chat pane what it needs to reach the data and the model: the client and sampling
@@ -1074,566 +753,6 @@ impl AppView {
             .update(cx, |roles, cx| roles.show(cards, personas, chosen, cx));
     }
 
-    /// Tries to take the data directory again after a failure the user can wait out.
-    fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.retry.clone() {
-            let startup = launch::acquire(&target);
-            self.start(startup, window, cx);
-        }
-    }
-
-    fn submit_unlock(
-        &mut self,
-        screen: &Entity<UnlockScreen>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(path) = self.data_dir().map(Path::to_path_buf) else {
-            return;
-        };
-        if screen.read(cx).is_busy() {
-            return;
-        }
-        let store = credential_store(cx).filter(|_| screen.read(cx).remember());
-        let passkey = screen.update(cx, |screen, cx| screen.take_passkey(window, cx));
-        let work = tokio_bridge::spawn_blocking(cx, move || {
-            data_dir::unlock(&path, passkey).map(|(database, keys)| {
-                let remembering = remember_if_asked(store.as_deref(), &path, &keys);
-                Unlocked {
-                    database,
-                    keys,
-                    remembering,
-                    notice: None,
-                }
-            })
-        });
-        self.finish_unlock(
-            screen,
-            async move {
-                match work.await {
-                    Ok(Ok(unlocked)) => Ok(unlocked),
-                    Ok(Err(UnlockError::WrongPasskey)) => Err(WRONG_PASSKEY_MESSAGE.to_owned()),
-                    Ok(Err(error)) => Err(error.to_string()),
-                    Err(error) => Err(error.to_string()),
-                }
-            },
-            window,
-            cx,
-        );
-    }
-
-    /// Gets the keys from the configured sources (the remembered device, then askpass) and
-    /// unlocks with them while the unlock screen shows as busy. Sources that fail leave the
-    /// screen with the reasons, ready for typing.
-    fn unlock_automatically(
-        &mut self,
-        screen: &Entity<UnlockScreen>,
-        path: PathBuf,
-        sources: Vec<KeySource>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        screen.update(cx, |screen, cx| screen.begin_automatic_unlock(cx));
-        let work = tokio_bridge::spawn_blocking(cx, move || {
-            passkey_sources::unlock_automatically(&path, &sources)
-        });
-        self.finish_unlock(
-            screen,
-            async move {
-                match work.await {
-                    Ok(Some(Ok(unlocked))) => Ok(Unlocked {
-                        database: unlocked.database,
-                        keys: unlocked.keys,
-                        remembering: Remembering::NotAsked,
-                        notice: skipped_notice(&unlocked.skipped),
-                    }),
-                    Ok(Some(Err(failure))) => Err(failure.to_string()),
-                    Ok(None) => Err("no passkey source is configured".to_owned()),
-                    Err(error) => Err(error.to_string()),
-                }
-            },
-            window,
-            cx,
-        );
-    }
-
-    /// Opens the layout once `outcome` yields the database and keys, or shows its message on
-    /// the unlock screen. An outcome that arrives after the user gave up on its attempt, or
-    /// started another, is dropped.
-    fn finish_unlock(
-        &mut self,
-        screen: &Entity<UnlockScreen>,
-        outcome: impl Future<Output = Result<Unlocked, String>> + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.unlock_attempt += 1;
-        let attempt = self.unlock_attempt;
-        let screen = screen.downgrade();
-        cx.spawn_in(window, async move |this, cx| {
-            let outcome = outcome.await;
-            this.update_in(cx, |view, window, cx| {
-                if view.unlock_attempt != attempt {
-                    return;
-                }
-                match outcome {
-                    Ok(unlocked) => view.open_unlocked(unlocked, window, cx),
-                    Err(message) => {
-                        screen
-                            .update(cx, |screen, cx| screen.fail(message, window, cx))
-                            .ok();
-                    }
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn open_unlocked(&mut self, unlocked: Unlocked, window: &mut Window, cx: &mut Context<Self>) {
-        let Unlocked {
-            database,
-            keys,
-            remembering,
-            mut notice,
-        } = unlocked;
-        self.show_layout(database, Some(keys), window, cx);
-        match remembering {
-            Remembering::NotAsked => {}
-            Remembering::Failed(failure) => notice = Some(failure),
-            Remembering::Stored => match remembered_device::set_enabled(true) {
-                Ok(()) => self.remember_device = true,
-                Err(error) => {
-                    self.take_back_remembered_keys(error.to_string(), cx);
-                    return;
-                }
-            },
-        }
-        self.device_notice = notice;
-        cx.notify();
-    }
-
-    /// The keys are in the credential store but `[unlock] remember_device` could not be turned
-    /// on, so nothing would ever use them: delete the entry and report both steps.
-    fn take_back_remembered_keys(&mut self, recording_error: String, cx: &mut Context<Self>) {
-        let (Some(store), Some(path)) =
-            (credential_store(cx), self.data_dir().map(Path::to_path_buf))
-        else {
-            self.device_notice = Some(take_back_notice(&recording_error, Err(NO_STORE.to_owned())));
-            cx.notify();
-            return;
-        };
-        let work = tokio_bridge::spawn_blocking(cx, move || {
-            remembered_device::forget(store.as_ref(), &path)
-        });
-        cx.spawn(async move |this, cx| {
-            let deleted = match work.await {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) => Err(error.to_string()),
-                Err(error) => Err(error.to_string()),
-            };
-            this.update(cx, |view, cx| {
-                view.device_notice = Some(take_back_notice(&recording_error, deleted));
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn first_run_event(
-        &mut self,
-        screen: &Entity<FirstRunScreen>,
-        event: ScreenEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            ScreenEvent::SetPasskey => self.submit_new_passkey(screen, window, cx),
-            ScreenEvent::UsePlaintext => self.use_plaintext(screen, window, cx),
-            ScreenEvent::Unlock | ScreenEvent::TypePasskey | ScreenEvent::Retry => {}
-        }
-    }
-
-    fn submit_new_passkey(
-        &mut self,
-        screen: &Entity<FirstRunScreen>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(path) = self.data_dir().map(Path::to_path_buf) else {
-            return;
-        };
-        let store = credential_store(cx).filter(|_| screen.read(cx).remember());
-        let Some(passkey) = screen.update(cx, |screen, cx| screen.take_new_passkey(window, cx))
-        else {
-            return;
-        };
-        let work = tokio_bridge::spawn_blocking(cx, move || {
-            data_dir::set_up_passkey(&path, passkey).map(|(database, keys)| {
-                let remembering = remember_if_asked(store.as_deref(), &path, &keys);
-                Unlocked {
-                    database,
-                    keys,
-                    remembering,
-                    notice: None,
-                }
-            })
-        });
-        let screen = screen.downgrade();
-        cx.spawn_in(window, async move |this, cx| {
-            let outcome = match work.await {
-                Ok(result) => result.map_err(|error: DataDirError| error.to_string()),
-                Err(error) => Err(error.to_string()),
-            };
-            this.update_in(cx, |view, window, cx| match outcome {
-                Ok(unlocked) => view.open_unlocked(unlocked, window, cx),
-                Err(message) => {
-                    screen
-                        .update(cx, |screen, cx| screen.fail(message, window, cx))
-                        .ok();
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Creating an empty plaintext database does no key derivation, so it runs inline.
-    fn use_plaintext(
-        &mut self,
-        screen: &Entity<FirstRunScreen>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(path) = self.data_dir().map(Path::to_path_buf) else {
-            return;
-        };
-        screen.update(cx, |screen, cx| screen.begin_plaintext(cx));
-        match data_dir::set_up_plaintext(&path) {
-            Ok(database) => self.show_layout(database, None, window, cx),
-            Err(error) => screen.update(cx, |screen, cx| {
-                screen.fail(error.to_string(), window, cx);
-            }),
-        }
-    }
-
-    /// The command palette's state, while the palette is open.
-    pub fn palette(&self) -> Option<&Entity<CommandState>> {
-        self.palette.as_ref()
-    }
-
-    /// Opens the command palette over the main screen. It lists the same commands as the
-    /// composer's autocomplete and runs the chosen one like a typed command.
-    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.screen, Screen::Main) || self.palette.is_some() {
-            return;
-        }
-        let state = cx.new(|cx| CommandState::new(window, cx));
-        let this = cx.weak_entity();
-        let content = state.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let palette = content.clone();
-            let chosen = this.clone();
-            let closed = this.clone();
-            dialog
-                .w(PALETTE_WIDTH)
-                .close_button(false)
-                .content(move |body, window, cx| {
-                    let chosen = chosen.clone();
-                    body.child(
-                        Command::new(&palette)
-                            .map(|command| {
-                                theme::focus_ring(
-                                    command,
-                                    palette.read(cx).focus_handle(cx).is_focused(window),
-                                    cx,
-                                )
-                            })
-                            .items(palette::items())
-                            .placeholder("Type a command")
-                            .on_confirm(move |index, window, cx| {
-                                chosen
-                                    .update(cx, |view, cx| view.run_palette_row(index, window, cx))
-                                    .ok();
-                            }),
-                    )
-                })
-                .on_close(move |_, _, cx| {
-                    closed.update(cx, |view, _| view.palette = None).ok();
-                })
-        });
-        state.update(cx, |state, cx| state.focus(window, cx));
-        self.palette = Some(state);
-        cx.notify();
-    }
-
-    /// Closes the palette and runs the command of the confirmed row.
-    fn run_palette_row(&mut self, index: IndexPath, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette = None;
-        window.close_dialog(cx);
-        if let Some(command) = palette::command_at(index) {
-            self.run_command(command, window, cx);
-        }
-    }
-
-    /// The change-passkey dialog's form, while the dialog is open.
-    pub fn passkey_dialog(&self) -> Option<&Entity<PasskeyDialog>> {
-        self.passkey_dialog.as_ref()
-    }
-
-    fn open_passkey_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.passkey_dialog.is_some() {
-            return;
-        }
-        let refusal = if self.session.keys.is_none() {
-            Some(NOT_ENCRYPTED_NOTE)
-        } else if self.chat.read(cx).is_generating() {
-            Some(PASSKEY_WHILE_GENERATING_NOTE)
-        } else {
-            None
-        };
-        if let Some(note) = refusal {
-            self.chat.update(cx, |chat, cx| chat.show_note(note, cx));
-            return;
-        }
-        let form = cx.new(|cx| PasskeyDialog::new(window, cx));
-        self._passkey_subscription = Some(cx.subscribe_in(
-            &form,
-            window,
-            |view, _, event: &PasskeyDialogEvent, window, cx| match event {
-                PasskeyDialogEvent::Submit => view.submit_passkey_change(window, cx),
-                PasskeyDialogEvent::Cancel => view.close_passkey_dialog(window, cx),
-            },
-        ));
-        let focus = form.read(cx).current_focus(cx);
-        let this = cx.weak_entity();
-        let content = form.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let shown = content.clone();
-            let busy = content.clone();
-            let closed = this.clone();
-            dialog
-                .title("Change passkey")
-                .w(px(460.))
-                .content(move |body, _, _| body.child(shown.clone()))
-                .on_cancel(move |_, _, cx| !busy.read(cx).is_busy())
-                .on_close(move |_, _, cx| {
-                    closed
-                        .update(cx, |view, _| {
-                            view.passkey_dialog = None;
-                            view._passkey_subscription = None;
-                        })
-                        .ok();
-                })
-        });
-        self.passkey_dialog = Some(form);
-        window.focus(&focus, cx);
-        cx.notify();
-    }
-
-    fn close_passkey_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.passkey_dialog = None;
-        self._passkey_subscription = None;
-        window.close_dialog(cx);
-        cx.notify();
-    }
-
-    /// Checks the typed current passkey and changes it to the new one on the worker thread. The
-    /// database and the keys travel with the work and come back with its result, because the
-    /// database is re-keyed in place and nothing else may use it meanwhile.
-    fn submit_passkey_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = self.passkey_dialog.clone() else {
-            return;
-        };
-        let Some(path) = self.data_dir().map(Path::to_path_buf) else {
-            return;
-        };
-        let Some((current_passkey, new_passkey)) =
-            form.update(cx, |form, cx| form.take_entries(window, cx))
-        else {
-            return;
-        };
-        let (Some(database), Some(keys)) = (self.session.database.take(), self.session.keys.take())
-        else {
-            form.update(cx, |form, cx| {
-                form.fail("The data directory is not open.", window, cx);
-            });
-            return;
-        };
-        let store = credential_store(cx).filter(|_| self.remember_device);
-        let work = tokio_bridge::spawn_blocking(cx, move || {
-            let outcome = passkey_change::verify_current_passkey(&path, &keys, current_passkey)
-                .and_then(|()| {
-                    passkey_change::change_passkey(
-                        &path,
-                        &database,
-                        &keys,
-                        new_passkey,
-                        store.as_deref(),
-                    )
-                });
-            (database, keys, outcome)
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let joined = work.await;
-            this.update_in(cx, |view, window, cx| {
-                view.finish_passkey_change(joined, window, cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn finish_passkey_change(
-        &mut self,
-        joined: Result<PasskeyOutcome, TokioBridgeError>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (database, old_keys, outcome) = match joined {
-            Ok(returned) => returned,
-            Err(error) => {
-                tracing::error!(error = %error, "app_view.passkey_change");
-                self.fail_passkey_dialog(
-                    format!("The passkey change did not finish ({error}). Restart the app."),
-                    window,
-                    cx,
-                );
-                return;
-            }
-        };
-        self.session.database = Some(database);
-        match outcome {
-            Ok(PasskeyChange {
-                keys,
-                cleanup_failures,
-            }) => {
-                self.session.keys = Some(keys);
-                self.connect_chat(cx);
-                self.device_notice = Some(self.passkey_changed_notice(&cleanup_failures));
-                let remembered = self.remember_device;
-                if let Some(settings) = &self.settings_view {
-                    settings.update(cx, |settings, cx| {
-                        settings.set_device_remembered(remembered, cx);
-                    });
-                }
-                self.close_passkey_dialog(window, cx);
-            }
-            Err(error) => {
-                self.session.keys = Some(old_keys);
-                tracing::warn!(error = %error, "app_view.passkey_change");
-                self.fail_passkey_dialog(error.to_string(), window, cx);
-            }
-        }
-    }
-
-    fn fail_passkey_dialog(
-        &mut self,
-        message: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(form) = self.passkey_dialog.clone() {
-            form.update(cx, |form, cx| form.fail(message, window, cx));
-        }
-    }
-
-    /// Turns the remembered device off, now that its keys no longer open the directory, and says
-    /// what happened.
-    fn passkey_changed_notice(&mut self, cleanup_failures: &[CleanupFailure]) -> DeviceNotice {
-        let mut problems: Vec<String> = cleanup_failures.iter().map(ToString::to_string).collect();
-        if self.remember_device {
-            match remembered_device::set_enabled(false) {
-                Ok(()) => self.remember_device = false,
-                Err(error) => problems.push(format!(
-                    "The remembered device could not be switched off in config.toml: {error}"
-                )),
-            }
-        }
-        if problems.is_empty() {
-            DeviceNotice::info("The passkey is changed. Use the new one to unlock next time.")
-        } else {
-            DeviceNotice::failure(format!("The passkey is changed. {}", problems.join(". ")))
-        }
-    }
-
-    /// What happened to the remembered device that the user has not dismissed yet.
-    pub fn device_notice(&self) -> Option<&DeviceNotice> {
-        self.device_notice.as_ref()
-    }
-
-    pub fn dismiss_device_notice(&mut self, cx: &mut Context<Self>) {
-        self.device_notice = None;
-        cx.notify();
-    }
-
-    /// Deletes the remembered device's entry for this directory and says so.
-    fn forget_this_device(&mut self, cx: &mut Context<Self>) {
-        let (Some(store), Some(path)) =
-            (credential_store(cx), self.data_dir().map(Path::to_path_buf))
-        else {
-            self.device_notice = Some(DeviceNotice::failure(format!(
-                "Nothing to forget. {NO_STORE}"
-            )));
-            cx.notify();
-            return;
-        };
-        let work = tokio_bridge::spawn_blocking(cx, move || {
-            remembered_device::forget(store.as_ref(), &path)
-        });
-        cx.spawn(async move |this, cx| {
-            let outcome = match work.await {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) => Err(error.to_string()),
-                Err(error) => Err(error.to_string()),
-            };
-            this.update(cx, |view, cx| {
-                view.device_notice = Some(view.finish_forgetting(outcome));
-                let remembered = view.remember_device;
-                if let Some(settings) = &view.settings_view {
-                    settings.update(cx, |settings, cx| {
-                        settings.set_device_remembered(remembered, cx)
-                    });
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Turns the remembered device off once its entry is deleted, so the credential store is no
-    /// longer consulted, and says how it went.
-    fn finish_forgetting(&mut self, deleted: Result<(), String>) -> DeviceNotice {
-        if let Err(reason) = deleted {
-            return DeviceNotice::failure(format!(
-                "Could not forget this device, its entry is still in the credential store. {reason}"
-            ));
-        }
-        match remembered_device::set_enabled(false) {
-            Ok(()) => {
-                self.remember_device = false;
-                DeviceNotice::info(
-                    "This device is forgotten. The passkey is needed to unlock next time.",
-                )
-            }
-            Err(error) => DeviceNotice::failure(format!(
-                "The entry was removed from the credential store but the setting was not updated, \
-                 so the passkey is still needed to unlock. {error}"
-            )),
-        }
-    }
-
-    /// Whether a passkey is being derived or a database created.
-    pub fn is_busy(&self, cx: &App) -> bool {
-        match &self.screen {
-            Screen::FirstRun(screen) => screen.read(cx).is_busy(),
-            Screen::Unlock(screen) => screen.read(cx).is_busy(),
-            Screen::Error(_) | Screen::Main => false,
-        }
-    }
-
     pub fn backend(&self) -> &BackendState {
         &self.backend
     }
@@ -1644,24 +763,6 @@ impl AppView {
 
     pub fn inspector_collapsed(&self) -> bool {
         self.settings.window().inspector_collapsed
-    }
-
-    pub fn theme_mode(&self) -> ThemeMode {
-        self.settings.theme_mode()
-    }
-
-    /// Switches the theme and saves the choice.
-    pub fn set_theme_mode(&mut self, mode: ThemeMode, window: &Window, cx: &mut Context<Self>) {
-        self.settings.set_theme_mode(mode);
-        self.settings.flush();
-        theme::apply(mode, window, cx);
-    }
-
-    /// The operating system's light/dark preference changed. Only `System` mode follows it.
-    fn system_appearance_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.settings.theme_mode() == ThemeMode::System {
-            theme::apply(ThemeMode::System, window, cx);
-        }
     }
 
     fn focus_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
@@ -1725,280 +826,6 @@ impl AppView {
             }
         });
         self.settings.flush();
-    }
-
-    fn window_bounds_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.record_geometry(window) {
-            self.pending_geometry_save = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(GEOMETRY_SAVE_DELAY).await;
-                this.update(cx, |view, _| view.settings.flush()).ok();
-            }));
-        }
-    }
-
-    fn save_geometry_now(&mut self, window: &Window) {
-        self.record_geometry(window);
-        self.settings.flush();
-    }
-
-    /// Whether the window may close now; `quit` says the app quits with it. Once a data
-    /// directory has been unlocked, the first request takes the end-of-session backup instead and
-    /// closes when it is written. A backup that fails keeps the window open with a notice, and
-    /// the next request closes without one. A request while the backup is still being written
-    /// closes at once, so a slow backup never holds the app open.
-    fn close_requested(&mut self, quit: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.save_geometry_now(window);
-        match self.close_backup {
-            CloseBackup::NotStarted if self.session.database.is_some() => {
-                self.start_close_backup(quit, window, cx);
-                false
-            }
-            CloseBackup::Running => {
-                tracing::warn!(result = "abandoned", "app_view.close_backup");
-                true
-            }
-            CloseBackup::NotStarted | CloseBackup::Attempted => true,
-        }
-    }
-
-    /// Snapshots the open data directory with the backup settings `config.toml` holds now, as
-    /// 3.x did after a session, off the foreground thread.
-    fn start_close_backup(&mut self, quit: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(data_dir) = self
-            .session
-            .directory
-            .as_ref()
-            .map(|directory| directory.path().to_path_buf())
-        else {
-            return;
-        };
-        let backup = match adamantine_config::load() {
-            Ok(config) => config.backup,
-            Err(error) => {
-                self.close_backup_failed(&data_dir, error.to_string(), cx);
-                return;
-            }
-        };
-        self.close_backup = CloseBackup::Running;
-        self.device_notice = Some(DeviceNotice::info("Taking a backup before closing…"));
-        cx.notify();
-        let keys = self.session.keys.clone();
-        let snapshot_dir = data_dir.clone();
-        let work = tokio_bridge::spawn_blocking(cx, move || {
-            session_backup::snapshot_session(&snapshot_dir, keys.as_ref(), &backup)
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let outcome = match work.await {
-                Ok(result) => result.map_err(|error| error.to_string()),
-                Err(error) => Err(error.to_string()),
-            };
-            this.update_in(cx, |view, window, cx| match outcome {
-                Ok(backup) => {
-                    tracing::info!(data_dir = %data_dir.display(), outcome = ?backup, "app_view.close_backup");
-                    view.close_backup = CloseBackup::Attempted;
-                    window.remove_window();
-                    if quit {
-                        cx.quit();
-                    }
-                }
-                Err(error) => view.close_backup_failed(&data_dir, error, cx),
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn close_backup_failed(&mut self, data_dir: &Path, error: String, cx: &mut Context<Self>) {
-        tracing::error!(data_dir = %data_dir.display(), error = %error, "app_view.close_backup");
-        self.close_backup = CloseBackup::Attempted;
-        self.device_notice = Some(DeviceNotice::failure(format!(
-            "The backup taken on closing failed: {error} Close the window again to quit without it."
-        )));
-        cx.notify();
-    }
-
-    /// Copies the window's restored geometry into the settings. Maximised and fullscreen windows
-    /// are skipped so they do not overwrite the size to restore to. Returns whether it changed.
-    fn record_geometry(&mut self, window: &Window) -> bool {
-        let WindowBounds::Windowed(bounds) = window.window_bounds() else {
-            return false;
-        };
-        self.settings.edit_window(|saved| {
-            saved.width = bounds.size.width.as_f32().round();
-            saved.height = bounds.size.height.as_f32().round();
-            saved.x = Some(bounds.origin.x.as_f32().round());
-            saved.y = Some(bounds.origin.y.as_f32().round());
-        })
-    }
-
-    /// Re-reads `config.toml`, rebuilds the request client from the effective settings and shows
-    /// them in the settings view and the inspector. A file that no longer parses keeps the
-    /// previous settings and says why.
-    fn refresh_effective_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match settings::load_effective_settings(&self.environment, &self.flags) {
-            Ok(effective) => {
-                self.client = Some(effective.connection().build_client());
-                self.effective = Some(effective);
-                self.connect_chat(cx);
-                self.publish_settings(window, cx);
-            }
-            Err(error) => {
-                tracing::error!(error = %error, "app_view.settings_load");
-                if self.client.is_none() {
-                    self.chat
-                        .update(cx, |chat, cx| chat.disconnect(error.to_string(), cx));
-                }
-                self.show_settings_error(error.to_string(), cx);
-            }
-        }
-    }
-
-    fn publish_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(effective) = self.effective.clone() else {
-            return;
-        };
-        let sampling = effective.sampling.clone();
-        self.inspector
-            .read(cx)
-            .sampling()
-            .clone()
-            .update(cx, |editor, cx| editor.show(sampling, window, cx));
-        if let Some(view) = self.settings_view.clone() {
-            let mode = self.settings.theme_mode();
-            view.update(cx, |view, cx| view.show(effective, mode, window, cx));
-        }
-    }
-
-    fn show_settings_error(&mut self, message: String, cx: &mut Context<Self>) {
-        match &self.settings_view {
-            Some(view) => view.update(cx, |view, cx| view.fail(message, cx)),
-            None => self
-                .sidebar
-                .update(cx, |sidebar, cx| sidebar.fail(message, cx)),
-        }
-    }
-
-    /// Saves `change` and shows the result, or says why it was refused and puts the saved value
-    /// back in the field it came from.
-    fn apply_setting(
-        &mut self,
-        change: SettingChange,
-        editor: SettingsEditor,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let outcome = settings::write_settings(&self.environment, &self.flags, &[change]);
-        let refusal = outcome.as_ref().err().map(ToString::to_string);
-        if let Some(message) = &refusal {
-            tracing::warn!(error = %message, "app_view.settings_write");
-        }
-        self.clear_settings_errors(cx);
-        self.refresh_effective_settings(window, cx);
-        match (refusal, editor) {
-            (Some(message), SettingsEditor::SettingsView) => self.show_settings_error(message, cx),
-            (Some(message), SettingsEditor::Inspector) => {
-                self.inspector
-                    .read(cx)
-                    .sampling()
-                    .clone()
-                    .update(cx, |editor, cx| editor.fail(message, cx));
-            }
-            (None, _) => {}
-        }
-    }
-
-    fn clear_settings_errors(&mut self, cx: &mut Context<Self>) {
-        self.inspector
-            .read(cx)
-            .sampling()
-            .clone()
-            .update(cx, |editor, cx| editor.clear_error(cx));
-        if let Some(view) = &self.settings_view {
-            view.update(cx, |view, cx| view.clear_error(cx));
-        }
-    }
-
-    fn sampling_event(
-        &mut self,
-        event: SamplingEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let SamplingEvent::Change(change) = event;
-        self.apply_setting(change, SettingsEditor::Inspector, window, cx);
-    }
-
-    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.screen, Screen::Main) || self.settings_view.is_some() {
-            return;
-        }
-        if self.effective.is_none() {
-            self.refresh_effective_settings(window, cx);
-        }
-        if self.effective.is_none() {
-            return;
-        }
-        let view = cx.new(|cx| SettingsView::new(window, cx));
-        self._settings_subscription = Some(cx.subscribe_in(
-            &view,
-            window,
-            |app, _, event: &SettingsEvent, window, cx| {
-                app.settings_event(event.clone(), window, cx);
-            },
-        ));
-        let focus = view.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
-        let remembered = self.remember_device;
-        view.update(cx, |view, cx| view.set_device_remembered(remembered, cx));
-        self.settings_view = Some(view);
-        self.publish_settings(window, cx);
-        cx.notify();
-    }
-
-    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_view = None;
-        self._settings_subscription = None;
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
-    }
-
-    fn settings_event(
-        &mut self,
-        event: SettingsEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            SettingsEvent::Change(change) => {
-                self.apply_setting(change, SettingsEditor::SettingsView, window, cx);
-            }
-            SettingsEvent::ThemeMode(mode) => {
-                self.set_theme_mode(mode, window, cx);
-                self.publish_settings(window, cx);
-            }
-            SettingsEvent::TestConnection => self.test_connection(window, cx),
-            SettingsEvent::ForgetThisDevice => self.forget_this_device(cx),
-            SettingsEvent::Close => self.close_settings(window, cx),
-        }
-    }
-
-    /// Probes the backend with the saved settings on the tokio runtime and shows the report in
-    /// the settings view.
-    fn test_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(client), Some(view)) = (self.client.clone(), self.settings_view.clone()) else {
-            return;
-        };
-        view.update(cx, |view, cx| view.begin_connection_test(cx));
-        let url = format!("{}/models", client.base_url());
-        let work = tokio_bridge::spawn(cx, async move { probes::test_connection(&client).await });
-        cx.spawn_in(window, async move |_, cx| {
-            let report = work.await.unwrap_or_else(|error| ConnectionReport::Failed {
-                url,
-                reason: error.to_string(),
-            });
-            view.update(cx, |view, cx| view.finish_connection_test(report, cx));
-        })
-        .detach();
     }
 
     /// Runs the application crate's startup probes against `client` on the tokio runtime and
@@ -2079,7 +906,7 @@ impl AppView {
             .size_full()
             .children(
                 self.update_notice()
-                    .map(|release| update_notice::render(release, cx)),
+                    .map(|release| crate::update_notice::render(release, cx)),
             )
             .child(div().flex_1().min_h_0().child(panes))
             .into_any_element()

@@ -1,0 +1,169 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use adamantine_app::remembered_device::{self, CredentialStore};
+use adamantine_app::unlock::KeySet;
+use gpui::{App, Context, Global};
+
+use super::AppView;
+use crate::device_notice::DeviceNotice;
+use crate::tokio_bridge;
+
+/// The credential store that holds the remembered device. A GPUI global for the same reasons as
+/// the askpass program; `main` installs the operating system's, tests an in-memory one.
+struct InstalledCredentialStore(Arc<dyn CredentialStore>);
+
+impl Global for InstalledCredentialStore {}
+
+/// Installs the store the remembered device lives in. Without one the app offers no "Remember on
+/// this device". Call before opening the window.
+pub fn set_credential_store(cx: &mut App, store: Arc<dyn CredentialStore>) {
+    cx.set_global(InstalledCredentialStore(store));
+}
+
+pub(super) fn credential_store(cx: &App) -> Option<Arc<dyn CredentialStore>> {
+    cx.try_global::<InstalledCredentialStore>()
+        .map(|installed| Arc::clone(&installed.0))
+}
+
+/// What happened to the remembered device while unlocking.
+pub(super) enum Remembering {
+    /// The user did not ask to remember it.
+    NotAsked,
+    /// The keys are in the credential store; the opt-in still has to be recorded.
+    Stored,
+    Failed(DeviceNotice),
+}
+
+/// Stores `keys` in `store` when the user asked for it (`store` is then `Some`).
+pub(super) fn remember_if_asked(
+    store: Option<&dyn CredentialStore>,
+    path: &Path,
+    keys: &KeySet,
+) -> Remembering {
+    let Some(store) = store else {
+        return Remembering::NotAsked;
+    };
+    match remembered_device::remember_directory(store, path, keys) {
+        Ok(()) => Remembering::Stored,
+        Err(error) => Remembering::Failed(DeviceNotice::failure(format!(
+            "Could not remember this device. {error}"
+        ))),
+    }
+}
+
+const NO_STORE: &str = "This app has no credential store, so no device can be remembered.";
+
+/// The notice after remembered keys were stored but could not be switched on: whether they were
+/// taken out of the credential store again, and why switching on failed.
+fn take_back_notice(recording_error: &str, deleted: Result<(), String>) -> DeviceNotice {
+    match deleted {
+        Ok(()) => DeviceNotice::failure(format!(
+            "The device could not be remembered: the setting could not be recorded, so the keys were removed from the credential store again. {recording_error}"
+        )),
+        Err(delete_error) => DeviceNotice::failure(format!(
+            "The device could not be remembered and its keys are still in the credential store: the setting could not be recorded and the entry could not be removed. {recording_error} {delete_error}"
+        )),
+    }
+}
+
+impl AppView {
+    /// The keys are in the credential store but `[unlock] remember_device` could not be turned
+    /// on, so nothing would ever use them: delete the entry and report both steps.
+    pub(super) fn take_back_remembered_keys(
+        &mut self,
+        recording_error: String,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(store), Some(path)) =
+            (credential_store(cx), self.data_dir().map(Path::to_path_buf))
+        else {
+            self.device_notice = Some(take_back_notice(&recording_error, Err(NO_STORE.to_owned())));
+            cx.notify();
+            return;
+        };
+        let work = tokio_bridge::spawn_blocking(cx, move || {
+            remembered_device::forget(store.as_ref(), &path)
+        });
+        cx.spawn(async move |this, cx| {
+            let deleted = match work.await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            this.update(cx, |view, cx| {
+                view.device_notice = Some(take_back_notice(&recording_error, deleted));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// What happened to the remembered device that the user has not dismissed yet.
+    pub fn device_notice(&self) -> Option<&DeviceNotice> {
+        self.device_notice.as_ref()
+    }
+
+    pub fn dismiss_device_notice(&mut self, cx: &mut Context<Self>) {
+        self.device_notice = None;
+        cx.notify();
+    }
+
+    /// Deletes the remembered device's entry for this directory and says so.
+    pub(super) fn forget_this_device(&mut self, cx: &mut Context<Self>) {
+        let (Some(store), Some(path)) =
+            (credential_store(cx), self.data_dir().map(Path::to_path_buf))
+        else {
+            self.device_notice = Some(DeviceNotice::failure(format!(
+                "Nothing to forget. {NO_STORE}"
+            )));
+            cx.notify();
+            return;
+        };
+        let work = tokio_bridge::spawn_blocking(cx, move || {
+            remembered_device::forget(store.as_ref(), &path)
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = match work.await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            this.update(cx, |view, cx| {
+                view.device_notice = Some(view.finish_forgetting(outcome));
+                let remembered = view.remember_device;
+                if let Some(settings) = &view.settings_view {
+                    settings.update(cx, |settings, cx| {
+                        settings.set_device_remembered(remembered, cx)
+                    });
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Turns the remembered device off once its entry is deleted, so the credential store is no
+    /// longer consulted, and says how it went.
+    fn finish_forgetting(&mut self, deleted: Result<(), String>) -> DeviceNotice {
+        if let Err(reason) = deleted {
+            return DeviceNotice::failure(format!(
+                "Could not forget this device, its entry is still in the credential store. {reason}"
+            ));
+        }
+        match remembered_device::set_enabled(false) {
+            Ok(()) => {
+                self.remember_device = false;
+                DeviceNotice::info(
+                    "This device is forgotten. The passkey is needed to unlock next time.",
+                )
+            }
+            Err(error) => DeviceNotice::failure(format!(
+                "The entry was removed from the credential store but the setting was not updated, \
+                 so the passkey is still needed to unlock. {error}"
+            )),
+        }
+    }
+}

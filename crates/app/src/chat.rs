@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use adamantine_core::config::Config;
 use adamantine_core::context::ContextManager;
@@ -16,7 +17,9 @@ use adamantine_core::preset::{InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
 use adamantine_core::session::{Message, Node, NodeId, Role, Session};
-use adamantine_core::thought::{normalize_assistant_content, split_first_think_block};
+use adamantine_core::thought::{
+    measured_thought_seconds, normalize_assistant_content, split_first_think_block,
+};
 use adamantine_protocol::ApiError;
 use adamantine_protocol::client::{ApiClient, StreamToken};
 use adamantine_protocol::tokenizer::{HeuristicTokenizer, TokenCounter, TokenizerBackend};
@@ -341,13 +344,17 @@ struct ReplyStorage {
 }
 
 impl ReplyStorage {
-    fn append_reply(mut self, content: String) -> Result<NodeId, DbError> {
+    fn append_reply(
+        mut self,
+        content: String,
+        thought_seconds: Option<u32>,
+    ) -> Result<NodeId, DbError> {
         append_message(
             &mut self.db,
             &self.session_id,
             &mut self.session,
             Some(self.user_node),
-            Message::new(Role::Assistant, content),
+            Message::new(Role::Assistant, content).with_thought_seconds(thought_seconds),
         )
     }
 }
@@ -369,17 +376,15 @@ impl GenerationTask {
     async fn run(mut self) {
         let outcome = self.stream().await;
         let terminal = match outcome {
-            Outcome::Completed => {
-                match store_reply(self.storage, self.reply.stored_content()).await {
-                    Ok(node_id) => ChatEvent::Finished { node_id },
-                    Err(error) => storage_failed(&error),
-                }
-            }
+            Outcome::Completed => match store_reply(self.storage, &self.reply).await {
+                Ok(node_id) => ChatEvent::Finished { node_id },
+                Err(error) => storage_failed(&error),
+            },
             Outcome::Stopped => {
                 if self.reply.raw().is_empty() {
                     ChatEvent::Stopped { node_id: None }
                 } else {
-                    match store_reply(self.storage, self.reply.stored_content()).await {
+                    match store_reply(self.storage, &self.reply).await {
                         Ok(node_id) => ChatEvent::Stopped {
                             node_id: Some(node_id),
                         },
@@ -433,7 +438,7 @@ impl GenerationTask {
                     self.emit_fragments(&text).await;
                 }
                 Outcome::Stopped => {
-                    self.reply.push(&text);
+                    self.reply.push(&text, Instant::now());
                 }
                 Outcome::Failed(_) => {}
             }
@@ -443,7 +448,7 @@ impl GenerationTask {
 
     /// Returns whether the receiver is still there.
     async fn emit_fragments(&mut self, text: &str) -> bool {
-        for event in self.reply.push(text) {
+        for event in self.reply.push(text, Instant::now()) {
             if self.events.send(event).await.is_err() {
                 return false;
             }
@@ -473,10 +478,13 @@ enum StoreError {
 }
 
 /// Stores the reply on the blocking pool, where SQLite may wait on the disk.
-async fn store_reply(storage: ReplyStorage, content: String) -> Result<NodeId, StoreError> {
-    let stored = tokio::task::spawn_blocking(move || storage.append_reply(content))
-        .await
-        .map_err(StoreError::Interrupted)?;
+async fn store_reply(storage: ReplyStorage, reply: &ReplyStream) -> Result<NodeId, StoreError> {
+    let content = reply.stored_content();
+    let thought_seconds = reply.thought_seconds();
+    let stored =
+        tokio::task::spawn_blocking(move || storage.append_reply(content, thought_seconds))
+            .await
+            .map_err(StoreError::Interrupted)?;
     Ok(stored?)
 }
 
@@ -494,6 +502,8 @@ struct ReplyStream {
     raw: String,
     emitted_thought_bytes: usize,
     emitted_reply_bytes: usize,
+    first_fragment_at: Option<Instant>,
+    thought_closed_at: Option<Instant>,
 }
 
 impl ReplyStream {
@@ -503,6 +513,8 @@ impl ReplyStream {
             raw: String::new(),
             emitted_thought_bytes: 0,
             emitted_reply_bytes: 0,
+            first_fragment_at: None,
+            thought_closed_at: None,
         }
     }
 
@@ -516,7 +528,14 @@ impl ReplyStream {
         normalize_assistant_content(&self.raw, self.reasoning.as_ref()).into_owned()
     }
 
-    fn push(&mut self, fragment: &str) -> Vec<ChatEvent> {
+    /// How long the model thought: from the first fragment of the reply to the one that closed
+    /// the thinking. `None` while it is not closed, and when that took under a second.
+    fn thought_seconds(&self) -> Option<u32> {
+        measured_thought_seconds(self.first_fragment_at, self.thought_closed_at)
+    }
+
+    fn push(&mut self, fragment: &str, received_at: Instant) -> Vec<ChatEvent> {
+        self.first_fragment_at.get_or_insert(received_at);
         self.raw.push_str(fragment);
         let Some(preset) = self.reasoning.as_ref().filter(|p| splits_thoughts(p)) else {
             return vec![ChatEvent::Token(fragment.to_owned())];
@@ -529,6 +548,9 @@ impl ReplyStream {
         let content = normalize_assistant_content(&self.raw, Some(preset));
         let split = split_first_think_block(&content, Some(preset));
         let thought = split.thought.unwrap_or_default();
+        if split.closed {
+            self.thought_closed_at.get_or_insert(received_at);
+        }
         let visible_thought = if split.closed {
             thought
         } else {
@@ -1591,7 +1613,34 @@ pub(crate) mod tests {
     }
 
     fn push_all(stream: &mut ReplyStream, fragments: &[&str]) -> Vec<ChatEvent> {
-        fragments.iter().flat_map(|f| stream.push(f)).collect()
+        let now = Instant::now();
+        fragments.iter().flat_map(|f| stream.push(f, now)).collect()
+    }
+
+    #[test]
+    fn the_thinking_is_timed_from_the_first_fragment_to_the_closing_marker() {
+        let mut stream = ReplyStream::new(Some(deepseek()));
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+
+        stream.push("idea", start);
+        stream.push(" more", after(5));
+        assert_eq!(stream.thought_seconds(), None, "still thinking");
+        stream.push("\n</think>reply", after(12));
+        stream.push(" and more", after(30));
+
+        assert_eq!(stream.thought_seconds(), Some(12));
+    }
+
+    #[test]
+    fn a_reply_without_a_reasoning_preset_has_no_thinking_time() {
+        let mut stream = ReplyStream::new(None);
+        let start = Instant::now();
+
+        stream.push("<think>a", start);
+        stream.push("</think>b", start + Duration::from_secs(3));
+
+        assert_eq!(stream.thought_seconds(), None);
     }
 
     #[test]

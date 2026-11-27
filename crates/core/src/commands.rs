@@ -91,7 +91,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         name: "/config",
-        aliases: &[],
+        aliases: &["/settings"],
         args: "",
         description: "Open Settings",
     },
@@ -322,6 +322,12 @@ mod tests {
                 "/export"
             ]
         );
+    }
+
+    #[test]
+    fn an_exact_alias_outranks_a_description_match() {
+        assert_eq!(find("/settings").map(|c| c.name), Some("/config"));
+        assert_eq!(matched_names("settings"), ["/config", "/chat"]);
     }
 
     #[test]

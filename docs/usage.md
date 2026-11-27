@@ -52,7 +52,7 @@ or by typing `/` into an empty composer. Type to filter by name, alias or descri
 press Enter or click a command; the draft is left as it is. For example, type `new` and press
 Enter to create a session. Escape closes the drawer and returns to the composer, and so does
 choosing a command. Window actions are commands too: `/sidebar`, `/composer`, `/config`
-(Settings) and `/library`.
+(alias `/settings`) and `/library`.
 
 A command name that is pasted into the composer, or typed in front of other text, gets
 suggestions there: they fill a partial name first, and Enter on a complete command runs it.

@@ -16,7 +16,7 @@ pub mod palette;
 pub mod panes;
 pub mod passkey_dialog;
 pub mod portrait;
-pub mod role_pickers;
+pub mod role_chips;
 pub mod screens;
 pub mod settings;
 pub mod settings_view;

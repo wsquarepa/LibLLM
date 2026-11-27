@@ -9,8 +9,8 @@
 //! | `/clear`, `/new` | opens a new chat |
 //! | `/retry` | asks again for the last reply |
 //! | `/branch` | focuses the branch controls of the last message that has siblings |
-//! | `/character` | shows the inspector and focuses its character picker |
-//! | `/persona` | shows the inspector and focuses its persona picker |
+//! | `/character` | opens the Character chip's menu |
+//! | `/persona` | opens the Persona chip's menu |
 //! | `/config` | opens the settings |
 //! | `/passkey` | opens the change-passkey dialog |
 //! | `/quit` | closes the window |

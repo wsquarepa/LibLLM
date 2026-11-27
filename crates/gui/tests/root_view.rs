@@ -54,9 +54,9 @@ use adamantine_gui::passkey_dialog::{
     CANCEL_PASSKEY_SELECTOR, CHANGE_PASSKEY_SELECTOR, PASSKEY_DIALOG_ERROR_SELECTOR,
     PASSKEY_DIALOG_SELECTOR,
 };
-use adamantine_gui::role_pickers::{
-    CHARACTER_PICKER_SELECTOR, Chosen, PERSONA_PICKER_SELECTOR, character_option_selector,
-    persona_option_selector,
+use adamantine_gui::role_chips::{
+    CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, ChipKind, Chosen, PERSONA_CHIP_SELECTOR,
+    RoleChips, character_option_selector, chip_chevron_selector, persona_option_selector,
 };
 use adamantine_gui::screens::{
     ERROR_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_SELECTOR, REMEMBER_NOTE,
@@ -3921,18 +3921,25 @@ fn startup_with_roles(messages: &[(Role, &str)]) -> (Startup, String) {
     (launch::acquire(&Target::explicit(&dir)), id)
 }
 
+fn role_chips(view: &Entity<AppView>, visual: &VisualTestContext) -> Entity<RoleChips> {
+    view.read_with(visual, |view, cx| view.chat().read(cx).roles().clone())
+}
+
+fn chips_value<T>(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+    read: impl FnOnce(&RoleChips) -> T,
+) -> T {
+    role_chips(view, visual).read_with(visual, |chips, _| read(chips))
+}
+
 fn chosen_roles(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Chosen> {
-    view.read_with(visual, |view, cx| {
-        view.inspector().read(cx).roles().read(cx).chosen().cloned()
-    })
+    chips_value(view, visual, |chips| chips.chosen().cloned())
 }
 
 fn offered_characters(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    view.read_with(visual, |view, cx| {
-        view.inspector()
-            .read(cx)
-            .roles()
-            .read(cx)
+    chips_value(view, visual, |chips| {
+        chips
             .characters()
             .iter()
             .map(|entry| entry.name.clone())
@@ -3941,16 +3948,40 @@ fn offered_characters(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec
 }
 
 fn offered_personas(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    view.read_with(visual, |view, cx| {
-        view.inspector()
-            .read(cx)
-            .roles()
-            .read(cx)
+    chips_value(view, visual, |chips| {
+        chips
             .personas()
             .iter()
             .map(|entry| entry.name.clone())
             .collect()
     })
+}
+
+fn chip_label(view: &Entity<AppView>, visual: &VisualTestContext, kind: ChipKind) -> String {
+    chips_value(view, visual, |chips| chips.label(kind).to_string())
+}
+
+fn open_menu(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<ChipKind> {
+    chips_value(view, visual, RoleChips::open_menu_kind)
+}
+
+fn chip_focused(view: &Entity<AppView>, visual: &mut VisualTestContext, kind: ChipKind) -> bool {
+    let chips = role_chips(view, visual);
+    visual.update(|window, cx| chips.read(cx).chip_focused(kind, window))
+}
+
+fn composer_focused(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
+    let chat = view.read_with(visual, |view, _| view.chat().clone());
+    visual.update(|window, cx| chat.read(cx).composer_focus(cx).is_focused(window))
+}
+
+fn press(visual: &mut VisualTestContext, keystrokes: &str) {
+    visual.simulate_keystrokes(keystrokes);
+    visual.run_until_parked();
+}
+
+fn chevron_rendered(visual: &mut VisualTestContext, kind: ChipKind, open: bool) -> bool {
+    rendered(visual, leak(chip_chevron_selector(kind, open))).is_some()
 }
 
 fn stored_roles(id: &str) -> (Option<String>, Option<String>) {
@@ -3960,9 +3991,9 @@ fn stored_roles(id: &str) -> (Option<String>, Option<String>) {
     (session.character, session.persona)
 }
 
-/// Opens a picker's menu and picks the entry named by `option`.
-fn pick(visual: &mut VisualTestContext, picker: &'static str, option: String) {
-    click(visual, picker);
+/// Opens a menu by clicking `opener` and picks the entry named by `option`.
+fn pick(visual: &mut VisualTestContext, opener: &'static str, option: String) {
+    click(visual, opener);
     click(visual, leak(option));
 }
 
@@ -4000,9 +4031,7 @@ fn send_message(view: &Entity<AppView>, visual: &mut VisualTestContext, text: &s
 }
 
 #[gpui::test]
-async fn the_pickers_list_the_imported_characters_and_personas_and_start_on_none(
-    cx: &mut TestAppContext,
-) {
+async fn the_chips_sit_under_the_composer_and_list_the_stored_characters(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = startup_with_roles(&[]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
@@ -4013,15 +4042,234 @@ async fn the_pickers_list_the_imported_characters_and_personas_and_start_on_none
     );
     assert_eq!(offered_personas(&view, &visual), ["Charles"]);
     assert_eq!(chosen_roles(&view, &visual), Some(Chosen::default()));
-    assert!(rendered(&mut visual, CHARACTER_PICKER_SELECTOR).is_some());
-    assert!(rendered(&mut visual, PERSONA_PICKER_SELECTOR).is_some());
+    assert_eq!(
+        chip_label(&view, &visual, ChipKind::Character),
+        "No character"
+    );
+    let composer = rendered(&mut visual, COMPOSER_SELECTOR).expect("the composer renders");
+    let inspector = rendered(&mut visual, INSPECTOR_SELECTOR).expect("the inspector renders");
+    for selector in [CHARACTER_CHIP_SELECTOR, PERSONA_CHIP_SELECTOR] {
+        let chip = rendered(&mut visual, selector).expect("the chip renders");
+        assert!(chip.top() >= composer.bottom(), "{selector} {chip:?}");
+        assert!(chip.right() <= inspector.left(), "{selector} {chip:?}");
+    }
+    assert!(chevron_rendered(&mut visual, ChipKind::Character, false));
 
-    click(&mut visual, CHARACTER_PICKER_SELECTOR);
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
 
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+    assert!(chevron_rendered(&mut visual, ChipKind::Character, true));
+    assert!(!chevron_rendered(&mut visual, ChipKind::Character, false));
     for option in [None, Some("ada-lovelace"), Some("bob-builder")] {
         let selector = leak(character_option_selector(option));
         assert!(rendered(&mut visual, selector).is_some(), "{selector}");
     }
+}
+
+#[gpui::test]
+async fn a_chip_menu_closes_by_the_chip_by_escape_or_by_a_click_outside(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    assert_eq!(open_menu(&view, &visual), None);
+    assert!(chevron_rendered(&mut visual, ChipKind::Character, false));
+
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    press(&mut visual, "escape");
+    assert_eq!(open_menu(&view, &visual), None);
+    assert!(chip_focused(&view, &mut visual, ChipKind::Character));
+
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    click(&mut visual, SIDEBAR_SELECTOR);
+    assert_eq!(open_menu(&view, &visual), None);
+    assert!(chevron_rendered(&mut visual, ChipKind::Character, false));
+    assert!(rendered(&mut visual, leak(character_option_selector(None))).is_none());
+}
+
+#[gpui::test]
+async fn only_the_active_row_of_a_chip_menu_is_checked(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    for chosen in [None, Some("bob-builder")] {
+        click(&mut visual, CHARACTER_CHIP_SELECTOR);
+        let checked = rendered(&mut visual, CHECKED_CHOICE_SELECTOR).expect("a row is checked");
+        for option in [None, Some("ada-lovelace"), Some("bob-builder")] {
+            let row = rendered(&mut visual, leak(character_option_selector(option)))
+                .expect("the row renders");
+            assert_eq!(
+                row.contains(&checked.center()),
+                option == chosen,
+                "{option:?} while {chosen:?} is chosen"
+            );
+        }
+        click(
+            &mut visual,
+            leak(character_option_selector(Some("bob-builder"))),
+        );
+    }
+    assert_eq!(
+        chip_label(&view, &visual, ChipKind::Character),
+        "Bob Builder"
+    );
+}
+
+#[gpui::test]
+async fn the_chips_have_the_stored_pictures_of_characters_and_personas(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let picture = include_bytes!("../../cli/tests/fixtures/ada-card.png");
+    view.read_with(&visual, |view, _| {
+        let db = view.database().expect("the database is open");
+        adamantine_app::characters::set_character_picture(db, "ada-lovelace", picture)
+            .expect("the character picture is stored");
+        adamantine_app::characters::set_persona_picture(db, "charles", picture)
+            .expect("the persona picture is stored");
+    });
+
+    click(&mut visual, NEW_CHAT_SELECTOR);
+
+    for (kind, slug, expected) in [
+        (ChipKind::Character, "ada-lovelace", true),
+        (ChipKind::Character, "bob-builder", false),
+        (ChipKind::Persona, "charles", true),
+    ] {
+        assert_eq!(
+            chips_value(&view, &visual, |chips| chips.picture(kind, slug).is_some()),
+            expected,
+            "{slug}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn the_chips_follow_the_composer_in_tab_order_and_choose_by_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    focus_composer(&mut visual);
+
+    press(&mut visual, "tab");
+    assert!(chip_focused(&view, &mut visual, ChipKind::Character));
+    activate_focused(&mut visual);
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+
+    activate_focused(&mut visual);
+    assert_eq!(
+        stored_roles(&id),
+        (None, None),
+        "nothing is highlighted yet"
+    );
+
+    type_into_focus(&mut visual, "ada");
+    assert!(
+        rendered(
+            &mut visual,
+            leak(character_option_selector(Some("bob-builder")))
+        )
+        .is_none(),
+        "the menu is filtered by what is typed"
+    );
+    activate_focused(&mut visual);
+
+    assert_eq!(stored_roles(&id).0.as_deref(), Some("ada-lovelace"));
+    assert_eq!(open_menu(&view, &visual), None);
+    assert!(chip_focused(&view, &mut visual, ChipKind::Character));
+    assert!(chevron_rendered(&mut visual, ChipKind::Character, false));
+
+    press(&mut visual, "tab");
+    assert!(chip_focused(&view, &mut visual, ChipKind::Persona));
+    activate_focused(&mut visual);
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Persona));
+    press(&mut visual, "down down");
+    activate_focused(&mut visual);
+
+    assert_eq!(stored_roles(&id).1.as_deref(), Some("charles"));
+    assert_eq!(open_menu(&view, &visual), None);
+    assert!(chip_focused(&view, &mut visual, ChipKind::Persona));
+
+    press(&mut visual, "shift-tab");
+    assert!(chip_focused(&view, &mut visual, ChipKind::Character));
+    press(&mut visual, "shift-tab");
+    assert!(composer_focused(&view, &mut visual));
+}
+
+#[gpui::test]
+async fn without_a_character_the_persona_chip_is_disabled_and_says_why(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    assert_eq!(
+        chip_label(&view, &visual, ChipKind::Persona),
+        "Choose a character first"
+    );
+    click(&mut visual, PERSONA_CHIP_SELECTOR);
+    assert_eq!(open_menu(&view, &visual), None);
+    assert!(rendered(&mut visual, leak(persona_option_selector(None))).is_none());
+    submit(&mut visual, "/persona");
+    assert_eq!(open_menu(&view, &visual), None);
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some("Choose a character first")
+    );
+
+    pick(
+        &mut visual,
+        CHARACTER_CHIP_SELECTOR,
+        character_option_selector(Some("ada-lovelace")),
+    );
+    assert_eq!(chip_label(&view, &visual, ChipKind::Persona), "No persona");
+    pick(
+        &mut visual,
+        PERSONA_CHIP_SELECTOR,
+        persona_option_selector(Some("charles")),
+    );
+    assert_eq!(chip_label(&view, &visual, ChipKind::Persona), "Charles");
+
+    pick(
+        &mut visual,
+        CHARACTER_CHIP_SELECTOR,
+        character_option_selector(None),
+    );
+    assert_eq!(
+        chip_label(&view, &visual, ChipKind::Persona),
+        "Choose a character first"
+    );
+    click(&mut visual, PERSONA_CHIP_SELECTOR);
+    assert_eq!(open_menu(&view, &visual), None);
+    assert_eq!(stored_roles(&id), (None, Some("charles".to_owned())));
+}
+
+#[gpui::test]
+async fn a_group_chat_has_characters_so_its_persona_chip_is_enabled(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir).expect("plaintext database is created");
+    import_card(&db, ADA_CARD);
+    import_card(&db, BOB_CARD);
+    import_persona(&db, "Charles", "An inventor of engines.");
+    let group = adamantine_core::session::Session {
+        characters: ["ada-lovelace", "bob-builder"]
+            .map(|slug| adamantine_core::group_chat::CharacterAttachment::new(slug.to_owned()))
+            .into(),
+        ..adamantine_core::session::Session::default()
+    };
+    db.insert_session(&adamantine_core::session::generate_session_id(), &group)
+        .expect("the group is stored");
+    drop(db);
+    let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
+
+    click(&mut visual, PERSONA_CHIP_SELECTOR);
+
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Persona));
 }
 
 #[gpui::test]
@@ -4037,7 +4285,7 @@ async fn choosing_a_character_changes_the_session_and_the_next_prompt_carries_th
 
     pick(
         &mut visual,
-        CHARACTER_PICKER_SELECTOR,
+        CHARACTER_CHIP_SELECTOR,
         character_option_selector(Some("ada-lovelace")),
     );
 
@@ -4046,7 +4294,8 @@ async fn choosing_a_character_changes_the_session_and_the_next_prompt_carries_th
         chosen_roles(&view, &visual),
         Some(Chosen {
             character: Some("ada-lovelace".to_owned()),
-            persona: None
+            persona: None,
+            group: false
         })
     );
     assert_eq!(
@@ -4077,13 +4326,13 @@ async fn choosing_a_persona_changes_the_session_and_the_next_prompt_carries_it(
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
     pick(
         &mut visual,
-        CHARACTER_PICKER_SELECTOR,
+        CHARACTER_CHIP_SELECTOR,
         character_option_selector(Some("ada-lovelace")),
     );
 
     pick(
         &mut visual,
-        PERSONA_PICKER_SELECTOR,
+        PERSONA_CHIP_SELECTOR,
         persona_option_selector(Some("charles")),
     );
 
@@ -4116,12 +4365,12 @@ async fn choosing_none_clears_the_character_and_the_persona(cx: &mut TestAppCont
     let (view, mut visual) = open_visual_app_with(cx, startup);
     pick(
         &mut visual,
-        CHARACTER_PICKER_SELECTOR,
+        CHARACTER_CHIP_SELECTOR,
         character_option_selector(Some("bob-builder")),
     );
     pick(
         &mut visual,
-        PERSONA_PICKER_SELECTOR,
+        PERSONA_CHIP_SELECTOR,
         persona_option_selector(Some("charles")),
     );
     assert_eq!(
@@ -4131,13 +4380,13 @@ async fn choosing_none_clears_the_character_and_the_persona(cx: &mut TestAppCont
 
     pick(
         &mut visual,
-        CHARACTER_PICKER_SELECTOR,
-        character_option_selector(None),
+        PERSONA_CHIP_SELECTOR,
+        persona_option_selector(None),
     );
     pick(
         &mut visual,
-        PERSONA_PICKER_SELECTOR,
-        persona_option_selector(None),
+        CHARACTER_CHIP_SELECTOR,
+        character_option_selector(None),
     );
 
     assert_eq!(stored_roles(&id), (None, None));
@@ -4158,7 +4407,7 @@ async fn changing_the_character_of_a_session_with_messages_leaves_them_as_they_a
 
     pick(
         &mut visual,
-        CHARACTER_PICKER_SELECTOR,
+        CHARACTER_CHIP_SELECTOR,
         character_option_selector(Some("ada-lovelace")),
     );
 
@@ -4174,13 +4423,13 @@ async fn changing_the_character_of_a_session_with_messages_leaves_them_as_they_a
 }
 
 #[gpui::test]
-async fn the_pickers_show_each_sessions_own_choice(cx: &mut TestAppContext) {
+async fn the_chips_show_each_sessions_own_choice(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, first) = startup_with_roles(&[]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
     pick(
         &mut visual,
-        CHARACTER_PICKER_SELECTOR,
+        CHARACTER_CHIP_SELECTOR,
         character_option_selector(Some("ada-lovelace")),
     );
 
@@ -4267,14 +4516,7 @@ fn sidebar_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<S
 }
 
 fn roles_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    view.read_with(visual, |view, cx| {
-        view.inspector()
-            .read(cx)
-            .roles()
-            .read(cx)
-            .error()
-            .map(str::to_owned)
-    })
+    chips_value(view, visual, |chips| chips.error().map(str::to_owned))
 }
 
 #[gpui::test]
@@ -4342,7 +4584,7 @@ async fn a_default_persona_chosen_for_a_blank_chat_reaches_the_prompt_once_a_cha
     click(&mut visual, NEW_CHAT_SELECTOR);
     pick(
         &mut visual,
-        CHARACTER_PICKER_SELECTOR,
+        CHARACTER_CHIP_SELECTOR,
         character_option_selector(Some("bob-builder")),
     );
 
@@ -4407,7 +4649,7 @@ async fn a_greeting_follows_the_persona_chosen_after_the_chat_was_created(cx: &m
 
     pick(
         &mut visual,
-        PERSONA_PICKER_SELECTOR,
+        PERSONA_CHIP_SELECTOR,
         persona_option_selector(Some("charles")),
     );
 
@@ -4454,11 +4696,8 @@ async fn an_unreadable_card_is_listed_but_cannot_be_chosen_and_the_others_still_
     corrupt_stored_card("bob-builder");
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    let listed = view.read_with(&visual, |view, cx| {
-        view.inspector()
-            .read(cx)
-            .roles()
-            .read(cx)
+    let listed = chips_value(&view, &visual, |chips| {
+        chips
             .characters()
             .iter()
             .map(|entry| (entry.slug.clone(), entry.problem.is_some()))
@@ -4471,7 +4710,7 @@ async fn an_unreadable_card_is_listed_but_cannot_be_chosen_and_the_others_still_
             ("bob-builder".to_owned(), true)
         ]
     );
-    click(&mut visual, CHARACTER_PICKER_SELECTOR);
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
     click(
         &mut visual,
         leak(character_option_selector(Some("bob-builder"))),
@@ -4487,7 +4726,7 @@ async fn an_unreadable_card_is_listed_but_cannot_be_chosen_and_the_others_still_
 }
 
 #[gpui::test]
-async fn when_the_characters_cannot_be_listed_the_pickers_follow_the_open_session_and_are_disabled(
+async fn when_the_characters_cannot_be_listed_the_chips_follow_the_open_session_and_are_disabled(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -4495,7 +4734,7 @@ async fn when_the_characters_cannot_be_listed_the_pickers_follow_the_open_sessio
     let (view, mut visual) = open_visual_app_with(cx, startup);
     pick(
         &mut visual,
-        CHARACTER_PICKER_SELECTOR,
+        CHARACTER_CHIP_SELECTOR,
         character_option_selector(Some("ada-lovelace")),
     );
     click(&mut visual, NEW_CHAT_SELECTOR);
@@ -4516,9 +4755,6 @@ async fn when_the_characters_cannot_be_listed_the_pickers_follow_the_open_sessio
     let banner = rendered(&mut visual, DOCKED_BANNER_SELECTOR).unwrap();
     let composer = rendered(&mut visual, COMPOSER_SELECTOR).unwrap();
     assert!(banner.bottom() <= composer.top());
-    visual.dispatch_action(ToggleInspector);
-    visual.run_until_parked();
-    assert_eq!(rendered(&mut visual, INSPECTOR_SELECTOR), None);
     let button = rendered(&mut visual, REVIEW_SESSION_ROLES_SELECTOR).unwrap();
     let viewport = visual.update(|window, _| window.viewport_size());
     assert!(
@@ -4526,11 +4762,16 @@ async fn when_the_characters_cannot_be_listed_the_pickers_follow_the_open_sessio
         "{button:?} falls outside {viewport:?}"
     );
     click(&mut visual, REVIEW_SESSION_ROLES_SELECTOR);
-    assert!(rendered(&mut visual, INSPECTOR_SELECTOR).is_some());
-    click(&mut visual, CHARACTER_PICKER_SELECTOR);
+    assert!(chip_focused(&view, &mut visual, ChipKind::Character));
+    assert_eq!(
+        open_menu(&view, &visual),
+        None,
+        "the disabled chip does not open"
+    );
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
     assert!(
         rendered(&mut visual, leak(character_option_selector(None))).is_none(),
-        "the disabled picker does not open"
+        "the disabled chip does not open"
     );
 
     click_row(&mut visual, &second);
@@ -4539,9 +4780,61 @@ async fn when_the_characters_cannot_be_listed_the_pickers_follow_the_open_sessio
     assert_eq!(
         chosen_roles(&view, &visual),
         Some(Chosen::default()),
-        "the picker shows the open session's own choice, not the previous one"
+        "the chip shows the open session's own choice, not the previous one"
     );
     assert!(roles_error(&view, &visual).is_some());
+}
+
+#[gpui::test]
+async fn review_roles_opens_the_character_chips_menu(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, first) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    pick(
+        &mut visual,
+        CHARACTER_CHIP_SELECTOR,
+        character_option_selector(Some("ada-lovelace")),
+    );
+    click(&mut visual, NEW_CHAT_SELECTOR);
+    corrupt_stored_card("ada-lovelace");
+    click_row(&mut visual, &first);
+
+    click(&mut visual, REVIEW_SESSION_ROLES_SELECTOR);
+
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+    assert!(rendered(&mut visual, leak(character_option_selector(None))).is_some());
+    press(&mut visual, "escape");
+    assert_eq!(open_menu(&view, &visual), None);
+    assert!(chip_focused(&view, &mut visual, ChipKind::Character));
+}
+
+#[gpui::test]
+async fn escape_closes_a_chip_menu_without_stopping_the_reply(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    adamantine_config::save(&Config {
+        api_url: Some(stream.api_url.clone()),
+        ..Config::default()
+    })
+    .expect("config is saved");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    type_message(&mut visual, "Tell me a story");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Once");
+    submit(&mut visual, "/character");
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+
+    press(&mut visual, "escape");
+
+    assert_eq!(open_menu(&view, &visual), None);
+    assert!(chip_focused(&view, &mut visual, ChipKind::Character));
+    assert!(chevron_rendered(&mut visual, ChipKind::Character, false));
+    assert!(is_generating(&view, &visual));
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
 }
 
 /// Serves one streamed reply per completions request, in the order given.
@@ -4915,7 +5208,7 @@ async fn copy_takes_the_text_as_shown_while_edit_starts_from_the_stored_text(
     );
     pick(
         &mut visual,
-        PERSONA_PICKER_SELECTOR,
+        PERSONA_CHIP_SELECTOR,
         persona_option_selector(Some("charles")),
     );
     assert_eq!(
@@ -5596,7 +5889,7 @@ async fn a_streaming_reply_has_the_names_filled_in_like_a_stored_one(cx: &mut Te
     );
     pick(
         &mut visual,
-        PERSONA_PICKER_SELECTOR,
+        PERSONA_CHIP_SELECTOR,
         persona_option_selector(Some("charles")),
     );
 
@@ -5957,44 +6250,35 @@ async fn slash_config_opens_the_settings(cx: &mut TestAppContext) {
     assert!(view.read_with(&visual, |view, _| view.settings_view().is_some()));
 }
 
-fn picker_focus(view: &Entity<AppView>, visual: &mut VisualTestContext, persona: bool) -> bool {
-    let roles = view.read_with(visual, |view, cx| view.inspector().read(cx).roles().clone());
-    visual.update(|window, cx| {
-        let roles = roles.read(cx);
-        if persona {
-            roles.persona_focused(window)
-        } else {
-            roles.character_focused(window)
-        }
-    })
-}
-
 #[gpui::test]
-async fn slash_character_and_slash_persona_focus_their_inspector_pickers(cx: &mut TestAppContext) {
+async fn slash_character_and_slash_persona_open_their_chip_menus_to_choose_from(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    let (startup, id) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
 
     submit(&mut visual, "/character");
-    assert!(picker_focus(&view, &mut visual, false));
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+    type_into_focus(&mut visual, "bob");
+    activate_focused(&mut visual);
+
+    assert_eq!(stored_roles(&id).0.as_deref(), Some("bob-builder"));
+    assert!(chip_focused(&view, &mut visual, ChipKind::Character));
+    assert_eq!(composer_text(&view, &visual), "");
 
     submit(&mut visual, "/me");
-    assert!(picker_focus(&view, &mut visual, true));
-    assert!(!picker_focus(&view, &mut visual, false));
-}
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Persona));
+    type_into_focus(&mut visual, "char");
+    activate_focused(&mut visual);
 
-#[gpui::test]
-async fn slash_character_reopens_a_collapsed_inspector(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let mut config = Config::default();
-    config.window.inspector_collapsed = true;
-    let (view, mut visual) = open_visual_app_with_config(cx, config, plaintext_startup());
-    assert!(view.read_with(&visual, |view, _| view.inspector_collapsed()));
+    assert_eq!(stored_roles(&id).1.as_deref(), Some("charles"));
+    assert!(chip_focused(&view, &mut visual, ChipKind::Persona));
 
-    submit(&mut visual, "/character");
-
-    assert!(!view.read_with(&visual, |view, _| view.inspector_collapsed()));
-    assert!(rendered(&mut visual, CHARACTER_PICKER_SELECTOR).is_some());
-    assert!(!saved_config().window.inspector_collapsed);
+    submit(&mut visual, "/persona");
+    press(&mut visual, "escape");
+    assert_eq!(open_menu(&view, &visual), None);
+    assert!(chip_focused(&view, &mut visual, ChipKind::Persona));
 }
 
 #[gpui::test]

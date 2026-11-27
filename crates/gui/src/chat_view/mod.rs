@@ -1,5 +1,5 @@
-//! The chat pane: the open session's messages, the reply as it streams in, the composer and the
-//! input token estimate.
+//! The chat pane: the open session's messages, the reply as it streams in, the composer with the
+//! session's chips in its footer, and the input token estimate.
 //!
 //! The view owns what it shows and talks to the application crate's chat operations itself. It
 //! reports [`ChatViewEvent::Settled`] when a generation has ended so the owner can reload the
@@ -33,6 +33,7 @@ use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_index};
 use crate::line_breaks::keep_line_breaks;
 use crate::panes::{CHAT_HEADING, CHAT_SELECTOR, pane};
+use crate::role_chips::{ChipKind, RoleChips};
 use crate::theme;
 use crate::tokio_bridge;
 
@@ -219,8 +220,6 @@ pub enum ChatViewEvent {
     Settled,
     /// A slash command was submitted from the composer. The owner runs it.
     Command(&'static CommandInfo),
-    /// The user asked to inspect the session roles named by the docked banner.
-    ReviewRoles,
     /// The user asked to move to the sibling of this message in the given direction.
     SwitchBranch {
         node_id: NodeId,
@@ -395,6 +394,7 @@ pub struct ChatView {
     branch_focus: FocusHandle,
     editing: Option<Editing>,
     composer: Entity<TextareaState>,
+    roles: Entity<RoleChips>,
     focus_handle: FocusHandle,
     message_focus: Vec<FocusHandle>,
     scroll: ScrollHandle,
@@ -456,6 +456,7 @@ impl ChatView {
             branch_focus: cx.focus_handle(),
             editing: None,
             composer,
+            roles: cx.new(RoleChips::new),
             focus_handle: cx.focus_handle(),
             message_focus: Vec::new(),
             scroll: ScrollHandle::new(),
@@ -464,6 +465,21 @@ impl ChatView {
             token_estimate: None,
             estimate_task: None,
             _subscriptions: vec![subscription],
+        }
+    }
+
+    /// The Character and Persona chips of the composer footer.
+    pub fn roles(&self) -> &Entity<RoleChips> {
+        &self.roles
+    }
+
+    /// Opens a chip's menu, or says under the messages why the chip is disabled.
+    pub fn open_role_menu(&mut self, kind: ChipKind, window: &mut Window, cx: &mut Context<Self>) {
+        let opened = self
+            .roles
+            .update(cx, |roles, cx| roles.open_menu(kind, window, cx));
+        if let Err(reason) = opened {
+            self.show_note(reason, cx);
         }
     }
 
@@ -636,6 +652,7 @@ impl ChatView {
             self.editing = None;
             self.raw.clear();
             self.reasoning_open.clear();
+            self.roles.update(cx, |roles, cx| roles.dismiss_menu(cx));
             self.follow.resume();
         }
         self.shown = shown;
@@ -1474,8 +1491,8 @@ impl Render for ChatView {
                                     .debug_selector(|| REVIEW_SESSION_ROLES_SELECTOR.to_owned())
                                     .flex_shrink_0()
                                     .label("Review roles")
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(ChatViewEvent::ReviewRoles)
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.open_role_menu(ChipKind::Character, window, cx);
                                     })),
                             ),
                     )
@@ -1493,36 +1510,32 @@ impl Render for ChatView {
                             .child(estimate),
                     )
                     .child(
+                        div()
+                            .debug_selector(|| COMPOSER_SELECTOR.to_owned())
+                            .capture_action(cx.listener(|view, _: &MoveUp, _, cx| {
+                                view.move_suggestion(-1, cx);
+                            }))
+                            .capture_action(cx.listener(|view, _: &MoveDown, _, cx| {
+                                view.move_suggestion(1, cx);
+                            }))
+                            .capture_action(cx.listener(|view, action: &Enter, window, cx| {
+                                if !action.shift && !action.secondary {
+                                    view.enter_in_suggestions(window, cx);
+                                }
+                            }))
+                            .capture_action(cx.listener(|view, _: &IndentInline, window, cx| {
+                                view.tab_in_suggestions(window, cx);
+                            }))
+                            .capture_action(cx.listener(|view, _: &Escape, _, cx| {
+                                view.close_suggestions(cx);
+                            }))
+                            .child(Textarea::new(&self.composer).aria_label("Message")),
+                    )
+                    .child(
                         h_flex()
                             .gap_2()
                             .items_end()
-                            .child(
-                                div()
-                                    .debug_selector(|| COMPOSER_SELECTOR.to_owned())
-                                    .flex_1()
-                                    .capture_action(cx.listener(|view, _: &MoveUp, _, cx| {
-                                        view.move_suggestion(-1, cx);
-                                    }))
-                                    .capture_action(cx.listener(|view, _: &MoveDown, _, cx| {
-                                        view.move_suggestion(1, cx);
-                                    }))
-                                    .capture_action(cx.listener(
-                                        |view, action: &Enter, window, cx| {
-                                            if !action.shift && !action.secondary {
-                                                view.enter_in_suggestions(window, cx);
-                                            }
-                                        },
-                                    ))
-                                    .capture_action(cx.listener(
-                                        |view, _: &IndentInline, window, cx| {
-                                            view.tab_in_suggestions(window, cx);
-                                        },
-                                    ))
-                                    .capture_action(cx.listener(|view, _: &Escape, _, cx| {
-                                        view.close_suggestions(cx);
-                                    }))
-                                    .child(Textarea::new(&self.composer).aria_label("Message")),
-                            )
+                            .child(div().flex_1().min_w_0().child(self.roles.clone()))
                             .child(action),
                     ),
             )

@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use adamantine_app::branches::{self, Direction};
-use adamantine_app::characters;
+use adamantine_app::characters::{self, CharacterEntry, PersonaEntry};
 use adamantine_app::chat::ChatContext;
 use adamantine_app::data_dir::{Database, OpenedDataDir};
 use adamantine_app::display::{DisplaySettings, shown_branch};
@@ -59,7 +59,7 @@ use crate::launch::{Startup, Target};
 use crate::panes::InspectorPane;
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
-use crate::role_pickers::{Chosen, RoleEvent};
+use crate::role_chips::{ChipKind, Chosen, RoleChips, RoleEvent, RolePictures};
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::Settings;
 use crate::settings_view::SettingsView;
@@ -138,6 +138,7 @@ fn load_open_session(
         chosen: Chosen {
             character: session.character.clone(),
             persona: session.persona.clone(),
+            group: session.characters.len() >= 2,
         },
         message_count: session.tree.node_count(),
         messages: visible_messages(&session, shown),
@@ -295,7 +296,7 @@ impl AppView {
                 view.sampling_event(event.clone(), window, cx)
             },
         ));
-        let roles = inspector.read(cx).roles().clone();
+        let roles = chat.read(cx).roles().clone();
         subscriptions.push(cx.subscribe(&roles, |view, _, event: &RoleEvent, cx| {
             view.role_event(event.clone(), cx)
         }));
@@ -308,7 +309,6 @@ impl AppView {
                     view.switch_branch(node_id, direction, cx);
                 }
                 ChatViewEvent::Command(command) => view.run_command(command, window, cx),
-                ChatViewEvent::ReviewRoles => view.focus_pane(Pane::Inspector, window, cx),
             },
         ));
         let focus_handle = cx.focus_handle();
@@ -434,24 +434,14 @@ impl AppView {
                     .update(cx, |chat, cx| chat.focus_branch_controls(window, cx));
             }
             Some(Action::Character) => {
-                self.show_inspector(cx);
-                self.inspector
-                    .read(cx)
-                    .roles()
-                    .clone()
-                    .update(cx, |roles, cx| {
-                        roles.focus_character(window, cx);
-                    });
+                self.chat.update(cx, |chat, cx| {
+                    chat.open_role_menu(ChipKind::Character, window, cx);
+                });
             }
             Some(Action::Persona) => {
-                self.show_inspector(cx);
-                self.inspector
-                    .read(cx)
-                    .roles()
-                    .clone()
-                    .update(cx, |roles, cx| {
-                        roles.focus_persona(window, cx);
-                    });
+                self.chat.update(cx, |chat, cx| {
+                    chat.open_role_menu(ChipKind::Persona, window, cx);
+                });
             }
             Some(Action::Config) => self.open_settings(window, cx),
             Some(Action::Passkey) => self.open_passkey_dialog(window, cx),
@@ -613,10 +603,7 @@ impl AppView {
             Err(error) => {
                 tracing::error!(error = %error, "app_view.roles_config");
                 let message = error.to_string();
-                self.inspector
-                    .read(cx)
-                    .roles()
-                    .clone()
+                self.role_chips(cx)
                     .update(cx, |roles, cx| roles.fail(message, cx));
                 return;
             }
@@ -635,10 +622,7 @@ impl AppView {
             Err(error) => {
                 tracing::error!(error = %error, "app_view.roles");
                 let message = error.to_string();
-                self.inspector
-                    .read(cx)
-                    .roles()
-                    .clone()
+                self.role_chips(cx)
                     .update(cx, |roles, cx| roles.fail(message, cx));
             }
         }
@@ -738,8 +722,58 @@ impl AppView {
         self.publish_roles(cx);
     }
 
-    /// Gives the sidebar's character menu and the inspector's pickers the stored characters and
-    /// personas, and the pickers the open session's choice.
+    fn role_chips(&self, cx: &Context<Self>) -> Entity<RoleChips> {
+        self.chat.read(cx).roles().clone()
+    }
+
+    /// The pictures of the listed characters and personas. A picture that cannot be read is
+    /// logged and left out, so its choice draws a monogram.
+    fn role_pictures(
+        &mut self,
+        cards: &[CharacterEntry],
+        personas: &[PersonaEntry],
+    ) -> RolePictures {
+        let Some(db) = self.session.database.as_ref() else {
+            return RolePictures::default();
+        };
+        let mut pictures = RolePictures::default();
+        for card in cards {
+            let key = match characters::character_picture_key(db, &card.slug) {
+                Ok(Some(key)) => key,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(slug = %card.slug, error = %error, "app_view.role_picture");
+                    continue;
+                }
+            };
+            let loaded = self.portraits.get_or_load(&key, || {
+                characters::character_picture_for_key(db, &card.slug, &key)
+            });
+            if let Some(image) = loaded {
+                pictures.characters.insert(card.slug.clone(), image);
+            }
+        }
+        // Personas have no stored content key, so their bytes are read on every publish and the
+        // image is shared by their hash. A stored key, as characters have, would skip the read.
+        for persona in personas {
+            let png = match characters::persona_picture(db, &persona.slug) {
+                Ok(Some(png)) => png,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(slug = %persona.slug, error = %error, "app_view.role_picture");
+                    continue;
+                }
+            };
+            let key = format!("persona:{}", blake3::hash(&png));
+            if let Some(image) = self.portraits.get_or_load(&key, || Ok(Some(png))) {
+                pictures.personas.insert(persona.slug.clone(), image);
+            }
+        }
+        pictures
+    }
+
+    /// Gives the sidebar's character menu and the composer's chips the stored characters and
+    /// personas, and the chips the open session's choice.
     fn publish_roles(&mut self, cx: &mut Context<Self>) {
         let Some(db) = self.session.database.as_ref() else {
             return;
@@ -754,10 +788,7 @@ impl AppView {
                 let message = format!("The characters and personas cannot be listed: {error}");
                 self.sidebar
                     .update(cx, |sidebar, cx| sidebar.show_characters(Vec::new(), cx));
-                self.inspector
-                    .read(cx)
-                    .roles()
-                    .clone()
+                self.role_chips(cx)
                     .update(cx, |roles, cx| roles.show_unavailable(chosen, message, cx));
                 return;
             }
@@ -765,11 +796,10 @@ impl AppView {
         let for_sidebar = cards.clone();
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.show_characters(for_sidebar, cx));
-        self.inspector
-            .read(cx)
-            .roles()
-            .clone()
-            .update(cx, |roles, cx| roles.show(cards, personas, chosen, cx));
+        let pictures = self.role_pictures(&cards, &personas);
+        self.role_chips(cx).update(cx, |roles, cx| {
+            roles.show(cards, personas, pictures, chosen, cx);
+        });
     }
 
     pub fn backend(&self) -> &BackendState {

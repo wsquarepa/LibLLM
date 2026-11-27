@@ -496,6 +496,11 @@ impl Library {
     }
 
     fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An open editor has taken the filter off screen.
+        if self.editor.is_some() {
+            cx.propagate();
+            return;
+        }
         self.detail_view = false;
         window.focus(&self.filter_focus(cx), cx);
         cx.notify();

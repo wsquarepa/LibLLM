@@ -9536,3 +9536,37 @@ async fn enter_on_a_row_action_reached_by_tab_runs_it_without_choosing_a_preset(
     );
     assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
 }
+
+#[gpui::test]
+async fn the_filter_shortcut_leaves_an_open_editor_alone(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    edit_from_list(&mut visual, creative);
+
+    press(&mut visual, filter_shortcut());
+    type_into_focus(&mut visual, "!");
+    assert_eq!(editor_name(&view, &visual), "Creative!");
+    press(&mut visual, "escape");
+
+    assert!(guard_open(&mut visual));
+}
+
+#[gpui::test]
+async fn the_library_keeps_the_keyboard_after_the_detail_panel_deletes_a_preset(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    click(&mut visual, preset_row(creative));
+    click(&mut visual, PRESET_DELETE_SELECTOR);
+
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    press(&mut visual, "down");
+
+    assert_eq!(
+        selected_preset(&view, &visual),
+        Some(DEFAULT_SAMPLING_PRESET_ID)
+    );
+    press(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+}

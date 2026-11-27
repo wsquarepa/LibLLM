@@ -22,6 +22,7 @@ use adamantine_app::characters::{self, CharacterEntry, PersonaEntry};
 use adamantine_app::chat::{ChatContext, ServerReports};
 use adamantine_app::data_dir::{Database, OpenedDataDir};
 use adamantine_app::display::{DisplaySettings, shown_branch};
+use adamantine_app::message_header::MessageAuthors;
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::probes::{self, StartupEvent};
 use adamantine_app::prompt::RoleNames;
@@ -124,6 +125,16 @@ fn load_open_session(
             )
         }
     };
+    let (authors, authors_error) = match MessageAuthors::of(&session, Some(db)) {
+        Ok(authors) => (authors, None),
+        Err(error) => {
+            tracing::error!(session_id = %id, error = %error, "app_view.message_authors");
+            (
+                MessageAuthors::default(),
+                Some(format!("The names in this chat could not be read: {error}")),
+            )
+        }
+    };
     let shown = shown_branch(&session, names.as_ref(), display);
     Ok(OpenSession {
         id,
@@ -135,7 +146,8 @@ fn load_open_session(
         message_count: session.tree.node_count(),
         messages: visible_messages(&session, shown),
         names,
-        role_problem: names_error,
+        authors,
+        role_problem: names_error.or(authors_error),
     })
 }
 
@@ -220,6 +232,7 @@ struct OpenSession {
     message_count: usize,
     messages: Vec<ChatMessage>,
     names: Option<RoleNames>,
+    authors: MessageAuthors,
     role_problem: Option<String>,
 }
 
@@ -795,6 +808,7 @@ impl AppView {
                     message_count: open.message_count,
                     messages: open.messages.clone(),
                     names: open.names.clone(),
+                    authors: open.authors.clone(),
                     role_problem: open.role_problem.clone().map(Into::into),
                 })
         });

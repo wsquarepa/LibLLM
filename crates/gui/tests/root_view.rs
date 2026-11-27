@@ -45,11 +45,12 @@ use adamantine_gui::chat_view::{
     CHAT_ERROR_SELECTOR, COMMAND_DRAWER_SELECTOR, COMMAND_NOTE_SELECTOR, COMPOSER_SELECTOR,
     ChatView, DOCKED_BANNER_SELECTOR, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, MESSAGE_LIST_SELECTOR,
-    RETRY_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
-    SUGGESTIONS_SELECTOR, TOKEN_ESTIMATE_SELECTOR, UNAVAILABLE_SELECTOR, body_selector,
-    branch_indicator_selector, copy_selector, drawer_row_selector, edit_selector, message_selector,
-    next_selector, previous_selector, raw_selector, raw_toggle_selector, reasoning_body_selector,
-    reasoning_toggle_selector, retry_row_selector, suggestion_selector,
+    MessageHeader, RETRY_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
+    SUGGESTIONS_SELECTOR, TOKEN_ESTIMATE_SELECTOR, UNAVAILABLE_SELECTOR, author_selector,
+    body_selector, branch_indicator_selector, copy_selector, drawer_row_selector, edit_selector,
+    header_portrait_selector, message_selector, next_selector, previous_selector, raw_selector,
+    raw_toggle_selector, reasoning_body_selector, reasoning_toggle_selector, retry_row_selector,
+    suggestion_selector, timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, ChipKind, Chosen, ComposerChips,
@@ -351,6 +352,11 @@ fn open_visual_app(
     let visual = VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     (window, view, visual)
+}
+
+fn draw_again(visual: &mut VisualTestContext) {
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
 }
 
 fn rendered(visual: &mut VisualTestContext, selector: &'static str) -> Option<Bounds<Pixels>> {
@@ -6192,6 +6198,8 @@ async fn the_raw_toggle_shows_the_exact_stored_text_and_toggling_back_restores_t
     assert_eq!(rendered_text(&view, &visual, 1), None);
     assert!(rendered(&mut visual, leak(raw_selector(1))).is_some());
     assert_eq!(rendered(&mut visual, leak(body_selector(1))), None);
+    // The field grows to its text a frame after it appears, which moves the buttons under it.
+    draw_again(&mut visual);
     click(&mut visual, leak(copy_selector(1)));
     let copied = visual.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(
@@ -8399,32 +8407,32 @@ async fn message_actions_are_reachable_by_tab_and_enter(cx: &mut TestAppContext)
         reasoning_config(),
         &[(Role::User, "Why?"), (Role::Assistant, THINKING_REPLY)],
     );
-    visual.simulate_keystrokes(PANE_FOCUS_KEYS[1]);
-    visual.simulate_keystrokes("down down tab tab");
+    // The row's controls come in reading order: the reasoning above the reply, then the
+    // actions below it.
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "tab");
+    activate_focused(&mut visual);
+    assert!(reasoning_open(&view, &visual, 1));
+    assert!(rendered(&mut visual, leak(reasoning_body_selector(1))).is_some());
+    keys(&mut visual, "tab tab");
+    activate_focused(&mut visual);
+    assert_eq!(
+        clipboard_text(&mut visual).as_deref(),
+        Some("The **answer**.")
+    );
+    keys(&mut visual, "tab");
     activate_focused(&mut visual);
     assert_eq!(
         chat_value(&view, &visual, |chat, cx| chat.editor_text(cx)).as_deref(),
         Some(THINKING_REPLY)
     );
-    visual.simulate_keystrokes("escape");
+    keys(&mut visual, "escape");
     assert!(!chat_value(&view, &visual, |chat, _| chat.is_editing()));
 
-    visual.simulate_keystrokes(PANE_FOCUS_KEYS[1]);
-    visual.simulate_keystrokes("up tab tab tab");
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "tab tab tab tab tab");
     activate_focused(&mut visual);
     assert_eq!(raw_text(&view, &visual, 1).as_deref(), Some(THINKING_REPLY));
-    visual.simulate_keystrokes("tab");
-    activate_focused(&mut visual);
-    assert_eq!(
-        visual
-            .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
-            .as_deref(),
-        Some("The **answer**.")
-    );
-    visual.simulate_keystrokes("tab");
-    activate_focused(&mut visual);
-    assert!(reasoning_open(&view, &visual, 1));
-    assert!(rendered(&mut visual, leak(reasoning_body_selector(1))).is_some());
 }
 
 /// Moves the keyboard focus to message `index`, counting from the top of the list.
@@ -8510,6 +8518,204 @@ async fn retry_is_not_a_key_of_a_user_message(cx: &mut TestAppContext) {
     assert_eq!(stored_messages(&id).len(), 2);
     keys(&mut visual, "c");
     assert_eq!(clipboard_text(&mut visual).as_deref(), Some("Question"));
+}
+
+fn header_of(view: &Entity<AppView>, visual: &VisualTestContext, index: usize) -> MessageHeader {
+    chat_value(view, visual, |chat, cx| chat.message_header(index, cx))
+        .unwrap_or_else(|| panic!("row {index} has a header"))
+}
+
+/// The laid out parts of the header of row `index`: the portrait, the name and the timestamp.
+fn header_bounds(visual: &mut VisualTestContext, index: usize) -> [Bounds<Pixels>; 3] {
+    [
+        header_portrait_selector(index),
+        author_selector(index),
+        timestamp_selector(index),
+    ]
+    .map(|selector| {
+        rendered(visual, leak(selector.clone()))
+            .unwrap_or_else(|| panic!("{selector} is not rendered"))
+    })
+}
+
+const SENT_AT: &str = "2020-03-04T12:00:00Z";
+
+/// Stores a session of the characters with `characters`, the first of them being the solo
+/// character when there is only one, with `persona` and the `(role, speaker)` messages, all sent
+/// at [`SENT_AT`].
+fn store_cast_session(
+    characters: &[&str],
+    persona: Option<&str>,
+    messages: &[(Role, Option<&str>)],
+) -> (Startup, String) {
+    let (startup, id) = startup_with_roles(&[]);
+    let mut db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    let mut session = sessions_store::open_session(&db, &id).expect("session opens");
+    match characters {
+        [solo] => session.character = Some((*solo).to_owned()),
+        group => {
+            session.characters = group
+                .iter()
+                .map(|slug| adamantine_core::group_chat::CharacterAttachment::new(*slug))
+                .collect();
+        }
+    }
+    session.persona = persona.map(str::to_owned);
+    let mut parent = None;
+    for (role, speaker) in messages {
+        let mut message = adamantine_core::session::Message::new(*role, "Words".to_owned());
+        message.timestamp = SENT_AT.to_owned();
+        message.speaker = speaker.map(str::to_owned);
+        parent = Some(session.tree.push(parent, message));
+    }
+    db.save_session(&id, &session).expect("session is stored");
+    (startup, id)
+}
+
+#[gpui::test]
+async fn message_headers_show_portrait_name_and_timestamp_with_user_messages_mirrored(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = store_cast_session(
+        &["ada-lovelace"],
+        Some("charles"),
+        &[(Role::Assistant, None), (Role::User, None)],
+    );
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let sent = adamantine_app::message_header::sent_label(SENT_AT);
+
+    let reply = header_of(&view, &visual, 0);
+    assert_eq!(
+        (reply.name.as_str(), reply.sent_at.as_ref()),
+        ("Ada Lovelace", Some(&sent))
+    );
+    assert!(sent.starts_with("2020-03-04 "), "{sent}");
+    let question = header_of(&view, &visual, 1);
+    assert_eq!(
+        (question.name.as_str(), question.sent_at.as_ref()),
+        ("Charles", Some(&sent))
+    );
+
+    let row = rendered(&mut visual, leak(message_selector(0))).expect("the reply is drawn");
+    let [portrait, name, time] = header_bounds(&mut visual, 0);
+    assert!(portrait.right() <= name.left() && name.right() <= time.left());
+    assert!(
+        portrait.left() - row.left() < px(16.),
+        "{portrait:?} {row:?}"
+    );
+    assert_eq!(portrait.size.width * 1.5, portrait.size.height);
+    let body = rendered(&mut visual, leak(body_selector(0))).expect("the body is drawn");
+    assert!(portrait.bottom() <= body.top());
+
+    let row = rendered(&mut visual, leak(message_selector(1))).expect("the question is drawn");
+    let [portrait, name, time] = header_bounds(&mut visual, 1);
+    assert!(time.right() <= name.left() && name.right() <= portrait.left());
+    assert!(
+        row.right() - portrait.right() < px(16.),
+        "{portrait:?} {row:?}"
+    );
+}
+
+#[gpui::test]
+async fn headers_use_the_pictures_of_the_character_and_the_persona(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id) = store_cast_session(
+        &["ada-lovelace"],
+        Some("charles"),
+        &[(Role::Assistant, None), (Role::User, None)],
+    );
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    let picture = include_bytes!("../../cli/tests/fixtures/ada-card.png");
+    adamantine_app::characters::set_character_picture(&db, "ada-lovelace", picture)
+        .expect("the character picture is stored");
+    let character = adamantine_app::characters::character_picture(&db, "ada-lovelace")
+        .expect("the picture is read");
+    drop(db);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    assert_eq!(
+        header_of(&view, &visual, 0)
+            .picture
+            .map(|picture| picture.bytes.clone()),
+        character
+    );
+    assert!(
+        header_of(&view, &visual, 1).picture.is_none(),
+        "a persona without a picture gets a monogram"
+    );
+
+    view.read_with(&visual, |view, _| {
+        let db = view.database().expect("the database is open");
+        adamantine_app::characters::set_persona_picture(db, "charles", picture)
+            .expect("the persona picture is stored");
+    });
+    click_row(&mut visual, &id);
+
+    assert!(header_of(&view, &visual, 1).picture.is_some());
+}
+
+#[gpui::test]
+async fn each_speaker_of_a_group_chat_is_named_over_their_messages(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = store_cast_session(
+        &["ada-lovelace", "bob-builder"],
+        None,
+        &[
+            (Role::User, None),
+            (Role::Assistant, Some("bob-builder")),
+            (Role::Assistant, Some("ada-lovelace")),
+            (Role::Assistant, Some("gone-away")),
+            (Role::Assistant, None),
+            (Role::System, None),
+        ],
+    );
+    let (view, visual) = open_visual_app_with(cx, startup);
+
+    let names: Vec<String> = (0..6)
+        .map(|index| header_of(&view, &visual, index).name)
+        .collect();
+
+    assert_eq!(
+        names,
+        [
+            "User",
+            "Bob Builder",
+            "Ada Lovelace",
+            "gone-away",
+            "Assistant",
+            "System"
+        ]
+    );
+}
+
+#[gpui::test]
+async fn the_streaming_row_is_headed_by_the_character(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Partial"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    adamantine_config::save(&Config {
+        api_url: Some(stream.api_url.clone()),
+        ..Config::default()
+    })
+    .expect("config is saved");
+    let (startup, _) = store_cast_session(&["ada-lovelace"], None, &[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Partial");
+    visual.run_until_parked();
+
+    assert_eq!(header_of(&view, &visual, 0).name, "User");
+    let draft = header_of(&view, &visual, 1);
+    assert_eq!((draft.name.as_str(), draft.sent_at), ("Ada Lovelace", None));
+    assert!(rendered(&mut visual, leak(header_portrait_selector(1))).is_some());
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
 }
 
 #[gpui::test]

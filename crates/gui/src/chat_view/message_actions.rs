@@ -4,11 +4,16 @@
 use adamantine_app::branches::Direction;
 use adamantine_core::session::Role;
 use gpui::{
-    Context, Div, Focusable as _, InteractiveElement as _, Stateful, Window,
-    prelude::FluentBuilder as _,
+    AnyElement, Context, Div, Focusable as _, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Stateful, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::{Disableable as _, Selectable as _, Sizable as _, h_flex};
 
-use super::{ChatMessage, ChatView};
+use super::{
+    ChatMessage, ChatView, branch_indicator_selector, copy_selector, edit_selector, next_selector,
+    previous_selector, raw_toggle_selector, retry_row_selector,
+};
 use crate::keyboard::{
     CopyMessage, EditMessage, MESSAGE_CONTEXT, NextBranch, PreviousBranch, RetryMessage,
 };
@@ -21,6 +26,55 @@ pub(super) enum MessageAction {
     Copy,
     Edit,
     Raw,
+}
+
+impl MessageAction {
+    /// What the action is called where it has room for a name.
+    fn name(self) -> &'static str {
+        match self {
+            Self::PreviousBranch => "Previous branch",
+            Self::NextBranch => "Next branch",
+            Self::Retry => "Retry",
+            Self::Copy => "Copy",
+            Self::Edit => "Edit",
+            Self::Raw => "Raw",
+        }
+    }
+
+    /// The text of the action's button in the action row.
+    fn button_label(self) -> &'static str {
+        match self {
+            Self::PreviousBranch => "\u{2039}",
+            Self::NextBranch => "\u{203a}",
+            named => named.name(),
+        }
+    }
+
+    fn button_id(self) -> &'static str {
+        match self {
+            Self::PreviousBranch => "chat-previous",
+            Self::NextBranch => "chat-next",
+            Self::Retry => "chat-row-retry",
+            Self::Copy => "chat-row-copy",
+            Self::Edit => "chat-row-edit",
+            Self::Raw => "chat-row-raw",
+        }
+    }
+
+    fn selector(self, index: usize) -> String {
+        match self {
+            Self::PreviousBranch => previous_selector(index),
+            Self::NextBranch => next_selector(index),
+            Self::Retry => retry_row_selector(index),
+            Self::Copy => copy_selector(index),
+            Self::Edit => edit_selector(index),
+            Self::Raw => raw_toggle_selector(index),
+        }
+    }
+
+    fn is_branch(self) -> bool {
+        matches!(self, Self::PreviousBranch | Self::NextBranch)
+    }
 }
 
 /// An action as one row offers it at the moment.
@@ -110,6 +164,70 @@ impl ChatView {
             MessageAction::Edit => self.open_editor(index, window, cx),
             MessageAction::Raw => self.toggle_raw(index, window, cx),
         }
+    }
+
+    /// The buttons of row `index`, with the "i/n" indicator between the two branch buttons.
+    pub(super) fn action_row(&self, index: usize, cx: &Context<Self>) -> Div {
+        let branch_label = self
+            .messages()
+            .get(index)
+            .and_then(ChatMessage::branch_label);
+        let mut row = h_flex().gap_1();
+        for offered in self.message_actions(index) {
+            if offered.action == MessageAction::NextBranch
+                && let Some(label) = branch_label.clone()
+            {
+                row = row.child(
+                    div()
+                        .debug_selector(|| branch_indicator_selector(index))
+                        .text_xs()
+                        .child(label),
+                );
+            }
+            row = row.child(self.action_button(index, offered, cx));
+        }
+        row
+    }
+
+    /// The branch button of row `index` that the /branch command focuses: the next one where
+    /// there is a next branch.
+    fn branch_focus_target(&self, index: usize) -> Option<MessageAction> {
+        let message = self
+            .messages()
+            .get(index)
+            .filter(|_| self.branch_target == Some(index))?;
+        Some(if message.sibling_index + 1 < message.sibling_count {
+            MessageAction::NextBranch
+        } else {
+            MessageAction::PreviousBranch
+        })
+    }
+
+    fn action_button(&self, index: usize, offered: Offered, cx: &Context<Self>) -> AnyElement {
+        let Offered { action, enabled } = offered;
+        let button = Button::new((action.button_id(), index))
+            .label(action.button_label())
+            .ghost()
+            .xsmall()
+            .disabled(!enabled)
+            .when(action.is_branch(), |button| {
+                button
+                    .accessibility_label(action.name())
+                    .tooltip(action.name())
+            })
+            .when(self.branch_focus_target(index) == Some(action), |button| {
+                button.track_focus(&self.branch_focus)
+            })
+            .when(action == MessageAction::Raw, |button| {
+                button.selected(self.raw_state(index).is_some())
+            })
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.run_message_action(index, action, window, cx);
+            }));
+        div()
+            .debug_selector(|| action.selector(index))
+            .child(button)
+            .into_any_element()
     }
 
     /// Whether the keyboard focus is on row `index` or on something in it.

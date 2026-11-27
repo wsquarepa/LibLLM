@@ -1,29 +1,31 @@
 //! Stored message rows and the streaming reply in the chat pane.
 
-use adamantine_app::branches::Direction;
 use adamantine_core::session::Role;
 use gpui::{
-    Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+    App, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::collapsible::Collapsible;
 use gpui_component::input::Textarea;
 use gpui_component::text::{TextView, TextViewState};
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 
 use super::{
     ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
-    body_selector, branch_indicator_selector, copy_selector, edit_selector, message_selector,
-    next_selector, previous_selector, raw_selector, raw_toggle_selector, reasoning_body_selector,
-    reasoning_toggle_selector, retry_row_selector, thought_label,
+    MessageHeader, author_selector, body_selector, header_portrait_selector, message_selector,
+    raw_selector, reasoning_body_selector, reasoning_toggle_selector, thought_label,
+    timestamp_selector,
 };
 use crate::links::open_link;
+use crate::portrait::portrait;
 use crate::theme;
+
+const HEADER_PORTRAIT_WIDTH: Pixels = px(28.);
 
 fn role_label(role: Role) -> &'static str {
     match role {
@@ -34,19 +36,46 @@ fn role_label(role: Role) -> &'static str {
     }
 }
 
+/// The portrait, then the name with the timestamp beside it. The user's own header is the mirror
+/// image, ending at the right.
+fn header_line(index: usize, role: Role, header: MessageHeader, cx: &App) -> Div {
+    let MessageHeader {
+        name,
+        sent_at,
+        picture,
+    } = header;
+    h_flex()
+        .gap_2()
+        .when(role == Role::User, |line| line.flex_row_reverse())
+        .child(
+            div()
+                .flex_shrink_0()
+                .debug_selector(|| header_portrait_selector(index))
+                .child(portrait(&name, picture, HEADER_PORTRAIT_WIDTH)),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .debug_selector(|| author_selector(index))
+                .text_sm()
+                .font_semibold()
+                .child(name),
+        )
+        .when_some(sent_at, |line, sent_at| {
+            line.child(
+                div()
+                    .flex_shrink_0()
+                    .debug_selector(|| timestamp_selector(index))
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(sent_at),
+            )
+        })
+}
+
 impl ChatView {
-    fn message_label(&self, role: Role) -> String {
-        let author = self
-            .shown
-            .as_ref()
-            .and_then(|shown| shown.names.as_ref())
-            .map(|names| match role {
-                Role::User => names.fill("{{user}}"),
-                Role::Assistant => names.fill("{{char}}"),
-                Role::System | Role::Summary => role_label(role).to_owned(),
-            })
-            .unwrap_or_else(|| role_label(role).to_owned());
-        format!("{} message by {author}", role_label(role))
+    fn row_label(role: Role, header: &MessageHeader) -> String {
+        format!("{} message by {}", role_label(role), header.name)
     }
 
     pub(super) fn stored_row(
@@ -57,10 +86,6 @@ impl ChatView {
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let idle = self.generation.is_none();
-        let connected = self.context.is_some();
-        let stored = message.node_id.is_some();
-        let raw_shown = self.raw_state(index).is_some();
         let reasoning_open = self.is_reasoning_open(index);
         let editing_here = self
             .editing
@@ -113,106 +138,14 @@ impl ChatView {
                     .into_any_element(),
             },
         };
-        let focus_next =
-            self.branch_target == Some(index) && message.sibling_index + 1 < message.sibling_count;
-        let focus_previous = self.branch_target == Some(index) && !focus_next;
-        let branch = message.branch_label().map(|label| {
-            h_flex()
-                .gap_1()
-                .items_center()
-                .child(
-                    div().debug_selector(|| previous_selector(index)).child(
-                        Button::new(("chat-previous", index))
-                            .label("<")
-                            .ghost()
-                            .xsmall()
-                            .when(focus_previous, |button| {
-                                button.track_focus(&self.branch_focus)
-                            })
-                            .accessibility_label("Previous branch")
-                            .tooltip("Previous branch")
-                            .disabled(!idle || message.sibling_index == 0)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.switch_branch(index, Direction::Previous, cx);
-                            })),
-                    ),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| branch_indicator_selector(index))
-                        .text_xs()
-                        .child(label),
-                )
-                .child(
-                    div().debug_selector(|| next_selector(index)).child(
-                        Button::new(("chat-next", index))
-                            .label(">")
-                            .ghost()
-                            .xsmall()
-                            .when(focus_next, |button| button.track_focus(&self.branch_focus))
-                            .accessibility_label("Next branch")
-                            .tooltip("Next branch")
-                            .disabled(!idle || message.sibling_index + 1 >= message.sibling_count)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.switch_branch(index, Direction::Next, cx);
-                            })),
-                    ),
-                )
-        });
-        let actions = h_flex()
-            .gap_1()
-            .when(message.role == Role::Assistant, |actions| {
-                actions.child(
-                    div().debug_selector(|| retry_row_selector(index)).child(
-                        Button::new(("chat-row-retry", index))
-                            .label("Retry")
-                            .ghost()
-                            .xsmall()
-                            .disabled(!connected)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.retry_message(index, window, cx);
-                            })),
-                    ),
-                )
-            })
-            .child(
-                div().debug_selector(|| edit_selector(index)).child(
-                    Button::new(("chat-row-edit", index))
-                        .label("Edit")
-                        .ghost()
-                        .xsmall()
-                        .disabled(!connected)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.open_editor(index, window, cx);
-                        })),
-                ),
-            )
-            .child(
-                div().debug_selector(|| raw_toggle_selector(index)).child(
-                    Button::new(("chat-row-raw", index))
-                        .label("Raw")
-                        .ghost()
-                        .xsmall()
-                        .selected(raw_shown)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.toggle_raw(index, window, cx);
-                        })),
-                ),
-            )
-            .child(
-                div().debug_selector(|| copy_selector(index)).child(
-                    Button::new(("chat-row-copy", index))
-                        .label("Copy")
-                        .ghost()
-                        .xsmall()
-                        .on_click(cx.listener(move |view, _, _, cx| view.copy_message(index, cx))),
-                ),
-            );
+        let header = self.message_header(index, cx);
         let row = v_flex()
             .id(("chat-message", index))
             .flex_shrink_0()
             .role(gpui::Role::Article)
-            .aria_label(self.message_label(message.role))
+            .when_some(header.as_ref(), |row, header| {
+                row.aria_label(Self::row_label(message.role, header))
+            })
             .track_focus(&self.message_focus[index])
             .map(|element| theme::focus_ring(element, false, cx))
             .focus(|style| theme::focus_ring(style, true, cx))
@@ -220,21 +153,9 @@ impl ChatView {
             .p_1()
             .debug_selector(|| message_selector(index))
             .gap_1()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(role_label(message.role)),
-                    )
-                    .when_some(branch, |header, branch| header.child(branch))
-                    .child(div().flex_1())
-                    .when(stored, |header| header.child(actions)),
-            )
+            .when_some(header, |row, header| {
+                row.child(header_line(index, message.role, header, cx))
+            })
             .when_some(message.reasoning.clone(), |row, reasoning| {
                 row.child(Self::reasoning_section(
                     ("chat-reasoning", index),
@@ -249,7 +170,11 @@ impl ChatView {
                     cx,
                 ))
             })
-            .child(body);
+            .child(body)
+            .child(
+                self.action_row(index, cx)
+                    .when(message.role == Role::User, |actions| actions.justify_end()),
+            );
         self.with_message_keys(row, index, window, cx)
     }
 
@@ -309,20 +234,20 @@ impl ChatView {
                 cx,
             )
         });
+        let index = self.messages().len();
+        let header = self.message_header(index, cx);
         v_flex()
             .id("streaming-message")
             .flex_shrink_0()
             .role(gpui::Role::Article)
-            .aria_label(self.message_label(Role::Assistant))
+            .when_some(header.as_ref(), |row, header| {
+                row.aria_label(Self::row_label(Role::Assistant, header))
+            })
             .debug_selector(|| DRAFT_SELECTOR.to_owned())
             .gap_1()
-            .child(
-                div()
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(role_label(Role::Assistant)),
-            )
+            .when_some(header, |row, header| {
+                row.child(header_line(index, Role::Assistant, header, cx))
+            })
             .when_some(reasoning, |row, reasoning| row.child(reasoning))
             .child(
                 div()

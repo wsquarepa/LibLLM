@@ -104,7 +104,10 @@ pub fn build_effective_system_prompt(
 /// The name on the card stored under `character`. A stored session keeps the card's slug there,
 /// while a session just built from a card keeps its name, so a value that is no card's slug is
 /// already the name. A card that exists but cannot be read is the error.
-fn character_display_name(character: &str, db: Option<&Database>) -> Result<String, DbError> {
+pub(crate) fn character_display_name(
+    character: &str,
+    db: Option<&Database>,
+) -> Result<String, DbError> {
     let card = match db {
         Some(db) => optional(db.load_character(character))?,
         None => None,
@@ -148,7 +151,7 @@ impl RoleNames {
 }
 
 /// The name of the session's persona, or the unnamed user's when it has none.
-fn persona_name(session: &Session, db: Option<&Database>) -> Result<String, DbError> {
+pub(crate) fn persona_name(session: &Session, db: Option<&Database>) -> Result<String, DbError> {
     Ok(load_active_persona(session, db)?
         .map(|persona| persona.name)
         .filter(|name| !name.is_empty())

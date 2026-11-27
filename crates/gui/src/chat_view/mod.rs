@@ -12,13 +12,14 @@ use std::time::Duration;
 use adamantine_app::branches::{self, Direction, EditOutcome};
 use adamantine_app::chat::{self, ChatContext, ChatError, ChatEvent, Generation, StopHandle};
 use adamantine_app::display::{DisplaySettings, ShownMessage};
+use adamantine_app::message_header::{MessageAuthors, PortraitOf, sent_label};
 use adamantine_app::prompt::RoleNames;
 use adamantine_app::token_estimate::TokenEstimator;
 use adamantine_core::commands::{self, CommandInfo, Input};
-use adamantine_core::session::{NodeId, Role, Session};
+use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement, Render, ScrollEvent,
+    Focusable, Image, InteractiveElement as _, IntoElement, ParentElement, Render, ScrollEvent,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
     Window, div, prelude::FluentBuilder as _,
 };
@@ -117,6 +118,19 @@ pub fn next_selector(index: usize) -> String {
     format!("chat-message-{index}-next")
 }
 
+pub fn header_portrait_selector(index: usize) -> String {
+    format!("chat-message-{index}-portrait")
+}
+
+/// Names the author's name in a message row's header.
+pub fn author_selector(index: usize) -> String {
+    format!("chat-message-{index}-author")
+}
+
+pub fn timestamp_selector(index: usize) -> String {
+    format!("chat-message-{index}-timestamp")
+}
+
 /// Names the "i/n" branch indicator of a message row, shown when the message has siblings.
 pub fn branch_indicator_selector(index: usize) -> String {
     format!("chat-message-{index}-branch")
@@ -142,6 +156,10 @@ pub struct ChatMessage {
     /// The stored message, or `None` for one that is still being stored.
     pub node_id: Option<NodeId>,
     pub role: Role,
+    /// The character the message records as having written it, by slug.
+    speaker: Option<String>,
+    /// When it was sent, as the header shows it.
+    sent_at: String,
     /// The text as shown and copied: the stored text with the display rules applied and the
     /// character and persona names filled in, without the thinking that is shown apart.
     pub text: String,
@@ -164,6 +182,8 @@ impl ChatMessage {
         Self {
             node_id: None,
             role,
+            speaker: None,
+            sent_at: sent_label(&now_iso8601()),
             stored_text: text.clone(),
             markdown: keep_line_breaks(&text).into_owned(),
             text,
@@ -202,6 +222,8 @@ pub fn visible_messages(session: &Session, shown: Vec<ShownMessage>) -> Vec<Chat
             ChatMessage {
                 node_id: Some(id),
                 role: node.message.role,
+                speaker: node.message.speaker.clone(),
+                sent_at: sent_label(&node.message.timestamp),
                 markdown: keep_line_breaks(&shown.text).into_owned(),
                 text: shown.text,
                 reasoning: shown.reasoning,
@@ -223,6 +245,8 @@ pub struct ShownSession {
     pub messages: Vec<ChatMessage>,
     /// The names that fill the macros of the reply streaming in, as they filled the messages.
     pub names: Option<RoleNames>,
+    /// Who the message headers name.
+    pub authors: MessageAuthors,
     pub(crate) role_problem: Option<SharedString>,
 }
 
@@ -237,6 +261,16 @@ pub enum ChatViewEvent {
         node_id: NodeId,
         direction: Direction,
     },
+}
+
+/// The header over one message row.
+#[derive(Clone, Debug)]
+pub struct MessageHeader {
+    /// The author, which is also what a portrait without a picture is drawn from.
+    pub name: String,
+    /// When the message was sent. The reply streaming in has no time yet.
+    pub sent_at: Option<String>,
+    pub picture: Option<Arc<Image>>,
 }
 
 /// Whether the message list keeps its end in view as text arrives. It follows while the view is
@@ -670,6 +704,37 @@ impl ChatView {
             .get(index)
             .and_then(|message| message.node_id)
             .and_then(|node_id| self.raw.get(&node_id))
+    }
+
+    /// The header of row `index`. The row after the last message is the reply streaming in,
+    /// while there is one.
+    pub fn message_header(&self, index: usize, cx: &App) -> Option<MessageHeader> {
+        let (role, speaker, sent_at) = match self.messages().get(index) {
+            Some(message) => (
+                message.role,
+                message.speaker.as_deref(),
+                Some(message.sent_at.clone()),
+            ),
+            None if self.draft.is_some() && index == self.messages().len() => {
+                (Role::Assistant, None, None)
+            }
+            None => return None,
+        };
+        let nobody = MessageAuthors::default();
+        let authors = self.shown.as_ref().map_or(&nobody, |shown| &shown.authors);
+        let author = authors.author(role, speaker);
+        let picture = author.portrait.and_then(|portrait| {
+            let (kind, slug) = match portrait {
+                PortraitOf::Character(slug) => (ChipKind::Character, slug),
+                PortraitOf::Persona(slug) => (ChipKind::Persona, slug),
+            };
+            self.chips.read(cx).picture(kind, slug).cloned()
+        });
+        Some(MessageHeader {
+            name: author.name.to_owned(),
+            sent_at,
+            picture,
+        })
     }
 
     /// [`ChatView::rendered_text`] of the reply streaming in, while there is one.

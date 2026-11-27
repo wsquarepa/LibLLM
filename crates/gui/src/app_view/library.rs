@@ -70,11 +70,16 @@ fn replace_picture(
         Kind::Character => characters::set_character_picture(&db, slug, &bytes),
         Kind::Persona => characters::set_persona_picture(&db, slug, &bytes),
     }
-    .map_err(|error| match error {
-        PictureError::Decode { .. } => {
-            format!("Could not use {name}: {error}. Choose a PNG, JPEG, or WebP picture.")
+    .map_err(|error| {
+        // The text shown leaves out the detected format and the decoder's own error.
+        tracing::warn!(slug = %slug, error = ?error, "app_view.picture_rejected");
+        match error {
+            PictureError::UnsupportedFormat { .. } => format!("{}.", failed(&error)),
+            PictureError::Decode { .. } => {
+                format!("{}. Choose a PNG, JPEG, or WebP picture.", failed(&error))
+            }
+            error => failed(&error),
         }
-        error => failed(&error),
     })?;
     read_stored(&db, target)
         .map_err(|error| format!("{name} was stored but could not be shown: {error}"))

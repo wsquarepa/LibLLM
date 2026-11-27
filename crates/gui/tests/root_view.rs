@@ -7586,24 +7586,35 @@ async fn library_change_picture_updates_every_portrait_of_a_character(cx: &mut T
         previous = Some(png);
     }
 
-    let rejected = data_dir.path().join("animation.gif");
-    std::fs::write(&rejected, b"GIF89a").expect("the file is written");
-    choose_picture(&mut visual, Some(&rejected));
-    wait_until(&mut visual, |visual| picture_error(&view, visual).is_some());
-    let error = picture_error(&view, &visual).expect("an error is shown");
-    assert!(error.contains("animation.gif"), "{error}");
-    assert!(error.contains("PNG, JPEG, or WebP"), "{error}");
-    assert!(rendered(&mut visual, LIBRARY_PICTURE_ERROR_SELECTOR).is_some());
-    assert_eq!(stored(&view, &visual), previous);
-
-    let torn = data_dir.path().join("torn.png");
-    std::fs::write(&torn, b"\x89PNG\r\n\x1a\n").expect("the file is written");
-    choose_picture(&mut visual, Some(&torn));
-    wait_until(&mut visual, |visual| {
-        picture_error(&view, visual).is_some_and(|error| error.contains("torn.png"))
-    });
-    let error = picture_error(&view, &visual).expect("an error is shown");
-    assert!(error.contains("PNG, JPEG, or WebP"), "{error}");
+    let rejected: [(&str, &[u8], &str); 3] = [
+        (
+            "animation.gif",
+            b"GIF89a",
+            "Could not use animation.gif: this is not a PNG, JPEG, or WebP picture.",
+        ),
+        (
+            "notes.png",
+            b"not a picture",
+            "Could not use notes.png: this is not a PNG, JPEG, or WebP picture.",
+        ),
+        (
+            "torn.png",
+            b"\x89PNG\r\n\x1a\n",
+            "Could not use torn.png: the picture could not be read, as it may be damaged or too \
+             large. Choose a PNG, JPEG, or WebP picture.",
+        ),
+    ];
+    for (name, bytes, expected) in rejected {
+        let path = data_dir.path().join(name);
+        std::fs::write(&path, bytes).expect("the file is written");
+        choose_picture(&mut visual, Some(&path));
+        wait_until(&mut visual, |visual| {
+            picture_error(&view, visual).is_some_and(|error| error.contains(name))
+        });
+        assert_eq!(picture_error(&view, &visual).as_deref(), Some(expected));
+        assert!(rendered(&mut visual, LIBRARY_PICTURE_ERROR_SELECTOR).is_some());
+        assert_eq!(stored(&view, &visual), previous);
+    }
 
     click(&mut visual, character_card(BOB_SLUG));
     assert_eq!(picture_error(&view, &visual), None);

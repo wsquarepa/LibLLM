@@ -8,9 +8,9 @@ use crate::sessions_store::SessionStoreError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PictureError {
-    #[error("unsupported picture format {format:?}; expected PNG, JPEG, or WebP")]
+    #[error("this is not a PNG, JPEG, or WebP picture")]
     UnsupportedFormat { format: Option<ImageFormat> },
-    #[error("failed to decode {format:?} picture: {source}")]
+    #[error("the picture could not be read, as it may be damaged or too large")]
     Decode {
         format: ImageFormat,
         #[source]

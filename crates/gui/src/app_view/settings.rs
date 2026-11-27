@@ -9,7 +9,6 @@ use gpui_component::dialog::DialogEntrance;
 
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::{AppView, Screen};
-use crate::inspector::SamplingEvent;
 use crate::settings_modal::{About, DIALOG_WIDTH, Section, SettingsEvent, SettingsModal};
 use crate::{theme, tokio_bridge};
 
@@ -53,8 +52,8 @@ impl AppView {
     }
 
     /// Re-reads `config.toml`, rebuilds the request client from the effective settings and shows
-    /// them in Settings and the inspector. A file that no longer parses keeps the previous
-    /// settings and says why.
+    /// them in Settings. A file that no longer parses keeps the previous settings and says
+    /// why.
     pub(super) fn refresh_effective_settings(
         &mut self,
         window: &mut Window,
@@ -101,7 +100,6 @@ impl AppView {
         let Some(effective) = self.effective.clone() else {
             return;
         };
-        self.publish_sampling(window, cx);
         let Some(modal) = self.settings_modal.clone() else {
             return;
         };
@@ -154,21 +152,6 @@ impl AppView {
         }
     }
 
-    fn publish_sampling(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(db) = self.database() else {
-            return;
-        };
-        let outcome = settings::load_default_sampling(db, &self.flags.sampling);
-        let editor = self.inspector.read(cx).sampling().clone();
-        editor.update(cx, |editor, cx| match outcome {
-            Ok(sampling) => editor.show(sampling, window, cx),
-            Err(error) => {
-                tracing::error!(error = %error, "app_view.sampling_load");
-                editor.fail(error.to_string(), cx);
-            }
-        });
-    }
-
     fn apply_setting(
         &mut self,
         change: SettingChange,
@@ -183,26 +166,6 @@ impl AppView {
         if let Err(error) = outcome {
             tracing::warn!(error = %error, "app_view.settings_write");
             self.show_settings_error(error.to_string(), cx);
-        }
-    }
-
-    pub(super) fn sampling_event(
-        &mut self,
-        event: SamplingEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let SamplingEvent::Change(change) = event;
-        let Some(db) = self.database() else {
-            return;
-        };
-        let outcome = settings::write_default_sampling(db, &self.flags.sampling, change);
-        let editor = self.inspector.read(cx).sampling().clone();
-        editor.update(cx, |editor, cx| editor.clear_error(cx));
-        self.publish_sampling(window, cx);
-        if let Err(error) = outcome {
-            tracing::warn!(error = %error, "app_view.sampling_write");
-            editor.update(cx, |editor, cx| editor.fail(error.to_string(), cx));
         }
     }
 

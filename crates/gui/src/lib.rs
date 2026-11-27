@@ -8,7 +8,6 @@ pub mod chat_view;
 pub mod command_suggestions;
 pub mod composer_chips;
 pub mod form;
-pub mod inspector;
 pub mod keyboard;
 pub mod launch;
 pub mod library;

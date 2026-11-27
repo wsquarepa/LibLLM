@@ -12,6 +12,7 @@ use gpui_component::Root;
 use crate::app_view::AppView;
 use crate::keyboard;
 use crate::launch::Startup;
+use crate::panes::{CHAT_MIN_WIDTH, SIDEBAR_MIN_WIDTH};
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 pub const WINDOW_TITLE: &str = "Adamantine Chat";
@@ -19,7 +20,7 @@ pub const WINDOW_TITLE: &str = "Adamantine Chat";
 /// Sets the Wayland `app_id` and the X11 window class.
 pub const APP_ID: &str = "dev.wsquarepa.Adamantine";
 
-pub const MIN_WINDOW_WIDTH: f32 = 640.0;
+pub const MIN_WINDOW_WIDTH: f32 = SIDEBAR_MIN_WIDTH + CHAT_MIN_WIDTH;
 pub const MIN_WINDOW_HEIGHT: f32 = 400.0;
 
 /// The saved position, if it still lies on a connected display. A window restored to a monitor
@@ -103,6 +104,11 @@ mod tests {
             y,
             ..WindowConfig::default()
         }
+    }
+
+    #[test]
+    fn the_minimum_width_holds_only_the_sidebar_and_the_chat() {
+        assert_eq!(MIN_WINDOW_WIDTH, 480.0);
     }
 
     #[test]

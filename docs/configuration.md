@@ -148,7 +148,7 @@ below. When it cannot read the database, only the built-in presets are available
 
 Sampling presets live in the database. The first upgrade imports any existing `[sampling]`
 settings into the built-in Default preset and removes that section from `config.toml`. Every
-existing and new session starts out linked to Default. Edit Default in the desktop inspector.
+existing and new session starts out linked to Default.
 
 CLI flags override individual parameters for one run. For a saved session, any parameters you
 leave unspecified come from its linked preset.
@@ -259,9 +259,7 @@ height = 800.0
 # x = 100.0            # no saved position by default: the window is centred
 # y = 100.0
 sidebar_width = 260.0
-inspector_width = 320.0
 sidebar_collapsed = false
-inspector_collapsed = false
 # last_session = "..."  # id of the session open when the app last ran; reopened on launch
 ```
 

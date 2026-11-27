@@ -5,16 +5,14 @@ This guide covers the desktop app (`adamantine`) and the headless CLI (`admc`). 
 ## Keyboard shortcuts
 
 These shortcuts apply to the desktop app. Pane focus shortcuts work after unlocking;
-focusing a collapsed sidebar or inspector expands it. Focus uses the active theme's ring colour.
+focusing a collapsed sidebar expands it. Focus uses the active theme's ring colour.
 
 | Action | Linux / Windows | macOS |
 |---|---|---|
 | Focus sidebar | Ctrl+1 | Cmd+1 |
 | Focus chat messages | Ctrl+2 | Cmd+2 |
 | Focus composer | Ctrl+3 | Cmd+3 |
-| Focus inspector | Ctrl+4 | Cmd+4 |
 | Toggle sidebar | Ctrl+B | Cmd+B |
-| Toggle inspector | Ctrl+Alt+B | Cmd+Option+B |
 | Open settings | Ctrl+, | Cmd+, |
 | Go to the search field of Settings or the Library | Ctrl+F | Cmd+F |
 | Open command palette | Ctrl+K | Cmd+K |

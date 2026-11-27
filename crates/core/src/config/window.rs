@@ -5,16 +5,16 @@ use serde::{Deserialize, Serialize};
 const DEFAULT_WIDTH: f32 = 1200.0;
 const DEFAULT_HEIGHT: f32 = 800.0;
 const DEFAULT_SIDEBAR_WIDTH: f32 = 260.0;
-const DEFAULT_INSPECTOR_WIDTH: f32 = 320.0;
 
 /// Window geometry and pane layout, nested under `[window]` in config.toml. All sizes are
 /// logical pixels. Every key is optional; the desktop app rewrites the table as the user moves,
 /// resizes and collapses things.
 ///
 /// Defaults: `width` 1200, `height` 800, no saved position (the window manager or the app
-/// centres the window), `sidebar_width` 260, `inspector_width` 320, both panes expanded, no
-/// `last_session` (the id of the session open when the app last ran; the app reopens it on launch),
-/// and no `dismissed_release`.
+/// centres the window), `sidebar_width` 260, the sidebar expanded, no `last_session` (the id of
+/// the session open when the app last ran; the app reopens it on launch), and no
+/// `dismissed_release`. Any other key is ignored, so a table written by an earlier release
+/// still loads.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowConfig {
@@ -25,9 +25,7 @@ pub struct WindowConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub y: Option<f32>,
     pub sidebar_width: f32,
-    pub inspector_width: f32,
     pub sidebar_collapsed: bool,
-    pub inspector_collapsed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_session: Option<String>,
     /// The release hidden with Dismiss in the desktop update popover.
@@ -43,9 +41,7 @@ impl Default for WindowConfig {
             x: None,
             y: None,
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
-            inspector_width: DEFAULT_INSPECTOR_WIDTH,
             sidebar_collapsed: false,
-            inspector_collapsed: false,
             last_session: None,
             dismissed_release: None,
         }
@@ -68,8 +64,7 @@ mod tests {
         );
         assert_eq!(parsed.height, 800.0);
         assert_eq!(parsed.sidebar_width, 260.0);
-        assert_eq!(parsed.inspector_width, 320.0);
-        assert!(!parsed.sidebar_collapsed && !parsed.inspector_collapsed);
+        assert!(!parsed.sidebar_collapsed);
         assert_eq!((parsed.x, parsed.y), (None, None));
         assert_eq!(parsed.last_session, None);
     }
@@ -82,14 +77,27 @@ mod tests {
             x: Some(40.0),
             y: Some(-12.0),
             sidebar_width: 300.0,
-            inspector_width: 410.0,
             sidebar_collapsed: true,
-            inspector_collapsed: true,
             last_session: Some("0f6f4a52-2b52-4a7e-9d3a-6f5e0c1f9a11".to_owned()),
             dismissed_release: Some("4.1.0".to_owned()),
         };
         let text = toml::to_string(&window).unwrap();
         assert_eq!(toml::from_str::<WindowConfig>(&text).unwrap(), window);
+    }
+
+    #[test]
+    fn a_table_with_the_removed_inspector_keys_still_loads() {
+        let parsed: WindowConfig = toml::from_str(
+            "sidebar_width = 300.0\ninspector_width = 410.0\ninspector_collapsed = true",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            WindowConfig {
+                sidebar_width: 300.0,
+                ..WindowConfig::default()
+            }
+        );
     }
 
     #[test]

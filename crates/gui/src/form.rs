@@ -1,5 +1,5 @@
-//! Building blocks shared by Settings and the inspector's sampling form: a text input
-//! that commits on Enter or blur, and a labelled row that says why a value is read-only.
+//! Building blocks of Settings: a text input that commits on Enter or blur, and a labelled
+//! row that says why a value is read-only.
 
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, ParentElement, SharedString,

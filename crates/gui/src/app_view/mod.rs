@@ -57,13 +57,10 @@ use self::settings::ReturnFocus;
 pub use self::unlock::set_askpass_program;
 use crate::chat_view::{ChatMessage, ChatView, ChatViewEvent, ShownSession, visible_messages};
 use crate::composer_chips::{ChipEvent, ChipKind, Chosen, ComposerChips, RolePictures};
-use crate::inspector::SamplingEvent;
-use crate::keyboard::{
-    APP_CONTEXT, FocusComposer, FocusInspector, FocusMessages, FocusSidebar, Pane,
-};
+use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane};
 use crate::launch::{Startup, Target};
 use crate::library::Library;
-use crate::panes::InspectorPane;
+use crate::panes::{CHAT_MIN_WIDTH, SIDEBAR_MIN_WIDTH};
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
@@ -75,13 +72,7 @@ use crate::{theme, tokio_bridge};
 
 actions!(
     adamantine,
-    [
-        ToggleSidebar,
-        ToggleInspector,
-        OpenSettings,
-        OpenPalette,
-        ForgetThisDevice
-    ]
+    [ToggleSidebar, OpenSettings, OpenPalette, ForgetThisDevice]
 );
 
 /// `KeyBinding::new` takes explicit modifiers, so the platform's primary modifier is chosen here.
@@ -89,11 +80,6 @@ pub const TOGGLE_SIDEBAR_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-b"
 } else {
     "ctrl-b"
-};
-pub const TOGGLE_INSPECTOR_KEYS: &str = if cfg!(target_os = "macos") {
-    "cmd-alt-b"
-} else {
-    "ctrl-alt-b"
 };
 
 pub const OPEN_SETTINGS_KEYS: &str = if cfg!(target_os = "macos") {
@@ -108,13 +94,10 @@ pub const OPEN_PALETTE_KEYS: &str = if cfg!(target_os = "macos") {
     "ctrl-k"
 };
 
-const SIDEBAR_WIDTH_RANGE: Range<Pixels> = px(160.)..px(480.);
-const INSPECTOR_WIDTH_RANGE: Range<Pixels> = px(200.)..px(640.);
-const CHAT_MIN_WIDTH: Pixels = px(320.);
+const SIDEBAR_WIDTH_RANGE: Range<Pixels> = px(SIDEBAR_MIN_WIDTH)..px(480.);
 
-/// Panel positions in the horizontal group, left to right.
+/// The sidebar's position in the horizontal group of panes.
 const SIDEBAR_PANEL: usize = 0;
-const INSPECTOR_PANEL: usize = 2;
 
 const PROBE_EVENT_CAPACITY: usize = 16;
 const TOKENIZER_UPDATE_CAPACITY: usize = 1;
@@ -271,7 +254,6 @@ pub struct AppView {
     sidebar: Entity<Sidebar>,
     portraits: PortraitCache,
     chat: Entity<ChatView>,
-    inspector: Entity<InspectorPane>,
     pending_geometry_save: Option<Task<()>>,
     close_backup: CloseBackup,
     _subscriptions: Vec<Subscription>,
@@ -298,7 +280,7 @@ impl AppView {
         });
         let subscriptions = vec![
             cx.subscribe(&panes, |view, panes, _: &ResizablePanelEvent, cx| {
-                view.save_pane_widths(&panes, cx);
+                view.save_sidebar_width(&panes, cx);
             }),
             cx.observe_window_bounds(window, |view, window, cx| {
                 view.window_bounds_changed(window, cx);
@@ -326,15 +308,6 @@ impl AppView {
             window,
             |view, _, event: &SidebarEvent, window, cx| {
                 view.sidebar_event(event.clone(), window, cx)
-            },
-        ));
-        let inspector = cx.new(|cx| InspectorPane::new(window, cx));
-        let sampling = inspector.read(cx).sampling().clone();
-        subscriptions.push(cx.subscribe_in(
-            &sampling,
-            window,
-            |view, _, event: &SamplingEvent, window, cx| {
-                view.sampling_event(event.clone(), window, cx)
             },
         ));
         let chips = chat.read(cx).chips().clone();
@@ -383,7 +356,6 @@ impl AppView {
             sidebar,
             portraits: PortraitCache::default(),
             chat,
-            inspector,
             pending_geometry_save: None,
             close_backup: CloseBackup::NotStarted,
             _subscriptions: subscriptions,
@@ -408,10 +380,6 @@ impl AppView {
     /// The keys of an unlocked encrypted directory.
     pub fn keys(&self) -> Option<&KeySet> {
         self.session.keys.as_ref()
-    }
-
-    pub fn inspector(&self) -> &Entity<InspectorPane> {
-        &self.inspector
     }
 
     pub fn sidebar(&self) -> &Entity<Sidebar> {
@@ -551,13 +519,6 @@ impl AppView {
                 let note = slash_commands::unavailable_note(command);
                 self.chat.update(cx, |chat, cx| chat.show_note(note, cx));
             }
-        }
-    }
-
-    /// Opens the inspector pane if it is collapsed.
-    fn show_inspector(&mut self, cx: &mut Context<Self>) {
-        if self.inspector_collapsed() {
-            self.toggle_inspector(cx);
         }
     }
 
@@ -912,10 +873,6 @@ impl AppView {
         self.settings.window().sidebar_collapsed
     }
 
-    pub fn inspector_collapsed(&self) -> bool {
-        self.settings.window().inspector_collapsed
-    }
-
     fn focus_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.screen, Screen::Main) {
             return;
@@ -929,10 +886,6 @@ impl AppView {
             }
             Pane::Messages => self.chat.read(cx).focus_handle(cx),
             Pane::Composer => self.chat.read(cx).composer_focus(cx),
-            Pane::Inspector => {
-                self.show_inspector(cx);
-                self.inspector.read(cx).focus_handle(cx)
-            }
         };
         window.focus(&focus, cx);
         cx.notify();
@@ -948,32 +901,18 @@ impl AppView {
         cx.notify();
     }
 
-    pub fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.screen, Screen::Main) {
-            return;
-        }
-        self.settings
-            .edit_window(|window| window.inspector_collapsed = !window.inspector_collapsed);
-        self.settings.flush();
-        cx.notify();
-    }
-
-    /// Persists the side pane widths once a drag ends. A collapsed pane measures zero, so it keeps
-    /// the width it had.
-    fn save_pane_widths(&mut self, panes: &Entity<ResizableState>, cx: &mut Context<Self>) {
-        let sizes = panes.read(cx).sizes().clone();
-        let measured = |panel: usize, collapsed: bool| {
-            sizes
-                .get(panel)
-                .filter(|size| !collapsed && **size > px(0.))
-                .map(|size| size.as_f32().round())
-        };
+    /// Persists the sidebar's width once a drag ends. A collapsed sidebar measures zero, so it
+    /// keeps the width it had.
+    fn save_sidebar_width(&mut self, panes: &Entity<ResizableState>, cx: &mut Context<Self>) {
+        let measured = panes
+            .read(cx)
+            .sizes()
+            .get(SIDEBAR_PANEL)
+            .filter(|size| **size > px(0.))
+            .map(|size| size.as_f32().round());
         self.settings.edit_window(|window| {
-            if let Some(width) = measured(SIDEBAR_PANEL, window.sidebar_collapsed) {
+            if let Some(width) = measured.filter(|_| !window.sidebar_collapsed) {
                 window.sidebar_width = width;
-            }
-            if let Some(width) = measured(INSPECTOR_PANEL, window.inspector_collapsed) {
-                window.inspector_width = width;
             }
         });
         self.settings.flush();
@@ -1040,19 +979,12 @@ impl AppView {
             .visible(!layout.sidebar_collapsed)
             .child(self.sidebar.clone());
         let chat = resizable_panel()
-            .size_range(CHAT_MIN_WIDTH..Pixels::MAX)
+            .size_range(px(CHAT_MIN_WIDTH)..Pixels::MAX)
             .child(self.chat.clone());
-        let inspector = resizable_panel()
-            .size(px(layout.inspector_width))
-            .size_range(INSPECTOR_WIDTH_RANGE)
-            .fixed()
-            .visible(!layout.inspector_collapsed)
-            .child(self.inspector.clone());
         let panes = h_resizable("main-panes")
             .with_state(&self.panes)
             .child(sidebar)
-            .child(chat)
-            .child(inspector);
+            .child(chat);
         panes.into_any_element()
     }
 }
@@ -1093,9 +1025,6 @@ impl Render for AppView {
             .on_action(cx.listener(|view, _: &FocusComposer, window, cx| {
                 view.focus_pane(Pane::Composer, window, cx);
             }))
-            .on_action(cx.listener(|view, _: &FocusInspector, window, cx| {
-                view.focus_pane(Pane::Inspector, window, cx);
-            }))
             .on_action(cx.listener(|view, _: &Escape, _, cx| {
                 if view.chat.read(cx).is_generating() {
                     view.chat.update(cx, |chat, cx| chat.stop_generation(cx));
@@ -1105,7 +1034,6 @@ impl Render for AppView {
             }))
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|view, _: &ToggleSidebar, _, cx| view.toggle_sidebar(cx)))
-            .on_action(cx.listener(|view, _: &ToggleInspector, _, cx| view.toggle_inspector(cx)))
             .on_action(cx.listener(|view, _: &OpenSettings, window, cx| {
                 view.open_settings(Section::General, ReturnFocus::Gear, window, cx);
             }))

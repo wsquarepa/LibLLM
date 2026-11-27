@@ -4,8 +4,8 @@ use gpui::{App, KeyBinding, NoAction, actions};
 use gpui_component::input::Escape;
 
 use crate::app_view::{
-    OPEN_PALETTE_KEYS, OPEN_SETTINGS_KEYS, OpenPalette, OpenSettings, TOGGLE_INSPECTOR_KEYS,
-    TOGGLE_SIDEBAR_KEYS, ToggleInspector, ToggleSidebar,
+    OPEN_PALETTE_KEYS, OPEN_SETTINGS_KEYS, OpenPalette, OpenSettings, TOGGLE_SIDEBAR_KEYS,
+    ToggleSidebar,
 };
 use crate::library::{
     CloseDetail, CursorDown, CursorLeft, CursorRight, CursorUp, FocusFilter, OpenCard,
@@ -30,11 +30,11 @@ const FILTER_KEYS: &str = if cfg!(target_os = "macos") {
     "ctrl-f"
 };
 
-/// Sidebar, messages, composer and inspector focus shortcuts, in that order.
-pub const PANE_FOCUS_KEYS: [&str; 4] = if cfg!(target_os = "macos") {
-    ["cmd-1", "cmd-2", "cmd-3", "cmd-4"]
+/// Sidebar, messages and composer focus shortcuts, in that order.
+pub const PANE_FOCUS_KEYS: [&str; 3] = if cfg!(target_os = "macos") {
+    ["cmd-1", "cmd-2", "cmd-3"]
 } else {
-    ["ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4"]
+    ["ctrl-1", "ctrl-2", "ctrl-3"]
 };
 
 actions!(
@@ -43,7 +43,6 @@ actions!(
         FocusSidebar,
         FocusMessages,
         FocusComposer,
-        FocusInspector,
         PreviousItem,
         NextItem,
         ActivateItem,
@@ -57,9 +56,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(PANE_FOCUS_KEYS[0], FocusSidebar, Some(APP_CONTEXT)),
         KeyBinding::new(PANE_FOCUS_KEYS[1], FocusMessages, Some(APP_CONTEXT)),
         KeyBinding::new(PANE_FOCUS_KEYS[2], FocusComposer, Some(APP_CONTEXT)),
-        KeyBinding::new(PANE_FOCUS_KEYS[3], FocusInspector, Some(APP_CONTEXT)),
         KeyBinding::new(TOGGLE_SIDEBAR_KEYS, ToggleSidebar, Some(APP_CONTEXT)),
-        KeyBinding::new(TOGGLE_INSPECTOR_KEYS, ToggleInspector, Some(APP_CONTEXT)),
         KeyBinding::new(OPEN_SETTINGS_KEYS, OpenSettings, Some(APP_CONTEXT)),
         KeyBinding::new(OPEN_PALETTE_KEYS, OpenPalette, Some(APP_CONTEXT)),
         KeyBinding::new("escape", Escape, Some(APP_CONTEXT)),
@@ -97,7 +94,6 @@ pub(crate) enum Pane {
     Sidebar,
     Messages,
     Composer,
-    Inspector,
 }
 
 #[derive(Clone, Copy)]

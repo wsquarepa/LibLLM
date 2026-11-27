@@ -1,4 +1,4 @@
-//! Effective connection settings and the inspector’s sampling settings, with their sources.
+//! Effective connection settings, with their sources.
 //!
 //! A setting's value can come from `config.toml`, from an environment variable or from a
 //! command-line flag, in that order of increasing precedence. [`effective_settings`] resolves
@@ -8,29 +8,18 @@
 
 use adamantine_config::ConfigError;
 use adamantine_core::config::{Auth, AuthKind, AuthOverrides, CliOverrides, Config, resolve_auth};
-use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingOverrides, SamplingParams};
 use adamantine_protocol::client::validate_header_name;
-use adamantine_storage::DbError;
-use adamantine_storage::db::Database;
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::config::EffectiveConnectionConfig;
 use crate::presets::PresetKind;
-use crate::sampling_presets;
 
 pub const API_URL_ENV: &str = "ADAMANTINE_API_URL";
 pub const AUTH_BASIC_PASSWORD_ENV: &str = "ADAMANTINE_AUTH_BASIC_PASSWORD";
 pub const AUTH_BEARER_TOKEN_ENV: &str = "ADAMANTINE_AUTH_BEARER_TOKEN";
 pub const AUTH_HEADER_VALUE_ENV: &str = "ADAMANTINE_AUTH_HEADER_VALUE";
 pub const AUTH_QUERY_VALUE_ENV: &str = "ADAMANTINE_AUTH_QUERY_VALUE";
-
-const TEMPERATURE_RANGE: (f64, f64) = (0.0, 2.0);
-const TOP_K_RANGE: (i64, i64) = (1, 100);
-const PROBABILITY_RANGE: (f64, f64) = (0.0, 1.0);
-const REPEAT_LAST_N_RANGE: (i64, i64) = (-1, 32767);
-const REPEAT_PENALTY_RANGE: (f64, f64) = (0.0, 2.0);
-const MAX_TOKENS_RANGE: (i64, i64) = (-1, 32767);
 
 /// The environment variables that shadow settings, read once so the caller decides where they
 /// come from (the process, or a test's own values).
@@ -64,7 +53,6 @@ impl Environment {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     File,
-    Preset,
     Environment(&'static str),
     CommandLine(&'static str),
 }
@@ -73,7 +61,7 @@ impl Source {
     /// Why the value cannot be edited, or `None` when it is editable.
     pub fn describe(&self) -> Option<String> {
         match self {
-            Source::File | Source::Preset => None,
+            Source::File => None,
             Source::Environment(name) | Source::CommandLine(name) => Some(format!("Set by {name}")),
         }
     }
@@ -99,17 +87,6 @@ pub struct AuthSettings {
     pub header_value: Sourced<String>,
     pub query_name: Sourced<String>,
     pub query_value: Sourced<String>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct SamplingSettings {
-    pub temperature: Sourced<f64>,
-    pub top_k: Sourced<i64>,
-    pub top_p: Sourced<f64>,
-    pub min_p: Sourced<f64>,
-    pub repeat_last_n: Sourced<i64>,
-    pub repeat_penalty: Sourced<f64>,
-    pub max_tokens: Sourced<i64>,
 }
 
 /// Every connection setting the app sends requests with, and where it came from.
@@ -268,50 +245,6 @@ fn auth_settings(
     }
 }
 
-/// Loads the built-in Default preset for the inspector. Returns a database error if Default
-/// cannot be read.
-pub fn load_default_sampling(
-    db: &Database,
-    flags: &SamplingOverrides,
-) -> Result<SamplingSettings, DbError> {
-    Ok(sampling_settings(
-        sampling_presets::get(db, DEFAULT_SAMPLING_PRESET_ID)?.params,
-        flags,
-    ))
-}
-
-fn sampling_settings(saved: SamplingParams, flags: &SamplingOverrides) -> SamplingSettings {
-    let params = saved.with_overrides(flags);
-    let source = |overridden, flag| {
-        if overridden {
-            Source::CommandLine(flag)
-        } else {
-            Source::Preset
-        }
-    };
-    SamplingSettings {
-        temperature: sourced(
-            params.temperature,
-            source(flags.temperature.is_some(), "--temperature"),
-        ),
-        top_k: sourced(params.top_k, source(flags.top_k.is_some(), "--top-k")),
-        top_p: sourced(params.top_p, source(flags.top_p.is_some(), "--top-p")),
-        min_p: sourced(params.min_p, source(flags.min_p.is_some(), "--min-p")),
-        repeat_last_n: sourced(
-            params.repeat_last_n,
-            source(flags.repeat_last_n.is_some(), "--repeat-last-n"),
-        ),
-        repeat_penalty: sourced(
-            params.repeat_penalty,
-            source(flags.repeat_penalty.is_some(), "--repeat-penalty"),
-        ),
-        max_tokens: sourced(
-            params.max_tokens,
-            source(flags.max_tokens.is_some(), "--max-tokens"),
-        ),
-    }
-}
-
 /// Resolves the settings from the loaded `file` config, the `env` and the command line.
 /// `cli` is treated as flag values; a caller with no flags (the desktop app) passes the default.
 pub fn effective_settings(
@@ -399,93 +332,6 @@ impl SettingChange {
     }
 }
 
-/// An edit to a sampling parameter in the inspector.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum SamplingChange {
-    Temperature(f64),
-    TopK(i64),
-    TopP(f64),
-    MinP(f64),
-    RepeatLastN(i64),
-    RepeatPenalty(f64),
-    MaxTokens(i64),
-}
-
-impl SamplingChange {
-    fn field(self) -> &'static str {
-        match self {
-            Self::Temperature(_) => "sampling.temperature",
-            Self::TopK(_) => "sampling.top_k",
-            Self::TopP(_) => "sampling.top_p",
-            Self::MinP(_) => "sampling.min_p",
-            Self::RepeatLastN(_) => "sampling.repeat_last_n",
-            Self::RepeatPenalty(_) => "sampling.repeat_penalty",
-            Self::MaxTokens(_) => "sampling.max_tokens",
-        }
-    }
-
-    fn current_source(self, settings: &SamplingSettings) -> Source {
-        match self {
-            Self::Temperature(_) => settings.temperature.source,
-            Self::TopK(_) => settings.top_k.source,
-            Self::TopP(_) => settings.top_p.source,
-            Self::MinP(_) => settings.min_p.source,
-            Self::RepeatLastN(_) => settings.repeat_last_n.source,
-            Self::RepeatPenalty(_) => settings.repeat_penalty.source,
-            Self::MaxTokens(_) => settings.max_tokens.source,
-        }
-    }
-
-    fn apply(self, mut params: SamplingParams) -> Result<SamplingParams, SettingsWriteError> {
-        let field = self.field();
-        match self {
-            Self::Temperature(v) => {
-                params.temperature = check_range(field, v, TEMPERATURE_RANGE)?;
-            }
-            Self::TopK(v) => params.top_k = check_range(field, v, TOP_K_RANGE)?,
-            Self::TopP(v) => {
-                params.top_p = check_range(field, v, PROBABILITY_RANGE)?;
-            }
-            Self::MinP(v) => {
-                params.min_p = check_range(field, v, PROBABILITY_RANGE)?;
-            }
-            Self::RepeatLastN(v) => {
-                params.repeat_last_n = check_range(field, v, REPEAT_LAST_N_RANGE)?;
-            }
-            Self::RepeatPenalty(v) => {
-                params.repeat_penalty = check_range(field, v, REPEAT_PENALTY_RANGE)?;
-            }
-            Self::MaxTokens(v) => {
-                params.max_tokens = check_range(field, v, MAX_TOKENS_RANGE)?;
-            }
-        }
-        Ok(params)
-    }
-}
-
-/// Changes one parameter of Default without persisting any per-run overrides. Returns an error
-/// if the parameter is overridden, is out of range, or the database cannot be read or updated.
-pub fn write_default_sampling(
-    db: &Database,
-    flags: &SamplingOverrides,
-    change: SamplingChange,
-) -> Result<(), SettingsWriteError> {
-    let saved = sampling_presets::get(db, DEFAULT_SAMPLING_PRESET_ID)?.params;
-    let origin = change.current_source(&sampling_settings(saved.clone(), flags));
-    if origin != Source::Preset {
-        return Err(SettingsWriteError::Overridden {
-            field: change.field(),
-            origin,
-        });
-    }
-    let updated = change.apply(saved)?;
-    Ok(sampling_presets::update(
-        db,
-        DEFAULT_SAMPLING_PRESET_ID,
-        &updated,
-    )?)
-}
-
 #[derive(Debug, Error)]
 pub enum SettingsWriteError {
     #[error("{field} is not editable here: {}", .origin.describe().unwrap_or_default())]
@@ -501,24 +347,6 @@ pub enum SettingsWriteError {
     Invalid { field: &'static str, reason: String },
     #[error(transparent)]
     Config(#[from] ConfigError),
-    #[error(transparent)]
-    Storage(#[from] DbError),
-}
-
-fn check_range<T: PartialOrd + std::fmt::Display + Copy>(
-    field: &'static str,
-    value: T,
-    (min, max): (T, T),
-) -> Result<T, SettingsWriteError> {
-    // NaN fails both comparisons, so it is refused too.
-    if value >= min && value <= max {
-        Ok(value)
-    } else {
-        Err(SettingsWriteError::Invalid {
-            field,
-            reason: format!("{value} is outside {min} to {max}"),
-        })
-    }
 }
 
 fn checked_api_url(raw: &str) -> Result<Option<String>, SettingsWriteError> {
@@ -624,7 +452,6 @@ pub fn write_settings(
 #[cfg(test)]
 mod tests {
     use adamantine_core::config::{Auth, AuthKind, CliOverrides, Config};
-    use adamantine_core::sampling::SamplingOverrides;
     use uuid::Uuid;
 
     use super::*;
@@ -891,36 +718,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sampling_value_forced_by_a_flag_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("data.db"), None).unwrap();
-        let flags = SamplingOverrides {
-            top_p: Some(0.5),
-            ..SamplingOverrides::default()
-        };
-
-        let settings = load_default_sampling(&db, &flags).unwrap();
-        assert_eq!(settings.top_p.value, 0.5);
-        assert_eq!(settings.top_p.source, Source::CommandLine("--top-p"));
-        assert_eq!(settings.top_k.source, Source::Preset);
-
-        let error = write_default_sampling(&db, &flags, SamplingChange::TopP(0.9)).unwrap_err();
-        assert!(matches!(
-            error,
-            SettingsWriteError::Overridden {
-                field: "sampling.top_p",
-                origin: Source::CommandLine("--top-p")
-            }
-        ));
-        write_default_sampling(&db, &flags, SamplingChange::TopK(30)).unwrap();
-        let saved = sampling_presets::get(&db, DEFAULT_SAMPLING_PRESET_ID)
-            .unwrap()
-            .params;
-        assert_eq!(saved.top_p, 0.95);
-        assert_eq!(saved.top_k, 30);
-    }
-
-    #[test]
     fn invalid_values_are_refused_with_the_field_named() {
         let _dir = isolated_data_dir();
         let write = |change| {
@@ -931,28 +728,6 @@ mod tests {
 
         assert!(write(SettingChange::ApiUrl("localhost:5001".to_owned())).contains("api_url"));
         assert!(!adamantine_config::config_path().exists());
-    }
-
-    #[test]
-    fn invalid_sampling_values_are_refused_with_the_field_named() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("data.db"), None).unwrap();
-        for (change, field) in [
-            (SamplingChange::Temperature(5.0), "sampling.temperature"),
-            (SamplingChange::TopP(f64::NAN), "sampling.top_p"),
-            (SamplingChange::TopK(0), "sampling.top_k"),
-        ] {
-            assert!(matches!(
-                write_default_sampling(&db, &SamplingOverrides::default(), change),
-                Err(SettingsWriteError::Invalid { field: invalid, .. }) if invalid == field,
-            ));
-        }
-        assert_eq!(
-            sampling_presets::get(&db, DEFAULT_SAMPLING_PRESET_ID)
-                .unwrap()
-                .params,
-            SamplingParams::default(),
-        );
     }
 
     #[test]

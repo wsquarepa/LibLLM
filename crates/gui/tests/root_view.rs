@@ -37,9 +37,8 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
     AppView, BackendState, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
     ForgetThisDevice, ModelStatus, OPEN_PALETTE_KEYS, OPEN_SETTINGS_KEYS,
-    REMEMBERED_DEVICE_SETTINGS_SELECTOR, Screen, TOGGLE_INSPECTOR_KEYS, TOGGLE_SIDEBAR_KEYS,
-    ToggleInspector, ToggleSidebar, UpdateStatus, observe_feedback_text, set_askpass_program,
-    set_credential_store,
+    REMEMBERED_DEVICE_SETTINGS_SELECTOR, Screen, TOGGLE_SIDEBAR_KEYS, ToggleSidebar, UpdateStatus,
+    observe_feedback_text, set_askpass_program, set_credential_store,
 };
 use adamantine_gui::chat_view::{
     CHAT_ERROR_SELECTOR, COMMAND_NOTE_SELECTOR, COMPOSER_SELECTOR, ChatView,
@@ -56,7 +55,6 @@ use adamantine_gui::composer_chips::{
     PERSONA_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, character_option_selector,
     chip_chevron_selector, persona_option_selector, sampling_option_selector,
 };
-use adamantine_gui::inspector::SamplingField;
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::library::{
@@ -67,7 +65,7 @@ use adamantine_gui::library::{
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR, Kind, LIBRARY_SELECTOR, Library,
     PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR, card_selector, rail_selector,
 };
-use adamantine_gui::panes::{CHAT_SELECTOR, INSPECTOR_SELECTOR, SIDEBAR_SELECTOR};
+use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::passkey_dialog::{
     CANCEL_PASSKEY_SELECTOR, CHANGE_PASSKEY_SELECTOR, PASSKEY_DIALOG_ERROR_SELECTOR,
     PASSKEY_DIALOG_SELECTOR,
@@ -91,7 +89,10 @@ use adamantine_gui::sidebar::{
     SETTINGS_BUTTON_SELECTOR, UPDATE_BUTTON_SELECTOR, UPDATE_POPOVER_SELECTOR,
     new_chat_character_selector, portrait_selector, row_selector,
 };
-use adamantine_gui::startup::{APP_ID, WINDOW_TITLE, init, open_main_window, window_options};
+use adamantine_gui::startup::{
+    APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_TITLE, init, open_main_window,
+    window_options,
+};
 use adamantine_protocol::client::ApiClient;
 use gpui::{
     Bounds, Entity, Focusable as _, Global, Modifiers, MouseButton, Pixels, ScrollDelta,
@@ -108,7 +109,7 @@ use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
 use uuid::Uuid;
-use wiremock::matchers::{body_partial_json, header, method, path};
+use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 use zeroize::Zeroizing;
 
@@ -401,18 +402,17 @@ fn advance_feedback_clock(visual: &VisualTestContext, duration: Duration) {
 }
 
 #[gpui::test]
-async fn the_three_panes_render_left_to_right(cx: &mut TestAppContext) {
+async fn the_sidebar_and_chat_fill_the_window_left_to_right(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_window, _view, mut visual) = open_visual_app(cx, Config::default());
 
     let sidebar = rendered(&mut visual, SIDEBAR_SELECTOR).expect("the sidebar renders");
     let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
-    let inspector = rendered(&mut visual, INSPECTOR_SELECTOR).expect("the inspector renders");
+    let window = visual.update(|window, _| window.viewport_size());
 
-    assert!(sidebar.origin.x < chat.origin.x && chat.origin.x < inspector.origin.x);
+    assert!(sidebar.origin.x < chat.origin.x);
     assert_eq!(sidebar.size.width, px(260.));
-    assert_eq!(inspector.size.width, px(320.));
-    assert!(chat.size.width > px(0.));
+    assert_eq!(chat.right(), window.width);
 }
 
 #[gpui::test]
@@ -426,12 +426,9 @@ async fn collapsing_the_sidebar_hides_it_and_is_saved(cx: &mut TestAppContext) {
 
     assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
     assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
-    assert!(rendered(&mut visual, INSPECTOR_SELECTOR).is_some());
     let chat_after = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
     assert!(chat_after.size.width > chat_before.size.width);
-    let saved = saved_config().window;
-    assert!(saved.sidebar_collapsed);
-    assert!(!saved.inspector_collapsed);
+    assert!(saved_config().window.sidebar_collapsed);
 
     visual.dispatch_action(ToggleSidebar);
     visual.run_until_parked();
@@ -442,46 +439,24 @@ async fn collapsing_the_sidebar_hides_it_and_is_saved(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn collapsing_the_inspector_hides_it_and_is_saved(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (_window, view, mut visual) = open_visual_app(cx, Config::default());
-
-    visual.dispatch_action(ToggleInspector);
-    visual.run_until_parked();
-
-    assert!(view.read_with(&visual, |view, _| view.inspector_collapsed()));
-    assert_eq!(rendered(&mut visual, INSPECTOR_SELECTOR), None);
-    assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
-    let saved = saved_config().window;
-    assert!(saved.inspector_collapsed);
-    assert!(!saved.sidebar_collapsed);
-}
-
-#[gpui::test]
-async fn pane_toggles_are_bound_to_keys(cx: &mut TestAppContext) {
+async fn the_sidebar_toggle_is_bound_to_a_key(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (window, view) = open_app(cx, Config::default());
 
     cx.simulate_keystrokes(window.into(), TOGGLE_SIDEBAR_KEYS);
     assert!(view.read_with(cx, |view, _| view.sidebar_collapsed()));
-
-    cx.simulate_keystrokes(window.into(), TOGGLE_INSPECTOR_KEYS);
-    assert!(view.read_with(cx, |view, _| view.inspector_collapsed()));
 }
 
 #[gpui::test]
-async fn saved_collapsed_panes_are_restored_on_launch(cx: &mut TestAppContext) {
+async fn a_saved_collapsed_sidebar_is_restored_on_launch(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let mut config = Config::default();
     config.window.sidebar_collapsed = true;
-    config.window.inspector_collapsed = true;
 
     let (_window, view, mut visual) = open_visual_app(cx, config);
 
     assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
-    assert!(view.read_with(&visual, |view, _| view.inspector_collapsed()));
     assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
-    assert_eq!(rendered(&mut visual, INSPECTOR_SELECTOR), None);
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
 }
 
@@ -2641,83 +2616,6 @@ async fn the_theme_mode_chosen_in_settings_applies_live_and_is_saved(cx: &mut Te
     );
 }
 
-#[gpui::test]
-async fn a_sampling_edit_in_the_inspector_is_saved_and_used_by_the_next_request(
-    cx: &mut TestAppContext,
-) {
-    let runtime = Runtime::new().expect("test runtime starts");
-    let server = start_mock_backend(&runtime);
-    runtime.block_on(
-        Mock::given(method("POST"))
-            .and(path("/v1/completions"))
-            .and(body_partial_json(
-                json!({ "temperature": 0.3, "max_tokens": 128 }),
-            ))
-            .respond_with(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"])))
-            .mount(&server),
-    );
-    cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let (startup, ids) = seeded_startup(&[("Alpha", 1)]);
-    adamantine_config::save(&Config {
-        api_url: Some(mock_backend_url(&server)),
-        ..Config::default()
-    })
-    .expect("config is saved");
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-    assert_eq!(open_id(&view, &visual), Some(ids[0].clone()));
-
-    type_into(&mut visual, SamplingField::Temperature.selector(), "0.3");
-    type_into(&mut visual, SamplingField::MaxTokens.selector(), "128");
-
-    let saved = view.read_with(&visual, |view, _| {
-        sampling_presets::get(
-            view.database().expect("database is open"),
-            DEFAULT_SAMPLING_PRESET_ID,
-        )
-        .expect("Default exists")
-        .params
-    });
-    assert_eq!(saved.temperature, 0.3);
-    assert_eq!(saved.max_tokens, 128);
-    assert!(saved_config().sampling.is_empty());
-    send_message(&view, &mut visual, "hi");
-    assert_eq!(
-        shown_texts(&view, &visual).last().map(String::as_str),
-        Some("ok")
-    );
-}
-
-#[gpui::test]
-async fn an_unreadable_sampling_value_is_refused_and_the_old_one_kept(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-
-    type_into(&mut visual, SamplingField::TopP.selector(), "lots");
-
-    let editor = view.read_with(&visual, |view, cx| {
-        view.inspector().read(cx).sampling().clone()
-    });
-    let error = editor
-        .read_with(&visual, |editor, _| editor.error().map(str::to_owned))
-        .expect("the refusal is shown");
-    assert!(error.contains("top_p"), "{error}");
-    assert_eq!(
-        editor.read_with(&visual, |editor, cx| editor.value(SamplingField::TopP, cx)),
-        "0.95"
-    );
-    let saved = view.read_with(&visual, |view, _| {
-        sampling_presets::get(
-            view.database().expect("database is open"),
-            DEFAULT_SAMPLING_PRESET_ID,
-        )
-        .expect("Default exists")
-        .params
-    });
-    assert_eq!(saved.top_p, 0.95);
-    assert!(saved_config().sampling.is_empty());
-}
-
 fn open_with_saved_auth(
     cx: &mut TestAppContext,
     auth: Auth,
@@ -4803,11 +4701,15 @@ async fn the_chips_sit_under_the_composer_and_list_the_stored_characters(cx: &mu
         "No character"
     );
     let composer = rendered(&mut visual, COMPOSER_SELECTOR).expect("the composer renders");
-    let inspector = rendered(&mut visual, INSPECTOR_SELECTOR).expect("the inspector renders");
-    for selector in [CHARACTER_CHIP_SELECTOR, PERSONA_CHIP_SELECTOR] {
+    let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
+    for selector in [
+        CHARACTER_CHIP_SELECTOR,
+        PERSONA_CHIP_SELECTOR,
+        SAMPLING_CHIP_SELECTOR,
+    ] {
         let chip = rendered(&mut visual, selector).expect("the chip renders");
         assert!(chip.top() >= composer.bottom(), "{selector} {chip:?}");
-        assert!(chip.right() <= inspector.left(), "{selector} {chip:?}");
+        assert!(chip.right() <= chat.right(), "{selector} {chip:?}");
     }
     assert!(chevron_rendered(&mut visual, ChipKind::Character, false));
 
@@ -7686,7 +7588,6 @@ async fn pane_shortcuts_move_focus_and_expand_collapsed_panes(cx: &mut TestAppCo
     let _data_dir = isolated_data_dir();
     let mut config = Config::default();
     config.window.sidebar_collapsed = true;
-    config.window.inspector_collapsed = true;
     let (view, mut visual) = open_visual_app_with_config(cx, config, plaintext_startup());
     for (index, key) in PANE_FOCUS_KEYS.into_iter().enumerate() {
         let before = visual.update(|window, cx| window.focused(cx));
@@ -7700,7 +7601,6 @@ async fn pane_shortcuts_move_focus_and_expand_collapsed_panes(cx: &mut TestAppCo
                 0 => view.sidebar().read(cx).focus_handle(cx),
                 1 => view.chat().read(cx).focus_handle(cx),
                 2 => view.chat().read(cx).composer_focus(cx),
-                3 => view.inspector().read(cx).focus_handle(cx),
                 _ => unreachable!(),
             };
             assert!(
@@ -7710,9 +7610,7 @@ async fn pane_shortcuts_move_focus_and_expand_collapsed_panes(cx: &mut TestAppCo
         });
     }
     assert!(!view.read_with(&visual, |view, _| view.sidebar_collapsed()));
-    assert!(!view.read_with(&visual, |view, _| view.inspector_collapsed()));
     assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
-    assert!(rendered(&mut visual, INSPECTOR_SELECTOR).is_some());
 }
 
 #[gpui::test]
@@ -7785,7 +7683,7 @@ async fn keyboard_only_unlock_create_send_stop_retry_and_switch_branches(cx: &mu
     assert!(rendered(&mut visual, STOP_SELECTOR).is_some());
     assert_eq!(shown_texts(&view, &visual), ["Tell a story"]);
 
-    visual.simulate_keystrokes(PANE_FOCUS_KEYS[3]);
+    visual.simulate_keystrokes(PANE_FOCUS_KEYS[0]);
     visual.simulate_keystrokes("escape");
     wait_for_idle_chat(&view, &mut visual);
     assert_eq!(
@@ -8795,4 +8693,40 @@ async fn the_sampling_chip_shows_each_sessions_own_preset(cx: &mut TestAppContex
     assert_eq!(chip_label(&view, &visual, ChipKind::Sampling), "Default");
     click_row(&mut visual, &first);
     assert_eq!(chip_label(&view, &visual, ChipKind::Sampling), "Creative");
+}
+
+#[gpui::test]
+async fn the_composer_controls_stay_inside_the_chat_at_the_minimum_window_width(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    store_preset(
+        &stored_database(),
+        "A sampling preset with a very long name",
+        1.3,
+    );
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    pick(
+        &mut visual,
+        CHARACTER_CHIP_SELECTOR,
+        character_option_selector(Some("ada-lovelace")),
+    );
+
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+
+    let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
+    for selector in [
+        CHARACTER_CHIP_SELECTOR,
+        PERSONA_CHIP_SELECTOR,
+        SAMPLING_CHIP_SELECTOR,
+        SEND_SELECTOR,
+    ] {
+        let control = rendered(&mut visual, selector).expect("the control renders");
+        assert!(
+            control.left() >= chat.left() && control.right() <= chat.right(),
+            "{selector} {control:?} leaves the chat {chat:?}"
+        );
+    }
 }

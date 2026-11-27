@@ -246,6 +246,7 @@ fn rewind_to_schema_v12(db_path: &std::path::Path, key: Option<&DerivedKey>) {
              ALTER TABLE characters DROP COLUMN picture_png;
              ALTER TABLE characters DROP COLUMN picture_key;
              ALTER TABLE personas DROP COLUMN picture_png;
+             ALTER TABLE personas DROP COLUMN picture_key;
              INSERT INTO sessions (id, created_at, updated_at) VALUES ('legacy', 'now', 'now');",
         )
         .unwrap();

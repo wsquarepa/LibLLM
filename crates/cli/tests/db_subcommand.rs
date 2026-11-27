@@ -72,7 +72,8 @@ fn rewind_to_schema_v11(db_path: &std::path::Path) {
              ALTER TABLE characters DROP COLUMN creator_notes; \
              ALTER TABLE characters DROP COLUMN picture_png; \
              ALTER TABLE characters DROP COLUMN picture_key; \
-             ALTER TABLE personas DROP COLUMN picture_png;",
+             ALTER TABLE personas DROP COLUMN picture_png; \
+             ALTER TABLE personas DROP COLUMN picture_key;",
         )
         .expect("schema is rewound to v11");
 }

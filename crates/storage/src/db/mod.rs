@@ -60,6 +60,11 @@ pub fn suppress_sqlcipher_log() {
     });
 }
 
+/// The content key stored beside a picture, which changes whenever its bytes do.
+fn picture_key(png: &[u8]) -> String {
+    blake3::hash(png).to_hex().to_string()
+}
+
 fn query_slug_name_pairs(
     conn: &Connection,
     sql: &str,
@@ -476,7 +481,17 @@ impl Database {
 
     /// Loads a persona's optional PNG bytes. Returns an error for an unknown slug or read failure.
     pub fn load_persona_picture(&self, slug: &str) -> Result<Option<Vec<u8>>> {
-        personas::load_picture(&self.conn, slug)
+        personas::load_picture(&self.conn, slug, None)
+    }
+
+    /// Returns the stored content key for a persona's picture, if present.
+    pub fn load_persona_picture_key(&self, slug: &str) -> Result<Option<String>> {
+        personas::load_picture_key(&self.conn, slug)
+    }
+
+    /// Loads PNG bytes only if the picture still matches the supplied content key.
+    pub fn load_persona_picture_for_key(&self, slug: &str, key: &str) -> Result<Option<Vec<u8>>> {
+        personas::load_picture(&self.conn, slug, Some(key))
     }
 
     /// Stores validated PNG bytes. Returns an error for an unknown slug or write failure.

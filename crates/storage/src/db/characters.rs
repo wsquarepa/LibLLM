@@ -2,6 +2,7 @@
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+use super::picture_key;
 use crate::error::{DbError, Result};
 use adamantine_core::character::CharacterCard;
 use adamantine_core::session::now_iso8601;
@@ -185,10 +186,6 @@ pub fn list_characters(conn: &Connection) -> Result<Vec<(String, String)>> {
         tracing::debug!(count = entries.len(), "db.character.list");
         Ok(entries)
     })
-}
-
-fn picture_key(png: &[u8]) -> String {
-    blake3::hash(png).to_hex().to_string()
 }
 
 pub fn load_picture_key(conn: &Connection, slug: &str) -> Result<Option<String>> {

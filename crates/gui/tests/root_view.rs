@@ -4148,6 +4148,36 @@ async fn the_chips_have_the_stored_pictures_of_characters_and_personas(cx: &mut 
 }
 
 #[gpui::test]
+async fn an_unchanged_persona_picture_is_not_read_again(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let picture = include_bytes!("../../cli/tests/fixtures/ada-card.png");
+    view.read_with(&visual, |view, _| {
+        let db = view.database().expect("the database is open");
+        adamantine_app::characters::set_persona_picture(db, "charles", picture)
+            .expect("the persona picture is stored");
+    });
+    let shown = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        chips_value(view, visual, |chips| {
+            chips.picture(ChipKind::Persona, "charles").cloned()
+        })
+        .expect("the chips have the persona picture")
+    };
+    click(&mut visual, NEW_CHAT_SELECTOR);
+    let first = shown(&view, &visual);
+    // Bytes that change under the same content key show up only if they are read again.
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute("UPDATE personas SET picture_png = x'00'", [])
+        .expect("the bytes are replaced");
+
+    click(&mut visual, NEW_CHAT_SELECTOR);
+
+    assert!(Arc::ptr_eq(&first, &shown(&view, &visual)));
+}
+
+#[gpui::test]
 async fn the_chips_follow_the_composer_in_tab_order_and_choose_by_keyboard(
     cx: &mut TestAppContext,
 ) {

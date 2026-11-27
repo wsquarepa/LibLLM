@@ -11,6 +11,7 @@ mod unlock;
 mod updates;
 mod window_geometry;
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
@@ -32,7 +33,7 @@ use adamantine_core::session::NodeId;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::tokenizer::TokenCounter;
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable as _, IntoElement, Pixels, Render,
+    AnyElement, Context, Entity, FocusHandle, Focusable as _, Image, IntoElement, Pixels, Render,
     Subscription, Task, Window, actions, div, prelude::*, px,
 };
 use gpui_component::command::CommandState;
@@ -145,6 +146,29 @@ fn load_open_session(
         names,
         role_problem: names_error,
     })
+}
+
+/// The pictures of the choices with these slugs, reading a picture's bytes only when its content
+/// key has no live image. A picture that cannot be read is logged and left out.
+fn pictures_by_slug<'a>(
+    portraits: &mut PortraitCache,
+    slugs: impl Iterator<Item = &'a str>,
+    key_of: impl Fn(&str) -> Result<Option<String>, SessionStoreError>,
+    png_of: impl Fn(&str, &str) -> Result<Option<Vec<u8>>, SessionStoreError>,
+) -> HashMap<String, Arc<Image>> {
+    slugs
+        .filter_map(|slug| {
+            let key = match key_of(slug) {
+                Ok(key) => key?,
+                Err(error) => {
+                    tracing::warn!(slug = %slug, error = %error, "app_view.role_picture");
+                    return None;
+                }
+            };
+            let image = portraits.get_or_load(&key, || png_of(slug, &key))?;
+            Some((slug.to_owned(), image))
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -726,8 +750,8 @@ impl AppView {
         self.chat.read(cx).roles().clone()
     }
 
-    /// The pictures of the listed characters and personas. A picture that cannot be read is
-    /// logged and left out, so its choice draws a monogram.
+    /// The pictures of the listed characters and personas. A choice without one draws a
+    /// monogram.
     fn role_pictures(
         &mut self,
         cards: &[CharacterEntry],
@@ -736,40 +760,21 @@ impl AppView {
         let Some(db) = self.session.database.as_ref() else {
             return RolePictures::default();
         };
-        let mut pictures = RolePictures::default();
-        for card in cards {
-            let key = match characters::character_picture_key(db, &card.slug) {
-                Ok(Some(key)) => key,
-                Ok(None) => continue,
-                Err(error) => {
-                    tracing::warn!(slug = %card.slug, error = %error, "app_view.role_picture");
-                    continue;
-                }
-            };
-            let loaded = self.portraits.get_or_load(&key, || {
-                characters::character_picture_for_key(db, &card.slug, &key)
-            });
-            if let Some(image) = loaded {
-                pictures.characters.insert(card.slug.clone(), image);
-            }
+        let portraits = &mut self.portraits;
+        RolePictures {
+            characters: pictures_by_slug(
+                portraits,
+                cards.iter().map(|card| card.slug.as_str()),
+                |slug| characters::character_picture_key(db, slug),
+                |slug, key| characters::character_picture_for_key(db, slug, key),
+            ),
+            personas: pictures_by_slug(
+                portraits,
+                personas.iter().map(|persona| persona.slug.as_str()),
+                |slug| characters::persona_picture_key(db, slug),
+                |slug, key| characters::persona_picture_for_key(db, slug, key),
+            ),
         }
-        // Personas have no stored content key, so their bytes are read on every publish and the
-        // image is shared by their hash. A stored key, as characters have, would skip the read.
-        for persona in personas {
-            let png = match characters::persona_picture(db, &persona.slug) {
-                Ok(Some(png)) => png,
-                Ok(None) => continue,
-                Err(error) => {
-                    tracing::warn!(slug = %persona.slug, error = %error, "app_view.role_picture");
-                    continue;
-                }
-            };
-            let key = format!("persona:{}", blake3::hash(&png));
-            if let Some(image) = self.portraits.get_or_load(&key, || Ok(Some(png))) {
-                pictures.personas.insert(persona.slug.clone(), image);
-            }
-        }
-        pictures
     }
 
     /// Gives the sidebar's character menu and the composer's chips the stored characters and

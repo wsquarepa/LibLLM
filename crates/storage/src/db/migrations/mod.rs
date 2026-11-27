@@ -13,6 +13,7 @@ mod v11;
 mod v12;
 mod v13;
 mod v14;
+mod v15;
 mod v2;
 mod v3;
 mod v4;
@@ -27,7 +28,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::error::{DbError, Result};
 
-pub const CURRENT_VERSION: i64 = v14::VERSION;
+pub const CURRENT_VERSION: i64 = v15::VERSION;
 
 type Migration = fn(&Connection, &SamplingParams) -> Result<()>;
 
@@ -46,6 +47,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (12, |conn, _| v12::migrate(conn)),
     (13, |conn, _| v13::migrate(conn)),
     (v14::VERSION, v14::migrate),
+    (v15::VERSION, |conn, _| v15::migrate(conn)),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {
@@ -774,6 +776,45 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].display_name, "Aria");
         assert_eq!(listed[0].character.as_deref(), Some("aria"));
+    }
+
+    #[test]
+    fn v15_keys_stored_persona_pictures_and_keeps_the_key_ahead_of_the_bytes() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations_through(&conn, 14);
+        conn.execute_batch(
+            "INSERT INTO personas (slug, name, persona, created_at, updated_at, picture_png)
+             VALUES ('ada', 'Ada', 'curious', 'now', 'now', x'89504e47'),
+                    ('bob', 'Bob', 'wise', 'now', 'now', NULL);",
+        )
+        .unwrap();
+
+        run_migrations(&conn).unwrap();
+
+        let stored = |slug: &str| -> (Option<String>, Option<Vec<u8>>, String) {
+            conn.query_row(
+                "SELECT picture_key, picture_png, persona FROM personas WHERE slug = ?1",
+                [slug],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+        };
+        let png = vec![0x89, 0x50, 0x4e, 0x47];
+        let key = blake3::hash(&png).to_hex().to_string();
+        assert_eq!(stored("ada"), (Some(key), Some(png), "curious".to_owned()));
+        assert_eq!(stored("bob"), (None, None, "wise".to_owned()));
+        let columns: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('personas') ORDER BY cid")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            columns.iter().rev().take(2).collect::<Vec<_>>(),
+            ["picture_png", "picture_key"],
+            "{columns:?}"
+        );
     }
 
     #[test]

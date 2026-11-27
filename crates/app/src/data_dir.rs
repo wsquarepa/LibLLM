@@ -267,9 +267,17 @@ pub fn read_salt(path: &Path) -> Result<[u8; SALT_LEN], DataDirError> {
 ///
 /// Errors with [`UnlockError::WrongPasskey`] when the keys do not decrypt the database.
 pub fn unlock_with_keys(path: &Path, keys: KeySet) -> Result<(Database, KeySet), UnlockError> {
+    open_with_keys(path, keys).map(|(opened, keys)| (opened.database, keys))
+}
+
+/// [`unlock_with_keys`], also reporting what the migrations it ran could not do.
+pub(crate) fn open_with_keys(
+    path: &Path,
+    keys: KeySet,
+) -> Result<(MainDatabase, KeySet), UnlockError> {
     require_state(path, DataDirState::Encrypted)?;
     match open_database(path, Some(keys.db_key())) {
-        Ok(opened) => Ok((opened.database, keys)),
+        Ok(opened) => Ok((opened, keys)),
         Err(DataDirError::Storage { source, .. }) if is_not_a_database(&source) => {
             Err(UnlockError::WrongPasskey)
         }

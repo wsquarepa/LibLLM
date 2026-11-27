@@ -15,6 +15,8 @@ use adamantine_core::crypto;
 use anyhow::{Context, Result};
 use zeroize::Zeroizing;
 
+use crate::data_dir::warn_rejected_presets;
+
 static ASKPASS_PROGRAM: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 /// Which passkey is wanted, which decides the prompt text.
@@ -99,8 +101,11 @@ fn remembered_keys(store: &dyn CredentialStore, data_dir: &Path) -> Option<KeySe
             return None;
         }
     }
-    match remembered_device::unlock(store, data_dir) {
-        Ok((_database, keys)) => Some(keys),
+    match remembered_device::open(store, data_dir) {
+        Ok((opened, keys)) => {
+            warn_rejected_presets(&opened.rejected_presets);
+            Some(keys)
+        }
         Err(error) => {
             eprintln!("Warning: {error}");
             None

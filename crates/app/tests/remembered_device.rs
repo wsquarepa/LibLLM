@@ -13,7 +13,7 @@ use adamantine_app::data_dir::{read_salt, set_up_passkey};
 use adamantine_app::passkey_sources::{AutomaticUnlockError, key_sources, unlock_automatically};
 use adamantine_app::remembered_device::{
     CredentialStore, CredentialStoreError, InMemoryCredentialStore, RememberedDeviceError, account,
-    forget, recall, remember, set_enabled, unlock,
+    forget, open, recall, remember, set_enabled, unlock,
 };
 use adamantine_app::unlock::KeySet;
 use sha2::{Digest, Sha256};
@@ -70,6 +70,28 @@ fn a_remembered_entry_unlocks_the_directory_without_a_passkey() {
         keys.to_bytes().as_slice(),
         directory.keys.to_bytes().as_slice()
     );
+}
+
+#[test]
+fn opening_a_remembered_directory_reports_the_preset_files_it_could_not_import() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    remembered(&store, &directory);
+    // An empty database file is one that no migration has run on.
+    fs::write(directory.path().join("data.db"), b"").unwrap();
+    let broken = directory.path().join("presets/instruct/Broken.json");
+    fs::create_dir_all(broken.parent().unwrap()).unwrap();
+    fs::write(&broken, "{ not json").unwrap();
+
+    let (opened, _keys) = open(&store, directory.path()).unwrap();
+
+    let rejected: Vec<_> = opened
+        .rejected_presets
+        .iter()
+        .map(|file| &file.path)
+        .collect();
+    assert_eq!(rejected, [&broken]);
+    assert!(broken.is_file());
 }
 
 #[test]

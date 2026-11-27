@@ -31,7 +31,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::data_dir::{self, Database, UnlockError};
+use crate::data_dir::{self, Database, MainDatabase, UnlockError};
 
 /// The service name every entry is stored under.
 pub const SERVICE: &str = "dev.wsquarepa.Adamantine";
@@ -245,11 +245,19 @@ pub fn unlock(
     store: &dyn CredentialStore,
     path: &Path,
 ) -> Result<(Database, KeySet), RememberedDeviceError> {
+    open(store, path).map(|(opened, keys)| (opened.database, keys))
+}
+
+/// [`unlock`], also reporting what the migrations it ran could not do.
+pub fn open(
+    store: &dyn CredentialStore,
+    path: &Path,
+) -> Result<(MainDatabase, KeySet), RememberedDeviceError> {
     let Some(keys) = recall(store, path, &salt_of(path)?)? else {
         return Err(stale("no remembered entry found"));
     };
-    match data_dir::unlock_with_keys(path, keys) {
-        Ok(unlocked) => Ok(unlocked),
+    match data_dir::open_with_keys(path, keys) {
+        Ok(opened) => Ok(opened),
         Err(UnlockError::WrongPasskey) => {
             Err(stale("the remembered keys do not open this database"))
         }

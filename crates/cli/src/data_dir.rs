@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use adamantine_app::data_dir::{DataDirError, Database};
+use adamantine_app::data_dir::{DataDirError, Database, RejectedPresetFile};
 use adamantine_core::crypto::DerivedKey;
 
 /// Opens the database of `data_dir` as [`adamantine_app::data_dir::open_database`] does, and
@@ -12,12 +12,18 @@ pub(crate) fn open_database(
     key: Option<&DerivedKey>,
 ) -> Result<Database, DataDirError> {
     let opened = adamantine_app::data_dir::open_database(data_dir, key)?;
-    for rejected in &opened.rejected_presets {
+    warn_rejected_presets(&opened.rejected_presets);
+    Ok(opened.database)
+}
+
+/// Names on stderr each preset file that the import left on disk. Whatever opens the database
+/// first runs the import, so every such open must pass its report here.
+pub(crate) fn warn_rejected_presets(rejected_presets: &[RejectedPresetFile]) {
+    for rejected in rejected_presets {
         eprintln!(
             "Warning: preset file {} was not imported and stays on disk: {}",
             rejected.path.display(),
             rejected.reason
         );
     }
-    Ok(opened.database)
 }

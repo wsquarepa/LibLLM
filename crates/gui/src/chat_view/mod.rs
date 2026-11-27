@@ -36,7 +36,6 @@ use crate::panes::{CHAT_HEADING, CHAT_SELECTOR, pane};
 use crate::theme;
 use crate::tokio_bridge;
 
-#[path = "message_row.rs"]
 mod message_row;
 
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";

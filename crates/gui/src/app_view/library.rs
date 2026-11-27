@@ -10,7 +10,7 @@ use gpui::{Context, Entity, PathPromptOptions, Task, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
 
-use super::AppView;
+use super::{AppView, feedback};
 use crate::library::{DIALOG_WIDTH, Kind, Library, LibraryEvent, PictureRequest, PictureTarget};
 use crate::tokio_bridge;
 
@@ -110,15 +110,16 @@ impl AppView {
         });
 
         let library = cx.new(|cx| Library::new(window, cx));
-        self._library_subscription = Some(cx.subscribe(
+        self._library_subscription = Some(cx.subscribe_in(
             &library,
-            |view, library, event: &LibraryEvent, cx| match event {
+            window,
+            |view, library, event: &LibraryEvent, window, cx| match event {
                 LibraryEvent::LoadPictures(requests) => {
-                    view.load_library_pictures(&library, requests.clone(), cx)
+                    view.load_library_pictures(library, requests.clone(), cx)
                         .detach();
                 }
                 LibraryEvent::ChangePicture(target) => {
-                    view.change_picture(target.clone(), cx).detach();
+                    view.change_picture(target.clone(), window, cx).detach();
                 }
             },
         ));
@@ -228,14 +229,19 @@ impl AppView {
 
     /// Asks for a picture file with the platform's dialog, which cannot filter by type, so the
     /// application crate decides which files it accepts.
-    fn change_picture(&mut self, target: PictureTarget, cx: &mut Context<Self>) -> Task<()> {
+    fn change_picture(
+        &mut self,
+        target: PictureTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some("Change picture".into()),
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let chosen = match chosen.await {
                 Ok(chosen) => chosen.map_err(|error| error.to_string()),
                 Err(error) => Err(error.to_string()),
@@ -266,19 +272,20 @@ impl AppView {
                 },
                 Err(error) => Err(format!("The file dialog could not be opened: {error}")),
             };
-            this.update(cx, |view, cx| {
-                view.finish_picture_change(target, outcome, cx)
+            this.update_in(cx, |view, window, cx| {
+                view.finish_picture_change(target, outcome, window, cx)
             })
             .ok();
         })
     }
 
     /// Shows the outcome of a picture change: `None` when the user chose no file. A failure
-    /// whose Library has been closed is shown in the chat.
+    /// whose Library has been closed is a toast.
     fn finish_picture_change(
         &mut self,
         target: PictureTarget,
         outcome: Result<Option<StoredPicture>, String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let library = self.library.clone();
@@ -310,9 +317,9 @@ impl AppView {
                     Some(library) => library.update(cx, |library, cx| {
                         library.fail_picture_change(target, message, cx);
                     }),
-                    None => self
-                        .chat
-                        .update(cx, |chat, cx| chat.show_error(message, cx)),
+                    None => {
+                        feedback::failure("Could not change the picture", message, window, cx);
+                    }
                 }
             }
         }

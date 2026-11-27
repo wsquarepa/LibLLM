@@ -7746,6 +7746,29 @@ async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppC
 }
 
 #[gpui::test]
+async fn library_picture_failure_after_closing_is_a_toast_with_details(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let shown = capture_feedback(cx);
+    click(&mut visual, character_card(ADA_SLUG));
+    let path = data_dir.path().join("animation.gif");
+    std::fs::write(&path, b"GIF89a").expect("the file is written");
+    click(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
+
+    keys(&mut visual, "escape");
+    assert!(view.read_with(&visual, |view, _| view.library().is_none()));
+    visual.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    assert_toast_text(&shown, "Could not change the picture");
+    assert_eq!(chat_error(&view, &visual), None);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_report_text(&shown, "Could not change the picture", &["animation.gif"]);
+}
+
+#[gpui::test]
 async fn library_details_of_another_card_start_at_the_top(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let dir = adamantine_config::data_dir();

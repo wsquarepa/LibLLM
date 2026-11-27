@@ -4,7 +4,6 @@
 mod closing;
 pub(crate) mod feedback;
 mod library;
-mod palette;
 mod passkey_change;
 mod remembered_device;
 mod sampling_presets;
@@ -39,7 +38,6 @@ use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable as _, Image, IntoElement, Pixels, Render,
     Subscription, Task, Window, actions, div, prelude::*, px,
 };
-use gpui_component::command::CommandState;
 use gpui_component::input::Escape;
 use gpui_component::resizable::{
     ResizablePanelEvent, ResizableState, h_resizable, resizable_panel,
@@ -72,7 +70,12 @@ use crate::{theme, tokio_bridge};
 
 actions!(
     adamantine,
-    [ToggleSidebar, OpenSettings, OpenPalette, ForgetThisDevice]
+    [
+        ToggleSidebar,
+        OpenSettings,
+        OpenCommandDrawer,
+        ForgetThisDevice
+    ]
 );
 
 /// `KeyBinding::new` takes explicit modifiers, so the platform's primary modifier is chosen here.
@@ -88,7 +91,7 @@ pub const OPEN_SETTINGS_KEYS: &str = if cfg!(target_os = "macos") {
     "ctrl-,"
 };
 
-pub const OPEN_PALETTE_KEYS: &str = if cfg!(target_os = "macos") {
+pub const OPEN_COMMAND_DRAWER_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-k"
 } else {
     "ctrl-k"
@@ -237,7 +240,6 @@ pub struct AppView {
     token_counter: Option<TokenCounter>,
     settings_modal: Option<Entity<SettingsModal>>,
     passkey_dialog: Option<Entity<PasskeyDialog>>,
-    palette: Option<Entity<CommandState>>,
     remembered_device_problem: Option<String>,
     library: Option<Entity<Library>>,
     _library_subscription: Option<Subscription>,
@@ -346,7 +348,6 @@ impl AppView {
             token_counter: None,
             settings_modal: None,
             passkey_dialog: None,
-            palette: None,
             remembered_device_problem: None,
             library: None,
             _library_subscription: None,
@@ -470,10 +471,10 @@ impl AppView {
         self.library = None;
         self._library_subscription = None;
         self.forget_passkey_form();
-        self.palette = None;
     }
 
-    /// Runs a slash command, whether it was typed in the composer or picked from the palette.
+    /// Runs a slash command, whether it was typed in the composer or picked in the command
+    /// drawer.
     pub fn run_command(
         &mut self,
         command: &'static CommandInfo,
@@ -519,6 +520,15 @@ impl AppView {
                 self.chat.update(cx, |chat, cx| chat.show_note(note, cx));
             }
         }
+    }
+
+    /// Opens the command drawer on the composer of the main screen, unless a modal is open.
+    fn open_command_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.screen, Screen::Main) || window.has_active_dialog(cx) {
+            return;
+        }
+        self.chat
+            .update(cx, |chat, cx| chat.open_command_drawer(window, cx));
     }
 
     /// Moves the open session to the sibling of `node_id` in `direction` and shows the branch
@@ -1047,8 +1057,8 @@ impl Render for AppView {
             .on_action(cx.listener(|view, _: &OpenSettings, window, cx| {
                 view.open_settings(Section::General, ReturnFocus::Gear, window, cx);
             }))
-            .on_action(cx.listener(|view, _: &OpenPalette, window, cx| {
-                view.open_palette(window, cx);
+            .on_action(cx.listener(|view, _: &OpenCommandDrawer, window, cx| {
+                view.open_command_drawer(window, cx);
             }))
             .on_action(cx.listener(|view, _: &ForgetThisDevice, window, cx| {
                 view.forget_this_device(window, cx);

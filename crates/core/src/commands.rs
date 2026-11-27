@@ -1,4 +1,4 @@
-//! The slash commands of the chat, in one list that slash autocomplete, the command palette and
+//! The slash commands of the chat, in one list that slash completion, the command drawer and
 //! dispatch all read, so every frontend offers and runs the same set.
 
 /// Static metadata for a slash command: canonical name, aliases, argument pattern, and help text.

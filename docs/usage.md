@@ -15,7 +15,7 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Toggle sidebar | Ctrl+B | Cmd+B |
 | Open settings | Ctrl+, | Cmd+, |
 | Go to the search field of Settings or the Library | Ctrl+F | Cmd+F |
-| Open command palette | Ctrl+K | Cmd+K |
+| Open the command drawer (not while a dialog is open) | Ctrl+K | Cmd+K |
 | Move between controls | Tab / Shift+Tab | Tab / Shift+Tab |
 | Activate a button, picker, toggle or message action | Enter / Space | Enter / Space |
 | Move the sidebar selection or focused-message cursor | Up / Down | Up / Down |
@@ -25,11 +25,11 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Send a message or save an inline message edit | Enter or Ctrl+Enter | Enter or Cmd+Enter |
 | Insert a newline in the composer or message editor | Shift+Enter | Shift+Enter |
 | Submit the passkey or save a settings field | Enter | Enter |
-| Move through palette, picker or slash-command choices | Up / Down | Up / Down |
-| Run a palette command or choose a picker entry | Enter | Enter |
+| Move through command drawer, picker or slash-command choices | Up / Down | Up / Down |
+| Run a drawer command or choose a picker entry | Enter | Enter |
 | Complete a slash-command suggestion | Tab / Enter | Tab / Enter |
 | Stop a streaming reply | Escape | Escape |
-| Close suggestions, cancel an inline edit or rename, or close settings / a dialog / a menu | Escape | Escape |
+| Close the command drawer or suggestions, cancel an inline edit or rename, or close settings / a dialog / a menu | Escape | Escape |
 | Open the selected sampling preset in its editor (in a narrow window, show its details) | Enter | Enter |
 | New sampling preset, with the Library on Sampling presets | Ctrl+N | Cmd+N |
 | Duplicate the selected sampling preset | Ctrl+D | Cmd+D |
@@ -47,9 +47,17 @@ Retry, Edit, Raw, Copy and Reasoning controls. Disabled actions are skipped. Ent
 activate the focused action. Sidebar arrows move focus without opening a session; Enter opens it.
 Rename and delete shortcuts apply to session rows, so typing in the rename field keeps its normal keys.
 
-The palette can create a session: open it, type `/clear` (alias `/new`), then press Enter.
-Slash-command suggestions fill a partial name first; Enter on a complete command runs it.
-Escape closes an active suggestion list or inline editor before stopping a reply.
+The command drawer lists the slash commands above the composer. Open it with the shortcut above,
+or by typing `/` into an empty composer. Type to filter by name, alias or description, then
+press Enter or click a command; the draft is left as it is. For example, type `new` and press
+Enter to create a session. Escape closes the drawer and returns to the composer, and so does
+choosing a command. Window actions are commands too: `/sidebar`, `/composer`, `/config`
+(Settings) and `/library`.
+
+A command name that is pasted into the composer, or typed in front of other text, gets
+suggestions there: they fill a partial name first, and Enter on a complete command runs it.
+To send a message that starts with a slash, paste it with two (`//`).
+Escape closes the command drawer, a suggestion list or an inline editor before stopping a reply.
 Text fields also support the platform's usual selection, clipboard and undo shortcuts.
 
 ## Sampling Presets

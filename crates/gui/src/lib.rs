@@ -14,7 +14,6 @@ pub mod launch;
 pub mod library;
 pub mod line_breaks;
 pub mod links;
-pub mod palette;
 pub mod panes;
 pub mod passkey_dialog;
 pub mod portrait;

@@ -37,18 +37,18 @@ use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
     AppView, BackendState, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
-    ForgetThisDevice, ModelStatus, OPEN_PALETTE_KEYS, OPEN_SETTINGS_KEYS,
+    ForgetThisDevice, ModelStatus, OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS,
     REMEMBERED_DEVICE_SETTINGS_SELECTOR, Screen, TOGGLE_SIDEBAR_KEYS, ToggleSidebar, UpdateStatus,
     observe_feedback_text, set_askpass_program, set_credential_store,
 };
 use adamantine_gui::chat_view::{
-    CHAT_ERROR_SELECTOR, COMMAND_NOTE_SELECTOR, COMPOSER_SELECTOR, ChatView,
-    DOCKED_BANNER_SELECTOR, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
+    CHAT_ERROR_SELECTOR, COMMAND_DRAWER_SELECTOR, COMMAND_NOTE_SELECTOR, COMPOSER_SELECTOR,
+    ChatView, DOCKED_BANNER_SELECTOR, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, MESSAGE_LIST_SELECTOR,
     RETRY_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
     SUGGESTIONS_SELECTOR, TOKEN_ESTIMATE_SELECTOR, UNAVAILABLE_SELECTOR, body_selector,
-    branch_indicator_selector, copy_selector, edit_selector, message_selector, next_selector,
-    previous_selector, raw_selector, raw_toggle_selector, reasoning_body_selector,
+    branch_indicator_selector, copy_selector, drawer_row_selector, edit_selector, message_selector,
+    next_selector, previous_selector, raw_selector, raw_toggle_selector, reasoning_body_selector,
     reasoning_toggle_selector, retry_row_selector, suggestion_selector,
 };
 use adamantine_gui::composer_chips::{
@@ -6621,9 +6621,10 @@ fn selected_suggestion(view: &Entity<AppView>, visual: &VisualTestContext) -> Op
     chat_value(view, visual, |chat, _| chat.selected_suggestion())
 }
 
-/// Types `text` into the composer and presses Enter.
+/// Pastes `text` into the composer and presses Enter. Typing a leading slash would open the
+/// command drawer instead.
 fn submit(visual: &mut VisualTestContext, text: &str) {
-    type_message(visual, text);
+    paste_into_composer(visual, text);
     press_enter(visual);
     visual.run_until_parked();
 }
@@ -6768,7 +6769,13 @@ async fn typing_a_slash_lists_every_command_and_each_letter_narrows_the_list(
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
 
-    type_message(&mut visual, "/");
+    paste_into_composer(&mut visual, "/b");
+    visual.simulate_keystrokes("backspace");
+    visual.run_until_parked();
+    assert!(
+        !drawer_open(&view, &visual),
+        "only typing into an empty composer opens it"
+    );
     let all: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
     let mut listed = suggested_commands(&view, &visual);
     listed.sort_unstable();
@@ -6797,7 +6804,7 @@ async fn suggestions_match_aliases_too(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
 
-    type_message(&mut visual, "/ne");
+    paste_into_composer(&mut visual, "/ne");
 
     assert_eq!(suggested_commands(&view, &visual), ["/clear", "/next"]);
 }
@@ -6856,7 +6863,7 @@ async fn with_send_with_enter_off_shift_enter_completes_a_command_and_then_runs_
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat_sending_with_shift_enter(cx, &server);
-    type_message(&mut visual, "/ne");
+    paste_into_composer(&mut visual, "/ne");
 
     press_shift_enter(&mut visual);
     assert_eq!(composer_text(&view, &visual), "/clear");
@@ -6871,7 +6878,7 @@ async fn with_send_with_enter_off_shift_enter_completes_a_command_and_then_runs_
 async fn up_down_and_tab_choose_and_complete_a_suggestion(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    type_message(&mut visual, "/ne");
+    paste_into_composer(&mut visual, "/ne");
     assert_eq!(selected_suggestion(&view, &visual), Some("/clear"));
 
     visual.simulate_keystrokes("down");
@@ -6892,7 +6899,7 @@ async fn enter_completes_a_partial_name_and_runs_a_complete_one(cx: &mut TestApp
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
-    type_message(&mut visual, "/ne");
+    paste_into_composer(&mut visual, "/ne");
 
     press_enter(&mut visual);
     visual.run_until_parked();
@@ -6918,7 +6925,7 @@ async fn enter_completes_a_partial_name_and_runs_a_complete_one(cx: &mut TestApp
 async fn escape_closes_the_suggestions_and_enter_then_submits_the_text(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    type_message(&mut visual, "/ne");
+    paste_into_composer(&mut visual, "/ne");
 
     visual.simulate_keystrokes("escape");
     assert!(suggested_commands(&view, &visual).is_empty());
@@ -6936,7 +6943,7 @@ async fn escape_closes_the_suggestions_and_enter_then_submits_the_text(cx: &mut 
 async fn clicking_a_suggestion_completes_it(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    type_message(&mut visual, "/ne");
+    paste_into_composer(&mut visual, "/ne");
 
     click(&mut visual, leak(suggestion_selector("/next")));
 
@@ -7429,140 +7436,429 @@ async fn a_directory_without_a_passkey_says_it_is_not_encrypted(cx: &mut TestApp
     assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
 }
 
-fn palette_state(view: &Entity<AppView>, visual: &VisualTestContext) -> Entity<CommandState> {
-    view.read_with(visual, |view, _| {
-        view.palette().cloned().expect("the palette is open")
-    })
+fn drawer_state(view: &Entity<AppView>, visual: &VisualTestContext) -> Entity<CommandState> {
+    chat_value(view, visual, |chat, _| chat.command_drawer().cloned())
+        .expect("the command drawer is open")
 }
 
-fn open_palette_with_keys(
-    view: &Entity<AppView>,
-    visual: &mut VisualTestContext,
-) -> Entity<CommandState> {
-    visual.simulate_keystrokes(OPEN_PALETTE_KEYS);
+fn drawer_open(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
+    chat_value(view, visual, |chat, _| chat.command_drawer().is_some())
+}
+
+fn drawer_commands(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<&'static str> {
+    chat_value(view, visual, |chat, cx| chat.drawer_commands(cx))
+}
+
+fn open_drawer_with_keys(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    visual.simulate_keystrokes(OPEN_COMMAND_DRAWER_KEYS);
     visual.run_until_parked();
-    palette_state(view, visual)
+    assert!(drawer_open(view, visual), "the shortcut opens the drawer");
+}
+
+/// Opens the drawer, filters it with `query` and presses Enter on the first match.
+fn run_from_drawer(view: &Entity<AppView>, visual: &mut VisualTestContext, query: &str) {
+    open_drawer_with_keys(view, visual);
+    type_into_focus(visual, query);
+    press_enter(visual);
+    visual.run_until_parked();
+    assert!(!drawer_open(view, visual), "choosing closes the drawer");
+    assert_eq!(rendered(visual, COMMAND_DRAWER_SELECTOR), None);
+}
+
+const DRAFT: &str = "a half-written reply";
+
+#[gpui::test]
+async fn the_drawer_opens_on_top_of_the_composer_and_lists_every_command(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    assert!(!drawer_open(&view, &visual));
+    assert_eq!(rendered(&mut visual, COMMAND_DRAWER_SELECTOR), None);
+
+    open_drawer_with_keys(&view, &mut visual);
+
+    assert!(!dialog_open(&mut visual), "the drawer is not a dialog");
+    let drawer = rendered(&mut visual, COMMAND_DRAWER_SELECTOR).expect("the drawer renders");
+    let composer = rendered(&mut visual, COMPOSER_SELECTOR).expect("the composer renders");
+    let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
+    assert!(drawer.bottom() <= composer.top(), "{drawer:?} {composer:?}");
+    assert!(drawer.left() >= chat.left() && drawer.right() <= chat.right());
+    assert_eq!(
+        drawer_state(&view, &visual).read_with(&visual, |state, _| state.matched_count()),
+        COMMANDS.len()
+    );
+    let first = drawer_commands(&view, &visual)[0];
+    assert!(rendered(&mut visual, leak(drawer_row_selector(first))).is_some());
 }
 
 #[gpui::test]
-async fn the_palette_opens_on_its_shortcut_and_lists_the_commands_of_the_autocomplete(
+async fn the_drawer_opens_from_every_pane_and_again_keeps_its_query(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[(Role::User, "Hi")]);
+
+    open_drawer_with_keys(&view, &mut visual);
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    for pane in PANE_FOCUS_KEYS {
+        visual.simulate_keystrokes(pane);
+        visual.run_until_parked();
+        open_drawer_with_keys(&view, &mut visual);
+        type_into_focus(&mut visual, "lib");
+        open_drawer_with_keys(&view, &mut visual);
+        assert_eq!(drawer_commands(&view, &visual), ["/library"], "{pane}");
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        assert!(!drawer_open(&view, &visual), "{pane}");
+        assert!(composer_focused(&view, &mut visual), "{pane}");
+    }
+}
+
+fn assert_drawer_stays_closed(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    visual.simulate_keystrokes(OPEN_COMMAND_DRAWER_KEYS);
+    visual.run_until_parked();
+    assert!(!drawer_open(view, visual));
+    assert_eq!(rendered(visual, COMMAND_DRAWER_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn the_drawer_shortcut_does_nothing_while_settings_or_the_library_is_open(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    assert!(view.read_with(&visual, |view, _| view.palette().is_none()));
 
-    let state = open_palette_with_keys(&view, &mut visual);
+    for command in ["library", "config"] {
+        run_from_drawer(&view, &mut visual, command);
+        assert!(dialog_open(&mut visual), "{command} opens a modal");
 
-    assert!(dialog_open(&mut visual));
-    assert_eq!(
-        state.read_with(&visual, |state, _| state.matched_count()),
-        COMMANDS.len()
-    );
+        assert_drawer_stays_closed(&view, &mut visual);
+
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        assert!(!dialog_open(&mut visual), "{command} is closed again");
+    }
 }
 
 #[gpui::test]
-async fn the_palette_filters_by_name_alias_and_description(cx: &mut TestAppContext) {
+async fn the_drawer_shortcut_does_nothing_while_a_confirmation_is_open(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    ask_to_delete(&view, &mut visual, &id);
+    assert!(dialog_open(&mut visual));
+
+    assert_drawer_stays_closed(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn the_drawer_shortcut_does_nothing_while_the_passkey_dialog_is_open(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    run_from_drawer(&view, &mut visual, "passkey");
+    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_some()));
+
+    assert_drawer_stays_closed(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn the_drawer_filters_by_name_alias_and_description(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    let state = open_palette_with_keys(&view, &mut visual);
+    open_drawer_with_keys(&view, &mut visual);
+    let state = drawer_state(&view, &visual);
 
-    visual.simulate_input("/new");
-    visual.run_until_parked();
-    assert_eq!(
-        state.read_with(&visual, |state, _| state.matched_count()),
-        1,
-        "an alias"
-    );
+    for (query, expected, matched_through) in [
+        ("qui", "/quit", "a name"),
+        ("lorebook", "/worldbook", "an alias"),
+        ("/new", "/clear", "an alias typed with its slash"),
+        ("empty chat", "/clear", "a description"),
+    ] {
+        state.update_in(&mut visual, |state, window, cx| {
+            state.set_query(query, window, cx)
+        });
+        visual.run_until_parked();
+        assert_eq!(
+            drawer_commands(&view, &visual),
+            [expected],
+            "{matched_through}"
+        );
+        assert_eq!(
+            state.read_with(&visual, |state, _| state.matched_count()),
+            1,
+            "{matched_through}"
+        );
+        assert!(rendered(&mut visual, leak(drawer_row_selector(expected))).is_some());
+    }
 
-    state.update_in(&mut visual, |state, window, cx| {
-        state.set_query("empty chat", window, cx)
-    });
+    type_into_focus(&mut visual, "zzz");
+    assert!(drawer_commands(&view, &visual).is_empty());
+    press_enter(&mut visual);
     visual.run_until_parked();
-    assert_eq!(
-        state.read_with(&visual, |state, _| state.matched_count()),
-        1,
-        "a description"
-    );
+    assert!(drawer_open(&view, &visual), "there is nothing to run");
+    assert_eq!(chat_note(&view, &visual), None);
 }
 
 #[gpui::test]
-async fn enter_in_the_palette_runs_the_selected_command_like_a_typed_one(cx: &mut TestAppContext) {
+async fn a_slash_query_lists_what_slash_completion_lists(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    paste_into_composer(&mut visual, "/ne");
+    let completed = suggested_commands(&view, &visual);
+
+    open_drawer_with_keys(&view, &mut visual);
+    assert!(
+        suggested_commands(&view, &visual).is_empty(),
+        "one command list at a time"
+    );
+    type_into_focus(&mut visual, "/ne");
+
+    assert_eq!(drawer_commands(&view, &visual), completed);
+    assert_eq!(composer_text(&view, &visual), "/ne");
+}
+
+#[gpui::test]
+async fn a_command_run_from_the_drawer_leaves_the_draft_alone(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
-    open_palette_with_keys(&view, &mut visual);
+    type_message(&mut visual, DRAFT);
 
-    visual.simulate_input("/new");
+    open_drawer_with_keys(&view, &mut visual);
+    type_into_focus(&mut visual, "/new");
+    assert_eq!(composer_text(&view, &visual), DRAFT);
     press_enter(&mut visual);
     visual.run_until_parked();
 
-    assert!(!dialog_open(&mut visual), "the palette closes");
-    assert!(view.read_with(&visual, |view, _| view.palette().is_none()));
+    assert!(!drawer_open(&view, &visual));
+    assert_eq!(composer_text(&view, &visual), DRAFT);
     let stored = stored_sessions();
     assert_eq!(stored.len(), 2);
     let created = stored.iter().find(|s| s.id != id).expect("a new session");
     assert_eq!(open_id(&view, &visual), Some(created.id.clone()));
+    assert!(composer_focused(&view, &mut visual));
     assert!(completion_prompts(&runtime, &server).is_empty());
 }
 
 #[gpui::test]
-async fn the_palette_runs_an_unavailable_command_as_the_composer_does(cx: &mut TestAppContext) {
+async fn the_drawer_runs_a_command_with_an_empty_draft(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
-    open_palette_with_keys(&view, &mut visual);
 
-    visual.simulate_input("/system");
-    press_enter(&mut visual);
-    visual.run_until_parked();
+    run_from_drawer(&view, &mut visual, "system prompt");
 
     assert_eq!(
         chat_note(&view, &visual).as_deref(),
         Some("/system is not available yet")
     );
+    assert_eq!(composer_text(&view, &visual), "");
     assert!(completion_prompts(&runtime, &server).is_empty());
 }
 
 #[gpui::test]
-async fn arrow_keys_move_the_palette_selection_before_enter_runs_it(cx: &mut TestAppContext) {
+async fn arrow_keys_move_the_drawer_selection_before_enter_runs_it(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    let state = open_palette_with_keys(&view, &mut visual);
-    let first = state.read_with(&visual, |state, _| state.selected_index());
+    open_drawer_with_keys(&view, &mut visual);
+    type_into_focus(&mut visual, "/re");
+    assert_eq!(
+        drawer_commands(&view, &visual),
+        ["/retry", "/regex", "/report"]
+    );
 
     visual.simulate_keystrokes("down");
     visual.run_until_parked();
-    let second = state.read_with(&visual, |state, _| state.selected_index());
-    assert_ne!(first, second);
-    assert_eq!(second.map(|path| path.row), Some(1));
-
     press_enter(&mut visual);
     visual.run_until_parked();
-    let expected = format!("{} is not available yet", COMMANDS[1].name);
+
     assert_eq!(
         chat_note(&view, &visual).as_deref(),
-        Some(expected.as_str())
+        Some("/regex is not available yet")
     );
-    assert!(!dialog_open(&mut visual));
+    assert!(!drawer_open(&view, &visual));
 }
 
 #[gpui::test]
-async fn escape_closes_the_palette_without_running_anything(cx: &mut TestAppContext) {
+async fn clicking_a_drawer_row_runs_its_command(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    open_drawer_with_keys(&view, &mut visual);
+    type_into_focus(&mut visual, "/re");
+
+    click(&mut visual, leak(drawer_row_selector("/report")));
+
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some("/report is not available yet")
+    );
+    assert!(!drawer_open(&view, &visual));
+}
+
+#[gpui::test]
+async fn one_escape_closes_the_drawer_and_returns_to_the_composer(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    open_palette_with_keys(&view, &mut visual);
+    type_message(&mut visual, DRAFT);
+    visual.simulate_keystrokes(PANE_FOCUS_KEYS[0]);
+    open_drawer_with_keys(&view, &mut visual);
+    type_into_focus(&mut visual, "new");
 
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
 
-    assert!(!dialog_open(&mut visual));
-    assert!(view.read_with(&visual, |view, _| view.palette().is_none()));
+    assert!(!drawer_open(&view, &visual));
+    assert_eq!(rendered(&mut visual, COMMAND_DRAWER_SELECTOR), None);
+    assert!(composer_focused(&view, &mut visual));
+    assert_eq!(composer_text(&view, &visual), DRAFT);
     assert_eq!(open_id(&view, &visual), Some(id));
+    assert_eq!(stored_sessions().len(), 1);
+    assert_eq!(chat_note(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn escape_in_the_drawer_leaves_the_reply_streaming(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["A partial reply"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Tell a story");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "A partial reply");
+    open_drawer_with_keys(&view, &mut visual);
+
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    assert!(!drawer_open(&view, &visual));
+    assert!(is_generating(&view, &visual), "Esc closes one layer");
+    visual.simulate_keystrokes("escape");
+    wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn moving_the_focus_elsewhere_closes_the_drawer(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    // GPUI reports focus changes only for the active window.
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+    open_drawer_with_keys(&view, &mut visual);
+
+    visual.deactivate_window();
+    visual.run_until_parked();
+    assert!(drawer_open(&view, &visual), "switching windows keeps it");
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+
+    visual.simulate_keystrokes(PANE_FOCUS_KEYS[0]);
+    visual.run_until_parked();
+
+    assert!(!drawer_open(&view, &visual));
+    assert!(
+        !composer_focused(&view, &mut visual),
+        "the focus stays where it went"
+    );
+}
+
+#[gpui::test]
+async fn a_slash_in_an_empty_composer_opens_the_drawer(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+
+    type_message(&mut visual, "/");
+
+    assert!(drawer_open(&view, &visual));
+    assert!(rendered(&mut visual, COMMAND_DRAWER_SELECTOR).is_some());
+    assert_eq!(composer_text(&view, &visual), "");
+    assert!(suggested_commands(&view, &visual).is_empty());
+    assert_eq!(drawer_commands(&view, &visual).len(), COMMANDS.len());
+
+    type_into_focus(&mut visual, "lib");
+    assert_eq!(drawer_commands(&view, &visual), ["/library"]);
+    assert_eq!(composer_text(&view, &visual), "");
+
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(!drawer_open(&view, &visual));
+    assert!(composer_focused(&view, &mut visual));
+    assert_eq!(composer_text(&view, &visual), "");
+
+    type_into_focus(&mut visual, "/");
+    assert!(
+        drawer_open(&view, &visual),
+        "an emptied composer opens it again"
+    );
+}
+
+#[gpui::test]
+async fn a_slash_typed_into_a_draft_does_not_open_the_drawer(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+
+    type_message(&mut visual, "and/or /");
+
+    assert!(!drawer_open(&view, &visual));
+    assert_eq!(composer_text(&view, &visual), "and/or /");
+}
+
+#[gpui::test]
+async fn slash_sidebar_from_the_drawer_toggles_the_sidebar(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    type_message(&mut visual, DRAFT);
+
+    run_from_drawer(&view, &mut visual, "sidebar");
+    assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
+    assert!(saved_config().window.sidebar_collapsed);
+
+    run_from_drawer(&view, &mut visual, "sidebar");
+    assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
+    assert!(!saved_config().window.sidebar_collapsed);
+    assert_eq!(composer_text(&view, &visual), DRAFT);
+}
+
+#[gpui::test]
+async fn slash_config_from_the_drawer_opens_settings(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+
+    run_from_drawer(&view, &mut visual, "open settings");
+
+    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(composer_focused(&view, &mut visual));
+}
+
+#[gpui::test]
+async fn slash_library_from_the_drawer_opens_the_library(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+
+    run_from_drawer(&view, &mut visual, "library");
+
+    assert!(rendered(&mut visual, LIBRARY_SELECTOR).is_some());
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(composer_focused(&view, &mut visual));
+}
+
+#[gpui::test]
+async fn slash_composer_from_the_drawer_focuses_the_composer(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    visual.simulate_keystrokes(PANE_FOCUS_KEYS[0]);
+
+    run_from_drawer(&view, &mut visual, "composer");
+
+    assert!(composer_focused(&view, &mut visual));
     assert_eq!(chat_note(&view, &visual), None);
 }
 
@@ -7732,7 +8028,7 @@ async fn keyboard_only_unlock_create_send_stop_retry_and_switch_branches(cx: &mu
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
     assert!(listed_names(&view, &visual).is_empty());
 
-    visual.simulate_keystrokes(OPEN_PALETTE_KEYS);
+    visual.simulate_keystrokes(OPEN_COMMAND_DRAWER_KEYS);
     visual.simulate_input("/clear");
     activate_focused(&mut visual);
     assert_eq!(listed_names(&view, &visual).len(), 1);
@@ -9203,16 +9499,15 @@ async fn app_shortcuts_do_not_lead_out_of_a_changed_draft(cx: &mut TestAppContex
     edit_from_list(&mut visual, creative);
     set_parameter(&mut visual, Parameter::Temperature, "0.1");
 
-    for keys in [OPEN_SETTINGS_KEYS, OPEN_PALETTE_KEYS] {
+    for keys in [OPEN_SETTINGS_KEYS, OPEN_COMMAND_DRAWER_KEYS] {
         press(&mut visual, keys);
 
         assert!(!guard_open(&mut visual), "{keys}");
         assert!(
-            view.read_with(&visual, |view, _| {
-                view.settings_modal().is_none() && view.palette().is_none()
-            }),
+            view.read_with(&visual, |view, _| view.settings_modal().is_none()),
             "{keys}"
         );
+        assert!(!drawer_open(&view, &visual), "{keys}");
         assert_eq!(
             editor_value(&view, &visual, Parameter::Temperature),
             "0.1",

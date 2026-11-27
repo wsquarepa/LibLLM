@@ -29,6 +29,8 @@ use gpui_component::input::{
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 
+use self::command_drawer::CommandDrawer;
+pub use self::command_drawer::{COMMAND_DRAWER_SELECTOR, drawer_row_selector};
 use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_index};
@@ -37,6 +39,7 @@ use crate::panes::{CHAT_HEADING, CHAT_SELECTOR, pane};
 use crate::theme;
 use crate::tokio_bridge;
 
+mod command_drawer;
 mod message_row;
 
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
@@ -118,6 +121,8 @@ pub fn branch_indicator_selector(index: usize) -> String {
     format!("chat-message-{index}-branch")
 }
 
+/// Typed into an empty composer, this opens the command drawer.
+const DRAWER_TRIGGER: &str = "/";
 /// Typing pauses this long before the token estimate is requested, so a burst of keystrokes costs
 /// one tokenize request.
 const ESTIMATE_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -394,6 +399,10 @@ pub struct ChatView {
     branch_focus: FocusHandle,
     editing: Option<Editing>,
     composer: Entity<TextareaState>,
+    /// Whether the composer held no text after its last change, which is what makes a typed
+    /// slash open the command drawer.
+    composer_was_empty: bool,
+    drawer: Option<CommandDrawer>,
     /// Whether Enter sends what is composed. Otherwise Shift+Enter does, and Enter adds a line.
     send_with_enter: bool,
     chips: Entity<ComposerChips>,
@@ -436,7 +445,7 @@ impl ChatView {
                 {
                     view.submit_composer(window, cx);
                 }
-                InputEvent::Change => view.draft_changed(cx),
+                InputEvent::Change => view.composer_edited(window, cx),
                 InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
             },
         );
@@ -464,6 +473,8 @@ impl ChatView {
             branch_focus: cx.focus_handle(),
             editing: None,
             composer,
+            composer_was_empty: true,
+            drawer: None,
             send_with_enter: true,
             chips: cx.new(ComposerChips::new),
             focus_handle: cx.focus_handle(),
@@ -727,6 +738,7 @@ impl ChatView {
     fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
+        self.composer_was_empty = true;
         self.estimate_task = None;
         self.token_estimate = None;
         self.suggestions = None;
@@ -1152,8 +1164,21 @@ impl ChatView {
         self.begin(request, window, cx);
     }
 
+    /// Follows an edit the user made in the composer. A slash typed into an empty composer
+    /// opens the command drawer instead of becoming part of the draft.
+    fn composer_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer_was_empty && self.composer.read(cx).value() == DRAWER_TRIGGER {
+            self.composer
+                .update(cx, |composer, cx| composer.set_value("", window, cx));
+            self.open_command_drawer(window, cx);
+            return;
+        }
+        self.draft_changed(cx);
+    }
+
     fn draft_changed(&mut self, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().to_string();
+        self.composer_was_empty = text.is_empty();
         self.note = None;
         self.suggestions = Suggestions::for_text(&text);
         if text.trim().is_empty() {
@@ -1214,6 +1239,7 @@ impl ChatView {
         let text = self.composer.read(cx).value().to_string();
         let acceptance = self.suggestions.as_ref()?.accept(&text);
         if let Acceptance::Fill(name) = acceptance {
+            self.composer_was_empty = false;
             self.composer.update(cx, |composer, cx| {
                 composer.set_value(name, window, cx);
                 composer.set_cursor_position(Position::new(0, u32::MAX), window, cx);
@@ -1456,6 +1482,7 @@ impl Render for ChatView {
 
         let unavailable = self.unavailable.clone();
         let suggestion_list = self.suggestion_list(cx);
+        let drawer = self.drawer_element(window, cx);
         let action = if generating {
             div().debug_selector(|| STOP_SELECTOR.to_owned()).child(
                 Button::new("chat-stop")
@@ -1542,6 +1569,7 @@ impl Render for ChatView {
                             .text_color(cx.theme().muted_foreground)
                             .child(estimate),
                     )
+                    .children(drawer)
                     .child(
                         div()
                             .debug_selector(|| COMPOSER_SELECTOR.to_owned())

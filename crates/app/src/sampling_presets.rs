@@ -46,12 +46,6 @@ pub fn rename(db: &Database, id: Uuid, name: &str) -> Result<()> {
     db.rename_sampling_preset(id, name)
 }
 
-/// Replaces the parameters, keeping the preset's name and UUID. Returns `SamplingPresetNotFound`
-/// for a missing ID or `NonFiniteSamplingParameter` for a nonfinite value.
-pub fn update(db: &Database, id: Uuid, params: &SamplingParams) -> Result<()> {
-    db.update_sampling_preset(id, params)
-}
-
 /// Replaces the name and parameters together, or neither. Returns `SamplingPresetNotFound`,
 /// `BlankSamplingPresetName`, `SamplingPresetNameInUse` or `NonFiniteSamplingParameter`.
 pub fn save(db: &Database, id: Uuid, name: &str, params: &SamplingParams) -> Result<()> {

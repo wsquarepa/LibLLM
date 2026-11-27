@@ -152,7 +152,7 @@ mod tests {
     use adamantine_app::data_dir::set_up_passkey;
     use adamantine_app::remembered_device::InMemoryCredentialStore;
     use adamantine_app::sampling_presets;
-    use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
+    use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME};
     use zeroize::Zeroizing;
 
     use super::*;
@@ -170,7 +170,13 @@ mod tests {
             temperature: 0.31,
             ..SamplingParams::default()
         };
-        sampling_presets::update(&database, DEFAULT_SAMPLING_PRESET_ID, &stored).unwrap();
+        sampling_presets::save(
+            &database,
+            DEFAULT_SAMPLING_PRESET_ID,
+            DEFAULT_SAMPLING_PRESET_NAME,
+            &stored,
+        )
+        .unwrap();
         drop(database);
         remembered_device::remember_directory(&store, dir.path(), &keys).unwrap();
         let mut config = Config::default();

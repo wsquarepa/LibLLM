@@ -178,7 +178,9 @@ mod tests {
     use adamantine_backup::index::load_index;
     use adamantine_backup::snapshot::create_snapshot;
     use adamantine_core::config::BackupConfig;
-    use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
+    use adamantine_core::sampling::{
+        DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingParams,
+    };
     use tempfile::TempDir;
     use uuid::Uuid;
     use zeroize::Zeroizing;
@@ -327,8 +329,12 @@ mod tests {
             temperature: 0.3,
             ..SamplingParams::default()
         };
-        live.update_sampling_preset(DEFAULT_SAMPLING_PRESET_ID, &changed)
-            .unwrap();
+        live.save_sampling_preset(
+            DEFAULT_SAMPLING_PRESET_ID,
+            DEFAULT_SAMPLING_PRESET_NAME,
+            &changed,
+        )
+        .unwrap();
         live.insert_sampling_preset(Uuid::new_v4(), "Mine", &SamplingParams::default())
             .unwrap();
         drop(live);

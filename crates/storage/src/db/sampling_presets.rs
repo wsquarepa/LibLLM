@@ -144,32 +144,6 @@ impl Database {
         require_preset(changed, id)
     }
 
-    pub fn update_sampling_preset(&self, id: Uuid, sampling: &SamplingParams) -> Result<()> {
-        validate_parameters(id, sampling)?;
-        let changed = self
-            .conn
-            .execute(
-                "UPDATE sampling_presets SET temperature = ?1, top_k = ?2, top_p = ?3, min_p = ?4,
-                 repeat_last_n = ?5, repeat_penalty = ?6, max_tokens = ?7
-             WHERE id = ?8",
-                params![
-                    sampling.temperature,
-                    sampling.top_k,
-                    sampling.top_p,
-                    sampling.min_p,
-                    sampling.repeat_last_n,
-                    sampling.repeat_penalty,
-                    sampling.max_tokens,
-                    id.to_string(),
-                ],
-            )
-            .map_err(|source| DbError::Query {
-                context: format!("failed to update sampling preset {id}"),
-                source,
-            })?;
-        require_preset(changed, id)
-    }
-
     /// Replaces the name and every parameter in one statement.
     pub fn save_sampling_preset(
         &self,

@@ -13,7 +13,9 @@ use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, NamedPreset, OFF_REASONING_PRESET_ID,
     RAW_INSTRUCT_PRESET_ID, Stored, builtin_context_presets, builtin_instruct_presets,
 };
-use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingOverrides, SamplingParams};
+use adamantine_core::sampling::{
+    DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingOverrides, SamplingParams,
+};
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
@@ -344,7 +346,13 @@ fn a_stale_config_is_rewritten_without_reseeding_the_database() {
         temperature: 0.63,
         ..SamplingParams::default()
     };
-    sampling_presets::update(&db, DEFAULT_SAMPLING_PRESET_ID, &edited).unwrap();
+    sampling_presets::save(
+        &db,
+        DEFAULT_SAMPLING_PRESET_ID,
+        DEFAULT_SAMPLING_PRESET_NAME,
+        &edited,
+    )
+    .unwrap();
     drop(db);
 
     // A committed migration can leave the old file behind if the rewrite failed.

@@ -10,7 +10,9 @@ use std::os::unix::fs::PermissionsExt;
 
 use adamantine_app::sampling_presets;
 use adamantine_cli::cli::{Args, Command};
-use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
+use adamantine_core::sampling::{
+    DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingParams,
+};
 use adamantine_core::session::Session;
 use adamantine_storage::db::Database;
 use clap::Parser;
@@ -776,9 +778,10 @@ async fn continuing_a_session_uses_its_preset_with_per_run_flags() {
     )
     .unwrap();
     sampling_presets::set_for_session(&db, "existing", preset).unwrap();
-    sampling_presets::update(
+    sampling_presets::save(
         &db,
         DEFAULT_SAMPLING_PRESET_ID,
+        DEFAULT_SAMPLING_PRESET_NAME,
         &SamplingParams {
             top_k: 28,
             ..SamplingParams::default()
@@ -902,7 +905,13 @@ fn encrypted_directory_with_default(dir: &std::path::Path, params: &SamplingPara
         zeroize::Zeroizing::new("test-passkey".to_owned()),
     )
     .unwrap();
-    sampling_presets::update(&db, DEFAULT_SAMPLING_PRESET_ID, params).unwrap();
+    sampling_presets::save(
+        &db,
+        DEFAULT_SAMPLING_PRESET_ID,
+        DEFAULT_SAMPLING_PRESET_NAME,
+        params,
+    )
+    .unwrap();
 }
 
 #[tokio::test]

@@ -353,6 +353,42 @@ fn a_stale_config_is_rewritten_without_reseeding_the_database() {
     assert_eq!(sampling_presets::list(&db).unwrap().len(), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_config_that_cannot_be_replaced_blocks_neither_the_migration_nor_later_opens() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("data.db");
+    rewind_to_schema_v12(&database, None);
+    let config = dir.path().join("config.toml");
+    let stale = "[sampling]\ntemperature = 0.37\n";
+    std::fs::write(&config, stale).unwrap();
+    let set_mode = |mode| {
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // A held connection keeps the WAL sidecars, so the database stays writable while the
+    // read-only directory refuses the config's replacement file.
+    let sidecar_holder = rusqlite::Connection::open(&database).unwrap();
+    sidecar_holder
+        .execute_batch("PRAGMA journal_mode = WAL; SELECT * FROM sessions;")
+        .unwrap();
+    set_mode(0o500);
+
+    let opened = [(); 2].map(|()| {
+        adamantine_app::data_dir::open_plaintext(dir.path())
+            .map(|db| sampling_presets::for_session(&db, "legacy").unwrap().params)
+    });
+    set_mode(0o700);
+
+    for params in opened {
+        assert_eq!(params.unwrap().temperature, 0.37);
+    }
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), stale);
+    drop(adamantine_app::data_dir::open_plaintext(dir.path()).unwrap());
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), "");
+}
+
 #[test]
 fn deleting_a_preset_in_use_moves_its_sessions_to_default() {
     let (_dir, mut db) = database();

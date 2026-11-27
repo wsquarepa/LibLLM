@@ -299,8 +299,9 @@ pub fn set_up_plaintext(path: &Path) -> Result<Database, DataDirError> {
 }
 
 /// Opens the main database in a directory whose writer lock the caller holds, applying database
-/// and config migrations. If the config rewrite fails, reopening retries it after the committed
-/// database migrations. Errors if the database cannot be opened or if a pending migration fails.
+/// and config migrations. A config rewrite that fails after the database has committed is logged
+/// and retried on the next open. Errors if the database cannot be opened or if a pending migration
+/// fails.
 /// An already-migrated database can open while its config is unreadable or has invalid TOML.
 pub fn open_database(path: &Path, key: Option<&DerivedKey>) -> Result<Database, DataDirError> {
     let db_path = path.join(DATABASE_FILE);
@@ -313,7 +314,7 @@ pub fn open_database(path: &Path, key: Option<&DerivedKey>) -> Result<Database, 
     {
         match Database::open_current(&db_path, key) {
             Ok(database) => {
-                retry_config_rewrite(path)?;
+                finish_preset_migration(path)?;
                 return Ok(database);
             }
             Err(DbError::SchemaOutdated { .. }) => {}
@@ -346,21 +347,24 @@ fn database_open_error(path: &Path, key: Option<&DerivedKey>, source: DbError) -
     }
 }
 
-fn retry_config_rewrite(path: &Path) -> Result<(), ConfigError> {
-    match finish_preset_migration(path) {
-        Err(error @ (ConfigError::Read { .. } | ConfigError::RewriteParse { .. })) => {
-            // Settings loading reports these errors independently of unlocking the database.
-            tracing::warn!(error = %error, "preset_migration.config_unreadable");
+/// Drops the imported `[sampling]` section from `config.toml`. The database has already committed
+/// by now, so a file that cannot be read, parsed or replaced is logged and left for the next open
+/// to retry. Settings loading reports an unreadable file on its own.
+fn finish_preset_migration(path: &Path) -> Result<(), ConfigError> {
+    let rewritten = adamantine_config::rewrite_config(&path.join("config.toml"), |document| {
+        document.remove("sampling").is_some()
+    });
+    match rewritten {
+        Err(
+            error @ (ConfigError::Read { .. }
+            | ConfigError::RewriteParse { .. }
+            | ConfigError::Write { .. }),
+        ) => {
+            tracing::warn!(error = %error, "preset_migration.config_rewrite_failed");
             Ok(())
         }
         result => result,
     }
-}
-
-fn finish_preset_migration(path: &Path) -> Result<(), ConfigError> {
-    adamantine_config::rewrite_config(&path.join("config.toml"), |document| {
-        document.remove("sampling").is_some()
-    })
 }
 
 /// Removes the salt and database files of a set-up that failed. Only called on a directory that

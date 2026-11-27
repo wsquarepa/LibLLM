@@ -163,14 +163,39 @@ fn apply_migration(
     Ok(())
 }
 
-/// SQLite requires foreign keys to be disabled outside the transaction when adding a
-/// reference with a non-NULL default to a populated table.
+/// SQLite refuses to add a column that references another table with a non-NULL default while
+/// foreign keys are enforced, and it ignores the pragma inside a transaction, so enforcement is
+/// switched off around the whole migration.
 fn without_foreign_keys(conn: &Connection, migrate: impl FnOnce() -> Result<()>) -> Result<()> {
-    let enabled: bool = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
-    conn.pragma_update(None, "foreign_keys", false)?;
-    let result = migrate();
-    conn.pragma_update(None, "foreign_keys", enabled)?;
-    result
+    let enabled: bool = conn
+        .pragma_query_value(None, "foreign_keys", |row| row.get(0))
+        .map_err(|source| DbError::Query {
+            context: "failed to read the foreign key setting before a migration".to_owned(),
+            source,
+        })?;
+    set_foreign_keys(conn, false)?;
+    let migrated = migrate();
+    after_restore(migrated, set_foreign_keys(conn, enabled))
+}
+
+fn set_foreign_keys(conn: &Connection, enabled: bool) -> Result<()> {
+    conn.pragma_update(None, "foreign_keys", enabled)
+        .map_err(|source| DbError::Query {
+            context: format!("failed to set foreign key enforcement to {enabled} for a migration"),
+            source,
+        })
+}
+
+/// The outcome of a migration followed by restoring a connection setting. The migration's error
+/// is the cause worth reporting, so a restore error that comes with it is only logged.
+fn after_restore(migrated: Result<()>, restored: Result<()>) -> Result<()> {
+    match (migrated, restored) {
+        (Err(error), Err(restore_error)) => {
+            tracing::error!(error = %restore_error, "db.migrate.foreign_keys_not_restored");
+            Err(error)
+        }
+        (migrated, restored) => migrated.and(restored),
+    }
 }
 
 #[cfg(test)]
@@ -189,6 +214,28 @@ mod tests {
             "migration versions must be strictly ascending: {versions:?}"
         );
         assert_eq!(versions.last().copied(), Some(CURRENT_VERSION));
+    }
+
+    #[test]
+    fn a_failed_migration_is_reported_over_a_failed_foreign_key_restore() {
+        let failed = |context: &str| {
+            Err(crate::error::DbError::Query {
+                context: context.to_owned(),
+                source: rusqlite::Error::InvalidQuery,
+            })
+        };
+        let reported = |migrated, restored| {
+            super::after_restore(migrated, restored)
+                .err()
+                .map(|error| error.to_string())
+        };
+
+        let migration = Some("migration: Query is not read-only".to_owned());
+        let restore = Some("restore: Query is not read-only".to_owned());
+        assert_eq!(reported(failed("migration"), failed("restore")), migration);
+        assert_eq!(reported(failed("migration"), Ok(())), migration);
+        assert_eq!(reported(Ok(()), failed("restore")), restore);
+        assert_eq!(reported(Ok(()), Ok(())), None);
     }
 
     #[test]

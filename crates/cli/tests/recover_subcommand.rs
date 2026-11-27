@@ -4,13 +4,15 @@
 )]
 mod common;
 
-use std::process::Command;
+use std::path::Path;
+use std::process::{Command, Output};
 
 use adamantine_backup::index::load_index;
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::persona::PersonaFile;
-use adamantine_storage::db::Database;
+use adamantine_core::preset::{InstructPreset, PresetFiles, ReasoningPreset};
+use adamantine_storage::db::{Database, MigrationInputs};
 use common::client_bin;
 
 #[test]
@@ -729,4 +731,109 @@ fn recover_verify_asks_askpass_for_the_current_and_the_archived_passkey() {
         prompts.lines().any(|line| !line.contains("archived")),
         "{prompts}"
     );
+}
+
+/// Makes the one backup of `data_dir` a backup from before presets were in the database, then
+/// upgrades the live database, importing two presets of the user's own.
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper fails the test when its fixture cannot be built"
+)]
+fn back_up_before_the_preset_import(data_dir: &Path) -> String {
+    let db_path = data_dir.join("data.db");
+    common::seed_persona_db(&db_path);
+    rusqlite::Connection::open(&db_path)
+        .expect("database opens")
+        .execute_batch(
+            "DELETE FROM schema_version WHERE version >= 16; \
+             DROP TABLE instruct_presets; \
+             DROP TABLE context_presets; \
+             DROP TABLE reasoning_presets;",
+        )
+        .expect("schema is rewound to before the preset import");
+    create_snapshot(data_dir, None, &BackupConfig::default()).expect("snapshot");
+    let inputs = MigrationInputs {
+        preset_files: PresetFiles {
+            instruct: vec![InstructPreset {
+                name: "Mine".to_owned(),
+                ..InstructPreset::default()
+            }],
+            reasoning: vec![ReasoningPreset {
+                name: "DeepSeek".to_owned(),
+                prefix: "<mine>".to_owned(),
+                ..ReasoningPreset::default()
+            }],
+            ..PresetFiles::default()
+        },
+        ..MigrationInputs::default()
+    };
+    drop(Database::open_with_inputs(&db_path, None, &inputs).expect("the live database upgrades"));
+    load_index(&data_dir.join("backups").join("index.json"))
+        .expect("load index")
+        .entries[0]
+        .id
+        .clone()
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper fails the test when the binary cannot be run"
+)]
+fn restore(data_dir: &Path, arguments: &[&str]) -> Output {
+    Command::new(client_bin())
+        .args(["-d", data_dir.to_str().expect("utf-8 path"), "--no-encrypt"])
+        .args(["recover", "restore"])
+        .args(arguments)
+        .output()
+        .expect("spawn client")
+}
+
+#[test]
+fn restoring_a_backup_from_before_the_preset_import_is_refused() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path();
+    let snapshot_id = back_up_before_the_preset_import(data_dir);
+    let live = std::fs::read(data_dir.join("data.db")).unwrap();
+
+    let output = restore(data_dir, &[&snapshot_id, "--yes"]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains(
+            "this backup predates presets in the database; restoring it would discard your 2 presets"
+        ),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(&format!(
+            "admc recover restore {snapshot_id} --discard-presets"
+        )),
+        "stderr: {stderr}"
+    );
+    assert_eq!(std::fs::read(data_dir.join("data.db")).unwrap(), live);
+    assert!(!data_dir.join("pre_restore").exists());
+}
+
+#[test]
+fn discard_presets_restores_a_backup_from_before_the_preset_import() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path();
+    let snapshot_id = back_up_before_the_preset_import(data_dir);
+
+    let output = restore(data_dir, &[&snapshot_id, "--yes", "--discard-presets"]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let version: i64 = rusqlite::Connection::open(data_dir.join("data.db"))
+        .unwrap()
+        .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(version, 15);
+    assert!(data_dir.join("pre_restore").is_dir());
 }

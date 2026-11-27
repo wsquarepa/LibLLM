@@ -3,6 +3,7 @@
 use std::io::{self, Write};
 use std::path::Path;
 
+use adamantine_app::backup_restore::{PresetLoss, RestoreError, restore_backup};
 use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::unlock::KeySet;
 use anyhow::{Context, Result, bail};
@@ -10,7 +11,6 @@ use clap::CommandFactory;
 use zeroize::Zeroizing;
 
 use adamantine_backup::index::{BackupType, load_index, open_index};
-use adamantine_backup::restore::restore_to_point;
 use adamantine_backup::snapshot::rebuild_index;
 use adamantine_backup::verify::verify_chain;
 
@@ -52,8 +52,18 @@ pub fn run(
         Some(RecoverCommand::Verify { full, .. }) => {
             cmd_verify(data_dir, keys, archived_passkey, *full)
         }
-        Some(RecoverCommand::Restore { id, yes, .. }) => {
-            cmd_restore(data_dir, keys, id, *yes, archived_passkey)
+        Some(RecoverCommand::Restore {
+            id,
+            yes,
+            discard_presets,
+            ..
+        }) => {
+            let preset_loss = if *discard_presets {
+                PresetLoss::Accept
+            } else {
+                PresetLoss::Refuse
+            };
+            cmd_restore(data_dir, keys, id, *yes, preset_loss, archived_passkey)
         }
         Some(RecoverCommand::RebuildIndex) => cmd_rebuild_index(data_dir, keys, interactive),
         None if interactive => run_interactive_menu(data_dir, keys),
@@ -226,11 +236,29 @@ fn interactive_restore(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
         stored_size = entry.stored_size,
         encrypted = entry.encrypted,
         source = "interactive" ;
-        { restore_to_point(data_dir, &entry.id, keys, archived_keys.as_ref())}
+        {
+            restore(data_dir, &entry.id, keys, archived_keys.as_ref(), PresetLoss::Refuse)
+        }
     )?;
 
     println!("Restore to '{}' completed successfully.", entry.id);
     Ok(())
+}
+
+/// [`restore_backup`], with the command that gets past a refusal to lose presets.
+fn restore(
+    data_dir: &Path,
+    id: &str,
+    keys: Option<&KeySet>,
+    archived_keys: Option<&KeySet>,
+    preset_loss: PresetLoss,
+) -> Result<()> {
+    restore_backup(data_dir, id, keys, archived_keys, preset_loss).map_err(|error| match error {
+        RestoreError::Backup(source) => source.into(),
+        refused => anyhow::anyhow!(
+            "{refused}; to restore it anyway, run `admc recover restore {id} --discard-presets`"
+        ),
+    })
 }
 
 fn chain_root_for<'a>(
@@ -371,6 +399,7 @@ fn cmd_restore(
     keys: Option<&KeySet>,
     id: &str,
     yes: bool,
+    preset_loss: PresetLoss,
     archived_passkey: Option<Zeroizing<String>>,
 ) -> Result<()> {
     let index_path = data_dir.join("backups").join("index.json");
@@ -439,7 +468,7 @@ fn cmd_restore(
         plaintext_size = entry.plaintext_size,
         stored_size = entry.stored_size,
         encrypted = entry.encrypted ;
-        { restore_to_point(data_dir, id, keys, archived_keys.as_ref())}
+        { restore(data_dir, id, keys, archived_keys.as_ref(), preset_loss)}
     )?;
     println!("Restore to '{id}' completed successfully.");
     Ok(())

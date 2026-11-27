@@ -109,12 +109,15 @@ admc recover
 admc recover list
 admc recover restore <id>
 admc recover restore --yes <id>
+admc recover restore --discard-presets <id>
 admc recover verify
 admc recover verify --full
 admc recover rebuild-index
 ```
 
 Use `ADAMANTINE_ARCHIVED_PASSKEY` or `--archived-passkey` when verifying or restoring archived encrypted backups that were created with a different passkey.
+
+A backup from before presets were kept in the database holds none of them, and the upgrade deleted the preset files. `restore` therefore refuses such a backup once the live database has been upgraded, or when the live database cannot be read to tell, and says how many of your presets would be lost. `--discard-presets` restores it anyway. The interactive menu cannot discard presets, so it prints the command to run.
 
 ### `edit`
 

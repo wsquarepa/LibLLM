@@ -99,6 +99,16 @@ impl<T: NamedPreset + Clone> Shelf<T> {
         }
     }
 
+    fn count_absent_from(&self, other: &Self) -> usize
+    where
+        T: PartialEq,
+    {
+        self.rows
+            .iter()
+            .filter(|row| !other.rows.contains(row))
+            .count()
+    }
+
     /// The identity to store in place of `choice`, when it names a preset in any other way.
     fn rewritten(&self, choice: &str, alias: LegacyAlias) -> Option<String> {
         let id = self.named_by(choice, alias)?.id.to_string();
@@ -199,6 +209,14 @@ impl PresetLibrary {
                 valid,
             }
         })
+    }
+
+    /// How many presets are not as bundled: the user's own, and the built-ins they replaced.
+    pub(crate) fn unbundled_count(&self) -> usize {
+        let bundled = Self::builtin();
+        self.instruct.count_absent_from(&bundled.instruct)
+            + self.context.count_absent_from(&bundled.context)
+            + self.reasoning.count_absent_from(&bundled.reasoning)
     }
 
     /// The settings of `config` that name no preset here, in the order instruct, context,

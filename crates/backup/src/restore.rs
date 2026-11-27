@@ -95,33 +95,28 @@ pub(crate) fn replay_chain(
     Ok(plaintext)
 }
 
-/// Restores the database to the state captured at `target_id`.
+/// A backup point replayed into memory and verified, with the live database still untouched.
+pub struct ReplayedPoint {
+    data_dir: PathBuf,
+    plaintext: Vec<u8>,
+}
+
+/// Loads the backup chain ending at `target_id`, replays diffs over the base and verifies the
+/// result against the stored plaintext hash. Writes nothing, so the caller can inspect the
+/// database before [`ReplayedPoint::restore`] puts it in place.
 ///
-/// Loads the backup chain ending at `target_id`, replays diffs over the base, verifies the
-/// result against the stored plaintext hash, creates a pre-restore safety backup, then writes
-/// the restored database to `data_dir/data.db`.
-///
-/// The live database is copied byte for byte without opening SQLite, so corrupt or differently
-/// encrypted databases can be restored. Any WAL is copied beside the safety database with its
-/// `-wal` suffix so SQLite can replay committed pages when the safety backup is opened.
-/// Each safety file is staged to `.tmp`, then renamed to
-/// `data_dir/pre_restore/pre-restore-<timestamp>.db` (or `.db-wal`). It lives outside `data_dir/backups/`
-/// so that `parse_backup_filename` and retention logic never attempt to index or prune it.
-///
-/// `keys` supplies the current backup key and the database key for the restored file.
-/// `None` writes plaintext SQLite. Archived chains require `archived_keys`, derived using
-/// their originating salt, while the restored database still uses the current database key.
-/// Returns an error for unavailable keys, invalid chain content, or failed database writes.
+/// `keys` supplies the current backup key. Archived chains require `archived_keys`, derived using
+/// their originating salt. Returns an error for unavailable keys or invalid chain content.
 #[expect(
     clippy::expect_used,
     reason = "chain_to returns at least the target entry"
 )]
-pub fn restore_to_point(
+pub fn replay_point(
     data_dir: &Path,
     target_id: &str,
     keys: Option<&KeySet>,
     archived_keys: Option<&KeySet>,
-) -> Result<()> {
+) -> Result<ReplayedPoint> {
     let backups_dir = data_dir.join("backups");
     let index_path = backups_dir.join("index.json");
     let backup_key = crate::crypto::resolve_backup_key(keys);
@@ -177,6 +172,37 @@ pub fn restore_to_point(
         });
     }
 
+    Ok(ReplayedPoint {
+        data_dir: data_dir.to_path_buf(),
+        plaintext,
+    })
+}
+
+impl ReplayedPoint {
+    /// The database as a plaintext `SQLite` file.
+    pub fn plaintext(&self) -> &[u8] {
+        &self.plaintext
+    }
+
+    /// Creates a pre-restore safety backup of the live database, then writes the replayed one to
+    /// `data_dir/data.db`.
+    ///
+    /// The live database is copied byte for byte without opening `SQLite`, so corrupt or
+    /// differently encrypted databases can be restored over. Any WAL is copied beside the safety
+    /// database with its `-wal` suffix so `SQLite` can replay committed pages when the safety
+    /// backup is opened. Each safety file is staged to `.tmp`, then renamed to
+    /// `data_dir/pre_restore/pre-restore-<timestamp>.db` (or `.db-wal`). It lives outside
+    /// `data_dir/backups/` so that `parse_backup_filename` and retention logic never attempt to
+    /// index or prune it.
+    ///
+    /// `keys` supplies the database key for the restored file; `None` writes plaintext `SQLite`.
+    /// Returns an error for failed file operations or database writes.
+    pub fn restore(self, keys: Option<&KeySet>) -> Result<()> {
+        write_live_database(&self.data_dir, &self.plaintext, keys)
+    }
+}
+
+fn write_live_database(data_dir: &Path, plaintext: &[u8], keys: Option<&KeySet>) -> Result<()> {
     let db_path = data_dir.join("data.db");
     if db_path.exists() {
         let pre_restore_dir = data_dir.join("pre_restore");
@@ -192,14 +218,14 @@ pub fn restore_to_point(
     match keys {
         None => {
             remove_database_sidecars(&db_path)?;
-            adamantine_core::crypto::write_atomic(&db_path, &plaintext)
+            adamantine_core::crypto::write_atomic(&db_path, plaintext)
                 .map_err(BackupError::WriteRestoredDatabase)?;
         }
         Some(keys) => {
             let temp_plain =
                 tempfile::NamedTempFile::new().map_err(BackupError::RestoreTempFile)?;
             let temp_plain_path = temp_plain.path().to_path_buf();
-            std::fs::write(&temp_plain_path, &plaintext)
+            std::fs::write(&temp_plain_path, plaintext)
                 .map_err(BackupError::RestoreTempFileWrite)?;
 
             let db_key = keys.db_key();
@@ -230,6 +256,18 @@ pub fn restore_to_point(
     }
 
     Ok(())
+}
+
+/// [`replay_point`] followed at once by [`ReplayedPoint::restore`], for a caller with nothing to
+/// check in between. An application restores through `adamantine_app::backup_restore`, which
+/// guards what an older backup would discard.
+pub fn restore_to_point(
+    data_dir: &Path,
+    target_id: &str,
+    keys: Option<&KeySet>,
+    archived_keys: Option<&KeySet>,
+) -> Result<()> {
+    replay_point(data_dir, target_id, keys, archived_keys)?.restore(keys)
 }
 
 fn remove_database_sidecars(db_path: &Path) -> Result<()> {

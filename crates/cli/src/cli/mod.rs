@@ -80,6 +80,9 @@ pub enum RecoverCommand {
         /// Skip confirmation prompt
         #[arg(long, short = 'y')]
         yes: bool,
+        /// Restore a backup from before presets were in the database, losing your presets
+        #[arg(long)]
+        discard_presets: bool,
         #[arg(
             long = "archived-passkey",
             env = "ADAMANTINE_ARCHIVED_PASSKEY",

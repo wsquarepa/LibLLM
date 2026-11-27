@@ -8256,6 +8256,91 @@ async fn message_actions_are_reachable_by_tab_and_enter(cx: &mut TestAppContext)
     assert!(rendered(&mut visual, leak(reasoning_body_selector(1))).is_some());
 }
 
+/// Moves the keyboard focus to message `index`, counting from the top of the list.
+fn focus_message(visual: &mut VisualTestContext, index: usize) {
+    keys(visual, PANE_FOCUS_KEYS[1]);
+    keys(visual, &"down ".repeat(index + 1));
+}
+
+fn clipboard_text(visual: &mut VisualTestContext) -> Option<String> {
+    visual.read_from_clipboard().and_then(|item| item.text())
+}
+
+#[gpui::test]
+async fn a_focused_message_takes_the_branch_retry_copy_and_edit_keys(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["first answer", "second answer"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Hello");
+
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "r");
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(shown_texts(&view, &visual), ["Hello", "second answer"]);
+
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "left");
+    assert_eq!(shown_texts(&view, &visual), ["Hello", "first answer"]);
+    keys(&mut visual, "left");
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Hello", "first answer"],
+        "there is no branch before the first"
+    );
+    keys(&mut visual, "right");
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Hello", "second answer"],
+        "the message keeps the focus across a branch switch"
+    );
+
+    keys(&mut visual, "c");
+    assert_eq!(
+        clipboard_text(&mut visual).as_deref(),
+        Some("second answer")
+    );
+
+    keys(&mut visual, "e");
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.editor_text(cx)).as_deref(),
+        Some("second answer")
+    );
+    keys(&mut visual, "left");
+    type_text(&mut visual, "rec");
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.editor_text(cx)).as_deref(),
+        Some("second answerecr"),
+        "in the editor those keys move the caret and type"
+    );
+    assert_eq!(completion_prompts(&runtime, &server).len(), 2);
+    assert_eq!(stored_messages(&id).len(), 3);
+}
+
+#[gpui::test]
+async fn retry_is_not_a_key_of_a_user_message(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(
+        cx,
+        &mock_backend_url(&server),
+        &[(Role::User, "Question"), (Role::Assistant, "Answer")],
+    );
+
+    focus_message(&mut visual, 0);
+    keys(&mut visual, "r");
+
+    assert!(!is_generating(&view, &visual));
+    assert!(completion_prompts(&runtime, &server).is_empty());
+    assert_eq!(stored_messages(&id).len(), 2);
+    keys(&mut visual, "c");
+    assert_eq!(clipboard_text(&mut visual).as_deref(), Some("Question"));
+}
+
 #[gpui::test]
 async fn keyboard_rename_keeps_focus_and_delete_asks_before_removing_the_session(
     cx: &mut TestAppContext,

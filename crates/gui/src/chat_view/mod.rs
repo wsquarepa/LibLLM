@@ -40,6 +40,7 @@ use crate::theme;
 use crate::tokio_bridge;
 
 mod command_drawer;
+mod message_actions;
 mod message_row;
 
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";

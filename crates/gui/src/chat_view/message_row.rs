@@ -210,7 +210,7 @@ impl ChatView {
                         .on_click(cx.listener(move |view, _, _, cx| view.copy_message(index, cx))),
                 ),
             );
-        v_flex()
+        let row = v_flex()
             .id(("chat-message", index))
             .flex_shrink_0()
             .role(gpui::Role::Article)
@@ -250,7 +250,8 @@ impl ChatView {
                     cx,
                 ))
             })
-            .child(body)
+            .child(body);
+        self.with_message_keys(row, index, window, cx)
     }
 
     /// The collapsed "Reasoning" section that shows `text` while `open`. `toggle` runs when the

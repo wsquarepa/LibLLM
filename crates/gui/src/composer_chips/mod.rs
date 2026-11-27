@@ -1,6 +1,7 @@
 //! The composer footer's chips: the per-session switches.
 //!
-//! Each chip shows the current choice and opens a filterable menu of the choices. The view owns what it displays and reports the user's pick as a [`ChipEvent`].
+//! Each chip shows the current choice and opens a filterable menu of the choices. The view owns
+//! what it displays and reports the user's pick as a [`ChipEvent`].
 //! [`AppView`](crate::app_view::AppView) stores the change and calls [`ComposerChips::show`]
 //! with what is now on record, so a refused change snaps back.
 
@@ -83,6 +84,14 @@ impl ChipKind {
         }
     }
 
+    fn role(self) -> Option<RoleKind> {
+        match self {
+            Self::Character => Some(RoleKind::Character),
+            Self::Persona => Some(RoleKind::Persona),
+            Self::Sampling => None,
+        }
+    }
+
     fn selector(self) -> &'static str {
         match self {
             Self::Character => CHARACTER_CHIP_SELECTOR,
@@ -127,16 +136,6 @@ impl RoleKind {
         match self {
             Self::Character => ChipEvent::Character(slug),
             Self::Persona => ChipEvent::Persona(slug),
-        }
-    }
-}
-
-impl ChipKind {
-    fn role(self) -> Option<RoleKind> {
-        match self {
-            Self::Character => Some(RoleKind::Character),
-            Self::Persona => Some(RoleKind::Persona),
-            Self::Sampling => None,
         }
     }
 }

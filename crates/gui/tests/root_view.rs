@@ -7526,6 +7526,7 @@ async fn the_drawer_shortcut_does_nothing_while_settings_or_the_library_is_open(
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    allow_library_reads(&visual);
 
     for command in ["library", "config"] {
         run_from_drawer(&view, &mut visual, command);
@@ -7941,6 +7942,7 @@ async fn slash_config_from_the_drawer_opens_settings(cx: &mut TestAppContext) {
 async fn slash_library_from_the_drawer_opens_the_library(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    allow_library_reads(&visual);
 
     run_from_drawer(&view, &mut visual, "library");
 

@@ -104,12 +104,11 @@ use adamantine_gui::settings_modal::{
     section_selector, settings_row_selector, theme_mode_selector,
 };
 use adamantine_gui::sidebar::{
-    CHATS_HEADING_SELECTOR, COLLAPSE_SIDEBAR_SELECTOR, DELETE_DIALOG_SELECTOR,
-    DISMISS_UPDATE_SELECTOR, EMPTY_NEW_CHAT_SELECTOR, EXPAND_SIDEBAR_SELECTOR,
-    LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, OPEN_RELEASE_PAGE_SELECTOR, RENAME_INPUT_SELECTOR,
-    SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR, UPDATE_BUTTON_SELECTOR,
-    UPDATE_POPOVER_SELECTOR, WORDMARK_SELECTOR, age_selector, portrait_selector, preview_selector,
-    row_selector, title_selector,
+    CHATS_HEADING_SELECTOR, COLLAPSE_SIDEBAR_SELECTOR, DISMISS_UPDATE_SELECTOR,
+    EMPTY_NEW_CHAT_SELECTOR, EXPAND_SIDEBAR_SELECTOR, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR,
+    OPEN_RELEASE_PAGE_SELECTOR, RENAME_INPUT_SELECTOR, SEARCH_FIELD_SELECTOR,
+    SETTINGS_BUTTON_SELECTOR, UPDATE_BUTTON_SELECTOR, UPDATE_POPOVER_SELECTOR, WORDMARK_SELECTOR,
+    age_selector, portrait_selector, preview_selector, row_selector, title_selector,
 };
 use adamantine_gui::startup::{
     APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_TITLE, init, open_main_window,
@@ -2018,39 +2017,86 @@ async fn the_menu_keys_leave_the_rename_field_alone(cx: &mut TestAppContext) {
     }
 }
 
+fn delete_question(name: &str) -> FeedbackText {
+    FeedbackText::Question {
+        title: "Delete session",
+        body: format!(
+            "Delete the session \"{name}\"? Its messages are removed for good. This cannot be \
+             undone."
+        )
+        .into(),
+    }
+}
+
 #[gpui::test]
 async fn delete_asks_first_and_cancelling_keeps_the_session(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
     let (startup, ids) = seeded_startup(&[("Alpha", 0), ("Beta", 0)]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
     ask_to_delete(&view, &mut visual, &ids[0]);
 
     assert!(dialog_open(&mut visual));
-    assert!(rendered(&mut visual, DELETE_DIALOG_SELECTOR).is_some());
-    let asked_about = view.read_with(&visual, |view, cx| {
-        view.sidebar()
-            .read(cx)
-            .pending_delete()
-            .map(|s| s.name.clone())
-    });
-    assert_eq!(asked_about.as_deref(), Some("Alpha"));
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+    assert_eq!(shown.borrow().last(), Some(&delete_question("Alpha")));
     assert_eq!(
         stored_sessions().len(),
         2,
         "nothing is deleted before confirming"
     );
 
-    visual.simulate_keystrokes("escape");
-    visual.run_until_parked();
+    keys(&mut visual, "escape");
 
     assert!(!dialog_open(&mut visual));
     assert_eq!(stored_sessions().len(), 2);
     assert_eq!(listed_names(&view, &visual), ["Beta", "Alpha"]);
-    let still_asking = view.read_with(&visual, |view, cx| {
-        view.sidebar().read(cx).pending_delete().is_some()
-    });
-    assert!(!still_asking);
+}
+
+#[gpui::test]
+async fn a_delete_asked_by_key_starts_on_cancel_and_enter_does_not_confirm_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual, ids) = open_with_a_focused_row(cx);
+
+    keys(&mut visual, "delete");
+    assert_eq!(shown.borrow().last(), Some(&delete_question("Second")));
+
+    activate_focused(&mut visual);
+    visual.run_until_parked();
+
+    assert!(!dialog_open(&mut visual), "Enter pressed Cancel");
+    assert_eq!(stored_sessions().len(), 3);
+
+    keys(&mut visual, "delete");
+    assert!(dialog_open(&mut visual), "the row has the focus again");
+    keys(&mut visual, "tab");
+    activate_focused(&mut visual);
+    visual.run_until_parked();
+
+    assert!(!dialog_open(&mut visual));
+    assert_eq!(listed_names(&view, &visual), ["Third", "First"]);
+    assert!(stored_sessions().iter().all(|summary| summary.id != ids[1]));
+    assert!(
+        sidebar_has_focus(&view, &mut visual),
+        "the focus cannot return to a row that is gone"
+    );
+}
+
+#[gpui::test]
+async fn delete_session_confirmed_from_the_menu_removes_that_session(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_with_a_focused_row(cx);
+
+    keys(&mut visual, "shift-f10");
+    choose_from_menu(&mut visual, 2);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    assert_eq!(listed_names(&view, &visual), ["Third", "First"]);
+    assert_eq!(stored_sessions().len(), 2);
+    assert!(sidebar_has_focus(&view, &mut visual));
 }
 
 #[gpui::test]
@@ -2061,7 +2107,7 @@ async fn confirming_a_delete_removes_the_session_and_opens_the_next(cx: &mut Tes
     assert_eq!(open_id(&view, &visual), Some(ids[1].clone()));
 
     ask_to_delete(&view, &mut visual, &ids[1]);
-    confirm_dialog(&mut visual);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     assert!(!dialog_open(&mut visual));
     assert_eq!(listed_names(&view, &visual), ["Alpha"]);
@@ -2074,7 +2120,7 @@ async fn confirming_a_delete_removes_the_session_and_opens_the_next(cx: &mut Tes
     );
 
     ask_to_delete(&view, &mut visual, &ids[0]);
-    confirm_dialog(&mut visual);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     assert_eq!(stored_sessions(), Vec::new());
     assert_eq!(open_id(&view, &visual), None);
@@ -9939,13 +9985,14 @@ async fn keyboard_rename_keeps_focus_and_delete_asks_before_removing_the_session
     assert!(!is_renaming(&view, &visual));
     visual.simulate_keystrokes("delete");
     visual.run_until_parked();
-    assert!(rendered(&mut visual, DELETE_DIALOG_SELECTOR).is_some());
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
     assert_eq!(listed_names(&view, &visual), ["Renamed session"]);
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
     assert_eq!(listed_names(&view, &visual), ["Renamed session"]);
-    visual.simulate_keystrokes("delete");
-    visual.simulate_keystrokes("enter");
+    keys(&mut visual, "delete");
+    keys(&mut visual, "tab");
+    activate_focused(&mut visual);
     visual.run_until_parked();
     assert!(listed_names(&view, &visual).is_empty());
     visual.simulate_keystrokes(PANE_FOCUS_KEYS[2]);

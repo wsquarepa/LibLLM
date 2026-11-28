@@ -20,12 +20,13 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, Subscription, Window, div,
     prelude::FluentBuilder as _,
 };
-use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, v_flex};
+use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
 
 use self::footer::UpdateOffer;
 pub(crate) use self::header::expand_button;
+use crate::confirm;
 use crate::keyboard::{CursorDirection, NextItem, PreviousItem, SIDEBAR_CONTEXT, cursor_index};
 use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR};
 use crate::row_menu::RowMenu;
@@ -46,7 +47,6 @@ pub const UPDATE_POPOVER_SELECTOR: &str = "update-popover";
 pub const DISMISS_UPDATE_SELECTOR: &str = "dismiss-update";
 pub const OPEN_RELEASE_PAGE_SELECTOR: &str = "open-release-page";
 pub const RENAME_INPUT_SELECTOR: &str = "rename-input";
-pub const DELETE_DIALOG_SELECTOR: &str = "delete-dialog";
 
 /// Names a session row's root element so headless tests can find where it was laid out.
 pub fn row_selector(id: &str) -> String {
@@ -105,7 +105,6 @@ pub struct Sidebar {
     pictures: HashMap<String, Arc<Image>>,
     open: Option<String>,
     renaming: Option<Renaming>,
-    pending_delete: Option<SessionSummary>,
     row_menu: Entity<RowMenu>,
     /// The session the row menu was last opened for.
     menu_row: Option<String>,
@@ -149,7 +148,6 @@ impl Sidebar {
             pictures: HashMap::new(),
             open: None,
             renaming: None,
-            pending_delete: None,
             row_menu: cx.new(|_| RowMenu::default()),
             menu_row: None,
             error: None,
@@ -245,11 +243,6 @@ impl Sidebar {
 
     pub fn is_renaming(&self) -> bool {
         self.renaming.is_some()
-    }
-
-    /// The session a delete confirmation is currently asking about.
-    pub fn pending_delete(&self) -> Option<&SessionSummary> {
-        self.pending_delete.as_ref()
     }
 
     /// The id of the session whose context menu is open.
@@ -402,58 +395,43 @@ impl Sidebar {
         }
     }
 
-    /// Opens a confirmation dialog naming the session. Nothing is deleted until it is confirmed.
+    /// Asks before deleting the session. Nothing is deleted until it is confirmed.
     pub fn request_delete(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(summary) = self.sessions.iter().find(|s| s.id == id).cloned() else {
+        let Some(summary) = self.sessions.iter().find(|s| s.id == id) else {
             return;
         };
+        let consequence = format!(
+            "Delete the session \"{}\"? Its messages are removed for good. This cannot be undone.",
+            summary.name
+        );
         // The dialog gives the focus back to what has it now, which for a menu's Delete would
         // be the menu that is closing.
         window.focus(&self.row_focus[id], cx);
-        let message = format!(
-            "Delete \"{}\"? Its messages are removed for good.",
-            summary.name
+        let sidebar = cx.weak_entity();
+        let id = id.to_owned();
+        confirm::destructive(
+            "Delete session",
+            consequence,
+            "Delete session",
+            window,
+            cx,
+            move |window, cx| {
+                // A sidebar that is gone has nothing left to delete from.
+                sidebar
+                    .update(cx, |_, cx| {
+                        cx.emit(SidebarEvent::Delete(id.clone()));
+                        let id = id.clone();
+                        // Runs once the delete has been handled. The dialog gave the focus
+                        // back to the row, which is gone if it went through.
+                        cx.defer_in(window, move |sidebar, window, cx| {
+                            if !sidebar.sessions.iter().any(|session| session.id == id) {
+                                window.focus(&sidebar.focus_handle, cx);
+                            }
+                        });
+                    })
+                    .ok();
+            },
         );
-        let this = cx.entity().downgrade();
-        let id = summary.id.clone();
-        self.pending_delete = Some(summary);
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let confirmed = this.clone();
-            let closed = this.clone();
-            let id = id.clone();
-            let closed_id = id.clone();
-            alert
-                .title("Delete session")
-                .description(
-                    div()
-                        .debug_selector(|| DELETE_DIALOG_SELECTOR.to_owned())
-                        .child(message.clone()),
-                )
-                .confirm()
-                .ok_text("Delete")
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    confirmed
-                        .update(cx, |_, cx| cx.emit(SidebarEvent::Delete(id.clone())))
-                        .ok();
-                    true
-                })
-                .on_close(move |_, window, cx| {
-                    closed
-                        .update(cx, |sidebar, cx| {
-                            sidebar.pending_delete = None;
-                            let id = closed_id.clone();
-                            cx.defer_in(window, move |sidebar, window, cx| {
-                                if !sidebar.sessions.iter().any(|session| session.id == id) {
-                                    window.focus(&sidebar.focus_handle, cx);
-                                }
-                            });
-                            cx.notify();
-                        })
-                        .ok();
-                })
-        });
-        cx.notify();
     }
 
     /// The heading and the rows under it, or the one New chat of a list with no sessions.

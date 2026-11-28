@@ -11,7 +11,7 @@
 //! environment or a flag are locked with their source.
 
 mod catalog;
-mod choices;
+pub(crate) mod choices;
 mod field;
 mod rows;
 

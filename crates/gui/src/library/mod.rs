@@ -12,26 +12,25 @@ mod preset_detail;
 mod preset_list;
 mod sampling_editor;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use adamantine_app::characters::{LibraryEntries, LibraryEntry};
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Image, Pixels, Render,
-    Role, SharedString, Subscription, Window, actions, div, prelude::*, px,
+    Role, SharedString, Size, Subscription, Window, actions, div, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{
-    ActiveTheme as _, IconName, Sizable as _, StyledExt as _, VirtualListScrollHandle, h_flex,
-    v_flex, window_paddings,
+    ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex, window_paddings,
 };
 use uuid::Uuid;
 
-use self::detail::DetailText;
+pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, markdown, written};
 use self::editing::OpenEditor;
 pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
 pub(crate) use self::editing::{EditorStart, Leave};
+pub(crate) use self::grid::{CardGrid, CardGridHost, matching_positions, render_card_grid};
 pub use self::preset_detail::{
     PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
 };
@@ -158,6 +157,22 @@ pub fn card_selector(kind: Kind, slug: &str) -> String {
     format!("library-{}-{slug}", kind.key())
 }
 
+/// The width and height a modal's surface takes: the preferred ones, less a margin around it in
+/// a window too small for them.
+pub(crate) fn dialog_size(preferred: Size<Pixels>, window: &Window, cx: &App) -> Size<Pixels> {
+    let viewport = window.viewport_size();
+    let padding = window_paddings(window);
+    let margins = cx.theme().spacing_tokens().lg * 2.;
+    size(
+        preferred
+            .width
+            .min(viewport.width - padding.left - padding.right - margins),
+        preferred
+            .height
+            .min(viewport.height - padding.top - padding.bottom - margins),
+    )
+}
+
 /// Names a kind's rail entry so headless tests can find it.
 pub fn rail_selector(kind: Kind) -> String {
     format!("library-rail-{}", kind.key())
@@ -228,23 +243,16 @@ pub struct Library {
     entries: Option<Result<LibraryEntries, String>>,
     kind: Kind,
     filter: Entity<InputState>,
-    /// Positions in the kind's entries of those the filter keeps.
-    filtered: Vec<usize>,
-    /// The selected card's position in `filtered`.
-    cursor: Option<usize>,
+    grid: CardGrid,
     detail_text: DetailText,
     /// Whether the narrow layout shows the details instead of the grid.
     detail_view: bool,
-    /// An entry is present once its picture was asked for, and holds it once it arrived.
-    pictures: HashMap<PictureTarget, Option<Arc<Image>>>,
     changing_picture: bool,
     picture_failure: Option<PictureFailure>,
     focus: FocusHandle,
     rail_focus: FocusHandle,
-    grid_focus: FocusHandle,
     detail_focus: FocusHandle,
     back_focus: FocusHandle,
-    scroll: VirtualListScrollHandle,
     presets: PresetList,
     editor: Option<OpenEditor>,
     _filter_subscription: Subscription,
@@ -270,20 +278,16 @@ impl Library {
             entries: None,
             kind: Kind::Character,
             filter,
-            filtered: Vec::new(),
-            cursor: None,
+            grid: CardGrid::new(cx),
             detail_text: DetailText::default(),
             detail_view: false,
-            pictures: HashMap::new(),
             changing_picture: false,
             picture_failure: None,
             focus: cx.focus_handle(),
             // GPUI reads the Tab order from a tracked handle, not from the element.
             rail_focus: cx.focus_handle().tab_stop(true),
-            grid_focus: cx.focus_handle(),
             detail_focus: cx.focus_handle(),
             back_focus: cx.focus_handle().tab_stop(true),
-            scroll: VirtualListScrollHandle::new(),
             presets: PresetList::new(cx),
             editor: None,
             _filter_subscription: filter_subscription,
@@ -311,10 +315,7 @@ impl Library {
 
     /// The accessible labels of the cards the grid lists, in order.
     pub fn card_labels(&self) -> Vec<String> {
-        (0..self.filtered.len())
-            .filter_map(|position| self.entry(position))
-            .map(card_label)
-            .collect()
+        self.grid.labels(self.listed_cards())
     }
 
     pub fn selected_slug(&self) -> Option<&str> {
@@ -323,16 +324,7 @@ impl Library {
 
     /// The picture shown for the object, once it has arrived.
     pub fn picture(&self, kind: Kind, slug: &str) -> Option<&Arc<Image>> {
-        self.card_picture(kind.cards()?, slug)
-    }
-
-    fn card_picture(&self, kind: CardKind, slug: &str) -> Option<&Arc<Image>> {
-        self.pictures
-            .get(&PictureTarget {
-                kind,
-                slug: slug.to_owned(),
-            })?
-            .as_ref()
+        self.grid.picture(kind.cards()?, slug)
     }
 
     /// Why the last picture change of the selected object failed.
@@ -344,28 +336,13 @@ impl Library {
             .map(|failure| failure.message.as_ref())
     }
 
-    /// Records a picture read for a [`LibraryEvent::LoadPictures`] request. A picture that
-    /// arrived in the meantime, from a change, is newer and is kept.
-    pub(crate) fn show_loaded_picture(
-        &mut self,
-        target: PictureTarget,
-        picture: Option<Arc<Image>>,
-        cx: &mut Context<Self>,
-    ) {
-        let shown = self.pictures.entry(target).or_default();
-        if shown.is_none() {
-            *shown = picture;
-            cx.notify();
-        }
-    }
-
     pub(crate) fn show_changed_picture(
         &mut self,
         target: PictureTarget,
         picture: Option<Arc<Image>>,
         cx: &mut Context<Self>,
     ) {
-        self.pictures.insert(target, picture);
+        self.grid.replace_picture(target, picture);
         self.changing_picture = false;
         cx.notify();
     }
@@ -399,24 +376,8 @@ impl Library {
         cx.notify();
     }
 
-    fn entries(&self) -> &[LibraryEntry] {
-        match &self.entries {
-            Some(Ok(entries)) => match self.kind {
-                Kind::Character => &entries.characters,
-                Kind::Persona => &entries.personas,
-                Kind::SamplingPreset => &[],
-            },
-            _ => &[],
-        }
-    }
-
-    /// The entry of the card at `position` in the grid.
-    fn entry(&self, position: usize) -> Option<&LibraryEntry> {
-        self.entries().get(*self.filtered.get(position)?)
-    }
-
     fn selected(&self) -> Option<&LibraryEntry> {
-        self.entry(self.cursor?)
+        self.cursor_card()
     }
 
     fn selected_target(&self) -> Option<PictureTarget> {
@@ -434,7 +395,7 @@ impl Library {
     /// Moves the cursor, or removes it. Leaving an object dismisses the failure it showed.
     fn set_cursor(&mut self, cursor: Option<usize>, cx: &mut Context<Self>) {
         let left = self.selected_target();
-        self.cursor = cursor;
+        self.grid.place_cursor(cursor);
         let entered = self.selected_target();
         if left == entered {
             return;
@@ -457,15 +418,8 @@ impl Library {
             return;
         }
         self.set_cursor(None, cx);
-        let query = self.filter.read(cx).value().to_lowercase();
-        self.filtered = self
-            .entries()
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| entry.name.to_lowercase().contains(&query))
-            .map(|(index, _)| index)
-            .collect();
-        self.scroll.base_handle().set_offset(gpui::Point::default());
+        let kept = matching_positions(self.listed_cards(), &self.filter.read(cx).value());
+        self.grid.list(kept);
         cx.notify();
     }
 
@@ -511,7 +465,7 @@ impl Library {
 
     fn close_detail_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.detail_view = false;
-        window.focus(&self.grid_focus, cx);
+        window.focus(self.grid.focus(), cx);
         cx.notify();
     }
 
@@ -522,7 +476,7 @@ impl Library {
                 self.detail_view = true;
             }
         } else if std::mem::take(&mut self.detail_view) && self.back_focus.is_focused(window) {
-            window.focus(&self.grid_focus, cx);
+            window.focus(self.grid.focus(), cx);
         }
     }
 
@@ -596,7 +550,9 @@ impl Library {
                             }),
                     )
                     .map(|column| match self.kind.cards() {
-                        Some(cards) => column.child(self.grid(cards, items_width, narrow, cx)),
+                        Some(cards) => {
+                            column.child(render_card_grid(self, cards, items_width, narrow, cx))
+                        }
                         None => column.child(self.preset_list(items_width, narrow, cx)),
                     }),
             )
@@ -683,16 +639,63 @@ impl Library {
     }
 }
 
+impl CardGridHost for Library {
+    fn card_grid(&self) -> &CardGrid {
+        &self.grid
+    }
+
+    fn card_grid_mut(&mut self) -> &mut CardGrid {
+        &mut self.grid
+    }
+
+    fn stored_cards(&self) -> Option<Result<&[LibraryEntry], &str>> {
+        Some(match self.entries.as_ref()? {
+            Ok(entries) => Ok(match self.kind {
+                Kind::Character => entries.characters.as_slice(),
+                Kind::Persona => entries.personas.as_slice(),
+                Kind::SamplingPreset => &[],
+            }),
+            Err(error) => Err(error.as_str()),
+        })
+    }
+
+    fn card_element_selector(&self, kind: CardKind, slug: &str) -> String {
+        card_selector(kind.kind(), slug)
+    }
+
+    fn set_card_cursor(&mut self, cursor: Option<usize>, cx: &mut Context<Self>) {
+        self.set_cursor(cursor, cx);
+    }
+
+    /// Selects the card, and in the narrow layout shows its details.
+    fn open_card(
+        &mut self,
+        position: usize,
+        narrow: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.grid.entry(self.listed_cards(), position).is_none() {
+            return;
+        }
+        self.set_cursor(Some(position), cx);
+        if narrow {
+            self.detail_view = true;
+            window.focus(&self.back_focus, cx);
+        } else {
+            window.focus(self.grid.focus(), cx);
+        }
+        cx.notify();
+    }
+
+    fn load_card_pictures(&mut self, requests: Vec<PictureRequest>, cx: &mut Context<Self>) {
+        cx.emit(LibraryEvent::LoadPictures(requests));
+    }
+}
+
 impl Render for Library {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The width and height the dialog gives its surface: the preferred size, less a margin
-        // around it in a window too small for that.
-        let viewport = window.viewport_size();
-        let padding = window_paddings(window);
-        let margins = cx.theme().spacing_tokens().lg * 2.;
-        let width = DIALOG_WIDTH.min(viewport.width - padding.left - padding.right - margins);
-        let height =
-            DIALOG_MAX_HEIGHT.min(viewport.height - padding.top - padding.bottom - margins);
+        let Size { width, height } = dialog_size(size(DIALOG_WIDTH, DIALOG_MAX_HEIGHT), window, cx);
         let narrow = width < NARROW_BELOW;
         self.adapt_layout(narrow, window, cx);
 

@@ -12,6 +12,7 @@ use crate::library::{
     CloseDetail, CursorDown, CursorLeft, CursorRight, CursorUp, DeleteItem, DuplicateItem,
     FocusFilter, NewItem, OpenCard, RenameItem, SaveDraft, ShowItemMenu,
 };
+use crate::new_chat::NextStep;
 use crate::settings_modal::{FocusSearch, LeavePasskeyForm};
 
 pub(crate) const APP_CONTEXT: &str = "AppView";
@@ -26,13 +27,15 @@ pub(crate) const SIDEBAR_CONTEXT: &str = "Sidebar";
 pub(crate) const SESSION_ROW_CONTEXT: &str = "SessionRow";
 pub(crate) const LIBRARY_CONTEXT: &str = "Library";
 pub(crate) const LIBRARY_RAIL_CONTEXT: &str = "LibraryRail";
-pub(crate) const LIBRARY_GRID_CONTEXT: &str = "LibraryGrid";
+pub(crate) const CARD_GRID_CONTEXT: &str = "CardGrid";
 pub(crate) const LIBRARY_DETAIL_VIEW_CONTEXT: &str = "LibraryDetailView";
 pub(crate) const LIBRARY_LIST_CONTEXT: &str = "LibraryList";
 pub(crate) const LIBRARY_EDITOR_CONTEXT: &str = "LibraryEditor";
 pub(crate) const CONFIRMATION_CONTEXT: &str = "Confirmation";
 pub(crate) const SAMPLING_MENU_CONTEXT: &str = "SamplingMenu";
 pub(crate) const CHIP_ROW_ACTION_CONTEXT: &str = "ChipRowAction";
+pub(crate) const NEW_CHAT_CONTEXT: &str = "NewChat";
+pub(crate) const NEW_CHAT_PERSONAS_CONTEXT: &str = "NewChatPersonas";
 
 /// Makes a new Library object.
 pub const NEW_ITEM_KEYS: &str = if cfg!(target_os = "macos") {
@@ -53,6 +56,13 @@ pub const SAVE_DRAFT_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-s"
 } else {
     "ctrl-s"
+};
+
+/// Takes a wizard to its next step.
+pub const NEXT_STEP_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-enter"
+} else {
+    "ctrl-enter"
 };
 
 const FILTER_KEYS: &str = if cfg!(target_os = "macos") {
@@ -122,11 +132,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", NoAction, Some(LIBRARY_CONTEXT)),
         KeyBinding::new("up", PreviousItem, Some(LIBRARY_RAIL_CONTEXT)),
         KeyBinding::new("down", NextItem, Some(LIBRARY_RAIL_CONTEXT)),
-        KeyBinding::new("left", CursorLeft, Some(LIBRARY_GRID_CONTEXT)),
-        KeyBinding::new("right", CursorRight, Some(LIBRARY_GRID_CONTEXT)),
-        KeyBinding::new("up", CursorUp, Some(LIBRARY_GRID_CONTEXT)),
-        KeyBinding::new("down", CursorDown, Some(LIBRARY_GRID_CONTEXT)),
-        KeyBinding::new("enter", OpenCard, Some(LIBRARY_GRID_CONTEXT)),
+        KeyBinding::new("left", CursorLeft, Some(CARD_GRID_CONTEXT)),
+        KeyBinding::new("right", CursorRight, Some(CARD_GRID_CONTEXT)),
+        KeyBinding::new("up", CursorUp, Some(CARD_GRID_CONTEXT)),
+        KeyBinding::new("down", CursorDown, Some(CARD_GRID_CONTEXT)),
+        KeyBinding::new("enter", OpenCard, Some(CARD_GRID_CONTEXT)),
         KeyBinding::new("escape", CloseDetail, Some(LIBRARY_DETAIL_VIEW_CONTEXT)),
         KeyBinding::new(FILTER_KEYS, FocusSearch, Some(SETTINGS_CONTEXT)),
         // As in the Library, Enter belongs to the focused control and confirms nothing.
@@ -154,6 +164,25 @@ pub(crate) fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new(NEW_ITEM_KEYS, NewPreset, Some(SAMPLING_MENU_CONTEXT)),
         KeyBinding::new("enter", NoAction, Some(CHIP_ROW_ACTION_CONTEXT)),
+    ]);
+    bind_new_chat_keys(cx);
+}
+
+fn bind_new_chat_keys(cx: &mut App) {
+    // A closed select takes Ctrl/Cmd+Enter to open itself, and only a binding at its own depth
+    // outranks that one.
+    let over_select = format!("{NEW_CHAT_CONTEXT} > Select");
+    // The card grid is multi-select here, so Space selects the card at the cursor.
+    let over_grid = format!("{NEW_CHAT_CONTEXT} > {CARD_GRID_CONTEXT}");
+    cx.bind_keys([
+        // As in the Library, Enter belongs to the focused control and confirms nothing.
+        KeyBinding::new("enter", NoAction, Some(NEW_CHAT_CONTEXT)),
+        KeyBinding::new(NEXT_STEP_KEYS, NextStep, Some(NEW_CHAT_CONTEXT)),
+        KeyBinding::new(NEXT_STEP_KEYS, NextStep, Some(&over_select)),
+        KeyBinding::new(FILTER_KEYS, FocusFilter, Some(NEW_CHAT_CONTEXT)),
+        KeyBinding::new("space", OpenCard, Some(&over_grid)),
+        KeyBinding::new("up", PreviousItem, Some(NEW_CHAT_PERSONAS_CONTEXT)),
+        KeyBinding::new("down", NextItem, Some(NEW_CHAT_PERSONAS_CONTEXT)),
     ]);
 }
 

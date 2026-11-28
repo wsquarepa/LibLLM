@@ -82,9 +82,9 @@ mod tests {
     fn a_prefix_of_a_name_or_an_alias_narrows_the_list() {
         assert_eq!(names(&Suggestions::for_text("/b").unwrap()), ["/branch"]);
         assert_eq!(
-            names(&Suggestions::for_text("/ne").unwrap()),
-            ["/clear", "/next"],
-            "/new is an alias of /clear"
+            names(&Suggestions::for_text("/lor").unwrap()),
+            ["/worldbook"],
+            "/lore is an alias of /worldbook"
         );
     }
 
@@ -103,20 +103,20 @@ mod tests {
         suggestions.move_selection(-1);
         assert_eq!(suggestions.selected().name, "/next");
         suggestions.move_selection(1);
-        assert_eq!(suggestions.selected().name, "/clear");
+        assert_eq!(suggestions.selected().name, "/new");
     }
 
     #[test]
     fn accepting_fills_a_partial_name_and_runs_a_complete_one() {
-        let mut suggestions = Suggestions::for_text("/ne").unwrap();
-        assert_eq!(suggestions.accept("/ne"), Acceptance::Fill("/clear"));
+        let mut suggestions = Suggestions::for_text("/ex").unwrap();
+        assert_eq!(suggestions.accept("/ex"), Acceptance::Fill("/quit"));
         assert_eq!(
-            suggestions.accept("/new"),
+            suggestions.accept("/exit"),
             Acceptance::Run,
             "an alias of the selected command is complete"
         );
         suggestions.move_selection(1);
-        assert_eq!(suggestions.accept("/new"), Acceptance::Fill("/next"));
-        assert_eq!(suggestions.accept("/next"), Acceptance::Run);
+        assert_eq!(suggestions.accept("/exit"), Acceptance::Fill("/export"));
+        assert_eq!(suggestions.accept("/export"), Acceptance::Run);
     }
 }

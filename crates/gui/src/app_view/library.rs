@@ -1,21 +1,34 @@
 //! Opening the Library, and the database work behind what it asks for.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use adamantine_app::characters::{self, PictureError};
 use adamantine_app::data_dir::Database;
 use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::crypto::DerivedKey;
-use gpui::{Context, Entity, PathPromptOptions, Task, Window, prelude::*, px};
+use gpui::{Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
 
 use super::settings::ReturnFocus;
 use super::{AppView, feedback};
 use crate::library::{
-    CardKind, DIALOG_WIDTH, EditorStart, Library, LibraryEvent, PictureRequest, PictureTarget,
+    CardGridHost, CardKind, DIALOG_WIDTH, EditorStart, Library, LibraryEvent, PictureRequest,
+    PictureTarget,
 };
 use crate::tokio_bridge;
+
+fn show_loaded_picture<H: CardGridHost>(
+    host: &mut H,
+    target: PictureTarget,
+    picture: Option<Arc<Image>>,
+    cx: &mut Context<H>,
+) {
+    if host.card_grid_mut().show_loaded_picture(target, picture) {
+        cx.notify();
+    }
+}
 
 /// Where a worker thread opens its own connection, with the key of an encrypted directory.
 type DatabaseLocation = (PathBuf, Option<DerivedKey>);
@@ -119,7 +132,7 @@ impl AppView {
         }
     }
 
-    fn database_location(&self) -> Option<DatabaseLocation> {
+    pub(super) fn database_location(&self) -> Option<DatabaseLocation> {
         let directory = self.session.directory.as_ref()?;
         let key = self.session.keys.as_ref().map(|keys| keys.db_key().clone());
         Some((directory.database_path(), key))
@@ -143,7 +156,7 @@ impl AppView {
             window,
             |view, library, event: &LibraryEvent, window, cx| match event {
                 LibraryEvent::LoadPictures(requests) => {
-                    view.load_library_pictures(library, requests.clone(), cx)
+                    view.load_card_pictures(library, requests.clone(), cx)
                         .detach();
                 }
                 LibraryEvent::ChangePicture(target) => {
@@ -212,17 +225,17 @@ impl AppView {
 
     /// Shows the requested pictures that another view already holds, and reads the others off
     /// the foreground. One that cannot be read is logged and leaves its monogram.
-    fn load_library_pictures(
+    pub(super) fn load_card_pictures<H: CardGridHost>(
         &mut self,
-        library: &Entity<Library>,
+        host: &Entity<H>,
         requests: Vec<PictureRequest>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
         let mut unread = Vec::new();
         for request in requests {
             match self.portraits.get(&request.key) {
-                Some(picture) => library.update(cx, |library, cx| {
-                    library.show_loaded_picture(request.target, Some(picture), cx);
+                Some(picture) => host.update(cx, |host, cx| {
+                    show_loaded_picture(host, request.target, Some(picture), cx);
                 }),
                 None => unread.push(request),
             }
@@ -245,7 +258,7 @@ impl AppView {
                     .collect::<Vec<_>>(),
             )
         });
-        let library = library.downgrade();
+        let host = host.downgrade();
         cx.spawn(async move |this, cx| {
             let read = match reading.await {
                 Ok(Ok(read)) => read,
@@ -261,11 +274,10 @@ impl AppView {
             this.update(cx, |view, cx| {
                 for (request, png) in read {
                     let picture = view.portraits.get_or_load(&request.key, || png);
-                    library
-                        .update(cx, |library, cx| {
-                            library.show_loaded_picture(request.target, picture, cx);
-                        })
-                        .ok();
+                    host.update(cx, |host, cx| {
+                        show_loaded_picture(host, request.target, picture, cx);
+                    })
+                    .ok();
                 }
             })
             .ok();

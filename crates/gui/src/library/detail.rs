@@ -18,17 +18,17 @@ use crate::portrait::portrait;
 use crate::theme;
 
 const PORTRAIT_WIDTH: Pixels = px(128.);
-const NO_DESCRIPTION: &str = "No description";
+pub(crate) const NO_DESCRIPTION: &str = "No description";
 
 /// The rendered markdown of the selected object, parsed when the selection changes.
 #[derive(Default)]
-pub(super) struct DetailText {
-    about: Option<Entity<TextViewState>>,
-    first_message: Option<Entity<TextViewState>>,
+pub(crate) struct DetailText {
+    pub(crate) about: Option<Entity<TextViewState>>,
+    pub(crate) first_message: Option<Entity<TextViewState>>,
 }
 
 impl DetailText {
-    pub(super) fn of(entry: Option<&LibraryEntry>, cx: &mut Context<Library>) -> Self {
+    pub(crate) fn of<V: 'static>(entry: Option<&LibraryEntry>, cx: &mut Context<V>) -> Self {
         let Some(entry) = entry else {
             return Self::default();
         };
@@ -42,12 +42,16 @@ impl DetailText {
     }
 }
 
-fn written(text: Option<&str>) -> Option<&str> {
+pub(crate) fn written(text: Option<&str>) -> Option<&str> {
     text.filter(|text| !text.trim().is_empty())
 }
 
 /// Markdown from an imported card, so its links are opened only as the chat opens them.
-fn markdown(state: &Entity<TextViewState>, window: &Window, cx: &Context<Library>) -> TextView {
+pub(crate) fn markdown<V>(
+    state: &Entity<TextViewState>,
+    window: &Window,
+    cx: &Context<V>,
+) -> TextView {
     TextView::new(state)
         .map(|text| theme::focus_ring(text, state.read(cx).focus_handle().is_focused(window), cx))
         .on_link_click(open_link)

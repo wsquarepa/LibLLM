@@ -6,7 +6,8 @@
 //!
 //! | command | what it does |
 //! |---------|--------------|
-//! | `/clear`, `/new` | opens a new chat |
+//! | `/clear` | opens a new, empty chat |
+//! | `/new` | opens the new-chat wizard |
 //! | `/retry` | asks again for the last reply |
 //! | `/branch` | focuses the branch controls of the last message that has siblings |
 //! | `/character` | opens the Character chip's menu |
@@ -27,6 +28,7 @@ use adamantine_core::commands::CommandInfo;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     NewChat,
+    NewChatWizard,
     Retry,
     Branch,
     Character,
@@ -44,6 +46,7 @@ pub enum Action {
 pub fn action_for(command: &CommandInfo) -> Option<Action> {
     match command.name {
         "/clear" => Some(Action::NewChat),
+        "/new" => Some(Action::NewChatWizard),
         "/retry" => Some(Action::Retry),
         "/branch" => Some(Action::Branch),
         "/character" => Some(Action::Character),
@@ -72,8 +75,8 @@ mod tests {
 
     #[test]
     fn aliases_run_the_operation_of_their_command() {
-        let command = find("/new").expect("/new is a command");
-        assert_eq!(action_for(command), Some(Action::NewChat));
+        let command = find("/exit").expect("/exit is a command");
+        assert_eq!(action_for(command), Some(Action::Quit));
     }
 
     #[test]

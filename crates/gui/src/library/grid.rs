@@ -1,19 +1,26 @@
-//! The virtualized grid of portrait cards and its keyboard cursor.
+//! The virtualized grid of portrait cards with its keyboard cursor and name filter. The Library
+//! and the new-chat wizard both show their cards through it, as a [`CardGridHost`].
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use adamantine_app::characters::LibraryEntry;
 use gpui::{
-    Context, Pixels, Role, ScrollStrategy, SharedString, Window, div, prelude::*, px, size,
+    App, Context, FocusHandle, Image, Pixels, Render, Role, ScrollStrategy, SharedString, Window,
+    div, prelude::*, px, size,
 };
-use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex, v_virtual_list};
+use gpui_component::{
+    ActiveTheme as _, Icon, IconName, StyledExt as _, VirtualListScrollHandle, h_flex, v_flex,
+    v_virtual_list,
+};
 
 use super::{
-    CardKind, CursorDown, CursorLeft, CursorRight, CursorUp, EMPTY_SELECTOR, GAP, Library,
-    LibraryEvent, OpenCard, PictureRequest, PictureTarget, card_label, card_selector,
-    chat_count_label,
+    CardKind, CursorDown, CursorLeft, CursorRight, CursorUp, EMPTY_SELECTOR, GAP, OpenCard,
+    PictureRequest, PictureTarget, card_label, chat_count_label,
 };
-use crate::keyboard::LIBRARY_GRID_CONTEXT;
+use crate::keyboard::CARD_GRID_CONTEXT;
 use crate::portrait::portrait;
 use crate::theme;
 
@@ -48,210 +55,358 @@ fn moved(cursor: Option<usize>, movement: Move, count: usize, columns: usize) ->
     })
 }
 
-impl Library {
-    fn move_cursor(&mut self, movement: Move, columns: usize, cx: &mut Context<Self>) {
-        let Some(position) = moved(self.cursor, movement, self.filtered.len(), columns) else {
-            return;
-        };
-        self.set_cursor(Some(position), cx);
-        self.scroll
-            .scroll_to_item(position / columns, ScrollStrategy::Nearest);
-        cx.notify();
+/// Positions of the entries whose name contains `query`, ignoring case.
+pub(crate) fn matching_positions(entries: &[LibraryEntry], query: &str) -> Vec<usize> {
+    let query = query.to_lowercase();
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.name.to_lowercase().contains(&query))
+        .map(|(position, _)| position)
+        .collect()
+}
+
+/// What a grid keeps between frames: the entries the filter kept, the keyboard cursor and the
+/// pictures it asked for. The entries themselves stay with the host.
+pub(crate) struct CardGrid {
+    /// Positions in the host's entries of those listed.
+    filtered: Vec<usize>,
+    /// The cursor's position among the listed cards.
+    cursor: Option<usize>,
+    /// An entry is present once its picture was asked for, and holds it once it arrived.
+    pictures: HashMap<PictureTarget, Option<Arc<Image>>>,
+    focus: FocusHandle,
+    scroll: VirtualListScrollHandle,
+}
+
+impl CardGrid {
+    pub(crate) fn new(cx: &mut App) -> Self {
+        Self {
+            filtered: Vec::new(),
+            cursor: None,
+            pictures: HashMap::new(),
+            focus: cx.focus_handle(),
+            scroll: VirtualListScrollHandle::new(),
+        }
     }
 
-    /// Selects the card, and in the narrow layout shows its details.
+    pub(crate) fn focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// Moves or removes the cursor, which the host does through
+    /// [`CardGridHost::set_card_cursor`] so that what follows the cursor follows.
+    pub(crate) fn place_cursor(&mut self, cursor: Option<usize>) {
+        self.cursor = cursor;
+    }
+
+    /// Lists the entries at `positions`, scrolled to the top.
+    pub(crate) fn list(&mut self, positions: Vec<usize>) {
+        self.filtered = positions;
+        self.scroll.base_handle().set_offset(gpui::Point::default());
+    }
+
+    /// The entry of the card at `position` among the listed ones.
+    pub(crate) fn entry<'a>(
+        &self,
+        entries: &'a [LibraryEntry],
+        position: usize,
+    ) -> Option<&'a LibraryEntry> {
+        entries.get(*self.filtered.get(position)?)
+    }
+
+    /// The accessible labels of the listed cards, in order.
+    pub(crate) fn labels(&self, entries: &[LibraryEntry]) -> Vec<String> {
+        (0..self.filtered.len())
+            .filter_map(|position| self.entry(entries, position))
+            .map(card_label)
+            .collect()
+    }
+
+    pub(crate) fn picture(&self, kind: CardKind, slug: &str) -> Option<&Arc<Image>> {
+        self.pictures
+            .get(&PictureTarget {
+                kind,
+                slug: slug.to_owned(),
+            })?
+            .as_ref()
+    }
+
+    /// Records a picture read for a request, and says whether it is the one now shown. A
+    /// picture that arrived in the meantime, from a change, is newer and is kept.
+    pub(crate) fn show_loaded_picture(
+        &mut self,
+        target: PictureTarget,
+        picture: Option<Arc<Image>>,
+    ) -> bool {
+        let shown = self.pictures.entry(target).or_default();
+        if shown.is_some() {
+            return false;
+        }
+        *shown = picture;
+        true
+    }
+
+    pub(crate) fn replace_picture(&mut self, target: PictureTarget, picture: Option<Arc<Image>>) {
+        self.pictures.insert(target, picture);
+    }
+}
+
+/// A view that shows a [`CardGrid`] over its own entries.
+pub(crate) trait CardGridHost: Render {
+    fn card_grid(&self) -> &CardGrid;
+
+    fn card_grid_mut(&mut self) -> &mut CardGrid;
+
+    /// The entries the grid draws from, `None` while they load, or why they cannot be read.
+    fn stored_cards(&self) -> Option<Result<&[LibraryEntry], &str>>;
+
+    /// Names an object's card so headless tests can find it.
+    fn card_element_selector(&self, kind: CardKind, slug: &str) -> String;
+
+    /// In a grid that selects apart from its cursor, whether the object is selected. `None`
+    /// makes the card at the cursor the selected one.
+    fn card_mark(&self, _slug: &str) -> Option<bool> {
+        None
+    }
+
+    fn set_card_cursor(&mut self, cursor: Option<usize>, cx: &mut Context<Self>);
+
+    /// The user activated the card at `position`, with Enter or a click. `narrow` is whether
+    /// the grid was drawn in a narrow layout.
     fn open_card(
         &mut self,
         position: usize,
         narrow: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if position >= self.filtered.len() {
-            return;
-        }
-        self.set_cursor(Some(position), cx);
-        if narrow {
-            self.detail_view = true;
-            window.focus(&self.back_focus, cx);
-        } else {
-            window.focus(&self.grid_focus, cx);
-        }
-        cx.notify();
+    );
+
+    /// Reads these pictures and hands each to [`CardGrid::show_loaded_picture`].
+    fn load_card_pictures(&mut self, requests: Vec<PictureRequest>, cx: &mut Context<Self>);
+
+    fn listed_cards(&self) -> &[LibraryEntry] {
+        self.stored_cards().and_then(Result::ok).unwrap_or_default()
     }
 
-    /// Asks once for the pictures of the cards at `positions`.
-    fn request_pictures(
-        &mut self,
-        kind: CardKind,
-        positions: Range<usize>,
-        cx: &mut Context<Self>,
-    ) {
-        let requests: Vec<PictureRequest> = positions
-            .filter_map(|position| self.entry(position))
-            .filter_map(|entry| {
-                Some(PictureRequest {
-                    key: entry.picture_key.clone()?,
-                    target: PictureTarget {
-                        kind,
-                        slug: entry.slug.clone(),
-                    },
-                })
-            })
-            .filter(|request| !self.pictures.contains_key(&request.target))
-            .collect();
-        if requests.is_empty() {
-            return;
-        }
-        for request in &requests {
-            self.pictures.insert(request.target.clone(), None);
-        }
-        cx.emit(LibraryEvent::LoadPictures(requests));
+    /// The entry of the card at the cursor.
+    fn cursor_card(&self) -> Option<&LibraryEntry> {
+        let grid = self.card_grid();
+        grid.entry(self.listed_cards(), grid.cursor?)
     }
+}
 
-    pub(super) fn grid(
-        &self,
-        cards: CardKind,
-        width: Pixels,
-        narrow: bool,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let width = (width - RING * 2.).max(px(0.));
-        let card_width = width.min(CARD_WIDTH);
-        let columns = (((width + GAP) / (card_width + GAP)).floor() as usize).max(1);
-        let rows = self.filtered.len().div_ceil(columns);
-        let grid = div()
-            .id("library-grid")
-            .key_context(LIBRARY_GRID_CONTEXT)
-            .track_focus(&self.grid_focus.clone().tab_stop(!self.filtered.is_empty()))
-            .role(Role::Grid)
-            .aria_label(self.kind.label())
-            .aria_column_count(columns)
-            .aria_row_count(rows)
-            .w_full()
-            .flex_1()
-            .min_h_0()
-            .map(|grid| theme::focus_ring(grid, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
-            .on_action(cx.listener(move |library, _: &CursorLeft, _, cx| {
-                library.move_cursor(Move::Left, columns, cx);
-            }))
-            .on_action(cx.listener(move |library, _: &CursorRight, _, cx| {
-                library.move_cursor(Move::Right, columns, cx);
-            }))
-            .on_action(cx.listener(move |library, _: &CursorUp, _, cx| {
-                library.move_cursor(Move::Up, columns, cx);
-            }))
-            .on_action(cx.listener(move |library, _: &CursorDown, _, cx| {
-                library.move_cursor(Move::Down, columns, cx);
-            }))
-            .on_action(cx.listener(move |library, _: &OpenCard, window, cx| {
-                library.open_card(library.cursor.unwrap_or(0), narrow, window, cx);
-            }));
+fn move_cursor<H: CardGridHost>(host: &mut H, movement: Move, columns: usize, cx: &mut Context<H>) {
+    let grid = host.card_grid();
+    let Some(position) = moved(grid.cursor, movement, grid.filtered.len(), columns) else {
+        return;
+    };
+    host.set_card_cursor(Some(position), cx);
+    host.card_grid()
+        .scroll
+        .scroll_to_item(position / columns, ScrollStrategy::Nearest);
+    cx.notify();
+}
 
-        if let Some(status) = self.status(cards) {
-            return grid.child(
-                div()
-                    .debug_selector(|| EMPTY_SELECTOR.to_owned())
-                    .text_color(cx.theme().muted_foreground)
-                    .child(status),
-            );
-        }
-
-        let row_height = card_height(card_width) + GAP;
-        grid.child(
-            v_virtual_list(
-                cx.entity(),
-                "library-rows",
-                Rc::new(vec![size(width, row_height); rows]),
-                move |library, visible, _, cx| {
-                    let count = library.filtered.len();
-                    library.request_pictures(
-                        cards,
-                        visible.start * columns..(visible.end * columns).min(count),
-                        cx,
-                    );
-                    visible
-                        .map(|row| {
-                            let start = row * columns;
-                            let end = (start + columns).min(count);
-                            h_flex()
-                                .id(("library-row", row))
-                                .role(Role::Row)
-                                .items_start()
-                                .gap(GAP)
-                                .h(row_height)
-                                .children((start..end).filter_map(|position| {
-                                    library.card(cards, position, card_width, narrow, cx)
-                                }))
-                        })
-                        .collect()
+/// Asks once for the pictures of the cards at `positions`.
+fn request_pictures<H: CardGridHost>(
+    host: &mut H,
+    kind: CardKind,
+    positions: Range<usize>,
+    cx: &mut Context<H>,
+) {
+    let grid = host.card_grid();
+    let entries = host.listed_cards();
+    let requests: Vec<PictureRequest> = positions
+        .filter_map(|position| grid.entry(entries, position))
+        .filter_map(|entry| {
+            Some(PictureRequest {
+                key: entry.picture_key.clone()?,
+                target: PictureTarget {
+                    kind,
+                    slug: entry.slug.clone(),
                 },
+            })
+        })
+        .filter(|request| !grid.pictures.contains_key(&request.target))
+        .collect();
+    if requests.is_empty() {
+        return;
+    }
+    for request in &requests {
+        host.card_grid_mut()
+            .pictures
+            .insert(request.target.clone(), None);
+    }
+    host.load_card_pictures(requests, cx);
+}
+
+/// The host's cards of `cards`, in as many columns as `width` holds.
+pub(crate) fn render_card_grid<H: CardGridHost>(
+    host: &H,
+    cards: CardKind,
+    width: Pixels,
+    narrow: bool,
+    cx: &Context<H>,
+) -> impl IntoElement + use<H> {
+    let width = (width - RING * 2.).max(px(0.));
+    let card_width = width.min(CARD_WIDTH);
+    let columns = (((width + GAP) / (card_width + GAP)).floor() as usize).max(1);
+    let state = host.card_grid();
+    let rows = state.filtered.len().div_ceil(columns);
+    let grid = div()
+        .id("card-grid")
+        .key_context(CARD_GRID_CONTEXT)
+        .track_focus(&state.focus.clone().tab_stop(!state.filtered.is_empty()))
+        .role(Role::Grid)
+        .aria_label(cards.kind().label())
+        .aria_column_count(columns)
+        .aria_row_count(rows)
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .map(|grid| theme::focus_ring(grid, false, cx))
+        .focus(|style| theme::focus_ring(style, true, cx))
+        .on_action(cx.listener(move |host: &mut H, _: &CursorLeft, _, cx| {
+            move_cursor(host, Move::Left, columns, cx);
+        }))
+        .on_action(cx.listener(move |host: &mut H, _: &CursorRight, _, cx| {
+            move_cursor(host, Move::Right, columns, cx);
+        }))
+        .on_action(cx.listener(move |host: &mut H, _: &CursorUp, _, cx| {
+            move_cursor(host, Move::Up, columns, cx);
+        }))
+        .on_action(cx.listener(move |host: &mut H, _: &CursorDown, _, cx| {
+            move_cursor(host, Move::Down, columns, cx);
+        }))
+        .on_action(cx.listener(move |host: &mut H, _: &OpenCard, window, cx| {
+            let position = host.card_grid().cursor.unwrap_or(0);
+            host.open_card(position, narrow, window, cx);
+        }));
+
+    if let Some(status) = status(host, cards) {
+        return grid.child(
+            div()
+                .debug_selector(|| EMPTY_SELECTOR.to_owned())
+                .text_color(cx.theme().muted_foreground)
+                .child(status),
+        );
+    }
+
+    let row_height = card_height(card_width) + GAP;
+    grid.child(
+        v_virtual_list(
+            cx.entity(),
+            "card-rows",
+            Rc::new(vec![size(width, row_height); rows]),
+            move |host: &mut H, visible, _, cx| {
+                let count = host.card_grid().filtered.len();
+                request_pictures(
+                    host,
+                    cards,
+                    visible.start * columns..(visible.end * columns).min(count),
+                    cx,
+                );
+                visible
+                    .map(|row| {
+                        let start = row * columns;
+                        let end = (start + columns).min(count);
+                        h_flex()
+                            .id(("card-row", row))
+                            .role(Role::Row)
+                            .items_start()
+                            .gap(GAP)
+                            .h(row_height)
+                            .children((start..end).filter_map(|position| {
+                                card(host, cards, position, card_width, narrow, cx)
+                            }))
+                    })
+                    .collect()
+            },
+        )
+        .track_scroll(&state.scroll),
+    )
+}
+
+/// The line the grid shows instead of cards.
+fn status<H: CardGridHost>(host: &H, cards: CardKind) -> Option<SharedString> {
+    match host.stored_cards() {
+        None => Some("Loading the Library\u{2026}".into()),
+        Some(Err(error)) => Some(format!("The Library could not be read: {error}").into()),
+        Some(Ok([])) => Some(cards.empty_label().into()),
+        Some(Ok(_)) if host.card_grid().filtered.is_empty() => Some("No matches".into()),
+        Some(Ok(_)) => None,
+    }
+}
+
+fn card<H: CardGridHost>(
+    host: &H,
+    cards: CardKind,
+    position: usize,
+    width: Pixels,
+    narrow: bool,
+    cx: &Context<H>,
+) -> Option<impl IntoElement + use<H>> {
+    let grid = host.card_grid();
+    let entry = grid.entry(host.listed_cards(), position)?;
+    let at_cursor = grid.cursor == Some(position);
+    let mark = host.card_mark(&entry.slug);
+    let selector = host.card_element_selector(cards, &entry.slug);
+    let picture = grid.picture(cards, &entry.slug).cloned();
+    Some(
+        v_flex()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .role(Role::GridCell)
+            .aria_label(card_label(entry))
+            .aria_selected(mark.unwrap_or(at_cursor))
+            .w(width)
+            .h(card_height(width))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .rounded(cx.theme().radius)
+            .cursor_pointer()
+            .map(|card| theme::focus_ring(card, at_cursor, cx))
+            .when(at_cursor, |card| card.bg(cx.theme().accent))
+            .hover(|card| card.bg(cx.theme().accent))
+            .child(
+                div()
+                    .relative()
+                    .child(portrait(&entry.name, picture, width - RING * 2.))
+                    .when(mark == Some(true), |face| face.child(check_badge(cx))),
             )
-            .track_scroll(&self.scroll),
-        )
-    }
+            .child(
+                div()
+                    .px_1()
+                    .text_sm()
+                    .truncate()
+                    .font_medium()
+                    .child(entry.name.clone()),
+            )
+            .child(
+                div()
+                    .px_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(chat_count_label(entry.chat_count)),
+            )
+            .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                host.open_card(position, narrow, window, cx);
+            })),
+    )
+}
 
-    /// The line the grid shows instead of cards.
-    fn status(&self, cards: CardKind) -> Option<SharedString> {
-        match &self.entries {
-            None => Some("Loading the Library\u{2026}".into()),
-            Some(Err(error)) => Some(format!("The Library could not be read: {error}").into()),
-            Some(Ok(_)) if self.entries().is_empty() => Some(cards.empty_label().into()),
-            Some(Ok(_)) if self.filtered.is_empty() => Some("No matches".into()),
-            Some(Ok(_)) => None,
-        }
-    }
-
-    fn card(
-        &self,
-        cards: CardKind,
-        position: usize,
-        width: Pixels,
-        narrow: bool,
-        cx: &Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let entry = self.entry(position)?;
-        let selected = self.cursor == Some(position);
-        let selector = card_selector(cards.kind(), &entry.slug);
-        let picture = self.card_picture(cards, &entry.slug).cloned();
-        Some(
-            v_flex()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .role(Role::GridCell)
-                .aria_label(card_label(entry))
-                .aria_selected(selected)
-                .w(width)
-                .h(card_height(width))
-                .flex_shrink_0()
-                .overflow_hidden()
-                .rounded(cx.theme().radius)
-                .cursor_pointer()
-                .map(|card| theme::focus_ring(card, selected, cx))
-                .when(selected, |card| card.bg(cx.theme().accent))
-                .hover(|card| card.bg(cx.theme().accent))
-                .child(portrait(&entry.name, picture, width - RING * 2.))
-                .child(
-                    div()
-                        .px_1()
-                        .text_sm()
-                        .truncate()
-                        .font_medium()
-                        .child(entry.name.clone()),
-                )
-                .child(
-                    div()
-                        .px_1()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(chat_count_label(entry.chat_count)),
-                )
-                .on_click(cx.listener(move |library, _, window, cx| {
-                    library.open_card(position, narrow, window, cx);
-                })),
-        )
-    }
+/// The check on a selected card's portrait.
+fn check_badge(cx: &App) -> impl IntoElement + use<> {
+    div()
+        .absolute()
+        .top_1()
+        .right_1()
+        .p_1()
+        .rounded_full()
+        .bg(cx.theme().primary)
+        .text_color(cx.theme().primary_foreground)
+        .child(Icon::new(IconName::Check))
 }
 
 fn card_height(width: Pixels) -> Pixels {

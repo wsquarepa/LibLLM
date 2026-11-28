@@ -13,7 +13,7 @@ pub struct CommandInfo {
 pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/clear",
-        aliases: &["/new"],
+        aliases: &[],
         args: "",
         description: "Start a new, empty chat",
     },
@@ -70,6 +70,12 @@ pub const COMMANDS: &[CommandInfo] = &[
         aliases: &[],
         args: "",
         description: "Open the Library",
+    },
+    CommandInfo {
+        name: "/new",
+        aliases: &[],
+        args: "",
+        description: "Start a new chat",
     },
     CommandInfo {
         name: "/note",
@@ -237,8 +243,15 @@ mod tests {
     #[test]
     fn find_resolves_a_name_and_its_aliases() {
         assert_eq!(find("/clear").map(|c| c.name), Some("/clear"));
-        assert_eq!(find("/new").map(|c| c.name), Some("/clear"));
+        assert_eq!(find("/exit").map(|c| c.name), Some("/quit"));
         assert_eq!(find("/me").map(|c| c.name), Some("/persona"));
+    }
+
+    #[test]
+    fn new_is_a_command_of_its_own_and_no_alias_of_clear() {
+        let new = find("/new").expect("/new is a command");
+        assert_eq!((new.name, new.description), ("/new", "Start a new chat"));
+        assert_eq!(find("/clear").map(|c| c.aliases), Some(&[][..]));
     }
 
     #[test]
@@ -263,9 +276,9 @@ mod tests {
 
     #[test]
     fn matching_commands_matches_through_an_alias() {
-        let matches = matching_commands("/ne");
+        let matches = matching_commands("/lor");
         let names: Vec<&str> = matches.iter().map(|c| c.name).collect();
-        assert_eq!(names, ["/clear", "/next"]);
+        assert_eq!(names, ["/worldbook"]);
     }
 
     #[test]
@@ -375,10 +388,10 @@ mod tests {
 
     #[test]
     fn a_known_command_or_alias_is_a_command_with_its_arguments() {
-        let Input::Command { command, args } = parse_input("/new") else {
-            panic!("/new is a command");
+        let Input::Command { command, args } = parse_input("/exit") else {
+            panic!("/exit is a command");
         };
-        assert_eq!((command.name, args), ("/clear", ""));
+        assert_eq!((command.name, args), ("/quit", ""));
 
         let Input::Command { command, args } = parse_input("/export   md  ") else {
             panic!("/export is a command");

@@ -9,7 +9,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use adamantine_app::characters::CharacterEntry;
 use adamantine_app::sessions_store::SessionSummary;
 use adamantine_app::update_check::NewerRelease;
 use gpui::{
@@ -20,7 +19,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
-use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::{ActiveTheme as _, IconName, StyledExt as _, WindowExt as _, h_flex, v_flex};
 
@@ -34,7 +33,6 @@ use crate::portrait::portrait;
 use crate::theme;
 
 pub const NEW_CHAT_SELECTOR: &str = "new-chat-button";
-pub const NEW_CHAT_WITH_CHARACTER_SELECTOR: &str = "new-chat-with-character-button";
 pub const SETTINGS_BUTTON_SELECTOR: &str = "settings-button";
 pub const UPDATE_BUTTON_SELECTOR: &str = "update-button";
 pub const UPDATE_POPOVER_SELECTOR: &str = "update-popover";
@@ -53,21 +51,11 @@ pub fn portrait_selector(id: &str) -> String {
     format!("session-portrait-{id}")
 }
 
-/// Names a character's entry in the new-chat menu so headless tests can click it.
-pub fn new_chat_character_selector(slug: &str) -> String {
-    format!("new-chat-character-{slug}")
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarEvent {
     NewChat,
-    /// A new chat that starts from the character with this slug.
-    NewChatWith(String),
     Open(String),
-    Rename {
-        id: String,
-        name: String,
-    },
+    Rename { id: String, name: String },
     Delete(String),
     OpenSettings,
     DismissUpdate(String),
@@ -87,7 +75,6 @@ struct Renaming {
 pub struct Sidebar {
     sessions: Vec<SessionSummary>,
     pictures: HashMap<String, Arc<Image>>,
-    characters: Vec<CharacterEntry>,
     open: Option<String>,
     renaming: Option<Renaming>,
     pending_delete: Option<SessionSummary>,
@@ -113,7 +100,6 @@ impl Sidebar {
         Self {
             sessions: Vec::new(),
             pictures: HashMap::new(),
-            characters: Vec::new(),
             open: None,
             renaming: None,
             pending_delete: None,
@@ -187,16 +173,6 @@ impl Sidebar {
             self.renaming = None;
         }
         cx.notify();
-    }
-
-    /// Replaces the characters the new-chat menu offers.
-    pub fn show_characters(&mut self, characters: Vec<CharacterEntry>, cx: &mut Context<Self>) {
-        self.characters = characters;
-        cx.notify();
-    }
-
-    pub fn characters(&self) -> &[CharacterEntry] {
-        &self.characters
     }
 
     /// Shows why the last request failed.
@@ -471,59 +447,6 @@ impl Sidebar {
 }
 
 impl Sidebar {
-    /// A button whose menu lists the imported characters; picking one starts a chat from its
-    /// greeting. The menu is built when it opens, so it lists the characters shown at that time.
-    fn render_new_chat_with_character(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity().downgrade();
-        let characters = self.characters.clone();
-        div()
-            .debug_selector(|| NEW_CHAT_WITH_CHARACTER_SELECTOR.to_owned())
-            .w_full()
-            .child(
-                Button::new("new-chat-with-character")
-                    .outline()
-                    .w_full()
-                    .label("New chat with character")
-                    .dropdown_caret(true)
-                    .dropdown_menu(move |menu, _, _| {
-                        if characters.is_empty() {
-                            return menu
-                                .item(PopupMenuItem::new("No characters imported").disabled(true));
-                        }
-                        characters.iter().fold(menu, |menu, character| {
-                            let this = this.clone();
-                            let slug = character.slug.clone();
-                            let unreadable = character.problem.is_some();
-                            let name = if unreadable {
-                                format!("{} (unreadable)", character.name)
-                            } else {
-                                character.name.clone()
-                            };
-                            let selector = new_chat_character_selector(&character.slug);
-                            menu.item(
-                                PopupMenuItem::element(move |_, _| {
-                                    let selector = selector.clone();
-                                    div().debug_selector(move || selector).child(name.clone())
-                                })
-                                .disabled(unreadable)
-                                .on_click(move |_, _, cx| {
-                                    if unreadable {
-                                        return;
-                                    }
-                                    let slug = slug.clone();
-                                    this.update(cx, |_, cx| {
-                                        cx.emit(SidebarEvent::NewChatWith(slug))
-                                    })
-                                    .ok();
-                                }),
-                            )
-                        })
-                    }),
-            )
-    }
-}
-
-impl Sidebar {
     pub(crate) fn offer_update(
         &mut self,
         release: NewerRelease,
@@ -663,7 +586,6 @@ impl Render for Sidebar {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewChat))),
                     ),
             )
-            .child(self.render_new_chat_with_character(cx))
             .when_some(self.error.clone(), |pane, message| {
                 pane.child(div().text_color(cx.theme().danger).child(message))
             })

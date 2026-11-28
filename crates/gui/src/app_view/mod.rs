@@ -4,6 +4,7 @@
 mod closing;
 pub(crate) mod feedback;
 mod library;
+mod new_chat;
 mod passkey_change;
 mod remembered_device;
 mod sampling_presets;
@@ -59,6 +60,7 @@ use crate::composer_chips::{ChipEvent, ChipKind, Chosen, ComposerChips, RolePict
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane};
 use crate::launch::{Startup, Target};
 use crate::library::{EditorStart, Library, PresetDraft};
+use crate::new_chat::{NewChatWizard, missing_default_persona};
 use crate::panes::{CHAT_MIN_WIDTH, SIDEBAR_MIN_WIDTH};
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
@@ -256,6 +258,8 @@ pub struct AppView {
     remembered_device_problem: Option<String>,
     library: Option<Entity<Library>>,
     _library_subscription: Option<Subscription>,
+    new_chat: Option<Entity<NewChatWizard>>,
+    _new_chat_subscription: Option<Subscription>,
     /// Whether the directory has a remembered device (`[unlock] remember_device`), which is the
     /// only time the credential store is consulted.
     remember_device: bool,
@@ -365,6 +369,8 @@ impl AppView {
             remembered_device_problem: None,
             library: None,
             _library_subscription: None,
+            new_chat: None,
+            _new_chat_subscription: None,
             remember_device,
             unlock_attempt: 0,
             focus_handle,
@@ -484,6 +490,8 @@ impl AppView {
         window.close_all_dialogs(cx);
         self.library = None;
         self._library_subscription = None;
+        self.new_chat = None;
+        self._new_chat_subscription = None;
         self.forget_passkey_form();
     }
 
@@ -500,7 +508,8 @@ impl AppView {
         }
         let action = slash_commands::action_for(command);
         match action {
-            Some(Action::NewChat) => self.create_session(None, cx),
+            Some(Action::NewChat) => self.create_session(cx),
+            Some(Action::NewChatWizard) => self.open_new_chat(window, cx),
             Some(Action::Retry) => self.chat.update(cx, |chat, cx| chat.retry_last(window, cx)),
             Some(Action::Branch) => {
                 self.chat
@@ -593,8 +602,7 @@ impl AppView {
 
     fn sidebar_event(&mut self, event: SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            SidebarEvent::NewChat => self.create_session(None, cx),
-            SidebarEvent::NewChatWith(character) => self.create_session(Some(&character), cx),
+            SidebarEvent::NewChat => self.create_session(cx),
             SidebarEvent::OpenSettings => {
                 self.open_settings(Section::General, ReturnFocus::Gear, window, cx);
             }
@@ -637,19 +645,26 @@ impl AppView {
             .update(cx, |sidebar, cx| sidebar.fail(message, cx));
     }
 
-    /// Opens a new session with the `default_persona` of the saved config, starting from
-    /// `character`'s greeting when one is given. A default persona that names no stored persona
-    /// refuses the chat and says why.
-    fn create_session(&mut self, character: Option<&str>, cx: &mut Context<Self>) {
-        let saved = match adamantine_config::load() {
-            Ok(saved) => saved,
+    /// The saved config a new chat starts from. One that cannot be read refuses the chat and
+    /// says why.
+    fn new_chat_config(&mut self, cx: &mut Context<Self>) -> Option<Config> {
+        match adamantine_config::load() {
+            Ok(saved) => Some(saved),
             Err(error) => {
                 tracing::error!(error = %error, "app_view.new_chat_config");
                 let message = error.to_string();
                 self.sidebar
                     .update(cx, |sidebar, cx| sidebar.fail(message, cx));
-                return;
+                None
             }
+        }
+    }
+
+    /// Opens a new, empty session with the `default_persona` of the saved config. A default
+    /// persona that names no stored persona refuses the chat and says why.
+    fn create_session(&mut self, cx: &mut Context<Self>) {
+        let Some(saved) = self.new_chat_config(cx) else {
+            return;
         };
         let Some(db) = self.session.database.as_mut() else {
             return;
@@ -659,7 +674,7 @@ impl AppView {
             Err(error) => return self.report_session_error("create", &error.into(), cx),
         };
         let persona = saved.default_persona.as_deref();
-        match sessions_store::create_session_with(db, character, persona, &template) {
+        match sessions_store::create_session_with(db, None, persona, &template) {
             Ok(id) => {
                 if let Some(sessions) = self.list_sessions(cx) {
                     self.open_session(Some(id), sessions, cx);
@@ -667,10 +682,7 @@ impl AppView {
             }
             Err(SessionStoreError::PersonaNotFound { slug }) if persona == Some(slug.as_str()) => {
                 tracing::error!(persona = %slug, "app_view.default_persona_missing");
-                let message = format!(
-                    "default_persona \"{slug}\" in config.toml names no stored persona; \
-                     import it or change the setting"
-                );
+                let message = missing_default_persona(&slug);
                 self.sidebar
                     .update(cx, |sidebar, cx| sidebar.fail(message, cx));
             }
@@ -870,8 +882,8 @@ impl AppView {
         }
     }
 
-    /// Gives the sidebar's character menu and the composer's chips the stored characters and
-    /// personas, and the chips the open session's choice.
+    /// Gives the composer's chips the stored characters and personas, and the open session's
+    /// choice.
     fn publish_roles(&mut self, cx: &mut Context<Self>) {
         let Some(db) = self.session.database.as_ref() else {
             return;
@@ -884,16 +896,11 @@ impl AppView {
             Err(error) => {
                 tracing::error!(error = %error, "app_view.list_roles");
                 let message = format!("The characters and personas cannot be listed: {error}");
-                self.sidebar
-                    .update(cx, |sidebar, cx| sidebar.show_characters(Vec::new(), cx));
                 self.composer_chips(cx)
                     .update(cx, |chips, cx| chips.show_unavailable(chosen, message, cx));
                 return;
             }
         };
-        let for_sidebar = cards.clone();
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.show_characters(for_sidebar, cx));
         let pictures = self.role_pictures(&cards, &personas);
         self.composer_chips(cx).update(cx, |chips, cx| {
             chips.show(cards, personas, pictures, chosen, cx);

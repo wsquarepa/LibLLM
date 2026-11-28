@@ -1,4 +1,4 @@
-//! The selects of Settings: a fixed list of titled values with one chosen.
+//! The selects of Settings and the new-chat wizard: a list of titled values with one chosen.
 
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -10,14 +10,14 @@ use gpui_component::select::{SelectEvent, SelectState};
 /// One option of a select. Its row in the open list carries `selector` so headless tests can
 /// pick it.
 #[derive(Clone)]
-pub(super) struct Choice<V> {
+pub(crate) struct Choice<V> {
     value: V,
     title: SharedString,
     selector: SharedString,
 }
 
 impl<V> Choice<V> {
-    pub(super) fn new(
+    pub(crate) fn new(
         value: V,
         title: impl Into<SharedString>,
         selector: impl Into<SharedString>,
@@ -50,10 +50,10 @@ impl<V: Clone + PartialEq + 'static> SearchableListItem for Choice<V> {
     }
 }
 
-pub(super) type ChoiceSelect<V> = Entity<SelectState<Vec<Choice<V>>>>;
+pub(crate) type ChoiceSelect<V> = Entity<SelectState<Vec<Choice<V>>>>;
 
 /// A select over `choices` that reports each value the user confirms to `on_chosen`.
-pub(super) fn choice_select<T: 'static, V: Clone + PartialEq + 'static>(
+pub(crate) fn choice_select<T: 'static, V: Clone + PartialEq + 'static>(
     choices: Vec<Choice<V>>,
     window: &mut Window,
     cx: &mut Context<T>,
@@ -74,7 +74,7 @@ pub(super) fn choice_select<T: 'static, V: Clone + PartialEq + 'static>(
 }
 
 /// Shows `value` as the chosen one, without reporting it as the user's choice.
-pub(super) fn show_choice<V: Clone + PartialEq + 'static>(
+pub(crate) fn show_choice<V: Clone + PartialEq + 'static>(
     select: &ChoiceSelect<V>,
     value: &V,
     window: &mut Window,

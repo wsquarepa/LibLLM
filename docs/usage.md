@@ -14,7 +14,9 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Focus composer | Ctrl+3 | Cmd+3 |
 | Toggle sidebar | Ctrl+B | Cmd+B |
 | Open settings | Ctrl+, | Cmd+, |
-| Go to the search field of Settings or the Library | Ctrl+F | Cmd+F |
+| Go to the search field of Settings or the Library, or the new-chat wizard's character filter | Ctrl+F | Cmd+F |
+| Go to the next step of the new-chat wizard, or create the chat on the last one | Ctrl+Enter | Cmd+Enter |
+| Choose or drop the character at the cursor in the new-chat wizard | Space / Enter | Space / Enter |
 | Open the command drawer (not while a dialog is open) | Ctrl+K | Cmd+K |
 | Move between controls | Tab / Shift+Tab | Tab / Shift+Tab |
 | Activate a button, picker, toggle or message action | Enter / Space | Enter / Space |
@@ -62,8 +64,8 @@ apply to session rows, so typing in the rename field keeps its normal keys.
 The command drawer lists the slash commands above the composer. Open it with the shortcut above,
 or by typing `/` into an empty composer. Type to filter by name, alias or description, then
 press Enter or click a command; the draft is left as it is. For example, type `new` and press
-Enter to create a session. Escape closes the drawer and returns to the composer, and so does
-choosing a command. Window actions are commands too: `/sidebar`, `/composer`, `/config`
+Enter to open the new-chat wizard. Escape closes the drawer and returns to the composer, and so
+does choosing a command. Window actions are commands too: `/sidebar`, `/composer`, `/config`
 (alias `/settings`) and `/library`.
 
 A command name that is pasted into the composer, or typed in front of other text, gets
@@ -74,15 +76,27 @@ into the composer.
 Escape closes the command drawer, a suggestion list or an inline editor before stopping a reply.
 Text fields also support the platform's usual selection, clipboard and undo shortcuts.
 
+## New Chats
+
+`/new` opens the new-chat wizard, which starts a chat with one character in three steps. First
+choose a character from the grid, which has a name filter; beside it are the About text and first
+message of the card at the cursor. Group chats cannot be started here yet. Then choose a persona.
+The `default_persona` of the config is marked and preselected, and without one the wizard starts
+on **No persona**. Last, choose the sampling preset, which starts on Default. **Create chat**
+opens the new chat, starting from the character's greeting. Ctrl/Cmd+Enter moves on a step,
+**Back** returns to the one before, and Escape closes the wizard without creating anything.
+
+`/clear` and the sidebar's **New chat** button still start an empty chat.
+
 ## Sampling Presets
 
 A sampling preset is a named set of sampling parameters. Each chat uses one, chosen with the
 Sampling preset chip under the composer or with `/preset`. A change applies from the next
-message, and new chats start on the built-in Default. The chip's menu also has **Edit** and
-**Duplicate** on each preset and **+ New preset…** below them. These open the preset's editor
-in the Library, and Save or Cancel brings you back to the chat. Duplicating from the chip opens
-an unsaved copy, which Save creates and Cancel discards, while **Duplicate** in the Library
-stores the copy at once.
+message, and new chats start on the built-in Default unless the wizard is given another. The
+chip's menu also has **Edit** and **Duplicate** on each preset and **+ New preset…** below them.
+These open the preset's editor in the Library, and Save or Cancel brings you back to the chat.
+Duplicating from the chip opens an unsaved copy, which Save creates and Cancel discards, while
+**Duplicate** in the Library stores the copy at once.
 
 Manage presets in the Library under **Sampling presets** (`/library`). Names are free text and
 no two presets share one. The editor has a slider and a number box for each parameter, and

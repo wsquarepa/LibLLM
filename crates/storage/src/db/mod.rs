@@ -340,6 +340,22 @@ impl Database {
         sessions::save_session(&mut self.conn, id, session)
     }
 
+    /// Stores the session `fork_id` as a copy of `source_id` that holds only the branch path
+    /// ending in `leaf`, which becomes its head. It keeps every setting and link of the source
+    /// and is listed under the custom name `fork_name` makes of the source's listed name. The
+    /// source is not changed, and the fork is stored whole or not at all.
+    ///
+    /// Errors with [`DbError::SessionNotFound`] or [`DbError::MessageNotFound`].
+    pub fn fork_session(
+        &mut self,
+        source_id: &str,
+        fork_id: &str,
+        leaf: NodeId,
+        fork_name: impl FnOnce(&str) -> String,
+    ) -> Result<()> {
+        sessions::fork_session(&mut self.conn, source_id, fork_id, leaf, fork_name)
+    }
+
     pub fn load_session(&self, id: &str) -> Result<Session> {
         sessions::load_session(&self.conn, id)
     }

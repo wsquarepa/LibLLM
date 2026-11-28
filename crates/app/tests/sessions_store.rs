@@ -3,12 +3,18 @@
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
+use std::collections::HashMap;
+
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{
-    SessionStoreError, create_session, delete_session, list_sessions, open_session, rename_session,
+    SessionStoreError, create_session, delete_session, fork_session, list_sessions, open_session,
+    rename_session,
 };
+use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::crypto::DerivedKey;
+use adamantine_core::files::build_snapshot_body;
+use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, NamedPreset, OFF_REASONING_PRESET_ID,
     RAW_INSTRUCT_PRESET_ID, Stored, builtin_context_presets, builtin_instruct_presets,
@@ -233,6 +239,246 @@ fn operations_persist_across_reopening_the_database() {
         (listed[0].id.as_str(), listed[0].name.as_str()),
         (id.as_str(), "Kept")
     );
+}
+
+fn said(role: Role, content: &str, second: u32) -> Message {
+    Message {
+        role,
+        content: content.to_owned(),
+        timestamp: format!("2020-03-04T12:00:{second:02}Z"),
+        thought_seconds: (role == Role::Assistant).then_some(second),
+        speaker: (role == Role::Assistant).then(|| "alice".to_owned()),
+        pre_turn_action_points: (role == Role::Assistant)
+            .then(|| format!("{{\"alice\":{second}}}")),
+    }
+}
+
+/// Stores `branched`, whose messages are, by id: 0 an attached file; 1 and 2 two replies to it,
+/// the second with its thinking; 3 a follow-up to reply 2; 4 the reply to the follow-up; 5 a
+/// follow-up to reply 1, which is the head.
+fn store_branched_session(db: &mut Database) {
+    let mut session = Session::default();
+    let attached = build_snapshot_body("notes.md", "notes");
+    let file = session.tree.push(None, said(Role::System, &attached, 0));
+    let first = session
+        .tree
+        .push(Some(file), said(Role::Assistant, "first reply", 1));
+    let second = session.tree.push(
+        Some(file),
+        said(Role::Assistant, "<think>hm</think>second reply", 2),
+    );
+    let follow_up = session
+        .tree
+        .push(Some(second), said(Role::User, "follow-up", 3));
+    session
+        .tree
+        .push(Some(follow_up), said(Role::Assistant, "later reply", 4));
+    session
+        .tree
+        .push(Some(first), said(Role::User, "other branch", 5));
+    db.insert_session("branched", &session).unwrap();
+}
+
+#[test]
+fn a_fork_holds_only_the_branch_path_to_the_message_as_stored() {
+    let (_dir, mut db) = database();
+    store_branched_session(&mut db);
+    let original = open_session(&db, "branched").unwrap();
+
+    let fork = fork_session(&mut db, "branched", 3).unwrap();
+
+    let forked = open_session(&db, &fork).unwrap();
+    let expected = [0, 2, 3].map(|id| &original.tree.node(id).unwrap().message);
+    assert_eq!(
+        serde_json::to_value(forked.tree.branch_path()).unwrap(),
+        serde_json::to_value(expected).unwrap(),
+    );
+    assert_eq!(forked.tree.node_count(), 3, "no sibling and nothing later");
+    assert_eq!(forked.tree.head(), Some(2));
+}
+
+/// A session whose every setting and link differs from a new session's, named "Dragon plans".
+fn store_configured_session(db: &mut Database) -> uuid::Uuid {
+    let mut session = Session {
+        model: Some("test-model".to_owned()),
+        template: Some("chatml".to_owned()),
+        system_prompt: Some("You are two dragons.".to_owned()),
+        persona: Some("charles".to_owned()),
+        worldbooks: vec!["dragons".to_owned(), "maps".to_owned()],
+        scenario: Some("A cave.".to_owned()),
+        characters: vec![
+            CharacterAttachment {
+                talkativeness: 0.25,
+                action_points: 3.0,
+                ..CharacterAttachment::new("alice")
+            },
+            CharacterAttachment::new("bob"),
+        ],
+        chat_mode: ChatMode::Directed,
+        author_note: Some(AuthorNote {
+            text: "Stay terse.".to_owned(),
+            depth: 2,
+            at_top: true,
+        }),
+        ..Session::default()
+    };
+    session
+        .tree
+        .push(None, Message::new(Role::User, "hello".to_owned()));
+    db.insert_session("configured", &session).unwrap();
+    rename_session(db, "configured", "Dragon plans").unwrap();
+    let preset = sampling_presets::create(db, "Terse", &SamplingParams::default()).unwrap();
+    sampling_presets::set_for_session(db, "configured", preset).unwrap();
+    preset
+}
+
+/// Everything of a session but its messages.
+fn settings_of(session: &Session) -> String {
+    let Session {
+        tree: _,
+        model,
+        template,
+        system_prompt,
+        character,
+        worldbooks,
+        persona,
+        scenario,
+        characters,
+        chat_mode,
+        author_note,
+    } = session;
+    format!(
+        "{:?}",
+        (
+            model,
+            template,
+            system_prompt,
+            character,
+            worldbooks,
+            persona,
+            scenario,
+            characters,
+            chat_mode,
+            author_note,
+        )
+    )
+}
+
+#[test]
+fn a_fork_keeps_the_originals_character_persona_presets_and_settings() {
+    let (_dir, mut db) = database();
+    let preset = store_configured_session(&mut db);
+
+    let fork = fork_session(&mut db, "configured", 0).unwrap();
+
+    assert_eq!(
+        settings_of(&open_session(&db, &fork).unwrap()),
+        settings_of(&open_session(&db, "configured").unwrap()),
+    );
+    assert_eq!(
+        sampling_presets::for_session(&db, &fork).unwrap().id,
+        preset
+    );
+}
+
+#[test]
+fn a_fork_of_a_solo_chat_keeps_its_character() {
+    let (_dir, mut db) = database();
+    db.insert_character("alice", &card("Alice")).unwrap();
+    db.insert_session("solo", &session_with(Some("alice"), &["hi"]))
+        .unwrap();
+
+    let fork = fork_session(&mut db, "solo", 0).unwrap();
+
+    let listed = list_sessions(&db).unwrap();
+    assert_eq!(listed[0].id, fork, "the fork is the most recently active");
+    assert_eq!(listed[0].character.as_deref(), Some("Alice"));
+    assert_eq!(
+        open_session(&db, &fork).unwrap().character.as_deref(),
+        Some("alice")
+    );
+}
+
+#[test]
+fn a_fork_is_named_after_the_original_and_keeps_that_name_when_saved() {
+    let (_dir, mut db) = database();
+    store_configured_session(&mut db);
+
+    let fork = fork_session(&mut db, "configured", 0).unwrap();
+    let saved = open_session(&db, &fork).unwrap();
+    db.save_session(&fork, &saved).unwrap();
+    let fork_of_fork = fork_session(&mut db, &fork, 0).unwrap();
+
+    let names: HashMap<String, String> = list_sessions(&db)
+        .unwrap()
+        .into_iter()
+        .map(|summary| (summary.id, summary.name))
+        .collect();
+    assert_eq!(names[&fork], "Dragon plans (fork)");
+    assert_eq!(names[&fork_of_fork], "Dragon plans (fork) (fork)");
+}
+
+#[test]
+fn a_fork_of_a_session_the_user_never_named_is_named_after_its_listed_name() {
+    let (_dir, mut db) = database();
+    db.insert_session("unnamed", &session_with(None, &["hi"]))
+        .unwrap();
+
+    let fork = fork_session(&mut db, "unnamed", 0).unwrap();
+
+    let listed = list_sessions(&db).unwrap();
+    assert_eq!(
+        (listed[0].id.as_str(), listed[0].name.as_str()),
+        (fork.as_str(), "Assistant (fork)")
+    );
+}
+
+/// The stored session as a whole: its settings, links, messages, branch choices and head.
+fn whole_session(db: &Database, id: &str) -> (String, serde_json::Value, String) {
+    let session = open_session(db, id).unwrap();
+    (
+        settings_of(&session),
+        serde_json::to_value(&session.tree).unwrap(),
+        sampling_presets::for_session(db, id).unwrap().name,
+    )
+}
+
+#[test]
+fn forking_leaves_the_original_unchanged() {
+    let (_dir, mut db) = database();
+    store_branched_session(&mut db);
+    let before = whole_session(&db, "branched");
+    let listed_before = list_sessions(&db).unwrap();
+
+    fork_session(&mut db, "branched", 2).unwrap();
+
+    assert_eq!(whole_session(&db, "branched"), before);
+    let listed_after = list_sessions(&db).unwrap();
+    assert_eq!(listed_after.len(), 2);
+    assert!(listed_after.contains(&listed_before[0]));
+}
+
+#[test]
+fn forking_from_something_that_is_not_stored_names_it_and_stores_nothing() {
+    let (_dir, mut db) = database();
+    store_branched_session(&mut db);
+
+    let session = fork_session(&mut db, "missing", 0).unwrap_err();
+    let message = fork_session(&mut db, "branched", 6).unwrap_err();
+
+    assert!(
+        matches!(&session, SessionStoreError::NotFound { id } if id == "missing"),
+        "{session:?}"
+    );
+    assert!(
+        matches!(
+            &message,
+            SessionStoreError::MessageNotFound { session_id, node_id: 6 }
+                if session_id == "branched"
+        ),
+        "{message:?}"
+    );
+    assert_eq!(list_sessions(&db).unwrap().len(), 1);
 }
 
 fn alpaca_id() -> uuid::Uuid {

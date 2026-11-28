@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
 use super::sampling_presets;
@@ -384,6 +384,129 @@ pub fn ids_matching_display_name(conn: &Connection, substring: &str) -> Result<V
         })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(DbError::Sqlite)
+}
+
+/// The ids of the branch path that ends in `leaf`, first message first, or nothing when the
+/// session has no such message.
+fn path_to(conn: &Connection, session_id: &str, leaf: NodeId) -> Result<Vec<i64>> {
+    let query_error = |source| DbError::Query {
+        context: format!("failed to read the path to message {leaf} of session {session_id}"),
+        source,
+    };
+    let mut statement = conn
+        .prepare(
+            "WITH RECURSIVE path(id, parent_id, steps) AS (
+                 SELECT id, parent_id, 0 FROM messages WHERE session_id = ?1 AND id = ?2
+                 UNION ALL
+                 SELECT m.id, m.parent_id, path.steps + 1
+                 FROM messages m JOIN path ON m.id = path.parent_id
+                 WHERE m.session_id = ?1
+             )
+             SELECT id FROM path ORDER BY steps DESC",
+        )
+        .map_err(query_error)?;
+    let rows = statement
+        .query_map(params![session_id, leaf as i64], |row| row.get(0))
+        .map_err(query_error)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(query_error)
+}
+
+/// Copies the messages of `path` into the session `fork_id` as one branch, numbered from zero
+/// because the message tree is loaded by position.
+fn copy_path(conn: &Connection, source_id: &str, fork_id: &str, path: &[i64]) -> Result<()> {
+    let query_error = |source| DbError::Query {
+        context: format!("failed to copy messages of session {source_id}"),
+        source,
+    };
+    let mut statement = conn
+        .prepare(
+            "INSERT INTO messages (id, session_id, parent_id, preferred_child_id, role, content, timestamp, thought_seconds, speaker_slug, pre_turn_action_points)
+             SELECT ?1, ?2, ?3, ?4, role, content, timestamp, thought_seconds, speaker_slug, pre_turn_action_points
+             FROM messages WHERE session_id = ?5 AND id = ?6",
+        )
+        .map_err(query_error)?;
+    for (position, &source_node) in path.iter().enumerate() {
+        let id = position as i64;
+        let parent = (position > 0).then(|| id - 1);
+        let child = (position + 1 < path.len()).then(|| id + 1);
+        statement
+            .execute(params![id, fork_id, parent, child, source_id, source_node])
+            .map_err(query_error)?;
+    }
+    Ok(())
+}
+
+/// As [`crate::db::Database::fork_session`] describes.
+pub fn fork_session(
+    conn: &mut Connection,
+    source_id: &str,
+    fork_id: &str,
+    leaf: NodeId,
+    fork_name: impl FnOnce(&str) -> String,
+) -> Result<()> {
+    adamantine_core::timed_result!(
+        tracing::Level::INFO,
+        "db.session.fork",
+        session_id = source_id,
+        fork_id = fork_id,
+        node_id = leaf
+        ; {
+            let tx = begin_write(conn)?;
+            let name: String = tx
+                .query_row(
+                    "SELECT COALESCE(custom_name, display_name, '') FROM sessions WHERE id = ?1",
+                    params![source_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|source| DbError::Query {
+                    context: format!("failed to read the name of session {source_id}"),
+                    source,
+                })?
+                .ok_or_else(|| DbError::SessionNotFound {
+                    id: source_id.to_owned(),
+                })?;
+            let path = path_to(&tx, source_id, leaf)?;
+            let Some(head) = path.len().checked_sub(1) else {
+                return Err(DbError::MessageNotFound {
+                    session_id: source_id.to_owned(),
+                    node_id: leaf,
+                });
+            };
+            let now = now_iso8601();
+            // A column added to `sessions` belongs here unless it describes the one session.
+            tx.execute(
+                "INSERT INTO sessions (id, custom_name, head_id, created_at, updated_at, display_name, model, template, system_prompt, character, persona, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top)
+                 SELECT ?1, ?2, ?3, ?4, ?4, display_name, model, template, system_prompt, character, persona, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top
+                 FROM sessions WHERE id = ?5",
+                params![fork_id, fork_name(&name), head as i64, now, source_id],
+            )
+            .map_err(|source| DbError::Query {
+                context: format!("failed to copy the row of session {source_id}"),
+                source,
+            })?;
+            copy_path(&tx, source_id, fork_id, &path)?;
+            for links in [
+                "INSERT INTO session_characters (session_id, slug, attach_index, talkativeness, action_points)
+                 SELECT ?1, slug, attach_index, talkativeness, action_points
+                 FROM session_characters WHERE session_id = ?2",
+                "INSERT INTO session_worldbooks (session_id, worldbook_slug)
+                 SELECT ?1, worldbook_slug FROM session_worldbooks WHERE session_id = ?2",
+            ] {
+                tx.execute(links, params![fork_id, source_id])
+                    .map_err(|source| DbError::Query {
+                        context: format!("failed to copy the links of session {source_id}"),
+                        source,
+                    })?;
+            }
+            tx.commit().map_err(|source| DbError::Query {
+                context: "failed to commit session fork".to_owned(),
+                source,
+            })?;
+            Ok(())
+        }
+    )
 }
 
 pub fn session_exists(conn: &Connection, id: &str) -> Result<bool> {
@@ -1090,6 +1213,82 @@ mod tests {
                 pre_turn_action_points: None,
             },
         }
+    }
+
+    /// Each column of the session's row as SQLite prints it, but for the ones that describe the
+    /// one session: its id, custom name, head and times.
+    fn inherited_columns(conn: &Connection, id: &str) -> Vec<(String, String)> {
+        let own = ["id", "custom_name", "head_id", "created_at", "updated_at"];
+        let columns: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('sessions')")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        columns
+            .into_iter()
+            .filter(|column| !own.contains(&column.as_str()))
+            .map(|column| {
+                let value = conn
+                    .query_row(
+                        &format!("SELECT quote({column}) FROM sessions WHERE id = ?1"),
+                        params![id],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                (column, value)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_fork_inherits_every_column_that_does_not_describe_the_one_session() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "source", &make_session_with_messages()).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sampling_presets
+             SELECT 'other-preset', 'Other', temperature, top_k, top_p, min_p, repeat_last_n,
+                    repeat_penalty, max_tokens
+             FROM sampling_presets;
+             UPDATE sessions SET sampling_preset_id = 'other-preset', scenario = 'A cave.',
+                    chat_mode = 'directed', author_note = 'Terse.', author_note_depth = 2,
+                    author_note_at_top = 1;",
+        )
+        .unwrap();
+
+        fork_session(&mut conn, "source", "fork", 1, str::to_owned).unwrap();
+
+        let inherited = inherited_columns(&conn, "source");
+        assert!(
+            inherited.iter().all(|(_, value)| value != "NULL"),
+            "give every column a value, or its copy goes unchecked: {inherited:?}"
+        );
+        assert_eq!(inherited_columns(&conn, "fork"), inherited);
+    }
+
+    #[test]
+    fn a_fork_that_fails_part_way_stores_nothing() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "source", &make_session_with_messages()).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_worldbooks BEFORE INSERT ON session_worldbooks
+             BEGIN SELECT RAISE(ABORT, 'injected worldbook failure'); END;",
+        )
+        .unwrap();
+
+        let error = fork_session(&mut conn, "source", "fork", 1, str::to_owned).unwrap_err();
+
+        assert!(error.to_string().contains("injected"), "{error}");
+        assert!(!session_exists(&conn, "fork").unwrap());
+        let copied: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE session_id = 'fork'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(copied, 0);
     }
 
     #[test]

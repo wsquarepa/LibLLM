@@ -18,6 +18,9 @@ _Avoid_: history, log
 One sibling among a message's children. Retrying or editing a message creates a new branch instead of replacing it.
 _Avoid_: fork, alternative
 
+**Fork**:
+A new session copied from the branch path up to one message, with the original's settings and links.
+
 **Branch path**:
 The chain of messages from the head back to the root; the part of the tree that is visible and sent to the model.
 

@@ -1,4 +1,4 @@
-//! Listing, creating, renaming, deleting and opening stored sessions. Every operation is
+//! Listing, creating, forking, renaming, deleting and opening stored sessions. Every operation is
 //! persisted before it returns.
 
 use std::collections::HashMap;
@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::preset::ContextPreset;
-use adamantine_core::session::{Session, generate_session_id};
+use adamantine_core::session::{NodeId, Session, generate_session_id};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use thiserror::Error;
@@ -23,6 +23,8 @@ pub enum SessionStoreError {
     EmptyName,
     #[error("session not found: {id}")]
     NotFound { id: String },
+    #[error("message {node_id} does not exist in session {session_id}")]
+    MessageNotFound { session_id: String, node_id: NodeId },
     #[error("character not found: {slug}")]
     CharacterNotFound { slug: String },
     #[error("persona not found: {slug}")]
@@ -37,6 +39,13 @@ impl From<DbError> for SessionStoreError {
     fn from(error: DbError) -> Self {
         match error {
             DbError::SessionNotFound { id } => Self::NotFound { id },
+            DbError::MessageNotFound {
+                session_id,
+                node_id,
+            } => Self::MessageNotFound {
+                session_id,
+                node_id,
+            },
             DbError::CharacterNotFound { slug } => Self::CharacterNotFound { slug },
             DbError::PersonaNotFound { slug } => Self::PersonaNotFound { slug },
             other => Self::Storage(other),
@@ -211,6 +220,23 @@ fn character_session(
         session.tree.push(None, greeting);
     }
     session
+}
+
+/// Stores a new session holding the branch path from the first message down to `node_id` of the
+/// session `id`, and returns its id. The fork has the original's character, persona, presets and
+/// other settings, and is named "<the original's name> (fork)". The original is not changed.
+///
+/// Errors with [`SessionStoreError::NotFound`] for an unknown session and
+/// [`SessionStoreError::MessageNotFound`] for a message it does not hold, in which cases nothing
+/// is stored.
+pub fn fork_session(
+    db: &mut Database,
+    id: &str,
+    node_id: NodeId,
+) -> Result<String, SessionStoreError> {
+    let fork = generate_session_id();
+    db.fork_session(id, &fork, node_id, |name| format!("{name} (fork)"))?;
+    Ok(fork)
 }
 
 /// Renames the session to `name` with surrounding whitespace removed.

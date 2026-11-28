@@ -23,6 +23,10 @@ pub enum DbError {
     #[error("session not found: {id}")]
     SessionNotFound { id: String },
 
+    /// The session has no message with this ID.
+    #[error("message {node_id} does not exist in session {session_id}")]
+    MessageNotFound { session_id: String, node_id: usize },
+
     /// The sampling preset ID does not exist.
     #[error("sampling preset not found: {id}")]
     SamplingPresetNotFound { id: Uuid },

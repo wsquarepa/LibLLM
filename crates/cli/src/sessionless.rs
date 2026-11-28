@@ -185,6 +185,6 @@ mod tests {
         let resolved = resolve(&store, Some(dir.path()), &config);
 
         assert_eq!(resolved.sampling, stored);
-        assert!(resolved.presets.instruct_named("mine").is_ok());
+        assert!(resolved.presets.instruct_named("Mine").is_ok());
     }
 }

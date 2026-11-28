@@ -91,20 +91,12 @@ macro_rules! named_preset {
 
 named_preset!(InstructPreset, ContextPreset, ReasoningPreset);
 
-/// The preset called `name`, preferring the exact spelling over one that differs only in case.
+/// The preset called exactly `name`. Names are unique case-sensitively.
 pub fn find_by_name<'a, T: NamedPreset>(
     presets: &'a [Stored<T>],
     name: &str,
 ) -> Option<&'a Stored<T>> {
-    let lowercase = name.to_lowercase();
-    presets
-        .iter()
-        .find(|stored| stored.preset.name() == name)
-        .or_else(|| {
-            presets
-                .iter()
-                .find(|stored| stored.preset.name().to_lowercase() == lowercase)
-        })
+    presets.iter().find(|stored| stored.preset.name() == name)
 }
 
 #[expect(
@@ -188,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_is_found_in_any_case_with_the_exact_spelling_first() {
+    fn a_name_is_found_only_by_its_exact_spelling() {
         let mut presets = builtin_reasoning_presets();
         presets.push(Stored {
             id: Uuid::new_v4(),
@@ -202,7 +194,8 @@ mod tests {
 
         assert_eq!(found("Off"), Some(OFF_REASONING_PRESET_ID));
         assert_eq!(found("OFF"), Some(presets[2].id));
-        assert_eq!(found("deepseek"), Some(DEEPSEEK_REASONING_PRESET_ID));
+        assert_eq!(found("DeepSeek"), Some(DEEPSEEK_REASONING_PRESET_ID));
+        assert_eq!(found("deepseek"), None);
         assert_eq!(found("missing"), None);
     }
 }

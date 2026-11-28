@@ -88,7 +88,8 @@ impl<T: NamedPreset + Clone> Shelf<T> {
     }
 
     /// The row a stored choice names: by identity, or by the name a config holds until it has
-    /// been rewritten.
+    /// been rewritten. Such a name was written for 3.x, which matched it in any case, so it is
+    /// read that way when no preset has its exact spelling.
     fn named_by(&self, choice: &str, alias: Option<LegacyAlias>) -> Option<&Stored<T>> {
         let with_id = |id| self.rows.iter().find(|row| row.id == id);
         Uuid::parse_str(choice)
@@ -96,6 +97,12 @@ impl<T: NamedPreset + Clone> Shelf<T> {
             .and_then(with_id)
             .or_else(|| alias.and_then(|alias| alias(choice)).and_then(with_id))
             .or_else(|| find_by_name(&self.rows, choice))
+            .or_else(|| {
+                let lowercase = choice.to_lowercase();
+                self.rows
+                    .iter()
+                    .find(|row| row.preset.name().to_lowercase() == lowercase)
+            })
     }
 
     fn chosen(&self, choice: Option<&str>, alias: Option<LegacyAlias>) -> &Stored<T> {
@@ -244,7 +251,7 @@ impl PresetLibrary {
         }
     }
 
-    /// The instruct preset a user typed the name of, in any case.
+    /// The instruct preset a user typed the exact name of.
     pub fn instruct_named(
         &self,
         name: &str,
@@ -446,17 +453,18 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_instruct_name_is_matched_in_any_case_without_aliases() {
+    fn a_typed_instruct_name_is_matched_exactly_without_aliases() {
         let library = PresetLibrary::builtin();
 
         assert_eq!(
             library
-                .instruct_named("llama 3 instruct")
+                .instruct_named("Llama 3 Instruct")
                 .unwrap()
                 .preset
                 .name,
             "Llama 3 Instruct"
         );
+        assert!(library.instruct_named("llama 3 instruct").is_err());
         let error = library.instruct_named("mistral").unwrap_err();
         assert_eq!(
             error.to_string(),

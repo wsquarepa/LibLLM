@@ -1194,7 +1194,7 @@ fn plaintext_run(data: &std::path::Path) -> std::process::Command {
 }
 
 #[tokio::test]
-async fn the_template_flag_names_an_imported_preset_in_any_case() {
+async fn the_template_flag_names_an_imported_preset() {
     let data = tempfile::tempdir().unwrap();
     write_preset_file(
         data.path(),
@@ -1204,13 +1204,34 @@ async fn the_template_flag_names_an_imported_preset_in_any_case() {
     );
 
     let mut command = plaintext_run(data.path());
-    command.args(["-t", "my template"]);
+    command.args(["-t", "My Template"]);
     let (_stderr, body) = send_one_message(command).await;
 
     let prompt = body["prompt"].as_str().unwrap();
     assert!(
         prompt.contains("<mine>hello") && prompt.ends_with("<reply>"),
         "{prompt}"
+    );
+}
+
+#[test]
+fn the_template_flag_refuses_a_name_in_another_case() {
+    let data = tempfile::tempdir().unwrap();
+    write_preset_file(data.path(), "instruct", "My Template", r#"{"name":"x"}"#);
+
+    let output = plaintext_run(data.path())
+        .args(["-t", "my template", "--api-url", "http://127.0.0.1:9/v1"])
+        .args(["-m", "hello"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("spawn client");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("unknown instruct preset \"my template\"; valid names: ")
+            && stderr.contains("My Template"),
+        "stderr: {stderr}"
     );
 }
 

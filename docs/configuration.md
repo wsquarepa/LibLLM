@@ -122,8 +122,8 @@ says so on stderr in the second case. The three defaults cannot be deleted.
 Built-in instruct presets are `Mistral V3-Tekken`, `Llama 3 Instruct`, `ChatML`, `Phi`, `Alpaca`
 and `Raw`. Built-in reasoning presets include `Off` and `DeepSeek`.
 
-To choose an instruct preset by name for one run, use `admc -t <NAME>`. The name is matched without
-regard to case, and an unknown name stops the run with the list of valid ones.
+To choose an instruct preset by name for one run, use `admc -t <NAME>`. The name must match
+exactly, including case, and an unknown name stops the run with the list of valid ones.
 
 ### Upgrading from preset files
 
@@ -134,7 +134,8 @@ Versions before 4.0 kept presets as JSON files in `<data_dir>/presets/`. The upg
   exceptions are an instruct file named `Raw` and a reasoning file named `Off`, which earlier
   versions never read: each is imported as a preset of your own, called `Raw (imported)` or
   `Off (imported)`, with a number added if that name is taken.
-- Preset names in `config.toml` are rewritten to identities. The 3.x aliases `llama2` and
+- Preset names in `config.toml` are rewritten to identities. As in 3.x, a name there matches in
+  any case, with an exact match preferred. The 3.x aliases `llama2` and
   `mistral` mean `Mistral V3-Tekken`, and an empty `reasoning_preset` means `Off`. A name that
   matches no preset is left as it is. If the file cannot be rewritten, the next start tries again.
 - Imported files are then deleted, along with the preset folders that leaves empty. A file that

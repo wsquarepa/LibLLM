@@ -21,7 +21,7 @@ Run `admc --help` for the exact help text for your installed version.
 | `--note-depth <N>` | Place the author's note near the Nth message from the end; requires `--note` |
 | `--note-top` | Pin the author's note near the system prompt; requires `--note` |
 | `--api-url <URL>` | API base URL without `/completions`; also supports `ADAMANTINE_API_URL` |
-| `-t`, `--template <NAME>` | Instruct preset by name, in any case, such as `Mistral V3-Tekken`, `Llama 3 Instruct`, `ChatML`, `Phi`, `Alpaca`, or `Raw`; an unknown name fails and lists the valid ones |
+| `-t`, `--template <NAME>` | Instruct preset by its exact, case-sensitive name, such as `Mistral V3-Tekken`, `Llama 3 Instruct`, `ChatML`, `Phi`, `Alpaca`, or `Raw`; an unknown name fails and lists the valid ones |
 | `--temperature <N>` | Sampling temperature |
 | `--top-k <N>` | Top-K sampling |
 | `--top-p <N>` | Top-P sampling |

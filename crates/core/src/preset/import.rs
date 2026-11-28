@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::{
     ContextPreset, InstructPreset, NamedPreset, OFF_REASONING_PRESET_ID, RAW_INSTRUCT_PRESET_ID,
-    ReasoningPreset, Stored, find_by_name,
+    ReasoningPreset, Stored,
 };
 
 /// The parsed preset files of a data directory, each named by its file stem, which was the
@@ -181,7 +181,10 @@ fn new_row<T>(preset: T) -> Stored<T> {
 fn free_imported_name<T: NamedPreset>(rows: &[Stored<T>], name: &str) -> String {
     let mut candidate = format!("{name} (imported)");
     let mut number = 1;
-    while find_by_name(rows, &candidate).is_some() {
+    while rows
+        .iter()
+        .any(|row| row.preset.name().to_lowercase() == candidate.to_lowercase())
+    {
         number += 1;
         candidate = format!("{name} (imported {number})");
     }

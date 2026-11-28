@@ -3,12 +3,14 @@
 
 use std::collections::HashMap;
 
+use adamantine_core::character::CharacterCard;
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::preset::ContextPreset;
 use adamantine_core::session::{Session, generate_session_id};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use thiserror::Error;
+use uuid::Uuid;
 
 use crate::characters::{
     binding_for, character_picture_key, greeting, require_character, require_persona,
@@ -149,23 +151,66 @@ pub fn create_session_with(
     let card = character
         .map(|slug| require_character(db, slug).map(|card| (slug, card)))
         .transpose()?;
-    let mut session = Session {
-        persona: persona.map(str::to_owned),
-        ..Session::default()
-    };
     let id = generate_session_id();
     let Some((slug, card)) = card else {
-        db.insert_session(&id, &session)?;
+        let blank = Session {
+            persona: persona.map(str::to_owned),
+            ..Session::default()
+        };
+        db.insert_session(&id, &blank)?;
         return Ok(id);
     };
-    session.character = Some(slug.to_owned());
-    session.characters = vec![CharacterAttachment::new(slug.to_owned())];
-    session.system_prompt = Some(binding_for(slug, &card, template).system_prompt);
-    if let Some(greeting) = greeting(&card) {
-        session.tree.push(None, greeting);
-    }
+    let session = character_session(slug, &card, persona, template);
     db.insert_session_as(&id, &session, &card.name)?;
     Ok(id)
+}
+
+/// What a new chat with one character starts with. `character` and `persona` are slugs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewChat<'a> {
+    pub character: &'a str,
+    pub persona: Option<&'a str>,
+    pub sampling_preset: Uuid,
+}
+
+/// Stores the session [`create_session_with`] makes for a character, linked to the chat's
+/// sampling preset in the same write, and returns its id.
+///
+/// Errors with [`SessionStoreError::CharacterNotFound`] or [`SessionStoreError::PersonaNotFound`]
+/// for an unknown slug, and with [`SessionStoreError::Storage`] for an unknown sampling preset.
+/// Nothing is stored on any error.
+pub fn create_chat(
+    db: &mut Database,
+    chat: &NewChat<'_>,
+    template: &ContextPreset,
+) -> Result<String, SessionStoreError> {
+    if let Some(slug) = chat.persona {
+        require_persona(db, slug)?;
+    }
+    let card = require_character(db, chat.character)?;
+    let session = character_session(chat.character, &card, chat.persona, template);
+    let id = generate_session_id();
+    db.insert_session_linked(&id, &session, &card.name, chat.sampling_preset)?;
+    Ok(id)
+}
+
+fn character_session(
+    slug: &str,
+    card: &CharacterCard,
+    persona: Option<&str>,
+    template: &ContextPreset,
+) -> Session {
+    let mut session = Session {
+        character: Some(slug.to_owned()),
+        characters: vec![CharacterAttachment::new(slug.to_owned())],
+        persona: persona.map(str::to_owned),
+        system_prompt: Some(binding_for(slug, card, template).system_prompt),
+        ..Session::default()
+    };
+    if let Some(greeting) = greeting(card) {
+        session.tree.push(None, greeting);
+    }
+    session
 }
 
 /// Renames the session to `name` with surrounding whitespace removed.
@@ -193,12 +238,15 @@ pub fn open_session(db: &Database, id: &str) -> Result<Session, SessionStoreErro
 #[cfg(test)]
 mod tests {
     use adamantine_core::preset::builtin_context_presets;
+    use adamantine_core::sampling::SamplingParams;
     use adamantine_core::session::Role;
     use time::macros::datetime;
+    use uuid::Uuid;
 
     use super::*;
     use crate::characters::tests::{database, import_card, import_persona};
     use crate::prompt::rendered_branch;
+    use crate::sampling_presets;
 
     fn summary(last_activity: &str) -> SessionSummary {
         SessionSummary {
@@ -319,6 +367,56 @@ mod tests {
             SessionStoreError::CharacterNotFound { .. }
         ));
         assert!(matches!(persona, SessionStoreError::PersonaNotFound { .. }));
+        assert!(list_sessions(&db).expect("listing works").is_empty());
+    }
+
+    #[test]
+    fn a_new_chat_is_linked_to_its_character_persona_and_sampling_preset() {
+        let (_dir, mut db) = database();
+        let slug = import_card(&db, "Ada", "", "Hello, {{user}}.");
+        let persona = import_persona(&db, "Charles", "A friend.");
+        let preset = sampling_presets::create(&db, "Warm", &SamplingParams::default())
+            .expect("the preset is stored");
+
+        let chat = NewChat {
+            character: &slug,
+            persona: Some(&persona),
+            sampling_preset: preset,
+        };
+        let id = create_chat(&mut db, &chat, &template()).expect("the chat is created");
+
+        let stored = open_session(&db, &id).expect("session opens");
+        assert_eq!(stored.character.as_deref(), Some("ada"));
+        assert_eq!(stored.persona.as_deref(), Some("charles"));
+        assert_eq!(stored.tree.node_count(), 1);
+        assert_eq!(
+            sampling_presets::for_session(&db, &id)
+                .expect("the link reads")
+                .id,
+            preset
+        );
+        assert_eq!(list_sessions(&db).expect("listing works")[0].name, "Ada");
+    }
+
+    #[test]
+    fn a_new_chat_naming_a_missing_sampling_preset_stores_nothing() {
+        let (_dir, mut db) = database();
+        let slug = import_card(&db, "Ada", "", "Hi");
+        let chat = NewChat {
+            character: &slug,
+            persona: None,
+            sampling_preset: Uuid::new_v4(),
+        };
+
+        let error = create_chat(&mut db, &chat, &template()).expect_err("the preset is unknown");
+
+        assert!(
+            matches!(
+                error,
+                SessionStoreError::Storage(DbError::SamplingPresetNotFound { .. })
+            ),
+            "{error:?}"
+        );
         assert!(list_sessions(&db).expect("listing works").is_empty());
     }
 

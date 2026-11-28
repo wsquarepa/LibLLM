@@ -223,31 +223,34 @@ impl Database {
     }
 
     pub fn set_session_sampling_preset(&self, session_id: &str, preset_id: Uuid) -> Result<()> {
-        let changed = self
-            .conn
-            .execute(
-                "UPDATE sessions SET sampling_preset_id = ?1 WHERE id = ?2",
-                params![preset_id.to_string(), session_id],
-            )
-            .map_err(|source| {
-                if is_constraint(&source, ffi::SQLITE_CONSTRAINT_FOREIGNKEY) {
-                    DbError::SamplingPresetNotFound { id: preset_id }
-                } else {
-                    DbError::Query {
-                        context: format!(
-                            "failed to link session {session_id} to sampling preset {preset_id}"
-                        ),
-                        source,
-                    }
-                }
-            })?;
-        if changed == 0 {
-            return Err(DbError::SessionNotFound {
-                id: session_id.to_owned(),
-            });
-        }
-        Ok(())
+        link_session(&self.conn, session_id, preset_id)
     }
+}
+
+pub(super) fn link_session(conn: &Connection, session_id: &str, preset_id: Uuid) -> Result<()> {
+    let changed = conn
+        .execute(
+            "UPDATE sessions SET sampling_preset_id = ?1 WHERE id = ?2",
+            params![preset_id.to_string(), session_id],
+        )
+        .map_err(|source| {
+            if is_constraint(&source, ffi::SQLITE_CONSTRAINT_FOREIGNKEY) {
+                DbError::SamplingPresetNotFound { id: preset_id }
+            } else {
+                DbError::Query {
+                    context: format!(
+                        "failed to link session {session_id} to sampling preset {preset_id}"
+                    ),
+                    source,
+                }
+            }
+        })?;
+    if changed == 0 {
+        return Err(DbError::SessionNotFound {
+            id: session_id.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

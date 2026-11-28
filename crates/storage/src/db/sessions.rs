@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use uuid::Uuid;
 
+use super::sampling_presets;
 use crate::error::{DbError, Result};
 use adamantine_core::session::{Message, MessageTree, Node, NodeId, Role, Session, now_iso8601};
 
@@ -275,6 +277,28 @@ pub fn insert_session_as(
     session: &Session,
     display_name: &str,
 ) -> Result<()> {
+    insert(conn, id, session, display_name, None)
+}
+
+/// Like [`insert_session_as`], linked to the sampling preset `sampling_preset` instead of
+/// Default. A missing preset is `SamplingPresetNotFound`, and nothing is stored.
+pub fn insert_session_linked(
+    conn: &mut Connection,
+    id: &str,
+    session: &Session,
+    display_name: &str,
+    sampling_preset: Uuid,
+) -> Result<()> {
+    insert(conn, id, session, display_name, Some(sampling_preset))
+}
+
+fn insert(
+    conn: &mut Connection,
+    id: &str,
+    session: &Session,
+    display_name: &str,
+    sampling_preset: Option<Uuid>,
+) -> Result<()> {
     let node_count = session.tree.node_count();
     let worldbook_count = session.worldbooks.len();
     adamantine_core::timed_result!(
@@ -288,6 +312,9 @@ pub fn insert_session_as(
             insert_session_row(&tx, id, session, display_name)?;
             write_messages_and_worldbooks(&tx, id, session)?;
             write_session_characters(&tx, id, session)?;
+            if let Some(preset) = sampling_preset {
+                sampling_presets::link_session(&tx, id, preset)?;
+            }
             tx.commit().map_err(|source| DbError::Query {
                 context: "failed to commit session insert".to_owned(),
                 source,

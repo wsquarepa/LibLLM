@@ -311,6 +311,18 @@ impl Database {
         sessions::insert_session_as(&mut self.conn, id, session, display_name)
     }
 
+    /// Like [`Self::insert_session_as`], linked to the sampling preset `sampling_preset` in the
+    /// same transaction. A missing preset is `SamplingPresetNotFound`, and nothing is stored.
+    pub fn insert_session_linked(
+        &mut self,
+        id: &str,
+        session: &Session,
+        display_name: &str,
+        sampling_preset: Uuid,
+    ) -> Result<()> {
+        sessions::insert_session_linked(&mut self.conn, id, session, display_name, sampling_preset)
+    }
+
     /// Binds the session to `binding`'s character, or to none, without touching its messages.
     pub fn set_session_character(
         &mut self,

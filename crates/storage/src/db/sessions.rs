@@ -1259,31 +1259,46 @@ mod tests {
         }
     }
 
-    /// Each column of the session's row as SQLite prints it, but for the ones that describe the
-    /// one session: its id, custom name, head and times.
-    fn inherited_columns(conn: &Connection, id: &str) -> Vec<(String, String)> {
-        let own = ["id", "custom_name", "head_id", "created_at", "updated_at"];
+    /// The rows `table` holds for the session whose id is in `key`, in the order `order` gives,
+    /// each as its columns the way SQLite prints them, but for the columns in `own`.
+    fn inherited_columns(
+        conn: &Connection,
+        table: &str,
+        key: &str,
+        id: &str,
+        order: &str,
+        own: &[&str],
+    ) -> Vec<Vec<(String, String)>> {
         let columns: Vec<String> = conn
-            .prepare("SELECT name FROM pragma_table_info('sessions')")
+            .prepare("SELECT name FROM pragma_table_info(?1)")
             .unwrap()
-            .query_map([], |row| row.get(0))
+            .query_map([table], |row| row.get(0))
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        columns
+        let columns: Vec<String> = columns
             .into_iter()
             .filter(|column| !own.contains(&column.as_str()))
-            .map(|column| {
-                let value = conn
-                    .query_row(
-                        &format!("SELECT quote({column}) FROM sessions WHERE id = ?1"),
-                        params![id],
-                        |row| row.get(0),
-                    )
-                    .unwrap();
-                (column, value)
-            })
-            .collect()
+            .collect();
+        let quoted: Vec<String> = columns
+            .iter()
+            .map(|column| format!("quote({column})"))
+            .collect();
+        conn.prepare(&format!(
+            "SELECT {} FROM {table} WHERE {key} = ?1 ORDER BY {order}",
+            quoted.join(", ")
+        ))
+        .unwrap()
+        .query_map([id], |row| {
+            columns
+                .iter()
+                .enumerate()
+                .map(|(position, column)| Ok((column.clone(), row.get(position)?)))
+                .collect()
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
     }
 
     #[test]
@@ -1297,18 +1312,51 @@ mod tests {
              FROM sampling_presets;
              UPDATE sessions SET sampling_preset_id = 'other-preset', scenario = 'A cave.',
                     chat_mode = 'directed', author_note = 'Terse.', author_note_depth = 2,
-                    author_note_at_top = 1;",
+                    author_note_at_top = 1;
+             UPDATE messages SET thought_seconds = 3, speaker_slug = 'ada',
+                    pre_turn_action_points = '{\"ada\":1.5}';
+             INSERT INTO session_characters
+                    (session_id, slug, attach_index, talkativeness, action_points)
+             VALUES ('source', 'ada', 0, 0.8, 1.5), ('source', 'bram', 1, 0.2, 2.5);",
         )
         .unwrap();
 
         fork_session(&mut conn, "source", "fork", 1, str::to_owned).unwrap();
 
-        let inherited = inherited_columns(&conn, "source");
-        assert!(
-            inherited.iter().all(|(_, value)| value != "NULL"),
-            "give every column a value, or its copy goes unchecked: {inherited:?}"
-        );
-        assert_eq!(inherited_columns(&conn, "fork"), inherited);
+        // The columns left out of each table are the ones that say which row it is and where it
+        // sits. A new column belongs there only if a fork must not copy it.
+        for (table, key, order, own) in [
+            (
+                "sessions",
+                "id",
+                "id",
+                &["id", "custom_name", "head_id", "created_at", "updated_at"][..],
+            ),
+            (
+                "messages",
+                "session_id",
+                "id",
+                &["id", "session_id", "parent_id", "preferred_child_id"][..],
+            ),
+            (
+                "session_characters",
+                "session_id",
+                "attach_index",
+                &["session_id"][..],
+            ),
+        ] {
+            let inherited = inherited_columns(&conn, table, key, "source", order, own);
+            assert!(!inherited.is_empty(), "{table} has no row to check");
+            assert!(
+                inherited.iter().flatten().all(|(_, value)| value != "NULL"),
+                "give every column of {table} a value, or its copy goes unchecked: {inherited:?}"
+            );
+            assert_eq!(
+                inherited_columns(&conn, table, key, "fork", order, own),
+                inherited,
+                "{table}"
+            );
+        }
     }
 
     #[test]

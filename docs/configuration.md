@@ -47,10 +47,12 @@ Important behavior:
 api_url = "http://localhost:5001/v1"
 worldbooks = ["fantasy-lore", "tech-terms"]
 tls_skip_verify = false
-theme = "dark"
 
 [auth]
 type = "none"
+
+[appearance]
+theme_mode = "system"
 
 [summarization]
 enabled = true

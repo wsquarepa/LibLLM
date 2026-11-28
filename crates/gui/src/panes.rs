@@ -8,7 +8,7 @@ pub const CHAT_HEADING: &str = "Chat";
 
 /// The narrowest each pane can be dragged, in logical pixels. The window's minimum width is
 /// their sum.
-pub(crate) const SIDEBAR_MIN_WIDTH: f32 = 160.0;
+pub(crate) const SIDEBAR_MIN_WIDTH: f32 = 200.0;
 pub(crate) const CHAT_MIN_WIDTH: f32 = 320.0;
 
 /// Names the pane's root element so headless tests can find where it was laid out. A no-op

@@ -68,7 +68,7 @@ use crate::portrait::PortraitCache;
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::Settings;
 use crate::settings_modal::{Section, SettingsModal};
-use crate::sidebar::{Sidebar, SidebarEvent};
+use crate::sidebar::{self, Sidebar, SidebarEvent};
 use crate::slash_commands::{self, Action};
 use crate::{theme, tokio_bridge};
 
@@ -267,6 +267,8 @@ pub struct AppView {
     /// Counts the unlock attempts started, so the result of one the user gave up on is ignored.
     unlock_attempt: u64,
     focus_handle: FocusHandle,
+    /// The focus of the button that brings a collapsed sidebar back.
+    expand_sidebar_focus: FocusHandle,
     panes: Entity<ResizableState>,
     open: Option<OpenSession>,
     /// Whether a fork is being stored.
@@ -317,7 +319,7 @@ impl AppView {
         ];
         let remember_device = config.unlock.remember_device;
         theme::apply(config.appearance.theme_mode, window, cx);
-        let sidebar = cx.new(Sidebar::new);
+        let sidebar = cx.new(|cx| Sidebar::new(window, cx));
         // The reasoning preset lives in the database, so it joins when the directory opens.
         let display = Arc::new(DisplaySettings::new(&config.regex, None));
         let chat = cx.new(|cx| ChatView::new(display.clone(), window, cx));
@@ -378,6 +380,7 @@ impl AppView {
             remember_device,
             unlock_attempt: 0,
             focus_handle,
+            expand_sidebar_focus: cx.focus_handle().tab_stop(true),
             panes,
             open: None,
             forking: false,
@@ -607,7 +610,12 @@ impl AppView {
 
     fn sidebar_event(&mut self, event: SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            SidebarEvent::NewChat => self.create_session(cx),
+            SidebarEvent::NewChat => self.open_new_chat(window, cx),
+            SidebarEvent::OpenLibrary => self.open_library(window, cx),
+            SidebarEvent::Collapse => {
+                self.toggle_sidebar(cx);
+                window.focus(&self.expand_sidebar_focus, cx);
+            }
             SidebarEvent::OpenSettings => {
                 self.open_settings(Section::General, ReturnFocus::Gear, window, cx);
             }
@@ -948,6 +956,12 @@ impl AppView {
         cx.notify();
     }
 
+    fn expand_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_sidebar(cx);
+        let collapse = self.sidebar.read(cx).collapse_button_focus().clone();
+        window.focus(&collapse, cx);
+    }
+
     /// Persists the sidebar's width once a drag ends. A collapsed sidebar measures zero, so it
     /// keeps the width it had.
     fn save_sidebar_width(&mut self, panes: &Entity<ResizableState>, cx: &mut Context<Self>) {
@@ -1017,7 +1031,19 @@ impl AppView {
 }
 
 impl AppView {
-    fn render_layout(&self) -> AnyElement {
+    /// The narrow column that stands in for a collapsed sidebar.
+    fn collapsed_sidebar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let expand = cx.listener(|view, _, window, cx| view.expand_sidebar(window, cx));
+        div()
+            .flex_shrink_0()
+            .h_full()
+            .p_2()
+            .bg(cx.theme().sidebar)
+            .text_color(cx.theme().sidebar_foreground)
+            .child(sidebar::expand_button(&self.expand_sidebar_focus, expand))
+    }
+
+    fn render_layout(&self, cx: &Context<Self>) -> AnyElement {
         let layout = self.settings.window();
         let sidebar = resizable_panel()
             .size(px(layout.sidebar_width))
@@ -1032,7 +1058,14 @@ impl AppView {
             .with_state(&self.panes)
             .child(sidebar)
             .child(chat);
-        panes.into_any_element()
+        div()
+            .flex()
+            .size_full()
+            .when(layout.sidebar_collapsed, |row| {
+                row.child(self.collapsed_sidebar(cx))
+            })
+            .child(div().flex_1().min_w_0().h_full().child(panes))
+            .into_any_element()
     }
 }
 
@@ -1042,7 +1075,7 @@ impl Render for AppView {
             Screen::FirstRun(screen) => screen.clone().into_any_element(),
             Screen::Unlock(screen) => screen.clone().into_any_element(),
             Screen::Error(screen) => screen.clone().into_any_element(),
-            Screen::Main => self.render_layout(),
+            Screen::Main => self.render_layout(cx),
         };
         let root_focus = self.focus_handle.clone();
         let ring = cx.theme().ring;

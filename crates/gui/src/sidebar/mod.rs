@@ -1,38 +1,44 @@
-//! The sidebar: the stored sessions with their character and last activity, and the controls to
-//! create, open, rename and delete them.
+//! The sidebar: the stored sessions with their portrait, last message and its age, filtered by
+//! name, and the controls to create, open, rename and delete them.
 //!
 //! The view owns what it displays and reports what the user asked for as a [`SidebarEvent`].
 //! [`AppView`](crate::app_view::AppView) owns the database, does the work and then calls
 //! [`Sidebar::show`] with the result. Rows are plain elements, not a virtual list, so a very long
 //! session history renders every row; switch to `gpui_component::list` if that ever measures slow.
 
+mod footer;
+mod header;
+mod row;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use adamantine_app::sessions_store::SessionSummary;
-use adamantine_app::update_check::NewerRelease;
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, Image, InteractiveElement as _, IntoElement, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Image,
+    InteractiveElement as _, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_component::input::{Escape, Input, InputEvent, InputState};
-use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_component::popover::Popover;
-use gpui_component::{ActiveTheme as _, IconName, StyledExt as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::input::{Escape, InputEvent, InputState};
+use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, v_flex};
 
-use crate::keyboard::{
-    ActivateItem, CursorDirection, DeleteSession, NextItem, PreviousItem, RenameSession,
-    SESSION_ROW_CONTEXT, SIDEBAR_CONTEXT, cursor_index,
-};
-
-use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR, pane};
-use crate::portrait::portrait;
+use self::footer::UpdateOffer;
+pub(crate) use self::header::expand_button;
+use crate::keyboard::{CursorDirection, NextItem, PreviousItem, SIDEBAR_CONTEXT, cursor_index};
+use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR};
 use crate::theme;
 
+pub const COLLAPSE_SIDEBAR_SELECTOR: &str = "collapse-sidebar-button";
+pub const EXPAND_SIDEBAR_SELECTOR: &str = "expand-sidebar-button";
+pub const WORDMARK_SELECTOR: &str = "sidebar-wordmark";
+pub const SEARCH_FIELD_SELECTOR: &str = "sidebar-search";
+pub const LIBRARY_BUTTON_SELECTOR: &str = "library-button";
 pub const NEW_CHAT_SELECTOR: &str = "new-chat-button";
+/// The New chat that a list with no sessions offers.
+pub const EMPTY_NEW_CHAT_SELECTOR: &str = "empty-new-chat-button";
+pub const CHATS_HEADING_SELECTOR: &str = "chats-heading";
 pub const SETTINGS_BUTTON_SELECTOR: &str = "settings-button";
 pub const UPDATE_BUTTON_SELECTOR: &str = "update-button";
 pub const UPDATE_POPOVER_SELECTOR: &str = "update-popover";
@@ -51,19 +57,40 @@ pub fn portrait_selector(id: &str) -> String {
     format!("session-portrait-{id}")
 }
 
+/// Names the title in a session row so headless tests can find it.
+pub fn title_selector(id: &str) -> String {
+    format!("session-title-{id}")
+}
+
+/// Names the age in a session row so headless tests can find it.
+pub fn age_selector(id: &str) -> String {
+    format!("session-age-{id}")
+}
+
+/// Names the last message's line in a session row so headless tests can find it.
+pub fn preview_selector(id: &str) -> String {
+    format!("session-preview-{id}")
+}
+
+/// Whether a session named `name` is among those the search for `query` shows.
+fn matches_search(name: &str, query: &str) -> bool {
+    name.to_lowercase().contains(&query.to_lowercase())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarEvent {
+    /// Open the new-chat wizard.
     NewChat,
+    OpenLibrary,
+    Collapse,
     Open(String),
-    Rename { id: String, name: String },
+    Rename {
+        id: String,
+        name: String,
+    },
     Delete(String),
     OpenSettings,
     DismissUpdate(String),
-}
-
-struct UpdateOffer {
-    release: NewerRelease,
-    running_version: String,
 }
 
 struct Renaming {
@@ -79,12 +106,21 @@ pub struct Sidebar {
     renaming: Option<Renaming>,
     pending_delete: Option<SessionSummary>,
     error: Option<SharedString>,
+    search: Entity<InputState>,
+    /// What the search field holds. A session shows when its name has it, ignoring case.
+    query: String,
     focus_handle: FocusHandle,
+    /// Held so that collapsing and expanding by button keeps the keyboard on the other button.
+    collapse_button_focus: FocusHandle,
+    /// Held so that closing the wizard can return the focus to the button that opens it, also
+    /// when the empty list's button opened it and is gone by then.
+    new_chat_focus: FocusHandle,
     /// Held so that closing Settings can return the focus to the button that opens it.
     settings_button_focus: FocusHandle,
     row_focus: HashMap<String, FocusHandle>,
     scroll: ScrollHandle,
     update: Option<UpdateOffer>,
+    _search_changed: Subscription,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -96,7 +132,14 @@ impl Focusable for Sidebar {
 }
 
 impl Sidebar {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let search_changed = cx.subscribe(&search, |sidebar, search, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let query = search.read(cx).value().to_string();
+                sidebar.filter(query, cx);
+            }
+        });
         Self {
             sessions: Vec::new(),
             pictures: HashMap::new(),
@@ -104,12 +147,22 @@ impl Sidebar {
             renaming: None,
             pending_delete: None,
             error: None,
+            search,
+            query: String::new(),
             focus_handle: cx.focus_handle(),
+            collapse_button_focus: cx.focus_handle().tab_stop(true),
+            new_chat_focus: cx.focus_handle().tab_stop(true),
             settings_button_focus: cx.focus_handle().tab_stop(true),
             row_focus: HashMap::new(),
             scroll: ScrollHandle::new(),
             update: None,
+            _search_changed: search_changed,
         }
+    }
+
+    /// The focus of the button that collapses the sidebar.
+    pub(crate) fn collapse_button_focus(&self) -> &FocusHandle {
+        &self.collapse_button_focus
     }
 
     /// The focus of the button that opens Settings.
@@ -119,6 +172,47 @@ impl Sidebar {
 
     pub fn sessions(&self) -> &[SessionSummary] {
         &self.sessions
+    }
+
+    /// The sessions the search shows, in the order listed.
+    pub fn shown_sessions(&self) -> impl Iterator<Item = &SessionSummary> {
+        self.sessions
+            .iter()
+            .filter(|session| matches_search(&session.name, &self.query))
+    }
+
+    /// The heading over the rows, which counts them.
+    pub fn chats_heading(&self) -> String {
+        format!("Chats ({})", self.shown_sessions().count())
+    }
+
+    /// Shows the sessions whose name has `query`. A rename of a row that goes out of sight is
+    /// dropped.
+    fn filter(&mut self, query: String, cx: &mut Context<Self>) {
+        self.query = query;
+        let renamed_row_is_hidden = self.renaming.as_ref().is_some_and(|renaming| {
+            !self
+                .shown_sessions()
+                .any(|session| session.id == renaming.id)
+        });
+        if renamed_row_is_hidden {
+            self.renaming = None;
+            self.error = None;
+        }
+        self.scroll.set_offset(gpui::Point::default());
+        cx.notify();
+    }
+
+    /// A rename can leave the focused row out of what the search shows, which would leave the
+    /// keyboard on something no longer drawn. The sidebar takes it.
+    fn keep_focus_in_sight(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus_is_hidden = self.sessions.iter().any(|session| {
+            !matches_search(&session.name, &self.query)
+                && self.row_focus[&session.id].is_focused(window)
+        });
+        if focus_is_hidden {
+            window.focus(&self.focus_handle, cx);
+        }
     }
 
     /// The portrait picture the row of this session shows, if it has one.
@@ -194,18 +288,21 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sessions.is_empty() || self.renaming.is_some() {
+        let shown: Vec<&str> = self
+            .shown_sessions()
+            .map(|session| session.id.as_str())
+            .collect();
+        if shown.is_empty() || self.renaming.is_some() {
             cx.propagate();
             return;
         }
-        let current = self
-            .sessions
+        let current = shown
             .iter()
-            .position(|session| self.row_focus[&session.id].contains_focused(window, cx));
-        let Some(index) = cursor_index(current, self.sessions.len(), direction) else {
+            .position(|id| self.row_focus[*id].contains_focused(window, cx));
+        let Some(index) = cursor_index(current, shown.len(), direction) else {
             return;
         };
-        window.focus(&self.row_focus[&self.sessions[index].id], cx);
+        window.focus(&self.row_focus[shown[index]], cx);
         self.scroll.scroll_to_item(index);
         cx.notify();
     }
@@ -330,218 +427,10 @@ impl Sidebar {
         cx.notify();
     }
 
-    fn render_row(&self, summary: &SessionSummary, cx: &mut Context<Self>) -> AnyElement {
-        let id = summary.id.clone();
-        let is_open = self.open.as_deref() == Some(id.as_str());
-        let rename_input = self
-            .renaming
-            .as_ref()
-            .filter(|renaming| renaming.id == id)
-            .map(|renaming| renaming.input.clone());
-        let details = match &summary.character {
-            Some(character) => format!("{character} · {}", summary.age_label()),
-            None => summary.age_label(),
-        };
-        let this = cx.entity().downgrade();
-        let rename_target = id.clone();
-        let delete_target = id.clone();
-        let click_target = id.clone();
-        let element_id: ElementId = SharedString::from(format!("session-{id}")).into();
-
-        let heading = match &rename_input {
-            Some(input) => div()
-                .debug_selector(|| RENAME_INPUT_SELECTOR.to_owned())
-                .child(Input::new(input).aria_label("Session name"))
-                .into_any_element(),
-            None => div()
-                .font_medium()
-                .truncate()
-                .child(summary.name.clone())
-                .into_any_element(),
-        };
-
-        let focus = &self.row_focus[&id];
-        let activate_target = id.clone();
-        let rename_key_target = id.clone();
-        let delete_key_target = id.clone();
-        div()
-            .id(element_id)
-            .role(gpui::Role::ListItem)
-            .aria_label(summary.name.clone())
-            .aria_selected(is_open)
-            .when(rename_input.is_none(), |row| {
-                row.key_context(SESSION_ROW_CONTEXT)
-            })
-            .track_focus(focus)
-            .tab_stop(true)
-            .on_action(cx.listener(move |sidebar, _: &ActivateItem, _, cx| {
-                sidebar.select(&activate_target, cx);
-            }))
-            .on_action(cx.listener(move |sidebar, _: &RenameSession, window, cx| {
-                sidebar.begin_rename(&rename_key_target, window, cx);
-            }))
-            .on_action(cx.listener(move |sidebar, _: &DeleteSession, window, cx| {
-                sidebar.request_delete(&delete_key_target, window, cx);
-            }))
-            .debug_selector(|| row_selector(&id))
-            .w_full()
-            .flex()
-            .items_center()
-            .gap_2()
-            .flex_shrink_0()
-            .px_2()
-            .py_1()
-            .rounded(cx.theme().radius)
-            .when(is_open, |row| {
-                row.bg(cx.theme().sidebar_accent)
-                    .text_color(cx.theme().sidebar_accent_foreground)
-            })
-            .map(|element| theme::focus_ring(element, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
-            .when(rename_input.is_none(), |row| {
-                row.cursor_pointer()
-                    .hover(|row| row.bg(cx.theme().sidebar_accent))
-                    .on_click(cx.listener(move |sidebar, event: &ClickEvent, window, cx| {
-                        window.focus(&sidebar.row_focus[&click_target], cx);
-                        if event.click_count() >= 2 {
-                            sidebar.begin_rename(&click_target, window, cx);
-                        } else {
-                            sidebar.select(&click_target, cx);
-                        }
-                    }))
-            })
-            .when_some(summary.character.as_deref(), |row, name| {
-                row.child(
-                    portrait(name, self.pictures.get(&id).cloned(), px(24.))
-                        .debug_selector(|| portrait_selector(&id)),
-                )
-            })
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(heading)
-                    .child(div().text_xs().truncate().child(details)),
-            )
-            .context_menu(move |menu, _, _| {
-                let rename = {
-                    let this = this.clone();
-                    let id = rename_target.clone();
-                    PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
-                        this.update(cx, |sidebar, cx| sidebar.begin_rename(&id, window, cx))
-                            .ok();
-                    })
-                };
-                let delete = {
-                    let this = this.clone();
-                    let id = delete_target.clone();
-                    PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
-                        this.update(cx, |sidebar, cx| sidebar.request_delete(&id, window, cx))
-                            .ok();
-                    })
-                };
-                menu.item(rename).item(delete)
-            })
-            .into_any_element()
-    }
-}
-
-impl Sidebar {
-    pub(crate) fn offer_update(
-        &mut self,
-        release: NewerRelease,
-        running_version: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.update = Some(UpdateOffer {
-            release,
-            running_version,
-        });
-        cx.notify();
-    }
-
-    fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .w_full()
-            .gap_2()
-            .child(
-                Button::new("open-settings")
-                    .debug_selector(|| SETTINGS_BUTTON_SELECTOR.to_owned())
-                    .track_focus(&self.settings_button_focus)
-                    .flex_1()
-                    .icon(IconName::Settings)
-                    .label("Settings")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::OpenSettings))),
-            )
-            .children(
-                self.update
-                    .as_ref()
-                    .map(|update| self.update_popover(update, cx)),
-            )
-    }
-
-    fn update_popover(&self, update: &UpdateOffer, cx: &mut Context<Self>) -> Popover {
-        let summary = format!(
-            "Adamantine Chat {} is available. You have {}.",
-            update.release.version, update.running_version
-        );
-        let url = update.release.html_url.clone();
-        let sidebar = cx.weak_entity();
-        Popover::new(UPDATE_POPOVER_SELECTOR)
-            .anchor(Anchor::BottomLeft)
-            .trigger(
-                Button::new(UPDATE_BUTTON_SELECTOR)
-                    .debug_selector(|| UPDATE_BUTTON_SELECTOR.to_owned())
-                    .label("Update"),
-            )
-            .content(move |_, _, cx| {
-                let url = url.clone();
-                let sidebar = sidebar.clone();
-                v_flex()
-                    .debug_selector(|| UPDATE_POPOVER_SELECTOR.to_owned())
-                    .max_w(px(320.))
-                    .gap_3()
-                    .child(div().child(summary.clone()))
-                    .child(
-                        h_flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                Button::new(DISMISS_UPDATE_SELECTOR)
-                                    .debug_selector(|| DISMISS_UPDATE_SELECTOR.to_owned())
-                                    .label("Dismiss")
-                                    .on_click(cx.listener(move |state, _, window, cx| {
-                                        state.dismiss(window, cx);
-                                        sidebar.update(cx, Sidebar::dismiss_update).ok();
-                                    })),
-                            )
-                            .child(
-                                Button::new(OPEN_RELEASE_PAGE_SELECTOR)
-                                    .debug_selector(|| OPEN_RELEASE_PAGE_SELECTOR.to_owned())
-                                    .label("Open release page")
-                                    .primary()
-                                    .on_click(cx.listener(move |state, _, window, cx| {
-                                        state.dismiss(window, cx);
-                                        cx.open_url(&url);
-                                    })),
-                            ),
-                    )
-            })
-    }
-
-    fn dismiss_update(&mut self, cx: &mut Context<Self>) {
-        if let Some(offer) = self.update.take() {
-            cx.emit(SidebarEvent::DismissUpdate(offer.release.version));
-            cx.notify();
-        }
-    }
-}
-
-impl Render for Sidebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The heading and the rows under it, or the one New chat of a list with no sessions.
+    fn chat_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let rows: Vec<_> = self
-            .sessions
-            .iter()
+            .shown_sessions()
             .map(|summary| self.render_row(summary, cx))
             .collect();
         let list = v_flex()
@@ -553,13 +442,53 @@ impl Render for Sidebar {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .gap_1()
-            .p_1()
             .children(rows);
-        pane(SIDEBAR_HEADING, SIDEBAR_SELECTOR)
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_1()
+            .child(
+                div()
+                    .debug_selector(|| CHATS_HEADING_SELECTOR.to_owned())
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.chats_heading()),
+            )
+            .when(self.sessions.is_empty(), |column| {
+                column.child(self.empty_new_chat(cx))
+            })
+            .child(list)
+    }
+
+    fn empty_new_chat(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .debug_selector(|| EMPTY_NEW_CHAT_SELECTOR.to_owned())
+            .child(
+                Button::new("empty-new-chat")
+                    .primary()
+                    .w_full()
+                    .label("New chat")
+                    .on_click(cx.listener(|sidebar, _, window, cx| {
+                        window.focus(&sidebar.new_chat_focus, cx);
+                        cx.emit(SidebarEvent::NewChat);
+                    })),
+            )
+    }
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_focus_in_sight(window, cx);
+        v_flex()
             .id("sidebar-pane")
+            .debug_selector(|| SIDEBAR_SELECTOR.to_owned())
             .role(gpui::Role::Navigation)
             .aria_label(SIDEBAR_HEADING)
             .key_context(SIDEBAR_CONTEXT)
+            .size_full()
+            .p_2()
+            .gap_2()
             .on_action(cx.listener(|sidebar, _: &PreviousItem, window, cx| {
                 sidebar.move_selection(CursorDirection::Previous, window, cx);
             }))
@@ -574,25 +503,11 @@ impl Render for Sidebar {
             .on_action(cx.listener(|sidebar, _: &Escape, window, cx| {
                 sidebar.cancel_rename(window, cx);
             }))
-            .gap_2()
-            .child(
-                div()
-                    .debug_selector(|| NEW_CHAT_SELECTOR.to_owned())
-                    .w_full()
-                    .child(
-                        Button::new("new-chat")
-                            .w_full()
-                            .label("New chat")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewChat))),
-                    ),
-            )
+            .child(self.header(cx))
             .when_some(self.error.clone(), |pane, message| {
                 pane.child(div().text_color(cx.theme().danger).child(message))
             })
-            .when(self.sessions.is_empty(), |pane| {
-                pane.child(div().text_sm().child("No chats yet").px(px(8.)))
-            })
-            .child(list)
+            .child(self.chat_list(cx))
             .child(self.footer(cx))
     }
 }

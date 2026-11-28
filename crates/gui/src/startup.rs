@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn the_minimum_width_holds_only_the_sidebar_and_the_chat() {
-        assert_eq!(MIN_WINDOW_WIDTH, 480.0);
+        assert_eq!(MIN_WINDOW_WIDTH, 520.0);
     }
 
     #[test]

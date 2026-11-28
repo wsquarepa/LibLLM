@@ -104,9 +104,12 @@ use adamantine_gui::settings_modal::{
     section_selector, settings_row_selector, theme_mode_selector,
 };
 use adamantine_gui::sidebar::{
-    DELETE_DIALOG_SELECTOR, DISMISS_UPDATE_SELECTOR, NEW_CHAT_SELECTOR, OPEN_RELEASE_PAGE_SELECTOR,
-    RENAME_INPUT_SELECTOR, SETTINGS_BUTTON_SELECTOR, UPDATE_BUTTON_SELECTOR,
-    UPDATE_POPOVER_SELECTOR, portrait_selector, row_selector,
+    CHATS_HEADING_SELECTOR, COLLAPSE_SIDEBAR_SELECTOR, DELETE_DIALOG_SELECTOR,
+    DISMISS_UPDATE_SELECTOR, EMPTY_NEW_CHAT_SELECTOR, EXPAND_SIDEBAR_SELECTOR,
+    LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, OPEN_RELEASE_PAGE_SELECTOR, RENAME_INPUT_SELECTOR,
+    SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR, UPDATE_BUTTON_SELECTOR,
+    UPDATE_POPOVER_SELECTOR, WORDMARK_SELECTOR, age_selector, portrait_selector, preview_selector,
+    row_selector, title_selector,
 };
 use adamantine_gui::startup::{
     APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_TITLE, init, open_main_window,
@@ -1386,12 +1389,12 @@ async fn a_character_session_row_shows_a_two_by_three_portrait(cx: &mut TestAppC
 }
 
 #[gpui::test]
-async fn new_chat_creates_opens_and_stores_a_session(cx: &mut TestAppContext) {
+async fn slash_clear_creates_opens_and_stores_a_session(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
 
     let stored = stored_sessions();
     assert_eq!(stored.len(), 2);
@@ -1407,6 +1410,324 @@ async fn new_chat_creates_opens_and_stores_a_session(cx: &mut TestAppContext) {
         saved_config().window.last_session.as_deref(),
         Some(created.id.as_str())
     );
+}
+
+fn wizard_is_offered(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
+    view.read_with(visual, |view, _| view.new_chat_wizard().is_some())
+}
+
+fn bounds_of(visual: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+    rendered(visual, selector).unwrap_or_else(|| panic!("{selector} is not rendered"))
+}
+
+#[gpui::test]
+async fn the_sidebar_is_laid_out_header_search_rows_and_footer(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+
+    let sidebar = bounds_of(&mut visual, SIDEBAR_SELECTOR);
+    let collapse = bounds_of(&mut visual, COLLAPSE_SIDEBAR_SELECTOR);
+    let wordmark = bounds_of(&mut visual, WORDMARK_SELECTOR);
+    let search = bounds_of(&mut visual, SEARCH_FIELD_SELECTOR);
+    let library_button = bounds_of(&mut visual, LIBRARY_BUTTON_SELECTOR);
+    let new_chat = bounds_of(&mut visual, NEW_CHAT_SELECTOR);
+    let row = bounds_of(&mut visual, leak(row_selector(&ids[0])));
+    let gear = bounds_of(&mut visual, SETTINGS_BUTTON_SELECTOR);
+
+    assert!(collapse.right() <= wordmark.left());
+    assert!(collapse.bottom() <= search.top());
+    assert!(search.right() <= library_button.left());
+    assert!(library_button.right() <= new_chat.left());
+    assert!(library_button.top() < search.bottom() && search.top() < library_button.bottom());
+    assert!(search.bottom() <= row.top());
+    assert!(row.bottom() <= gear.top());
+    assert!(
+        gear.bottom() > sidebar.bottom() - px(24.),
+        "the footer is at the bottom"
+    );
+    assert!(
+        gear.size.width <= px(40.),
+        "the footer's Settings is a gear, {gear:?}"
+    );
+}
+
+#[gpui::test]
+async fn the_header_controls_fit_in_the_narrowest_sidebar(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.window.sidebar_width = 1.;
+    let (_view, mut visual) = open_visual_app_with_config(cx, config, plaintext_startup());
+
+    let sidebar = bounds_of(&mut visual, SIDEBAR_SELECTOR);
+    assert!(bounds_of(&mut visual, NEW_CHAT_SELECTOR).right() <= sidebar.right());
+    let search = bounds_of(&mut visual, SEARCH_FIELD_SELECTOR);
+    assert!(search.size.width >= px(90.), "{search:?}");
+}
+
+#[gpui::test]
+async fn a_row_shows_its_portrait_title_last_message_and_age(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 2), ("Beta", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    let row = bounds_of(&mut visual, leak(row_selector(&ids[0])));
+    let portrait = bounds_of(&mut visual, leak(portrait_selector(&ids[0])));
+    let title = bounds_of(&mut visual, leak(title_selector(&ids[0])));
+    let age = bounds_of(&mut visual, leak(age_selector(&ids[0])));
+    let preview = bounds_of(&mut visual, leak(preview_selector(&ids[0])));
+    for part in [portrait, title, age, preview] {
+        assert!(row.contains(&part.origin) && row.contains(&part.bottom_right()));
+    }
+    assert!(portrait.right() <= title.left());
+    assert!(title.right() <= age.left());
+    assert!(title.bottom() <= preview.top());
+    assert_eq!(rendered(&mut visual, leak(preview_selector(&ids[1]))), None);
+    assert!(rendered(&mut visual, leak(portrait_selector(&ids[1]))).is_some());
+    let shown = view.read_with(&visual, |view, cx| {
+        let rows = view.sidebar().read(cx).sessions();
+        rows.iter()
+            .map(|row| (row.preview.clone(), row.age_label()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        shown,
+        [
+            (None, "now".to_owned()),
+            (Some("message 1".to_owned()), "now".to_owned())
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_rows_preview_follows_the_reply_that_arrives(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+
+    send_message(&view, &mut visual, "Hello");
+
+    let preview = view.read_with(&visual, |view, cx| {
+        view.sidebar().read(cx).sessions()[0].preview.clone()
+    });
+    assert_eq!(preview.as_deref(), Some("ok"));
+}
+
+#[gpui::test]
+async fn the_collapse_button_hides_the_sidebar_and_another_brings_it_back(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    assert_eq!(rendered(&mut visual, EXPAND_SIDEBAR_SELECTOR), None);
+
+    click(&mut visual, COLLAPSE_SIDEBAR_SELECTOR);
+
+    assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(saved_config().window.sidebar_collapsed);
+    let expand = bounds_of(&mut visual, EXPAND_SIDEBAR_SELECTOR);
+    assert!(expand.right() <= bounds_of(&mut visual, CHAT_SELECTOR).left());
+
+    activate_focused(&mut visual);
+    visual.run_until_parked();
+
+    assert!(
+        !view.read_with(&visual, |view, _| view.sidebar_collapsed()),
+        "the button that brings the sidebar back has the focus once it is collapsed"
+    );
+    assert_eq!(rendered(&mut visual, EXPAND_SIDEBAR_SELECTOR), None);
+    activate_focused(&mut visual);
+    visual.run_until_parked();
+    assert!(
+        view.read_with(&visual, |view, _| view.sidebar_collapsed()),
+        "and the collapse button has it once the sidebar is back"
+    );
+}
+
+#[gpui::test]
+async fn the_library_button_opens_the_library(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+
+    allow_library_reads(&visual);
+    click(&mut visual, LIBRARY_BUTTON_SELECTOR);
+
+    assert!(view.read_with(&visual, |view, _| view.library().is_some()));
+    assert!(rendered(&mut visual, LIBRARY_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn the_new_chat_button_opens_the_wizard_and_stores_nothing_yet(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Alpha", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    assert_eq!(rendered(&mut visual, EMPTY_NEW_CHAT_SELECTOR), None);
+
+    allow_library_reads(&visual);
+    click(&mut visual, NEW_CHAT_SELECTOR);
+
+    assert!(wizard_is_offered(&view, &visual));
+    assert!(rendered(&mut visual, NEW_CHAT_WIZARD_SELECTOR).is_some());
+    assert_eq!(stored_sessions().len(), 1);
+}
+
+#[gpui::test]
+async fn with_no_sessions_the_list_offers_one_new_chat(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let offered = bounds_of(&mut visual, EMPTY_NEW_CHAT_SELECTOR);
+    assert!(offered.top() >= bounds_of(&mut visual, SEARCH_FIELD_SELECTOR).bottom());
+    assert!(offered.bottom() <= bounds_of(&mut visual, SETTINGS_BUTTON_SELECTOR).top());
+
+    allow_library_reads(&visual);
+    click(&mut visual, EMPTY_NEW_CHAT_SELECTOR);
+
+    assert!(wizard_is_offered(&view, &visual));
+}
+
+#[gpui::test]
+async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let dir = adamantine_config::data_dir();
+    let db = set_up_plaintext(&dir).expect("plaintext database is created");
+    import_card(&db, ANNOTATED_ADA_CARD);
+    drop(db);
+    let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
+
+    allow_library_reads(&visual);
+    // From the sidebar, Tab passes the collapse button, the search field and its two buttons.
+    keys(&mut visual, PANE_FOCUS_KEYS[0]);
+    keys(&mut visual, "tab tab tab tab tab");
+    activate_focused(&mut visual);
+    visual.run_until_parked();
+    assert!(
+        wizard_is_offered(&view, &visual),
+        "the fifth stop is the list's New chat"
+    );
+    wait_until(&mut visual, |visual| {
+        wizard_value(&view, visual, |wizard| !wizard.card_labels().is_empty())
+    });
+    click(&mut visual, leak(new_chat_card_selector(ADA_SLUG)));
+    for _ in 0..3 {
+        keys(&mut visual, primary_enter());
+    }
+    assert!(!wizard_is_offered(&view, &visual));
+    assert_eq!(rendered(&mut visual, EMPTY_NEW_CHAT_SELECTOR), None);
+    keys(&mut visual, TOGGLE_SIDEBAR_KEYS);
+
+    assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+}
+
+fn shown_names(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
+    view.read_with(visual, |view, cx| {
+        view.sidebar()
+            .read(cx)
+            .shown_sessions()
+            .map(|summary| summary.name.clone())
+            .collect()
+    })
+}
+
+fn chats_heading(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
+    view.read_with(visual, |view, cx| view.sidebar().read(cx).chats_heading())
+}
+
+fn search_chats(visual: &mut VisualTestContext, query: &str) {
+    click(visual, SEARCH_FIELD_SELECTOR);
+    keys(visual, "ctrl-a backspace");
+    visual.simulate_input(query);
+    visual.run_until_parked();
+}
+
+fn sidebar_has_focus(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
+    let sidebar = view.read_with(visual, |view, _| view.sidebar().clone());
+    visual.update(|window, cx| sidebar.read(cx).focus_handle(cx).is_focused(window))
+}
+
+#[gpui::test]
+async fn the_search_field_filters_rows_by_name_under_the_chats_heading(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Dragon plans", 1), ("Castle", 1), ("A dragonfly", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    assert_eq!(chats_heading(&view, &visual), "Chats (3)");
+    let heading = bounds_of(&mut visual, CHATS_HEADING_SELECTOR);
+    assert!(heading.top() >= bounds_of(&mut visual, SEARCH_FIELD_SELECTOR).bottom());
+    assert!(heading.bottom() <= bounds_of(&mut visual, leak(row_selector(&ids[2]))).top());
+    let open = open_id(&view, &visual);
+
+    search_chats(&mut visual, "DRAGON");
+
+    assert_eq!(shown_names(&view, &visual), ["A dragonfly", "Dragon plans"]);
+    assert_eq!(chats_heading(&view, &visual), "Chats (2)");
+    assert_eq!(rendered(&mut visual, leak(row_selector(&ids[1]))), None);
+    assert!(rendered(&mut visual, leak(row_selector(&ids[0]))).is_some());
+    assert_eq!(open_id(&view, &visual), open, "filtering opens nothing");
+    assert_eq!(listed_names(&view, &visual).len(), 3);
+
+    // Every row's last message says "message 0", which is not its name.
+    search_chats(&mut visual, "message");
+
+    assert_eq!(shown_names(&view, &visual), Vec::<String>::new());
+    assert_eq!(chats_heading(&view, &visual), "Chats (0)");
+    assert_eq!(
+        rendered(&mut visual, EMPTY_NEW_CHAT_SELECTOR),
+        None,
+        "a filter that matches nothing is not an empty list of sessions"
+    );
+
+    search_chats(&mut visual, "");
+
+    assert_eq!(chats_heading(&view, &visual), "Chats (3)");
+}
+
+#[gpui::test]
+async fn the_arrows_move_only_over_the_rows_the_filter_shows(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Keep one", 0), ("Hidden", 0), ("Keep two", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    search_chats(&mut visual, "keep");
+
+    keys(&mut visual, PANE_FOCUS_KEYS[0]);
+    keys(&mut visual, "down down");
+    activate_focused(&mut visual);
+    visual.run_until_parked();
+
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[0].as_str()));
+}
+
+#[gpui::test]
+async fn a_row_the_filter_hides_after_a_rename_leaves_the_keyboard_in_the_sidebar(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Keep me", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    search_chats(&mut visual, "keep");
+    keys(&mut visual, PANE_FOCUS_KEYS[0]);
+    keys(&mut visual, "down f2 ctrl-a");
+    visual.simulate_input("Gone");
+
+    press_enter(&mut visual);
+    visual.run_until_parked();
+
+    assert_eq!(listed_names(&view, &visual), ["Gone"]);
+    assert_eq!(shown_names(&view, &visual), Vec::<String>::new());
+    assert!(!is_renaming(&view, &visual));
+    assert!(sidebar_has_focus(&view, &mut visual));
+}
+
+#[gpui::test]
+async fn filtering_out_the_row_being_renamed_ends_the_rename(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 0), ("Beta", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    begin_rename_by_double_click(&view, &mut visual, &ids[0]);
+
+    search_chats(&mut visual, "beta");
+
+    assert!(!is_renaming(&view, &visual));
+    search_chats(&mut visual, "");
+    assert_eq!(rendered(&mut visual, RENAME_INPUT_SELECTOR), None);
 }
 
 #[gpui::test]
@@ -2917,7 +3238,7 @@ async fn the_chat_connects_after_a_remembered_device_unlocks_like_after_a_typed_
 
     let (_window, view, mut visual) = relaunch_with_store(cx, &store);
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
     type_message(&mut visual, "Are you there?");
     press_enter(&mut visual);
     wait_for_idle_chat(&view, &mut visual);
@@ -4814,7 +5135,7 @@ async fn the_chips_have_the_stored_pictures_of_characters_and_personas(cx: &mut 
             .expect("the persona picture is stored");
     });
 
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
 
     for (kind, slug, expected) in [
         (ChipKind::Character, "ada-lovelace", true),
@@ -4846,7 +5167,7 @@ async fn an_unchanged_persona_picture_is_not_read_again(cx: &mut TestAppContext)
         })
         .expect("the chips have the persona picture")
     };
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
     let first = shown(&view, &visual);
     // Bytes that change under the same content key show up only if they are read again.
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
@@ -4854,7 +5175,7 @@ async fn an_unchanged_persona_picture_is_not_read_again(cx: &mut TestAppContext)
         .execute("UPDATE personas SET picture_png = x'00'", [])
         .expect("the bytes are replaced");
 
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
 
     assert!(Arc::ptr_eq(&first, &shown(&view, &visual)));
 }
@@ -5145,7 +5466,7 @@ async fn the_chips_show_each_sessions_own_choice(cx: &mut TestAppContext) {
         character_option_selector(Some("ada-lovelace")),
     );
 
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
 
     assert_ne!(open_id(&view, &visual), Some(first.clone()));
     assert_eq!(chosen_roles(&view, &visual), Some(Chosen::default()));
@@ -5194,12 +5515,12 @@ async fn a_new_chat_with_a_character_starts_from_its_greeting_and_is_listed_unde
 }
 
 #[gpui::test]
-async fn the_plain_new_chat_button_still_starts_a_blank_session(cx: &mut TestAppContext) {
+async fn slash_clear_starts_a_blank_session_without_the_wizard(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, first) = startup_with_roles(&[]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
 
     let created = open_id(&view, &visual).expect("the new chat is open");
     assert_ne!(created, first);
@@ -5239,7 +5560,7 @@ async fn new_chats_start_with_the_default_persona_and_the_prompt_carries_it(
     save_chat_config(&server, Some("charles"));
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
 
     let blank = open_id(&view, &visual).expect("the new chat is open");
     assert_ne!(blank, first);
@@ -5285,7 +5606,7 @@ async fn a_default_persona_chosen_for_a_blank_chat_reaches_the_prompt_once_a_cha
     let (startup, _) = startup_with_roles(&[]);
     save_chat_config(&server, Some("charles"));
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
@@ -5313,7 +5634,7 @@ async fn a_default_persona_that_is_not_stored_refuses_new_chats_and_says_so(
     save_chat_config(&server, Some("ghost"));
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
     let plain = sidebar_error(&view, &visual).expect("the refusal is shown");
 
     assert!(plain.contains("ghost"), "{plain}");
@@ -5431,7 +5752,7 @@ async fn when_the_characters_cannot_be_listed_the_chips_follow_the_open_session_
         CHARACTER_CHIP_SELECTOR,
         character_option_selector(Some("ada-lovelace")),
     );
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
     let second = open_id(&view, &visual).expect("the new chat is open");
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("the database opens")
@@ -5489,7 +5810,7 @@ async fn review_roles_opens_the_character_chips_menu(cx: &mut TestAppContext) {
         CHARACTER_CHIP_SELECTOR,
         character_option_selector(Some("ada-lovelace")),
     );
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
     corrupt_stored_card("ada-lovelace");
     click_row(&mut visual, &first);
 
@@ -7154,6 +7475,11 @@ fn paste_into_composer(visual: &mut VisualTestContext, text: &str) {
     visual.run_until_parked();
 }
 
+/// Opens a new, empty chat, as `/clear` does.
+fn new_blank_chat(visual: &mut VisualTestContext) {
+    submit(visual, "/clear");
+}
+
 const PASTE_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-v"
 } else {
@@ -7434,7 +7760,7 @@ async fn closing_the_window_after_a_chat_takes_a_backup_that_verifies_with_the_k
     let (view, mut visual) =
         open_chatting(cx, &format!("{}/v1", server.uri()), encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
     send_message(&view, &mut visual, "Keep this safe");
     let keys = view
         .read_with(&visual, |view, _| view.keys().cloned())
@@ -7468,7 +7794,7 @@ async fn a_backup_that_fails_on_closing_is_reported_and_the_next_close_goes_thro
     let (view, mut visual) =
         open_chatting(cx, &format!("{}/v1", server.uri()), encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
     send_message(&view, &mut visual, "Keep this safe");
     // A file where the backups directory belongs makes the snapshot fail.
     std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("file is written");
@@ -7503,7 +7829,7 @@ async fn the_chat_keeps_working_with_the_new_keys_after_the_passkey_changes(
     let (view, mut visual) =
         open_chatting(cx, &format!("{}/v1", server.uri()), encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
     fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
     submit_passkey_dialog(&view, &mut visual);
     assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
@@ -10028,7 +10354,7 @@ async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppC
         adamantine_app::characters::set_persona_picture(db, CHARLES_SLUG, picture)
             .expect("the persona picture is stored");
     });
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
     let chip_pictures = [
         (Kind::Character, ChipKind::Character, ADA_SLUG),
         (Kind::Persona, ChipKind::Persona, CHARLES_SLUG),
@@ -10279,7 +10605,7 @@ async fn the_sampling_chip_shows_each_sessions_own_preset(cx: &mut TestAppContex
         sampling_option_selector(creative),
     );
 
-    click(&mut visual, NEW_CHAT_SELECTOR);
+    new_blank_chat(&mut visual);
 
     assert_ne!(open_id(&view, &visual), Some(first.clone()));
     assert_eq!(chip_label(&view, &visual, ChipKind::Sampling), "Default");

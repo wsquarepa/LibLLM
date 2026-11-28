@@ -14,7 +14,7 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Focus composer | Ctrl+3 | Cmd+3 |
 | Toggle sidebar | Ctrl+B | Cmd+B |
 | Open settings | Ctrl+, | Cmd+, |
-| Go to the search field of Settings or the Library, or the new-chat wizard's character filter | Ctrl+F | Cmd+F |
+| Go to the sidebar's search field; in Settings, the Library or the new-chat wizard, to that dialog's search or filter field | Ctrl+F | Cmd+F |
 | Go to the next step of the new-chat wizard, or create the chat on the last one | Ctrl+Enter | Cmd+Enter |
 | Choose or drop the character at the cursor in the new-chat wizard | Space / Enter | Space / Enter |
 | Open the command drawer (not while a dialog is open) | Ctrl+K | Cmd+K |
@@ -27,6 +27,7 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Open the selected session | Enter / Space | Enter / Space |
 | Rename the focused session | F2 | F2 (Fn+F2 when required) |
 | Ask to delete the focused session | Delete | Forward Delete (Fn+Delete) |
+| Open the focused session's menu | Shift+F10 / Menu | Shift+F10 |
 | Send a message or save an inline message edit | Enter or Ctrl+Enter | Enter or Cmd+Enter |
 | Insert a newline in the composer or message editor | Shift+Enter | Shift+Enter |
 | Submit the passkey or save a settings field | Enter | Enter |
@@ -63,8 +64,8 @@ A reply's reasoning is folded under a "Thought for Ns" label, which reads "Thoug
 streams, when no time was recorded and when the reply thought for less than a second. "Show
 thinking by default" under Settings, General, sets whether reasoning starts expanded.
 
-Sidebar arrows move focus without opening a session; Enter opens it. Rename and delete shortcuts
-apply to session rows, so typing in the rename field keeps its normal keys.
+Sidebar arrows move focus without opening a session; Enter opens it. The rename, delete and menu
+shortcuts apply to session rows, so typing in the rename field keeps its normal keys.
 
 The command drawer lists the slash commands above the composer. Open it with the shortcut above,
 or by typing `/` into an empty composer. Type to filter by name, alias or description, then
@@ -81,17 +82,35 @@ into the composer.
 Escape closes the command drawer, a suggestion list or an inline editor before stopping a reply.
 Text fields also support the platform's usual selection, clipboard and undo shortcuts.
 
+## Sidebar
+
+The sidebar lists the saved sessions, the most recently changed first. A row shows the
+character's picture (a monogram where there is none), the session's name, the first line of its
+last message as the message list shows it, and how long ago that message was sent: `now`, `5m`,
+`2h` or `3d`. A session with no messages shows how long ago it last changed.
+
+The search field filters the rows by name as you type, ignoring case, under a **Chats (N)**
+heading that counts the rows shown. It does not search the text of messages. Beside it are the
+**Library** and **New chat** buttons. The button next to the **ADMC** wordmark collapses the
+sidebar, and the button that takes its place brings it back. The gear at the bottom opens
+Settings.
+
+Right-click a row, or press Shift+F10 or the Menu key on it, for **Rename** and **Delete**.
+Deleting asks first, with the focus on **Cancel**, so Enter does not delete unless you move to
+**Delete session**.
+
 ## New Chats
 
-`/new` opens the new-chat wizard, which starts a chat with one character in three steps. First
-choose a character from the grid, which has a name filter; beside it are the About text and first
-message of the card at the cursor. Group chats cannot be started here yet. Then choose a persona.
-The `default_persona` of the config is marked and preselected, and without one the wizard starts
-on **No persona**. Last, choose the sampling preset, which starts on Default. **Create chat**
-opens the new chat, starting from the character's greeting. Ctrl/Cmd+Enter moves on a step,
-**Back** returns to the one before, and Escape closes the wizard without creating anything.
+`/new` and the sidebar's **New chat** button open the new-chat wizard, which starts a chat with
+one character in three steps. First choose a character from the grid, which has a name filter;
+beside it are the About text and first message of the card at the cursor. Group chats cannot be
+started here yet. Then choose a persona. The `default_persona` of the config is marked and
+preselected, and without one the wizard starts on **No persona**. Last, choose the sampling
+preset, which starts on Default. **Create chat** opens the new chat, starting from the
+character's greeting. Ctrl/Cmd+Enter moves on a step, **Back** returns to the one before, and
+Escape closes the wizard without creating anything.
 
-`/clear` and the sidebar's **New chat** button still start an empty chat.
+`/clear` starts an empty chat.
 
 ## Sampling Presets
 

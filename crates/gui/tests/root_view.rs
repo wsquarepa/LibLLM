@@ -1184,6 +1184,14 @@ fn stored_sessions() -> Vec<SessionSummary> {
     sessions_store::list_sessions(&db, &DisplaySettings::new(&[], None)).expect("sessions list")
 }
 
+fn stored_name(id: &str) -> String {
+    stored_sessions()
+        .into_iter()
+        .find(|summary| summary.id == id)
+        .expect("the session is stored")
+        .name
+}
+
 /// A plaintext start-up whose database already holds one session per entry of `seeds`, oldest
 /// first, as `(name, message count)`. Returns the ids in the same order.
 fn seeded_startup(seeds: &[(&str, usize)]) -> (Startup, Vec<String>) {
@@ -1839,6 +1847,175 @@ async fn an_empty_name_is_refused_and_the_rename_stays_open(cx: &mut TestAppCont
     });
     assert!(error.is_some_and(|message| message.contains("empty")));
     assert_eq!(stored_sessions()[0].name, "Alpha");
+}
+
+fn menu_session(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    view.read_with(visual, |view, cx| {
+        view.sidebar().read(cx).menu_session(cx).map(str::to_owned)
+    })
+}
+
+/// Opens "First", "Second" and "Third", of which the last is listed first and open, and puts
+/// the focus on the second row listed.
+fn open_with_a_focused_row(
+    cx: &mut TestAppContext,
+) -> (Entity<AppView>, VisualTestContext, Vec<String>) {
+    let (startup, ids) = seeded_startup(&[("First", 0), ("Second", 0), ("Third", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    activate_window(&mut visual);
+    keys(&mut visual, PANE_FOCUS_KEYS[0]);
+    keys(&mut visual, "down down");
+    (view, visual, ids)
+}
+
+#[gpui::test]
+async fn shift_f10_and_the_menu_key_open_the_focused_rows_menu_at_the_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_with_a_focused_row(cx);
+    let open = open_id(&view, &visual);
+
+    for opener in ["shift-f10", "menu"] {
+        keys(&mut visual, opener);
+
+        assert_eq!(
+            menu_session(&view, &visual).as_ref(),
+            Some(&ids[1]),
+            "{opener}"
+        );
+        let row = bounds_of(&mut visual, leak(row_selector(&ids[1])));
+        let menu = bounds_of(&mut visual, ROW_MENU_SELECTOR);
+        assert!(
+            (menu.top() - row.top()).abs() < px(2.) && (menu.left() - row.left()).abs() < px(2.),
+            "menu {menu:?}, row {row:?}"
+        );
+
+        keys(&mut visual, "escape");
+        assert!(!menu_is_open(&mut visual));
+        assert_eq!(menu_session(&view, &visual), None);
+    }
+
+    keys(&mut visual, "shift-f10");
+    choose_from_menu(&mut visual, 1);
+
+    assert!(is_renaming(&view, &visual), "the first entry is Rename");
+    keys(&mut visual, "ctrl-a");
+    visual.simulate_input("Renamed");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    assert_eq!(listed_names(&view, &visual), ["Third", "Renamed", "First"]);
+    assert_eq!(open_id(&view, &visual), open, "the menu opens no session");
+}
+
+#[gpui::test]
+async fn delete_chosen_from_the_menu_asks_and_cancelling_returns_to_the_row(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_with_a_focused_row(cx);
+
+    keys(&mut visual, "shift-f10");
+    choose_from_menu(&mut visual, 2);
+
+    assert!(dialog_open(&mut visual), "the second entry is Delete");
+    assert!(!menu_is_open(&mut visual));
+    keys(&mut visual, "escape");
+    assert!(!dialog_open(&mut visual));
+    assert_eq!(stored_sessions().len(), 3);
+    keys(&mut visual, "f2");
+    assert!(is_renaming(&view, &visual), "the row has the focus again");
+    keys(&mut visual, "ctrl-a");
+    visual.simulate_input("Still second");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    assert_eq!(stored_name(&ids[1]), "Still second");
+}
+
+#[gpui::test]
+async fn right_click_opens_that_rows_menu_at_the_pointer_and_its_entries_click(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_with_a_focused_row(cx);
+    let open = open_id(&view, &visual);
+    keys(&mut visual, PANE_FOCUS_KEYS[2]);
+    let position = bounds_of(&mut visual, leak(row_selector(&ids[0]))).center();
+
+    right_click_at(&mut visual, position);
+
+    assert_eq!(menu_session(&view, &visual).as_ref(), Some(&ids[0]));
+    assert_eq!(
+        open_id(&view, &visual),
+        open,
+        "right-click opens no session"
+    );
+    let menu = bounds_of(&mut visual, ROW_MENU_SELECTOR);
+    assert!(
+        (menu.top() - position.y).abs() < px(2.) && (menu.left() - position.x).abs() < px(2.),
+        "menu {menu:?}, pointer {position:?}"
+    );
+
+    visual.simulate_click(
+        point(menu.center().x, menu.top() + menu.size.height / 4.),
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+
+    assert!(!menu_is_open(&mut visual));
+    assert!(is_renaming(&view, &visual), "clicking Rename renames");
+    keys(&mut visual, "ctrl-a");
+    visual.simulate_input("Clicked");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    assert_eq!(stored_name(&ids[0]), "Clicked");
+}
+
+#[gpui::test]
+async fn a_row_menu_closes_when_the_focus_leaves_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_with_a_focused_row(cx);
+    keys(&mut visual, "shift-f10");
+    assert!(menu_is_open(&mut visual));
+
+    keys(&mut visual, PANE_FOCUS_KEYS[2]);
+
+    assert!(!menu_is_open(&mut visual));
+    assert_eq!(menu_session(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_row_menu_closes_when_its_row_goes_away(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_with_a_focused_row(cx);
+    keys(&mut visual, "shift-f10");
+    let sidebar = view.read_with(&visual, |view, _| view.sidebar().clone());
+
+    sidebar.update(&mut visual, |sidebar, cx| {
+        let remaining = sidebar
+            .sessions()
+            .iter()
+            .filter(|session| session.id != ids[1])
+            .cloned()
+            .collect();
+        sidebar.show(remaining, None, Default::default(), cx);
+    });
+    visual.run_until_parked();
+
+    assert!(!menu_is_open(&mut visual));
+    assert!(sidebar_has_focus(&view, &mut visual));
+}
+
+#[gpui::test]
+async fn the_menu_keys_leave_the_rename_field_alone(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_with_a_focused_row(cx);
+    keys(&mut visual, "f2");
+
+    for opener in ["shift-f10", "menu"] {
+        keys(&mut visual, opener);
+
+        assert!(!menu_is_open(&mut visual), "{opener}");
+        assert!(is_renaming(&view, &visual));
+    }
 }
 
 #[gpui::test]

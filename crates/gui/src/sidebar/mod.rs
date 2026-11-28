@@ -28,6 +28,7 @@ use self::footer::UpdateOffer;
 pub(crate) use self::header::expand_button;
 use crate::keyboard::{CursorDirection, NextItem, PreviousItem, SIDEBAR_CONTEXT, cursor_index};
 use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR};
+use crate::row_menu::RowMenu;
 use crate::theme;
 
 pub const COLLAPSE_SIDEBAR_SELECTOR: &str = "collapse-sidebar-button";
@@ -105,6 +106,9 @@ pub struct Sidebar {
     open: Option<String>,
     renaming: Option<Renaming>,
     pending_delete: Option<SessionSummary>,
+    row_menu: Entity<RowMenu>,
+    /// The session the row menu was last opened for.
+    menu_row: Option<String>,
     error: Option<SharedString>,
     search: Entity<InputState>,
     /// What the search field holds. A session shows when its name has it, ignoring case.
@@ -146,6 +150,8 @@ impl Sidebar {
             open: None,
             renaming: None,
             pending_delete: None,
+            row_menu: cx.new(|_| RowMenu::default()),
+            menu_row: None,
             error: None,
             search,
             query: String::new(),
@@ -209,14 +215,21 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// A rename can leave the focused row out of what the search shows, which would leave the
-    /// keyboard on something no longer drawn. The sidebar takes it.
+    /// A rename can leave the focused row out of what the search shows, and a new listing can
+    /// drop the row a menu is for. Either would leave the keyboard on something no longer
+    /// drawn, so the menu closes and the sidebar takes the focus.
     fn keep_focus_in_sight(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let menu_row_is_gone = self
+            .menu_session(cx)
+            .is_some_and(|id| !self.shown_sessions().any(|session| session.id == id));
+        if menu_row_is_gone {
+            self.row_menu.update(cx, |menu, cx| menu.close(cx));
+        }
         let focus_is_hidden = self.sessions.iter().any(|session| {
             !matches_search(&session.name, &self.query)
                 && self.row_focus[&session.id].is_focused(window)
         });
-        if focus_is_hidden {
+        if menu_row_is_gone || focus_is_hidden {
             window.focus(&self.focus_handle, cx);
         }
     }
@@ -237,6 +250,13 @@ impl Sidebar {
     /// The session a delete confirmation is currently asking about.
     pub fn pending_delete(&self) -> Option<&SessionSummary> {
         self.pending_delete.as_ref()
+    }
+
+    /// The id of the session whose context menu is open.
+    pub fn menu_session(&self, cx: &App) -> Option<&str> {
+        self.menu_row
+            .as_deref()
+            .filter(|_| self.row_menu.read(cx).is_open())
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -387,6 +407,9 @@ impl Sidebar {
         let Some(summary) = self.sessions.iter().find(|s| s.id == id).cloned() else {
             return;
         };
+        // The dialog gives the focus back to what has it now, which for a menu's Delete would
+        // be the menu that is closing.
+        window.focus(&self.row_focus[id], cx);
         let message = format!(
             "Delete \"{}\"? Its messages are removed for good.",
             summary.name
@@ -509,6 +532,7 @@ impl Render for Sidebar {
             .on_action(cx.listener(|sidebar, _: &Escape, window, cx| {
                 sidebar.cancel_rename(window, cx);
             }))
+            .child(self.row_menu.clone())
             .child(self.header(cx))
             .when_some(self.error.clone(), |pane, message| {
                 pane.child(div().text_color(cx.theme().danger).child(message))

@@ -1,21 +1,25 @@
-//! One session row: the portrait, the title with the age of the last message beside it, and
-//! that message's first line.
+//! One session row: the portrait, the title with the age of the last message beside it, that
+//! message's first line, and the row's context menu.
 
 use adamantine_app::sessions_store::SessionSummary;
 use gpui::{
-    AnyElement, ClickEvent, Context, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, ClickEvent, Context, ElementId, InteractiveElement as _, IntoElement, KeyContext,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _,
+    px,
 };
 use gpui_component::input::Input;
-use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
 use super::{
     RENAME_INPUT_SELECTOR, Sidebar, age_selector, portrait_selector, preview_selector,
     row_selector, title_selector,
 };
-use crate::keyboard::{ActivateItem, DeleteSession, RenameSession, SESSION_ROW_CONTEXT};
+use crate::keyboard::{
+    ActivateItem, DeleteSession, OpenContextMenu, ROW_MENU_CONTEXT, RenameSession,
+    SESSION_ROW_CONTEXT,
+};
 use crate::portrait::portrait;
 use crate::theme;
 
@@ -45,6 +49,50 @@ fn title_line(summary: &SessionSummary, cx: &Context<Sidebar>) -> impl IntoEleme
 }
 
 impl Sidebar {
+    /// Opens the context menu of the row of session `id` at `position`.
+    fn open_row_menu(
+        &mut self,
+        id: &str,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(focus) = self.row_focus.get(id) else {
+            return;
+        };
+        window.focus(focus, cx);
+        let sidebar = cx.weak_entity();
+        let item =
+            |label: &'static str,
+             run: fn(&mut Sidebar, &str, &mut Window, &mut Context<Sidebar>)| {
+                let sidebar = sidebar.clone();
+                let id = id.to_owned();
+                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    // A sidebar that is gone has no row left to act on.
+                    sidebar
+                        .update(cx, |sidebar, cx| run(sidebar, &id, window, cx))
+                        .ok();
+                })
+            };
+        let items = vec![
+            item("Rename", Sidebar::begin_rename),
+            item("Delete", Sidebar::request_delete),
+        ];
+        self.menu_row = Some(id.to_owned());
+        self.row_menu
+            .update(cx, |menu, cx| menu.open(position, items, window, cx));
+        cx.notify();
+    }
+
+    /// Where a menu opened by key goes: the top left corner of the row of session `id`, or of
+    /// the part of it that is not scrolled out above the list.
+    fn row_menu_position(&self, id: &str) -> Option<Point<Pixels>> {
+        let index = self.shown_sessions().position(|session| session.id == id)?;
+        // The scroll handle keeps its children's bounds as laid out, before they are scrolled.
+        let row = self.scroll.bounds_for_item(index)?.origin + self.scroll.offset();
+        Some(point(row.x, row.y.max(self.scroll.bounds().top())))
+    }
+
     pub(super) fn render_row(
         &self,
         summary: &SessionSummary,
@@ -57,9 +105,8 @@ impl Sidebar {
             .as_ref()
             .filter(|renaming| renaming.id == id)
             .map(|renaming| renaming.input.clone());
-        let this = cx.entity().downgrade();
-        let rename_target = id.clone();
-        let delete_target = id.clone();
+        let menu_key_target = id.clone();
+        let menu_click_target = id.clone();
         let click_target = id.clone();
         let element_id: ElementId = SharedString::from(format!("session-{id}")).into();
 
@@ -80,8 +127,12 @@ impl Sidebar {
             .role(gpui::Role::ListItem)
             .aria_label(summary.name.clone())
             .aria_selected(is_open)
+            // A row being renamed leaves its keys to the name field.
             .when(rename_input.is_none(), |row| {
-                row.key_context(SESSION_ROW_CONTEXT)
+                let mut keys = KeyContext::default();
+                keys.add(SESSION_ROW_CONTEXT);
+                keys.add(ROW_MENU_CONTEXT);
+                row.key_context(keys)
             })
             .track_focus(focus)
             .tab_stop(true)
@@ -94,6 +145,13 @@ impl Sidebar {
             .on_action(cx.listener(move |sidebar, _: &DeleteSession, window, cx| {
                 sidebar.request_delete(&delete_key_target, window, cx);
             }))
+            .on_action(
+                cx.listener(move |sidebar, _: &OpenContextMenu, window, cx| {
+                    if let Some(position) = sidebar.row_menu_position(&menu_key_target) {
+                        sidebar.open_row_menu(&menu_key_target, position, window, cx);
+                    }
+                }),
+            )
             .debug_selector(|| row_selector(&id))
             .w_full()
             .flex()
@@ -112,6 +170,16 @@ impl Sidebar {
             .when(rename_input.is_none(), |row| {
                 row.cursor_pointer()
                     .hover(|row| row.bg(cx.theme().sidebar_accent))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |sidebar, event: &MouseDownEvent, window, cx| {
+                            // The sidebar would otherwise take the focus back from the menu,
+                            // as it does on any press inside it.
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            sidebar.open_row_menu(&menu_click_target, event.position, window, cx);
+                        }),
+                    )
                     .on_click(cx.listener(move |sidebar, event: &ClickEvent, window, cx| {
                         window.focus(&sidebar.row_focus[&click_target], cx);
                         if event.click_count() >= 2 {
@@ -139,25 +207,6 @@ impl Sidebar {
                         .child(preview)
                 }),
             ))
-            .context_menu(move |menu, _, _| {
-                let rename = {
-                    let this = this.clone();
-                    let id = rename_target.clone();
-                    PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
-                        this.update(cx, |sidebar, cx| sidebar.begin_rename(&id, window, cx))
-                            .ok();
-                    })
-                };
-                let delete = {
-                    let this = this.clone();
-                    let id = delete_target.clone();
-                    PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
-                        this.update(cx, |sidebar, cx| sidebar.request_delete(&id, window, cx))
-                            .ok();
-                    })
-                };
-                menu.item(rename).item(delete)
-            })
             .into_any_element()
     }
 }

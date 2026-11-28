@@ -12,7 +12,7 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::askpass::{self, AskpassError};
-use crate::data_dir::{self, Database, UnlockError};
+use crate::data_dir::{self, MainDatabase, UnlockError};
 use crate::remembered_device::{self, CredentialStore, RememberedDeviceError};
 use crate::unlock::KeySet;
 
@@ -95,7 +95,7 @@ impl KeySource {
     }
 
     /// Tries to open `path` with this source.
-    fn unlock(&self, path: &Path) -> Result<(Database, KeySet), AutomaticUnlockError> {
+    fn unlock(&self, path: &Path) -> Result<(MainDatabase, KeySet), AutomaticUnlockError> {
         match self {
             Self::RememberedDevice { store } => {
                 Ok(remembered_device::unlock(store.as_ref(), path)?)
@@ -130,7 +130,7 @@ pub fn obtain_passkey(
 
 /// An encrypted directory opened by a source, and the sources tried before it that failed.
 pub struct AutomaticUnlock {
-    pub database: Database,
+    pub database: MainDatabase,
     pub keys: KeySet,
     /// Why earlier sources were not used, for the caller to show: nothing else would.
     pub skipped: Vec<AutomaticUnlockError>,

@@ -13,7 +13,7 @@ use adamantine_app::data_dir::{read_salt, set_up_passkey};
 use adamantine_app::passkey_sources::{AutomaticUnlockError, key_sources, unlock_automatically};
 use adamantine_app::remembered_device::{
     CredentialStore, CredentialStoreError, InMemoryCredentialStore, RememberedDeviceError, account,
-    forget, open, recall, remember, set_enabled, unlock,
+    forget, recall, remember, set_enabled, unlock,
 };
 use adamantine_app::unlock::KeySet;
 use sha2::{Digest, Sha256};
@@ -83,7 +83,7 @@ fn opening_a_remembered_directory_reports_the_preset_files_it_could_not_import()
     fs::create_dir_all(broken.parent().unwrap()).unwrap();
     fs::write(&broken, "{ not json").unwrap();
 
-    let (opened, _keys) = open(&store, directory.path()).unwrap();
+    let (opened, _keys) = unlock(&store, directory.path()).unwrap();
 
     let rejected: Vec<_> = opened
         .rejected_presets

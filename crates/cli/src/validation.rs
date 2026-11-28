@@ -101,7 +101,7 @@ fn remembered_keys(store: &dyn CredentialStore, data_dir: &Path) -> Option<KeySe
             return None;
         }
     }
-    match remembered_device::open(store, data_dir) {
+    match remembered_device::unlock(store, data_dir) {
         Ok((opened, keys)) => {
             warn_rejected_presets(&opened.rejected_presets);
             Some(keys)

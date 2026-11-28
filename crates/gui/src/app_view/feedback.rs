@@ -1,3 +1,4 @@
+use adamantine_app::data_dir::RejectedPresetFile;
 use gpui::{
     Anchor, App, Context, Global, InteractiveElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
@@ -70,9 +71,37 @@ pub(super) fn failure(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let report = report.into();
     observe(cx, || FeedbackText::Toast(title.into()));
-    let notification = Notification::error(title).action(move |_, _, _| {
+    push_failure(Notification::error(title), title, report.into(), window, cx);
+}
+
+/// One sticky failure toast that names every preset file the import left on disk, and why.
+pub(super) fn presets_not_imported(
+    rejected: &[RejectedPresetFile],
+    window: &mut Window,
+    cx: &mut App,
+) {
+    const TITLE: &str = "Preset files were not imported";
+    let files: Vec<String> = rejected
+        .iter()
+        .map(|file| format!("{}: {}", file.path.display(), file.reason))
+        .collect();
+    let report: SharedString = format!("These files stay on disk.\n{}", files.join("\n")).into();
+    observe(cx, || FeedbackText::Toast(report.clone()));
+    let notification = Notification::error(report.clone()).title(TITLE);
+    push_failure(notification, TITLE, report, window, cx);
+}
+
+/// Gives `notification` the Details button that shows `report`, which also keeps it on screen
+/// until it is dismissed.
+fn push_failure(
+    notification: Notification,
+    title: &'static str,
+    report: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let notification = notification.action(move |_, _, _| {
         let report = report.clone();
         Button::new(FEEDBACK_DETAILS_SELECTOR)
             .debug_selector(|| FEEDBACK_DETAILS_SELECTOR.to_owned())

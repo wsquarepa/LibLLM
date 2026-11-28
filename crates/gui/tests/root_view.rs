@@ -1195,7 +1195,9 @@ fn stored_name(id: &str) -> String {
 /// first, as `(name, message count)`. Returns the ids in the same order.
 fn seeded_startup(seeds: &[(&str, usize)]) -> (Startup, Vec<String>) {
     let dir = adamantine_config::data_dir();
-    let mut db = set_up_plaintext(&dir).expect("plaintext database is created");
+    let mut db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
     let ids = seeds
         .iter()
         .map(|(name, messages)| {
@@ -1355,7 +1357,7 @@ async fn selecting_a_row_opens_that_session_and_remembers_it(cx: &mut TestAppCon
 async fn a_character_session_row_shows_a_two_by_three_portrait(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let dir = adamantine_config::data_dir();
-    let mut db = set_up_plaintext(&dir).unwrap();
+    let mut db = set_up_plaintext(&dir).unwrap().database;
     let png = include_bytes!("../../cli/tests/fixtures/ada-card.png");
     let path = dir.join("ada.png");
     std::fs::write(&path, png).unwrap();
@@ -1596,7 +1598,9 @@ async fn with_no_sessions_the_list_offers_one_new_chat(cx: &mut TestAppContext) 
 async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let dir = adamantine_config::data_dir();
-    let db = set_up_plaintext(&dir).expect("plaintext database is created");
+    let db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
     import_card(&db, ANNOTATED_ADA_CARD);
     drop(db);
     let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
@@ -4356,7 +4360,9 @@ fn open_chat(
     messages: &[(Role, &str)],
 ) -> (Entity<AppView>, VisualTestContext, String) {
     let dir = adamantine_config::data_dir();
-    let mut db = set_up_plaintext(&dir).expect("plaintext database is created");
+    let mut db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
     let mut session = adamantine_core::session::Session::default();
     let mut parent = None;
     for (role, text) in messages {
@@ -5180,7 +5186,9 @@ fn import_persona(db: &Database, name: &str, text: &str) -> String {
 /// stored session holding `messages`. Returns the session id.
 fn startup_with_roles(messages: &[(Role, &str)]) -> (Startup, String) {
     let dir = adamantine_config::data_dir();
-    let mut db = set_up_plaintext(&dir).expect("plaintext database is created");
+    let mut db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
     import_card(&db, ADA_CARD);
     import_card(&db, BOB_CARD);
     import_persona(&db, "Charles", "An inventor of engines.");
@@ -5562,7 +5570,9 @@ async fn without_a_character_the_persona_chip_is_disabled_and_says_why(cx: &mut 
 async fn a_group_chat_has_characters_so_its_persona_chip_is_enabled(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let dir = adamantine_config::data_dir();
-    let mut db = set_up_plaintext(&dir).expect("plaintext database is created");
+    let mut db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
     import_card(&db, ADA_CARD);
     import_card(&db, BOB_CARD);
     import_persona(&db, "Charles", "An inventor of engines.");
@@ -8128,7 +8138,7 @@ async fn the_chat_keeps_working_with_the_new_keys_after_the_passkey_changes(
     let (db, _keys) =
         adamantine_app::data_dir::unlock(&adamantine_config::data_dir(), passkey(NEW_PASSKEY))
             .expect("the new passkey unlocks");
-    let stored = sessions_store::open_session(&db, &id).expect("the session opens");
+    let stored = sessions_store::open_session(&db.database, &id).expect("the session opens");
     assert_eq!(
         stored.tree.nodes().len(),
         2,
@@ -10045,7 +10055,9 @@ const ANNOTATED_ADA_CARD: &str = r#"{
 /// Charles (in one chat). Returns the id of a session of Ada's.
 fn library_startup() -> (Startup, String) {
     let dir = adamantine_config::data_dir();
-    let mut db = set_up_plaintext(&dir).expect("plaintext database is created");
+    let mut db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
     import_card(&db, ANNOTATED_ADA_CARD);
     import_card(&db, BOB_CARD);
     import_persona(&db, "Charles", "An inventor of engines.");
@@ -10060,7 +10072,9 @@ fn library_startup() -> (Startup, String) {
 
 fn many_characters_startup(count: usize) -> Startup {
     let dir = adamantine_config::data_dir();
-    let db = set_up_plaintext(&dir).expect("plaintext database is created");
+    let db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
     for index in 0..count {
         let card = adamantine_core::character::CharacterCard {
             name: format!("Card {index:03}"),
@@ -10698,7 +10712,9 @@ async fn library_picture_failure_after_closing_is_a_toast_with_details(cx: &mut 
 async fn library_details_of_another_card_start_at_the_top(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let dir = adamantine_config::data_dir();
-    let db = set_up_plaintext(&dir).expect("plaintext database is created");
+    let db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
     for slug in ["first", "second"] {
         let card = adamantine_core::character::CharacterCard {
             name: slug.to_owned(),
@@ -10748,7 +10764,9 @@ fn store_preset(db: &Database, name: &str, temperature: f64) -> Uuid {
 /// A plaintext start-up with one stored session and a preset "Creative" at temperature 1.3.
 fn startup_with_preset() -> (Startup, String, Uuid) {
     let dir = adamantine_config::data_dir();
-    let mut db = set_up_plaintext(&dir).expect("plaintext database is created");
+    let mut db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
     let creative = store_preset(&db, "Creative", 1.3);
     let session = adamantine_core::session::Session::default();
     let id = adamantine_core::session::generate_session_id();
@@ -11879,7 +11897,9 @@ const DANA_SLUG: &str = "dana";
 /// session. Returns that session's id and Warm's.
 fn wizard_startup() -> (Startup, String, Uuid) {
     let dir = adamantine_config::data_dir();
-    let mut db = set_up_plaintext(&dir).expect("plaintext database is created");
+    let mut db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
     import_card(&db, ANNOTATED_ADA_CARD);
     import_card(&db, BOB_CARD);
     import_persona(&db, "Charles", "An inventor of engines.");
@@ -12412,4 +12432,94 @@ async fn a_config_that_cannot_be_read_keeps_the_wizard_closed(cx: &mut TestAppCo
 
     assert!(!wizard_is_open(&view, &visual));
     assert!(sidebar_error(&view, &visual).is_some());
+}
+
+const UNIMPORTABLE_PRESETS: [(&str, &str); 2] = [
+    ("presets/instruct/Broken.json", "{ not json"),
+    ("presets/template/Nameless.json", r#"{"story_string":""}"#),
+];
+
+/// Turns the data directory back into one whose preset import is still pending, with two preset
+/// files that the import cannot take. An empty database file is one no migration has run on, and
+/// the salt, so the keys, stay as they were.
+fn leave_unimportable_presets_for_the_next_open() {
+    let dir = adamantine_config::data_dir();
+    std::fs::write(dir.join("data.db"), b"").expect("the database is emptied");
+    for (file, contents) in UNIMPORTABLE_PRESETS {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().expect("a preset file is in a folder"))
+            .expect("the preset folder is made");
+        std::fs::write(path, contents).expect("the preset file is written");
+    }
+}
+
+/// One sticky toast names both files and why each was left, and its Details repeats them.
+fn assert_unimported_presets_are_named(
+    visual: &mut VisualTestContext,
+    feedback: &RefCell<Vec<FeedbackText>>,
+) {
+    let expected = [
+        "Broken.json",
+        "line 1",
+        "Nameless.json",
+        "missing field `name`",
+    ];
+    advance_feedback_clock(visual, Duration::from_secs(60));
+    assert_eq!(toast_count(visual), 1);
+    assert_toast_mentions(feedback, &expected);
+    click(visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_report_text(feedback, "Preset files were not imported", &expected);
+    for (file, _) in UNIMPORTABLE_PRESETS {
+        assert!(adamantine_config::data_dir().join(file).is_file(), "{file}");
+    }
+}
+
+#[gpui::test]
+async fn unlocking_with_a_passkey_names_the_preset_files_that_were_not_imported(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let startup = encrypted_dir_startup();
+    leave_unimportable_presets_for_the_next_open();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+
+    assert_unimported_presets_are_named(&mut visual, &feedback);
+}
+
+#[gpui::test]
+async fn a_remembered_device_unlock_names_the_preset_files_that_were_not_imported(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let (window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_remembering(&view, &mut visual);
+    close_app(window, view, visual, cx);
+    leave_unimportable_presets_for_the_next_open();
+
+    let (_window, view, mut visual) = relaunch_with_store(cx, &store);
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+
+    assert_unimported_presets_are_named(&mut visual, &feedback);
+}
+
+#[gpui::test]
+async fn opening_a_plaintext_directory_names_the_preset_files_that_were_not_imported(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    leave_unimportable_presets_for_the_next_open();
+
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+
+    assert_unimported_presets_are_named(&mut visual, &feedback);
 }

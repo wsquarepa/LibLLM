@@ -22,7 +22,7 @@ use std::sync::Arc;
 use adamantine_app::branches::{self, Direction};
 use adamantine_app::characters::{self, CharacterEntry, PersonaEntry};
 use adamantine_app::chat::{ChatContext, ServerReports};
-use adamantine_app::data_dir::{Database, OpenedDataDir};
+use adamantine_app::data_dir::{Database, OpenedDataDir, RejectedPresetFile};
 use adamantine_app::display::{DisplaySettings, shown_branch};
 use adamantine_app::message_header::MessageAuthors;
 use adamantine_app::presets::PresetLibrary;
@@ -257,6 +257,8 @@ pub struct AppView {
     settings_modal: Option<Entity<SettingsModal>>,
     passkey_dialog: Option<Entity<PasskeyDialog>>,
     remembered_device_problem: Option<String>,
+    /// Preset files the import left on disk that the user has not been told about yet.
+    rejected_presets: Vec<RejectedPresetFile>,
     library: Option<Entity<Library>>,
     _library_subscription: Option<Subscription>,
     new_chat: Option<Entity<NewChatWizard>>,
@@ -373,6 +375,7 @@ impl AppView {
             settings_modal: None,
             passkey_dialog: None,
             remembered_device_problem: None,
+            rejected_presets: Vec::new(),
             library: None,
             _library_subscription: None,
             new_chat: None,

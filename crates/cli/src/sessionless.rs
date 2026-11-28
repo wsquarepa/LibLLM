@@ -164,20 +164,20 @@ mod tests {
         let instruct = dir.path().join("presets").join("instruct");
         std::fs::create_dir_all(&instruct).unwrap();
         std::fs::write(instruct.join("Mine.json"), r#"{"name":"Mine"}"#).unwrap();
-        let (database, keys) =
+        let (opened, keys) =
             set_up_passkey(dir.path(), Zeroizing::new("test-passkey".to_owned())).unwrap();
         let stored = SamplingParams {
             temperature: 0.31,
             ..SamplingParams::default()
         };
         sampling_presets::save(
-            &database,
+            &opened.database,
             DEFAULT_SAMPLING_PRESET_ID,
             DEFAULT_SAMPLING_PRESET_NAME,
             &stored,
         )
         .unwrap();
-        drop(database);
+        drop(opened);
         remembered_device::remember_directory(&store, dir.path(), &keys).unwrap();
         let mut config = Config::default();
         config.unlock.remember_device = true;

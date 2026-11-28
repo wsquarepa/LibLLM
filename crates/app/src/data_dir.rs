@@ -121,7 +121,7 @@ pub enum UnlockError {
     },
 }
 
-/// The main database as [`open_database`] leaves it.
+/// The main database as opening it leaves it.
 pub struct MainDatabase {
     pub database: Database,
     /// The preset files a migration run by this call could not import. They are still on disk.
@@ -251,7 +251,10 @@ pub(crate) fn is_not_a_database(error: &DbError) -> bool {
 ///
 /// Errors with [`UnlockError::WrongPasskey`] when the key does not decrypt the database, which
 /// is kept apart from [`UnlockError::Storage`] so a typo is not reported as damage.
-pub fn unlock(path: &Path, passkey: Zeroizing<String>) -> Result<(Database, KeySet), UnlockError> {
+pub fn unlock(
+    path: &Path,
+    passkey: Zeroizing<String>,
+) -> Result<(MainDatabase, KeySet), UnlockError> {
     require_state(path, DataDirState::Encrypted)?;
     let salt = crypto::load_or_create_salt(&path.join(SALT_FILE)).map_err(DataDirError::from)?;
     let keys = derive_key_set(passkey, &salt).map_err(UnlockError::KeyDerivation)?;
@@ -267,15 +270,7 @@ pub fn read_salt(path: &Path) -> Result<[u8; SALT_LEN], DataDirError> {
 /// Opens the encrypted database of `path` with keys that were derived earlier, so no Argon2 runs.
 ///
 /// Errors with [`UnlockError::WrongPasskey`] when the keys do not decrypt the database.
-pub fn unlock_with_keys(path: &Path, keys: KeySet) -> Result<(Database, KeySet), UnlockError> {
-    open_with_keys(path, keys).map(|(opened, keys)| (opened.database, keys))
-}
-
-/// [`unlock_with_keys`], also reporting what the migrations it ran could not do.
-pub(crate) fn open_with_keys(
-    path: &Path,
-    keys: KeySet,
-) -> Result<(MainDatabase, KeySet), UnlockError> {
+pub fn unlock_with_keys(path: &Path, keys: KeySet) -> Result<(MainDatabase, KeySet), UnlockError> {
     require_state(path, DataDirState::Encrypted)?;
     match open_database(path, Some(keys.db_key())) {
         Ok(opened) => Ok((opened, keys)),
@@ -293,11 +288,11 @@ pub(crate) fn open_with_keys(
 pub fn set_up_passkey(
     path: &Path,
     passkey: Zeroizing<String>,
-) -> Result<(Database, KeySet), DataDirError> {
+) -> Result<(MainDatabase, KeySet), DataDirError> {
     require_state(path, DataDirState::FirstRun)?;
     let (opening, keys) =
         create_encrypted(path, passkey).inspect_err(|_| discard_partial_setup(path))?;
-    Ok((finish_preset_migration(path, opening).database, keys))
+    Ok((finish_preset_migration(path, opening), keys))
 }
 
 fn create_encrypted(
@@ -314,16 +309,16 @@ fn create_encrypted(
 ///
 /// Errors with [`DataDirError::PlaintextUnreadable`] for a database that is not plaintext, which
 /// is what an encrypted database looks like when its salt has been lost.
-pub fn open_plaintext(path: &Path) -> Result<Database, DataDirError> {
+pub fn open_plaintext(path: &Path) -> Result<MainDatabase, DataDirError> {
     require_state(path, DataDirState::Plaintext)?;
-    Ok(open_database(path, None)?.database)
+    open_database(path, None)
 }
 
 /// Creates a plaintext database in a first-run directory.
-pub fn set_up_plaintext(path: &Path) -> Result<Database, DataDirError> {
+pub fn set_up_plaintext(path: &Path) -> Result<MainDatabase, DataDirError> {
     require_state(path, DataDirState::FirstRun)?;
     let opening = migrate_database(path, None, 0).inspect_err(|_| discard_partial_setup(path))?;
-    Ok(finish_preset_migration(path, opening).database)
+    Ok(finish_preset_migration(path, opening))
 }
 
 /// Opens the main database in a directory whose writer lock the caller holds, applying database

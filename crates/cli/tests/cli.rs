@@ -900,13 +900,13 @@ const LOCKED_PRESET_NOTICE: &str =
     reason = "a test helper fails the test when its fixture cannot be built or observed"
 )]
 fn encrypted_directory_with_default(dir: &std::path::Path, params: &SamplingParams) {
-    let (db, _keys) = adamantine_app::data_dir::set_up_passkey(
+    let (opened, _keys) = adamantine_app::data_dir::set_up_passkey(
         dir,
         zeroize::Zeroizing::new("test-passkey".to_owned()),
     )
     .unwrap();
     sampling_presets::save(
-        &db,
+        &opened.database,
         DEFAULT_SAMPLING_PRESET_ID,
         DEFAULT_SAMPLING_PRESET_NAME,
         params,

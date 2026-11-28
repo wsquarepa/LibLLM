@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
-use adamantine_app::data_dir::{self, DataDirError, DataDirState, Database, UnlockError};
+use adamantine_app::data_dir::{self, DataDirError, DataDirState, MainDatabase, UnlockError};
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
 use adamantine_app::remembered_device;
 use adamantine_app::unlock::KeySet;
@@ -30,7 +30,7 @@ pub fn set_askpass_program(cx: &mut App, program: Option<PathBuf>) {
 /// The directory's keys and database once a source unlocked it, and what to tell the user about
 /// remembering them.
 struct Unlocked {
-    database: Database,
+    opened: MainDatabase,
     keys: KeySet,
     remembering: Remembering,
 }
@@ -125,7 +125,7 @@ impl AppView {
                 }
             }
             DataDirState::Plaintext => match data_dir::open_plaintext(&path) {
-                Ok(database) => self.show_layout(database, None, window, cx),
+                Ok(opened) => self.show_layout(opened, None, window, cx),
                 Err(error) => self.show_failure(Failure::fatal(error.to_string()), window, cx),
             },
         }
@@ -151,11 +151,16 @@ impl AppView {
 
     fn show_layout(
         &mut self,
-        database: Database,
+        opened: MainDatabase,
         keys: Option<KeySet>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let MainDatabase {
+            database,
+            rejected_presets,
+        } = opened;
+        self.rejected_presets.extend(rejected_presets);
         self.session.database = Some(database);
         self.session.keys = keys;
         self.settings.allow_writes();
@@ -166,8 +171,19 @@ impl AppView {
         self.screen = Screen::Main;
         self.reopen_remembered_session(cx);
         window.focus(&self.focus_handle, cx);
+        // A plaintext directory opens while the window is still being built, before there is
+        // anywhere to put a toast.
+        cx.defer_in(window, Self::report_rejected_presets);
         self.check_for_update(cx);
         cx.notify();
+    }
+
+    /// Says which preset files the import left on disk, once each.
+    fn report_rejected_presets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rejected = std::mem::take(&mut self.rejected_presets);
+        if !rejected.is_empty() {
+            feedback::presets_not_imported(&rejected, window, cx);
+        }
     }
 
     /// Tries to take the data directory again after a failure the user can wait out.
@@ -193,10 +209,10 @@ impl AppView {
         let store = credential_store(cx).filter(|_| screen.read(cx).remember());
         let passkey = screen.update(cx, |screen, cx| screen.take_passkey(window, cx));
         let work = tokio_bridge::spawn_blocking(cx, move || {
-            data_dir::unlock(&path, passkey).map(|(database, keys)| {
+            data_dir::unlock(&path, passkey).map(|(opened, keys)| {
                 let remembering = remember_if_asked(store.as_deref(), &path, &keys);
                 Unlocked {
-                    database,
+                    opened,
                     keys,
                     remembering,
                 }
@@ -239,7 +255,7 @@ impl AppView {
                 match work.await {
                     Ok(Some(Ok(unlocked))) => (
                         Ok(Unlocked {
-                            database: unlocked.database,
+                            opened: unlocked.database,
                             keys: unlocked.keys,
                             remembering: Remembering::NotAsked,
                         }),
@@ -275,6 +291,15 @@ impl AppView {
             let (outcome, remembered_problem) = outcome.await;
             this.update_in(cx, |view, window, cx| {
                 if view.unlock_attempt != attempt {
+                    // An attempt the user gave up on may still have been the one to run the
+                    // import, and no later open reports its files again.
+                    if let Ok(unlocked) = outcome {
+                        view.rejected_presets
+                            .extend(unlocked.opened.rejected_presets);
+                        if matches!(view.screen, Screen::Main) {
+                            view.report_rejected_presets(window, cx);
+                        }
+                    }
                     return;
                 }
                 if remembered_problem.is_some() {
@@ -296,11 +321,11 @@ impl AppView {
 
     fn open_unlocked(&mut self, unlocked: Unlocked, window: &mut Window, cx: &mut Context<Self>) {
         let Unlocked {
-            database,
+            opened,
             keys,
             remembering,
         } = unlocked;
-        self.show_layout(database, Some(keys), window, cx);
+        self.show_layout(opened, Some(keys), window, cx);
         let remembered_problem = self.remembered_device_problem.take();
         match remembering {
             Remembering::NotAsked => {
@@ -353,10 +378,10 @@ impl AppView {
             return;
         };
         let work = tokio_bridge::spawn_blocking(cx, move || {
-            data_dir::set_up_passkey(&path, passkey).map(|(database, keys)| {
+            data_dir::set_up_passkey(&path, passkey).map(|(opened, keys)| {
                 let remembering = remember_if_asked(store.as_deref(), &path, &keys);
                 Unlocked {
-                    database,
+                    opened,
                     keys,
                     remembering,
                 }
@@ -393,7 +418,7 @@ impl AppView {
         };
         screen.update(cx, |screen, cx| screen.begin_plaintext(cx));
         match data_dir::set_up_plaintext(&path) {
-            Ok(database) => self.show_layout(database, None, window, cx),
+            Ok(opened) => self.show_layout(opened, None, window, cx),
             Err(error) => screen.update(cx, |screen, cx| {
                 screen.fail(error.to_string(), window, cx);
             }),

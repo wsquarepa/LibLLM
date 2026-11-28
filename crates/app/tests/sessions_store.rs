@@ -532,7 +532,9 @@ fn opening_a_v12_directory_migrates_sampling_and_backfills_sessions() {
     rewind_to_schema_v12(&dir.path().join("data.db"), None);
 
     let _directory = adamantine_app::data_dir::open_data_dir(dir.path()).unwrap();
-    let db = adamantine_app::data_dir::open_plaintext(dir.path()).unwrap();
+    let db = adamantine_app::data_dir::open_plaintext(dir.path())
+        .unwrap()
+        .database;
     let preset = sampling_presets::for_session(&db, "legacy").unwrap();
     assert_eq!(preset.id, DEFAULT_SAMPLING_PRESET_ID);
     assert_eq!(preset.name, "Default");
@@ -573,7 +575,8 @@ fn migrating_an_encrypted_v12_directory_links_sessions_and_keeps_foreign_keys_en
     )
     .unwrap();
 
-    let (db, _keys) = adamantine_app::data_dir::unlock_with_keys(dir.path(), keys).unwrap();
+    let (opened, _keys) = adamantine_app::data_dir::unlock_with_keys(dir.path(), keys).unwrap();
+    let db = opened.database;
 
     let preset = sampling_presets::for_session(&db, "legacy").unwrap();
     assert_eq!(preset.id, DEFAULT_SAMPLING_PRESET_ID);
@@ -596,7 +599,9 @@ fn a_stale_config_is_rewritten_without_reseeding_the_database() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     let _directory = adamantine_app::data_dir::open_data_dir(dir.path()).unwrap();
-    let db = adamantine_app::data_dir::set_up_plaintext(dir.path()).unwrap();
+    let db = adamantine_app::data_dir::set_up_plaintext(dir.path())
+        .unwrap()
+        .database;
     let edited = SamplingParams {
         temperature: 0.63,
         ..SamplingParams::default()
@@ -616,7 +621,9 @@ fn a_stale_config_is_rewritten_without_reseeding_the_database() {
         "# Keep this comment\ninstruct_preset = \"Alpaca\"\n\n[sampling]\ntemperature = 0.37\n",
     )
     .unwrap();
-    let db = adamantine_app::data_dir::open_plaintext(dir.path()).unwrap();
+    let db = adamantine_app::data_dir::open_plaintext(dir.path())
+        .unwrap()
+        .database;
 
     assert_eq!(
         sampling_presets::get(&db, DEFAULT_SAMPLING_PRESET_ID)
@@ -722,7 +729,9 @@ fn upgrading_a_directory_imports_its_preset_files_and_points_the_config_at_them(
 fn preset_names_left_in_the_config_are_rewritten_on_the_next_open() {
     let dir = tempfile::tempdir().unwrap();
     let _directory = adamantine_app::data_dir::open_data_dir(dir.path()).unwrap();
-    let db = adamantine_app::data_dir::set_up_plaintext(dir.path()).unwrap();
+    let db = adamantine_app::data_dir::set_up_plaintext(dir.path())
+        .unwrap()
+        .database;
     let rows = db.list_reasoning_presets().unwrap();
     drop(db);
     // A committed migration can leave the old file behind if the rewrite failed.
@@ -736,7 +745,9 @@ fn preset_names_left_in_the_config_are_rewritten_on_the_next_open() {
     // Only the migration imports files, so one that appears later is left alone.
     write_preset_file(dir.path(), "reasoning", "Later", r#"{"name":"Later"}"#);
 
-    let db = adamantine_app::data_dir::open_plaintext(dir.path()).unwrap();
+    let db = adamantine_app::data_dir::open_plaintext(dir.path())
+        .unwrap()
+        .database;
 
     assert_eq!(db.list_reasoning_presets().unwrap(), rows);
     assert!(dir.path().join("presets/reasoning/Later.json").exists());
@@ -763,7 +774,7 @@ fn a_new_encrypted_directory_imports_the_preset_files_already_in_it() {
     )
     .unwrap();
 
-    id_named(&db.list_reasoning_presets().unwrap(), "Mine");
+    id_named(&db.database.list_reasoning_presets().unwrap(), "Mine");
     assert!(!dir.path().join("presets").exists());
 }
 
@@ -817,8 +828,11 @@ fn a_config_that_cannot_be_replaced_blocks_neither_the_migration_nor_later_opens
     }
 
     let opened = [(); 2].map(|()| {
-        adamantine_app::data_dir::open_plaintext(dir.path())
-            .map(|db| sampling_presets::for_session(&db, "legacy").unwrap().params)
+        adamantine_app::data_dir::open_plaintext(dir.path()).map(|opened| {
+            sampling_presets::for_session(&opened.database, "legacy")
+                .unwrap()
+                .params
+        })
     });
     set_mode(0o700);
 

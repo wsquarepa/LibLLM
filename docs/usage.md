@@ -25,6 +25,7 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Retry (replies only), copy, edit or fork the focused message | R / C / E / F | R / C / E / F |
 | Open the focused message's menu | Shift+F10 or Menu | Shift+F10 (Shift+Fn+F10 when required) |
 | Open the selected session | Enter / Space | Enter / Space |
+| Open the new-chat wizard, from the sidebar | Ctrl+N | Cmd+N |
 | Rename the focused session | F2 | F2 (Fn+F2 when required) |
 | Ask to delete the focused session | Delete | Forward Delete (Fn+Delete) |
 | Open the focused session's menu | Shift+F10 / Menu | Shift+F10 |

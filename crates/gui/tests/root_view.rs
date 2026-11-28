@@ -1872,6 +1872,32 @@ fn open_with_a_focused_row(
 }
 
 #[gpui::test]
+async fn the_new_item_key_in_the_session_list_opens_the_new_chat_wizard(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _ids) = open_with_a_focused_row(cx);
+    allow_library_reads(&visual);
+
+    keys(&mut visual, NEW_ITEM_KEYS);
+
+    assert!(wizard_is_offered(&view, &visual));
+    assert_eq!(stored_sessions().len(), 3, "nothing is stored yet");
+}
+
+#[gpui::test]
+async fn the_new_item_key_in_an_empty_session_list_opens_the_new_chat_wizard(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    allow_library_reads(&visual);
+    keys(&mut visual, PANE_FOCUS_KEYS[0]);
+
+    keys(&mut visual, NEW_ITEM_KEYS);
+
+    assert!(wizard_is_offered(&view, &visual));
+}
+
+#[gpui::test]
 async fn shift_f10_and_the_menu_key_open_the_focused_rows_menu_at_the_row(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, ids) = open_with_a_focused_row(cx);

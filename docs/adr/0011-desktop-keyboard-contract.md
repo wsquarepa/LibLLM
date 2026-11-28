@@ -27,4 +27,4 @@ The terminal contract's Up/Down field navigation was not carried over, because p
 
 ## Exceptions
 
-None yet.
+- Session list: `Ctrl/Cmd+D` does nothing, because sessions have no duplicate. Forking from a message is the copy operation.

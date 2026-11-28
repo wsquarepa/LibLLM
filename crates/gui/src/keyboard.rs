@@ -37,7 +37,7 @@ pub(crate) const CHIP_ROW_ACTION_CONTEXT: &str = "ChipRowAction";
 pub(crate) const NEW_CHAT_CONTEXT: &str = "NewChat";
 pub(crate) const NEW_CHAT_PERSONAS_CONTEXT: &str = "NewChatPersonas";
 
-/// Makes a new Library object.
+/// Makes a new object in the focused list: a Library object, a sampling preset or a chat.
 pub const NEW_ITEM_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-n"
 } else {
@@ -127,6 +127,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("menu", OpenContextMenu, Some(ROW_MENU_CONTEXT)),
         KeyBinding::new("up", PreviousItem, Some(SIDEBAR_CONTEXT)),
         KeyBinding::new("down", NextItem, Some(SIDEBAR_CONTEXT)),
+        KeyBinding::new(NEW_ITEM_KEYS, NewItem, Some(SIDEBAR_CONTEXT)),
         KeyBinding::new("enter", ActivateItem, Some(SESSION_ROW_CONTEXT)),
         KeyBinding::new("space", ActivateItem, Some(SESSION_ROW_CONTEXT)),
         KeyBinding::new("f2", RenameSession, Some(SESSION_ROW_CONTEXT)),

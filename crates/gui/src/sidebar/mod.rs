@@ -28,6 +28,7 @@ use self::footer::UpdateOffer;
 pub(crate) use self::header::expand_button;
 use crate::confirm;
 use crate::keyboard::{CursorDirection, NextItem, PreviousItem, SIDEBAR_CONTEXT, cursor_index};
+use crate::library::NewItem;
 use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR};
 use crate::row_menu::RowMenu;
 use crate::theme;
@@ -502,6 +503,7 @@ impl Render for Sidebar {
             .on_action(cx.listener(|sidebar, _: &NextItem, window, cx| {
                 sidebar.move_selection(CursorDirection::Next, window, cx);
             }))
+            .on_action(cx.listener(|_, _: &NewItem, _, cx| cx.emit(SidebarEvent::NewChat)))
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)
             .track_focus(&self.focus_handle)

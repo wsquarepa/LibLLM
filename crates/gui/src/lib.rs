@@ -17,6 +17,7 @@ pub mod links;
 pub mod panes;
 pub mod passkey_dialog;
 pub mod portrait;
+pub mod row_menu;
 pub mod screens;
 pub mod settings;
 pub mod settings_modal;

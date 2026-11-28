@@ -44,13 +44,14 @@ use adamantine_gui::app_view::{
 use adamantine_gui::chat_view::{
     CHAT_ERROR_SELECTOR, COMMAND_DRAWER_SELECTOR, COMMAND_NOTE_SELECTOR, COMPOSER_SELECTOR,
     ChatView, DOCKED_BANNER_SELECTOR, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
-    DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, MESSAGE_LIST_SELECTOR,
-    MessageHeader, RETRY_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
-    SUGGESTIONS_SELECTOR, TOKEN_ESTIMATE_SELECTOR, UNAVAILABLE_SELECTOR, author_selector,
-    body_selector, branch_indicator_selector, copy_selector, drawer_row_selector, edit_selector,
-    header_portrait_selector, message_selector, next_selector, previous_selector, raw_selector,
-    raw_toggle_selector, reasoning_body_selector, reasoning_toggle_selector, retry_row_selector,
-    shown_actions_selector, suggestion_selector, timestamp_selector,
+    DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
+    MESSAGE_LIST_SELECTOR, MessageHeader, RETRY_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
+    SEND_SELECTOR, STOP_SELECTOR, SUGGESTIONS_SELECTOR, TOKEN_ESTIMATE_SELECTOR,
+    UNAVAILABLE_SELECTOR, author_selector, body_selector, branch_indicator_selector, copy_selector,
+    drawer_row_selector, edit_selector, header_portrait_selector, message_selector, next_selector,
+    previous_selector, raw_selector, raw_toggle_selector, reasoning_body_selector,
+    reasoning_toggle_selector, retry_row_selector, shown_actions_selector, suggestion_selector,
+    timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, ChipKind, Chosen, ComposerChips,
@@ -81,6 +82,7 @@ use adamantine_gui::passkey_dialog::{
     CANCEL_PASSKEY_SELECTOR, CHANGE_PASSKEY_SELECTOR, PASSKEY_DIALOG_ERROR_SELECTOR,
     PASSKEY_DIALOG_SELECTOR,
 };
+use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::screens::{
     ERROR_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_SELECTOR, REMEMBER_NOTE,
     REMEMBER_NOTE_SELECTOR, REMEMBER_SELECTOR, ScreenEvent, TYPE_PASSKEY_SELECTOR,
@@ -8875,6 +8877,380 @@ async fn when_the_focused_row_goes_away_the_message_list_takes_the_focus(cx: &mu
     keys(&mut visual, "down");
 
     assert_eq!(rows_showing_actions(&mut visual, 2), [0]);
+}
+
+fn menu_is_open(visual: &mut VisualTestContext) -> bool {
+    rendered(visual, ROW_MENU_SELECTOR).is_some()
+}
+
+/// Chooses the entry `downs` presses of Down into the open menu, which pass over the entries
+/// that are disabled and wrap around at the end.
+fn choose_from_menu(visual: &mut VisualTestContext, downs: usize) {
+    assert!(menu_is_open(visual), "no menu is open");
+    for _ in 0..downs {
+        keys(visual, "down");
+    }
+    keys(visual, "enter");
+}
+
+fn right_click_at(visual: &mut VisualTestContext, position: gpui::Point<Pixels>) {
+    visual.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+    visual.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+    visual.run_until_parked();
+}
+
+fn forget_clipboard(visual: &mut VisualTestContext) {
+    visual.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+}
+
+#[gpui::test]
+async fn shift_f10_and_the_menu_key_open_the_focused_messages_menu_and_closing_it_returns_the_focus(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, "Question"), (Role::Assistant, "Answer")],
+    );
+
+    // A reply's entries are Retry, Copy, Edit and Raw.
+    for opener in ["shift-f10", "menu"] {
+        focus_message(&mut visual, 1);
+        forget_clipboard(&mut visual);
+        keys(&mut visual, opener);
+        choose_from_menu(&mut visual, 2);
+        assert_eq!(
+            clipboard_text(&mut visual).as_deref(),
+            Some("Answer"),
+            "{opener}"
+        );
+        assert!(!menu_is_open(&mut visual));
+        forget_clipboard(&mut visual);
+        keys(&mut visual, "c");
+        assert_eq!(
+            clipboard_text(&mut visual).as_deref(),
+            Some("Answer"),
+            "the message has the focus again after {opener}"
+        );
+    }
+
+    keys(&mut visual, "shift-f10");
+    choose_from_menu(&mut visual, 4);
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.raw_text(1, cx)).as_deref(),
+        Some("Answer")
+    );
+
+    keys(&mut visual, "shift-f10");
+    choose_from_menu(&mut visual, 3);
+    type_text(&mut visual, "!");
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.editor_text(cx)).as_deref(),
+        Some("Answer!"),
+        "choosing Edit leaves the focus in the editor"
+    );
+}
+
+#[gpui::test]
+async fn a_message_menu_offers_the_branches_it_can_move_to(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["first answer", "second answer"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Hello");
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "r");
+    wait_for_idle_chat(&view, &mut visual);
+    focus_message(&mut visual, 1);
+
+    keys(&mut visual, "shift-f10");
+    choose_from_menu(&mut visual, 1);
+    assert_eq!(shown_texts(&view, &visual), ["Hello", "first answer"]);
+
+    keys(&mut visual, "shift-f10");
+    choose_from_menu(&mut visual, 1);
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Hello", "second answer"],
+        "on the first branch the disabled Previous branch is passed over"
+    );
+}
+
+#[gpui::test]
+async fn the_menu_opens_where_it_was_asked_for(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let messages: Vec<(Role, String)> = (0..30)
+        .map(|number| (Role::User, format!("message {number}")))
+        .collect();
+    let messages: Vec<(Role, &str)> = messages
+        .iter()
+        .map(|(role, text)| (*role, text.as_str()))
+        .collect();
+    let (view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &messages);
+
+    focus_message(&mut visual, 29);
+    for _ in 0..4 {
+        keys(&mut visual, "up");
+    }
+    draw_again(&mut visual);
+    keys(&mut visual, "shift-f10");
+    let row = rendered(&mut visual, leak(message_selector(25))).expect("the row is drawn");
+    let menu = rendered(&mut visual, ROW_MENU_SELECTOR).expect("the menu is open");
+    assert!(
+        (menu.top() - row.top()).abs() < px(2.) && (menu.left() - row.left()).abs() < px(2.),
+        "a menu opened by key sits at its row in a scrolled list: menu {menu:?}, row {row:?}"
+    );
+    keys(&mut visual, "escape");
+    assert!(!menu_is_open(&mut visual));
+
+    let position = rendered(&mut visual, leak(body_selector(26)))
+        .expect("the message is drawn")
+        .center();
+    keys(&mut visual, PANE_FOCUS_KEYS[2]);
+    right_click_at(&mut visual, position);
+    let menu = rendered(&mut visual, ROW_MENU_SELECTOR).expect("right-click opens the menu");
+    assert!(
+        (menu.top() - position.y).abs() < px(2.) && (menu.left() - position.x).abs() < px(2.),
+        "a menu opened by right-click sits at the pointer: menu {menu:?}, pointer {position:?}"
+    );
+    // The menu hangs to the right of the pointer, so the next message can still be
+    // right-clicked near its left edge.
+    let next = rendered(&mut visual, leak(body_selector(27))).expect("the message is drawn");
+    right_click_at(&mut visual, point(next.left() + px(4.), next.center().y));
+    // A user message's entries are Copy, Edit and Raw.
+    choose_from_menu(&mut visual, 1);
+    assert_eq!(clipboard_text(&mut visual).as_deref(), Some("message 27"));
+    keys(&mut visual, "e");
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.editor_text(cx)).as_deref(),
+        Some("message 27"),
+        "the right-clicked message has the focus once the menu closes"
+    );
+}
+
+#[gpui::test]
+async fn the_menu_keys_work_from_a_message_button_and_leave_text_fields_alone(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, "Question"), (Role::Assistant, "Answer")],
+    );
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "tab tab");
+
+    keys(&mut visual, "shift-f10");
+    assert!(menu_is_open(&mut visual));
+    keys(&mut visual, "escape");
+    activate_focused(&mut visual);
+    assert_eq!(
+        clipboard_text(&mut visual).as_deref(),
+        Some("Answer"),
+        "Escape gives the focus back to the Copy button"
+    );
+
+    activate_window(&mut visual);
+    keys(&mut visual, "shift-f10");
+    visual.deactivate_window();
+    visual.run_until_parked();
+    assert!(
+        menu_is_open(&mut visual),
+        "another window being active changes nothing"
+    );
+    activate_window(&mut visual);
+    keys(&mut visual, PANE_FOCUS_KEYS[2]);
+    assert!(
+        !menu_is_open(&mut visual),
+        "a menu does not stay open once the focus has left it"
+    );
+
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "e");
+    draw_again(&mut visual);
+    for opener in ["shift-f10", "menu"] {
+        keys(&mut visual, opener);
+        assert!(!menu_is_open(&mut visual), "{opener} in the editor");
+    }
+    let editor = rendered(&mut visual, EDITOR_SELECTOR).expect("the editor is drawn");
+    right_click_at(&mut visual, editor.center());
+    assert!(!menu_is_open(&mut visual), "right-click in the editor");
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_editing()));
+}
+
+#[gpui::test]
+async fn escape_closes_a_streaming_messages_menu_before_it_stops_the_reply(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Partial"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Partial");
+    visual.run_until_parked();
+    focus_message(&mut visual, 1);
+
+    // The streaming reply's only entry is Copy, which a second Down wraps around to.
+    keys(&mut visual, "shift-f10");
+    choose_from_menu(&mut visual, 2);
+    assert_eq!(clipboard_text(&mut visual).as_deref(), Some("Partial"));
+
+    keys(&mut visual, "shift-f10");
+    keys(&mut visual, "escape");
+    assert!(!menu_is_open(&mut visual));
+    assert!(
+        rendered(&mut visual, STOP_SELECTOR).is_some(),
+        "the reply is still streaming"
+    );
+
+    keys(&mut visual, "escape");
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(shown_texts(&view, &visual), ["Go", "Partial"]);
+}
+
+#[gpui::test]
+async fn the_menu_of_a_row_that_goes_away_closes_and_leaves_the_list_focused(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&[])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "shift-f10");
+    assert!(menu_is_open(&mut visual));
+
+    // Stopped without a key or a click, either of which would reach the menu first.
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    chat.update(&mut visual, |chat, cx| chat.stop_generation(cx));
+    wait_for_idle_chat(&view, &mut visual);
+    visual.run_until_parked();
+
+    assert!(!menu_is_open(&mut visual));
+    keys(&mut visual, "down");
+    assert_eq!(rows_showing_actions(&mut visual, 2), [0]);
+}
+
+/// Makes the window the active one, which GPUI needs before it reports focus changes to
+/// listeners. The drawer and the row menu both close through such a listener.
+fn activate_window(visual: &mut VisualTestContext) {
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+async fn the_command_drawer_takes_the_keys_of_a_focused_message_and_escape_closes_it_first(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Partial"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    activate_window(&mut visual);
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Partial");
+    visual.run_until_parked();
+    focus_message(&mut visual, 1);
+    forget_clipboard(&mut visual);
+
+    open_drawer_with_keys(&view, &mut visual);
+    keys(&mut visual, "shift-f10");
+    type_into_focus(&mut visual, "c");
+    assert!(!menu_is_open(&mut visual));
+    assert_eq!(clipboard_text(&mut visual), None, "nothing was copied");
+    assert!(drawer_commands(&view, &visual).contains(&"/clear"));
+
+    keys(&mut visual, "escape");
+    assert!(!drawer_open(&view, &visual));
+    assert!(composer_focused(&view, &mut visual));
+    assert!(
+        rendered(&mut visual, STOP_SELECTOR).is_some(),
+        "the first Escape only closes the drawer"
+    );
+    keys(&mut visual, "escape");
+    wait_for_idle_chat(&view, &mut visual);
+    visual.run_until_parked();
+
+    focus_message(&mut visual, 1);
+    open_drawer_with_keys(&view, &mut visual);
+    type_into_focus(&mut visual, "re");
+    assert!(!chat_value(&view, &visual, |chat, _| chat.is_editing()));
+    assert!(!is_generating(&view, &visual));
+}
+
+#[gpui::test]
+async fn an_open_message_menu_gives_way_to_the_command_drawer_and_to_a_chip_menu(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, "Question"), (Role::Assistant, "Answer")],
+    );
+    activate_window(&mut visual);
+
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "shift-f10");
+    open_drawer_with_keys(&view, &mut visual);
+    assert!(!menu_is_open(&mut visual));
+    type_into_focus(&mut visual, "lib");
+    assert_eq!(drawer_commands(&view, &visual), ["/library"]);
+    keys(&mut visual, "escape");
+    assert!(!drawer_open(&view, &visual));
+    assert!(composer_focused(&view, &mut visual));
+
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "shift-f10");
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+    assert!(!menu_is_open(&mut visual));
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Sampling));
+    forget_clipboard(&mut visual);
+    type_into_focus(&mut visual, "c");
+    assert_eq!(clipboard_text(&mut visual), None, "nothing was copied");
+    keys(&mut visual, "escape");
+    assert_eq!(open_menu(&view, &visual), None);
+    assert!(!menu_is_open(&mut visual));
+}
+
+#[gpui::test]
+async fn a_right_clicked_message_takes_over_from_the_command_drawer_and_a_chip_menu(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, "Question"), (Role::Assistant, "Answer")],
+    );
+    activate_window(&mut visual);
+
+    open_drawer_with_keys(&view, &mut visual);
+    right_click(&mut visual, leak(body_selector(0)));
+    assert!(!drawer_open(&view, &visual));
+    choose_from_menu(&mut visual, 1);
+    assert_eq!(clipboard_text(&mut visual).as_deref(), Some("Question"));
+
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Sampling));
+    forget_clipboard(&mut visual);
+    right_click(&mut visual, leak(body_selector(0)));
+    assert_eq!(open_menu(&view, &visual), None);
+    choose_from_menu(&mut visual, 1);
+    assert_eq!(clipboard_text(&mut visual).as_deref(), Some("Question"));
 }
 
 #[gpui::test]

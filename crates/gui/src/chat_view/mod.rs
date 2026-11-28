@@ -37,6 +37,7 @@ use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_index};
 use crate::line_breaks::keep_line_breaks;
 use crate::panes::{CHAT_HEADING, CHAT_SELECTOR, pane};
+use crate::row_menu::RowMenu;
 use crate::theme;
 use crate::tokio_bridge;
 
@@ -436,6 +437,7 @@ pub struct ChatView {
     show_thinking: bool,
     /// The row the pointer is over.
     hovered_row: Option<usize>,
+    row_menu: Entity<RowMenu>,
     shown: Option<ShownSession>,
     context: Option<ChatContext>,
     generation: Option<ActiveGeneration>,
@@ -518,6 +520,7 @@ impl ChatView {
             draft_reasoning_choice: None,
             show_thinking: false,
             hovered_row: None,
+            row_menu: cx.new(|_| RowMenu::default()),
             shown: None,
             context: None,
             generation: None,
@@ -1219,15 +1222,18 @@ impl ChatView {
     }
 
     /// Gives each message row, the streaming one included, its focus handle. A reply keeps the
-    /// handle it streamed under once it is stored, and a focused row that is gone hands the focus
-    /// to the list.
+    /// handle it streamed under once it is stored. When a row that has the focus, or that an
+    /// open menu would give it back to, is gone, the menu closes and the list takes the focus.
     fn size_message_focus(&mut self, rows: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .message_focus
-            .iter()
-            .skip(rows)
-            .any(|focus| focus.contains_focused(window, cx))
-        {
+        let menu_returns_to = self.row_menu.read(cx).returns_focus_to().cloned();
+        let focus_goes_with_a_row = self.message_focus.iter().skip(rows).any(|row| {
+            row.contains_focused(window, cx)
+                || menu_returns_to
+                    .as_ref()
+                    .is_some_and(|target| row.contains(target, window))
+        });
+        if focus_goes_with_a_row {
+            self.row_menu.update(cx, |menu, cx| menu.close(cx));
             window.focus(&self.focus_handle, cx);
         }
         self.message_focus.resize_with(rows, || cx.focus_handle());
@@ -1664,6 +1670,7 @@ impl Render for ChatView {
             .map_or_else(String::new, |tokens| format!("{tokens} tokens"));
 
         pane(CHAT_HEADING, CHAT_SELECTOR)
+            .child(self.row_menu.clone())
             .on_action(cx.listener(|view, _: &Escape, window, cx| {
                 if view.editing.is_some() {
                     view.cancel_edit(window, cx);

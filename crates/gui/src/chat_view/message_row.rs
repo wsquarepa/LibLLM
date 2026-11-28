@@ -2,9 +2,9 @@
 
 use adamantine_core::session::Role;
 use gpui::{
-    App, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    App, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::collapsible::Collapsible;
@@ -34,6 +34,11 @@ fn role_label(role: Role) -> &'static str {
         Role::System => "System",
         Role::Summary => "Summary",
     }
+}
+
+/// Holds a text field of a row, where a right-click belongs to the text and opens no row menu.
+fn text_field_area() -> Div {
+    div().on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
 }
 
 /// The portrait, then the name with the timestamp beside it. The user's own header is the mirror
@@ -105,6 +110,16 @@ impl ChatView {
             .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
                 view.hover_row(index, *hovered, cx);
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    // Stopping here also keeps the row's own mouse-down focus from taking the
+                    // focus back from the menu, so the row is focused first, by hand.
+                    cx.stop_propagation();
+                    window.focus(&view.message_focus[index], cx);
+                    view.open_message_menu(index, event.position, window, cx);
+                }),
+            )
             .debug_selector(move || selector)
             .when_some(header, |row, header| {
                 row.child(header_line(index, role, header, cx))
@@ -125,7 +140,9 @@ impl ChatView {
             .as_ref()
             .filter(|editing| message.node_id == Some(editing.node_id));
         let body = match editing_here {
-            Some(editing) => v_flex()
+            Some(editing) => text_field_area()
+                .flex()
+                .flex_col()
                 .gap_1()
                 .child(
                     div()
@@ -146,7 +163,7 @@ impl ChatView {
                 )
                 .into_any_element(),
             None => match self.raw_state(index) {
-                Some(raw) => div()
+                Some(raw) => text_field_area()
                     .debug_selector(|| raw_selector(index))
                     .font_family(cx.theme().mono_font_family.clone())
                     .child(

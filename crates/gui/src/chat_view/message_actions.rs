@@ -1,13 +1,15 @@
-//! What can be done to a message row. The row's action row and the focused message's keys
-//! offer this one list, so neither can allow what the other refuses.
+//! What can be done to a message row. The row's action row, its context menu and the focused
+//! message's keys offer this one list, so none can allow what another refuses.
 
 use adamantine_app::branches::Direction;
 use adamantine_core::session::Role;
 use gpui::{
     AnyElement, Context, Div, Focusable as _, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Stateful, Styled as _, Window, div, prelude::FluentBuilder as _,
+    KeyContext, ParentElement as _, Pixels, Point, Stateful, Styled as _, Window, div, point,
+    prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::{Disableable as _, Selectable as _, Sizable as _, h_flex};
 
 use super::{
@@ -15,7 +17,8 @@ use super::{
     previous_selector, raw_toggle_selector, retry_row_selector, shown_actions_selector,
 };
 use crate::keyboard::{
-    CopyMessage, EditMessage, MESSAGE_CONTEXT, NextBranch, PreviousBranch, RetryMessage,
+    CopyMessage, EditMessage, MESSAGE_CONTEXT, NextBranch, OpenContextMenu, PreviousBranch,
+    ROW_MENU_CONTEXT, RetryMessage,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,6 +254,45 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// Opens the context menu of row `index` at `position`.
+    pub(super) fn open_message_menu(
+        &mut self,
+        index: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.weak_entity();
+        let raw_shown = self.raw_state(index).is_some();
+        let items = self
+            .message_actions(index)
+            .into_iter()
+            .map(|Offered { action, enabled }| {
+                let view = view.clone();
+                PopupMenuItem::new(action.name())
+                    .disabled(!enabled)
+                    .checked(action == MessageAction::Raw && raw_shown)
+                    .on_click(move |_, window, cx| {
+                        // A chat view that is gone has no message left to act on.
+                        view.update(cx, |view, cx| {
+                            view.run_message_action(index, action, window, cx);
+                        })
+                        .ok();
+                    })
+            })
+            .collect();
+        self.row_menu
+            .update(cx, |menu, cx| menu.open(position, items, window, cx));
+    }
+
+    /// Where a menu opened by key goes: the top left corner of row `index`, or of the part of
+    /// it that is not scrolled out above the list.
+    fn row_menu_position(&self, index: usize) -> Option<Point<Pixels>> {
+        // The scroll handle keeps its children's bounds as laid out, before they are scrolled.
+        let row = self.scroll.bounds_for_item(index)?.origin + self.scroll.offset();
+        Some(point(row.x, row.y.max(self.scroll.bounds().top())))
+    }
+
     /// Whether the keyboard focus is on row `index` or on something in it.
     fn row_has_focus(&self, index: usize, window: &Window, cx: &gpui::App) -> bool {
         self.message_focus
@@ -281,21 +323,31 @@ impl ChatView {
     ) -> Stateful<Div> {
         let takes_keys = self.row_has_focus(index, window, cx)
             && !self.row_text_field_focused(index, window, cx);
-        row.when(takes_keys, |row| row.key_context(MESSAGE_CONTEXT))
-            .on_action(cx.listener(move |view, _: &PreviousBranch, window, cx| {
-                view.run_message_action(index, MessageAction::PreviousBranch, window, cx);
-            }))
-            .on_action(cx.listener(move |view, _: &NextBranch, window, cx| {
-                view.run_message_action(index, MessageAction::NextBranch, window, cx);
-            }))
-            .on_action(cx.listener(move |view, _: &RetryMessage, window, cx| {
-                view.run_message_action(index, MessageAction::Retry, window, cx);
-            }))
-            .on_action(cx.listener(move |view, _: &CopyMessage, window, cx| {
-                view.run_message_action(index, MessageAction::Copy, window, cx);
-            }))
-            .on_action(cx.listener(move |view, _: &EditMessage, window, cx| {
-                view.run_message_action(index, MessageAction::Edit, window, cx);
-            }))
+        row.when(takes_keys, |row| {
+            let mut context = KeyContext::default();
+            context.add(MESSAGE_CONTEXT);
+            context.add(ROW_MENU_CONTEXT);
+            row.key_context(context)
+        })
+        .on_action(cx.listener(move |view, _: &OpenContextMenu, window, cx| {
+            if let Some(position) = view.row_menu_position(index) {
+                view.open_message_menu(index, position, window, cx);
+            }
+        }))
+        .on_action(cx.listener(move |view, _: &PreviousBranch, window, cx| {
+            view.run_message_action(index, MessageAction::PreviousBranch, window, cx);
+        }))
+        .on_action(cx.listener(move |view, _: &NextBranch, window, cx| {
+            view.run_message_action(index, MessageAction::NextBranch, window, cx);
+        }))
+        .on_action(cx.listener(move |view, _: &RetryMessage, window, cx| {
+            view.run_message_action(index, MessageAction::Retry, window, cx);
+        }))
+        .on_action(cx.listener(move |view, _: &CopyMessage, window, cx| {
+            view.run_message_action(index, MessageAction::Copy, window, cx);
+        }))
+        .on_action(cx.listener(move |view, _: &EditMessage, window, cx| {
+            view.run_message_action(index, MessageAction::Edit, window, cx);
+        }))
     }
 }

@@ -21,6 +21,7 @@ pub(crate) const SETTINGS_PASSKEY_CONTEXT: &str = "SettingsPasskeyForm";
 pub(crate) const MESSAGES_CONTEXT: &str = "ChatMessages";
 /// One message that holds the focus, outside its text fields.
 pub(crate) const MESSAGE_CONTEXT: &str = "ChatMessage";
+pub(crate) const ROW_MENU_CONTEXT: &str = "RowMenu";
 pub(crate) const SIDEBAR_CONTEXT: &str = "Sidebar";
 pub(crate) const SESSION_ROW_CONTEXT: &str = "SessionRow";
 pub(crate) const LIBRARY_CONTEXT: &str = "Library";
@@ -82,7 +83,8 @@ actions!(
         NextBranch,
         RetryMessage,
         CopyMessage,
-        EditMessage
+        EditMessage,
+        OpenContextMenu
     ]
 );
 
@@ -106,6 +108,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("r", RetryMessage, Some(MESSAGE_CONTEXT)),
         KeyBinding::new("c", CopyMessage, Some(MESSAGE_CONTEXT)),
         KeyBinding::new("e", EditMessage, Some(MESSAGE_CONTEXT)),
+        KeyBinding::new("shift-f10", OpenContextMenu, Some(ROW_MENU_CONTEXT)),
+        KeyBinding::new("menu", OpenContextMenu, Some(ROW_MENU_CONTEXT)),
         KeyBinding::new("up", PreviousItem, Some(SIDEBAR_CONTEXT)),
         KeyBinding::new("down", NextItem, Some(SIDEBAR_CONTEXT)),
         KeyBinding::new("enter", ActivateItem, Some(SESSION_ROW_CONTEXT)),

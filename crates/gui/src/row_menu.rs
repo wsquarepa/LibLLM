@@ -1,0 +1,109 @@
+//! The context menu of a list row. gpui-component's `context_menu` opens only from the pointer,
+//! so a row that must open its menu from the keyboard too uses this one for both.
+//!
+//! A row takes the keys by adding `keyboard::ROW_MENU_CONTEXT` to its key context and handling
+//! [`OpenContextMenu`](crate::keyboard::OpenContextMenu).
+
+use gpui::{
+    Context, DismissEvent, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Point, Render, Styled as _, Subscription, Window,
+    anchored, deferred, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
+
+pub const ROW_MENU_SELECTOR: &str = "row-menu";
+
+/// gpui-component draws its own popups at this priority (`gpui_base::POPUP_PRIORITY`, which it
+/// does not re-export).
+const MENU_DRAW_PRIORITY: usize = 100;
+const WINDOW_MARGIN: Pixels = px(8.);
+
+/// Holds the menu that is open, if any. The view that owns the rows renders it once.
+#[derive(Default)]
+pub struct RowMenu {
+    open: Option<OpenMenu>,
+}
+
+struct OpenMenu {
+    menu: Entity<PopupMenu>,
+    position: Point<Pixels>,
+    returns_focus_to: Option<FocusHandle>,
+    _closes: [Subscription; 2],
+}
+
+impl RowMenu {
+    /// Opens a menu of `items` at `position`, in window coordinates, and focuses it. Dismissing
+    /// it gives the focus back to what has it now, unless the chosen item moved it elsewhere.
+    pub fn open(
+        &mut self,
+        position: Point<Pixels>,
+        items: Vec<PopupMenuItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous_focus = window.focused(cx);
+        let returns_focus_to = previous_focus.clone();
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            let menu = match previous_focus {
+                Some(focus) => menu.action_context(focus),
+                None => menu,
+            };
+            items.into_iter().fold(menu, PopupMenu::item)
+        });
+        let focus = menu.focus_handle(cx);
+        let dismissed = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| this.close(cx));
+        // A shortcut can move the focus away without dismissing the menu, which Escape could
+        // then no longer reach.
+        let menu_focus = focus.clone();
+        let left = cx.on_focus_out(&focus, window, move |this, _, window, cx| {
+            // The window losing activation is reported here too, with the focus still on the
+            // menu. Closing then would leave the focus on something no longer drawn.
+            if !menu_focus.is_focused(window) {
+                this.close(cx);
+            }
+        });
+        self.open = Some(OpenMenu {
+            menu,
+            position,
+            returns_focus_to,
+            _closes: [dismissed, left],
+        });
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// What dismissing the open menu would give the focus back to. An owner that is about to
+    /// stop drawing it has to close the menu and place the focus itself.
+    pub fn returns_focus_to(&self) -> Option<&FocusHandle> {
+        self.open.as_ref()?.returns_focus_to.as_ref()
+    }
+
+    /// Closes the open menu, if any, and leaves the focus alone.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = None;
+        cx.notify();
+    }
+}
+
+impl Render for RowMenu {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // Out of the flow, so that it takes no room in the view that holds it.
+        div()
+            .absolute()
+            .when_some(self.open.as_ref(), |holder, open| {
+                holder.child(
+                    deferred(
+                        anchored()
+                            .position(open.position)
+                            .snap_to_window_with_margin(WINDOW_MARGIN)
+                            .child(
+                                div()
+                                    .debug_selector(|| ROW_MENU_SELECTOR.to_owned())
+                                    .child(open.menu.clone()),
+                            ),
+                    )
+                    .with_priority(MENU_DRAW_PRIORITY),
+                )
+            })
+    }
+}

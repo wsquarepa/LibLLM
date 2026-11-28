@@ -58,7 +58,7 @@ use self::settings::ReturnFocus;
 pub use self::unlock::set_askpass_program;
 use crate::chat_view::{ChatMessage, ChatView, ChatViewEvent, ShownSession, visible_messages};
 use crate::composer_chips::{ChipEvent, ChipKind, Chosen, ComposerChips, RolePictures};
-use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane};
+use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
 use crate::library::{EditorStart, Library, PresetDraft};
 use crate::new_chat::{NewChatWizard, missing_default_persona};
@@ -946,6 +946,19 @@ impl AppView {
         cx.notify();
     }
 
+    /// Focuses the sidebar's search field, bringing a collapsed sidebar back, unless a modal is
+    /// open.
+    fn search_chats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.screen, Screen::Main) || window.has_active_dialog(cx) {
+            return;
+        }
+        if self.sidebar_collapsed() {
+            self.toggle_sidebar(cx);
+        }
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.focus_search(window, cx));
+    }
+
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.screen, Screen::Main) {
             return;
@@ -1104,6 +1117,9 @@ impl Render for AppView {
             }))
             .on_action(cx.listener(|view, _: &FocusComposer, window, cx| {
                 view.focus_pane(Pane::Composer, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &SearchChats, window, cx| {
+                view.search_chats(window, cx);
             }))
             .on_action(cx.listener(|view, _: &Escape, _, cx| {
                 if view.chat.read(cx).is_generating() {

@@ -84,6 +84,7 @@ actions!(
         FocusSidebar,
         FocusMessages,
         FocusComposer,
+        SearchChats,
         PreviousItem,
         NextItem,
         ActivateItem,
@@ -104,6 +105,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(PANE_FOCUS_KEYS[0], FocusSidebar, Some(APP_CONTEXT)),
         KeyBinding::new(PANE_FOCUS_KEYS[1], FocusMessages, Some(APP_CONTEXT)),
         KeyBinding::new(PANE_FOCUS_KEYS[2], FocusComposer, Some(APP_CONTEXT)),
+        // The Library, Settings and the wizard bind the same keys to their own filter, deeper.
+        KeyBinding::new(FILTER_KEYS, SearchChats, Some(APP_CONTEXT)),
         KeyBinding::new(TOGGLE_SIDEBAR_KEYS, ToggleSidebar, Some(APP_CONTEXT)),
         KeyBinding::new(OPEN_SETTINGS_KEYS, OpenSettings, Some(APP_CONTEXT)),
         KeyBinding::new(

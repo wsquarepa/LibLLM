@@ -1731,6 +1731,60 @@ async fn filtering_out_the_row_being_renamed_ends_the_rename(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn ctrl_f_focuses_the_sidebar_search_from_anywhere_in_the_main_window(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Alpha", 1), ("Beta", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    for (index, pane) in PANE_FOCUS_KEYS.into_iter().enumerate() {
+        keys(&mut visual, pane);
+
+        keys(&mut visual, filter_shortcut());
+        visual.simulate_input("alp");
+        visual.run_until_parked();
+
+        assert_eq!(shown_names(&view, &visual), ["Alpha"], "from pane {index}");
+        keys(&mut visual, "ctrl-a backspace");
+    }
+}
+
+#[gpui::test]
+async fn ctrl_f_brings_a_collapsed_sidebar_back_to_search_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Alpha", 0), ("Beta", 0)]);
+    let mut config = Config::default();
+    config.window.sidebar_collapsed = true;
+    let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+
+    keys(&mut visual, filter_shortcut());
+    visual.simulate_input("alp");
+    visual.run_until_parked();
+
+    assert!(!view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert_eq!(shown_names(&view, &visual), ["Alpha"]);
+}
+
+#[gpui::test]
+async fn ctrl_f_does_nothing_while_a_dialog_is_open(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 0), ("Beta", 0)]);
+    let mut config = Config::default();
+    config.window.sidebar_collapsed = true;
+    let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+    ask_to_delete(&view, &mut visual, &ids[0]);
+
+    keys(&mut visual, filter_shortcut());
+    visual.simulate_input("alp");
+    visual.run_until_parked();
+
+    assert!(dialog_open(&mut visual));
+    assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert_eq!(shown_names(&view, &visual), ["Beta", "Alpha"]);
+}
+
+#[gpui::test]
 async fn double_clicking_a_row_renames_it_inline_on_enter(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("Alpha", 1), ("Beta", 0)]);

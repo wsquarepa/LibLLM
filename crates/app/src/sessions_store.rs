@@ -17,7 +17,7 @@ use crate::characters::{
     binding_for, character_picture_key, greeting, require_character, require_persona,
 };
 use crate::display::DisplaySettings;
-use crate::prompt::RoleNames;
+use crate::prompt::{RoleNames, persona_name};
 
 /// The most of a preview that is kept, which is more than a row can show and spares it laying
 /// out a long unbroken reply.
@@ -129,23 +129,6 @@ fn preview_line(text: &str) -> Option<String> {
     Some(line.chars().take(PREVIEW_CHARS).collect())
 }
 
-/// Who fills a session's macros, as its character and persona slugs.
-type RoleSlugs = (Option<String>, Option<String>);
-
-/// The names that fill `{{char}}` and `{{user}}` in the messages of a session with these slugs.
-/// Ones that cannot be read leave the macros as stored, as the chat does.
-fn role_names(db: &Database, (character, persona): &RoleSlugs) -> Option<RoleNames> {
-    let session = Session {
-        character: character.clone(),
-        persona: persona.clone(),
-        ..Session::default()
-    };
-    RoleNames::of(&session, Some(db)).unwrap_or_else(|error| {
-        tracing::warn!(character, persona, error = %error, "sessions_store.names_unreadable");
-        None
-    })
-}
-
 fn preview_of(
     message: &LastMessage,
     names: Option<&RoleNames>,
@@ -154,66 +137,94 @@ fn preview_of(
     preview_line(&display.shown(message.role, &message.content, names).text)
 }
 
+/// What the session list takes from one character card.
+struct ListedCard {
+    /// The card's name, or the slug where no card can be read.
+    name: String,
+    /// Whether `name` may fill `{{char}}`. A card that exists but cannot be read may not, which
+    /// leaves the macros as stored, as the chat does.
+    fills_macros: bool,
+    picture_key: Option<String>,
+}
+
+/// Reads the card stored under `slug`. What cannot be read is logged and left out.
+fn listed_card(db: &Database, slug: &str) -> ListedCard {
+    let without_card = |fills_macros| ListedCard {
+        name: slug.to_owned(),
+        fills_macros,
+        picture_key: None,
+    };
+    let name = match db.load_character(slug) {
+        Ok(card) => card.name,
+        Err(DbError::CharacterNotFound { .. }) => return without_card(true),
+        Err(error) => {
+            tracing::warn!(slug, error = %error, "sessions_store.character_unreadable");
+            return without_card(false);
+        }
+    };
+    let picture_key = character_picture_key(db, slug).unwrap_or_else(|error| {
+        tracing::warn!(slug, error = %error, "sessions_store.character_picture_unreadable");
+        None
+    });
+    ListedCard {
+        name,
+        fills_macros: true,
+        picture_key,
+    }
+}
+
+/// The name that fills `{{user}}` under the persona `slug`. One that cannot be read is logged and
+/// leaves the macros as stored.
+fn user_name(db: &Database, slug: Option<&str>) -> Option<String> {
+    let session = Session {
+        persona: slug.map(str::to_owned),
+        ..Session::default()
+    };
+    persona_name(&session, Some(db))
+        .inspect_err(|error| {
+            tracing::warn!(persona = slug, error = %error, "sessions_store.persona_unreadable");
+        })
+        .ok()
+}
+
 /// Every stored session, most recently active first, each with the first line of its last
 /// message as `display` shows it.
 pub fn list_sessions(
     db: &Database,
     display: &DisplaySettings,
 ) -> Result<Vec<SessionSummary>, SessionStoreError> {
-    let mut portraits = HashMap::new();
-    let mut names: HashMap<RoleSlugs, Option<RoleNames>> = HashMap::new();
+    let mut cards: HashMap<String, ListedCard> = HashMap::new();
+    let mut users: HashMap<Option<String>, Option<String>> = HashMap::new();
     Ok(db
         .list_sessions()?
         .into_iter()
         .map(|entry| {
-            let (character, picture_key) = entry
-                .character
-                .as_ref()
-                .map(|slug| {
-                    portraits
-                        .entry(slug.clone())
-                        .or_insert_with(|| card_portrait(db, slug))
-                        .clone()
-                })
-                .unzip();
+            let card = entry.character.as_ref().map(|slug| {
+                &*cards
+                    .entry(slug.clone())
+                    .or_insert_with(|| listed_card(db, slug))
+            });
             let preview = entry.last_message.as_ref().and_then(|message| {
-                let roles = (entry.character.clone(), entry.persona.clone());
-                let filled = names
-                    .entry(roles)
-                    .or_insert_with_key(|roles| role_names(db, roles));
-                preview_of(message, filled.as_ref(), display)
+                let names = card.filter(|card| card.fills_macros).and_then(|card| {
+                    let user = users
+                        .entry(entry.persona.clone())
+                        .or_insert_with_key(|slug| user_name(db, slug.as_deref()));
+                    Some(RoleNames::new(&card.name, user.as_deref()?))
+                });
+                preview_of(message, names.as_ref(), display)
             });
             SessionSummary {
                 id: entry.id,
                 name: entry.display_name,
-                character,
+                character: card.map(|card| card.name.clone()),
+                character_picture_key: card.and_then(|card| card.picture_key.clone()),
                 character_slug: entry.character,
-                character_picture_key: picture_key.flatten(),
                 preview,
                 last_message_at: entry.last_message.map(|message| message.timestamp),
                 last_activity: entry.updated_at,
             }
         })
         .collect())
-}
-
-fn card_portrait(db: &Database, slug: &str) -> (String, Option<String>) {
-    let name = match db.load_character(slug) {
-        Ok(card) => card.name,
-        Err(DbError::CharacterNotFound { .. }) => return (slug.to_owned(), None),
-        Err(error) => {
-            tracing::warn!(slug, error = %error, "sessions_store.character_unreadable");
-            return (slug.to_owned(), None);
-        }
-    };
-    let key = match character_picture_key(db, slug) {
-        Ok(key) => key,
-        Err(error) => {
-            tracing::warn!(slug, error = %error, "sessions_store.character_picture_unreadable");
-            None
-        }
-    };
-    (name, key)
 }
 
 /// Stores a blank session and returns its id. Character and persona are chosen later.
@@ -684,6 +695,48 @@ mod tests {
             Some("Of course, Charles. I am Ada.")
         );
         assert_eq!(listed[0].last_message_at.as_deref(), Some(sent_at.as_str()));
+    }
+
+    #[test]
+    fn a_card_that_is_gone_or_unreadable_is_listed_by_its_slug() {
+        let (_dir, mut db) = database();
+        let damaged = import_card(&db, "Ada", "", "");
+        for (id, character) in [("damaged", damaged.as_str()), ("gone", "ghost")] {
+            let mut talked = Session {
+                character: Some(character.to_owned()),
+                ..Session::default()
+            };
+            talked.tree.push(
+                None,
+                Message::new(Role::Assistant, "I am {{char}}, {{user}}.".to_owned()),
+            );
+            db.insert_session(id, &talked)
+                .expect("the session is stored");
+        }
+        db.execute_batch("UPDATE characters SET alternate_greetings = 'not json'")
+            .expect("the card is corrupted");
+
+        let mut listed = list_sessions(&db, &plain()).expect("listing works");
+        listed.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let rows: Vec<_> = listed
+            .iter()
+            .map(|row| {
+                (
+                    row.character.as_deref(),
+                    row.character_picture_key.as_deref(),
+                    row.preview.as_deref(),
+                )
+            })
+            .collect();
+        // An unreadable card's macros stay as stored, and a missing card is named by its slug.
+        assert_eq!(
+            rows,
+            [
+                (Some("ada"), None, Some("I am {{char}}, {{user}}.")),
+                (Some("ghost"), None, Some("I am ghost, User.")),
+            ]
+        );
     }
 
     #[test]

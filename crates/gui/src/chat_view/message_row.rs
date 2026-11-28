@@ -116,7 +116,12 @@ impl ChatView {
                     // Stopping here also keeps the row's own mouse-down focus from taking the
                     // focus back from the menu, so the row is focused first, by hand.
                     cx.stop_propagation();
-                    window.focus(&view.message_focus[index], cx);
+                    // A right-click can reach the previous frame's listeners after a session
+                    // switch cleared the rows, so a row that is gone is ignored.
+                    let Some(focus) = view.message_focus.get(index) else {
+                        return;
+                    };
+                    window.focus(focus, cx);
                     view.open_message_menu(index, event.position, window, cx);
                 }),
             )

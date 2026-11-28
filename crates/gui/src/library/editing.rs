@@ -118,7 +118,7 @@ impl Library {
         if self.editor.is_some() {
             return;
         }
-        self.presets.settle();
+        self.presets.settle(cx);
         let form = cx.new(|cx| SamplingEditor::new(draft, window, cx));
         let subscription = cx.subscribe_in(
             &form,

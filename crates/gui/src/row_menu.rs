@@ -1,6 +1,8 @@
 //! The context menu of a list row. gpui-component's `context_menu` opens only from the pointer,
 //! so a row that must open its menu from the keyboard too uses this one for both.
 //!
+//! The owner closes the menu when the row it is for goes away.
+//!
 //! A row takes the keys by adding `keyboard::ROW_MENU_CONTEXT` to its key context and handling
 //! [`OpenContextMenu`](crate::keyboard::OpenContextMenu).
 
@@ -70,6 +72,10 @@ impl RowMenu {
         });
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
     }
 
     /// What dismissing the open menu would give the focus back to. An owner that is about to

@@ -10929,7 +10929,7 @@ async fn the_default_preset_cannot_be_deleted(cx: &mut TestAppContext) {
 }
 
 fn preset_menu(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Uuid> {
-    library(view, visual).read_with(visual, |library, _| library.preset_menu())
+    library(view, visual).read_with(visual, |library, cx| library.preset_menu(cx))
 }
 
 fn right_click(visual: &mut VisualTestContext, selector: &'static str) {
@@ -10984,6 +10984,30 @@ async fn each_preset_row_has_a_context_menu_by_pointer_and_by_keyboard(cx: &mut 
     press(&mut visual, "up");
     activate_focused(&mut visual);
     assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn a_preset_menu_opened_by_key_sits_at_its_row_and_closes_when_the_focus_leaves(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    activate_window(&mut visual);
+    click(&mut visual, preset_row(creative));
+
+    press(&mut visual, "shift-f10");
+
+    let row = rendered(&mut visual, preset_row(creative)).expect("the row is drawn");
+    let menu = rendered(&mut visual, ROW_MENU_SELECTOR).expect("the shared row menu is open");
+    assert!(
+        (menu.top() - row.top()).abs() < px(2.) && (menu.left() - row.left()).abs() < px(2.),
+        "menu {menu:?}, row {row:?}"
+    );
+
+    press(&mut visual, filter_shortcut());
+
+    assert_eq!(preset_menu(&view, &visual), None);
+    assert!(!menu_is_open(&mut visual));
 }
 
 #[gpui::test]

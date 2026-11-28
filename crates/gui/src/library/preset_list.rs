@@ -5,12 +5,12 @@ use std::rc::Rc;
 
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingPreset};
 use gpui::{
-    App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable as _,
-    MouseButton, MouseDownEvent, Pixels, Point, Role, ScrollStrategy, SharedString, Subscription,
-    Window, anchored, deferred, div, prelude::*, px, size,
+    App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, MouseButton, MouseDownEvent,
+    Pixels, Point, Role, ScrollStrategy, SharedString, Subscription, Window, div, point,
+    prelude::*, px, size,
 };
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
-use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme as _, VirtualListScrollHandle, v_flex, v_virtual_list};
 use uuid::Uuid;
 
@@ -22,6 +22,7 @@ use crate::composer_chips::sampling_summary;
 use crate::keyboard::{
     CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
 };
+use crate::row_menu::RowMenu;
 use crate::theme;
 
 pub const PRESET_RENAME_ERROR_SELECTOR: &str = "library-preset-rename-error";
@@ -44,14 +45,6 @@ struct Renaming {
     _enter_subscription: Subscription,
 }
 
-struct RowMenu {
-    id: Uuid,
-    menu: Entity<PopupMenu>,
-    /// Where the pointer opened it; a menu opened from the keyboard sits at its row.
-    position: Option<Point<Pixels>>,
-    _dismiss_subscription: Subscription,
-}
-
 pub(super) struct PresetList {
     listed: Result<Vec<SamplingPreset>, String>,
     /// Positions in the listed presets of those the filter keeps.
@@ -62,7 +55,9 @@ pub(super) struct PresetList {
     pub(super) focus: FocusHandle,
     scroll: VirtualListScrollHandle,
     renaming: Option<Renaming>,
-    menu: Option<RowMenu>,
+    pub(super) row_menu: Entity<RowMenu>,
+    /// The preset the row menu was last opened for.
+    menu_row: Option<Uuid>,
     /// Why the last action on the selected row did nothing.
     note: Option<SharedString>,
 }
@@ -77,7 +72,8 @@ impl PresetList {
             focus: cx.focus_handle(),
             scroll: VirtualListScrollHandle::new(),
             renaming: None,
-            menu: None,
+            row_menu: cx.new(|_| RowMenu::default()),
+            menu_row: None,
             note: None,
         }
     }
@@ -99,9 +95,9 @@ impl PresetList {
     }
 
     /// Ends whatever was in progress on a row.
-    pub(super) fn settle(&mut self) {
+    pub(super) fn settle(&mut self, cx: &mut App) {
         self.renaming = None;
-        self.menu = None;
+        self.row_menu.update(cx, |menu, cx| menu.close(cx));
         self.note = None;
     }
 
@@ -180,6 +176,13 @@ impl Library {
         self.presets.renaming.as_ref()?.error.as_deref()
     }
 
+    /// The id of the preset whose context menu is open.
+    pub fn preset_menu(&self, cx: &App) -> Option<Uuid> {
+        self.presets
+            .menu_row
+            .filter(|_| self.presets.row_menu.read(cx).is_open())
+    }
+
     /// Shows the stored presets, or why they could not be read, and keeps the selection.
     pub(crate) fn show_presets(
         &mut self,
@@ -201,7 +204,7 @@ impl Library {
     }
 
     pub(super) fn filter_presets(&mut self, query: String, cx: &mut Context<Self>) {
-        self.presets.settle();
+        self.presets.settle(cx);
         self.presets.query = query;
         self.presets.refilter();
         self.presets.cursor = None;
@@ -291,7 +294,7 @@ impl Library {
                 library.commit_rename(cx);
             }
         });
-        self.presets.settle();
+        self.presets.settle(cx);
         self.detail_view = false;
         self.select_preset(id, cx);
         self.presets.renaming = Some(Renaming {
@@ -352,11 +355,11 @@ impl Library {
     fn show_row_menu(
         &mut self,
         id: Uuid,
-        position: Option<Point<Pixels>>,
+        position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.presets.settle();
+        self.presets.settle(cx);
         self.select_preset(id, cx);
         window.focus(&self.presets.focus, cx);
         let library = cx.weak_entity();
@@ -370,7 +373,7 @@ impl Library {
                         .ok();
                 })
             };
-        let items = [
+        let items = vec![
             item("Edit\u{2026}", Library::edit_preset),
             item("Rename", Library::begin_rename),
             item("Duplicate", |library, id, _, cx| {
@@ -379,29 +382,36 @@ impl Library {
             item("Delete", |library, id, _, cx| library.delete_preset(id, cx))
                 .disabled(id == DEFAULT_SAMPLING_PRESET_ID),
         ];
-        let context = self.presets.focus.clone();
-        let menu = PopupMenu::build(window, cx, |menu, _, _| {
-            items
-                .into_iter()
-                .fold(menu.action_context(context), PopupMenu::item)
-        });
-        let dismiss_subscription = cx.subscribe(&menu, |library, _, _: &DismissEvent, cx| {
-            library.presets.menu = None;
-            cx.notify();
-        });
-        window.focus(&menu.focus_handle(cx), cx);
-        self.presets.menu = Some(RowMenu {
-            id,
-            menu,
-            position,
-            _dismiss_subscription: dismiss_subscription,
-        });
+        self.presets.menu_row = Some(id);
+        self.presets
+            .row_menu
+            .update(cx, |menu, cx| menu.open(position, items, window, cx));
         cx.notify();
     }
 
-    /// The id of the preset whose context menu is open.
-    pub fn preset_menu(&self) -> Option<Uuid> {
-        self.presets.menu.as_ref().map(|menu| menu.id)
+    /// Closes the row menu of a preset that is no longer listed, and gives the list the focus
+    /// the menu had.
+    pub(super) fn close_orphaned_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let listed = self
+            .presets
+            .menu_row
+            .is_some_and(|id| self.presets.position_of(id).is_some());
+        if !listed && self.presets.row_menu.read(cx).is_open() {
+            self.presets.row_menu.update(cx, |menu, cx| menu.close(cx));
+            window.focus(&self.presets.focus, cx);
+        }
+    }
+
+    /// Where a menu opened by key goes: the top left corner of the row at `position`, or of the
+    /// part of it that is not scrolled out above the list.
+    fn row_menu_position(&self, position: usize) -> Point<Pixels> {
+        let scroll = self.presets.scroll.base_handle();
+        let list = scroll.bounds();
+        let above = (0..position)
+            .map(|above| self.presets.row_height(above))
+            .fold(px(0.), |total, height| total + height);
+        let top = list.top() + scroll.offset().y + above;
+        point(list.left(), top.max(list.top()))
     }
 
     pub(super) fn preset_list(
@@ -442,8 +452,11 @@ impl Library {
                 }
             }))
             .on_action(cx.listener(|library, _: &ShowItemMenu, window, cx| {
-                if let Some(id) = library.selected_preset() {
-                    library.show_row_menu(id, None, window, cx);
+                if let Some(position) = library.presets.cursor
+                    && let Some(id) = library.selected_preset()
+                {
+                    let at = library.row_menu_position(position);
+                    library.show_row_menu(id, at, window, cx);
                 }
             }));
 
@@ -498,7 +511,6 @@ impl Library {
             .renaming
             .as_ref()
             .filter(|renaming| renaming.id == id);
-        let menu = self.presets.menu.as_ref().filter(|menu| menu.id == id);
         let selector = preset_row_selector(id);
         let name = match renaming {
             Some(renaming) => div()
@@ -561,22 +573,9 @@ impl Library {
                         // does on any press inside it.
                         window.prevent_default();
                         cx.stop_propagation();
-                        library.show_row_menu(id, Some(event.position), window, cx);
+                        library.show_row_menu(id, event.position, window, cx);
                     }),
-                )
-                .when_some(menu, |row, menu| {
-                    row.child(
-                        deferred(
-                            anchored()
-                                .when_some(menu.position, |anchor, position| {
-                                    anchor.position(position)
-                                })
-                                .snap_to_window()
-                                .child(div().occlude().child(menu.menu.clone())),
-                        )
-                        .with_priority(1),
-                    )
-                }),
+                ),
         )
     }
 

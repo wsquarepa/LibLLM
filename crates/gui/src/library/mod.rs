@@ -429,7 +429,7 @@ impl Library {
         }
         // The cursor points into the old kind's entries, so it goes before the kind does.
         self.set_cursor(None, cx);
-        self.presets.settle();
+        self.presets.settle(cx);
         self.kind = kind;
         self.filter
             .update(cx, |filter, cx| filter.set_value("", window, cx));
@@ -698,6 +698,7 @@ impl Render for Library {
         let Size { width, height } = dialog_size(size(DIALOG_WIDTH, DIALOG_MAX_HEIGHT), window, cx);
         let narrow = width < NARROW_BELOW;
         self.adapt_layout(narrow, window, cx);
+        self.close_orphaned_menu(window, cx);
 
         let content = match &self.editor {
             Some(editor) => self.editor_view(editor, cx).into_any_element(),
@@ -728,6 +729,7 @@ impl Render for Library {
             .w_full()
             .h(height - DIALOG_BORDER * 2.)
             .p(PADDING)
+            .child(self.presets.row_menu.clone())
             .child(content)
     }
 }

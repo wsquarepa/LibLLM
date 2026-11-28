@@ -60,13 +60,25 @@ pub(super) fn migrate(conn: &Connection, inputs: &MigrationInputs) -> Result<()>
     keep_default(conn, "reasoning", OFF_REASONING_PRESET_ID)?;
 
     let files = &inputs.preset_files;
-    for row in imported_rows(builtin_instruct_presets(), files.instruct.clone()) {
+    for row in imported_rows(
+        builtin_instruct_presets(),
+        files.instruct.clone(),
+        Uuid::new_v4,
+    ) {
         instruct_presets::insert(conn, &row)?;
     }
-    for row in imported_rows(builtin_context_presets(), files.context.clone()) {
+    for row in imported_rows(
+        builtin_context_presets(),
+        files.context.clone(),
+        Uuid::new_v4,
+    ) {
         context_presets::insert(conn, &row)?;
     }
-    for row in imported_rows(builtin_reasoning_presets(), files.reasoning.clone()) {
+    for row in imported_rows(
+        builtin_reasoning_presets(),
+        files.reasoning.clone(),
+        Uuid::new_v4,
+    ) {
         reasoning_presets::insert(conn, &row)?;
     }
     Ok(())

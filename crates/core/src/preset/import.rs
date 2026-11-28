@@ -21,15 +21,26 @@ pub struct PresetFiles {
     pub reasoning: Vec<ReasoningPreset>,
 }
 
+/// Why a preset file cannot be imported. The message is shown to the user beside the path.
+#[derive(Debug, thiserror::Error)]
+pub enum PresetFileError {
+    #[error("the file name is not valid UTF-8")]
+    NameNotUtf8,
+    #[error("the file cannot be read: {0}")]
+    Read(#[source] io::Error),
+    #[error("the file is not a valid preset: {0}")]
+    Parse(#[source] serde_json::Error),
+}
+
 /// A preset file that cannot be imported, and why.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct RejectedPresetFile {
     pub path: PathBuf,
-    pub reason: String,
+    pub reason: PresetFileError,
 }
 
 /// What reading the preset folders found.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default)]
 pub struct PresetScan {
     pub files: PresetFiles,
     /// The files `files` was parsed from.
@@ -110,13 +121,13 @@ fn json_files(folder: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn read_preset_file<T: DeserializeOwned + NamedPreset>(path: &Path) -> Result<T, String> {
+fn read_preset_file<T: DeserializeOwned + NamedPreset>(path: &Path) -> Result<T, PresetFileError> {
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
-        .ok_or_else(|| "the file name is not valid UTF-8".to_owned())?;
-    let contents = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
-    let mut preset: T = serde_json::from_str(&contents).map_err(|error| error.to_string())?;
+        .ok_or(PresetFileError::NameNotUtf8)?;
+    let contents = std::fs::read_to_string(path).map_err(PresetFileError::Read)?;
+    let mut preset: T = serde_json::from_str(&contents).map_err(PresetFileError::Parse)?;
     preset.set_name(stem.to_owned());
     Ok(preset)
 }
@@ -129,10 +140,11 @@ const NEVER_REPLACED: [Uuid; 2] = [RAW_INSTRUCT_PRESET_ID, OFF_REASONING_PRESET_
 /// replaces that row's content and leaves its name and identity, because such a file stood in for
 /// the built-in. A file named like Raw or Off never did, so it becomes a new row renamed
 /// `<name> (imported)`, or `<name> (imported N)` with the first free `N` from 2. Every other file
-/// becomes a new row under a new UUID.
+/// becomes a new row. Each new row takes its identity from one call of `new_id`.
 pub fn imported_rows<T: NamedPreset>(
     built_ins: Vec<Stored<T>>,
     mut files: Vec<T>,
+    mut new_id: impl FnMut() -> Uuid,
 ) -> Vec<Stored<T>> {
     // Exact names go first, so a differently cased twin cannot take the built-in from them.
     files.sort_by_key(|file| !built_ins.iter().any(|row| row.preset.name() == file.name()));
@@ -159,22 +171,21 @@ pub fn imported_rows<T: NamedPreset>(
                 file.set_name(rows[row].preset.name().to_owned());
                 rows[row].preset = file;
             }
-            None => rows.push(new_row(file)),
+            None => rows.push(Stored {
+                id: new_id(),
+                preset: file,
+            }),
         }
     }
     // These go last, so that no name they are given can be one a file already has.
     for mut file in to_rename {
         file.set_name(free_imported_name(&rows, file.name()));
-        rows.push(new_row(file));
+        rows.push(Stored {
+            id: new_id(),
+            preset: file,
+        });
     }
     rows
-}
-
-fn new_row<T>(preset: T) -> Stored<T> {
-    Stored {
-        id: Uuid::new_v4(),
-        preset,
-    }
 }
 
 /// The first of `<name> (imported)`, `<name> (imported 2)` and so on that no row has in any case.
@@ -212,6 +223,23 @@ mod tests {
             name: name.to_owned(),
             prefix: prefix.to_owned(),
             ..ReasoningPreset::default()
+        }
+    }
+
+    const BUILT_IN_ID: Uuid = Uuid::from_u128(1);
+    const FIRST_NEW_ID: u128 = 100;
+
+    /// The identities `new_row_ids` hands out, in order.
+    fn nth_new_id(n: u128) -> Uuid {
+        Uuid::from_u128(FIRST_NEW_ID + n)
+    }
+
+    fn new_row_ids() -> impl FnMut() -> Uuid {
+        let mut n = 0;
+        move || {
+            let id = nth_new_id(n);
+            n += 1;
+            id
         }
     }
 
@@ -264,16 +292,35 @@ mod tests {
                 &dir.path().join("instruct/Nameless.json"),
             ]
         );
+        for (file, expected) in scan.rejected.iter().zip(["line 1", "name"]) {
+            assert!(matches!(file.reason, PresetFileError::Parse(_)), "{file:?}");
+            let reason = file.reason.to_string();
+            assert!(reason.contains(expected), "{reason}");
+            let source = std::error::Error::source(&file.reason).unwrap();
+            assert!(source.is::<serde_json::Error>(), "{file:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_rejected_with_the_io_error_as_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("instruct/Folder.json")).unwrap();
+
+        let scan = scan_preset_files(dir.path()).unwrap();
+
+        let [file] = scan.rejected.as_slice() else {
+            panic!("expected one rejected file, got {:?}", scan.rejected);
+        };
+        assert!(matches!(file.reason, PresetFileError::Read(_)), "{file:?}");
         assert!(
-            scan.rejected[0].reason.contains("line 1"),
-            "{:?}",
-            scan.rejected
+            file.reason
+                .to_string()
+                .starts_with("the file cannot be read: "),
+            "{}",
+            file.reason
         );
-        assert!(
-            scan.rejected[1].reason.contains("name"),
-            "{:?}",
-            scan.rejected
-        );
+        let source = std::error::Error::source(&file.reason).unwrap();
+        assert!(source.is::<io::Error>(), "{file:?}");
     }
 
     #[test]
@@ -282,7 +329,9 @@ mod tests {
 
         let scan = scan_preset_files(&dir.path().join("presets")).unwrap();
 
-        assert_eq!(scan, PresetScan::default());
+        assert_eq!(scan.files, PresetFiles::default());
+        assert!(scan.imported.is_empty());
+        assert!(scan.rejected.is_empty(), "{:?}", scan.rejected);
     }
 
     #[test]
@@ -303,21 +352,21 @@ mod tests {
     #[test]
     fn a_file_named_like_a_built_in_replaces_its_content_and_keeps_its_identity() {
         let built_in = Stored {
-            id: Uuid::new_v4(),
+            id: BUILT_IN_ID,
             preset: reasoning("DeepSeek", "built-in"),
         };
 
         let rows = imported_rows(
-            vec![built_in.clone()],
+            vec![built_in],
             vec![reasoning("deepseek", "mine"), reasoning("Other", "other")],
+            new_row_ids(),
         );
 
         assert_eq!(
             names_and_prefixes(&rows),
             [("DeepSeek", "mine"), ("Other", "other")]
         );
-        assert_eq!(rows[0].id, built_in.id);
-        assert_ne!(rows[1].id, built_in.id);
+        assert_eq!([rows[0].id, rows[1].id], [BUILT_IN_ID, nth_new_id(0)]);
     }
 
     #[test]
@@ -328,8 +377,12 @@ mod tests {
             ..InstructPreset::default()
         };
 
-        let instruct = imported_rows(builtin_instruct_presets(), vec![raw.clone()]);
-        let reasoning = imported_rows(builtin_reasoning_presets(), vec![reasoning("OFF", "mine")]);
+        let instruct = imported_rows(builtin_instruct_presets(), vec![raw.clone()], new_row_ids());
+        let reasoning = imported_rows(
+            builtin_reasoning_presets(),
+            vec![reasoning("OFF", "mine")],
+            new_row_ids(),
+        );
 
         let built_in_count = builtin_instruct_presets().len();
         assert_eq!(&instruct[..built_in_count], builtin_instruct_presets());
@@ -358,7 +411,7 @@ mod tests {
             reasoning("off", "third"),
         ];
 
-        let rows = imported_rows(builtin_reasoning_presets(), files);
+        let rows = imported_rows(builtin_reasoning_presets(), files, new_row_ids());
 
         assert_eq!(
             names_and_prefixes(&rows[builtin_reasoning_presets().len()..]),
@@ -379,7 +432,7 @@ mod tests {
             ..InstructPreset::default()
         };
 
-        let rows = imported_rows(builtin_instruct_presets(), vec![off]);
+        let rows = imported_rows(builtin_instruct_presets(), vec![off], new_row_ids());
 
         assert_eq!(rows.last().unwrap().preset.name, "Off");
     }
@@ -387,22 +440,23 @@ mod tests {
     #[test]
     fn the_exactly_named_file_takes_the_built_in_from_a_differently_cased_one() {
         let built_in = Stored {
-            id: Uuid::new_v4(),
+            id: BUILT_IN_ID,
             preset: reasoning("DeepSeek", "built-in"),
         };
 
         let rows = imported_rows(
-            vec![built_in.clone()],
+            vec![built_in],
             vec![
                 reasoning("DEEPSEEK", "shouted"),
                 reasoning("DeepSeek", "exact"),
             ],
+            new_row_ids(),
         );
 
         assert_eq!(
             names_and_prefixes(&rows),
             [("DeepSeek", "exact"), ("DEEPSEEK", "shouted")]
         );
-        assert_eq!(rows[0].id, built_in.id);
+        assert_eq!([rows[0].id, rows[1].id], [BUILT_IN_ID, nth_new_id(0)]);
     }
 }

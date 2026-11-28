@@ -76,7 +76,7 @@ pub(crate) struct NewChatOffer {
 }
 
 /// The chat the user asked for on the last step. `character` and `persona` are slugs.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ChosenChat {
     pub(crate) character: String,
     pub(crate) persona: Option<String>,

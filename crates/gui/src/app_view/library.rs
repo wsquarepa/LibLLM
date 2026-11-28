@@ -115,11 +115,11 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_library(window, cx);
-        if let Some(library) = self.library.clone() {
-            library.update(cx, |library, cx| {
+        match self.library.clone() {
+            Some(library) => library.update(cx, |library, cx| {
                 library.edit_preset_from_outside(start, window, cx);
-            });
+            }),
+            None => self.open_library_editing(Some(start), window, cx),
         }
     }
 
@@ -139,6 +139,16 @@ impl AppView {
     }
 
     pub(super) fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_library_editing(None, window, cx);
+    }
+
+    /// Opens the Library, and the editor on `edit` once the sampling presets are listed.
+    fn open_library_editing(
+        &mut self,
+        edit: Option<EditorStart>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.library.is_some() {
             return;
         }
@@ -205,7 +215,7 @@ impl AppView {
                 })
         });
         window.focus(&library.read(cx).filter_focus(cx), cx);
-        self.show_library_presets(&library, cx);
+        self.show_library_presets(&library, edit, window, cx);
         let loading = library.downgrade();
         self.library = Some(library);
         cx.spawn(async move |_, cx| {

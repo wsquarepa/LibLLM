@@ -1,10 +1,14 @@
 //! Opening the new-chat wizard, and the database work behind what it offers and creates.
 
-use adamantine_app::characters;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use adamantine_app::characters::{self, PersonaEntry};
 use adamantine_app::data_dir::Database;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self, NewChat, SessionStoreError};
-use gpui::{Context, Entity, Window, prelude::*, px};
+use adamantine_core::config::Config;
+use gpui::{Context, Entity, Image, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
 
@@ -19,6 +23,48 @@ fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
         personas: characters::list_personas(db)?,
         presets: sampling_presets::list(db)?,
     })
+}
+
+/// A stored persona picture: whose it is, its content key, and the bytes or why they cannot be
+/// read.
+struct PersonaPicture {
+    slug: String,
+    key: String,
+    png: Result<Option<Vec<u8>>, SessionStoreError>,
+}
+
+/// The pictures of the personas that have one. One whose key cannot be read is logged and left
+/// to its monogram.
+fn read_persona_pictures(db: &Database, personas: &[PersonaEntry]) -> Vec<PersonaPicture> {
+    personas
+        .iter()
+        .filter_map(|persona| {
+            let slug = persona.slug.clone();
+            let key = match characters::persona_picture_key(db, &slug) {
+                Ok(key) => key?,
+                Err(error) => {
+                    tracing::warn!(slug = %slug, error = %error, "app_view.role_picture");
+                    return None;
+                }
+            };
+            let png = characters::persona_picture_for_key(db, &slug, &key);
+            Some(PersonaPicture { slug, key, png })
+        })
+        .collect()
+}
+
+fn store_chat(
+    db: &mut Database,
+    saved: &Config,
+    chosen: &ChosenChat,
+) -> Result<String, SessionStoreError> {
+    let template = characters::context_preset(db, saved)?;
+    let chat = NewChat {
+        character: &chosen.character,
+        persona: chosen.persona.as_deref(),
+        sampling_preset: chosen.sampling_preset,
+    };
+    sessions_store::create_chat(db, &chat, &template)
 }
 
 impl AppView {
@@ -40,7 +86,9 @@ impl AppView {
         };
         let reading = tokio_bridge::spawn_blocking(cx, move || {
             let db = Database::open_for_reading(&path, key.as_ref())?;
-            read_offer(&db)
+            let offer = read_offer(&db)?;
+            let pictures = read_persona_pictures(&db, &offer.personas);
+            Ok::<_, SessionStoreError>((offer, pictures))
         });
 
         let wizard = cx.new(|cx| NewChatWizard::new(saved.default_persona, window, cx));
@@ -80,17 +128,17 @@ impl AppView {
         let loading = wizard.downgrade();
         self.new_chat = Some(wizard);
         cx.spawn_in(window, async move |this, cx| {
-            let offer = match reading.await {
+            let read = match reading.await {
                 Ok(read) => read.map_err(|error| error.to_string()),
                 Err(error) => Err(error.to_string()),
             };
-            if let Err(error) = &offer {
+            if let Err(error) = &read {
                 tracing::error!(error = %error, "app_view.new_chat_offer");
             }
             this.update_in(cx, |view, window, cx| {
-                let pictures = match &offer {
-                    Ok(offer) => view.role_pictures(&[], &offer.personas).personas,
-                    Err(_) => Default::default(),
+                let (offer, pictures) = match read {
+                    Ok((offer, pictures)) => (Ok(offer), view.cache_persona_pictures(pictures)),
+                    Err(error) => (Err(error), HashMap::new()),
                 };
                 loading
                     .update(cx, |wizard, cx| wizard.load(offer, pictures, window, cx))
@@ -101,13 +149,33 @@ impl AppView {
         .detach();
     }
 
+    /// Whether the wizard's chat is still being stored.
+    #[doc(hidden)]
+    pub fn new_chat_is_storing(&self) -> bool {
+        self.creating_chat
+    }
+
+    fn cache_persona_pictures(
+        &mut self,
+        pictures: Vec<PersonaPicture>,
+    ) -> HashMap<String, Arc<Image>> {
+        pictures
+            .into_iter()
+            .filter_map(|PersonaPicture { slug, key, png }| {
+                let picture = self.portraits.get_or_load(&key, || png)?;
+                Some((slug, picture))
+            })
+            .collect()
+    }
+
     fn forget_new_chat(&mut self) {
         self.new_chat = None;
         self._new_chat_subscription = None;
     }
 
-    /// Stores the chat the wizard asked for, then closes the wizard and opens it. A chat that
-    /// cannot be stored leaves the wizard open with the reason.
+    /// Stores the chat the wizard asked for off the foreground, then closes the wizard and opens
+    /// it. A chat that cannot be stored leaves the wizard open with the reason. A request made
+    /// while a chat is being stored is dropped, so a repeated key adds one chat.
     fn create_chosen_chat(
         &mut self,
         wizard: &Entity<NewChatWizard>,
@@ -115,35 +183,60 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.store_chat(chosen) {
-            Ok(id) => {
-                // Closing the dialog this way runs none of its close handlers.
-                self.forget_new_chat();
-                window.close_dialog(cx);
-                if let Some(sessions) = self.list_sessions(cx) {
-                    self.open_session(Some(id), sessions, cx);
-                }
-            }
-            Err(message) => {
-                tracing::error!(error = %message, "app_view.new_chat");
-                wizard.update(cx, |wizard, cx| wizard.fail(message, cx));
-            }
+        if self.creating_chat {
+            return;
         }
+        let saved = match adamantine_config::load() {
+            Ok(saved) => saved,
+            Err(error) => return fail_new_chat(wizard, error.to_string(), cx),
+        };
+        let Some((path, key)) = self.database_location() else {
+            return fail_new_chat(wizard, "The data directory is not open.".to_owned(), cx);
+        };
+        self.creating_chat = true;
+        let chosen = chosen.clone();
+        let storing = tokio_bridge::spawn_blocking(cx, move || -> Result<_, SessionStoreError> {
+            let mut db = Database::open_current(&path, key.as_ref())?;
+            store_chat(&mut db, &saved, &chosen)
+        });
+        let wizard = wizard.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let stored = match storing.await {
+                Ok(stored) => stored.map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            this.update_in(cx, |view, window, cx| {
+                view.creating_chat = false;
+                match stored {
+                    Ok(id) => view.open_new_chat_stored(&wizard, id, window, cx),
+                    Err(message) => fail_new_chat(&wizard, message, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
-    fn store_chat(&mut self, chosen: &ChosenChat) -> Result<String, String> {
-        let saved = adamantine_config::load().map_err(|error| error.to_string())?;
-        let db = self
-            .session
-            .database
-            .as_mut()
-            .ok_or("The data directory is not open.")?;
-        let template = characters::context_preset(db, &saved).map_err(|error| error.to_string())?;
-        let chat = NewChat {
-            character: &chosen.character,
-            persona: chosen.persona.as_deref(),
-            sampling_preset: chosen.sampling_preset,
-        };
-        sessions_store::create_chat(db, &chat, &template).map_err(|error| error.to_string())
+    fn open_new_chat_stored(
+        &mut self,
+        wizard: &Entity<NewChatWizard>,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The wizard may have been cancelled while its chat was being stored.
+        if self.new_chat.as_ref() == Some(wizard) {
+            // Closing the dialog this way runs none of its close handlers.
+            self.forget_new_chat();
+            window.close_dialog(cx);
+        }
+        if let Some(sessions) = self.list_sessions(cx) {
+            self.open_session(Some(id), sessions, cx);
+        }
     }
+}
+
+fn fail_new_chat(wizard: &Entity<NewChatWizard>, message: String, cx: &mut Context<AppView>) {
+    tracing::error!(error = %message, "app_view.new_chat");
+    wizard.update(cx, |wizard, cx| wizard.fail(message, cx));
 }

@@ -1,4 +1,3 @@
-use adamantine_app::presets::PresetLibrary;
 use adamantine_app::probes::{self, ConnectionReport};
 use adamantine_app::settings::{self, SettingChange};
 use adamantine_core::config::{Config, ThemeMode};
@@ -124,15 +123,14 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(db) = self.database() else {
+        let Some(library) = &self.session.presets else {
             return;
         };
-        let library = PresetLibrary::load(db);
         modal.update(cx, |modal, cx| match library {
-            Ok(library) => modal.show_presets(&library, &self.chat_config, window, cx),
+            Ok(library) => modal.show_presets(library, &self.chat_config, window, cx),
             Err(error) => {
                 tracing::error!(error = %error, "app_view.settings_presets");
-                modal.fail(error.to_string(), cx);
+                modal.fail(error.clone(), cx);
             }
         });
     }

@@ -9,7 +9,7 @@ use gpui::{App, AppContext as _, Context, Entity, Global, Window};
 use tokio::sync::mpsc;
 
 use super::remembered_device::{NO_STORE, Remembering, credential_store, remember_if_asked};
-use super::{AppView, Screen, feedback};
+use super::{AppView, Screen, StoredLibrary, feedback, read_library};
 use crate::launch::{self, Failure, Opened, Startup};
 use crate::screens::{
     ErrorScreen, FirstRunScreen, ScreenEvent, UnlockScreen, WRONG_PASSKEY_MESSAGE,
@@ -31,6 +31,7 @@ pub fn set_askpass_program(cx: &mut App, program: Option<PathBuf>) {
 /// remembering them.
 struct Unlocked {
     opened: MainDatabase,
+    presets: StoredLibrary,
     keys: KeySet,
     remembering: Remembering,
 }
@@ -125,7 +126,11 @@ impl AppView {
                 }
             }
             DataDirState::Plaintext => match data_dir::open_plaintext(&path) {
-                Ok(opened) => self.show_layout(opened, None, window, cx),
+                Ok(opened) => {
+                    // A plaintext directory is opened on the foreground, migrations and all.
+                    let presets = read_library(&opened.database);
+                    self.show_layout(opened, presets, None, window, cx);
+                }
                 Err(error) => self.show_failure(Failure::fatal(error.to_string()), window, cx),
             },
         }
@@ -152,6 +157,7 @@ impl AppView {
     fn show_layout(
         &mut self,
         opened: MainDatabase,
+        presets: StoredLibrary,
         keys: Option<KeySet>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -162,6 +168,7 @@ impl AppView {
         } = opened;
         self.rejected_presets.extend(rejected_presets);
         self.session.database = Some(database);
+        self.session.presets = Some(presets);
         self.session.keys = keys;
         self.settings.allow_writes();
         self.settings.flush();
@@ -212,6 +219,7 @@ impl AppView {
             data_dir::unlock(&path, passkey).map(|(opened, keys)| {
                 let remembering = remember_if_asked(store.as_deref(), &path, &keys);
                 Unlocked {
+                    presets: read_library(&opened.database),
                     opened,
                     keys,
                     remembering,
@@ -247,15 +255,21 @@ impl AppView {
     ) {
         screen.update(cx, |screen, cx| screen.begin_automatic_unlock(cx));
         let work = tokio_bridge::spawn_blocking(cx, move || {
-            passkey_sources::unlock_automatically(&path, &sources)
+            passkey_sources::unlock_automatically(&path, &sources).map(|outcome| {
+                outcome.map(|unlocked| {
+                    let presets = read_library(&unlocked.database.database);
+                    (unlocked, presets)
+                })
+            })
         });
         self.finish_unlock(
             screen,
             async move {
                 match work.await {
-                    Ok(Some(Ok(unlocked))) => (
+                    Ok(Some(Ok((unlocked, presets)))) => (
                         Ok(Unlocked {
                             opened: unlocked.database,
+                            presets,
                             keys: unlocked.keys,
                             remembering: Remembering::NotAsked,
                         }),
@@ -322,10 +336,11 @@ impl AppView {
     fn open_unlocked(&mut self, unlocked: Unlocked, window: &mut Window, cx: &mut Context<Self>) {
         let Unlocked {
             opened,
+            presets,
             keys,
             remembering,
         } = unlocked;
-        self.show_layout(opened, Some(keys), window, cx);
+        self.show_layout(opened, presets, Some(keys), window, cx);
         let remembered_problem = self.remembered_device_problem.take();
         match remembering {
             Remembering::NotAsked => {
@@ -381,6 +396,7 @@ impl AppView {
             data_dir::set_up_passkey(&path, passkey).map(|(opened, keys)| {
                 let remembering = remember_if_asked(store.as_deref(), &path, &keys);
                 Unlocked {
+                    presets: read_library(&opened.database),
                     opened,
                     keys,
                     remembering,
@@ -418,7 +434,10 @@ impl AppView {
         };
         screen.update(cx, |screen, cx| screen.begin_plaintext(cx));
         match data_dir::set_up_plaintext(&path) {
-            Ok(opened) => self.show_layout(opened, None, window, cx),
+            Ok(opened) => {
+                let presets = read_library(&opened.database);
+                self.show_layout(opened, presets, None, window, cx);
+            }
             Err(error) => screen.update(cx, |screen, cx| {
                 screen.fail(error.to_string(), window, cx);
             }),

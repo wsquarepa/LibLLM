@@ -226,6 +226,20 @@ struct Session {
     directory: Option<OpenedDataDir>,
     database: Option<Database>,
     keys: Option<KeySet>,
+    /// The instruct, context and reasoning presets of the database, set when it is.
+    presets: Option<StoredLibrary>,
+}
+
+/// The preset library, or why it could not be read. It is read once, as the database opens, so
+/// the foreground never queries it. That holds while nothing can edit these presets as the app
+/// runs: the app has no editor for them, and the writer lock keeps `admc` from writing. An editor
+/// for them has to read the library again off the foreground after each change.
+type StoredLibrary = Result<Arc<PresetLibrary>, String>;
+
+fn read_library(db: &Database) -> StoredLibrary {
+    PresetLibrary::load(db)
+        .map(Arc::new)
+        .map_err(|error| error.to_string())
 }
 
 /// The session the chat pane shows.
@@ -275,6 +289,14 @@ pub struct AppView {
     open: Option<OpenSession>,
     /// Whether a fork is being stored.
     forking: bool,
+    /// Whether the new-chat wizard's chat is being stored.
+    creating_chat: bool,
+    /// Whether a change to the sampling presets, or a question about one, is under way.
+    preset_work_running: bool,
+    /// The latest readings for the Sampling preset chip and the Library's presets. Replacing one
+    /// drops what it would still have shown.
+    sampling_chip_reading: Option<Task<()>>,
+    library_presets_reading: Option<Task<()>>,
     chat_config: Config,
     display: Arc<DisplaySettings>,
     sidebar: Entity<Sidebar>,
@@ -387,6 +409,10 @@ impl AppView {
             panes,
             open: None,
             forking: false,
+            creating_chat: false,
+            preset_work_running: false,
+            sampling_chip_reading: None,
+            library_presets_reading: None,
             sidebar,
             portraits: PortraitCache::default(),
             chat,
@@ -434,17 +460,17 @@ impl AppView {
     }
 
     /// Gives the chat pane its current connection settings. The chat resolves sampling when the
-    /// request starts, and takes the prompt presets read here.
+    /// request starts, and takes its prompt presets from the library read here.
     fn connect_chat(&mut self, cx: &mut Context<Self>) {
         let context = match (
             self.session.directory.as_ref(),
             self.client.clone(),
-            self.session.database.as_ref(),
+            self.session.presets.as_ref(),
         ) {
-            (Some(directory), Some(client), Some(db)) => PresetLibrary::load(db).map(|presets| {
+            (Some(directory), Some(client), Some(presets)) => presets.as_ref().map(|presets| {
                 Some(ChatContext::from_config(
                     &self.chat_config,
-                    &presets,
+                    presets,
                     client,
                     self.flags.sampling.clone(),
                     directory.database_path(),
@@ -461,17 +487,17 @@ impl AppView {
             Ok(context) => chat.connect(context, cx),
             Err(error) => {
                 tracing::error!(error = %error, "app_view.chat_presets");
-                chat.disconnect(error.to_string(), cx);
+                chat.disconnect(error.clone(), cx);
             }
         });
     }
 
     /// Rebuilds how the chat shows messages, with the reasoning preset of the open database.
     fn load_display(&mut self, cx: &mut Context<Self>) {
-        let Some(db) = self.session.database.as_ref() else {
+        let Some(library) = self.session.presets.clone() else {
             return;
         };
-        match PresetLibrary::load(db) {
+        match library {
             Ok(presets) => {
                 for choice in presets.unresolved_choices(&self.chat_config) {
                     tracing::warn!(
@@ -488,9 +514,8 @@ impl AppView {
             }
             Err(error) => {
                 tracing::error!(error = %error, "app_view.display_presets");
-                let message = error.to_string();
                 self.sidebar
-                    .update(cx, |sidebar, cx| sidebar.fail(message, cx));
+                    .update(cx, |sidebar, cx| sidebar.fail(error, cx));
             }
         }
     }

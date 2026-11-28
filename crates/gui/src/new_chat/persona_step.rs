@@ -178,6 +178,11 @@ impl NewChatWizard {
         &self.persona.pick
     }
 
+    /// The picture the persona's row shows. A persona without one draws a monogram.
+    pub fn persona_picture(&self, slug: &str) -> Option<&Arc<Image>> {
+        self.persona.pictures.get(slug)
+    }
+
     /// The accessible labels of the persona rows, in order.
     pub fn persona_labels(&self) -> Vec<String> {
         self.persona

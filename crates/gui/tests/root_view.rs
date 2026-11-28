@@ -115,6 +115,7 @@ use adamantine_gui::startup::{
     window_options,
 };
 use adamantine_protocol::client::ApiClient;
+use gpui::AppContext as _;
 use gpui::{
     Bounds, ClipboardItem, Entity, Focusable as _, Global, Modifiers, MouseButton, Pixels,
     ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, WindowHandle, point, px, size,
@@ -256,6 +257,10 @@ fn open_app_configured(
             set_credential_store(cx, store);
         }
     });
+    // Opening a session reads the Sampling preset chip's choices on the GUI's tokio runtime,
+    // and a read can finish before the test first waits for it. The test executor accepts that
+    // wake only if parking was already allowed.
+    cx.executor().allow_parking();
     let window = cx
         .update(|cx| open_main_window(cx, config, startup, update_check, environment))
         .expect("main window opens");
@@ -660,8 +665,8 @@ fn open_visual_app_with_config(
     startup: Startup,
 ) -> (Entity<AppView>, VisualTestContext) {
     let (window, view) = open_app_with(cx, config, startup);
-    let visual = VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    settle_stored_work(&mut visual);
     (view, visual)
 }
 
@@ -1227,7 +1232,7 @@ fn leak(text: String) -> &'static str {
 fn click(visual: &mut VisualTestContext, selector: &'static str) {
     let bounds = rendered(visual, selector).unwrap_or_else(|| panic!("{selector} is not rendered"));
     visual.simulate_click(bounds.center(), Modifiers::none());
-    visual.run_until_parked();
+    settle_stored_work(visual);
 }
 
 fn click_row(visual: &mut VisualTestContext, id: &str) {
@@ -5287,7 +5292,29 @@ fn composer_focused(view: &Entity<AppView>, visual: &mut VisualTestContext) -> b
 
 fn press(visual: &mut VisualTestContext, keystrokes: &str) {
     visual.simulate_keystrokes(keystrokes);
+    settle_stored_work(visual);
+}
+
+/// Waits for the sampling preset reads and writes, and for the wizard's new chat, that opening
+/// the app or an input started on the GUI's tokio runtime. Every other kind of work is left in flight.
+fn settle_stored_work(visual: &mut VisualTestContext) {
     visual.run_until_parked();
+    // A save asked for on the way out closes the window, so the windows are looked up each time.
+    let busy = |visual: &mut VisualTestContext| {
+        visual.windows().into_iter().any(|window| {
+            visual
+                .update_window(window, |_, window, cx| {
+                    let root = window.root::<Root>().flatten()?;
+                    let view = root.read(cx).view().clone().downcast::<AppView>().ok()?;
+                    let view = view.read(cx);
+                    Some(view.sampling_presets_busy() || view.new_chat_is_storing())
+                })
+                .is_ok_and(|busy| busy == Some(true))
+        })
+    };
+    if busy(visual) {
+        wait_until(visual, |visual| !busy(visual));
+    }
 }
 
 fn chevron_rendered(visual: &mut VisualTestContext, kind: ChipKind, open: bool) -> bool {
@@ -7456,7 +7483,7 @@ fn selected_suggestion(view: &Entity<AppView>, visual: &VisualTestContext) -> Op
 fn submit(visual: &mut VisualTestContext, text: &str) {
     paste_into_composer(visual, text);
     press_enter(visual);
-    visual.run_until_parked();
+    settle_stored_work(visual);
 }
 
 #[gpui::test]
@@ -7848,7 +7875,7 @@ fn activate_focused(visual: &mut VisualTestContext) {
             key_char: None,
         },
     });
-    visual.run_until_parked();
+    settle_stored_work(visual);
 }
 
 fn branch_controls_focused(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
@@ -10145,6 +10172,7 @@ fn open_library(
     wait_until(&mut visual, |visual| {
         library.read_with(visual, |library, _| library.is_loaded())
     });
+    settle_stored_work(&mut visual);
     (window, view, visual)
 }
 
@@ -10159,8 +10187,7 @@ fn selected_card(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<S
 }
 
 fn keys(visual: &mut VisualTestContext, keystrokes: &str) {
-    visual.simulate_keystrokes(keystrokes);
-    visual.run_until_parked();
+    press(visual, keystrokes);
 }
 
 fn type_text(visual: &mut VisualTestContext, text: &str) {
@@ -11683,6 +11710,23 @@ async fn the_new_and_duplicate_keys_work_from_the_filter(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn a_duplicate_asked_for_again_before_it_is_stored_makes_one_copy(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    click(&mut visual, preset_row(creative));
+
+    press(
+        &mut visual,
+        &format!("{DUPLICATE_ITEM_KEYS} {DUPLICATE_ITEM_KEYS}"),
+    );
+
+    assert_eq!(
+        preset_names(&view, &visual),
+        ["Creative", "Creative copy", "Default"]
+    );
+}
+
+#[gpui::test]
 async fn a_narrow_library_shows_a_presets_details_before_its_editor(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, creative) = open_preset_library(cx, NARROW_WINDOW);
@@ -12418,6 +12462,45 @@ async fn the_wizard_refuses_an_unreadable_card_and_says_why(cx: &mut TestAppCont
     assert_eq!(chosen_character(&view, &visual), None);
     let note = wizard_note(&view, &visual).expect("the reason is shown");
     assert!(note.starts_with("This card cannot be read:"), "{note}");
+}
+
+#[gpui::test]
+async fn the_wizard_shows_the_stored_pictures_of_its_personas(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, None);
+    let picture = include_bytes!("../../cli/tests/fixtures/ada-card.png");
+    adamantine_app::characters::set_persona_picture(&stored_database(), CHARLES_SLUG, picture)
+        .expect("the persona picture is stored");
+
+    open_wizard(&view, &mut visual);
+
+    for (slug, expected) in [(CHARLES_SLUG, true), (DANA_SLUG, false)] {
+        assert_eq!(
+            wizard_value(&view, &visual, |wizard| wizard
+                .persona_picture(slug)
+                .is_some()),
+            expected,
+            "{slug}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_create_asked_for_again_before_the_chat_is_stored_adds_one_chat(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, Some(CHARLES_SLUG));
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card_selector(ADA_SLUG)));
+    keys(&mut visual, primary_enter());
+    keys(&mut visual, primary_enter());
+
+    keys(
+        &mut visual,
+        &format!("{} {}", primary_enter(), primary_enter()),
+    );
+
+    assert!(!wizard_is_open(&view, &visual));
+    assert_eq!(stored_sessions().len(), 2);
 }
 
 #[gpui::test]

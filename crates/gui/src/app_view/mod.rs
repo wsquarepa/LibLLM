@@ -3,6 +3,7 @@
 
 mod closing;
 pub(crate) mod feedback;
+mod fork;
 mod library;
 mod new_chat;
 mod passkey_change;
@@ -268,6 +269,8 @@ pub struct AppView {
     focus_handle: FocusHandle,
     panes: Entity<ResizableState>,
     open: Option<OpenSession>,
+    /// Whether a fork is being stored.
+    forking: bool,
     chat_config: Config,
     display: Arc<DisplaySettings>,
     sidebar: Entity<Sidebar>,
@@ -344,6 +347,7 @@ impl AppView {
                 ChatViewEvent::SwitchBranch { node_id, direction } => {
                     view.switch_branch(node_id, direction, cx);
                 }
+                ChatViewEvent::Fork { node_id } => view.fork_session(node_id, window, cx),
                 ChatViewEvent::Command(command) => view.run_command(command, window, cx),
             },
         ));
@@ -376,6 +380,7 @@ impl AppView {
             focus_handle,
             panes,
             open: None,
+            forking: false,
             sidebar,
             portraits: PortraitCache::default(),
             chat,

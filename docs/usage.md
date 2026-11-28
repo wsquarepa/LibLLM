@@ -22,7 +22,7 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Activate a button, picker, toggle or message action | Enter / Space | Enter / Space |
 | Move the sidebar selection or focused-message cursor | Up / Down | Up / Down |
 | Move the focused message to the previous or next branch | Left / Right | Left / Right |
-| Retry (replies only), copy or edit the focused message | R / C / E | R / C / E |
+| Retry (replies only), copy, edit or fork the focused message | R / C / E / F | R / C / E / F |
 | Open the focused message's menu | Shift+F10 or Menu | Shift+F10 (Shift+Fn+F10 when required) |
 | Open the selected session | Enter / Space | Enter / Space |
 | Rename the focused session | F2 | F2 (Fn+F2 when required) |
@@ -48,11 +48,16 @@ inserts a newline there, and Shift+Enter takes Enter's part in slash-command sug
 inline message editor keeps the keys above.
 
 In messages, use Up/Down to focus a message, then Tab to reach its Reasoning toggle,
-previous/next branch, Retry, Copy, Edit and Raw controls. Disabled actions are skipped, and Enter
-and Space activate the focused control. The controls under a message are visible while the pointer
-is over it or the keyboard focus is in it. Right-click, Shift+F10 or the Menu key opens a menu with
-the same actions. A reply that is still streaming offers Copy, which takes what has arrived. The
+previous/next branch, Retry, Copy, Edit, Fork and Raw controls. Disabled actions are skipped, and
+Enter and Space activate the focused control. The controls under a message are visible while the
+pointer is over it or the keyboard focus is in it. Right-click, Shift+F10 or the Menu key opens a
+menu with the same actions. A reply that is still streaming offers Copy, which takes what has arrived. The
 message keys type as usual in the message editor and the raw text field.
+
+Fork creates a new session from the conversation up to and including that message, and opens it.
+The new session keeps the original's character, persona, presets and other chat settings, and is
+named after the original with "(fork)". The original stays as it is, except that forking while a
+reply streams stops that reply, as opening any other session does.
 
 A reply's reasoning is folded under a "Thought for Ns" label, which reads "Thought" while the reply
 streams, when no time was recorded and when the reply thought for less than a second. "Show

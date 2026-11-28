@@ -48,8 +48,8 @@ use adamantine_gui::chat_view::{
     MESSAGE_LIST_SELECTOR, MessageHeader, RETRY_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
     SEND_SELECTOR, STOP_SELECTOR, SUGGESTIONS_SELECTOR, TOKEN_ESTIMATE_SELECTOR,
     UNAVAILABLE_SELECTOR, author_selector, body_selector, branch_indicator_selector, copy_selector,
-    drawer_row_selector, edit_selector, header_portrait_selector, message_selector, next_selector,
-    previous_selector, raw_selector, raw_toggle_selector, reasoning_body_selector,
+    drawer_row_selector, edit_selector, fork_selector, header_portrait_selector, message_selector,
+    next_selector, previous_selector, raw_selector, raw_toggle_selector, reasoning_body_selector,
     reasoning_toggle_selector, retry_row_selector, shown_actions_selector, suggestion_selector,
     timestamp_selector,
 };
@@ -8447,7 +8447,7 @@ async fn message_actions_are_reachable_by_tab_and_enter(cx: &mut TestAppContext)
     assert!(!chat_value(&view, &visual, |chat, _| chat.is_editing()));
 
     focus_message(&mut visual, 1);
-    keys(&mut visual, "tab tab tab tab tab");
+    keys(&mut visual, "tab tab tab tab tab tab");
     activate_focused(&mut visual);
     assert_eq!(raw_text(&view, &visual, 1).as_deref(), Some(THINKING_REPLY));
 }
@@ -8513,6 +8513,127 @@ async fn a_focused_message_takes_the_branch_retry_copy_and_edit_keys(cx: &mut Te
     );
     assert_eq!(completion_prompts(&runtime, &server).len(), 2);
     assert_eq!(stored_messages(&id).len(), 3);
+}
+
+const FOUR_MESSAGES: [(Role, &str); 4] = [
+    (Role::User, "Question"),
+    (Role::Assistant, "Answer"),
+    (Role::User, "More"),
+    (Role::Assistant, "Even more"),
+];
+
+fn owned(messages: &[(Role, &str)]) -> Vec<(Role, String)> {
+    messages
+        .iter()
+        .map(|(role, text)| (*role, (*text).to_owned()))
+        .collect()
+}
+
+/// Waits until a session other than `original` is open and returns its id.
+fn wait_for_fork(view: &Entity<AppView>, visual: &mut VisualTestContext, original: &str) -> String {
+    wait_until(visual, |visual| {
+        open_id(view, visual).is_some_and(|open| open != original)
+    });
+    open_id(view, visual).expect("a session is open")
+}
+
+#[gpui::test]
+async fn f_on_a_focused_message_forks_the_session_up_to_it_and_opens_the_fork(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &FOUR_MESSAGES);
+
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "f");
+    let fork = wait_for_fork(&view, &mut visual, &id);
+
+    let name = format!("{CHAT_NAME} (fork)");
+    assert_eq!(chat_shows(&view, &visual), Some((name.clone(), 2)));
+    assert_eq!(listed_names(&view, &visual), [name, CHAT_NAME.to_owned()]);
+    assert_eq!(shown_messages(&view, &visual), owned(&FOUR_MESSAGES[..2]));
+    assert_eq!(stored_messages(&fork), owned(&FOUR_MESSAGES[..2]));
+    assert_eq!(stored_messages(&id), owned(&FOUR_MESSAGES));
+
+    forget_clipboard(&mut visual);
+    keys(&mut visual, "down c");
+    assert_eq!(
+        clipboard_text(&mut visual).as_deref(),
+        Some("Question"),
+        "the message list of the fork has the focus"
+    );
+}
+
+#[gpui::test]
+async fn forking_waits_for_the_database_off_the_ui_thread_and_adds_one_fork_at_a_time(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &FOUR_MESSAGES);
+    focus_message(&mut visual, 1);
+    let (release, holder) = hold_write_lock();
+
+    keys(&mut visual, "f f");
+    assert_eq!(
+        open_id(&view, &visual),
+        Some(id.clone()),
+        "the view answers while the fork waits for the write lock"
+    );
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    let fork = wait_for_fork(&view, &mut visual, &id);
+
+    assert_eq!(stored_sessions().len(), 2);
+
+    focus_message(&mut visual, 0);
+    keys(&mut visual, "f");
+    wait_for_fork(&view, &mut visual, &fork);
+    assert_eq!(
+        listed_names(&view, &visual)[0],
+        format!("{CHAT_NAME} (fork) (fork)")
+    );
+}
+
+#[gpui::test]
+async fn a_messages_action_row_and_menu_both_fork_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &FOUR_MESSAGES);
+
+    hover(&mut visual, leak(message_selector(2)));
+    click(&mut visual, leak(fork_selector(2)));
+    let from_button = wait_for_fork(&view, &mut visual, &id);
+    assert_eq!(stored_messages(&from_button), owned(&FOUR_MESSAGES[..3]));
+
+    click_row(&mut visual, &id);
+    focus_message(&mut visual, 0);
+    keys(&mut visual, "shift-f10");
+    // A user message's entries are Copy, Edit, Fork and Raw.
+    choose_from_menu(&mut visual, 3);
+    let from_menu = wait_for_fork(&view, &mut visual, &id);
+    assert_eq!(stored_messages(&from_menu), owned(&FOUR_MESSAGES[..1]));
+}
+
+#[gpui::test]
+async fn a_fork_that_cannot_be_stored_is_reported_under_the_messages(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &FOUR_MESSAGES);
+    Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens")
+        .execute_batch(
+            "CREATE TRIGGER refuse_forks BEFORE INSERT ON sessions
+             BEGIN SELECT RAISE(ABORT, 'injected fork failure'); END;",
+        )
+        .expect("the trigger is created");
+
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "f");
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+
+    let error = chat_error(&view, &visual).expect("the failure is shown");
+    assert!(error.contains("injected fork failure"), "{error}");
+    assert_eq!(open_id(&view, &visual), Some(id));
+    assert_eq!(stored_sessions().len(), 1);
 }
 
 #[gpui::test]
@@ -8809,6 +8930,7 @@ async fn the_streaming_row_shows_its_action_on_hover_and_focus_and_keeps_the_foc
     for action in [
         retry_row_selector(1),
         edit_selector(1),
+        fork_selector(1),
         raw_toggle_selector(1),
     ] {
         assert_eq!(rendered(&mut visual, leak(action)), None);
@@ -8898,7 +9020,7 @@ async fn shift_f10_and_the_menu_key_open_the_focused_messages_menu_and_closing_i
         &[(Role::User, "Question"), (Role::Assistant, "Answer")],
     );
 
-    // A reply's entries are Retry, Copy, Edit and Raw.
+    // A reply's entries are Retry, Copy, Edit, Fork and Raw.
     for opener in ["shift-f10", "menu"] {
         focus_message(&mut visual, 1);
         forget_clipboard(&mut visual);
@@ -8920,7 +9042,7 @@ async fn shift_f10_and_the_menu_key_open_the_focused_messages_menu_and_closing_i
     }
 
     keys(&mut visual, "shift-f10");
-    choose_from_menu(&mut visual, 4);
+    choose_from_menu(&mut visual, 5);
     assert_eq!(
         chat_value(&view, &visual, |chat, cx| chat.raw_text(1, cx)).as_deref(),
         Some("Answer")
@@ -9004,7 +9126,7 @@ async fn the_menu_opens_where_it_was_asked_for(cx: &mut TestAppContext) {
     // right-clicked near its left edge.
     let next = rendered(&mut visual, leak(body_selector(27))).expect("the message is drawn");
     right_click_at(&mut visual, point(next.left() + px(4.), next.center().y));
-    // A user message's entries are Copy, Edit and Raw.
+    // A user message's entries are Copy, Edit, Fork and Raw.
     choose_from_menu(&mut visual, 1);
     assert_eq!(clipboard_text(&mut visual).as_deref(), Some("message 27"));
     keys(&mut visual, "e");

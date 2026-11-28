@@ -13,12 +13,13 @@ use gpui_component::menu::PopupMenuItem;
 use gpui_component::{Disableable as _, Selectable as _, Sizable as _, h_flex};
 
 use super::{
-    ChatMessage, ChatView, branch_indicator_selector, copy_selector, edit_selector, next_selector,
-    previous_selector, raw_toggle_selector, retry_row_selector, shown_actions_selector,
+    ChatMessage, ChatView, branch_indicator_selector, copy_selector, edit_selector, fork_selector,
+    next_selector, previous_selector, raw_toggle_selector, retry_row_selector,
+    shown_actions_selector,
 };
 use crate::keyboard::{
-    CopyMessage, EditMessage, MESSAGE_CONTEXT, NextBranch, OpenContextMenu, PreviousBranch,
-    ROW_MENU_CONTEXT, RetryMessage,
+    CopyMessage, EditMessage, ForkMessage, MESSAGE_CONTEXT, NextBranch, OpenContextMenu,
+    PreviousBranch, ROW_MENU_CONTEXT, RetryMessage,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +29,7 @@ pub(super) enum MessageAction {
     Retry,
     Copy,
     Edit,
+    Fork,
     Raw,
 }
 
@@ -40,6 +42,7 @@ impl MessageAction {
             Self::Retry => "Retry",
             Self::Copy => "Copy",
             Self::Edit => "Edit",
+            Self::Fork => "Fork",
             Self::Raw => "Raw",
         }
     }
@@ -60,6 +63,7 @@ impl MessageAction {
             Self::Retry => "chat-row-retry",
             Self::Copy => "chat-row-copy",
             Self::Edit => "chat-row-edit",
+            Self::Fork => "chat-row-fork",
             Self::Raw => "chat-row-raw",
         }
     }
@@ -71,6 +75,7 @@ impl MessageAction {
             Self::Retry => retry_row_selector(index),
             Self::Copy => copy_selector(index),
             Self::Edit => edit_selector(index),
+            Self::Fork => fork_selector(index),
             Self::Raw => raw_toggle_selector(index),
         }
     }
@@ -123,6 +128,7 @@ fn offered_actions(row: RowKind<'_>, idle: bool, connected: bool) -> Vec<Offered
     actions.push(offer(MessageAction::Copy, true));
     if stored {
         actions.push(offer(MessageAction::Edit, connected));
+        actions.push(offer(MessageAction::Fork, true));
         actions.push(offer(MessageAction::Raw, true));
     }
     actions
@@ -165,6 +171,7 @@ impl ChatView {
             MessageAction::Retry => self.retry_message(index, window, cx),
             MessageAction::Copy => self.copy_message(index, cx),
             MessageAction::Edit => self.open_editor(index, window, cx),
+            MessageAction::Fork => self.fork_message(index, cx),
             MessageAction::Raw => self.toggle_raw(index, window, cx),
         }
     }
@@ -348,6 +355,9 @@ impl ChatView {
         }))
         .on_action(cx.listener(move |view, _: &EditMessage, window, cx| {
             view.run_message_action(index, MessageAction::Edit, window, cx);
+        }))
+        .on_action(cx.listener(move |view, _: &ForkMessage, window, cx| {
+            view.run_message_action(index, MessageAction::Fork, window, cx);
         }))
     }
 }

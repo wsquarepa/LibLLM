@@ -94,6 +94,7 @@ actions!(
         RetryMessage,
         CopyMessage,
         EditMessage,
+        ForkMessage,
         OpenContextMenu
     ]
 );
@@ -118,6 +119,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("r", RetryMessage, Some(MESSAGE_CONTEXT)),
         KeyBinding::new("c", CopyMessage, Some(MESSAGE_CONTEXT)),
         KeyBinding::new("e", EditMessage, Some(MESSAGE_CONTEXT)),
+        KeyBinding::new("f", ForkMessage, Some(MESSAGE_CONTEXT)),
         KeyBinding::new("shift-f10", OpenContextMenu, Some(ROW_MENU_CONTEXT)),
         KeyBinding::new("menu", OpenContextMenu, Some(ROW_MENU_CONTEXT)),
         KeyBinding::new("up", PreviousItem, Some(SIDEBAR_CONTEXT)),

@@ -107,6 +107,10 @@ pub fn edit_selector(index: usize) -> String {
     format!("chat-message-{index}-edit")
 }
 
+pub fn fork_selector(index: usize) -> String {
+    format!("chat-message-{index}-fork")
+}
+
 pub fn copy_selector(index: usize) -> String {
     format!("chat-message-{index}-copy")
 }
@@ -267,6 +271,8 @@ pub enum ChatViewEvent {
         node_id: NodeId,
         direction: Direction,
     },
+    /// The user asked for a new session that holds the conversation up to this message.
+    Fork { node_id: NodeId },
 }
 
 /// The header over one message row.
@@ -1155,6 +1161,12 @@ impl ChatView {
         if let Some(node_id) = self.message_node(index) {
             self.editing = None;
             cx.emit(ChatViewEvent::SwitchBranch { node_id, direction });
+        }
+    }
+
+    fn fork_message(&self, index: usize, cx: &mut Context<Self>) {
+        if let Some(node_id) = self.message_node(index) {
+            cx.emit(ChatViewEvent::Fork { node_id });
         }
     }
 

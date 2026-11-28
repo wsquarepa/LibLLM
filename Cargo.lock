@@ -240,6 +240,7 @@ dependencies = [
  "blake3",
  "clap",
  "gpui-component",
+ "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
  "interprocess",

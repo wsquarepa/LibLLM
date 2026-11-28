@@ -19,6 +19,7 @@ adamantine-protocol.workspace = true
 blake3.workspace = true
 clap.workspace = true
 gpui-component.workspace = true
+gpui-kit-assets.workspace = true
 interprocess.workspace = true
 gpui-pre.workspace = true
 gpui-pre-platform.workspace = true

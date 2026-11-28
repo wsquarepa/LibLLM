@@ -6366,10 +6366,15 @@ async fn a_reply_that_thought_in_this_run_says_for_how_long(cx: &mut TestAppCont
     wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
     visual.run_until_parked();
 
-    assert_eq!(
-        reasoning_label(&view, &visual, 1).as_deref(),
-        Some("Thought for 1s")
-    );
+    // A loaded machine can pass the second mark before the reply finishes, so only a
+    // whole-second duration of at least one is required.
+    let label = reasoning_label(&view, &visual, 1).expect("the reply has reasoning");
+    let seconds: u64 = label
+        .strip_prefix("Thought for ")
+        .and_then(|rest| rest.strip_suffix('s'))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("unexpected reasoning label {label:?}"));
+    assert!(seconds >= 1, "thought for {seconds}s, expected at least 1s");
     assert_eq!(reasoning_label(&view, &visual, 0), None);
 }
 

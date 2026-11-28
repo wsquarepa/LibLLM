@@ -8,14 +8,20 @@ use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::preset::ContextPreset;
 use adamantine_core::session::{NodeId, Session, generate_session_id};
 use adamantine_storage::DbError;
-use adamantine_storage::db::Database;
+use adamantine_storage::db::{Database, LastMessage};
+use chrono::{DateTime, Local, TimeZone};
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::characters::{
     binding_for, character_picture_key, greeting, require_character, require_persona,
 };
-use crate::sessions::format_relative_age;
+use crate::display::DisplaySettings;
+use crate::prompt::RoleNames;
+
+/// The most of a preview that is kept, which is more than a row can show and spares it laying
+/// out a long unbroken reply.
+const PREVIEW_CHARS: usize = 200;
 
 #[derive(Debug, Error)]
 pub enum SessionStoreError {
@@ -65,21 +71,29 @@ pub struct SessionSummary {
     pub character_slug: Option<String>,
     /// A content key for the solo character's picture, if present.
     pub character_picture_key: Option<String>,
+    /// The first line of the last message as the chat shows it. `None` for a session with no
+    /// message, or one whose last message shows no text.
+    pub preview: Option<String>,
+    /// RFC 3339 timestamp of the last message, if the session has one.
+    pub last_message_at: Option<String>,
     /// RFC 3339 timestamp of the last change to the session.
     pub last_activity: String,
 }
 
 impl SessionSummary {
-    /// The last activity as an age such as `2h`, or `?` when the stored timestamp cannot be read.
+    /// How long ago the last message was sent, or the session last changed where it has no
+    /// message: `now`, `5m`, `2h` or `3d`, and `?` when the stored timestamp cannot be read.
     pub fn age_label(&self) -> String {
-        self.age_label_at(time::OffsetDateTime::now_utc())
+        self.age_label_at(&Local::now())
     }
 
-    fn age_label_at(&self, now: time::OffsetDateTime) -> String {
-        format_relative_age(&self.last_activity, now).unwrap_or_else(|| {
+    fn age_label_at<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> String {
+        let since = self.last_message_at.as_ref().unwrap_or(&self.last_activity);
+        relative_age(since, now).unwrap_or_else(|error| {
             tracing::warn!(
                 session_id = %self.id,
-                last_activity = %self.last_activity,
+                timestamp = %since,
+                error = %error,
                 "sessions_store.unparseable_timestamp"
             );
             "?".to_owned()
@@ -87,9 +101,67 @@ impl SessionSummary {
     }
 }
 
-/// Every stored session, most recently active first.
-pub fn list_sessions(db: &Database) -> Result<Vec<SessionSummary>, SessionStoreError> {
+/// The age at `now` of the RFC 3339 `timestamp`, in its largest whole unit: `now` under a minute
+/// (and for a time still to come), then `5m`, `2h`, and from a full day on the number of dates
+/// between the two in the time zone of `now`, as `3d`.
+fn relative_age<Tz: TimeZone>(
+    timestamp: &str,
+    now: &DateTime<Tz>,
+) -> Result<String, chrono::ParseError> {
+    let sent = DateTime::parse_from_rfc3339(timestamp)?.with_timezone(&now.timezone());
+    let elapsed = now.clone().signed_duration_since(&sent);
+    Ok(if elapsed.num_days() > 0 {
+        let dates = now.date_naive().signed_duration_since(sent.date_naive());
+        // A date lasts 25 hours when the clocks fall back, so a full day can pass within one.
+        format!("{}d", dates.num_days().max(1))
+    } else if elapsed.num_hours() > 0 {
+        format!("{}h", elapsed.num_hours())
+    } else if elapsed.num_minutes() > 0 {
+        format!("{}m", elapsed.num_minutes())
+    } else {
+        "now".to_owned()
+    })
+}
+
+/// The first line of `text` with anything on it, trimmed and cut at [`PREVIEW_CHARS`].
+fn preview_line(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(line.chars().take(PREVIEW_CHARS).collect())
+}
+
+/// Who fills a session's macros, as its character and persona slugs.
+type RoleSlugs = (Option<String>, Option<String>);
+
+/// The names that fill `{{char}}` and `{{user}}` in the messages of a session with these slugs.
+/// Ones that cannot be read leave the macros as stored, as the chat does.
+fn role_names(db: &Database, (character, persona): &RoleSlugs) -> Option<RoleNames> {
+    let session = Session {
+        character: character.clone(),
+        persona: persona.clone(),
+        ..Session::default()
+    };
+    RoleNames::of(&session, Some(db)).unwrap_or_else(|error| {
+        tracing::warn!(character, persona, error = %error, "sessions_store.names_unreadable");
+        None
+    })
+}
+
+fn preview_of(
+    message: &LastMessage,
+    names: Option<&RoleNames>,
+    display: &DisplaySettings,
+) -> Option<String> {
+    preview_line(&display.shown(message.role, &message.content, names).text)
+}
+
+/// Every stored session, most recently active first, each with the first line of its last
+/// message as `display` shows it.
+pub fn list_sessions(
+    db: &Database,
+    display: &DisplaySettings,
+) -> Result<Vec<SessionSummary>, SessionStoreError> {
     let mut portraits = HashMap::new();
+    let mut names: HashMap<RoleSlugs, Option<RoleNames>> = HashMap::new();
     Ok(db
         .list_sessions()?
         .into_iter()
@@ -104,12 +176,21 @@ pub fn list_sessions(db: &Database) -> Result<Vec<SessionSummary>, SessionStoreE
                         .clone()
                 })
                 .unzip();
+            let preview = entry.last_message.as_ref().and_then(|message| {
+                let roles = (entry.character.clone(), entry.persona.clone());
+                let filled = names
+                    .entry(roles)
+                    .or_insert_with_key(|roles| role_names(db, roles));
+                preview_of(message, filled.as_ref(), display)
+            });
             SessionSummary {
                 id: entry.id,
                 name: entry.display_name,
                 character,
                 character_slug: entry.character,
                 character_picture_key: picture_key.flatten(),
+                preview,
+                last_message_at: entry.last_message.map(|message| message.timestamp),
                 last_activity: entry.updated_at,
             }
         })
@@ -263,10 +344,12 @@ pub fn open_session(db: &Database, id: &str) -> Result<Session, SessionStoreErro
 
 #[cfg(test)]
 mod tests {
-    use adamantine_core::preset::builtin_context_presets;
+    use adamantine_core::preset::{
+        DEEPSEEK_REASONING_PRESET_ID, builtin_context_presets, builtin_reasoning_presets,
+    };
     use adamantine_core::sampling::SamplingParams;
-    use adamantine_core::session::Role;
-    use time::macros::datetime;
+    use adamantine_core::session::{Message, Role};
+    use chrono::{FixedOffset, MappedLocalTime, NaiveDate, NaiveDateTime};
     use uuid::Uuid;
 
     use super::*;
@@ -281,8 +364,15 @@ mod tests {
             character: None,
             character_slug: None,
             character_picture_key: None,
+            preview: None,
+            last_message_at: None,
             last_activity: last_activity.to_owned(),
         }
+    }
+
+    /// Display settings with no rules and no reasoning preset.
+    fn plain() -> DisplaySettings {
+        DisplaySettings::new(&[], None)
     }
 
     fn template() -> ContextPreset {
@@ -331,7 +421,7 @@ mod tests {
                 .expect("a system prompt is stored")
                 .contains("A mathematician.")
         );
-        let listed = list_sessions(&db).expect("listing works");
+        let listed = list_sessions(&db, &plain()).expect("listing works");
         assert_eq!(listed[0].name, "Ada Lovelace");
         assert_eq!(listed[0].character.as_deref(), Some("Ada Lovelace"));
     }
@@ -373,7 +463,7 @@ mod tests {
         assert_eq!(stored.tree.node_count(), 0);
         assert_eq!(stored.character, None);
         assert_eq!(
-            list_sessions(&db).expect("listing works")[0].name,
+            list_sessions(&db, &plain()).expect("listing works")[0].name,
             "Assistant"
         );
     }
@@ -393,7 +483,11 @@ mod tests {
             SessionStoreError::CharacterNotFound { .. }
         ));
         assert!(matches!(persona, SessionStoreError::PersonaNotFound { .. }));
-        assert!(list_sessions(&db).expect("listing works").is_empty());
+        assert!(
+            list_sessions(&db, &plain())
+                .expect("listing works")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -421,7 +515,10 @@ mod tests {
                 .id,
             preset
         );
-        assert_eq!(list_sessions(&db).expect("listing works")[0].name, "Ada");
+        assert_eq!(
+            list_sessions(&db, &plain()).expect("listing works")[0].name,
+            "Ada"
+        );
     }
 
     #[test]
@@ -443,18 +540,175 @@ mod tests {
             ),
             "{error:?}"
         );
-        assert!(list_sessions(&db).expect("listing works").is_empty());
+        assert!(
+            list_sessions(&db, &plain())
+                .expect("listing works")
+                .is_empty()
+        );
+    }
+
+    fn two_hours_east(timestamp: &str) -> DateTime<FixedOffset> {
+        DateTime::parse_from_rfc3339(timestamp)
+            .expect("the time reads")
+            .with_timezone(&FixedOffset::east_opt(2 * 60 * 60).expect("a real offset"))
     }
 
     #[test]
-    fn age_label_is_relative_to_now() {
-        let now = datetime!(2026-04-22 12:00:00 UTC);
-        assert_eq!(summary("2026-04-22T09:30:00Z").age_label_at(now), "2h");
+    fn a_relative_age_counts_in_its_largest_whole_unit() {
+        let now = two_hours_east("2026-03-04T12:00:00Z");
+
+        for (sent, age) in [
+            ("2026-03-04T12:00:00Z", "now"),
+            ("2026-03-04T11:59:01Z", "now"),
+            ("2026-03-04T11:59:00Z", "1m"),
+            ("2026-03-04T11:00:01Z", "59m"),
+            ("2026-03-04T11:00:00Z", "1h"),
+            ("2026-03-03T12:00:01Z", "23h"),
+            ("2026-03-03T12:00:00Z", "1d"),
+            ("2026-02-02T12:00:00Z", "30d"),
+            ("2026-03-04T12:05:00Z", "now"),
+        ] {
+            assert_eq!(
+                relative_age(sent, &now).expect("the time reads"),
+                age,
+                "{sent}"
+            );
+        }
+    }
+
+    #[test]
+    fn days_of_age_are_counted_between_local_dates() {
+        // 00:30 on the 4th, locally. The message was sent late on the 2nd, 26 hours before,
+        // which is one date back in UTC and two locally.
+        let now = two_hours_east("2026-03-03T22:30:00Z");
+
+        assert_eq!(
+            relative_age("2026-03-02T20:15:00Z", &now).expect("the time reads"),
+            "2d"
+        );
+    }
+
+    /// Two hours east of UTC until 01:00 UTC on 25 October 2026 and one hour east from then on,
+    /// so that the local day of the change lasts 25 hours.
+    #[derive(Clone, Copy)]
+    struct ClocksFallBack;
+
+    impl TimeZone for ClocksFallBack {
+        type Offset = FixedOffset;
+
+        fn from_offset(_: &FixedOffset) -> Self {
+            Self
+        }
+
+        fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> FixedOffset {
+            let change = DateTime::parse_from_rfc3339("2026-10-25T01:00:00Z")
+                .expect("the time reads")
+                .naive_utc();
+            let hours = if *utc < change { 2 } else { 1 };
+            FixedOffset::east_opt(hours * 60 * 60).expect("a real offset")
+        }
+
+        fn offset_from_utc_date(&self, _: &NaiveDate) -> FixedOffset {
+            unreachable!("an age is read from instants")
+        }
+
+        fn offset_from_local_date(&self, _: &NaiveDate) -> MappedLocalTime<FixedOffset> {
+            unreachable!("an age is read from instants")
+        }
+
+        fn offset_from_local_datetime(&self, _: &NaiveDateTime) -> MappedLocalTime<FixedOffset> {
+            unreachable!("an age is read from instants")
+        }
+    }
+
+    #[test]
+    fn a_full_day_old_is_one_day_even_within_a_date_that_lasts_longer() {
+        // 00:10 to 23:20 on the 25th, locally, which is 24 hours and 10 minutes.
+        let now = DateTime::parse_from_rfc3339("2026-10-25T22:20:00Z")
+            .expect("the time reads")
+            .with_timezone(&ClocksFallBack);
+
+        assert_eq!(
+            relative_age("2026-10-24T22:10:00Z", &now).expect("the time reads"),
+            "1d"
+        );
+    }
+
+    #[test]
+    fn a_row_is_as_old_as_its_last_message_and_without_one_as_its_last_activity() {
+        let now = two_hours_east("2026-04-22T12:00:00Z");
+        let mut row = summary("2026-04-22T09:30:00Z");
+        assert_eq!(row.age_label_at(&now), "2h");
+
+        row.last_message_at = Some("2026-04-20T12:00:00Z".to_owned());
+        assert_eq!(row.age_label_at(&now), "2d");
     }
 
     #[test]
     fn age_label_marks_an_unreadable_timestamp() {
-        let now = datetime!(2026-04-22 12:00:00 UTC);
-        assert_eq!(summary("garbage").age_label_at(now), "?");
+        let now = two_hours_east("2026-04-22T12:00:00Z");
+        assert_eq!(summary("garbage").age_label_at(&now), "?");
+    }
+
+    #[test]
+    fn a_session_is_listed_with_the_first_line_of_its_last_message_as_the_chat_shows_it() {
+        let (_dir, mut db) = database();
+        let slug = import_card(&db, "Ada", "", "");
+        let persona = import_persona(&db, "Charles", "A friend.");
+        let mut talked = Session {
+            character: Some(slug),
+            persona: Some(persona),
+            ..Session::default()
+        };
+        let asked = talked
+            .tree
+            .push(None, Message::new(Role::User, "Tell me".to_owned()));
+        let reply = Message::new(
+            Role::Assistant,
+            "<think>Who asks?</think>\n\n  Of course, {{user}}. I am {{char}}.  \nMore.".to_owned(),
+        );
+        let sent_at = reply.timestamp.clone();
+        talked.tree.push(Some(asked), reply);
+        db.insert_session("talked", &talked)
+            .expect("the session is stored");
+        let reasoning = builtin_reasoning_presets()
+            .into_iter()
+            .find(|seed| seed.id == DEEPSEEK_REASONING_PRESET_ID)
+            .map(|seed| seed.preset);
+
+        let listed =
+            list_sessions(&db, &DisplaySettings::new(&[], reasoning)).expect("listing works");
+
+        assert_eq!(
+            listed[0].preview.as_deref(),
+            Some("Of course, Charles. I am Ada.")
+        );
+        assert_eq!(listed[0].last_message_at.as_deref(), Some(sent_at.as_str()));
+    }
+
+    #[test]
+    fn a_session_with_nothing_to_show_has_no_preview() {
+        let (_dir, mut db) = database();
+        create_session(&mut db).expect("the session is stored");
+        let mut blank_reply = Session::default();
+        blank_reply
+            .tree
+            .push(None, Message::new(Role::User, " \n\t\n".to_owned()));
+        db.insert_session("spaces", &blank_reply)
+            .expect("the session is stored");
+
+        let listed = list_sessions(&db, &plain()).expect("listing works");
+
+        assert!(listed.iter().all(|row| row.preview.is_none()), "{listed:?}");
+    }
+
+    #[test]
+    fn a_preview_stops_at_its_character_limit() {
+        let long = "\u{e9}".repeat(PREVIEW_CHARS + 50);
+
+        assert_eq!(
+            preview_line(&long).map(|line| line.chars().count()),
+            Some(PREVIEW_CHARS)
+        );
     }
 }

@@ -138,7 +138,7 @@ pub fn new_chat_entry() -> SessionEntry {
 
 /// Formats an RFC 3339 timestamp as an age relative to `now`: `1d`, `2h`, `5m`, or `now`.
 /// Returns `None` when the timestamp cannot be parsed.
-pub(crate) fn format_relative_age(timestamp: &str, now: time::OffsetDateTime) -> Option<String> {
+fn format_relative_age(timestamp: &str, now: time::OffsetDateTime) -> Option<String> {
     let parsed =
         time::OffsetDateTime::parse(timestamp, &time::format_description::well_known::Rfc3339)
             .ok()?;

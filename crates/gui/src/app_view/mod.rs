@@ -629,7 +629,7 @@ impl AppView {
 
     fn list_sessions(&mut self, cx: &mut Context<Self>) -> Option<Vec<SessionSummary>> {
         let db = self.session.database.as_ref()?;
-        match sessions_store::list_sessions(db) {
+        match sessions_store::list_sessions(db, &self.display) {
             Ok(sessions) => Some(sessions),
             Err(error) => {
                 self.report_session_error("list", &error, cx);

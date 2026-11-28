@@ -28,8 +28,21 @@ pub struct SessionListEntry {
     pub display_name: String,
     /// Slug of the solo character; `None` for a session with no character or a group.
     pub character: Option<String>,
+    /// Slug of the session's persona, if it has one.
+    pub persona: Option<String>,
     pub message_count: usize,
     pub updated_at: String,
+    /// The message at the session's head, which ends the branch a chat shows. `None` for a
+    /// session with no message there.
+    pub last_message: Option<LastMessage>,
+}
+
+/// A session's last message as a listing carries it, with its content as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastMessage {
+    pub role: Role,
+    pub content: String,
+    pub timestamp: String,
 }
 
 const BLANK_SESSION_NAME: &str = "Assistant";
@@ -799,12 +812,16 @@ pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
 
 pub fn list_sessions(conn: &Connection) -> Result<Vec<SessionListEntry>> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.session.list", ; {
+        // Each session's last message comes with its whole content, so a listing reads as much
+        // as those messages hold. Cut the content here if listing ever measures slow.
         let mut stmt = conn
             .prepare(
                 "SELECT s.id, COALESCE(s.custom_name, s.display_name), s.updated_at,
-                        COUNT(m.id) AS message_count, s.character
+                        COUNT(m.id) AS message_count, s.character, s.persona,
+                        last.role, last.content, last.timestamp
                  FROM sessions s
                  LEFT JOIN messages m ON m.session_id = s.id
+                 LEFT JOIN messages last ON last.session_id = s.id AND last.id = s.head_id
                  GROUP BY s.id
                  ORDER BY s.updated_at DESC, s.rowid DESC",
             )
@@ -820,12 +837,16 @@ pub fn list_sessions(conn: &Connection) -> Result<Vec<SessionListEntry>> {
                 let updated_at: String = row.get(2)?;
                 let message_count: i64 = row.get(3)?;
                 let character: Option<String> = row.get(4)?;
+                let persona: Option<String> = row.get(5)?;
+                let last_message = read_last_message(&id, row.get(6)?, row.get(7)?, row.get(8)?);
                 Ok(SessionListEntry {
                     id,
                     display_name,
                     character,
+                    persona,
                     message_count: message_count as usize,
                     updated_at,
+                    last_message,
                 })
             })
             .map_err(|source| DbError::Query {
@@ -842,6 +863,29 @@ pub fn list_sessions(conn: &Connection) -> Result<Vec<SessionListEntry>> {
         tracing::debug!(session_count = entries.len(), "db.session.list");
         Ok(entries)
     })
+}
+
+/// The last message of the session `session_id` from its columns, which are all null when the
+/// session has none. A role that cannot be read is logged and the message left out, so that one
+/// damaged message does not take the whole listing with it.
+fn read_last_message(
+    session_id: &str,
+    role: Option<String>,
+    content: Option<String>,
+    timestamp: Option<String>,
+) -> Option<LastMessage> {
+    let (role, content, timestamp) = (role?, content?, timestamp?);
+    match role.parse() {
+        Ok(role) => Some(LastMessage {
+            role,
+            content,
+            timestamp,
+        }),
+        Err(_) => {
+            tracing::warn!(session_id, role, "db.session.list.invalid_role");
+            None
+        }
+    }
 }
 
 pub fn delete_session(conn: &Connection, id: &str) -> Result<()> {
@@ -1572,6 +1616,33 @@ mod tests {
         };
         assert_eq!(character_of("solo").as_deref(), Some("TestChar"));
         assert_eq!(character_of("blank"), None);
+    }
+
+    #[test]
+    fn list_sessions_reports_the_last_message_of_the_visible_branch_and_the_persona() {
+        let mut conn = setup_db();
+        let mut session = make_session_with_messages();
+        session.persona = Some("charles".to_owned());
+        insert_session(&mut conn, "talked", &session).unwrap();
+        insert_session(&mut conn, "blank", &blank_session()).unwrap();
+        // The newest message is not the last one once the session moves back off it.
+        update_head(&conn, "talked", Some(0)).unwrap();
+
+        let entries = list_sessions(&conn).unwrap();
+
+        let entry = |id: &str| entries.iter().find(|entry| entry.id == id).unwrap();
+        assert_eq!(
+            entry("talked").last_message,
+            Some(LastMessage {
+                role: Role::User,
+                content: "Hello".to_owned(),
+                timestamp: "2026-01-01T00:00:00Z".to_owned(),
+            })
+        );
+        assert_eq!(entry("talked").persona.as_deref(), Some("charles"));
+        assert_eq!(entry("talked").message_count, 2);
+        assert_eq!(entry("blank").last_message, None);
+        assert_eq!(entry("blank").persona, None);
     }
 
     #[test]

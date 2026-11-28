@@ -38,7 +38,7 @@ pub use migrations::{
     CURRENT_VERSION, MigrationInputs, PRESET_IMPORT_VERSION, SAMPLING_PRESET_VERSION,
 };
 pub use prompts::PromptListEntry;
-pub use sessions::{CharacterBinding, SessionListEntry};
+pub use sessions::{CharacterBinding, LastMessage, SessionListEntry};
 
 static CIPHER_LOG_SUPPRESSED: OnceLock<()> = OnceLock::new();
 

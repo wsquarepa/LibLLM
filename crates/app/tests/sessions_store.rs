@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use adamantine_app::display::DisplaySettings;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{
     SessionStoreError, create_session, delete_session, fork_session, list_sessions, open_session,
@@ -26,6 +27,11 @@ use adamantine_core::session::{Message, Role, Session};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use tempfile::TempDir;
+
+/// Display settings with no rules and no reasoning preset.
+fn plain() -> DisplaySettings {
+    DisplaySettings::new(&[], None)
+}
 
 fn database() -> (TempDir, Database) {
     let dir = tempfile::tempdir().unwrap();
@@ -62,7 +68,7 @@ fn a_created_session_is_blank_and_persisted() {
 
     let id = create_session(&mut db).unwrap();
 
-    let listed = list_sessions(&db).unwrap();
+    let listed = list_sessions(&db, &plain()).unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, id);
     assert_eq!(listed[0].character, None);
@@ -85,7 +91,7 @@ fn the_list_is_newest_first() {
     let (_dir, mut db) = database();
     let ids: Vec<String> = (0..3).map(|_| create_session(&mut db).unwrap()).collect();
 
-    let listed: Vec<String> = list_sessions(&db)
+    let listed: Vec<String> = list_sessions(&db, &plain())
         .unwrap()
         .into_iter()
         .map(|summary| summary.id)
@@ -102,7 +108,7 @@ fn the_list_names_the_character_by_its_card_name() {
     db.insert_session("with-card", &session_with(Some("alice"), &["hi"]))
         .unwrap();
 
-    let listed = list_sessions(&db).unwrap();
+    let listed = list_sessions(&db, &plain()).unwrap();
 
     assert_eq!(listed[0].character.as_deref(), Some("Alice the Brave"));
 }
@@ -113,7 +119,7 @@ fn the_list_falls_back_to_the_slug_when_the_card_is_gone() {
     db.insert_session("orphan", &session_with(Some("deleted-card"), &[]))
         .unwrap();
 
-    let listed = list_sessions(&db).unwrap();
+    let listed = list_sessions(&db, &plain()).unwrap();
 
     assert_eq!(listed[0].character.as_deref(), Some("deleted-card"));
 }
@@ -125,7 +131,10 @@ fn renaming_trims_and_persists() {
 
     rename_session(&db, &id, "  Dragon plans \n").unwrap();
 
-    assert_eq!(list_sessions(&db).unwrap()[0].name, "Dragon plans");
+    assert_eq!(
+        list_sessions(&db, &plain()).unwrap()[0].name,
+        "Dragon plans"
+    );
 }
 
 #[test]
@@ -137,21 +146,21 @@ fn a_rename_survives_the_session_being_saved_again() {
     let session = open_session(&db, &id).unwrap();
     db.save_session(&id, &session).unwrap();
 
-    assert_eq!(list_sessions(&db).unwrap()[0].name, "Kept");
+    assert_eq!(list_sessions(&db, &plain()).unwrap()[0].name, "Kept");
 }
 
 #[test]
 fn renaming_to_nothing_is_refused_and_changes_nothing() {
     let (_dir, mut db) = database();
     let id = create_session(&mut db).unwrap();
-    let before = list_sessions(&db).unwrap()[0].name.clone();
+    let before = list_sessions(&db, &plain()).unwrap()[0].name.clone();
 
     for blank in ["", "   ", "\t\n"] {
         let error = rename_session(&db, &id, blank).unwrap_err();
         assert!(matches!(error, SessionStoreError::EmptyName), "{error:?}");
     }
 
-    assert_eq!(list_sessions(&db).unwrap()[0].name, before);
+    assert_eq!(list_sessions(&db, &plain()).unwrap()[0].name, before);
 }
 
 #[test]
@@ -176,7 +185,7 @@ fn deleting_removes_the_session_and_its_messages() {
 
     delete_session(&db, "gone").unwrap();
 
-    let listed = list_sessions(&db).unwrap();
+    let listed = list_sessions(&db, &plain()).unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, kept);
     assert!(matches!(
@@ -234,7 +243,7 @@ fn operations_persist_across_reopening_the_database() {
 
     let db = Database::open(&path, None).unwrap();
 
-    let listed = list_sessions(&db).unwrap();
+    let listed = list_sessions(&db, &plain()).unwrap();
     assert_eq!(
         (listed[0].id.as_str(), listed[0].name.as_str()),
         (id.as_str(), "Kept")
@@ -390,7 +399,7 @@ fn a_fork_of_a_solo_chat_keeps_its_character() {
 
     let fork = fork_session(&mut db, "solo", 0).unwrap();
 
-    let listed = list_sessions(&db).unwrap();
+    let listed = list_sessions(&db, &plain()).unwrap();
     assert_eq!(listed[0].id, fork, "the fork is the most recently active");
     assert_eq!(listed[0].character.as_deref(), Some("Alice"));
     assert_eq!(
@@ -409,7 +418,7 @@ fn a_fork_is_named_after_the_original_and_keeps_that_name_when_saved() {
     db.save_session(&fork, &saved).unwrap();
     let fork_of_fork = fork_session(&mut db, &fork, 0).unwrap();
 
-    let names: HashMap<String, String> = list_sessions(&db)
+    let names: HashMap<String, String> = list_sessions(&db, &plain())
         .unwrap()
         .into_iter()
         .map(|summary| (summary.id, summary.name))
@@ -426,7 +435,7 @@ fn a_fork_of_a_session_the_user_never_named_is_named_after_its_listed_name() {
 
     let fork = fork_session(&mut db, "unnamed", 0).unwrap();
 
-    let listed = list_sessions(&db).unwrap();
+    let listed = list_sessions(&db, &plain()).unwrap();
     assert_eq!(
         (listed[0].id.as_str(), listed[0].name.as_str()),
         (fork.as_str(), "Assistant (fork)")
@@ -448,12 +457,12 @@ fn forking_leaves_the_original_unchanged() {
     let (_dir, mut db) = database();
     store_branched_session(&mut db);
     let before = whole_session(&db, "branched");
-    let listed_before = list_sessions(&db).unwrap();
+    let listed_before = list_sessions(&db, &plain()).unwrap();
 
     fork_session(&mut db, "branched", 2).unwrap();
 
     assert_eq!(whole_session(&db, "branched"), before);
-    let listed_after = list_sessions(&db).unwrap();
+    let listed_after = list_sessions(&db, &plain()).unwrap();
     assert_eq!(listed_after.len(), 2);
     assert!(listed_after.contains(&listed_before[0]));
 }
@@ -478,7 +487,7 @@ fn forking_from_something_that_is_not_stored_names_it_and_stores_nothing() {
         ),
         "{message:?}"
     );
-    assert_eq!(list_sessions(&db).unwrap().len(), 1);
+    assert_eq!(list_sessions(&db, &plain()).unwrap().len(), 1);
 }
 
 fn alpaca_id() -> uuid::Uuid {

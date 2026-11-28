@@ -344,6 +344,7 @@ pub(crate) mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::display::DisplaySettings;
     use crate::prompt::rendered_branch;
     use crate::sessions_store;
 
@@ -628,7 +629,8 @@ pub(crate) mod tests {
         assert!(prompt.contains("Ada Lovelace"), "{prompt}");
         assert!(prompt.contains("A mathematician."), "{prompt}");
         assert_eq!(stored.tree.node_count(), 1);
-        let listed = sessions_store::list_sessions(&db).expect("listing works");
+        let listed = sessions_store::list_sessions(&db, &DisplaySettings::new(&[], None))
+            .expect("listing works");
         assert_eq!(listed[0].name, "Ada Lovelace");
         assert_eq!(listed[0].character.as_deref(), Some("Ada Lovelace"));
     }

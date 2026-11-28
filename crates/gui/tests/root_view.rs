@@ -15,6 +15,7 @@ use std::time::Duration;
 use adamantine_app::data_dir::{
     DEV_CHANNEL, DataDirState, Database, set_up_passkey, set_up_plaintext,
 };
+use adamantine_app::display::DisplaySettings;
 use adamantine_app::presets::PresetKind;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::remembered_device::{
@@ -1177,7 +1178,7 @@ async fn an_abandoned_first_run_leaves_only_housekeeping_files_and_can_be_relaun
 fn stored_sessions() -> Vec<SessionSummary> {
     let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
         .expect("the database opens");
-    sessions_store::list_sessions(&db).expect("sessions list")
+    sessions_store::list_sessions(&db, &DisplaySettings::new(&[], None)).expect("sessions list")
 }
 
 /// A plaintext start-up whose database already holds one session per entry of `seeds`, oldest

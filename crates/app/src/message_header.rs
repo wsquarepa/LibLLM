@@ -121,7 +121,7 @@ impl MessageAuthors {
 /// logged and shown as stored.
 pub fn sent_label(timestamp: &str) -> String {
     sent_label_at(timestamp, &Local::now()).unwrap_or_else(|error| {
-        tracing::warn!(timestamp, error = %error, "message_header.unparseable_timestamp");
+        tracing::debug!(timestamp, error = %error, "message_header.unparseable_timestamp");
         timestamp.to_owned()
     })
 }

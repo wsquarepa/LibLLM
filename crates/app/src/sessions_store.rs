@@ -90,7 +90,7 @@ impl SessionSummary {
     fn age_label_at<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> String {
         let since = self.last_message_at.as_ref().unwrap_or(&self.last_activity);
         relative_age(since, now).unwrap_or_else(|error| {
-            tracing::warn!(
+            tracing::debug!(
                 session_id = %self.id,
                 timestamp = %since,
                 error = %error,

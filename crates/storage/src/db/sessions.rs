@@ -881,8 +881,8 @@ fn read_last_message(
             content,
             timestamp,
         }),
-        Err(_) => {
-            tracing::warn!(session_id, role, "db.session.list.invalid_role");
+        Err(error) => {
+            tracing::warn!(session_id, role, error = %error, "db.session.list.invalid_role");
             None
         }
     }

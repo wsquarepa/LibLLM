@@ -44,6 +44,7 @@ fn watch_quit_signals(cx: &App, window: WindowHandle<Root>) -> std::io::Result<(
             let routed = window.update(cx, |root, window, cx| {
                 let Ok(view) = root.view().clone().downcast::<app_view::AppView>() else {
                     tracing::error!(window = ?window.window_handle(), "launch.signal_app_view_missing");
+                    cx.quit();
                     return;
                 };
                 view.update(cx, |view, cx| view.quit_from_signal(window, cx));

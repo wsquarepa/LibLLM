@@ -9,6 +9,8 @@ pub mod chat_view;
 pub mod command_suggestions;
 pub mod composer_chips;
 pub mod confirm;
+mod detail_panel;
+mod dialog_controls;
 pub mod form;
 pub mod keyboard;
 pub mod launch;

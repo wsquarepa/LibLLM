@@ -13,9 +13,10 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::{
-    CARD_WIDTH, NewChatWizard, PICKER_GAP, PICKER_PADDING, detail_panel, filter_field,
-    new_chat_persona_selector, on_keyboard_focus, picker_grid_width, picker_note, section_label,
+    CARD_WIDTH, DETAIL_IDENTITY, NewChatWizard, PICKER_GAP, PICKER_PADDING, filter_field,
+    new_chat_persona_selector, on_keyboard_focus, picker_grid_width, picker_note, side_panel,
 };
+use crate::detail_panel::{self, section_label};
 use crate::keyboard::CARD_GRID_CONTEXT;
 use crate::library::{
     CardMove, CursorDown, CursorLeft, CursorRight, CursorUp, DetailText, GRID_CARD_GAP, GRID_RING,
@@ -436,7 +437,7 @@ impl NewChatWizard {
 
     fn persona_panel(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let Some(entry) = self.described_persona(cx) else {
-            return detail_panel::panel(
+            return side_panel(
                 "new-chat-persona-detail-scroll".into(),
                 vec![detail_panel::hint(NOTHING_AT_CURSOR, cx).into_any_element()],
                 cx,
@@ -453,8 +454,13 @@ impl NewChatWizard {
                 .into_any_element()
         });
         let mut contents = vec![
-            detail_panel::identity(entry.name, picture, default_mark.into_iter().collect())
-                .into_any_element(),
+            detail_panel::identity(
+                DETAIL_IDENTITY,
+                entry.name,
+                picture,
+                default_mark.into_iter().collect(),
+            )
+            .into_any_element(),
         ];
         contents.extend(entry.problem.map(|problem| {
             div()
@@ -472,7 +478,7 @@ impl NewChatWizard {
             detail_panel::body_text(self.persona.detail_text.about.as_ref(), missing, window, cx)
                 .into_any_element(),
         );
-        detail_panel::panel(
+        side_panel(
             format!(
                 "new-chat-persona-detail-scroll-{}",
                 entry.slug.unwrap_or_default()

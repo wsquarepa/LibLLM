@@ -1,5 +1,6 @@
 //! The Library: the modal that browses authored objects, with a rail of kinds, a filterable grid
-//! of portrait cards or list of rows, a detail panel, and editors that open in place.
+//! of portrait cards or list of rows, a detail panel for what the cursor is on, and editors that
+//! open in place.
 //!
 //! The view owns what it displays and reports what it needs as an event.
 //! [`AppView`](crate::app_view::AppView) opens it in a dialog, does the work and hands the result
@@ -10,20 +11,20 @@ mod editing;
 mod grid;
 mod preset_detail;
 mod preset_list;
+mod rail;
 mod sampling_editor;
+mod toolbar;
 
 use std::sync::Arc;
 
 use adamantine_app::characters::{LibraryEntries, LibraryEntry};
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Image, Pixels, Render,
-    Role, SharedString, Size, Subscription, Window, actions, div, prelude::*, px, size,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Image,
+    Pixels, Render, Role, SharedString, Size, Subscription, Window, actions, div, prelude::*, px,
+    size,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{
-    ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex, window_paddings,
-};
+use gpui_component::input::{InputEvent, InputState};
+use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex, window_paddings};
 use uuid::Uuid;
 
 pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, written};
@@ -31,8 +32,8 @@ use self::editing::OpenEditor;
 pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
 pub(crate) use self::editing::{EditorStart, Leave};
 pub(crate) use self::grid::{
-    CardFace, CardGrid, CardGridHost, CardMove, RING as GRID_RING, column_count,
-    matching_positions, moved, name_matches, render_card_grid,
+    CardGrid, CardGridHost, CardMove, RING as GRID_RING, column_count, matching_positions, moved,
+    name_matches, render_card_grid,
 };
 pub use self::preset_detail::{
     PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
@@ -44,12 +45,12 @@ pub use self::sampling_editor::{
     EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_RESET_SELECTOR,
     EDITOR_SAVE_SELECTOR, EDITOR_SELECTOR, SamplingEditor, parameter_selector, slider_selector,
 };
-use crate::keyboard::{
-    CursorDirection, LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT, LIBRARY_RAIL_CONTEXT, NextItem,
-    PreviousItem, cursor_index,
-};
+use crate::detail_panel;
+use crate::dialog_controls::close_button;
+use crate::keyboard::{LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT};
+use crate::portrait_card::CardState;
 use crate::settings_modal::Section;
-use crate::theme;
+use crate::theme::type_scale::HEADING_SIZE;
 
 pub const LIBRARY_SELECTOR: &str = "library";
 pub const CLOSE_SELECTOR: &str = "library-close";
@@ -60,9 +61,15 @@ pub const PICTURE_ERROR_SELECTOR: &str = "library-picture-error";
 pub const EMPTY_SELECTOR: &str = "library-empty";
 pub const FIRST_MESSAGE_SELECTOR: &str = "library-first-message";
 pub const NEW_SELECTOR: &str = "library-new";
+pub const IMPORT_SELECTOR: &str = "library-import";
+pub const EMPTY_NEW_SELECTOR: &str = "library-empty-new";
+pub const EMPTY_IMPORT_SELECTOR: &str = "library-empty-import";
+pub const CARD_EDIT_SELECTOR: &str = "library-card-edit";
+pub const CARD_DUPLICATE_SELECTOR: &str = "library-card-duplicate";
+pub const CARD_DELETE_SELECTOR: &str = "library-card-delete";
 
 /// The modal's preferred width; the dialog shrinks it to fit the window.
-pub(crate) const DIALOG_WIDTH: Pixels = px(1100.);
+pub(crate) const DIALOG_WIDTH: Pixels = px(1000.);
 const DIALOG_MAX_HEIGHT: Pixels = px(640.);
 /// The dialog surface's border, on each side.
 const DIALOG_BORDER: Pixels = px(1.);
@@ -72,8 +79,13 @@ const PADDING: Pixels = px(16.);
 const GAP: Pixels = px(12.);
 /// Between the cards of a grid, across and down.
 pub(crate) const GRID_CARD_GAP: Pixels = GAP;
-const RAIL_WIDTH: Pixels = px(132.);
-const DETAIL_WIDTH: Pixels = px(260.);
+const HEADER_PADDING_Y: Pixels = px(12.);
+const HEADER_GAP: Pixels = px(8.);
+const DETAIL_WIDTH: Pixels = px(300.);
+// The card's picture with its padding and border, so a card hugs the picture and widens by its
+// border when it is selected.
+const CARD_WIDTH_AT_REST: Pixels = px(90.);
+const CARD_WIDTH_SELECTED: Pixels = px(92.);
 
 actions!(
     library,
@@ -109,12 +121,6 @@ pub(crate) enum CardKind {
     Persona,
 }
 
-/// The rail's groups and their kinds, top to bottom.
-const RAIL: [(&str, &[Kind]); 2] = [
-    ("Chat content", &[Kind::Character, Kind::Persona]),
-    ("Generation", &[Kind::SamplingPreset]),
-];
-
 impl Kind {
     fn label(self) -> &'static str {
         match self {
@@ -132,6 +138,22 @@ impl Kind {
         }
     }
 
+    fn empty_label(self) -> &'static str {
+        match self {
+            Self::Character => "No characters",
+            Self::Persona => "No personas",
+            Self::SamplingPreset => "No sampling presets",
+        }
+    }
+
+    fn filter_label(self) -> &'static str {
+        match self {
+            Self::Character => "Filter characters",
+            Self::Persona => "Filter personas",
+            Self::SamplingPreset => "Filter sampling presets",
+        }
+    }
+
     fn cards(self) -> Option<CardKind> {
         match self {
             Self::Character => Some(CardKind::Character),
@@ -146,13 +168,6 @@ impl CardKind {
         match self {
             Self::Character => Kind::Character,
             Self::Persona => Kind::Persona,
-        }
-    }
-
-    fn empty_label(self) -> &'static str {
-        match self {
-            Self::Character => "No characters",
-            Self::Persona => "No personas",
         }
     }
 }
@@ -181,6 +196,11 @@ pub(crate) fn dialog_size(preferred: Size<Pixels>, window: &Window, cx: &App) ->
 /// Names a kind's rail entry so headless tests can find it.
 pub fn rail_selector(kind: Kind) -> String {
     format!("library-rail-{}", kind.key())
+}
+
+/// Names a kind's count in the rail so headless tests can find it.
+pub fn rail_count_selector(kind: Kind) -> String {
+    format!("library-rail-count-{}", kind.key())
 }
 
 fn chat_count_label(count: u32) -> String {
@@ -273,7 +293,8 @@ impl Focusable for Library {
 
 impl Library {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name"));
+        let kind = Kind::Character;
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(kind.filter_label()));
         let filter_subscription = cx.subscribe(&filter, |library, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 library.refilter(cx);
@@ -281,7 +302,7 @@ impl Library {
         });
         Self {
             entries: None,
-            kind: Kind::Character,
+            kind,
             filter,
             grid: CardGrid::new(cx),
             detail_text: DetailText::default(),
@@ -321,6 +342,21 @@ impl Library {
     /// The accessible labels of the cards the grid lists, in order.
     pub fn card_labels(&self) -> Vec<String> {
         self.grid.labels(self.listed_cards())
+    }
+
+    /// The filter field's name, which is also its placeholder.
+    pub fn filter_label(&self) -> &'static str {
+        self.kind.filter_label()
+    }
+
+    /// How many objects of `kind` are stored, once they have been read.
+    fn stored_count(&self, kind: Kind) -> Option<usize> {
+        let entries = || self.entries.as_ref()?.as_ref().ok();
+        match kind {
+            Kind::Character => Some(entries()?.characters.len()),
+            Kind::Persona => Some(entries()?.personas.len()),
+            Kind::SamplingPreset => self.presets.count(),
+        }
     }
 
     pub fn selected_slug(&self) -> Option<&str> {
@@ -416,6 +452,7 @@ impl Library {
         cx.notify();
     }
 
+    /// Lists what the filter keeps, with the cursor on the first of them.
     fn refilter(&mut self, cx: &mut Context<Self>) {
         if self.kind == Kind::SamplingPreset {
             let query = self.filter.read(cx).value().to_string();
@@ -425,6 +462,7 @@ impl Library {
         self.set_cursor(None, cx);
         let kept = matching_positions(self.listed_cards(), &self.filter.read(cx).value());
         self.grid.list(kept);
+        self.set_cursor((!self.grid.is_empty()).then_some(0), cx);
         cx.notify();
     }
 
@@ -436,25 +474,11 @@ impl Library {
         self.set_cursor(None, cx);
         self.presets.settle(cx);
         self.kind = kind;
-        self.filter
-            .update(cx, |filter, cx| filter.set_value("", window, cx));
+        self.filter.update(cx, |filter, cx| {
+            filter.set_value("", window, cx);
+            filter.set_placeholder(kind.filter_label(), window, cx);
+        });
         self.refilter(cx);
-    }
-
-    fn move_kind(
-        &mut self,
-        direction: CursorDirection,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let kinds: Vec<Kind> = RAIL
-            .iter()
-            .flat_map(|(_, kinds)| kinds.iter().copied())
-            .collect();
-        let current = kinds.iter().position(|kind| *kind == self.kind);
-        if let Some(index) = cursor_index(current, kinds.len(), direction) {
-            self.switch_kind(kinds[index], window, cx);
-        }
     }
 
     fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -485,31 +509,37 @@ impl Library {
         }
     }
 
-    fn header(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         h_flex()
-            .justify_between()
-            .child(div().text_lg().font_semibold().child("Library"))
-            .child(self.close_button(cx))
+            .flex_shrink_0()
+            .gap(HEADER_GAP)
+            .px(PADDING)
+            .py(HEADER_PADDING_Y)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .text_size(HEADING_SIZE)
+                    .font_semibold()
+                    .child("Library"),
+            )
+            .child(div().flex_1())
+            .child(self.close_button(cx.theme().muted_foreground, cx))
     }
 
-    fn close_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn close_button(&self, color: Hsla, cx: &Context<Self>) -> impl IntoElement + use<> {
         div().debug_selector(|| CLOSE_SELECTOR.to_owned()).child(
-            Button::new("library-close")
-                .small()
-                .ghost()
-                .icon(IconName::Close)
-                .accessibility_label("Close")
-                .on_click(cx.listener(|library, _, window, cx| {
-                    if library.editor.is_some() {
-                        library.request_leave(Leave::CloseLibrary, window, cx);
-                    } else {
-                        window.dispatch_action(Box::new(gpui_component::dialog::Cancel), cx);
-                    }
-                })),
+            close_button("library-close", color).on_click(cx.listener(|library, _, window, cx| {
+                if library.editor.is_some() {
+                    library.request_leave(Leave::CloseLibrary, window, cx);
+                } else {
+                    window.dispatch_action(Box::new(gpui_component::dialog::Cancel), cx);
+                }
+            })),
         )
     }
 
-    /// The rail, the filtered cards or rows, and the details of the selected one.
+    /// The rail, the filtered cards or rows, and the details of the one at the cursor.
     fn browser(
         &self,
         width: Pixels,
@@ -517,6 +547,8 @@ impl Library {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        // The dialog does not clip its children to its rounded corners.
+        let corner = cx.theme().radius_lg - DIALOG_BORDER;
         if narrow && self.detail_view {
             return div()
                 .id("library-detail-view")
@@ -525,122 +557,74 @@ impl Library {
                     library.close_detail_view(window, cx);
                 }))
                 .size_full()
-                .child(self.details(true, window, cx))
+                .child(
+                    self.details(true, window, cx)
+                        .w_full()
+                        .border_l_0()
+                        .rounded_bl(corner),
+                )
                 .into_any_element();
         }
-        let detail_width = if narrow { px(0.) } else { DETAIL_WIDTH + GAP };
+        let detail_width = if narrow { px(0.) } else { DETAIL_WIDTH };
         let items_width =
-            (width - (DIALOG_BORDER + PADDING) * 2. - RAIL_WIDTH - GAP - detail_width).max(px(0.));
-        let filter = div()
-            .flex_1()
-            .min_w_0()
-            .child(Input::new(&self.filter).aria_label("Filter by name"));
+            (width - DIALOG_BORDER * 2. - rail::WIDTH - PADDING * 2. - detail_width).max(px(0.));
         h_flex()
             .size_full()
             .items_start()
-            .gap(GAP)
-            .child(self.rail(cx))
+            .child(self.rail(corner, cx))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .p(PADDING)
                     .gap(GAP)
-                    .child(
-                        h_flex()
-                            .gap(GAP)
-                            .child(filter)
-                            .when(self.kind == Kind::SamplingPreset, |bar| {
-                                bar.child(self.new_button(cx))
-                            }),
-                    )
-                    .map(|column| match self.kind.cards() {
-                        Some(cards) => {
-                            column.child(render_card_grid(self, cards, items_width, narrow, cx))
-                        }
-                        None => column.child(self.preset_list(items_width, narrow, cx)),
-                    }),
+                    .child(self.toolbar(cx))
+                    .child(self.items(items_width, narrow, cx)),
             )
-            .when(!narrow, |body| {
-                body.child(
-                    div()
-                        .w(DETAIL_WIDTH)
-                        .h_full()
-                        .flex_shrink_0()
-                        .child(self.details(false, window, cx)),
-                )
+            .when(!narrow, |body| body.child(self.details(false, window, cx)))
+            .into_any_element()
+    }
+
+    /// The cards or rows of the kind, in a column `width` wide.
+    fn items(&self, width: Pixels, narrow: bool, cx: &Context<Self>) -> AnyElement {
+        if self.stored_count(self.kind) == Some(0) {
+            return self.empty_kind(cx).into_any_element();
+        }
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            // Lines the cards or rows up with the toolbar, outside the space their focus ring
+            // reserves.
+            .m(-GRID_RING)
+            .map(|items| match self.kind.cards() {
+                Some(cards) => items.child(render_card_grid(
+                    self,
+                    cards,
+                    width + GRID_RING * 2.,
+                    narrow,
+                    cx,
+                )),
+                None => items.child(self.preset_list(width, narrow, cx)),
             })
             .into_any_element()
     }
 
-    fn details(&self, own_view: bool, window: &Window, cx: &Context<Self>) -> AnyElement {
-        match self.kind.cards() {
-            Some(_) => self.detail(own_view, window, cx).into_any_element(),
-            None => self.preset_detail(own_view, cx).into_any_element(),
+    /// The detail panel, empty without anything at the cursor.
+    fn details(&self, own_view: bool, window: &Window, cx: &Context<Self>) -> Div {
+        let parts = match self.kind.cards() {
+            Some(_) => self.card_detail(own_view, window, cx),
+            None => self.preset_detail(own_view, cx),
+        };
+        let panel = detail_panel::column(DETAIL_WIDTH, cx)
+            .track_focus(&self.detail_focus)
+            .rounded_br(cx.theme().radius_lg - DIALOG_BORDER);
+        match parts {
+            Some(parts) => panel
+                .debug_selector(|| DETAIL_SELECTOR.to_owned())
+                .children(parts),
+            None => panel,
         }
-    }
-
-    fn new_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        div().debug_selector(|| NEW_SELECTOR.to_owned()).child(
-            Button::new(NEW_SELECTOR)
-                .outline()
-                .label("New")
-                .on_click(cx.listener(|library, _, window, cx| library.new_preset(window, cx))),
-        )
-    }
-
-    fn rail(&self, cx: &Context<Self>) -> impl IntoElement {
-        v_flex()
-            .id("library-rail")
-            .key_context(LIBRARY_RAIL_CONTEXT)
-            .track_focus(&self.rail_focus)
-            .role(Role::ListBox)
-            .aria_label("Library kinds")
-            .w(RAIL_WIDTH)
-            .h_full()
-            .flex_shrink_0()
-            .gap_1()
-            .map(|rail| theme::focus_ring(rail, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
-            .on_action(cx.listener(|library, _: &PreviousItem, window, cx| {
-                library.move_kind(CursorDirection::Previous, window, cx);
-            }))
-            .on_action(cx.listener(|library, _: &NextItem, window, cx| {
-                library.move_kind(CursorDirection::Next, window, cx);
-            }))
-            .children(RAIL.iter().map(|(group, kinds)| {
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .px_2()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(*group),
-                    )
-                    .children(kinds.iter().map(|kind| self.rail_entry(*kind, cx)))
-            }))
-    }
-
-    fn rail_entry(&self, kind: Kind, cx: &Context<Self>) -> impl IntoElement + use<> {
-        div()
-            .id(kind.key())
-            .debug_selector(move || rail_selector(kind))
-            .role(Role::ListBoxOption)
-            .aria_label(kind.label())
-            .aria_selected(kind == self.kind)
-            .px_2()
-            .py_1()
-            .rounded(cx.theme().radius)
-            .cursor_pointer()
-            .when(kind == self.kind, |row| row.bg(cx.theme().accent))
-            .hover(|row| row.bg(cx.theme().accent))
-            .child(kind.label())
-            .on_click(cx.listener(move |library, _, window, cx| {
-                library.switch_kind(kind, window, cx);
-                window.focus(&library.rail_focus, cx);
-            }))
     }
 }
 
@@ -666,6 +650,13 @@ impl CardGridHost for Library {
 
     fn card_element_selector(&self, kind: CardKind, slug: &str) -> String {
         card_selector(kind.kind(), slug)
+    }
+
+    fn card_width(&self, state: CardState) -> Pixels {
+        match state {
+            CardState::Rest => CARD_WIDTH_AT_REST,
+            CardState::Selected | CardState::Picked => CARD_WIDTH_SELECTED,
+        }
     }
 
     fn set_card_cursor(&mut self, cursor: Option<usize>, cx: &mut Context<Self>) {
@@ -706,10 +697,13 @@ impl Render for Library {
         self.close_orphaned_menu(window, cx);
 
         let content = match &self.editor {
-            Some(editor) => self.editor_view(editor, cx).into_any_element(),
+            Some(editor) => div()
+                .size_full()
+                .p(PADDING)
+                .child(self.editor_view(editor, cx))
+                .into_any_element(),
             None => v_flex()
                 .size_full()
-                .gap(GAP)
                 .child(self.header(cx))
                 .child(
                     div()
@@ -733,7 +727,6 @@ impl Render for Library {
             .map(|library| self.on_preset_keys(library, cx))
             .w_full()
             .h(height - DIALOG_BORDER * 2.)
-            .p(PADDING)
             .child(self.presets.row_menu.clone())
             .child(content)
     }

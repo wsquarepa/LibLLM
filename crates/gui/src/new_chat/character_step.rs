@@ -5,22 +5,23 @@ use std::sync::Arc;
 
 use adamantine_app::characters::LibraryEntry;
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _, Image, Pixels, Size,
-    Subscription, Window, div, prelude::*, size,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Image, Pixels,
+    Subscription, Window, div, prelude::*,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::{
-    CARD_WIDTH, NewChatWizard, PICKER_GAP, PICKER_PADDING, WIZARD_FIRST_MESSAGE_SELECTOR,
-    WizardEvent, detail_panel, filter_field, new_chat_card_selector, on_keyboard_focus,
-    picker_grid_width, picker_note, section_label,
+    CARD_WIDTH, DETAIL_IDENTITY, NewChatWizard, PICKER_GAP, PICKER_PADDING,
+    WIZARD_FIRST_MESSAGE_SELECTOR, WizardEvent, filter_field, new_chat_card_selector,
+    on_keyboard_focus, picker_grid_width, picker_note, side_panel,
 };
+use crate::detail_panel::{self, section_label};
 use crate::library::{
-    CardFace, CardGrid, CardGridHost, CardKind, DetailText, GRID_RING, NO_DESCRIPTION,
-    PictureRequest, matching_positions, render_card_grid,
+    CardGrid, CardGridHost, CardKind, DetailText, GRID_RING, NO_DESCRIPTION, PictureRequest,
+    matching_positions, render_card_grid,
 };
-use crate::portrait_card::{self, CardState, portrait_card};
+use crate::portrait_card::CardState;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
 const SEARCH_LABEL: &str = "Search characters";
@@ -163,7 +164,7 @@ impl NewChatWizard {
 
     fn side_panel(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let Some(entry) = self.cursor_card() else {
-            return detail_panel::panel(
+            return side_panel(
                 "new-chat-detail-scroll".into(),
                 vec![detail_panel::hint(NOTHING_AT_CURSOR, cx).into_any_element()],
                 cx,
@@ -172,7 +173,8 @@ impl NewChatWizard {
         let picture = self.picture(&entry.slug).cloned();
         let text = &self.character.detail_text;
         let mut contents = vec![
-            detail_panel::identity(&entry.name, picture.clone(), Vec::new()).into_any_element(),
+            detail_panel::identity(DETAIL_IDENTITY, &entry.name, picture.clone(), Vec::new())
+                .into_any_element(),
         ];
         contents.extend(self.card_problem(&entry.slug).map(|problem| {
             div()
@@ -196,7 +198,7 @@ impl NewChatWizard {
             );
         }
         // Without its own id every character would share one scroll position.
-        detail_panel::panel(
+        side_panel(
             format!("new-chat-detail-scroll-{}", entry.slug).into(),
             contents,
             cx,
@@ -228,19 +230,8 @@ impl CardGridHost for NewChatWizard {
         Some(self.chosen_character() == Some(slug))
     }
 
-    fn card_size(&self, _: Pixels) -> Size<Pixels> {
-        size(CARD_WIDTH, portrait_card::MAX_HEIGHT)
-    }
-
-    fn card_tile(&self, face: CardFace<'_>, cx: &App) -> Div {
-        let state = if self.chosen_character() == Some(face.entry.slug.as_str()) {
-            CardState::Picked
-        } else if face.at_cursor {
-            CardState::Selected
-        } else {
-            CardState::Rest
-        };
-        portrait_card(&face.entry.name, face.picture, face.width, state, cx)
+    fn card_width(&self, _: CardState) -> Pixels {
+        CARD_WIDTH
     }
 
     fn set_card_cursor(&mut self, cursor: Option<usize>, cx: &mut Context<Self>) {

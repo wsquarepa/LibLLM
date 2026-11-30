@@ -1,0 +1,175 @@
+//! The grey panel beside a dialog's cards or rows, which describes one object, and the pieces
+//! the Library and the new-chat wizard fill it with.
+
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, App, Div, Entity, Image, Pixels, SharedString, Window, div, prelude::*, px,
+};
+use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::text::TextViewState;
+use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+
+use crate::markdown::read_only_markdown;
+use crate::portrait::rounded_portrait;
+use crate::theme;
+use crate::theme::type_scale::{HEADING_SIZE, SECTION_LABEL_SIZE, SUPPORTING_SIZE};
+
+const PADDING: Pixels = px(16.);
+const GAP: Pixels = px(10.);
+const FOOTER_GAP: Pixels = px(8.);
+const SMALL_PICTURE_WIDTH: Pixels = px(24.);
+const SMALL_PICTURE_RADIUS: Pixels = px(5.);
+const MESSAGE_GAP: Pixels = px(8.);
+const DIVIDER_HEIGHT: Pixels = px(1.);
+
+/// How the picture and the lines beside it sit at the top of a panel.
+pub(crate) struct IdentityShape {
+    pub(crate) picture_width: Pixels,
+    pub(crate) picture_radius: Pixels,
+    /// Between the picture and the lines.
+    pub(crate) gap: Pixels,
+    /// Between one line and the next.
+    pub(crate) line_gap: Pixels,
+}
+
+/// The empty panel, `width` wide. It stacks what [`scrolled`] and [`footer`] return.
+pub(crate) fn column(width: Pixels, cx: &App) -> Div {
+    v_flex()
+        .w(width)
+        .h_full()
+        .flex_shrink_0()
+        .bg(cx.theme().muted)
+        .border_l_1()
+        .border_color(cx.theme().border)
+}
+
+/// `contents` in the room the panel has left, scrolling when they do not fit. `id` keeps one
+/// object's scroll position apart from another's.
+pub(crate) fn scrolled(id: SharedString, contents: Vec<AnyElement>) -> Div {
+    div().w_full().flex_1().min_h_0().child(
+        v_flex()
+            .p(PADDING)
+            .gap(GAP)
+            .children(contents)
+            .overflow_y_scrollbar()
+            .id(id),
+    )
+}
+
+/// The row of actions that stays at the bottom of the panel.
+pub(crate) fn footer() -> Div {
+    h_flex()
+        .flex_shrink_0()
+        .gap(FOOTER_GAP)
+        .px(PADDING)
+        .pt(GAP)
+        .pb(PADDING)
+}
+
+/// The panel's line when there is nothing to describe.
+pub(crate) fn hint(text: &'static str, cx: &App) -> Div {
+    div()
+        .text_size(SUPPORTING_SIZE)
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+}
+
+/// A label heading a section. `text` is written as it is shown, in capitals.
+pub(crate) fn section_label(text: &'static str, cx: &App) -> Div {
+    div()
+        .text_size(SECTION_LABEL_SIZE)
+        .font_semibold()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+}
+
+/// The name that heads a panel.
+pub(crate) fn heading(name: &str) -> Div {
+    div()
+        .text_size(HEADING_SIZE)
+        .font_semibold()
+        .child(name.to_owned())
+}
+
+/// The object's picture and name, with any `remarks` under the name.
+pub(crate) fn identity(
+    shape: IdentityShape,
+    name: &str,
+    picture: Option<Arc<Image>>,
+    remarks: Vec<AnyElement>,
+) -> Div {
+    h_flex()
+        .flex_shrink_0()
+        .gap(shape.gap)
+        .child(rounded_portrait(
+            name,
+            picture,
+            shape.picture_width,
+            shape.picture_radius,
+        ))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(shape.line_gap)
+                .child(heading(name))
+                .children(remarks),
+        )
+}
+
+/// The markdown in `text`, or `missing` without any.
+pub(crate) fn body_text(
+    text: Option<&Entity<TextViewState>>,
+    missing: &'static str,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    match text {
+        Some(text) => markdown_text(text, window, cx),
+        None => div().text_size(SUPPORTING_SIZE).child(missing),
+    }
+}
+
+pub(crate) fn markdown_text(text: &Entity<TextViewState>, window: &Window, cx: &App) -> Div {
+    div().w_full().text_size(SUPPORTING_SIZE).child(
+        // Lines the text up with the labels, outside the space its focus ring reserves.
+        div()
+            .m(-theme::FOCUS_RING_WIDTH)
+            .child(read_only_markdown(text, window, cx)),
+    )
+}
+
+pub(crate) fn divider(cx: &App) -> Div {
+    div()
+        .flex_shrink_0()
+        .h(DIVIDER_HEIGHT)
+        .w_full()
+        .bg(cx.theme().border)
+}
+
+/// A first message beside the small picture of who says it.
+pub(crate) fn first_message(
+    name: &str,
+    picture: Option<Arc<Image>>,
+    message: &Entity<TextViewState>,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    h_flex()
+        .items_start()
+        .gap(MESSAGE_GAP)
+        .child(rounded_portrait(
+            name,
+            picture,
+            SMALL_PICTURE_WIDTH,
+            SMALL_PICTURE_RADIUS,
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(cx.theme().muted_foreground)
+                .child(markdown_text(message, window, cx)),
+        )
+}

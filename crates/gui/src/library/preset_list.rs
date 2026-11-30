@@ -27,7 +27,6 @@ use crate::theme;
 
 pub const PRESET_RENAME_ERROR_SELECTOR: &str = "library-preset-rename-error";
 pub(super) const DEFAULT_PRESET_KEPT: &str = "The Default preset cannot be deleted";
-const NO_PRESETS: &str = "No sampling presets";
 
 const ROW_HEIGHT: Pixels = px(52.);
 /// A row being renamed makes room for why the new name was refused.
@@ -46,7 +45,8 @@ struct Renaming {
 }
 
 pub(super) struct PresetList {
-    listed: Result<Vec<SamplingPreset>, String>,
+    /// `None` until the stored presets have been read.
+    listed: Option<Result<Vec<SamplingPreset>, String>>,
     /// Positions in the listed presets of those the filter keeps.
     filtered: Vec<usize>,
     /// The selected row's position in `filtered`.
@@ -65,7 +65,7 @@ pub(super) struct PresetList {
 impl PresetList {
     pub(super) fn new(cx: &mut App) -> Self {
         Self {
-            listed: Ok(Vec::new()),
+            listed: None,
             filtered: Vec::new(),
             cursor: None,
             query: String::new(),
@@ -79,7 +79,21 @@ impl PresetList {
     }
 
     fn all(&self) -> &[SamplingPreset] {
-        self.listed.as_deref().unwrap_or_default()
+        match &self.listed {
+            Some(Ok(presets)) => presets,
+            _ => &[],
+        }
+    }
+
+    /// How many presets are stored, once they have been read.
+    pub(super) fn count(&self) -> Option<usize> {
+        let presets = self.listed.as_ref()?.as_ref().ok()?;
+        Some(presets.len())
+    }
+
+    /// Where the cursor starts: on the first row the filter keeps.
+    fn first(&self) -> Option<usize> {
+        (!self.filtered.is_empty()).then_some(0)
     }
 
     pub(super) fn get(&self, id: Uuid) -> Option<&SamplingPreset> {
@@ -145,10 +159,12 @@ impl PresetList {
     /// The line the list shows instead of rows.
     fn status(&self) -> Option<SharedString> {
         match &self.listed {
-            Err(error) => Some(format!("The sampling presets could not be read: {error}").into()),
-            Ok(presets) if presets.is_empty() => Some(NO_PRESETS.into()),
-            Ok(_) if self.filtered.is_empty() => Some("No matches".into()),
-            Ok(_) => None,
+            None => Some("Loading the Library\u{2026}".into()),
+            Some(Err(error)) => {
+                Some(format!("The sampling presets could not be read: {error}").into())
+            }
+            Some(Ok(_)) if self.filtered.is_empty() => Some("No matches".into()),
+            Some(Ok(_)) => None,
         }
     }
 }
@@ -183,23 +199,26 @@ impl Library {
             .filter(|_| self.presets.row_menu.read(cx).is_open())
     }
 
-    /// Shows the stored presets, or why they could not be read, and keeps the selection.
+    /// Shows the stored presets, or why they could not be read, and keeps the selection. Without
+    /// one that is still listed, the cursor goes to the first row.
     pub(crate) fn show_presets(
         &mut self,
         listed: Result<Vec<SamplingPreset>, String>,
         cx: &mut Context<Self>,
     ) {
         let selected = self.selected_preset();
-        self.presets.listed = listed;
+        self.presets.listed = Some(listed);
         self.presets.refilter();
         let position = selected.and_then(|id| self.presets.position_of(id));
-        self.presets.cursor = position;
+        self.presets.cursor = position.or_else(|| self.presets.first());
         cx.notify();
     }
 
+    /// Puts the cursor on the preset, or on the first row when the filter hides it.
     pub(crate) fn select_preset(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let position = self.presets.position_of(id);
-        self.presets.select(position);
+        self.presets
+            .select(position.or_else(|| self.presets.first()));
         cx.notify();
     }
 
@@ -207,7 +226,7 @@ impl Library {
         self.presets.settle(cx);
         self.presets.query = query;
         self.presets.refilter();
-        self.presets.cursor = None;
+        self.presets.cursor = self.presets.first();
         self.presets
             .scroll
             .base_handle()

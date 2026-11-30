@@ -69,15 +69,16 @@ use adamantine_gui::keyboard::{
 };
 use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::library::{
-    BACK_SELECTOR as LIBRARY_BACK_SELECTOR,
-    CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR,
+    BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CARD_DELETE_SELECTOR, CARD_DUPLICATE_SELECTOR,
+    CARD_EDIT_SELECTOR, CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR,
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
     EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR, EDITOR_RESET_SELECTOR, EDITOR_SAVE_SELECTOR,
-    EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
-    FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR, Kind, LIBRARY_SELECTOR, Library,
-    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR,
-    PRESET_DELETE_SELECTOR, PRESET_EDIT_SELECTOR, PRESET_RENAME_ERROR_SELECTOR, card_selector,
-    parameter_selector, preset_row_selector, rail_selector, slider_selector,
+    EMPTY_IMPORT_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
+    FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR, IMPORT_SELECTOR, Kind,
+    LIBRARY_SELECTOR, Library, NEW_SELECTOR as LIBRARY_NEW_SELECTOR,
+    PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR, PRESET_DELETE_SELECTOR,
+    PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR, PRESET_RENAME_ERROR_SELECTOR, card_selector,
+    parameter_selector, preset_row_selector, rail_count_selector, rail_selector, slider_selector,
 };
 use adamantine_gui::new_chat::{
     NEW_CHAT_WIZARD_SELECTOR, NewChatWizard, PersonaPick, WIZARD_BACK_SELECTOR,
@@ -10954,6 +10955,179 @@ async fn library_rail_switches_kinds_with_arrows_and_shows_an_empty_kind(cx: &mu
 }
 
 #[gpui::test]
+async fn library_opens_with_the_cursor_on_the_first_card_and_shows_its_about(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let about = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        library(view, visual).read_with(visual, |library, _| library.about())
+    };
+
+    assert_eq!(selected_card(&view, &visual).as_deref(), Some(ADA_SLUG));
+    assert_eq!(
+        about(&view, &visual),
+        Some("A **pioneer** of computing.".to_owned())
+    );
+    assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_some());
+    assert!(rendered(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR).is_some());
+
+    type_text(&mut visual, "bob");
+    assert_eq!(selected_card(&view, &visual).as_deref(), Some(BOB_SLUG));
+    type_text(&mut visual, "zzz");
+    assert_eq!(selected_card(&view, &visual), None);
+    assert_eq!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR), None);
+
+    click(&mut visual, leak(rail_selector(Kind::Persona)));
+    assert_eq!(selected_card(&view, &visual).as_deref(), Some(CHARLES_SLUG));
+    assert_eq!(
+        about(&view, &visual),
+        Some("An inventor of engines.".to_owned())
+    );
+
+    show_presets(&mut visual);
+    assert_eq!(
+        selected_preset(&view, &visual),
+        Some(DEFAULT_SAMPLING_PRESET_ID)
+    );
+    assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn library_rail_keeps_every_kind_name_on_one_line(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    let heights = [Kind::Character, Kind::Persona, Kind::SamplingPreset].map(|kind| {
+        bounds_of(&mut visual, leak(rail_selector(kind)))
+            .size
+            .height
+    });
+
+    assert_eq!(heights, [heights[0]; 3]);
+}
+
+fn rail_labels(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
+    library(view, visual).read_with(visual, |library, _| library.rail_labels())
+}
+
+#[gpui::test]
+async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    assert_eq!(
+        rail_labels(&view, &visual),
+        ["Characters, 2", "Personas, 1", "Sampling presets, 1"]
+    );
+    for kind in [Kind::Character, Kind::Persona, Kind::SamplingPreset] {
+        let entry = bounds_of(&mut visual, leak(rail_selector(kind)));
+        let count = bounds_of(&mut visual, leak(rail_count_selector(kind)));
+        assert!(entry.contains(&count.center()), "{kind:?}");
+    }
+
+    type_text(&mut visual, "bob");
+    assert_eq!(rail_labels(&view, &visual)[0], "Characters, 2");
+
+    show_presets(&mut visual);
+    click(&mut visual, PRESET_DUPLICATE_SELECTOR);
+    assert_eq!(rail_labels(&view, &visual)[2], "Sampling presets, 2");
+}
+
+#[gpui::test]
+async fn library_toolbar_names_the_kind_and_offers_import_and_new(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    for (kind, placeholder) in [
+        (Kind::Character, "Filter characters"),
+        (Kind::Persona, "Filter personas"),
+        (Kind::SamplingPreset, "Filter sampling presets"),
+    ] {
+        click(&mut visual, leak(rail_selector(kind)));
+        assert_eq!(
+            library(&view, &visual).read_with(&visual, |library, _| library.filter_label()),
+            placeholder
+        );
+        let import = bounds_of(&mut visual, IMPORT_SELECTOR);
+        let create = bounds_of(&mut visual, LIBRARY_NEW_SELECTOR);
+        assert!(import.right() < create.left(), "{kind:?}");
+        assert_eq!(import.top(), create.top(), "{kind:?}");
+    }
+}
+
+#[gpui::test]
+async fn an_empty_library_kind_offers_import_and_new(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_window, view, mut visual) = open_library(cx, many_characters_startup(1), WIDE_WINDOW);
+    type_text(&mut visual, "zzz");
+    assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_some());
+    assert_eq!(
+        rendered(&mut visual, EMPTY_NEW_SELECTOR),
+        None,
+        "a filter with no match is not an empty kind"
+    );
+
+    click(&mut visual, leak(rail_selector(Kind::Persona)));
+
+    let empty = bounds_of(&mut visual, LIBRARY_EMPTY_SELECTOR);
+    for selector in [EMPTY_IMPORT_SELECTOR, EMPTY_NEW_SELECTOR] {
+        let action = bounds_of(&mut visual, selector);
+        assert!(empty.contains(&action.center()), "{selector}");
+        // Neither does anything for a persona yet.
+        click(&mut visual, selector);
+    }
+    assert!(!visual.did_prompt_for_paths());
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert!(!library_closed(&view, &visual));
+    assert_eq!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn library_actions_a_character_does_not_support_yet_do_nothing(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let cards = card_labels(&view, &visual);
+    let detail = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
+
+    for selector in [
+        CARD_EDIT_SELECTOR,
+        CARD_DUPLICATE_SELECTOR,
+        CARD_DELETE_SELECTOR,
+    ] {
+        let action = bounds_of(&mut visual, selector);
+        assert!(detail.contains(&action.center()), "{selector}");
+        click(&mut visual, selector);
+    }
+    click(&mut visual, IMPORT_SELECTOR);
+    click(&mut visual, LIBRARY_NEW_SELECTOR);
+    press(&mut visual, NEW_ITEM_KEYS);
+
+    assert_eq!(rendered(&mut visual, CONFIRM_CANCEL_SELECTOR), None);
+    assert!(!visual.did_prompt_for_paths());
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(card_labels(&view, &visual), cards);
+}
+
+#[gpui::test]
+async fn library_draws_objects_as_the_shared_card(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    let at_cursor = bounds_of(&mut visual, character_card(ADA_SLUG));
+    let at_rest = bounds_of(&mut visual, character_card(BOB_SLUG));
+
+    assert_eq!(at_cursor.size, size(px(92.), px(152.)));
+    assert_eq!(at_rest.size, size(px(90.), px(150.)));
+}
+
+#[gpui::test]
 async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
@@ -10962,9 +11136,7 @@ async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut Te
         card_labels(&view, &visual),
         ["Ada Lovelace, In 2 chats", "Bob Builder, In 0 chats"]
     );
-    assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_none());
 
-    click(&mut visual, character_card(ADA_SLUG));
     let detail = rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).expect("the detail panel shows");
     let card = rendered(&mut visual, character_card(ADA_SLUG)).expect("the grid stays beside it");
     assert!(detail.left() >= card.right());
@@ -10983,10 +11155,6 @@ async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut Te
 
     click(&mut visual, leak(rail_selector(Kind::Persona)));
     assert_eq!(card_labels(&view, &visual), ["Charles, In 1 chat"]);
-    click(
-        &mut visual,
-        leak(card_selector(Kind::Persona, CHARLES_SLUG)),
-    );
     assert_eq!(
         library(&view, &visual).read_with(&visual, |library, _| library.about()),
         Some("An inventor of engines.".to_owned())
@@ -11025,7 +11193,7 @@ async fn library_grid_is_virtualized_reflows_and_follows_the_arrow_keys(cx: &mut
     assert!(widths[0] > widths[1], "columns reflow: {widths:?}");
     let per_row = widths[1];
 
-    keys(&mut visual, "tab right");
+    keys(&mut visual, "tab");
     assert_eq!(selected_card(&view, &visual).as_deref(), Some("card-000"));
     keys(&mut visual, "right down");
     assert_eq!(
@@ -11444,6 +11612,7 @@ async fn library_details_of_another_card_start_at_the_top(cx: &mut TestAppContex
     let top = rendered(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR)
         .expect("the details show")
         .top();
+    let actions = bounds_of(&mut visual, CARD_EDIT_SELECTOR);
 
     let detail = rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).expect("the details show");
     visual.simulate_event(ScrollEvent {
@@ -11456,6 +11625,13 @@ async fn library_details_of_another_card_start_at_the_top(cx: &mut TestAppContex
         rendered(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR)
             .is_some_and(|button| button.top() < top),
         "the details scroll"
+    );
+    assert_eq!(bounds_of(&mut visual, CARD_EDIT_SELECTOR), actions);
+    let panel = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
+    assert!(panel.contains(&actions.center()));
+    assert!(
+        actions.top() > panel.center().y,
+        "the actions end the panel"
     );
 
     click(&mut visual, character_card("second"));

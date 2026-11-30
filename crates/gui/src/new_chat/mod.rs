@@ -6,7 +6,6 @@
 //! offers and stores the chat.
 
 mod character_step;
-mod detail_panel;
 mod finalize_step;
 mod persona_step;
 
@@ -19,12 +18,10 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Image, Pixels,
     Render, Role, SharedString, Size, Subscription, Window, actions, div, prelude::*, px, size,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputState};
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex,
-    v_flex,
-};
+use gpui_component::button::ButtonVariants as _;
+use gpui_component::input::InputState;
+use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit_assets::IconName;
 use uuid::Uuid;
 
 use self::character_step::CharacterStep;
@@ -32,11 +29,13 @@ use self::finalize_step::FinalizeStep;
 pub use self::persona_step::PersonaPick;
 use self::persona_step::PersonaStep;
 pub(crate) use self::persona_step::missing_default_persona;
+use crate::detail_panel::{self, IdentityShape};
+use crate::dialog_controls::{close_button, labelled_button, search_field};
 use crate::keyboard::NEW_CHAT_CONTEXT;
 use crate::library::{
     CardGridHost as _, FocusFilter, GRID_RING, NO_DESCRIPTION, PictureRequest, dialog_size, written,
 };
-use crate::theme::type_scale::{HEADING_SIZE, SECTION_LABEL_SIZE, SUPPORTING_SIZE};
+use crate::theme::type_scale::{HEADING_SIZE, SUPPORTING_SIZE};
 
 pub const NEW_CHAT_WIZARD_SELECTOR: &str = "new-chat-wizard";
 pub const WIZARD_NEXT_SELECTOR: &str = "new-chat-next";
@@ -52,6 +51,14 @@ pub const WIZARD_SUMMARY_SELECTOR: &str = "new-chat-summary";
 pub const WIZARD_FIRST_MESSAGE_SELECTOR: &str = "new-chat-first-message";
 pub const WIZARD_PRESET_SELECTOR: &str = "new-chat-preset";
 
+/// The panel beside a step's grid.
+const DETAIL_WIDTH: Pixels = px(280.);
+const DETAIL_IDENTITY: IdentityShape = IdentityShape {
+    picture_width: px(48.),
+    picture_radius: px(10.),
+    gap: px(10.),
+    line_gap: px(0.),
+};
 /// The modal's preferred size; it shrinks to fit the window.
 pub(crate) const DIALOG_WIDTH: Pixels = px(780.);
 const DIALOG_HEIGHT: Pixels = px(540.);
@@ -67,11 +74,6 @@ const BAR_GAP: Pixels = px(8.);
 const PICKER_PADDING: Pixels = px(16.);
 const PICKER_GAP: Pixels = px(12.);
 const CARD_WIDTH: Pixels = px(104.);
-const CONTROL_SIZE: Pixels = px(32.);
-const CLOSE_ICON_SIZE: Pixels = px(16.);
-const BUTTON_PADDING: Pixels = px(12.);
-const BUTTON_GAP: Pixels = px(6.);
-const CONTROL_ICON_SIZE: Pixels = px(14.);
 
 const ONE_CHARACTER_SELECTED: &str = "1 character selected";
 const CHOOSE_A_CHARACTER: &str = "Choose a character to continue";
@@ -365,18 +367,8 @@ impl NewChatWizard {
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let close = Button::new(WIZARD_CLOSE_SELECTOR)
-            .ghost()
-            .size(CONTROL_SIZE)
-            .p_0()
-            // The toolkit's icon slot derives its size from the theme font size.
-            .child(
-                Icon::new(IconName::Close)
-                    .with_size(CLOSE_ICON_SIZE)
-                    .text_color(cx.theme().foreground),
-            )
-            .accessibility_label("Close")
-            .on_click(|_, window, cx| {
+        let close =
+            close_button(WIZARD_CLOSE_SELECTOR, cx.theme().foreground).on_click(|_, window, cx| {
                 window.dispatch_action(Box::new(gpui_component::dialog::Cancel), cx);
             });
         h_flex()
@@ -436,7 +428,7 @@ impl NewChatWizard {
             div()
                 .debug_selector(|| WIZARD_BACK_SELECTOR.to_owned())
                 .child(
-                    footer_button(
+                    labelled_button(
                         WIZARD_BACK_SELECTOR,
                         Some(IconName::ArrowLeft),
                         "Back",
@@ -455,7 +447,7 @@ impl NewChatWizard {
         let next = div()
             .debug_selector(|| WIZARD_NEXT_SELECTOR.to_owned())
             .child(
-                footer_button(WIZARD_NEXT_SELECTOR, leading, label, trailing)
+                labelled_button(WIZARD_NEXT_SELECTOR, leading, label, trailing)
                     .primary()
                     .disabled(!self.can_advance())
                     .on_click(cx.listener(|wizard, _, window, cx| wizard.advance(window, cx))),
@@ -488,29 +480,6 @@ impl NewChatWizard {
     }
 }
 
-/// A footer button with its label between an optional icon on either side.
-fn footer_button(
-    id: &'static str,
-    leading: Option<IconName>,
-    label: &'static str,
-    trailing: Option<IconName>,
-) -> Button {
-    let icon = |name: IconName| Icon::new(name).with_size(CONTROL_ICON_SIZE);
-    Button::new(id)
-        .h(CONTROL_SIZE)
-        .px(BUTTON_PADDING)
-        .accessibility_label(label)
-        .child(
-            h_flex()
-                .gap(BUTTON_GAP)
-                .text_base()
-                .font_medium()
-                .children(leading.map(icon))
-                .child(label)
-                .children(trailing.map(icon)),
-        )
-}
-
 /// Runs `entered` when the keyboard brings the focus to `grid`, which is when a grid places its
 /// cursor. A mouse press places the cursor by clicking a card.
 fn on_keyboard_focus(
@@ -527,20 +496,18 @@ fn on_keyboard_focus(
     })
 }
 
-/// A label heading a section. `text` is written as it is shown, in capitals.
-fn section_label(text: &'static str, cx: &App) -> Div {
-    div()
-        .text_size(SECTION_LABEL_SIZE)
-        .font_semibold()
-        .text_color(cx.theme().muted_foreground)
-        .child(text)
+/// The grey panel beside a step's grid with `contents` in it.
+fn side_panel(id: SharedString, contents: Vec<AnyElement>, cx: &App) -> Div {
+    detail_panel::column(DETAIL_WIDTH, cx)
+        .debug_selector(|| WIZARD_DETAIL_SELECTOR.to_owned())
+        .child(detail_panel::scrolled(id, contents))
 }
 
 /// The width to draw a step's grid at, in a dialog whose content is `width` wide. The grid's
 /// focus ring reserves space on each side, which a negative margin gives back so the cards line
 /// up with the filter.
 fn picker_grid_width(width: Pixels) -> Pixels {
-    (width - detail_panel::WIDTH - PICKER_PADDING * 2. + GRID_RING * 2.).max(px(0.))
+    (width - DETAIL_WIDTH - PICKER_PADDING * 2. + GRID_RING * 2.).max(px(0.))
 }
 
 /// Why a pick did nothing, under a step's grid.
@@ -564,19 +531,10 @@ fn filter_field(
     label: &'static str,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let search = Input::new(filter)
-        .py_0()
-        .text_base()
-        .aria_label(label)
-        .prefix(
-            Icon::new(IconName::Search)
-                .with_size(CONTROL_ICON_SIZE)
-                .text_color(cx.theme().muted_foreground),
-        );
     div()
         .debug_selector(|| WIZARD_FILTER_SELECTOR.to_owned())
         .flex_shrink_0()
-        .child(gpui::Styled::h(search, CONTROL_SIZE))
+        .child(search_field(filter, label, cx))
 }
 
 impl Render for NewChatWizard {

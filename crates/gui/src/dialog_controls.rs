@@ -1,0 +1,71 @@
+//! The 32 px controls in the bars and panels of the Library and the new-chat wizard.
+
+use gpui::{App, ElementId, Entity, Hsla, Pixels, Styled, div, prelude::*, px};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputState};
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex};
+use gpui_kit_assets::IconName;
+
+pub(crate) const CONTROL_SIZE: Pixels = px(32.);
+const CONTROL_ICON_SIZE: Pixels = px(14.);
+const CLOSE_ICON_SIZE: Pixels = px(16.);
+const BUTTON_PADDING: Pixels = px(12.);
+const BUTTON_GAP: Pixels = px(6.);
+
+/// A button with its label between an optional icon on either side. The icons take the label's
+/// colour.
+pub(crate) fn labelled_button(
+    id: impl Into<ElementId>,
+    leading: Option<IconName>,
+    label: &'static str,
+    trailing: Option<IconName>,
+) -> Button {
+    let icon = |name: IconName| Icon::new(name).with_size(CONTROL_ICON_SIZE);
+    Button::new(id)
+        .h(CONTROL_SIZE)
+        .px(BUTTON_PADDING)
+        .accessibility_label(label)
+        .child(
+            h_flex()
+                .gap(BUTTON_GAP)
+                .text_base()
+                .font_medium()
+                .children(leading.map(icon))
+                .child(label)
+                .children(trailing.map(icon)),
+        )
+}
+
+/// The button that closes a dialog, with its icon in `color`.
+pub(crate) fn close_button(id: impl Into<ElementId>, color: Hsla) -> Button {
+    Button::new(id)
+        .ghost()
+        .size(CONTROL_SIZE)
+        .p_0()
+        // The toolkit's icon slot derives its size from the theme font size.
+        .child(
+            Icon::new(IconName::Close)
+                .with_size(CLOSE_ICON_SIZE)
+                .text_color(color),
+        )
+        .accessibility_label("Close")
+}
+
+/// A search field with its icon, named `label` for a screen reader. The input's state holds the
+/// placeholder.
+pub(crate) fn search_field(
+    state: &Entity<InputState>,
+    label: &'static str,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let search = Input::new(state)
+        .py_0()
+        .text_base()
+        .aria_label(label)
+        .prefix(
+            Icon::new(IconName::Search)
+                .with_size(CONTROL_ICON_SIZE)
+                .text_color(cx.theme().muted_foreground),
+        );
+    div().w_full().child(Styled::h(search, CONTROL_SIZE))
+}

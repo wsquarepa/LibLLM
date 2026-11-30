@@ -8,25 +8,20 @@ use std::sync::Arc;
 
 use adamantine_app::characters::LibraryEntry;
 use gpui::{
-    App, Context, Div, FocusHandle, Image, Pixels, Render, Role, ScrollStrategy, SharedString,
-    Size, Window, div, prelude::*, px, size,
+    App, Context, FocusHandle, Image, Pixels, Render, Role, ScrollStrategy, SharedString, Window,
+    div, prelude::*, px, size,
 };
-use gpui_component::{
-    ActiveTheme as _, StyledExt as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list,
-};
+use gpui_component::{ActiveTheme as _, VirtualListScrollHandle, h_flex, v_virtual_list};
 
 use super::{
     CardKind, CursorDown, CursorLeft, CursorRight, CursorUp, EMPTY_SELECTOR, GAP, OpenCard,
-    PictureRequest, PictureTarget, card_label, chat_count_label,
+    PictureRequest, PictureTarget, card_label,
 };
 use crate::keyboard::CARD_GRID_CONTEXT;
-use crate::portrait::portrait;
+use crate::portrait_card::{self, CardState, portrait_card};
 use crate::theme;
 
-const CARD_WIDTH: Pixels = px(116.);
-/// The name and chat count under a card's portrait.
-const CAPTION_HEIGHT: Pixels = px(44.);
-/// The inset the focus ring reserves on each side of the grid and of a Library card.
+/// The inset the focus ring reserves on each side of the grid.
 pub(crate) const RING: Pixels = px(2.);
 
 #[derive(Clone, Copy)]
@@ -176,15 +171,6 @@ impl CardGrid {
     }
 }
 
-/// What a card shows, for [`CardGridHost::card_tile`].
-pub(crate) struct CardFace<'a> {
-    pub(crate) entry: &'a LibraryEntry,
-    pub(crate) picture: Option<Arc<Image>>,
-    /// The width [`CardGridHost::card_size`] gave.
-    pub(crate) width: Pixels,
-    pub(crate) at_cursor: bool,
-}
-
 /// A view that shows a [`CardGrid`] over its own entries.
 pub(crate) trait CardGridHost: Render {
     fn card_grid(&self) -> &CardGrid;
@@ -203,16 +189,9 @@ pub(crate) trait CardGridHost: Render {
         None
     }
 
-    /// The size of each card in a grid `width` wide.
-    fn card_size(&self, width: Pixels) -> Size<Pixels> {
-        let width = width.min(CARD_WIDTH);
-        size(width, card_height(width))
-    }
-
-    /// How a card looks. The grid makes it a cell that is clicked and announced.
-    fn card_tile(&self, face: CardFace<'_>, cx: &App) -> Div {
-        portrait_tile(face, cx)
-    }
+    /// How wide the grid draws a card in `state`. No state is wider than
+    /// [`CardState::Selected`].
+    fn card_width(&self, state: CardState) -> Pixels;
 
     fn set_card_cursor(&mut self, cursor: Option<usize>, cx: &mut Context<Self>);
 
@@ -299,8 +278,7 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
     cx: &Context<H>,
 ) -> impl IntoElement + use<H> {
     let width = (width - RING * 2.).max(px(0.));
-    let card_size = host.card_size(width);
-    let columns = column_count(width, card_size.width);
+    let columns = column_count(width, host.card_width(CardState::Selected));
     let state = host.card_grid();
     let rows = state.filtered.len().div_ceil(columns);
     let grid = div()
@@ -342,7 +320,7 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
         );
     }
 
-    let row_height = card_size.height + GAP;
+    let row_height = portrait_card::MAX_HEIGHT + GAP;
     grid.child(
         v_virtual_list(
             cx.entity(),
@@ -366,9 +344,10 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
                             .items_start()
                             .gap(GAP)
                             .h(row_height)
-                            .children((start..end).filter_map(|position| {
-                                card(host, cards, position, card_size.width, narrow, cx)
-                            }))
+                            .children(
+                                (start..end)
+                                    .filter_map(|position| card(host, cards, position, narrow, cx)),
+                            )
                     })
                     .collect()
             },
@@ -382,7 +361,7 @@ fn status<H: CardGridHost>(host: &H, cards: CardKind) -> Option<SharedString> {
     match host.stored_cards() {
         None => Some("Loading the Library\u{2026}".into()),
         Some(Err(error)) => Some(format!("The Library could not be read: {error}").into()),
-        Some(Ok([])) => Some(cards.empty_label().into()),
+        Some(Ok([])) => Some(cards.kind().empty_label().into()),
         Some(Ok(_)) if host.card_grid().filtered.is_empty() => Some("No matches".into()),
         Some(Ok(_)) => None,
     }
@@ -392,7 +371,6 @@ fn card<H: CardGridHost>(
     host: &H,
     cards: CardKind,
     position: usize,
-    width: Pixels,
     narrow: bool,
     cx: &Context<H>,
 ) -> Option<impl IntoElement + use<H>> {
@@ -400,15 +378,15 @@ fn card<H: CardGridHost>(
     let entry = grid.entry(host.listed_cards(), position)?;
     let at_cursor = grid.cursor == Some(position);
     let mark = host.card_mark(&entry.slug);
-    let selector = host.card_element_selector(cards, &entry.slug);
-    let face = CardFace {
-        entry,
-        picture: grid.picture(cards, &entry.slug).cloned(),
-        width,
-        at_cursor,
+    let state = match mark {
+        Some(true) => CardState::Picked,
+        _ if at_cursor => CardState::Selected,
+        _ => CardState::Rest,
     };
+    let selector = host.card_element_selector(cards, &entry.slug);
+    let picture = grid.picture(cards, &entry.slug).cloned();
     Some(
-        host.card_tile(face, cx)
+        portrait_card(&entry.name, picture, host.card_width(state), state, cx)
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .role(Role::GridCell)
@@ -418,46 +396,6 @@ fn card<H: CardGridHost>(
                 host.open_card(position, narrow, window, cx);
             })),
     )
-}
-
-/// A card with its portrait across its width and the chat count under the name.
-fn portrait_tile(face: CardFace<'_>, cx: &App) -> Div {
-    let CardFace {
-        entry,
-        picture,
-        width,
-        at_cursor,
-    } = face;
-    v_flex()
-        .w(width)
-        .h(card_height(width))
-        .flex_shrink_0()
-        .overflow_hidden()
-        .rounded(cx.theme().radius)
-        .cursor_pointer()
-        .map(|card| theme::focus_ring(card, at_cursor, cx))
-        .when(at_cursor, |card| card.bg(cx.theme().accent))
-        .hover(|card| card.bg(cx.theme().accent))
-        .child(portrait(&entry.name, picture, width - RING * 2.))
-        .child(
-            div()
-                .px_1()
-                .text_sm()
-                .truncate()
-                .font_medium()
-                .child(entry.name.clone()),
-        )
-        .child(
-            div()
-                .px_1()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(chat_count_label(entry.chat_count)),
-        )
-}
-
-fn card_height(width: Pixels) -> Pixels {
-    (width - RING * 2.) * 1.5 + CAPTION_HEIGHT + RING * 2.
 }
 
 #[cfg(test)]

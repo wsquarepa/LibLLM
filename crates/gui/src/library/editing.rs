@@ -6,7 +6,7 @@ use gpui::{
     prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{IconName, Sizable as _, h_flex};
+use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex};
 use uuid::Uuid;
 
 use super::sampling_editor::{EditorEvent, PresetDraft, SamplingEditor};
@@ -301,7 +301,7 @@ impl Library {
                     .truncate()
                     .child(breadcrumb),
             )
-            .child(self.close_button(cx));
+            .child(self.close_button(cx.theme().foreground, cx));
         gpui_component::v_flex()
             .key_context(LIBRARY_EDITOR_CONTEXT)
             .on_action(cx.listener(|library, _: &SaveDraft, _, cx| {

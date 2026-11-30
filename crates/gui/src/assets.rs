@@ -9,10 +9,13 @@ gpui_kit_assets::icon_assets!(
     ExtraIcons,
     [
         Brain,
+        Image,
         LibraryBig,
         Pencil,
         SlidersHorizontal,
         SquarePen,
+        Trash,
+        Upload,
         User
     ]
 );
@@ -120,6 +123,9 @@ mod tests {
             IconName::Check,
             IconName::Copy,
             IconName::Pencil,
+            IconName::Image,
+            IconName::Trash,
+            IconName::Upload,
         ] {
             let path = icon.path();
             let loaded = AppAssets.load(&path).expect("the icon is bundled");

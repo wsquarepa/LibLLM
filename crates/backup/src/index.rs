@@ -167,6 +167,17 @@ impl BackupIndex {
         self.entries.iter().find(|e| e.id == id)
     }
 
+    pub(crate) fn validate_filenames(&self) -> Result<()> {
+        for entry in &self.entries {
+            if !is_safe_backup_filename(&entry.filename) {
+                return Err(BackupError::UnsafeFilename {
+                    filename: entry.filename.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Returns the ordered chain of entries (base first, then diffs) leading to the target.
     ///
     /// Walks backward from the target entry until a base entry is found. Returns an error if
@@ -276,8 +287,8 @@ pub fn is_safe_backup_filename(name: &str) -> bool {
 /// Returns an empty index at `SCHEMA_VERSION` when the file does not exist.
 /// Returns an error if any entry contains an unsafe filename (absolute path, `..`, separators).
 ///
-/// Low-level load with no migrations. Callers that observe the live on-disk
-/// format should use [`open_index`] instead.
+/// Low-level load with no migrations. Use [`open_index_read_only`] for read-only
+/// access to a live index or [`open_index`] when holding the writer lock.
 pub fn load_index(path: &Path) -> Result<BackupIndex> {
     let data = match std::fs::read(path) {
         Ok(data) => data,
@@ -296,14 +307,39 @@ pub fn load_index(path: &Path) -> Result<BackupIndex> {
             source,
         })?;
 
-    for entry in &index.entries {
-        if !is_safe_backup_filename(&entry.filename) {
-            return Err(BackupError::UnsafeFilename {
-                filename: entry.filename.clone(),
+    index.validate_filenames()?;
+    Ok(index)
+}
+
+/// Opens the index at `path` without writing. A missing index returns an empty index.
+///
+/// Returns [`BackupError::RekeyJournalPending`] if a re-key journal is present or
+/// [`BackupError::IndexOutdated`] if the index requires migration. Journal inspection
+/// and index read, parse, and validation errors are propagated.
+pub fn open_index_read_only(path: &Path) -> Result<BackupIndex> {
+    let backups_dir = path.parent().ok_or_else(|| BackupError::IndexNoParent {
+        path: path.to_owned(),
+    })?;
+    let journal_path = crate::rekey::journal_path(backups_dir);
+    match std::fs::symlink_metadata(&journal_path) {
+        Ok(_) => return Err(BackupError::RekeyJournalPending { path: journal_path }),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(BackupError::RekeyJournalRead {
+                path: journal_path,
+                source,
             });
         }
     }
 
+    let index = load_index(path)?;
+    if index.version < SCHEMA_VERSION {
+        return Err(BackupError::IndexOutdated {
+            path: path.to_owned(),
+            version: index.version,
+            current: SCHEMA_VERSION,
+        });
+    }
     Ok(index)
 }
 
@@ -316,8 +352,8 @@ pub fn save_index(path: &Path, index: &BackupIndex) -> Result<()> {
     })
 }
 
-/// Loads an index and runs pending migrations in place. Persists the migrated
-/// index when any migration applied. Callers that don't have a KEK (e.g.,
+/// Loads an index under the caller's writer lock, recovering any pending re-key
+/// journal and persisting any pending migrations. Callers that don't have a KEK (e.g.,
 /// unencrypted data dirs, or ops that will only read raw file hashes) pass
 /// `None`; in that case only the unencrypted migration branch runs.
 pub fn open_index(path: &Path, kek: Option<&[u8; 32]>) -> Result<BackupIndex> {

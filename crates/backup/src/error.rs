@@ -36,6 +36,14 @@ pub enum BackupError {
         source: CryptoError,
     },
 
+    /// A read-only open refused an index that needs migration.
+    #[error("backup index {path} is at version {version} and must be migrated to {current}")]
+    IndexOutdated {
+        path: PathBuf,
+        version: u32,
+        current: u32,
+    },
+
     /// The index contains an entry with an unsafe filename (path traversal, absolute path, etc.).
     #[error("backup index contains unsafe filename: {filename}")]
     UnsafeFilename { filename: String },
@@ -318,6 +326,10 @@ pub enum BackupError {
     AdamantineCrypto(#[source] CryptoError),
 
     // ---- rekey errors ----
+    /// A read-only open refused a pending re-key.
+    #[error("backup re-key journal {path} is pending recovery")]
+    RekeyJournalPending { path: PathBuf },
+
     /// The rekey journal could not be serialized.
     #[error("serialize rekey journal: {0}")]
     RekeyJournalSerialize(#[source] serde_json::Error),

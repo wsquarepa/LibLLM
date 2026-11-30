@@ -10,9 +10,12 @@ use anyhow::{Context, Result, bail};
 use clap::CommandFactory;
 use zeroize::Zeroizing;
 
-use adamantine_backup::index::{BackupType, load_index, open_index};
+use adamantine_backup::error::BackupError;
+use adamantine_backup::index::{
+    BackupIndex, BackupType, load_index, open_index, open_index_read_only,
+};
 use adamantine_backup::snapshot::rebuild_index;
-use adamantine_backup::verify::verify_chain;
+use adamantine_backup::verify::verify_chain_with_index;
 
 use crate::cli::RecoverCommand;
 use crate::time::format_relative;
@@ -50,7 +53,8 @@ pub fn run(
     match command {
         Some(RecoverCommand::List) => cmd_list(data_dir, keys),
         Some(RecoverCommand::Verify { full, .. }) => {
-            cmd_verify(data_dir, keys, archived_passkey, *full)
+            let index = open_read_only_recover_index(data_dir)?;
+            cmd_verify(data_dir, &index, keys, archived_passkey, *full)
         }
         Some(RecoverCommand::Restore {
             id,
@@ -111,13 +115,8 @@ fn run_interactive_menu(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
                     eprintln!("error: {err}");
                 }
             }
-            1 => {
-                if let Err(err) = cmd_verify(data_dir, keys, None, false) {
-                    eprintln!("error: {err}");
-                }
-            }
-            2 => {
-                if let Err(err) = cmd_verify(data_dir, keys, None, true) {
+            1 | 2 => {
+                if let Err(err) = interactive_verify(data_dir, keys, index == 2) {
                     eprintln!("error: {err}");
                 }
             }
@@ -312,10 +311,18 @@ fn fingerprint_status<'a>(
     }
 }
 
+fn open_read_only_recover_index(data_dir: &Path) -> Result<BackupIndex> {
+    match open_index_read_only(&data_dir.join("backups/index.json")) {
+        Err(BackupError::IndexOutdated { .. } | BackupError::RekeyJournalPending { .. }) => {
+            bail!("The backup index needs maintenance; close Adamantine Chat and run it again")
+        }
+        result => Ok(result?),
+    }
+}
+
 fn cmd_list(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
-    let index_path = data_dir.join("backups").join("index.json");
+    let index = open_read_only_recover_index(data_dir)?;
     let kek = adamantine_backup::crypto::resolve_backup_key(keys);
-    let index = open_index(&index_path, kek)?;
     tracing::info!(
         result = "ok",
         entry_count = index.entries.len(),
@@ -358,13 +365,20 @@ fn cmd_list(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     Ok(())
 }
 
+fn interactive_verify(data_dir: &Path, keys: Option<&KeySet>, full: bool) -> Result<()> {
+    let kek = adamantine_backup::crypto::resolve_backup_key(keys);
+    let index = open_index(&data_dir.join("backups/index.json"), kek)?;
+    cmd_verify(data_dir, &index, keys, None, full)
+}
+
 fn cmd_verify(
     data_dir: &Path,
+    index: &BackupIndex,
     keys: Option<&KeySet>,
     archived_passkey: Option<Zeroizing<String>>,
     full: bool,
 ) -> Result<()> {
-    let archived_keys = if full && needs_archived_keys(data_dir, keys)? {
+    let archived_keys = if full && needs_archived_keys(index, keys) {
         resolve_archived_keys(data_dir, archived_passkey)?
     } else {
         drop(archived_passkey);
@@ -374,7 +388,7 @@ fn cmd_verify(
         tracing::Level::INFO,
         "recover.verify",
         full = full ;
-        { verify_chain(data_dir, keys, archived_keys.as_ref(), full)}
+        { verify_chain_with_index(&data_dir.join("backups"), index, keys, archived_keys.as_ref(), full) }
     )?;
     tracing::info!(
         phase = "summary",
@@ -571,16 +585,15 @@ fn cmd_rebuild_index(data_dir: &Path, keys: Option<&KeySet>, interactive: bool) 
     })
 }
 
-fn needs_archived_keys(data_dir: &Path, keys: Option<&KeySet>) -> Result<bool> {
+fn needs_archived_keys(index: &BackupIndex, keys: Option<&KeySet>) -> bool {
     let kek = adamantine_backup::crypto::resolve_backup_key(keys);
     let current_fp = kek.map(adamantine_backup::crypto::compute_kek_fingerprint);
-    let index = open_index(&data_dir.join("backups/index.json"), kek)?;
-    Ok(index.entries.iter().any(|entry| {
+    index.entries.iter().any(|entry| {
         matches!(
-            fingerprint_status(chain_root_for(&index, entry), current_fp.as_deref()),
+            fingerprint_status(chain_root_for(index, entry), current_fp.as_deref()),
             FingerprintStatus::Archived(_) | FingerprintStatus::ArchivedUnknown
         )
-    }))
+    })
 }
 
 fn resolve_archived_keys(

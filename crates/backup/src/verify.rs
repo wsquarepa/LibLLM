@@ -5,7 +5,7 @@ use std::path::Path;
 use adamantine_core::crypto::KeySet;
 
 use crate::error::Result;
-use crate::index::{FingerprintField, open_index};
+use crate::index::{BackupIndex, FingerprintField, open_index};
 
 /// Summary of a backup verification run: how many entries were checked and any errors found.
 pub struct VerifyResult {
@@ -13,15 +13,10 @@ pub struct VerifyResult {
     pub errors: Vec<String>,
 }
 
-/// Verifies backup integrity by checking file hashes and optionally replaying chains.
+/// Opens the index for writing and verifies the backup chains it lists.
 ///
-/// For each index entry: confirms the file exists, then compares its hash against the recorded
-/// `file_hash`. When `full_replay` is true, each entry's chain is also replayed end-to-end and
-/// the resulting plaintext is hashed against the stored `plaintext_hash`.
-///
-/// Encrypted replay requires `keys`; archived chains additionally require `archived_keys`.
-/// Entries with missing or corrupted files are skipped during replay. Integrity failures
-/// are collected in the result; index loading and migration failures return an error.
+/// The caller must hold the writer lock for `data_dir`. Index loading and maintenance
+/// failures return an error. See [`verify_chain_with_index`] for the verification result.
 pub fn verify_chain(
     data_dir: &Path,
     keys: Option<&KeySet>,
@@ -30,8 +25,25 @@ pub fn verify_chain(
 ) -> Result<VerifyResult> {
     let backups_dir = data_dir.join("backups");
     let index_path = backups_dir.join("index.json");
+    let index = open_index(&index_path, crate::crypto::resolve_backup_key(keys))?;
+    verify_chain_with_index(&backups_dir, &index, keys, archived_keys, full_replay)
+}
+
+/// Verifies the chains in an already-open index against files in `backups_dir` without writing.
+///
+/// Compares each file's hash with its recorded hash. When `full_replay` is true, also replays
+/// each intact chain and compares its plaintext hash. Encrypted replay requires `keys` and
+/// archived chains require `archived_keys`. Integrity failures are collected in the result.
+/// An unsafe filename returns [`crate::error::BackupError::UnsafeFilename`].
+pub fn verify_chain_with_index(
+    backups_dir: &Path,
+    index: &BackupIndex,
+    keys: Option<&KeySet>,
+    archived_keys: Option<&KeySet>,
+    full_replay: bool,
+) -> Result<VerifyResult> {
+    index.validate_filenames()?;
     let backup_key = crate::crypto::resolve_backup_key(keys);
-    let index = open_index(&index_path, backup_key)?;
 
     let mut result = VerifyResult {
         checked_count: 0,
@@ -127,7 +139,7 @@ pub fn verify_chain(
             }
         };
 
-        let replay_result = crate::restore::replay_chain(&backups_dir, &chain, effective_kek);
+        let replay_result = crate::restore::replay_chain(backups_dir, &chain, effective_kek);
         match replay_result {
             Err(e) => {
                 result

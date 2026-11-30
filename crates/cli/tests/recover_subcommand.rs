@@ -4,10 +4,14 @@
 )]
 mod common;
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use adamantine_backup::index::load_index;
+use adamantine_app::writer_lock::WriterLock;
+use adamantine_backup::index::{load_index, save_index};
+use adamantine_backup::rekey::prepare_rekey;
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::persona::PersonaFile;
@@ -50,6 +54,10 @@ fn recover_list_after_backup() {
     let db_path = data_dir.join("data.db");
     common::seed_persona_db(&db_path);
     create_snapshot(data_dir, None, &BackupConfig::default()).expect("create snapshot");
+    let backups_dir = data_dir.join("backups");
+    let index = load_index(&backups_dir.join("index.json")).expect("load backup index");
+    let before = backup_files(&backups_dir);
+    let _writer_lock = WriterLock::acquire(data_dir).expect("hold app writer lock");
 
     let output = Command::new(client_bin())
         .args([
@@ -68,13 +76,12 @@ fn recover_list_after_backup() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        !stdout.is_empty(),
-        "expected non-empty stdout listing backups, got empty"
-    );
-    // Backup IDs have the format YYYYMMDDTHHmmssZ
-    assert!(
-        stdout.contains('T') && stdout.contains('Z'),
+        stdout.contains(&index.entries[0].id),
         "expected backup ID in stdout, got: {stdout}"
+    );
+    assert!(
+        backup_files(&backups_dir) == before,
+        "listing a clean index changed the backups directory"
     );
 }
 
@@ -88,6 +95,9 @@ fn recover_verify_passes_clean_chain() {
     let config = BackupConfig::default();
     create_snapshot(data_dir, None, &config).expect("first snapshot");
     create_snapshot(data_dir, None, &config).expect("second snapshot");
+    let backups_dir = data_dir.join("backups");
+    let before = backup_files(&backups_dir);
+    let _writer_lock = WriterLock::acquire(data_dir).expect("hold app writer lock");
 
     let output = Command::new(client_bin())
         .args([
@@ -104,6 +114,97 @@ fn recover_verify_passes_clean_chain() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(
+        backup_files(&backups_dir) == before,
+        "verifying a clean index changed the backups directory"
+    );
+}
+
+#[test]
+fn read_only_recover_refuses_old_index_without_writing() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path();
+    common::seed_persona_db(&data_dir.join("data.db"));
+    create_snapshot(data_dir, None, &BackupConfig::default()).expect("create snapshot");
+
+    let index_path = data_dir.join("backups/index.json");
+    let mut index = load_index(&index_path).expect("load backup index");
+    index.version = 2;
+    save_index(&index_path, &index).expect("save version 2 index");
+
+    assert_read_only_recover_refuses_maintenance(data_dir, &["--no-encrypt"]);
+}
+
+#[test]
+fn read_only_recover_refuses_pending_rekey_without_writing() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path();
+    let salt =
+        adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
+    let old_keys =
+        adamantine_app::unlock::derive_key_set(zeroize::Zeroizing::new("old".into()), &salt)
+            .expect("derive old keys");
+    let new_keys =
+        adamantine_app::unlock::derive_key_set(zeroize::Zeroizing::new("new".into()), &salt)
+            .expect("derive new keys");
+    let db_path = data_dir.join("data.db");
+    drop(Database::open(&db_path, Some(old_keys.db_key())).expect("create encrypted database"));
+    create_snapshot(data_dir, Some(&old_keys), &BackupConfig::default())
+        .expect("create encrypted snapshot");
+    prepare_rekey(data_dir, &old_keys, &new_keys).expect("stage backup re-key");
+    Database::open(&db_path, Some(old_keys.db_key()))
+        .expect("open database for re-key")
+        .rekey(new_keys.db_key())
+        .expect("re-key the database and leave backup journal pending");
+
+    assert_read_only_recover_refuses_maintenance(data_dir, &["--passkey", "new"]);
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "test fixtures contain readable backup files and subprocesses must run"
+)]
+fn assert_read_only_recover_refuses_maintenance(data_dir: &Path, encryption_args: &[&str]) {
+    const MESSAGE: &str =
+        "The backup index needs maintenance; close Adamantine Chat and run it again";
+
+    let _writer_lock = WriterLock::acquire(data_dir).expect("hold app writer lock");
+    let backups_dir = data_dir.join("backups");
+    let before = backup_files(&backups_dir);
+    for args in [&["list"][..], &["verify"], &["verify", "--full"]] {
+        let output = Command::new(client_bin())
+            .arg("-d")
+            .arg(data_dir)
+            .args(encryption_args)
+            .arg("recover")
+            .args(args)
+            .output()
+            .expect("spawn recovery command");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let unchanged = backup_files(&backups_dir) == before;
+        let maintenance_message = stderr.trim_end().strip_prefix("Error: ") == Some(MESSAGE);
+        assert!(
+            !output.status.success() && unchanged && stdout.is_empty() && maintenance_message,
+            "{args:?}: status={}, backups unchanged={unchanged}, stdout={stdout:?}, stderr={stderr:?}",
+            output.status
+        );
+    }
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "the fixture backups directory must be readable"
+)]
+fn backup_files(backups_dir: &Path) -> BTreeMap<OsString, Vec<u8>> {
+    std::fs::read_dir(backups_dir)
+        .expect("read backups directory")
+        .map(|entry| {
+            let entry = entry.expect("read backup directory entry");
+            let bytes = std::fs::read(entry.path()).expect("read backup file");
+            (entry.file_name(), bytes)
+        })
+        .collect()
 }
 
 #[test]

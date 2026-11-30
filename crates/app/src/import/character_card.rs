@@ -1,13 +1,16 @@
 //! The Character card adapter: SillyTavern V1 and V2 cards from JSON or a PNG's `chara` chunk.
 
 use std::io::Cursor;
+use std::path::Path;
 
 use adamantine_core::character::{CharacterCard, extract_png_card, parse_card_json};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use image::{ImageFormat, ImageReader};
 
-use super::{FileContent, ImportError, ImportItem, first_line};
+use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem, first_line, slug_key};
+
+const KIND: ImportKind = ImportKind::CharacterCard;
 
 pub(super) const EXTENSIONS: &[&str] = &["json", "png"];
 
@@ -77,25 +80,38 @@ pub(super) fn preview(card: &CharacterCard) -> String {
     first_line(&card.description)
 }
 
-pub(super) fn stored(db: &Database) -> Result<Vec<(String, String)>, DbError> {
-    db.list_characters()
+pub(super) fn validate_name(path: &Path, name: &str) -> Result<(), ImportError> {
+    slug_key::validate_name(path, KIND, name)
+}
+
+pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
+    Ok(slug_key::find(KIND, db.list_characters()?, name))
+}
+
+pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
+    Ok(db
+        .list_characters()?
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect())
 }
 
 pub(super) fn insert(
     db: &Database,
-    key: &str,
     card: &CharacterCard,
     picture: Option<&[u8]>,
-) -> Result<(), DbError> {
-    db.insert_character_with_picture(key, card, picture)
+) -> Result<StoredItem, DbError> {
+    slug_key::insert(KIND, &card.name, |key| {
+        db.insert_character_with_picture(key, card, picture)
+    })
 }
 
 /// Overwrites every field, so a JSON card replacing a card with a picture clears the picture.
 pub(super) fn replace(
     db: &mut Database,
-    key: &str,
+    stored: &StoredItem,
     card: &CharacterCard,
     picture: Option<&[u8]>,
 ) -> Result<(), DbError> {
-    db.replace_character(key, card, picture)
+    db.replace_character(stored.key(), card, picture)
 }

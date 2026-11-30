@@ -1,11 +1,14 @@
 //! The World book adapter: normalized and SillyTavern lorebook JSON.
 
-use adamantine_core::worldinfo::{WorldBook, parse_worldbook_json};
+use std::path::Path;
 
+use adamantine_core::worldinfo::{WorldBook, parse_worldbook_json};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 
-use super::{FileContent, ImportError, ImportItem};
+use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem, slug_key};
+
+const KIND: ImportKind = ImportKind::WorldBook;
 
 pub(super) const EXTENSIONS: &[&str] = &["json"];
 
@@ -41,14 +44,26 @@ pub(super) fn preview(book: &WorldBook) -> String {
     }
 }
 
-pub(super) fn stored(db: &Database) -> Result<Vec<(String, String)>, DbError> {
-    db.list_worldbooks()
+pub(super) fn validate_name(path: &Path, name: &str) -> Result<(), ImportError> {
+    slug_key::validate_name(path, KIND, name)
 }
 
-pub(super) fn insert(db: &Database, key: &str, book: &WorldBook) -> Result<(), DbError> {
-    db.insert_worldbook(key, book)
+pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
+    Ok(slug_key::find(KIND, db.list_worldbooks()?, name))
 }
 
-pub(super) fn replace(db: &Database, key: &str, book: &WorldBook) -> Result<(), DbError> {
-    db.update_worldbook(key, book)
+pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
+    Ok(db
+        .list_worldbooks()?
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect())
+}
+
+pub(super) fn insert(db: &Database, book: &WorldBook) -> Result<StoredItem, DbError> {
+    slug_key::insert(KIND, &book.name, |key| db.insert_worldbook(key, book))
+}
+
+pub(super) fn replace(db: &Database, stored: &StoredItem, book: &WorldBook) -> Result<(), DbError> {
+    db.update_worldbook(stored.key(), book)
 }

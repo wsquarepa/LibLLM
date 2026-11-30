@@ -1,11 +1,14 @@
 //! The System prompt adapter: a text file whose stem names the prompt.
 
-use adamantine_core::system_prompt::SystemPromptFile;
+use std::path::Path;
 
+use adamantine_core::system_prompt::SystemPromptFile;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 
-use super::{FileContent, ImportError, ImportItem};
+use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem, slug_key};
+
+const KIND: ImportKind = ImportKind::SystemPrompt;
 
 pub(super) const EXTENSIONS: &[&str] = &["txt"];
 
@@ -18,7 +21,12 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
     }))
 }
 
-pub(super) fn stored(db: &Database) -> Result<Vec<(String, String)>, DbError> {
+pub(super) fn validate_name(path: &Path, name: &str) -> Result<(), ImportError> {
+    slug_key::validate_name(path, KIND, name)
+}
+
+/// The stored prompts as `(key, name)` pairs.
+fn stored(db: &Database) -> Result<Vec<(String, String)>, DbError> {
     Ok(db
         .list_prompts()?
         .into_iter()
@@ -26,10 +34,24 @@ pub(super) fn stored(db: &Database) -> Result<Vec<(String, String)>, DbError> {
         .collect())
 }
 
-pub(super) fn insert(db: &Database, key: &str, prompt: &SystemPromptFile) -> Result<(), DbError> {
-    db.insert_prompt(key, prompt, false)
+pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
+    Ok(slug_key::find(KIND, stored(db)?, name))
 }
 
-pub(super) fn replace(db: &Database, key: &str, prompt: &SystemPromptFile) -> Result<(), DbError> {
-    db.update_prompt(key, prompt)
+pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
+    Ok(stored(db)?.into_iter().map(|(_, name)| name).collect())
+}
+
+pub(super) fn insert(db: &Database, prompt: &SystemPromptFile) -> Result<StoredItem, DbError> {
+    slug_key::insert(KIND, &prompt.name, |key| {
+        db.insert_prompt(key, prompt, false)
+    })
+}
+
+pub(super) fn replace(
+    db: &Database,
+    stored: &StoredItem,
+    prompt: &SystemPromptFile,
+) -> Result<(), DbError> {
+    db.update_prompt(stored.key(), prompt)
 }

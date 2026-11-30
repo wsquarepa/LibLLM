@@ -7,6 +7,7 @@
 
 mod character_card;
 mod persona;
+mod slug_key;
 mod system_prompt;
 mod world_book;
 
@@ -14,7 +15,7 @@ use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use adamantine_core::character::{CharacterCard, CharacterError, slugify};
+use adamantine_core::character::{CharacterCard, CharacterError};
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::system_prompt::SystemPromptFile;
 use adamantine_core::worldinfo::{ParseWorldBookError, WorldBook};
@@ -74,6 +75,16 @@ impl ImportKind {
             Self::CharacterCard => character_card::signature_matches(file),
             Self::WorldBook => world_book::signature_matches(file),
             Self::Persona | Self::SystemPrompt => false,
+        }
+    }
+
+    /// The adapter's own rule for a name it can store, beyond being non-empty.
+    fn validate_name(self, path: &Path, name: &str) -> Result<(), ImportError> {
+        match self {
+            Self::CharacterCard => character_card::validate_name(path, name),
+            Self::WorldBook => world_book::validate_name(path, name),
+            Self::Persona => persona::validate_name(path, name),
+            Self::SystemPrompt => system_prompt::validate_name(path, name),
         }
     }
 
@@ -335,12 +346,13 @@ fn kind_list(kinds: &[ImportKind]) -> String {
 ///
 /// Detection tries the kinds that read the file's extension in the fixed detection order and
 /// takes the first whose signature matches. A forced kind skips the signature check, so the
-/// parser's own reason is reported when the file is not of that kind. The size cap of every
-/// candidate kind is checked against the file's length before it is read.
+/// parser's own reason is reported when the file is not of that kind. The file's length is
+/// checked before it is read against the largest cap among the kinds it may be, and once its
+/// kind is known, against that kind's cap.
 ///
 /// Errors when the file is missing or unreadable, its extension is unsupported or not read by
 /// the forced kind, it exceeds the cap, no signature matches, it does not parse, or an item's
-/// name is empty or has nothing to key it by.
+/// name is empty or not one its adapter can store.
 pub fn read_file(path: &Path, forced: Option<ImportKind>) -> Result<ParsedFile, ImportError> {
     let extension = path
         .extension()
@@ -380,6 +392,15 @@ pub fn read_file(path: &Path, forced: Option<ImportKind>) -> Result<ParsedFile, 
             .find(|kind| kind.signature_matches(&file))
             .ok_or_else(not_detected)?,
     };
+    let cap = kind.size_cap(&extension);
+    let length = bytes.len() as u64;
+    if length > cap {
+        return Err(ImportError::TooLarge {
+            path: path.to_owned(),
+            bytes: length,
+            limit: cap,
+        });
+    }
     let items = kind.parse(&file)?;
     for item in &items {
         check_name(path, item)?;
@@ -482,9 +503,7 @@ fn json_object(path: &Path, bytes: &[u8]) -> Result<Option<Map<String, Value>>, 
     }
 }
 
-/// Rejects an item whose trimmed name is empty, or whose name produces an empty slug. Every
-/// adapter is slug-keyed until its kind's UUID migration (ADR-0018); the slug check goes away
-/// with the last of those migrations.
+/// Rejects an item whose trimmed name is empty, or whose name its adapter cannot store.
 fn check_name(path: &Path, item: &ImportItem) -> Result<(), ImportError> {
     let name = item.name();
     if name.trim().is_empty() {
@@ -493,14 +512,7 @@ fn check_name(path: &Path, item: &ImportItem) -> Result<(), ImportError> {
             kind: item.kind(),
         });
     }
-    if slugify(name).is_empty() {
-        return Err(ImportError::NameWithoutKey {
-            path: path.to_owned(),
-            kind: item.kind(),
-            name: name.to_owned(),
-        });
-    }
-    Ok(())
+    item.kind().validate_name(path, name)
 }
 
 /// An item in storage, found by name or just inserted. Its key is opaque to the engine.
@@ -527,70 +539,52 @@ impl StoredItem {
     }
 }
 
-/// Every stored item of `kind` as `(key, name)` pairs.
-fn stored_items(db: &Database, kind: ImportKind) -> Result<Vec<(String, String)>, ImportError> {
-    match kind {
-        ImportKind::CharacterCard => character_card::stored(db),
-        ImportKind::WorldBook => world_book::stored(db),
-        ImportKind::Persona => persona::stored(db),
-        ImportKind::SystemPrompt => system_prompt::stored(db),
-    }
-    .map_err(|source| ImportError::Lookup { kind, source })
-}
-
-/// The key an item of this name is stored under. Every kind is slug-keyed until its UUID
-/// migration (ADR-0018) moves it to a name lookup.
-fn key_for(name: &str) -> String {
-    slugify(name)
-}
-
 /// Finds the stored item of `kind` whose name matches `name` case-insensitively.
 ///
-/// While a kind is slug-keyed this is the slug lookup, which also matches names that differ
-/// only in punctuation or spacing, since such names would share a key.
+/// The kind's adapter decides what else counts as a match; a slug-keyed kind also matches names
+/// that would share its key.
 ///
-/// Errors when the stored items cannot be listed.
+/// Errors when the stored items cannot be read.
 pub fn find_by_name(
     db: &Database,
     kind: ImportKind,
     name: &str,
 ) -> Result<Option<StoredItem>, ImportError> {
-    let key = key_for(name);
-    Ok(stored_items(db, kind)?
-        .into_iter()
-        .find(|(stored_key, _)| *stored_key == key)
-        .map(|(key, name)| StoredItem { kind, key, name }))
+    match kind {
+        ImportKind::CharacterCard => character_card::find(db, name),
+        ImportKind::WorldBook => world_book::find(db, name),
+        ImportKind::Persona => persona::find(db, name),
+        ImportKind::SystemPrompt => system_prompt::find(db, name),
+    }
+    .map_err(|source| ImportError::Lookup { kind, source })
 }
 
 /// The names of every stored item of `kind`, in the order storage lists them.
 ///
 /// Errors when the stored items cannot be listed.
 pub fn list_names(db: &Database, kind: ImportKind) -> Result<Vec<String>, ImportError> {
-    Ok(stored_items(db, kind)?
-        .into_iter()
-        .map(|(_, name)| name)
-        .collect())
+    match kind {
+        ImportKind::CharacterCard => character_card::names(db),
+        ImportKind::WorldBook => world_book::names(db),
+        ImportKind::Persona => persona::names(db),
+        ImportKind::SystemPrompt => system_prompt::names(db),
+    }
+    .map_err(|source| ImportError::Lookup { kind, source })
 }
 
-/// Stores `item` as a new item.
+/// Stores `item` as a new item, under a key its adapter assigns.
 ///
 /// Errors when storage refuses it, including when an item with its name already exists.
 pub fn insert(db: &Database, item: &ImportItem) -> Result<StoredItem, ImportError> {
-    let key = key_for(item.name());
     match item {
         ImportItem::CharacterCard { card, picture } => {
-            character_card::insert(db, &key, card, picture.as_deref())
+            character_card::insert(db, card, picture.as_deref())
         }
-        ImportItem::WorldBook(book) => world_book::insert(db, &key, book),
-        ImportItem::Persona(persona) => persona::insert(db, &key, persona),
-        ImportItem::SystemPrompt(prompt) => system_prompt::insert(db, &key, prompt),
+        ImportItem::WorldBook(book) => world_book::insert(db, book),
+        ImportItem::Persona(persona) => persona::insert(db, persona),
+        ImportItem::SystemPrompt(prompt) => system_prompt::insert(db, prompt),
     }
-    .map_err(|source| storage_error(item, source))?;
-    Ok(StoredItem {
-        kind: item.kind(),
-        key,
-        name: item.name().to_owned(),
-    })
+    .map_err(|source| storage_error(item, source))
 }
 
 /// Overwrites every field of `stored` with `item`'s in one transaction, keeping the stored
@@ -608,14 +602,13 @@ pub fn replace(
             item: item.kind(),
         });
     }
-    let key = stored.key.as_str();
     match item {
         ImportItem::CharacterCard { card, picture } => {
-            character_card::replace(db, key, card, picture.as_deref())
+            character_card::replace(db, stored, card, picture.as_deref())
         }
-        ImportItem::WorldBook(book) => world_book::replace(db, key, book),
-        ImportItem::Persona(persona) => persona::replace(db, key, persona),
-        ImportItem::SystemPrompt(prompt) => system_prompt::replace(db, key, prompt),
+        ImportItem::WorldBook(book) => world_book::replace(db, stored, book),
+        ImportItem::Persona(persona) => persona::replace(db, stored, persona),
+        ImportItem::SystemPrompt(prompt) => system_prompt::replace(db, stored, prompt),
     }
     .map_err(|source| storage_error(item, source))
 }

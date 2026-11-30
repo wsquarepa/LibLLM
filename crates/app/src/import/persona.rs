@@ -1,11 +1,14 @@
 //! The Persona adapter: a text file whose stem names the persona.
 
-use adamantine_core::persona::PersonaFile;
+use std::path::Path;
 
+use adamantine_core::persona::PersonaFile;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 
-use super::{FileContent, ImportError, ImportItem};
+use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem, slug_key};
+
+const KIND: ImportKind = ImportKind::Persona;
 
 pub(super) const EXTENSIONS: &[&str] = &["txt"];
 
@@ -18,15 +21,31 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
     }))
 }
 
-pub(super) fn stored(db: &Database) -> Result<Vec<(String, String)>, DbError> {
-    db.list_personas()
+pub(super) fn validate_name(path: &Path, name: &str) -> Result<(), ImportError> {
+    slug_key::validate_name(path, KIND, name)
 }
 
-pub(super) fn insert(db: &Database, key: &str, persona: &PersonaFile) -> Result<(), DbError> {
-    db.insert_persona(key, persona)
+pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
+    Ok(slug_key::find(KIND, db.list_personas()?, name))
+}
+
+pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
+    Ok(db
+        .list_personas()?
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect())
+}
+
+pub(super) fn insert(db: &Database, persona: &PersonaFile) -> Result<StoredItem, DbError> {
+    slug_key::insert(KIND, &persona.name, |key| db.insert_persona(key, persona))
 }
 
 /// Overwrites the name and text. A persona file carries no picture, so a stored one is kept.
-pub(super) fn replace(db: &Database, key: &str, persona: &PersonaFile) -> Result<(), DbError> {
-    db.update_persona(key, persona)
+pub(super) fn replace(
+    db: &Database,
+    stored: &StoredItem,
+    persona: &PersonaFile,
+) -> Result<(), DbError> {
+    db.update_persona(stored.key(), persona)
 }

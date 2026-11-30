@@ -203,6 +203,7 @@ jobs:
           $release = "target/${{ matrix.target }}/release"
           New-Item -ItemType Directory -Force -Path stage | Out-Null
           Copy-Item "$release/adamantine.exe", "$release/admc.exe", LICENSE, README.md -Destination stage
+          Copy-Item "crates/gui/assets/fonts/NotoSans-OFL.txt" -Destination stage
           Compress-Archive -Path "stage/*" -DestinationPath "dist/adamantine-$env:VERSION-${{ matrix.target }}.zip"
 
       - name: Upload artifact

@@ -38,6 +38,7 @@ install -m 644 "$REPO/packaging/icons/$APP_ID.svg" "$ICONS/scalable/apps/$APP_ID
 install -m 644 "$REPO/packaging/icons/$APP_ID-256.png" "$ICONS/256x256/apps/$APP_ID.png"
 install -m 644 "$REPO/packaging/icons/$APP_ID-512.png" "$ICONS/512x512/apps/$APP_ID.png"
 install -m 644 "$REPO/LICENSE" "$REPO/README.md" "$PKG/"
+install -m 644 "$REPO/crates/gui/assets/fonts/NotoSans-OFL.txt" "$PKG/"
 
 mkdir -p "$OUT_DIR"
 tar --owner=0 --group=0 --sort=name -C "$STAGE" -czf "$OUT_DIR/$NAME.tar.gz" "$NAME"

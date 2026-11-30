@@ -52,7 +52,7 @@ fn main() -> ExitCode {
         .with_assets(AppAssets)
         .run(move |cx| {
             if let Err(error) = startup::init(cx) {
-                eprintln!("adamantine: {error}");
+                eprintln!("adamantine: {error:#}");
                 launch_failed.set(true);
                 cx.quit();
                 return;

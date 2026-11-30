@@ -10,10 +10,11 @@ use gpui::{
 use gpui_component::Root;
 
 use crate::app_view::AppView;
+use crate::assets;
 use crate::keyboard;
 use crate::launch::Startup;
 use crate::panes::{CHAT_MIN_WIDTH, SIDEBAR_MIN_WIDTH};
-use crate::tokio_bridge::{self, TokioBridgeError};
+use crate::{theme, tokio_bridge};
 
 pub const WINDOW_TITLE: &str = "Adamantine Chat";
 
@@ -62,13 +63,17 @@ pub fn window_options(window: &WindowConfig, cx: &App) -> WindowOptions {
     }
 }
 
-/// Initialises the component toolkit, the key bindings and the tokio bridge. Call once before
-/// opening a window.
-pub fn init(cx: &mut App) -> Result<(), TokioBridgeError> {
+/// Registers the bundled fonts and themes and initialises the component toolkit, key bindings
+/// and tokio bridge. Call once before opening a window. Returns an error if asset registration
+/// or runtime startup fails.
+pub fn init(cx: &mut App) -> gpui::Result<()> {
+    assets::register_fonts(cx)?;
     gpui_component::init(cx);
+    theme::register_built_in_themes(cx)
+        .map_err(|error| error.context("failed to register the bundled Light and Dark themes"))?;
     crate::app_view::feedback::configure(cx);
     keyboard::bind_keys(cx);
-    tokio_bridge::init(cx)
+    Ok(tokio_bridge::init(cx)?)
 }
 
 /// Opens the main window for `config`, showing the screen `startup` calls for. `update_check`

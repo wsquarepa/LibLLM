@@ -46,6 +46,7 @@ make_icns() {
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 install -m 755 "$BIN_DIR/adamantine" "$APP/Contents/MacOS/adamantine"
+install -m 644 "$REPO/crates/gui/assets/fonts/NotoSans-OFL.txt" "$APP/Contents/Resources/"
 sed "s/@VERSION@/$VERSION/g" "$REPO/packaging/macos/Info.plist" >"$APP/Contents/Info.plist"
 make_icns
 install -m 755 "$BIN_DIR/admc" "$DMG_ROOT/admc"

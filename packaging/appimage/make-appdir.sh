@@ -24,6 +24,7 @@ ICONS="$APPDIR/usr/share/icons/hicolor"
 
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$ICONS/scalable/apps" "$ICONS/256x256/apps" "$ICONS/512x512/apps"
 install -m 755 "$BIN_DIR/adamantine" "$APPDIR/usr/bin/adamantine"
+install -Dm644 "$REPO/crates/gui/assets/fonts/NotoSans-OFL.txt" "$APPDIR/usr/share/licenses/adamantine-chat/NotoSans-OFL.txt"
 install -m 755 "$REPO/packaging/appimage/AppRun" "$APPDIR/AppRun"
 install -m 644 "$REPO/packaging/linux/$APP_ID.desktop" "$APPDIR/$APP_ID.desktop"
 install -m 644 "$REPO/packaging/linux/$APP_ID.desktop" "$APPDIR/usr/share/applications/$APP_ID.desktop"

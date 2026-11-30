@@ -1,0 +1,14 @@
+{
+  "name": "Adamantine Chat",
+  "themes": [
+    {
+      "name": "Dark",
+      "mode": "dark",
+      "is_default": true,
+      "font.family": "Noto Sans",
+      "font.size": 14,
+      "radius": 6,
+      "radius.lg": 8
+    }
+  ]
+}

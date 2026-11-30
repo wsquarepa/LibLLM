@@ -35,7 +35,7 @@ stage_tarball() {
 }
 
 check_tarball_contents() {
-    for f in admc adamantine install.sh LICENSE README.md \
+    for f in admc adamantine install.sh LICENSE NotoSans-OFL.txt README.md \
         "share/applications/$APP_ID.desktop" \
         "share/icons/hicolor/scalable/apps/$APP_ID.svg" \
         "share/icons/hicolor/256x256/apps/$APP_ID.png" \
@@ -51,6 +51,8 @@ check_installed_tree() {
     [ -x "$bin/admc" ] || fail "admc not installed in $bin"
     [ -x "$bin/adamantine" ] || fail "adamantine not installed in $bin"
     assert_file "$data/applications/$APP_ID.desktop"
+    cmp "$PKG/NotoSans-OFL.txt" "$data/licenses/adamantine-chat/NotoSans-OFL.txt" ||
+        fail "Noto Sans license was not installed"
     assert_file "$data/icons/hicolor/scalable/apps/$APP_ID.svg"
     assert_file "$data/icons/hicolor/256x256/apps/$APP_ID.png"
     assert_file "$data/icons/hicolor/512x512/apps/$APP_ID.png"
@@ -70,6 +72,7 @@ check_default_home_install() {
         fail "uninstall failed"
     for f in "$home/.local/bin/admc" "$home/.local/bin/adamantine" \
         "$home/.local/share/applications/$APP_ID.desktop" \
+        "$home/.local/share/licenses/adamantine-chat/NotoSans-OFL.txt" \
         "$home/.local/share/icons/hicolor/scalable/apps/$APP_ID.svg" \
         "$home/.local/share/icons/hicolor/256x256/apps/$APP_ID.png" \
         "$home/.local/share/icons/hicolor/512x512/apps/$APP_ID.png"; do

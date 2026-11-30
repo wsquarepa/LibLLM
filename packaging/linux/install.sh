@@ -25,6 +25,7 @@ resolve_dirs() {
         *) DATA_DIR="$HOME/.local/share" ;;
     esac
     DESKTOP_FILE="$DATA_DIR/applications/$APP_ID.desktop"
+    FONT_LICENSE="$DATA_DIR/licenses/adamantine-chat/NotoSans-OFL.txt"
 }
 
 icon_file() {
@@ -50,6 +51,10 @@ require_source_files() {
     done
     [ -f "$SRC/share/applications/$APP_ID.desktop" ] || {
         echo "error: desktop entry missing from $SRC/share/applications" >&2
+        exit 1
+    }
+    [ -f "$SRC/NotoSans-OFL.txt" ] || {
+        echo "error: Noto Sans license missing from $SRC" >&2
         exit 1
     }
 }
@@ -91,6 +96,8 @@ install_all() {
         install -m 755 "$SRC/$binary" "$BIN_DIR/$binary"
     done
     write_desktop_entry
+    mkdir -p "$(dirname "$FONT_LICENSE")"
+    install -m 644 "$SRC/NotoSans-OFL.txt" "$FONT_LICENSE"
     for size in $ICON_SIZES; do
         mkdir -p "$(dirname "$(icon_file "$size")")"
         install -m 644 "$(source_icon "$size")" "$(icon_file "$size")"
@@ -108,7 +115,7 @@ uninstall_all() {
     for binary in $BINARIES; do
         rm -f "$BIN_DIR/$binary"
     done
-    rm -f "$DESKTOP_FILE"
+    rm -f "$DESKTOP_FILE" "$FONT_LICENSE"
     for size in $ICON_SIZES; do
         rm -f "$(icon_file "$size")"
     done

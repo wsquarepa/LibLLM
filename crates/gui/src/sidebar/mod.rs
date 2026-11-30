@@ -16,13 +16,13 @@ use std::sync::Arc;
 use adamantine_app::sessions_store::SessionSummary;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Image,
-    InteractiveElement as _, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _,
+    InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, v_flex};
 
 use self::footer::UpdateOffer;
 pub(crate) use self::header::expand_button;
@@ -32,6 +32,13 @@ use crate::library::NewItem;
 use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR};
 use crate::row_menu::RowMenu;
 use crate::theme;
+use crate::theme::type_scale::SECONDARY_SIZE;
+
+const SIDEBAR_PADDING: Pixels = px(16.);
+const SECTION_GAP: Pixels = px(8.);
+const SESSION_ROW_GAP: Pixels = px(2.);
+const CONTROL_SIZE: Pixels = px(32.);
+const ICON_SIZE: Pixels = px(16.);
 
 pub const COLLAPSE_SIDEBAR_SELECTOR: &str = "collapse-sidebar-button";
 pub const EXPAND_SIDEBAR_SELECTOR: &str = "expand-sidebar-button";
@@ -48,6 +55,16 @@ pub const UPDATE_POPOVER_SELECTOR: &str = "update-popover";
 pub const DISMISS_UPDATE_SELECTOR: &str = "dismiss-update";
 pub const OPEN_RELEASE_PAGE_SELECTOR: &str = "open-release-page";
 pub const RENAME_INPUT_SELECTOR: &str = "rename-input";
+
+fn icon_button(id: &'static str, icon: impl Into<Icon>, name: &'static str) -> Button {
+    Button::new(id)
+        .size(CONTROL_SIZE)
+        .p_0()
+        // The toolkit's icon slot derives its size from the theme font size.
+        .child(icon.into().with_size(ICON_SIZE))
+        .accessibility_label(name)
+        .tooltip(name)
+}
 
 /// Names a session row's root element so headless tests can find where it was laid out.
 pub fn row_selector(id: &str) -> String {
@@ -192,9 +209,9 @@ impl Sidebar {
             .filter(|session| matches_search(&session.name, &self.query))
     }
 
-    /// The heading over the rows, which counts them.
-    pub fn chats_heading(&self) -> String {
-        format!("Chats ({})", self.shown_sessions().count())
+    /// The heading over the search results, or `None` when the query is empty.
+    pub fn chats_heading(&self) -> Option<String> {
+        (!self.query.is_empty()).then(|| format!("Chats ({})", self.shown_sessions().count()))
     }
 
     /// Shows the sessions whose name has `query`. A rename of a row that goes out of sight is
@@ -435,7 +452,7 @@ impl Sidebar {
         );
     }
 
-    /// The heading and the rows under it, or the one New chat of a list with no sessions.
+    /// The session rows, with a count during search and a New chat button for an empty store.
     fn chat_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let rows: Vec<_> = self
             .shown_sessions()
@@ -449,20 +466,22 @@ impl Sidebar {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .gap_1()
+            .gap(SESSION_ROW_GAP)
             .children(rows);
         v_flex()
             .flex_1()
             .min_h_0()
-            .gap_1()
-            .child(
-                div()
-                    .debug_selector(|| CHATS_HEADING_SELECTOR.to_owned())
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.chats_heading()),
-            )
+            .gap(SECTION_GAP)
+            .when_some(self.chats_heading(), |column, heading| {
+                column.child(
+                    div()
+                        .debug_selector(|| CHATS_HEADING_SELECTOR.to_owned())
+                        .text_size(SECONDARY_SIZE)
+                        .font_semibold()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(heading),
+                )
+            })
             .when(self.sessions.is_empty(), |column| {
                 column.child(self.empty_new_chat(cx))
             })
@@ -495,8 +514,8 @@ impl Render for Sidebar {
             .aria_label(SIDEBAR_HEADING)
             .key_context(SIDEBAR_CONTEXT)
             .size_full()
-            .p_2()
-            .gap_2()
+            .p(SIDEBAR_PADDING - theme::FOCUS_RING_WIDTH)
+            .gap(SECTION_GAP)
             .on_action(cx.listener(|sidebar, _: &PreviousItem, window, cx| {
                 sidebar.move_selection(CursorDirection::Previous, window, cx);
             }))

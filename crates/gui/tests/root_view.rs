@@ -1449,21 +1449,23 @@ async fn the_sidebar_is_laid_out_header_search_rows_and_footer(cx: &mut TestAppC
     let row = bounds_of(&mut visual, leak(row_selector(&ids[0])));
     let gear = bounds_of(&mut visual, SETTINGS_BUTTON_SELECTOR);
 
-    assert!(collapse.right() <= wordmark.left());
-    assert!(collapse.bottom() <= search.top());
-    assert!(search.right() <= library_button.left());
-    assert!(library_button.right() <= new_chat.left());
-    assert!(library_button.top() < search.bottom() && search.top() < library_button.bottom());
-    assert!(search.bottom() <= row.top());
+    assert_eq!(sidebar.size.width, px(260.));
+    for button in [collapse, library_button, new_chat, gear] {
+        assert_eq!(button.size, size(px(32.), px(32.)));
+    }
+    assert_eq!(collapse.left() - sidebar.left(), px(16.));
+    assert_eq!(collapse.top() - sidebar.top(), px(16.));
+    assert_eq!(wordmark.left() - collapse.right(), px(8.));
+    assert_eq!(search.top() - collapse.bottom(), px(8.));
+    assert_eq!(search.size.height, px(32.));
+    assert_eq!(library_button.left() - search.right(), px(6.));
+    assert_eq!(new_chat.left() - library_button.right(), px(6.));
+    assert_eq!(library_button.top(), search.top());
+    assert_eq!(new_chat.top(), search.top());
+    assert_eq!(sidebar.right() - new_chat.right(), px(16.));
+    assert_eq!(row.top() - search.bottom(), px(8.));
     assert!(row.bottom() <= gear.top());
-    assert!(
-        gear.bottom() > sidebar.bottom() - px(24.),
-        "the footer is at the bottom"
-    );
-    assert!(
-        gear.size.width <= px(40.),
-        "the footer's Settings is a gear, {gear:?}"
-    );
+    assert_eq!(sidebar.bottom() - gear.bottom(), px(16.));
 }
 
 #[gpui::test]
@@ -1490,12 +1492,20 @@ async fn a_row_shows_its_portrait_title_last_message_and_age(cx: &mut TestAppCon
     let title = bounds_of(&mut visual, leak(title_selector(&ids[0])));
     let age = bounds_of(&mut visual, leak(age_selector(&ids[0])));
     let preview = bounds_of(&mut visual, leak(preview_selector(&ids[0])));
+    let previous_row = bounds_of(&mut visual, leak(row_selector(&ids[1])));
     for part in [portrait, title, age, preview] {
         assert!(row.contains(&part.origin) && row.contains(&part.bottom_right()));
     }
-    assert!(portrait.right() <= title.left());
-    assert!(title.right() <= age.left());
-    assert!(title.bottom() <= preview.top());
+    assert_eq!(row.top() - previous_row.bottom(), px(2.));
+    assert_eq!(portrait.size, size(px(32.), px(48.)));
+    assert_eq!(portrait.left() - row.left(), px(8.));
+    assert_eq!(portrait.top() - row.top(), px(8.));
+    assert_eq!(row.bottom() - portrait.bottom(), px(8.));
+    assert_eq!(title.left() - portrait.right(), px(10.));
+    assert_eq!(preview.top() - title.bottom(), px(1.));
+    assert_eq!(preview.top(), age.top());
+    assert_eq!(age.left() - preview.right(), px(6.));
+    assert_eq!(row.right() - age.right(), px(8.));
     assert_eq!(rendered(&mut visual, leak(preview_selector(&ids[1]))), None);
     assert!(rendered(&mut visual, leak(portrait_selector(&ids[1]))).is_some());
     let shown = view.read_with(&visual, |view, cx| {
@@ -1644,7 +1654,7 @@ fn shown_names(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String
     })
 }
 
-fn chats_heading(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
+fn chats_heading(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     view.read_with(visual, |view, cx| view.sidebar().read(cx).chats_heading())
 }
 
@@ -1665,16 +1675,16 @@ async fn the_search_field_filters_rows_by_name_under_the_chats_heading(cx: &mut 
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("Dragon plans", 1), ("Castle", 1), ("A dragonfly", 0)]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    assert_eq!(chats_heading(&view, &visual), "Chats (3)");
-    let heading = bounds_of(&mut visual, CHATS_HEADING_SELECTOR);
-    assert!(heading.top() >= bounds_of(&mut visual, SEARCH_FIELD_SELECTOR).bottom());
-    assert!(heading.bottom() <= bounds_of(&mut visual, leak(row_selector(&ids[2]))).top());
+    assert_eq!(rendered(&mut visual, CHATS_HEADING_SELECTOR), None);
     let open = open_id(&view, &visual);
 
     search_chats(&mut visual, "DRAGON");
 
     assert_eq!(shown_names(&view, &visual), ["A dragonfly", "Dragon plans"]);
-    assert_eq!(chats_heading(&view, &visual), "Chats (2)");
+    assert_eq!(chats_heading(&view, &visual).as_deref(), Some("Chats (2)"));
+    let heading = bounds_of(&mut visual, CHATS_HEADING_SELECTOR);
+    assert!(heading.top() >= bounds_of(&mut visual, SEARCH_FIELD_SELECTOR).bottom());
+    assert!(heading.bottom() <= bounds_of(&mut visual, leak(row_selector(&ids[2]))).top());
     assert_eq!(rendered(&mut visual, leak(row_selector(&ids[1]))), None);
     assert!(rendered(&mut visual, leak(row_selector(&ids[0]))).is_some());
     assert_eq!(open_id(&view, &visual), open, "filtering opens nothing");
@@ -1684,7 +1694,8 @@ async fn the_search_field_filters_rows_by_name_under_the_chats_heading(cx: &mut 
     search_chats(&mut visual, "message");
 
     assert_eq!(shown_names(&view, &visual), Vec::<String>::new());
-    assert_eq!(chats_heading(&view, &visual), "Chats (0)");
+    assert_eq!(chats_heading(&view, &visual).as_deref(), Some("Chats (0)"));
+    assert!(rendered(&mut visual, CHATS_HEADING_SELECTOR).is_some());
     assert_eq!(
         rendered(&mut visual, EMPTY_NEW_CHAT_SELECTOR),
         None,
@@ -1693,7 +1704,7 @@ async fn the_search_field_filters_rows_by_name_under_the_chats_heading(cx: &mut 
 
     search_chats(&mut visual, "");
 
-    assert_eq!(chats_heading(&view, &visual), "Chats (3)");
+    assert_eq!(rendered(&mut visual, CHATS_HEADING_SELECTOR), None);
 }
 
 #[gpui::test]

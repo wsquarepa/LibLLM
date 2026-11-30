@@ -3,23 +3,22 @@
 use std::io;
 
 use adamantine_core::config::ThemeMode;
-use gpui::{App, Styled, Window, WindowAppearance};
+use gpui::{App, Pixels, Styled, Window, WindowAppearance, px};
 use gpui_component::{ActiveTheme as _, Theme, ThemeMode as ToolkitThemeMode, ThemeRegistry};
 use serde_json::Value;
 
 const LIGHT_THEME: &str = include_str!("../assets/themes/light.json");
 const DARK_THEME: &str = include_str!("../assets/themes/dark.json");
 
-#[expect(
-    dead_code,
-    reason = "The design sizes are used by the follow-up view changes"
-)]
 pub(crate) mod type_scale {
     use gpui::{Pixels, px};
 
+    #[expect(dead_code, reason = "Used by the follow-up message view changes")]
     pub(crate) const MESSAGE_BODY_SIZE: Pixels = px(15.);
+    #[expect(dead_code, reason = "Used by the follow-up message view changes")]
     pub(crate) const THOUGHT_SIZE: Pixels = px(13.);
     pub(crate) const SECONDARY_SIZE: Pixels = px(12.);
+    #[expect(dead_code, reason = "Used by the follow-up context strip changes")]
     pub(crate) const CONTEXT_STRIP_SIZE: Pixels = px(11.);
 }
 
@@ -96,9 +95,11 @@ pub fn apply(mode: ThemeMode, window: &Window, cx: &mut App) {
     Theme::change(resolve(mode, window.appearance()), None, cx);
 }
 
+pub(crate) const FOCUS_RING_WIDTH: Pixels = px(2.);
+
 /// Reserves an inset outline, using the active theme's ring colour when focused.
 pub(crate) fn focus_ring<E: Styled>(element: E, focused: bool, cx: &App) -> E {
-    element.border_2().border_color(if focused {
+    element.border(FOCUS_RING_WIDTH).border_color(if focused {
         cx.theme().ring
     } else {
         gpui::transparent_black()

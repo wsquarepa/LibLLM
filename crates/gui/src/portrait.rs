@@ -59,13 +59,29 @@ impl PortraitCache {
 /// Construct the image once from the stored PNG bytes with [`Image::from_bytes`] and reuse its
 /// shared handle across renders so GPUI can reuse the decoded asset.
 pub fn portrait(name: &str, picture: Option<Arc<Image>>, width: Pixels) -> Div {
+    rounded_portrait(name, picture, width, Pixels::ZERO)
+}
+
+/// Draws the 2:3 portrait and clips the picture itself to the requested corner radius.
+pub(crate) fn rounded_portrait(
+    name: &str,
+    picture: Option<Arc<Image>>,
+    width: Pixels,
+    radius: Pixels,
+) -> Div {
     let tile = div()
         .w(width)
         .h(width * 1.5)
+        .rounded(radius)
         .flex_shrink_0()
         .overflow_hidden();
     match picture {
-        Some(picture) => tile.child(img(picture).size_full().object_fit(ObjectFit::Cover)),
+        Some(picture) => tile.child(
+            img(picture)
+                .size_full()
+                .rounded(radius)
+                .object_fit(ObjectFit::Cover),
+        ),
         None => tile
             .flex()
             .items_center()

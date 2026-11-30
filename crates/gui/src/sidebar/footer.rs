@@ -11,7 +11,7 @@ use gpui_component::{IconName, h_flex, v_flex};
 
 use super::{
     DISMISS_UPDATE_SELECTOR, OPEN_RELEASE_PAGE_SELECTOR, SETTINGS_BUTTON_SELECTOR, Sidebar,
-    SidebarEvent, UPDATE_BUTTON_SELECTOR, UPDATE_POPOVER_SELECTOR,
+    SidebarEvent, UPDATE_BUTTON_SELECTOR, UPDATE_POPOVER_SELECTOR, icon_button,
 };
 
 pub(super) struct UpdateOffer {
@@ -34,12 +34,9 @@ impl Sidebar {
     }
 
     pub(super) fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let gear = Button::new("open-settings")
+        let gear = icon_button("open-settings", IconName::Settings, "Settings")
             .track_focus(&self.settings_button_focus)
-            .icon(IconName::Settings)
             .ghost()
-            .accessibility_label("Settings")
-            .tooltip("Settings")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::OpenSettings)));
         h_flex()
             .w_full()

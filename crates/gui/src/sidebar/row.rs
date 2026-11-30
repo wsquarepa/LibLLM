@@ -1,54 +1,88 @@
-//! One session row: the portrait, the title with the age of the last message beside it, that
-//! message's first line, and the row's context menu.
+//! One session row: the portrait, the title, the last message's first line and age, and the
+//! row's context menu.
 
 use adamantine_app::sessions_store::SessionSummary;
 use gpui::{
-    AnyElement, ClickEvent, Context, ElementId, InteractiveElement as _, IntoElement, KeyContext,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString,
+    AnyElement, ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement,
+    KeyContext, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _,
     px,
 };
 use gpui_component::input::Input;
 use gpui_component::menu::PopupMenuItem;
-use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit_assets::IconName as ExtraIcon;
 
 use super::{
-    RENAME_INPUT_SELECTOR, Sidebar, age_selector, portrait_selector, preview_selector,
+    ICON_SIZE, RENAME_INPUT_SELECTOR, Sidebar, age_selector, portrait_selector, preview_selector,
     row_selector, title_selector,
 };
 use crate::keyboard::{
     ActivateItem, DeleteSession, OpenContextMenu, ROW_MENU_CONTEXT, RenameSession,
     SESSION_ROW_CONTEXT,
 };
-use crate::portrait::portrait;
+use crate::portrait::rounded_portrait;
 use crate::theme;
+use crate::theme::type_scale::SECONDARY_SIZE;
 
+const ROW_PADDING: Pixels = px(8.);
+const PORTRAIT_GAP: Pixels = px(10.);
 const PORTRAIT_WIDTH: Pixels = px(32.);
+const PORTRAIT_HEIGHT: Pixels = px(48.);
+const TITLE_PREVIEW_GAP: Pixels = px(1.);
+const PREVIEW_AGE_GAP: Pixels = px(6.);
 
-fn title_line(summary: &SessionSummary, cx: &Context<Sidebar>) -> impl IntoElement + use<> {
-    let id = &summary.id;
+fn preview_line(summary: &SessionSummary, cx: &Context<Sidebar>) -> Div {
     h_flex()
-        .gap_2()
-        .child(
+        .gap(PREVIEW_AGE_GAP)
+        .justify_end()
+        .text_size(SECONDARY_SIZE)
+        .text_color(cx.theme().muted_foreground)
+        .children(summary.preview.clone().map(|preview| {
             div()
-                .debug_selector(|| title_selector(id))
+                .debug_selector(|| preview_selector(&summary.id))
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .font_medium()
-                .child(summary.name.clone()),
-        )
+                .child(preview)
+        }))
         .child(
             div()
-                .debug_selector(|| age_selector(id))
+                .debug_selector(|| age_selector(&summary.id))
                 .flex_shrink_0()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
+                .whitespace_nowrap()
                 .child(summary.age_label()),
         )
 }
 
 impl Sidebar {
+    fn session_portrait(&self, summary: &SessionSummary, cx: &Context<Self>) -> Div {
+        let theme = cx.theme();
+        match &summary.character {
+            Some(name) => rounded_portrait(
+                name,
+                self.pictures.get(&summary.id).cloned(),
+                PORTRAIT_WIDTH,
+                theme.radius,
+            )
+            .text_size(SECONDARY_SIZE)
+            .font_semibold(),
+            None => h_flex()
+                .w(PORTRAIT_WIDTH)
+                .h(PORTRAIT_HEIGHT)
+                .flex_shrink_0()
+                .justify_center()
+                .rounded(theme.radius)
+                .bg(theme.muted)
+                .child(
+                    Icon::new(ExtraIcon::User)
+                        .with_size(ICON_SIZE)
+                        .text_color(theme.muted_foreground),
+                ),
+        }
+        .debug_selector(|| portrait_selector(&summary.id))
+    }
+
     /// Opens the context menu of the row of session `id` at `position`.
     fn open_row_menu(
         &mut self,
@@ -115,7 +149,14 @@ impl Sidebar {
                 .debug_selector(|| RENAME_INPUT_SELECTOR.to_owned())
                 .child(Input::new(input).aria_label("Session name"))
                 .into_any_element(),
-            None => title_line(summary, cx).into_any_element(),
+            None => div()
+                .debug_selector(|| title_selector(&id))
+                .truncate()
+                .text_base()
+                .font_medium()
+                .text_color(cx.theme().foreground)
+                .child(summary.name.clone())
+                .into_any_element(),
         };
 
         let focus = &self.row_focus[&id];
@@ -156,15 +197,11 @@ impl Sidebar {
             .w_full()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(PORTRAIT_GAP)
             .flex_shrink_0()
-            .px_2()
-            .py_1()
+            .p(ROW_PADDING - theme::FOCUS_RING_WIDTH)
             .rounded(cx.theme().radius)
-            .when(is_open, |row| {
-                row.bg(cx.theme().sidebar_accent)
-                    .text_color(cx.theme().sidebar_accent_foreground)
-            })
+            .when(is_open, |row| row.bg(cx.theme().sidebar_accent))
             .map(|element| theme::focus_ring(element, false, cx))
             .focus(|style| theme::focus_ring(style, true, cx))
             .when(rename_input.is_none(), |row| {
@@ -189,24 +226,15 @@ impl Sidebar {
                         }
                     }))
             })
+            .child(self.session_portrait(summary, cx))
             .child(
-                portrait(
-                    summary.character.as_deref().unwrap_or(&summary.name),
-                    self.pictures.get(&id).cloned(),
-                    PORTRAIT_WIDTH,
-                )
-                .debug_selector(|| portrait_selector(&id)),
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(TITLE_PREVIEW_GAP)
+                    .child(heading)
+                    .child(preview_line(summary, cx)),
             )
-            .child(v_flex().flex_1().min_w_0().child(heading).children(
-                summary.preview.clone().map(|preview| {
-                    div()
-                        .debug_selector(|| preview_selector(&id))
-                        .text_xs()
-                        .truncate()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(preview)
-                }),
-            ))
             .into_any_element()
     }
 }

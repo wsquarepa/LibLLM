@@ -14,6 +14,7 @@ use adamantine_app::unlock::KeySet;
 use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 
+use super::closing::CloseBackup;
 use super::{AppView, feedback};
 use crate::chain_passkey_dialog::{ChainPasskeyDialog, ChainPasskeyEvent};
 use crate::settings_modal::Row;
@@ -21,6 +22,7 @@ use crate::tokio_bridge::{self, TokioBridgeError};
 
 const VERIFY_PROGRESS: &str = "Checking backup points";
 const CHAIN_PROGRESS: &str = "Checking the chain";
+const CLOSING_NOTE: &str = "The window is closing, so the chain was not checked.";
 const CHAIN_DIALOG_WIDTH: gpui::Pixels = px(420.);
 
 /// What the worker that checks a typed passkey hands back: the operation it holds, so the
@@ -154,7 +156,8 @@ impl AppView {
     }
 
     /// Reports a passkey that was not accepted in `form`, or closes it and checks the chain
-    /// with the keys. A form closed meanwhile drops the outcome, keys included.
+    /// with the keys. A form closed meanwhile drops the outcome, keys included, and so does a
+    /// window that has begun to close, whose closing backup waits for this operation to end.
     fn chain_passkey_checked(
         &mut self,
         form: &Entity<ChainPasskeyDialog>,
@@ -164,6 +167,11 @@ impl AppView {
     ) {
         self.redraw_settings(cx);
         if self.chain_passkey_dialog.as_ref() != Some(form) {
+            return;
+        }
+        if self.close_backup == CloseBackup::Running {
+            // A closing backup that fails keeps the window open, with the form usable again.
+            form.update(cx, |form, cx| form.fail(CLOSING_NOTE, window, cx));
             return;
         }
         let (operation, archived) = match outcome {

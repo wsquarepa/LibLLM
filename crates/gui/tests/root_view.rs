@@ -4731,19 +4731,38 @@ fn point_file(position: usize) -> PathBuf {
     backups.join(&index.entries[position].filename)
 }
 
-/// Swaps the file at `path` for a FIFO, so a check that reads it waits. Calling the returned
-/// release writes the file's own bytes into the FIFO from another thread, which lets the check
-/// go on and find the file intact.
+/// A file swapped for a FIFO, so a check that reads it waits until [`HeldFile::release`]
+/// writes the file's own bytes into it from another thread, and the check goes on to find the
+/// file intact. A hold still in place when it drops is released then, so a failing test does
+/// not leave the reader blocked. The FIFO can be read once: a test holds a file nothing else
+/// reads.
 #[cfg(unix)]
-fn hold_file(path: PathBuf) -> impl FnOnce() {
-    let contents = std::fs::read(&path).expect("the file reads");
-    std::fs::remove_file(&path).expect("the file is removed");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&path)
-        .output()
-        .expect("mkfifo runs");
-    assert!(made.status.success(), "{made:?}");
-    move || {
+struct HeldFile {
+    path: PathBuf,
+    contents: Option<Vec<u8>>,
+}
+
+#[cfg(unix)]
+impl HeldFile {
+    fn new(path: PathBuf) -> Self {
+        let contents = std::fs::read(&path).expect("the file reads");
+        std::fs::remove_file(&path).expect("the file is removed");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .output()
+            .expect("mkfifo runs");
+        assert!(made.status.success(), "{made:?}");
+        Self {
+            path,
+            contents: Some(contents),
+        }
+    }
+
+    fn release(&mut self) {
+        let Some(contents) = self.contents.take() else {
+            return;
+        };
+        let path = self.path.clone();
         std::thread::spawn(move || {
             use std::io::Write as _;
             let mut fifo = std::fs::OpenOptions::new()
@@ -4752,6 +4771,13 @@ fn hold_file(path: PathBuf) -> impl FnOnce() {
                 .expect("the FIFO opens");
             fifo.write_all(&contents).expect("the bytes are written");
         });
+    }
+}
+
+#[cfg(unix)]
+impl Drop for HeldFile {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -4970,7 +4996,7 @@ async fn verify_shows_its_progress_again_in_a_reopened_settings_and_cancel_stops
         )
         .expect("a point is taken");
     }
-    let release = hold_file(point_file(0));
+    let mut held = HeldFile::new(point_file(0));
     let (view, mut visual) = open_visual_app_with(cx, startup);
     open_settings_at(&mut visual, Section::DataSecurity);
     click(&mut visual, VERIFY_SELECTOR);
@@ -4990,7 +5016,7 @@ async fn verify_shows_its_progress_again_in_a_reopened_settings_and_cancel_stops
         Some("Wait for the backup check to finish.")
     );
     click(&mut visual, CANCEL_OPERATION_SELECTOR);
-    release();
+    held.release();
 
     assert_eq!(
         wait_for_verify_result(&view, &mut visual),
@@ -5027,7 +5053,7 @@ async fn closing_settings_leaves_verify_running_behind_a_gear_spinner_and_ends_i
         )
         .expect("a point is taken");
     }
-    let release = hold_file(point_file(0));
+    let mut held = HeldFile::new(point_file(0));
     let (view, mut visual) = open_visual_app_with(cx, startup);
     open_settings_at(&mut visual, Section::DataSecurity);
     click(&mut visual, VERIFY_SELECTOR);
@@ -5036,13 +5062,57 @@ async fn closing_settings_leaves_verify_running_behind_a_gear_spinner_and_ends_i
     assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
     assert!(rendered(&mut visual, SETTINGS_SPINNER_SELECTOR).is_some());
 
-    release();
+    held.release();
     wait_until(&mut visual, |_| !shown.borrow().is_empty());
     assert_toast_text(&shown, "Checked 2 backup points. No errors found.");
     assert_eq!(rendered(&mut visual, SETTINGS_SPINNER_SELECTOR), None);
     assert_eq!(
         view.read_with(&visual, |view, _| view.data_operations().running()),
         None
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn closing_the_window_cancels_a_running_verify_and_takes_the_closing_backup(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let startup = plaintext_startup();
+    for _ in 0..3 {
+        back_up_now(
+            &adamantine_config::data_dir(),
+            None,
+            &BackupConfig::default(),
+        )
+        .expect("a point is taken");
+    }
+    // The first diff: the closing backup reads only the base, so the FIFO is read once.
+    let mut held = HeldFile::new(point_file(1));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click(&mut visual, VERIFY_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        operation_progress(&view, visual).as_deref() == Some("Checking backup points… 1 of 3")
+    });
+    keys(&mut visual, "escape");
+
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    held.release();
+
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(
+        indexed_points_newest_first().len(),
+        4,
+        "the closing backup is taken"
+    );
+    assert!(
+        shown.borrow().contains(&FeedbackText::Toast(
+            "Cancelled after checking 2 of 3 backup points. No errors found.".into()
+        )),
+        "{:?}",
+        shown.borrow()
     );
 }
 

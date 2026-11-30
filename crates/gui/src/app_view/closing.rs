@@ -8,6 +8,7 @@ use gpui_component::ActiveTheme as _;
 
 use super::{AppView, feedback};
 use crate::library::Leave;
+use crate::settings_modal::Row;
 
 /// Where the backup taken when the window closes stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +106,8 @@ impl AppView {
     }
 
     /// Waits for any running data operation to end, then takes the close backup as a backup
-    /// data operation of its own.
+    /// data operation of its own. A running Verify is cancelled first: it only reads, so
+    /// stopping it loses nothing, and a long Full check would otherwise hold the close back.
     fn start_close_backup(
         &mut self,
         request: CloseRequest,
@@ -113,6 +115,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.close_backup = CloseBackup::Running;
+        self.cancel_row_operation(Row::Verify);
         cx.notify();
         let operations = self.data_operations.clone();
         cx.spawn_in(window, async move |this, cx| {

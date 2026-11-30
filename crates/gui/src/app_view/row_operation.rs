@@ -98,6 +98,15 @@ impl AppView {
         }
     }
 
+    /// Asks the row operation that runs from `row`, if one does, to stop at its next step.
+    pub(super) fn cancel_row_operation(&self, row: Row) {
+        if let Some(running) = &self.row_operation
+            && running.shown.row == row
+        {
+            running.shown.progress.cancel();
+        }
+    }
+
     /// Redraws the open Settings, if any, for a change it reads from shared state.
     pub(super) fn redraw_settings(&self, cx: &mut Context<Self>) {
         if let Some(modal) = &self.settings_modal {

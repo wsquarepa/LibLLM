@@ -263,6 +263,7 @@ impl AppView {
         self.settings_modal = Some(modal);
         self.publish_settings(window, cx);
         self.load_backup_points(cx);
+        self.show_row_operation(cx);
         cx.notify();
     }
 
@@ -298,6 +299,10 @@ impl AppView {
             SettingsEvent::ChangePasskey => self.open_passkey_dialog(window, cx),
             SettingsEvent::ForgetThisDevice => self.forget_this_device(window, cx),
             SettingsEvent::BackUpNow => self.back_up_now(window, cx),
+            SettingsEvent::Verify(scope) => self.verify_backups(scope, window, cx),
+            SettingsEvent::CheckWithPasskey(point_id) => {
+                self.open_chain_passkey_dialog(point_id, window, cx);
+            }
         }
     }
 

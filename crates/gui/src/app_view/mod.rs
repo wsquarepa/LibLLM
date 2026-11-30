@@ -10,10 +10,12 @@ mod library;
 mod new_chat;
 mod passkey_change;
 mod remembered_device;
+mod row_operation;
 mod sampling_presets;
 mod settings;
 mod unlock;
 mod updates;
+mod verify;
 mod window_geometry;
 
 use std::collections::HashMap;
@@ -59,8 +61,10 @@ pub use self::feedback::{
 };
 use self::hourly_backup::HourlyBackupTimer;
 pub use self::remembered_device::set_credential_store;
+use self::row_operation::RunningRowOperation;
 use self::settings::ReturnFocus;
 pub use self::unlock::set_askpass_program;
+use crate::chain_passkey_dialog::ChainPasskeyDialog;
 use crate::chat_view::{ChatMessage, ChatView, ChatViewEvent, ShownSession, visible_messages};
 use crate::composer_chips::{ChipEvent, ChipKind, Chosen, ComposerChips, RolePictures};
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
@@ -321,6 +325,10 @@ pub struct AppView {
     backup_points_reading: Option<Task<()>>,
     /// Runs the hourly backup while the directory is unlocked.
     hourly_backup: Option<HourlyBackupTimer>,
+    /// The long data operation that runs from a row of Settings, if any.
+    row_operation: Option<RunningRowOperation>,
+    chain_passkey_dialog: Option<Entity<ChainPasskeyDialog>>,
+    _chain_passkey_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
     _screen_subscription: Option<Subscription>,
     _settings_subscription: Option<Subscription>,
@@ -440,6 +448,9 @@ impl AppView {
             data_operations: DataOperations::default(),
             backup_points_reading: None,
             hourly_backup: None,
+            row_operation: None,
+            chain_passkey_dialog: None,
+            _chain_passkey_subscription: None,
             _subscriptions: subscriptions,
             _screen_subscription: None,
             _settings_subscription: None,
@@ -554,6 +565,7 @@ impl AppView {
         self.new_chat = None;
         self._new_chat_subscription = None;
         self.forget_passkey_form();
+        self.forget_chain_passkey_form();
     }
 
     /// Runs a slash command, whether it was typed in the composer or picked in the command

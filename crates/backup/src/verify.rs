@@ -1,16 +1,95 @@
 //! Backup chain integrity verification via file hash checks and optional full replay.
+//!
+//! [`verify_chain_with_index`] runs every check at once for `admc recover verify`. The steps it
+//! is made of, [`check_point_file`] and [`check_point_replay`], are public so the desktop app can
+//! run them one point at a time, between which it can stop.
 
 use std::path::Path;
 
 use adamantine_core::crypto::KeySet;
 
-use crate::error::Result;
-use crate::index::{BackupIndex, FingerprintField, open_index};
+use crate::error::{BackupError, Result};
+use crate::index::{BackupEntry, BackupIndex, FingerprintField, open_index};
 
 /// Summary of a backup verification run: how many entries were checked and any errors found.
 pub struct VerifyResult {
     pub checked_count: usize,
     pub errors: Vec<String>,
+}
+
+/// Checks that the file of `entry` exists in `backups_dir` and hashes to the hash the index
+/// recorded for it. Errors with what is wrong, as one line of a verification report.
+pub fn check_point_file(
+    backups_dir: &Path,
+    entry: &BackupEntry,
+) -> std::result::Result<(), String> {
+    let file_path = backups_dir.join(&entry.filename);
+    if !file_path.exists() {
+        return Err(format!(
+            "missing backup file: {} (id: {})",
+            entry.filename, entry.id
+        ));
+    }
+    match crate::hash::hash_file(&file_path) {
+        Err(e) => Err(format!(
+            "failed to hash file {} (id: {}): {e}",
+            entry.filename, entry.id
+        )),
+        Ok(actual_hash) if actual_hash != entry.file_hash => Err(format!(
+            "hash mismatch for {} (id: {}): expected {}, got {actual_hash}",
+            entry.filename, entry.id, entry.file_hash
+        )),
+        Ok(_) => Ok(()),
+    }
+}
+
+/// Replays `chain`, base first as [`BackupIndex::chain_to`] returns it, under `kek` (`None` for
+/// an unencrypted chain) and compares the result with the content hash recorded for its last
+/// point. Errors with what is wrong, as one line of a verification report.
+///
+/// # Panics
+///
+/// Panics when `chain` is empty.
+pub fn check_point_replay(
+    backups_dir: &Path,
+    chain: &[&BackupEntry],
+    kek: Option<&[u8; 32]>,
+) -> std::result::Result<(), String> {
+    let entry = chain[chain.len() - 1];
+    let plaintext = crate::restore::replay_chain(backups_dir, chain, kek)
+        .map_err(|e| format!("chain replay failed for id {}: {e}", entry.id))?;
+    let actual_hash = crate::hash::hash_bytes(&plaintext);
+    if actual_hash == entry.plaintext_hash {
+        Ok(())
+    } else {
+        Err(format!(
+            "plaintext hash mismatch after chain replay for id {}: expected {}, got {actual_hash}",
+            entry.id, entry.plaintext_hash
+        ))
+    }
+}
+
+/// Whether `kek` is the key the chain whose base is `root` was made with.
+///
+/// A chain that records its key's fingerprint is judged by the fingerprint. One that does not is
+/// judged by decrypting its base: only a base whose file is intact (see [`check_point_file`])
+/// and still fails to decrypt says no. A base that is missing or damaged cannot judge the key,
+/// so it says yes and leaves the damage for the check to report. An unencrypted chain needs no
+/// key and says yes.
+pub fn key_opens_chain(backups_dir: &Path, root: &BackupEntry, kek: &[u8; 32]) -> bool {
+    match &root.kek_fingerprint {
+        None => true,
+        Some(FingerprintField::Known(fingerprint)) => {
+            crate::crypto::compute_kek_fingerprint(kek) == *fingerprint
+        }
+        Some(FingerprintField::Unknown) => {
+            check_point_file(backups_dir, root).is_err()
+                || !matches!(
+                    crate::restore::replay_chain(backups_dir, &[root], Some(kek)),
+                    Err(BackupError::Decrypt(_))
+                )
+        }
+    }
 }
 
 /// Opens the index for writing and verifies the backup chains it lists.
@@ -53,37 +132,10 @@ pub fn verify_chain_with_index(
     let mut missing_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for entry in &index.entries {
-        let file_path = backups_dir.join(&entry.filename);
-
-        if !file_path.exists() {
-            result.errors.push(format!(
-                "missing backup file: {} (id: {})",
-                entry.filename, entry.id
-            ));
+        if let Err(problem) = check_point_file(backups_dir, entry) {
+            result.errors.push(problem);
             missing_ids.insert(entry.id.clone());
-            result.checked_count += 1;
-            continue;
         }
-
-        match crate::hash::hash_file(&file_path) {
-            Err(e) => {
-                result.errors.push(format!(
-                    "failed to hash file {} (id: {}): {e}",
-                    entry.filename, entry.id
-                ));
-                missing_ids.insert(entry.id.clone());
-            }
-            Ok(actual_hash) => {
-                if actual_hash != entry.file_hash {
-                    result.errors.push(format!(
-                        "hash mismatch for {} (id: {}): expected {}, got {actual_hash}",
-                        entry.filename, entry.id, entry.file_hash
-                    ));
-                    missing_ids.insert(entry.id.clone());
-                }
-            }
-        }
-
         result.checked_count += 1;
     }
 
@@ -139,22 +191,8 @@ pub fn verify_chain_with_index(
             }
         };
 
-        let replay_result = crate::restore::replay_chain(backups_dir, &chain, effective_kek);
-        match replay_result {
-            Err(e) => {
-                result
-                    .errors
-                    .push(format!("chain replay failed for id {}: {e}", entry.id));
-            }
-            Ok(plaintext) => {
-                let actual_hash = crate::hash::hash_bytes(&plaintext);
-                if actual_hash != entry.plaintext_hash {
-                    result.errors.push(format!(
-                        "plaintext hash mismatch after chain replay for id {}: expected {}, got {actual_hash}",
-                        entry.id, entry.plaintext_hash
-                    ));
-                }
-            }
+        if let Err(problem) = check_point_replay(backups_dir, &chain, effective_kek) {
+            result.errors.push(problem);
         }
     }
 
@@ -241,5 +279,79 @@ mod tests {
             !result.errors.is_empty(),
             "expected errors for missing file"
         );
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::key_opens_chain;
+    use crate::crypto::{compute_kek_fingerprint, encrypt_payload, wrap_dek};
+    use crate::index::{BackupEntry, BackupType, FingerprintField, backup_filename};
+    use crate::test_support::key_set;
+    use chrono::Utc;
+    use tempfile::TempDir;
+
+    /// An encrypted base under `kek` in `backups_dir`, recording `fingerprint`.
+    fn encrypted_base(
+        backups_dir: &std::path::Path,
+        kek: &[u8; 32],
+        fingerprint: FingerprintField,
+    ) -> BackupEntry {
+        let dek = [7u8; 32];
+        let id = "20260421T030000.000Z".to_owned();
+        let filename = backup_filename(&id, BackupType::Base);
+        let path = backups_dir.join(&filename);
+        std::fs::write(&path, encrypt_payload(b"x", &dek).unwrap()).unwrap();
+        BackupEntry {
+            id,
+            entry_type: BackupType::Base,
+            filename,
+            base_id: None,
+            plaintext_hash: "unused".into(),
+            file_hash: crate::hash::hash_file(&path).unwrap(),
+            plaintext_size: 1,
+            stored_size: 0,
+            encrypted: true,
+            created_at: Utc::now(),
+            wrapped_dek: Some(wrap_dek(&dek, kek).unwrap()),
+            kek_fingerprint: Some(fingerprint),
+        }
+    }
+
+    #[test]
+    fn a_recorded_fingerprint_judges_the_key() {
+        let tmp = TempDir::new().unwrap();
+        let archived = *key_set(tmp.path(), "archived").backup_key();
+        let other = *key_set(tmp.path(), "other").backup_key();
+        let root = encrypted_base(
+            tmp.path(),
+            &archived,
+            FingerprintField::Known(compute_kek_fingerprint(&archived)),
+        );
+
+        assert!(key_opens_chain(tmp.path(), &root, &archived));
+        assert!(!key_opens_chain(tmp.path(), &root, &other));
+    }
+
+    #[test]
+    fn without_a_fingerprint_an_intact_base_that_does_not_decrypt_refuses_the_key() {
+        let tmp = TempDir::new().unwrap();
+        let archived = *key_set(tmp.path(), "archived").backup_key();
+        let other = *key_set(tmp.path(), "other").backup_key();
+        let root = encrypted_base(tmp.path(), &archived, FingerprintField::Unknown);
+
+        assert!(key_opens_chain(tmp.path(), &root, &archived));
+        assert!(!key_opens_chain(tmp.path(), &root, &other));
+    }
+
+    #[test]
+    fn without_a_fingerprint_a_damaged_base_cannot_refuse_the_key() {
+        let tmp = TempDir::new().unwrap();
+        let archived = *key_set(tmp.path(), "archived").backup_key();
+        let other = *key_set(tmp.path(), "other").backup_key();
+        let root = encrypted_base(tmp.path(), &archived, FingerprintField::Unknown);
+        std::fs::write(tmp.path().join(&root.filename), b"damaged").unwrap();
+
+        assert!(key_opens_chain(tmp.path(), &root, &other));
     }
 }

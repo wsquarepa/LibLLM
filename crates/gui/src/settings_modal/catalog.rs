@@ -65,6 +65,7 @@ pub enum Row {
     Passkey,
     RememberedDevice,
     BackUpNow,
+    Verify,
     BackupPoints,
     BackupsEnabled,
     Retention(RetentionNumber),
@@ -89,6 +90,7 @@ impl Row {
             Row::Passkey => "Passkey",
             Row::RememberedDevice => "Remembered device",
             Row::BackUpNow => "Back up now",
+            Row::Verify => "Verify",
             Row::BackupPoints => "Backup points",
             Row::BackupsEnabled => "Enabled",
             Row::Retention(RetentionNumber::KeepAllDays) => "Keep all (days)",
@@ -111,7 +113,7 @@ impl Row {
             Row::TlsSkipVerify | Row::TestConnection => "Verification",
             Row::DefaultPreset(_) => "Default presets",
             Row::Passkey | Row::RememberedDevice => "Encryption",
-            Row::BackUpNow | Row::BackupPoints => "Backups",
+            Row::BackUpNow | Row::Verify | Row::BackupPoints => "Backups",
             Row::BackupsEnabled | Row::Retention(_) => "Retention",
             Row::Version | Row::UpdateChannel => "This build",
         }
@@ -137,6 +139,9 @@ impl Row {
             Row::Passkey => "Encrypts everything in this data directory",
             Row::RememberedDevice => "Unlocks here without asking for the passkey",
             Row::BackUpNow => "Takes a backup point, even with automatic backups off",
+            Row::Verify => {
+                "Checks that every backup file is intact; a full check also replays every chain"
+            }
             Row::BackupPoints => "Newest first",
             Row::BackupsEnabled => "Back up automatically on closing and while the app runs",
             Row::Retention(RetentionNumber::KeepAllDays) => {
@@ -187,6 +192,7 @@ impl Row {
             Row::Passkey => "passkey",
             Row::RememberedDevice => "remembered-device",
             Row::BackUpNow => "back-up-now",
+            Row::Verify => "verify",
             Row::BackupPoints => "backup-points",
             Row::BackupsEnabled => "backups-enabled",
             Row::Retention(RetentionNumber::KeepAllDays) => "keep-all-days",
@@ -241,7 +247,12 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
                     .device_remembered
                     .then_some(Row::RememberedDevice),
             )
-            .chain([Row::BackUpNow, Row::BackupPoints, Row::BackupsEnabled])
+            .chain([
+                Row::BackUpNow,
+                Row::Verify,
+                Row::BackupPoints,
+                Row::BackupsEnabled,
+            ])
             .chain(RetentionNumber::ALL.map(Row::Retention))
             .collect(),
         Section::About => vec![Row::Version, Row::UpdateChannel],

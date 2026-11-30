@@ -280,6 +280,7 @@ impl SettingsModal {
                 )
                 .into_any_element(),
             ),
+            Row::Verify => (self.verify_note(cx), self.verify_control(cx)),
             // Drawn by `backup_point_list` above.
             Row::BackupPoints => (None, div().into_any_element()),
             Row::BackupsEnabled => (

@@ -11,7 +11,9 @@ use std::path::Path;
 use adamantine_backup::BackupError;
 use adamantine_backup::crypto::{compute_kek_fingerprint, resolve_backup_key};
 pub use adamantine_backup::index::KeyStatus;
-use adamantine_backup::index::{BackupIndex, BackupType, chain_root, key_status, open_index};
+use adamantine_backup::index::{
+    BackupEntry, BackupIndex, BackupType, chain_root, key_status, open_index,
+};
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::crypto::KeySet;
@@ -130,17 +132,26 @@ fn backup_points(index: &BackupIndex, current: Option<&str>) -> Vec<BackupPoint>
     let mut points: Vec<BackupPoint> = index
         .entries
         .iter()
-        .map(|entry| BackupPoint {
-            id: entry.id.clone(),
-            created_at: entry.created_at,
-            is_base: entry.entry_type == BackupType::Base,
-            stored_size: entry.stored_size,
-            encrypted: entry.encrypted,
-            key_status: key_status(chain_root(index, entry), current),
-        })
+        .map(|entry| backup_point(index, entry, current))
         .collect();
     points.sort_by_key(|point| std::cmp::Reverse(point.created_at));
     points
+}
+
+/// `entry` of `index` as a point, judged against the key whose fingerprint is `current`.
+pub(crate) fn backup_point(
+    index: &BackupIndex,
+    entry: &BackupEntry,
+    current: Option<&str>,
+) -> BackupPoint {
+    BackupPoint {
+        id: entry.id.clone(),
+        created_at: entry.created_at,
+        is_base: entry.entry_type == BackupType::Base,
+        stored_size: entry.stored_size,
+        encrypted: entry.encrypted,
+        key_status: key_status(chain_root(index, entry), current),
+    }
 }
 
 #[cfg(test)]

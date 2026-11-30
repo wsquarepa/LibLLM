@@ -72,7 +72,24 @@ pub(super) fn failure(
     cx: &mut App,
 ) {
     observe(cx, || FeedbackText::Toast(title.into()));
-    push_failure(Notification::error(title), title, report.into(), window, cx);
+    push_with_details(Notification::error(title), title, report.into(), window, cx);
+}
+
+/// A success toast that also carries Details, for an outcome whose report is worth reading.
+pub(super) fn success_with_details(
+    title: &'static str,
+    report: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    observe(cx, || FeedbackText::Toast(title.into()));
+    push_with_details(
+        Notification::success(title),
+        title,
+        report.into(),
+        window,
+        cx,
+    );
 }
 
 /// One sticky failure toast that names every preset file the import left on disk, and why.
@@ -89,12 +106,12 @@ pub(super) fn presets_not_imported(
     let report: SharedString = format!("These files stay on disk.\n{}", files.join("\n")).into();
     observe(cx, || FeedbackText::Toast(report.clone()));
     let notification = Notification::error(report.clone()).title(TITLE);
-    push_failure(notification, TITLE, report, window, cx);
+    push_with_details(notification, TITLE, report, window, cx);
 }
 
 /// Gives `notification` the Details button that shows `report`, which also keeps it on screen
 /// until it is dismissed.
-fn push_failure(
+fn push_with_details(
     notification: Notification,
     title: &'static str,
     report: SharedString,

@@ -50,6 +50,8 @@ pub const NEW_CHAT_SELECTOR: &str = "new-chat-button";
 pub const EMPTY_NEW_CHAT_SELECTOR: &str = "empty-new-chat-button";
 pub const CHATS_HEADING_SELECTOR: &str = "chats-heading";
 pub const SETTINGS_BUTTON_SELECTOR: &str = "settings-button";
+/// The spinner beside the gear while a long data operation runs.
+pub const SETTINGS_SPINNER_SELECTOR: &str = "settings-spinner";
 pub const UPDATE_BUTTON_SELECTOR: &str = "update-button";
 pub const UPDATE_POPOVER_SELECTOR: &str = "update-popover";
 pub const DISMISS_UPDATE_SELECTOR: &str = "dismiss-update";
@@ -141,6 +143,8 @@ pub struct Sidebar {
     row_focus: HashMap<String, FocusHandle>,
     scroll: ScrollHandle,
     update: Option<UpdateOffer>,
+    /// Whether a long data operation runs, which the gear shows with a spinner.
+    working: bool,
     _search_changed: Subscription,
 }
 
@@ -178,6 +182,7 @@ impl Sidebar {
             row_focus: HashMap::new(),
             scroll: ScrollHandle::new(),
             update: None,
+            working: false,
             _search_changed: search_changed,
         }
     }

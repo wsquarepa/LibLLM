@@ -1,5 +1,5 @@
 //! The Backups group of Data & security: Back up now with its progress or failure, and the
-//! backup point list.
+//! backup point list with each point's actions.
 //!
 //! [`AppView`](crate::app_view::AppView) takes the backups and reads the list; this module shows
 //! what it hands over. Whether Back up now can run, and the progress it shows, come from the
@@ -7,18 +7,26 @@
 
 use std::rc::Rc;
 
-use adamantine_app::backup_points::BackupPoint;
+use adamantine_app::backup_points::{BackupPoint, KeyStatus};
 use adamantine_app::data_operation::{DataOperation, DataOperations};
 use gpui::{
-    AnyElement, App, Context, FocusHandle, Pixels, Role, ScrollStrategy, SharedString, div,
-    prelude::*, px, size,
+    AnyElement, App, Context, Entity, FocusHandle, KeyContext, MouseButton, MouseDownEvent, Pixels,
+    Point, Role, ScrollStrategy, SharedString, Window, div, point, prelude::*, px, size,
 };
-use gpui_component::{ActiveTheme as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::menu::PopupMenuItem;
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, VirtualListScrollHandle, h_flex,
+    v_flex, v_virtual_list,
+};
+use gpui_kit_assets::IconName;
 
-use super::SettingsModal;
+use super::{SettingsEvent, SettingsModal};
 use crate::keyboard::{
-    CursorDirection, NextItem, PreviousItem, SETTINGS_BACKUPS_CONTEXT, cursor_index,
+    CursorDirection, NextItem, OpenContextMenu, PreviousItem, ROW_MENU_CONTEXT,
+    SETTINGS_BACKUPS_CONTEXT, cursor_index,
 };
+use crate::row_menu::RowMenu;
 use crate::theme::{self, type_scale::SECONDARY_SIZE};
 
 pub const BACK_UP_NOW_SELECTOR: &str = "settings-back-up-now";
@@ -32,10 +40,68 @@ const KIND_WIDTH: Pixels = px(36.);
 const SIZE_WIDTH: Pixels = px(64.);
 const ENCRYPTION_WIDTH: Pixels = px(92.);
 const KEY_STATUS_WIDTH: Pixels = px(156.);
+const ACTION_SIZE: Pixels = px(24.);
+const ACTION_ICON_SIZE: Pixels = px(14.);
 
 /// Names a backup point's row while it is on screen.
 pub fn backup_point_selector(id: &str) -> String {
     format!("settings-backup-point-{id}")
+}
+
+/// Names the "Check with its passkey…" button of an archived backup point's row.
+pub fn check_with_passkey_selector(id: &str) -> String {
+    format!("settings-check-with-passkey-{id}")
+}
+
+/// What can be done to a backup point, from its row and from its context menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PointAction {
+    CheckWithPasskey,
+}
+
+impl PointAction {
+    /// Every action, in the order rows and menus show them.
+    const ALL: [PointAction; 1] = [PointAction::CheckWithPasskey];
+
+    fn label(self) -> &'static str {
+        match self {
+            PointAction::CheckWithPasskey => "Check with its passkey…",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            PointAction::CheckWithPasskey => IconName::KeyRound,
+        }
+    }
+
+    fn selector(self, id: &str) -> String {
+        match self {
+            PointAction::CheckWithPasskey => check_with_passkey_selector(id),
+        }
+    }
+
+    fn offered_for(self, point: &BackupPoint) -> bool {
+        match self {
+            PointAction::CheckWithPasskey => matches!(
+                point.key_status,
+                KeyStatus::Archived(_) | KeyStatus::ArchivedUnknown
+            ),
+        }
+    }
+
+    fn event(self, id: &str) -> SettingsEvent {
+        match self {
+            PointAction::CheckWithPasskey => SettingsEvent::CheckWithPasskey(id.to_owned()),
+        }
+    }
+}
+
+/// The actions `point` offers, in the order [`PointAction::ALL`] gives.
+fn point_actions(point: &BackupPoint) -> impl Iterator<Item = PointAction> + use<'_> {
+    PointAction::ALL
+        .into_iter()
+        .filter(|action| action.offered_for(point))
 }
 
 pub(super) struct Backups {
@@ -48,6 +114,7 @@ pub(super) struct Backups {
     cursor: Option<usize>,
     focus: FocusHandle,
     scroll: VirtualListScrollHandle,
+    row_menu: Entity<RowMenu>,
 }
 
 impl Backups {
@@ -59,12 +126,23 @@ impl Backups {
             cursor: None,
             focus: cx.focus_handle(),
             scroll: VirtualListScrollHandle::new(),
+            row_menu: cx.new(|_| RowMenu::default()),
         }
     }
 
     /// Whether a data operation runs, which Back up now has to wait for.
     pub(super) fn busy(&self) -> bool {
         self.operations.running().is_some()
+    }
+
+    /// The data operation that runs, if any.
+    pub(super) fn running(&self) -> Option<DataOperation> {
+        self.operations.running()
+    }
+
+    /// The context menu of the point rows, drawn once by the modal.
+    pub(super) fn row_menu(&self) -> &Entity<RowMenu> {
+        &self.row_menu
     }
 
     /// The line under Back up now: its progress, what it waits for, or why it failed.
@@ -166,13 +244,62 @@ impl SettingsModal {
         }
     }
 
+    /// Opens the context menu of the point at `position` in the list at `at`, in window
+    /// coordinates, with the point's actions. A point with none opens no menu.
+    fn open_point_menu(
+        &mut self,
+        position: usize,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(point) = self.backups.listed().get(position) else {
+            return;
+        };
+        let modal = cx.weak_entity();
+        let items: Vec<PopupMenuItem> = point_actions(point)
+            .map(|action| {
+                let modal = modal.clone();
+                let id = point.id.clone();
+                PopupMenuItem::new(action.label()).on_click(move |_, _, cx| {
+                    // A Settings that is gone has no point left to act on.
+                    modal.update(cx, |_, cx| cx.emit(action.event(&id))).ok();
+                })
+            })
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        self.backups.cursor = Some(position);
+        window.focus(&self.backups.focus, cx);
+        self.backups
+            .row_menu
+            .update(cx, |menu, cx| menu.open(at, items, window, cx));
+        cx.notify();
+    }
+
+    /// Where the context menu of the selected point opens from the keyboard: at its row.
+    fn point_menu_position(&self) -> Option<(usize, Point<Pixels>)> {
+        let position = self.backups.cursor?;
+        // The scroll handle keeps its children's bounds as laid out, before they are scrolled.
+        let row =
+            self.backups.scroll.bounds_for_item(position)?.origin + self.backups.scroll.offset();
+        Some((
+            position,
+            point(row.x, row.y.max(self.backups.scroll.bounds().top())),
+        ))
+    }
+
     /// The backup point list: a status line until there are points, then a virtualized list
     /// that the arrow keys move through.
     pub(super) fn backup_point_list(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let count = self.backups.listed().len();
+        let mut keys = KeyContext::default();
+        keys.add(SETTINGS_BACKUPS_CONTEXT);
+        keys.add(ROW_MENU_CONTEXT);
         let list = v_flex()
             .id("settings-backup-points")
-            .key_context(SETTINGS_BACKUPS_CONTEXT)
+            .key_context(keys)
             .track_focus(&self.backups.focus.clone().tab_stop(count > 0))
             .role(Role::ListBox)
             .aria_label("Backup points")
@@ -184,6 +311,11 @@ impl SettingsModal {
             }))
             .on_action(cx.listener(|view, _: &NextItem, _, cx| {
                 view.move_backup_cursor(CursorDirection::Next, cx);
+            }))
+            .on_action(cx.listener(|view, _: &OpenContextMenu, window, cx| {
+                if let Some((position, at)) = view.point_menu_position() {
+                    view.open_point_menu(position, at, window, cx);
+                }
             }));
         if let Some(status) = self.backups.status() {
             return list.child(
@@ -211,7 +343,11 @@ impl SettingsModal {
             )
     }
 
-    fn backup_point_row(&self, position: usize, cx: &App) -> Option<impl IntoElement + use<>> {
+    fn backup_point_row(
+        &self,
+        position: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let point = self.backups.listed().get(position)?;
         let selected = self.backups.cursor == Some(position);
         let selector = backup_point_selector(&point.id);
@@ -244,7 +380,48 @@ impl SettingsModal {
                 .child(column(KIND_WIDTH, point.kind_label().into()))
                 .child(column(SIZE_WIDTH, point.size_label().into()))
                 .child(column(ENCRYPTION_WIDTH, point.encryption_label().into()))
-                .child(column(KEY_STATUS_WIDTH, key_status.into())),
+                .child(column(KEY_STATUS_WIDTH, key_status.into()))
+                .child(self.point_action_buttons(point, cx))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                        // The list would otherwise take the focus back from the menu.
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        view.open_point_menu(position, event.position, window, cx);
+                    }),
+                ),
         )
+    }
+
+    /// A button for each action `point` offers, at the end of its row. Every row keeps the room
+    /// for all of them, so the columns line up.
+    fn point_action_buttons(&self, point: &BackupPoint, cx: &mut Context<Self>) -> gpui::Div {
+        let busy = self.backups.busy();
+        let buttons = point_actions(point).map(|action| {
+            let selector = action.selector(&point.id);
+            let id = point.id.clone();
+            div()
+                .debug_selector({
+                    let selector = selector.clone();
+                    move || selector
+                })
+                .child(
+                    Button::new(SharedString::from(selector))
+                        .ghost()
+                        .size(ACTION_SIZE)
+                        .p_0()
+                        .child(Icon::new(action.icon()).with_size(ACTION_ICON_SIZE))
+                        .accessibility_label(action.label())
+                        .tooltip(action.label())
+                        .disabled(busy)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(action.event(&id)))),
+                )
+        });
+        h_flex()
+            .w(ACTION_SIZE * PointAction::ALL.len() as f32)
+            .flex_shrink_0()
+            .justify_end()
+            .children(buttons)
     }
 }

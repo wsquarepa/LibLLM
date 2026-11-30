@@ -5,6 +5,7 @@
 
 pub mod app_view;
 pub mod assets;
+pub mod chain_passkey_dialog;
 pub mod chat_view;
 pub mod command_suggestions;
 pub mod composer_chips;

@@ -3,15 +3,18 @@
 
 use adamantine_app::update_check::NewerRelease;
 use gpui::{
-    Anchor, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div, px,
+    Anchor, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::popover::Popover;
-use gpui_component::{IconName, h_flex, v_flex};
+use gpui_component::spinner::Spinner;
+use gpui_component::{IconName, Sizable as _, h_flex, v_flex};
 
 use super::{
-    DISMISS_UPDATE_SELECTOR, OPEN_RELEASE_PAGE_SELECTOR, SETTINGS_BUTTON_SELECTOR, Sidebar,
-    SidebarEvent, UPDATE_BUTTON_SELECTOR, UPDATE_POPOVER_SELECTOR, icon_button,
+    DISMISS_UPDATE_SELECTOR, OPEN_RELEASE_PAGE_SELECTOR, SETTINGS_BUTTON_SELECTOR,
+    SETTINGS_SPINNER_SELECTOR, Sidebar, SidebarEvent, UPDATE_BUTTON_SELECTOR,
+    UPDATE_POPOVER_SELECTOR, icon_button,
 };
 
 pub(super) struct UpdateOffer {
@@ -33,6 +36,13 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// Shows the spinner beside the gear while `working`, so a long data operation that goes on
+    /// after Settings has closed stays in sight.
+    pub(crate) fn set_working(&mut self, working: bool, cx: &mut Context<Self>) {
+        self.working = working;
+        cx.notify();
+    }
+
     pub(super) fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let gear = icon_button("open-settings", IconName::Settings, "Settings")
             .track_focus(&self.settings_button_focus)
@@ -43,9 +53,23 @@ impl Sidebar {
             .flex_shrink_0()
             .justify_between()
             .child(
-                div()
-                    .debug_selector(|| SETTINGS_BUTTON_SELECTOR.to_owned())
-                    .child(gear),
+                h_flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .debug_selector(|| SETTINGS_BUTTON_SELECTOR.to_owned())
+                            .child(gear),
+                    )
+                    .when(self.working, |gear| {
+                        gear.child(
+                            div()
+                                .id(SETTINGS_SPINNER_SELECTOR)
+                                .debug_selector(|| SETTINGS_SPINNER_SELECTOR.to_owned())
+                                .role(Role::Status)
+                                .aria_label("A data operation is running")
+                                .child(Spinner::new().small()),
+                        )
+                    }),
             )
             .children(
                 self.update

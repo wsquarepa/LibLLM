@@ -10,6 +10,7 @@ mod import;
 mod library;
 mod new_chat;
 mod passkey_change;
+mod rebuild_index;
 mod remembered_device;
 mod row_operation;
 mod sampling_presets;
@@ -61,6 +62,7 @@ pub use self::feedback::{
     REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text,
 };
 use self::hourly_backup::HourlyBackupTimer;
+use self::rebuild_index::PendingRebuild;
 pub use self::remembered_device::set_credential_store;
 use self::row_operation::RunningRowOperation;
 use self::settings::ReturnFocus;
@@ -328,6 +330,8 @@ pub struct AppView {
     hourly_backup: Option<HourlyBackupTimer>,
     /// The long data operation that runs from a row of Settings, if any.
     row_operation: Option<RunningRowOperation>,
+    /// A rebuilt index with fewer points than the index lists, while its confirmation is open.
+    pending_rebuild: Option<PendingRebuild>,
     chain_passkey_dialog: Option<Entity<ChainPasskeyDialog>>,
     _chain_passkey_subscription: Option<Subscription>,
     /// The files dragged from the platform, while they are over the window.
@@ -453,6 +457,7 @@ impl AppView {
             backup_points_reading: None,
             hourly_backup: None,
             row_operation: None,
+            pending_rebuild: None,
             chain_passkey_dialog: None,
             _chain_passkey_subscription: None,
             file_drag: None,

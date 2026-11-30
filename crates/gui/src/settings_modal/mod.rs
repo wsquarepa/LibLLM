@@ -14,6 +14,7 @@ mod backups;
 mod catalog;
 pub(crate) mod choices;
 mod field;
+mod rebuild_index;
 mod row_operation;
 mod rows;
 mod verify;
@@ -44,6 +45,8 @@ pub use self::catalog::{Row, Section};
 use self::choices::{Choice, ChoiceSelect, choice_select, show_choice};
 use self::field::Inputs;
 pub use self::field::{Field, FieldView};
+pub use self::rebuild_index::REBUILD_INDEX_SELECTOR;
+use self::rebuild_index::RebuildRow;
 pub use self::row_operation::CANCEL_OPERATION_SELECTOR;
 pub(crate) use self::row_operation::RowOperation;
 use self::rows::{CONTROL_HEIGHT, TEXT_LINE_HEIGHT};
@@ -232,6 +235,7 @@ pub enum SettingsEvent {
     ForgetThisDevice,
     BackUpNow,
     Verify(VerifyScope),
+    RebuildIndex,
     /// "Check with its passkey…" on the backup point with this id.
     CheckWithPasskey(String),
 }
@@ -294,6 +298,7 @@ pub struct SettingsModal {
     passkey_button_focus: FocusHandle,
     backups: Backups,
     verify: VerifyRow,
+    rebuild: RebuildRow,
     /// The long data operation that runs, shown in the row that started it.
     operation: Option<RowOperation>,
     /// The `[backup]` settings as saved.
@@ -387,6 +392,7 @@ impl SettingsModal {
             passkey_button_focus: cx.focus_handle().tab_stop(true),
             backups: Backups::new(operations, cx),
             verify: VerifyRow::default(),
+            rebuild: RebuildRow::default(),
             operation: None,
             backup: BackupConfig::default(),
             retention,

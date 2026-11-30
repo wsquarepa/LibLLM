@@ -59,7 +59,7 @@ impl AppView {
             Row::Verify,
             VERIFY_PROGRESS,
             operation,
-            move |progress| {
+            move |progress, _operation| {
                 backup_verify::verify_backups(directory.path(), keys.as_ref(), scope, progress)
                     .map_err(|error| error.to_string())
             },
@@ -199,7 +199,7 @@ impl AppView {
             Row::Verify,
             CHAIN_PROGRESS,
             operation,
-            move |progress| {
+            move |progress, _operation| {
                 backup_verify::check_archived_chain(
                     directory.path(),
                     keys.as_ref(),

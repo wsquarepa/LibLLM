@@ -18,10 +18,12 @@ pub(super) struct RunningRowOperation {
 }
 
 impl AppView {
-    /// Runs `work` off the foreground as the data operation `operation` holds, which ends with
-    /// the work, shown in Settings under `row` as "{label}… done of total" while it runs. Once it
-    /// ends, `finished` gets its outcome, or why the worker did not return one, with Settings
-    /// open or closed; it decides whether the outcome is shown in the row or as a toast. An open
+    /// Runs `work` off the foreground as the data operation `operation` holds, shown in Settings
+    /// under `row` as "{label}… done of total" while it runs. `work` owns `operation`: it ends
+    /// when the work drops it, which it does by returning without it, or it travels on in the
+    /// outcome for work the foreground still has to finish under it. Once the work ends,
+    /// `finished` gets its outcome, or why the worker did not return one, with Settings open or
+    /// closed; it decides whether the outcome is shown in the row or as a toast. An open
     /// Settings then reads the backup points again, since a read is not started while a data
     /// operation runs.
     ///
@@ -36,19 +38,14 @@ impl AppView {
         row: Row,
         label: &'static str,
         operation: DataOperationGuard,
-        work: impl FnOnce(&OperationProgress) -> T + Send + 'static,
+        work: impl FnOnce(&OperationProgress, DataOperationGuard) -> T + Send + 'static,
         finished: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let progress = OperationProgress::default();
         let worker_progress = progress.clone();
-        let work = tokio_bridge::spawn_blocking(cx, move || {
-            let outcome = work(&worker_progress);
-            // The operation ends with the work, whether or not anything waits for its outcome.
-            drop(operation);
-            outcome
-        });
+        let work = tokio_bridge::spawn_blocking(cx, move || work(&worker_progress, operation));
         let mut changes = progress.changes();
         let redraw = cx.spawn(async move |this, cx| {
             while changes.changed().await.is_ok() {
@@ -64,7 +61,7 @@ impl AppView {
             shown: RowOperation {
                 row,
                 label,
-                progress,
+                progress: progress.clone(),
             },
             _redraw: redraw,
         });
@@ -72,7 +69,15 @@ impl AppView {
         cx.spawn_in(window, async move |this, cx| {
             let outcome = work.await.map_err(|error| error.to_string());
             this.update_in(cx, |view, window, cx| {
-                view.row_operation = None;
+                // The work may have ended its operation well before this runs, and another row
+                // operation may have begun since; that one stays shown.
+                if view
+                    .row_operation
+                    .as_ref()
+                    .is_some_and(|running| running.shown.progress.is_same(&progress))
+                {
+                    view.row_operation = None;
+                }
                 view.show_row_operation(cx);
                 // A Settings opened while the operation ran left the point list unread.
                 view.load_backup_points(cx);
@@ -98,11 +103,10 @@ impl AppView {
         }
     }
 
-    /// Asks the row operation that runs from `row`, if one does, to stop at its next step.
-    pub(super) fn cancel_row_operation(&self, row: Row) {
-        if let Some(running) = &self.row_operation
-            && running.shown.row == row
-        {
+    /// Asks the row operation that runs, if one does, to stop at its next step. Each one stops
+    /// only where stopping leaves nothing partial behind, which is why its row offers Cancel.
+    pub(super) fn cancel_row_operation(&self) {
+        if let Some(running) = &self.row_operation {
             running.shown.progress.cancel();
         }
     }

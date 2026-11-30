@@ -8,7 +8,6 @@ use gpui_component::ActiveTheme as _;
 
 use super::{AppView, feedback};
 use crate::library::Leave;
-use crate::settings_modal::Row;
 
 /// Where the backup taken when the window closes stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,8 +105,10 @@ impl AppView {
     }
 
     /// Waits for any running data operation to end, then takes the close backup as a backup
-    /// data operation of its own. A running Verify is cancelled first: it only reads, so
-    /// stopping it loses nothing, and a long Full check would otherwise hold the close back.
+    /// data operation of its own. A running Verify or Rebuild index is cancelled first, since
+    /// either stops only where nothing partial is left (a rebuild already saving is waited
+    /// for), and a long one would otherwise hold the close back. An open "Replace the backup
+    /// index" is answered with Cancel, keeping the old index, for the same reason.
     fn start_close_backup(
         &mut self,
         request: CloseRequest,
@@ -115,7 +116,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.close_backup = CloseBackup::Running;
-        self.cancel_row_operation(Row::Verify);
+        self.cancel_row_operation();
+        self.keep_old_index_on_close(window, cx);
         cx.notify();
         let operations = self.data_operations.clone();
         cx.spawn_in(window, async move |this, cx| {

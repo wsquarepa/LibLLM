@@ -13,7 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_app::backup_points::back_up_now;
-use adamantine_app::backup_verify::NOT_REPLAYED;
+use adamantine_app::backup_rebuild::PRE_REBUILD_COPY;
+use adamantine_app::backup_verify::{NOT_REPLAYED, VerifyScope};
 use adamantine_app::data_dir::{
     DEV_CHANNEL, DataDirState, Database, read_salt, set_up_passkey, set_up_plaintext,
 };
@@ -119,10 +120,10 @@ use adamantine_gui::settings_modal::{
     AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR,
     CANCEL_OPERATION_SELECTOR, CLOSE_SELECTOR, ConnectionTest, EMPTY_SEARCH_SELECTOR,
     FORGET_DEVICE_SELECTOR, FULL_CHECK_SELECTOR, Field, NAV_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR,
-    Row, SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR,
-    SHOW_THINKING_SELECTOR, SWITCH_AUTH_DIALOG_SELECTOR, Section, SettingsModal,
-    TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, VERIFY_SELECTOR, auth_mode_selector,
-    backup_point_selector, check_with_passkey_selector, preset_option_selector,
+    REBUILD_INDEX_SELECTOR, Row, SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_BACK_SELECTOR,
+    SETTINGS_SELECTOR, SHOW_THINKING_SELECTOR, SWITCH_AUTH_DIALOG_SELECTOR, Section, SettingsEvent,
+    SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, VERIFY_SELECTOR,
+    auth_mode_selector, backup_point_selector, check_with_passkey_selector, preset_option_selector,
     preset_select_selector, retention_selector, section_selector, settings_row_selector,
     theme_mode_selector,
 };
@@ -5121,6 +5122,422 @@ async fn closing_the_window_cancels_a_running_verify_and_takes_the_closing_backu
         "{:?}",
         shown.borrow()
     );
+}
+
+/// What the Rebuild index row shows of its last result, once there is one.
+fn rebuild_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    settings_modal(view, visual).read_with(visual, |settings, _| settings.rebuild_result())
+}
+
+/// Waits for the rebuild that runs to end and returns what the Rebuild index row shows of it.
+fn wait_for_rebuild_result(view: &Entity<AppView>, visual: &mut VisualTestContext) -> String {
+    wait_until(visual, |visual| rebuild_result(view, visual).is_some());
+    rebuild_result(view, visual).expect("the result is shown")
+}
+
+fn backup_index_path() -> PathBuf {
+    adamantine_config::data_dir()
+        .join("backups")
+        .join("index.json")
+}
+
+fn backup_index_bytes() -> Vec<u8> {
+    std::fs::read(backup_index_path()).expect("the backup index reads")
+}
+
+fn pre_rebuild_copy() -> PathBuf {
+    adamantine_config::data_dir()
+        .join("backups")
+        .join(PRE_REBUILD_COPY)
+}
+
+fn copied_aside_line() -> String {
+    format!(
+        "The old index was copied to {}.",
+        pre_rebuild_copy().display()
+    )
+}
+
+fn take_points(count: usize) {
+    for _ in 0..count {
+        back_up_now(
+            &adamantine_config::data_dir(),
+            None,
+            &BackupConfig::default(),
+        )
+        .expect("a point is taken");
+    }
+}
+
+fn listed_point_count(view: &Entity<AppView>, visual: &mut VisualTestContext) -> Option<usize> {
+    settings_modal(view, visual).read_with(visual, |settings, _| {
+        settings
+            .backup_points()
+            .and_then(|points| points.as_ref().ok())
+            .map(Vec::len)
+    })
+}
+
+#[gpui::test]
+async fn rebuild_index_reconstructs_a_lost_index_copies_the_old_one_aside_and_lists_the_points(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(2);
+    let points = indexed_points_newest_first();
+    adamantine_backup::index::save_index(
+        &backup_index_path(),
+        &adamantine_backup::index::BackupIndex::new(),
+    )
+    .expect("the index is emptied");
+    let lost = backup_index_bytes();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        listed_point_count(&view, visual) == Some(0)
+    });
+
+    click(&mut visual, REBUILD_INDEX_SELECTOR);
+
+    assert_eq!(
+        wait_for_rebuild_result(&view, &mut visual),
+        format!(
+            "Rebuilt the index with 2 backup points.\n{}",
+            copied_aside_line()
+        )
+    );
+    assert_eq!(
+        std::fs::read(pre_rebuild_copy()).expect("the copy reads"),
+        lost
+    );
+    assert_eq!(indexed_points_newest_first(), points);
+    wait_until(&mut visual, |visual| {
+        listed_point_count(&view, visual) == Some(2)
+    });
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+    assert_eq!(rendered(&mut visual, SETTINGS_SPINNER_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn rebuild_index_lists_a_file_it_cannot_use_as_a_warning(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(2);
+    let stray = "20200101T000000.000Z-base.bak";
+    std::fs::write(
+        adamantine_config::data_dir().join("backups").join(stray),
+        b"not a backup",
+    )
+    .expect("a stray file is written");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    click(&mut visual, REBUILD_INDEX_SELECTOR);
+
+    let result = wait_for_rebuild_result(&view, &mut visual);
+    let lines: Vec<&str> = result.lines().collect();
+    assert_eq!(lines.len(), 3, "{result}");
+    assert_eq!(
+        lines[0],
+        "Rebuilt the index with 2 backup points. 1 file could not be used."
+    );
+    assert_eq!(lines[1], copied_aside_line());
+    assert!(lines[2].contains(stray), "{result}");
+    assert_eq!(indexed_points_newest_first().len(), 2);
+}
+
+fn smaller_rebuild_question() -> FeedbackText {
+    FeedbackText::Question {
+        title: "Replace the backup index",
+        body: "The rebuild found fewer backup points than the index lists: 2 instead of 3. \
+               Replacing the index drops the others from the backup point list; the old index \
+               stays copied aside."
+            .into(),
+    }
+}
+
+#[gpui::test]
+async fn a_smaller_rebuild_asks_first_and_cancel_keeps_the_old_index(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let startup = plaintext_startup();
+    take_points(3);
+    std::fs::remove_file(point_file(2)).expect("a point's file is removed");
+    let old = backup_index_bytes();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    click(&mut visual, REBUILD_INDEX_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+
+    assert_eq!(shown.borrow().last(), Some(&smaller_rebuild_question()));
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        Some(DataOperation::RebuildIndex),
+        "nothing changes the index while the question is open"
+    );
+    assert_eq!(
+        backup_index_bytes(),
+        old,
+        "nothing is saved before confirming"
+    );
+    activate_focused(&mut visual);
+
+    assert_eq!(
+        rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR),
+        None,
+        "Cancel has the focus"
+    );
+    assert_eq!(
+        wait_for_rebuild_result(&view, &mut visual),
+        format!(
+            "Kept the old index of 3 backup points; the rebuild found 2.\n{}",
+            copied_aside_line()
+        )
+    );
+    assert_eq!(backup_index_bytes(), old);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+    wait_until(&mut visual, |visual| {
+        listed_point_count(&view, visual) == Some(3)
+    });
+}
+
+#[gpui::test]
+async fn a_smaller_rebuild_is_saved_once_confirmed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(3);
+    std::fs::remove_file(point_file(2)).expect("a point's file is removed");
+    let old = backup_index_bytes();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        listed_point_count(&view, visual) == Some(3)
+    });
+
+    click(&mut visual, REBUILD_INDEX_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    assert_eq!(
+        wait_for_rebuild_result(&view, &mut visual),
+        format!(
+            "Rebuilt the index with 2 backup points.\n{}",
+            copied_aside_line()
+        )
+    );
+    assert_eq!(indexed_points_newest_first().len(), 2);
+    assert_eq!(
+        std::fs::read(pre_rebuild_copy()).expect("the copy reads"),
+        old
+    );
+    wait_until(&mut visual, |visual| {
+        listed_point_count(&view, visual) == Some(2)
+    });
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn cancelling_a_rebuild_saves_nothing(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(2);
+    let old = backup_index_bytes();
+    // The FIFO is the newest file, so the rebuild takes it last.
+    let mut held = HeldFile::new(point_file(0));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click(&mut visual, REBUILD_INDEX_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        operation_progress(&view, visual).as_deref() == Some("Rebuilding the index… 1 of 2")
+    });
+    assert_eq!(
+        backup_note(&view, &visual).as_deref(),
+        Some("Wait for the index rebuild to finish.")
+    );
+
+    click(&mut visual, CANCEL_OPERATION_SELECTOR);
+    held.release();
+
+    assert_eq!(
+        wait_for_rebuild_result(&view, &mut visual),
+        format!(
+            "Rebuild index was cancelled. The index was not changed.\n{}",
+            copied_aside_line()
+        )
+    );
+    assert_eq!(backup_index_bytes(), old);
+    assert_eq!(operation_progress(&view, &visual), None);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn closing_settings_leaves_a_rebuild_running_behind_a_gear_spinner_and_ends_in_a_toast(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let startup = plaintext_startup();
+    take_points(2);
+    let mut held = HeldFile::new(point_file(1));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click(&mut visual, REBUILD_INDEX_SELECTOR);
+
+    keys(&mut visual, "escape");
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
+    assert!(rendered(&mut visual, SETTINGS_SPINNER_SELECTOR).is_some());
+
+    held.release();
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
+    assert_toast_text(&shown, "The backup index was rebuilt");
+    // Settings leaves over its exit transition, which runs on the test clock.
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_report_text(
+        &shown,
+        "The backup index was rebuilt",
+        &[
+            "Rebuilt the index with 2 backup points.",
+            &copied_aside_line(),
+        ],
+    );
+    assert_eq!(rendered(&mut visual, SETTINGS_SPINNER_SELECTOR), None);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn closing_the_window_cancels_a_running_rebuild_and_takes_the_closing_backup(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let startup = plaintext_startup();
+    take_points(2);
+    // The diff: the closing backup reads only the base, so the FIFO is read once.
+    let mut held = HeldFile::new(point_file(1));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click(&mut visual, REBUILD_INDEX_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        operation_progress(&view, visual).as_deref() == Some("Rebuilding the index… 1 of 2")
+    });
+    keys(&mut visual, "escape");
+
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    held.release();
+
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(
+        indexed_points_newest_first().len(),
+        3,
+        "the old index is kept and the closing backup is taken"
+    );
+    assert!(
+        shown
+            .borrow()
+            .contains(&FeedbackText::Toast("Rebuild index was cancelled".into())),
+        "{:?}",
+        shown.borrow()
+    );
+}
+
+#[gpui::test]
+async fn closing_the_window_while_a_smaller_rebuild_asks_keeps_the_old_index(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(3);
+    std::fs::remove_file(point_file(2)).expect("a point's file is removed");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click(&mut visual, REBUILD_INDEX_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(
+        indexed_points_newest_first().len(),
+        4,
+        "the old index is kept and the closing backup is taken"
+    );
+    drop(view);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_row_operation_that_ends_late_leaves_a_newer_one_shown(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(1);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    let modal = settings_modal(&view, &visual);
+    let verify = |visual: &mut VisualTestContext| {
+        visual.update(|_, cx| {
+            modal.update(cx, |_, cx| {
+                cx.emit(SettingsEvent::Verify(VerifyScope::Files))
+            });
+        });
+    };
+
+    verify(&mut visual);
+    // The first check's worker ends and gives the operation back; its end is not handled on
+    // the foreground until the executor runs again.
+    for _ in 0..WAIT_STEPS {
+        if view
+            .read_with(&visual, |view, _| view.data_operations().running())
+            .is_none()
+        {
+            break;
+        }
+        std::thread::sleep(WAIT_STEP);
+    }
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+    let mut held = HeldFile::new(point_file(0));
+    verify(&mut visual);
+    visual.run_until_parked();
+
+    assert_eq!(
+        operation_progress(&view, &visual).as_deref(),
+        Some("Checking backup points… 0 of 1"),
+        "the first check's end leaves the second one shown"
+    );
+    assert!(rendered(&mut visual, SETTINGS_SPINNER_SELECTOR).is_some());
+    held.release();
+    wait_until(&mut visual, |visual| {
+        operation_progress(&view, visual).is_none()
+    });
 }
 
 #[gpui::test]

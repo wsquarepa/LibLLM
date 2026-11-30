@@ -300,6 +300,7 @@ impl AppView {
             SettingsEvent::ForgetThisDevice => self.forget_this_device(window, cx),
             SettingsEvent::BackUpNow => self.back_up_now(window, cx),
             SettingsEvent::Verify(scope) => self.verify_backups(scope, window, cx),
+            SettingsEvent::RebuildIndex => self.rebuild_index(window, cx),
             SettingsEvent::CheckWithPasskey(point_id) => {
                 self.open_chain_passkey_dialog(point_id, window, cx);
             }

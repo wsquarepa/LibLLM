@@ -3,7 +3,7 @@
 //!
 //! [`AppView`](crate::app_view::AppView) runs the operation and hands each Settings it opens
 //! meanwhile the same [`RowOperation`], so a Settings closed and opened again shows it too.
-//! Verify uses it; Rebuild index is meant to show its progress the same way.
+//! Verify and Rebuild index use it.
 
 use adamantine_app::operation_progress::OperationProgress;
 use gpui::{AnyElement, App, Context, Role, div, prelude::*};

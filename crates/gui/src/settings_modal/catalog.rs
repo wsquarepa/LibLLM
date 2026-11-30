@@ -66,6 +66,7 @@ pub enum Row {
     RememberedDevice,
     BackUpNow,
     Verify,
+    RebuildIndex,
     BackupPoints,
     BackupsEnabled,
     Retention(RetentionNumber),
@@ -91,6 +92,7 @@ impl Row {
             Row::RememberedDevice => "Remembered device",
             Row::BackUpNow => "Back up now",
             Row::Verify => "Verify",
+            Row::RebuildIndex => "Rebuild index",
             Row::BackupPoints => "Backup points",
             Row::BackupsEnabled => "Enabled",
             Row::Retention(RetentionNumber::KeepAllDays) => "Keep all (days)",
@@ -113,7 +115,7 @@ impl Row {
             Row::TlsSkipVerify | Row::TestConnection => "Verification",
             Row::DefaultPreset(_) => "Default presets",
             Row::Passkey | Row::RememberedDevice => "Encryption",
-            Row::BackUpNow | Row::Verify | Row::BackupPoints => "Backups",
+            Row::BackUpNow | Row::Verify | Row::RebuildIndex | Row::BackupPoints => "Backups",
             Row::BackupsEnabled | Row::Retention(_) => "Retention",
             Row::Version | Row::UpdateChannel => "This build",
         }
@@ -141,6 +143,9 @@ impl Row {
             Row::BackUpNow => "Takes a backup point, even with automatic backups off",
             Row::Verify => {
                 "Checks that every backup file is intact; a full check also replays every chain"
+            }
+            Row::RebuildIndex => {
+                "Reconstructs the backup index from the backup files, after copying it aside"
             }
             Row::BackupPoints => "Newest first",
             Row::BackupsEnabled => "Back up automatically on closing and while the app runs",
@@ -193,6 +198,7 @@ impl Row {
             Row::RememberedDevice => "remembered-device",
             Row::BackUpNow => "back-up-now",
             Row::Verify => "verify",
+            Row::RebuildIndex => "rebuild-index",
             Row::BackupPoints => "backup-points",
             Row::BackupsEnabled => "backups-enabled",
             Row::Retention(RetentionNumber::KeepAllDays) => "keep-all-days",
@@ -250,6 +256,7 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
             .chain([
                 Row::BackUpNow,
                 Row::Verify,
+                Row::RebuildIndex,
                 Row::BackupPoints,
                 Row::BackupsEnabled,
             ])

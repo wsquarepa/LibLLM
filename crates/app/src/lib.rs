@@ -4,6 +4,7 @@
 
 pub mod askpass;
 pub mod backup_points;
+pub mod backup_rebuild;
 pub mod backup_restore;
 pub mod backup_schedule;
 pub mod backup_verify;

@@ -105,6 +105,20 @@ pub fn destructive(
     cx: &mut App,
     confirmed: impl Fn(&mut Window, &mut App) + 'static,
 ) {
+    destructive_or_cancelled(title, consequence, verb, window, cx, confirmed, |_, _| {});
+}
+
+/// [`destructive`], for a question whose Cancel has work to do too: `cancelled` runs when it
+/// is answered with Cancel or Escape.
+pub fn destructive_or_cancelled(
+    title: &'static str,
+    consequence: impl Into<SharedString>,
+    verb: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    confirmed: impl Fn(&mut Window, &mut App) + 'static,
+    cancelled: impl Fn(&mut Window, &mut App) + 'static,
+) {
     ask(
         title,
         consequence.into(),
@@ -112,7 +126,7 @@ pub fn destructive(
             "Cancel",
             CONFIRM_CANCEL_SELECTOR,
             ButtonVariant::Secondary,
-            |_, _| {},
+            cancelled,
         ),
         vec![Answer::new(
             verb,

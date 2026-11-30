@@ -1,5 +1,5 @@
 //! Step 1: the character grid with its filter, and beside it the About text and first message of
-//! the card at the cursor.
+//! the card at the cursor, or without one the first listed card.
 
 use std::sync::Arc;
 
@@ -26,11 +26,13 @@ use crate::theme::type_scale::SUPPORTING_SIZE;
 
 const SEARCH_LABEL: &str = "Search characters";
 const GROUPS_UNAVAILABLE: &str = "Group chats are not available yet";
-const NOTHING_AT_CURSOR: &str = "Move to a character to see its details";
+const NOTHING_LISTED: &str = "No character to show";
 
 pub(super) struct CharacterStep {
     grid: CardGrid,
     filter: Entity<InputState>,
+    /// The slug of the character whose texts `detail_text` holds.
+    described: Option<String>,
     detail_text: DetailText,
     /// The slug of the chosen character, which the filter can hide without dropping.
     chosen: Option<String>,
@@ -54,6 +56,7 @@ impl CharacterStep {
         Self {
             grid,
             filter,
+            described: None,
             detail_text: DetailText::default(),
             chosen: None,
             _subscriptions: [filter_subscription, focus_subscription],
@@ -104,9 +107,27 @@ impl NewChatWizard {
     }
 
     pub(super) fn refilter(&mut self, cx: &mut Context<Self>) {
-        self.set_card_cursor(None, cx);
+        self.character.grid.place_cursor(None);
         let kept = matching_positions(self.listed_cards(), &self.character.filter.read(cx).value());
         self.character.grid.list(kept);
+        self.describe_character(cx);
+    }
+
+    /// The card the detail panel describes: the one at the cursor, or without a cursor the first
+    /// listed one.
+    pub(super) fn described_character(&self) -> Option<&LibraryEntry> {
+        self.cursor_card()
+            .or_else(|| self.character.grid.entry(self.listed_cards(), 0))
+    }
+
+    /// Parses the texts of the character the panel now shows, if it shows another one.
+    fn describe_character(&mut self, cx: &mut Context<Self>) {
+        let slug = self.described_character().map(|entry| entry.slug.clone());
+        if slug != self.character.described {
+            self.character.described = slug;
+            let text = DetailText::of(self.described_character(), cx);
+            self.character.detail_text = text;
+        }
         cx.notify();
     }
 
@@ -163,10 +184,10 @@ impl NewChatWizard {
     }
 
     fn side_panel(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let Some(entry) = self.cursor_card() else {
+        let Some(entry) = self.described_character() else {
             return side_panel(
                 "new-chat-detail-scroll".into(),
-                vec![detail_panel::hint(NOTHING_AT_CURSOR, cx).into_any_element()],
+                vec![detail_panel::hint(NOTHING_LISTED, cx).into_any_element()],
                 cx,
             );
         };
@@ -235,13 +256,8 @@ impl CardGridHost for NewChatWizard {
     }
 
     fn set_card_cursor(&mut self, cursor: Option<usize>, cx: &mut Context<Self>) {
-        let left = self.cursor_card().map(|entry| entry.slug.clone());
         self.character.grid.place_cursor(cursor);
-        if self.cursor_card().map(|entry| entry.slug.as_str()) != left.as_deref() {
-            let text = DetailText::of(self.cursor_card(), cx);
-            self.character.detail_text = text;
-        }
-        cx.notify();
+        self.describe_character(cx);
     }
 
     fn open_card(&mut self, position: usize, _: bool, window: &mut Window, cx: &mut Context<Self>) {

@@ -13860,6 +13860,36 @@ async fn the_wizard_is_finished_by_mouse(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_wizard_opens_describing_the_first_character_with_the_filter_focused(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, None);
+
+    open_wizard(&view, &mut visual);
+
+    assert_eq!(
+        wizard_value(&view, &visual, NewChatWizard::about).as_deref(),
+        Some("A **pioneer** of computing.")
+    );
+    assert!(rendered(&mut visual, WIZARD_FIRST_MESSAGE_SELECTOR).is_some());
+    assert_eq!(chosen_character(&view, &visual), None);
+
+    type_text(&mut visual, "bob");
+
+    assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 chats"]);
+    assert_eq!(
+        wizard_value(&view, &visual, NewChatWizard::about).as_deref(),
+        Some("No description"),
+        "the panel follows what the filter lists first"
+    );
+
+    type_text(&mut visual, "zz");
+
+    assert_eq!(wizard_value(&view, &visual, NewChatWizard::about), None);
+}
+
+#[gpui::test]
 async fn the_wizard_side_panel_shows_about_and_the_first_message_of_the_card_at_the_cursor(
     cx: &mut TestAppContext,
 ) {
@@ -13869,7 +13899,6 @@ async fn the_wizard_side_panel_shows_about_and_the_first_message_of_the_card_at_
     let about = |view: &Entity<AppView>, visual: &VisualTestContext| {
         wizard_value(view, visual, NewChatWizard::about)
     };
-    assert_eq!(about(&view, &visual), None);
 
     keys(&mut visual, "tab");
 
@@ -13938,9 +13967,6 @@ async fn focusing_a_wizard_grid_with_the_mouse_leaves_its_cursor_alone(cx: &mut 
 
     visual.simulate_click(below_the_cards, Modifiers::none());
     visual.run_until_parked();
-
-    assert_eq!(wizard_value(&view, &visual, NewChatWizard::about), None);
-
     keys(&mut visual, "right");
 
     assert_eq!(
@@ -14271,6 +14297,13 @@ async fn a_default_persona_that_is_not_stored_is_named_and_a_persona_must_be_cho
     assert_eq!(chosen_persona(&view, &visual), PersonaPick::Undecided);
     keys(&mut visual, primary_enter());
     assert_eq!(announced(&view, &visual), "Step 2 of 3");
+    type_text(&mut visual, "dan");
+    assert_eq!(
+        wizard_value(&view, &visual, NewChatWizard::about).as_deref(),
+        Some("A reader."),
+        "without a pick the panel describes the first listed persona"
+    );
+    keys(&mut visual, "backspace backspace backspace");
 
     keys(&mut visual, "tab space");
     assert_eq!(chosen_persona(&view, &visual), PersonaPick::Without);

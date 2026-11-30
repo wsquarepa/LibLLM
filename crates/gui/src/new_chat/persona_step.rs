@@ -1,5 +1,6 @@
 //! Step 2: the personas as a single-choice grid of cards with its filter, the config's default
-//! preselected, and beside it the persona at the cursor, or without one the picked persona.
+//! preselected, and beside it the persona at the cursor, or without one the picked persona, or
+//! without a pick the first listed one.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -31,7 +32,7 @@ const WITHOUT_DESCRIPTION: &str = "The chat starts without a persona.";
 const SEARCH_LABEL: &str = "Search personas";
 const GRID_LABEL: &str = "Personas";
 const NO_MATCHES: &str = "No matches";
-const NOTHING_AT_CURSOR: &str = "Move to a persona to see its details";
+const NOTHING_LISTED: &str = "No persona to show";
 
 /// The persona chosen for the new chat.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -238,13 +239,14 @@ impl NewChatWizard {
     }
 
     /// The card the detail panel describes: the one at the cursor, or without a cursor the
-    /// picked one.
+    /// picked one, or without a pick the first listed one.
     fn described_persona(&self, cx: &App) -> Option<PersonaCard<'_>> {
         match self.persona.cursor {
             Some(cursor) => self.listed_personas(cx).into_iter().nth(cursor),
             None => persona_cards(self.persona.default.as_deref(), self.personas())
                 .into_iter()
-                .find(|entry| entry.pick == self.persona.pick),
+                .find(|entry| entry.pick == self.persona.pick)
+                .or_else(|| self.listed_personas(cx).into_iter().next()),
         }
     }
 
@@ -439,7 +441,7 @@ impl NewChatWizard {
         let Some(entry) = self.described_persona(cx) else {
             return side_panel(
                 "new-chat-persona-detail-scroll".into(),
-                vec![detail_panel::hint(NOTHING_AT_CURSOR, cx).into_any_element()],
+                vec![detail_panel::hint(NOTHING_LISTED, cx).into_any_element()],
                 cx,
             );
         };

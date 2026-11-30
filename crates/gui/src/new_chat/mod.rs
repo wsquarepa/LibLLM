@@ -33,7 +33,7 @@ use crate::detail_panel::{self, IdentityShape};
 use crate::dialog_controls::{close_button, labelled_button, search_field};
 use crate::keyboard::NEW_CHAT_CONTEXT;
 use crate::library::{
-    CardGridHost as _, FocusFilter, GRID_RING, NO_DESCRIPTION, PictureRequest, dialog_size, written,
+    FocusFilter, GRID_RING, NO_DESCRIPTION, PictureRequest, dialog_size, written,
 };
 use crate::theme::type_scale::{HEADING_SIZE, SUPPORTING_SIZE};
 
@@ -227,7 +227,7 @@ impl NewChatWizard {
     /// The About text the detail panel shows for the card it describes.
     pub fn about(&self) -> Option<String> {
         let entry = match self.step {
-            Step::Character => self.cursor_card(),
+            Step::Character => self.described_character(),
             Step::Persona => self.described_persona_entry(),
             Step::Finalize => None,
         };

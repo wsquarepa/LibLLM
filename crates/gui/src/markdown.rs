@@ -1,5 +1,6 @@
 //! Read-only Markdown shared by the chat, Library, and new-chat wizard.
 
+use std::any::Any;
 use std::panic::catch_unwind;
 use std::sync::LazyLock;
 
@@ -12,6 +13,8 @@ use markdown::{ParseOptions, to_mdast};
 
 use crate::links::open_link;
 use crate::theme;
+
+const OPAQUE_PANIC_PAYLOAD: &str = "<panic payload is not a string>";
 
 // The leading element decides whether the block stays with gpui-base 0.11's HTML renderer.
 // Ceiling: elements nested inside such a block are not checked against this list, so an
@@ -101,11 +104,21 @@ pub(crate) fn parse(text: &str, purpose: &'static str) -> Option<Node> {
             tracing::warn!(purpose, failure = "parse_error", rule_id = %error.rule_id, "markdown.parse");
             None
         }
-        Err(_) => {
-            tracing::warn!(purpose, failure = "parser_panic", "markdown.parse");
+        Err(payload) => {
+            let panic = panic_message(payload.as_ref());
+            tracing::warn!(purpose, failure = "parser_panic", panic, "markdown.parse");
             None
         }
     }
+}
+
+/// The message a panic was raised with, or a placeholder when its payload is not a string.
+fn panic_message(payload: &(dyn Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or(OPAQUE_PANIC_PAYLOAD)
 }
 
 /// Whether `text` has a table anywhere in it, written as markdown or as HTML. `false` for text
@@ -189,7 +202,22 @@ fn literal_html_block(node: &Node, _: &MarkdownParseContext<'_>) -> Option<Markd
 
 #[cfg(test)]
 mod tests {
-    use super::holds_table;
+    use std::any::Any;
+
+    use super::{OPAQUE_PANIC_PAYLOAD, holds_table, panic_message};
+
+    #[test]
+    fn a_panic_message_is_read_from_either_string_payload_or_replaced() {
+        let payloads: [(Box<dyn Any + Send>, &str); 3] = [
+            (Box::new("borrowed"), "borrowed"),
+            (Box::new(String::from("owned")), "owned"),
+            (Box::new(7_u32), OPAQUE_PANIC_PAYLOAD),
+        ];
+
+        for (payload, expected) in payloads {
+            assert_eq!(panic_message(payload.as_ref()), expected);
+        }
+    }
 
     #[test]
     fn a_delimiter_row_without_pipes_still_holds_a_table() {

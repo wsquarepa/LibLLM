@@ -15,9 +15,10 @@
 use std::borrow::Cow;
 use std::iter;
 use std::ops::Range;
-use std::panic::catch_unwind;
 
-use markdown::{ParseOptions, mdast::Node, to_mdast};
+use markdown::mdast::Node;
+
+use crate::markdown::parse;
 
 const HARD_BREAK: &str = "  ";
 const INDENTED_CODE_COLUMNS: usize = 4;
@@ -72,22 +73,8 @@ fn html_block_ranges(text: &str) -> Vec<Range<usize>> {
     }
 
     // The toolkit's block hook sees spans only after it parses the text we prepare here.
-    // Like the toolkit, contain markdown-rs panics on model and user input.
-    let parsed = catch_unwind(|| {
-        let mut options = ParseOptions::gfm();
-        options.constructs.math_flow = true;
-        to_mdast(text, &options)
-    });
-    let root = match parsed {
-        Ok(Ok(root)) => root,
-        Ok(Err(error)) => {
-            tracing::warn!(failure = "parse_error", rule_id = %error.rule_id, "markdown.html_block_ranges");
-            return Vec::new();
-        }
-        Err(_) => {
-            tracing::warn!(failure = "parser_panic", "markdown.html_block_ranges");
-            return Vec::new();
-        }
+    let Some(root) = parse(text) else {
+        return Vec::new();
     };
 
     let mut ranges = Vec::new();

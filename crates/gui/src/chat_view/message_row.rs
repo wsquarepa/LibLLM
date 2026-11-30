@@ -2,30 +2,63 @@
 
 use adamantine_core::session::Role;
 use gpui::{
-    App, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
+    Styled, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::collapsible::Collapsible;
 use gpui_component::input::Textarea;
 use gpui_component::text::TextViewState;
-use gpui_component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
-};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit_assets::IconName;
 
 use super::{
-    ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
+    CHAT_ERROR_SELECTOR, ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
-    MessageHeader, author_selector, body_selector, header_portrait_selector, message_selector,
-    raw_selector, reasoning_body_selector, reasoning_toggle_selector, thought_label,
-    timestamp_selector,
+    MessageHeader, RETRY_SELECTOR, author_selector, body_selector, header_portrait_selector,
+    message_selector, raw_selector, reasoning_body_selector, reasoning_toggle_selector,
+    thought_brain_selector, thought_chevron_selector, thought_label, timestamp_selector,
 };
 use crate::markdown::read_only_markdown;
-use crate::portrait::portrait;
+use crate::portrait::rounded_portrait;
 use crate::theme;
+use crate::theme::type_scale::{MESSAGE_BODY_SIZE, SECONDARY_SIZE, THOUGHT_SIZE};
 
-const HEADER_PORTRAIT_WIDTH: Pixels = px(28.);
+const PORTRAIT_WIDTH: Pixels = px(40.);
+const PORTRAIT_GAP: Pixels = px(12.);
+const HEADER_GAP: Pixels = px(8.);
+const COLUMN_GAP: Pixels = px(4.);
+const THOUGHT_TOGGLE_GAP: Pixels = px(6.);
+const THOUGHT_ICON_SIZE: Pixels = px(14.);
+const THINKING_RULE_WIDTH: Pixels = px(2.);
+const THINKING_PADDING_X: Pixels = px(12.);
+const THINKING_PADDING_Y: Pixels = px(4.);
+const FAILURE_GAP: Pixels = px(8.);
+/// Noto Sans's own line height as a multiple of the text size, which the design frame uses.
+const NORMAL_LINE_HEIGHT: f32 = 1.362;
+/// The space between the edges of the message lane and what a message draws.
+const LANE_PADDING_X: Pixels = px(20.);
+const LANE_PADDING_TOP: Pixels = px(16.);
+const MESSAGE_GAP: Pixels = px(24.);
+const ROW_PADDING_X: Pixels = px(4.);
+/// The action row hangs in the gap under its message, so that showing it moves nothing.
+const ACTION_ROW_HEIGHT: Pixels = px(18.);
+
+/// What of the gap between two messages their focus rings and the action row leave over.
+fn row_padding_top() -> Pixels {
+    MESSAGE_GAP - ACTION_ROW_HEIGHT - theme::FOCUS_RING_WIDTH * 2.
+}
+
+/// Pads the message list so that what its rows draw, inside their own focus rings and padding,
+/// keeps the lane's padding.
+pub(super) fn lane_padding<E: Styled>(list: E) -> E {
+    list.px(LANE_PADDING_X - ROW_PADDING_X - theme::FOCUS_RING_WIDTH * 2.)
+        .pt(LANE_PADDING_TOP - row_padding_top() - theme::FOCUS_RING_WIDTH * 2.)
+        // GPUI leaves a scroll box's border, here the list's focus ring, out of how far it
+        // scrolls. This much padding under the last row keeps its end in reach.
+        .pb(theme::FOCUS_RING_WIDTH * 2.)
+}
 
 fn role_label(role: Role) -> &'static str {
     match role {
@@ -36,33 +69,41 @@ fn role_label(role: Role) -> &'static str {
     }
 }
 
+/// `text` with each run of whitespace, line breaks included, as one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Holds a text field of a row, where a right-click belongs to the text and opens no row menu.
 fn text_field_area() -> Div {
     div().on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
 }
 
-/// The portrait, then the name with the timestamp beside it. The user's own header is the mirror
-/// image, ending at the right.
+fn portrait_tile(index: usize, header: &MessageHeader, cx: &App) -> Div {
+    div()
+        .flex_shrink_0()
+        .debug_selector(|| header_portrait_selector(index))
+        .child(rounded_portrait(
+            &header.name,
+            header.picture.clone(),
+            PORTRAIT_WIDTH,
+            cx.theme().radius_lg,
+        ))
+}
+
+/// The name with the timestamp beside it. The user's own header is the mirror image, ending at
+/// the right.
 fn header_line(index: usize, role: Role, header: MessageHeader, cx: &App) -> Div {
-    let MessageHeader {
-        name,
-        sent_at,
-        picture,
-    } = header;
+    let MessageHeader { name, sent_at, .. } = header;
     h_flex()
-        .gap_2()
+        .items_baseline()
+        .gap(HEADER_GAP)
         .when(role == Role::User, |line| line.flex_row_reverse())
-        .child(
-            div()
-                .flex_shrink_0()
-                .debug_selector(|| header_portrait_selector(index))
-                .child(portrait(&name, picture, HEADER_PORTRAIT_WIDTH)),
-        )
         .child(
             div()
                 .min_w_0()
                 .debug_selector(|| author_selector(index))
-                .text_sm()
+                .text_size(cx.theme().font_size)
                 .font_semibold()
                 .child(name),
         )
@@ -71,11 +112,77 @@ fn header_line(index: usize, role: Role, header: MessageHeader, cx: &App) -> Div
                 div()
                     .flex_shrink_0()
                     .debug_selector(|| timestamp_selector(index))
-                    .text_xs()
+                    .text_size(SECONDARY_SIZE)
                     .text_color(cx.theme().muted_foreground)
                     .child(sent_at),
             )
         })
+}
+
+/// What the toggle over the reasoning of row `index` shows: a brain, `label` and a chevron that
+/// points to where the reasoning is or would be.
+fn thought_toggle_face(index: usize, label: String, open: bool, cx: &App) -> Div {
+    let icon = |name: IconName, selector: String| {
+        div()
+            .flex_shrink_0()
+            .debug_selector(|| selector)
+            .child(Icon::new(name).with_size(THOUGHT_ICON_SIZE))
+    };
+    let chevron = if open {
+        IconName::ChevronUp
+    } else {
+        IconName::ChevronDown
+    };
+    h_flex()
+        .gap(THOUGHT_TOGGLE_GAP)
+        .line_height(relative(NORMAL_LINE_HEIGHT))
+        .text_size(THOUGHT_SIZE)
+        .text_color(cx.theme().muted_foreground)
+        .child(icon(IconName::Brain, thought_brain_selector(index)))
+        .child(label)
+        .child(icon(chevron, thought_chevron_selector(index, open)))
+}
+
+/// Where a message's rendered text goes in its column.
+#[derive(Clone, Copy)]
+enum TextPlacement {
+    /// From the left, across the whole column.
+    Start,
+    /// Against the right edge, taking only the width of its widest line.
+    End,
+    /// Aligned right across the whole column. A table has no width of its own to take and would
+    /// be squeezed to its narrowest columns.
+    EndFullWidth,
+}
+
+impl TextPlacement {
+    fn of(message: &ChatMessage) -> Self {
+        match (message.role, message.has_table) {
+            (Role::User, false) => Self::End,
+            (Role::User, true) => Self::EndFullWidth,
+            (Role::Assistant | Role::System | Role::Summary, _) => Self::Start,
+        }
+    }
+}
+
+/// Sets a message's rendered text, pulled out by the focus outline the markdown reserves around
+/// itself so that the text lines up with the header.
+///
+/// GPUI finds the character under the pointer as though text started at the left. Text placed
+/// at the end therefore takes only the width of its widest line, which keeps links and
+/// selection exact on that line. On a line that is moved right, which is a shorter one or any in
+/// a message with a table, they are off by how far it moved. Only GPUI taking the alignment
+/// into account when it looks up a position removes that.
+fn message_text(placement: TextPlacement, markdown: impl IntoElement) -> Div {
+    let text = div()
+        .m(-theme::FOCUS_RING_WIDTH)
+        .text_size(MESSAGE_BODY_SIZE)
+        .child(markdown);
+    match placement {
+        TextPlacement::Start => text,
+        TextPlacement::End => text.self_end().max_w_full().text_right(),
+        TextPlacement::EndFullWidth => text.text_right(),
+    }
 }
 
 impl ChatView {
@@ -83,18 +190,23 @@ impl ChatView {
         format!("{} message by {}", role_label(role), header.name)
     }
 
-    /// What every message row is, stored or still streaming: an article under its header that
-    /// takes the keyboard focus and notices the pointer. A reply has the same element id in both
-    /// states, so a button focused while it streams stays focused once it is stored.
+    /// What every message row is, stored or still streaming: an article that takes the keyboard
+    /// focus and notices the pointer, with its author's portrait beside a column of the header,
+    /// `parts` and `actions`. The user's own row is the mirror image. A reply has the same
+    /// element id in both states, so a button focused while it streams stays focused once it is
+    /// stored.
     fn row_frame(
         &self,
         index: usize,
         role: Role,
         selector: String,
+        parts: Vec<AnyElement>,
+        actions: Div,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
         let header = self.message_header(index, cx);
-        v_flex()
+        let mirrored = role == Role::User;
+        h_flex()
             .id(("chat-message", index))
             .flex_shrink_0()
             .role(gpui::Role::Article)
@@ -105,8 +217,12 @@ impl ChatView {
             .map(|element| theme::focus_ring(element, false, cx))
             .focus(|style| theme::focus_ring(style, true, cx))
             .rounded(cx.theme().radius)
-            .p_1()
-            .gap_1()
+            .px(ROW_PADDING_X)
+            .pt(row_padding_top())
+            .pb(ACTION_ROW_HEIGHT)
+            .items_start()
+            .gap(PORTRAIT_GAP)
+            .when(mirrored, |row| row.flex_row_reverse())
             .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
                 view.hover_row(index, *hovered, cx);
             }))
@@ -126,9 +242,31 @@ impl ChatView {
                 }),
             )
             .debug_selector(move || selector)
-            .when_some(header, |row, header| {
-                row.child(header_line(index, role, header, cx))
+            .when_some(header.as_ref(), |row, header| {
+                row.child(portrait_tile(index, header, cx))
             })
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(relative(NORMAL_LINE_HEIGHT))
+                    .child(
+                        v_flex()
+                            .gap(COLUMN_GAP)
+                            .when_some(header, |content, header| {
+                                content.child(header_line(index, role, header, cx))
+                            })
+                            .children(parts),
+                    )
+                    // The negative margin takes the action row out of the row's height, into
+                    // the padding below, where the pointer is still over the row.
+                    .child(
+                        actions
+                            .h(ACTION_ROW_HEIGHT)
+                            .mb(-ACTION_ROW_HEIGHT)
+                            .when(mirrored, |actions| actions.justify_end()),
+                    ),
+            )
     }
 
     pub(super) fn stored_row(
@@ -177,17 +315,20 @@ impl ChatView {
                             .readonly(true),
                     )
                     .into_any_element(),
-                None => div()
-                    .debug_selector(|| body_selector(index))
-                    .child(read_only_markdown(body_state, window, cx))
-                    .into_any_element(),
+                None => message_text(
+                    TextPlacement::of(message),
+                    read_only_markdown(body_state, window, cx),
+                )
+                .debug_selector(|| body_selector(index))
+                .into_any_element(),
             },
         };
-        let row = self
-            .row_frame(index, message.role, message_selector(index), cx)
-            .when_some(message.reasoning.clone(), |row, reasoning| {
-                row.child(Self::reasoning_section(
-                    ("chat-reasoning", index),
+        let mut parts = message
+            .reasoning
+            .clone()
+            .map_or_else(Vec::new, |reasoning| {
+                Self::reasoning_parts(
+                    index,
                     self.reasoning_label(index).unwrap_or_default(),
                     reasoning,
                     reasoning_open,
@@ -197,51 +338,94 @@ impl ChatView {
                     ),
                     move |view, _, cx| view.toggle_reasoning(index, cx),
                     cx,
-                ))
-            })
-            .child(body)
-            .child(
-                self.action_row(index, window, cx)
-                    .when(message.role == Role::User, |actions| actions.justify_end()),
-            );
+                )
+            });
+        parts.push(body);
+        let row = self.row_frame(
+            index,
+            message.role,
+            message_selector(index),
+            parts,
+            self.action_row(index, window, cx),
+            cx,
+        );
         self.with_message_keys(row, index, window, cx)
     }
 
-    /// The collapsible reasoning section, a toggle reading `label` that shows `text` while
-    /// `open`. `toggle` runs when the label is clicked.
-    fn reasoning_section(
-        id: impl Into<ElementId>,
+    /// The reasoning of row `index`: a toggle reading `label`, and under it `text` while
+    /// `open`. `toggle` runs when the toggle is clicked.
+    fn reasoning_parts(
+        index: usize,
         label: String,
         text: String,
         open: bool,
         selectors: (String, String),
         toggle: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &Context<Self>,
-    ) -> Collapsible {
+    ) -> Vec<AnyElement> {
         let (toggle_selector, body_selector) = selectors;
-        Collapsible::new()
-            .open(open)
+        let muted = cx.theme().muted_foreground;
+        let button = Button::new(("chat-reasoning", index))
+            .ghost()
+            .h_auto()
+            .p_0()
+            .accessibility_label(label.clone())
+            .aria_expanded(open)
+            .on_click(cx.listener(move |view, _, window, cx| toggle(view, window, cx)))
+            .child(thought_toggle_face(index, label, open, cx));
+        let toggle = div()
+            .self_start()
+            .debug_selector(|| toggle_selector)
+            .child(button)
+            .into_any_element();
+        let thinking = open.then(|| {
+            div()
+                .debug_selector(|| body_selector)
+                .border_l(THINKING_RULE_WIDTH)
+                .border_color(cx.theme().border)
+                .px(THINKING_PADDING_X)
+                .py(THINKING_PADDING_Y)
+                .text_size(THOUGHT_SIZE)
+                .text_color(muted)
+                .child(text)
+                .into_any_element()
+        });
+        [toggle].into_iter().chain(thinking).collect()
+    }
+
+    /// Why the last request failed, on one line under the messages, with a Retry beside it when
+    /// the reply can be asked for again. The whole reason is in the line's tooltip and in what a
+    /// screen reader announces.
+    pub(super) fn failure_line(&self, reason: SharedString, cx: &Context<Self>) -> Div {
+        let shown = one_line(&reason);
+        let full = reason.clone();
+        h_flex()
+            .flex_shrink_0()
+            .gap(FAILURE_GAP)
+            .px(ROW_PADDING_X + theme::FOCUS_RING_WIDTH)
+            .py(row_padding_top() + theme::FOCUS_RING_WIDTH)
             .child(
-                div().debug_selector(|| toggle_selector).child(
-                    Button::new(id)
-                        .label(label)
-                        .ghost()
-                        .xsmall()
-                        .selected(open)
-                        .on_click(cx.listener(move |view, _, window, cx| toggle(view, window, cx))),
-                ),
-            )
-            .content(
                 div()
-                    .debug_selector(|| body_selector)
-                    .ml_2()
-                    .pl_3()
-                    .border_l_1()
-                    .border_color(cx.theme().border)
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(text),
+                    .id("chat-failure-reason")
+                    .debug_selector(|| CHAT_ERROR_SELECTOR.to_owned())
+                    .role(gpui::Role::Alert)
+                    .aria_label(reason)
+                    .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    .min_w_0()
+                    .truncate()
+                    .text_color(cx.theme().danger)
+                    .child(shown),
             )
+            .when(self.can_retry(), |line| {
+                line.child(
+                    div()
+                        .flex_shrink_0()
+                        .debug_selector(|| RETRY_SELECTOR.to_owned())
+                        .child(Button::new("chat-retry").label("Retry").on_click(
+                            cx.listener(|view, _, window, cx| view.retry_failed(window, cx)),
+                        )),
+                )
+            })
     }
 
     pub(super) fn streaming_row(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
@@ -250,9 +434,9 @@ impl ChatView {
             .draft_shown
             .as_ref()
             .and_then(|draft| draft.reasoning.clone());
-        let reasoning = reasoning.map(|reasoning| {
-            Self::reasoning_section(
-                ("chat-reasoning", index),
+        let mut parts = reasoning.map_or_else(Vec::new, |reasoning| {
+            Self::reasoning_parts(
+                index,
                 thought_label(None),
                 reasoning,
                 self.is_draft_reasoning_open(),
@@ -264,15 +448,22 @@ impl ChatView {
                 cx,
             )
         });
-        let row = self
-            .row_frame(index, Role::Assistant, DRAFT_SELECTOR.to_owned(), cx)
-            .when_some(reasoning, |row, reasoning| row.child(reasoning))
-            .child(
-                div()
-                    .debug_selector(|| DRAFT_BODY_SELECTOR.to_owned())
-                    .child(read_only_markdown(&self.draft_body, window, cx)),
+        parts.push(
+            message_text(
+                TextPlacement::Start,
+                read_only_markdown(&self.draft_body, window, cx),
             )
-            .child(self.action_row(index, window, cx));
+            .debug_selector(|| DRAFT_BODY_SELECTOR.to_owned())
+            .into_any_element(),
+        );
+        let row = self.row_frame(
+            index,
+            Role::Assistant,
+            DRAFT_SELECTOR.to_owned(),
+            parts,
+            self.action_row(index, window, cx),
+            cx,
+        );
         self.with_message_keys(row, index, window, cx)
     }
 }

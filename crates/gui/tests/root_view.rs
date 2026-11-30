@@ -52,7 +52,7 @@ use adamantine_gui::chat_view::{
     drawer_row_selector, edit_selector, fork_selector, header_portrait_selector, message_selector,
     next_selector, previous_selector, raw_selector, raw_toggle_selector, reasoning_body_selector,
     reasoning_toggle_selector, retry_row_selector, shown_actions_selector, suggestion_selector,
-    timestamp_selector,
+    thought_brain_selector, thought_chevron_selector, timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, ChipKind, Chosen, ComposerChips,
@@ -4870,6 +4870,52 @@ async fn a_server_error_is_shown_under_the_messages_with_url_and_status(cx: &mut
 }
 
 #[gpui::test]
+async fn a_failed_send_shows_one_compact_line_and_a_standard_size_retry(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_completions(
+        &runtime,
+        &server,
+        ResponseTemplate::new(500)
+            .set_body_string(format!("model exploded\n{}", "and said why ".repeat(60))),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    type_message(&mut visual, "Will this work?");
+
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+    visual.run_until_parked();
+
+    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+    let reason = bounds_of(&mut visual, CHAT_ERROR_SELECTOR);
+    let retry = bounds_of(&mut visual, RETRY_SELECTOR);
+    assert_near(
+        reason.left() - chat.left(),
+        20.,
+        "the reason keeps the lane's padding",
+    );
+    assert!(reason.size.height < px(24.), "one line: {reason:?}");
+    assert_near(
+        retry.center().y - reason.center().y,
+        0.,
+        "Retry is on that line",
+    );
+    assert!(retry.left() >= reason.right(), "{retry:?} {reason:?}");
+    assert!(
+        retry.right() <= chat.right() - px(20.),
+        "{retry:?} {chat:?}"
+    );
+    assert!(
+        retry.size.width < chat.size.width / 4.,
+        "{retry:?} {chat:?}"
+    );
+    // The toolkit's standard button is two rems high, and its rem is the theme's 14 px.
+    assert_near(retry.size.height, 28., "a standard-size button");
+}
+
+#[gpui::test]
 async fn a_failure_before_the_server_answers_names_the_url_and_offers_a_retry(
     cx: &mut TestAppContext,
 ) {
@@ -7181,6 +7227,74 @@ async fn a_stored_reasoning_is_collapsed_above_the_reply_and_expands(cx: &mut Te
     assert_eq!(
         rendered(&mut visual, leak(reasoning_body_selector(1))),
         None
+    );
+}
+
+/// Whether the toggle over the reasoning of row `index` is drawn with the chevron that points up
+/// and with the one that points down.
+fn thought_chevrons(visual: &mut VisualTestContext, index: usize) -> (bool, bool) {
+    let [up, down] = [true, false]
+        .map(|open| rendered(visual, leak(thought_chevron_selector(index, open))).is_some());
+    (up, down)
+}
+
+#[gpui::test]
+async fn the_thought_toggle_sits_under_the_name_and_opens_onto_ruled_thinking(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat_showing(
+        cx,
+        &server,
+        reasoning_config(),
+        &[(Role::User, "Why?"), (Role::Assistant, THINKING_REPLY)],
+    );
+    visual.run_until_parked();
+    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+    let [_, name, _] = header_bounds(&mut visual, 1);
+    let toggle = bounds_of(&mut visual, leak(reasoning_toggle_selector(1)));
+    let brain = bounds_of(&mut visual, leak(thought_brain_selector(1)));
+
+    assert_near(
+        toggle.left() - name.left(),
+        0.,
+        "the toggle starts the column",
+    );
+    assert_near(toggle.top() - name.bottom(), 4., "header to toggle");
+    assert_near(toggle.size.height, 18., "no padding around 13 px text");
+    assert!(toggle.size.width < chat.size.width / 2., "{toggle:?}");
+    assert_near(brain.left() - toggle.left(), 0., "the brain leads");
+    assert_eq!(brain.size, size(px(14.), px(14.)));
+    assert_eq!(thought_chevrons(&mut visual, 1), (false, true));
+    assert_near(
+        body_text_bounds(&mut visual, 1).top() - toggle.bottom(),
+        4.,
+        "toggle to text",
+    );
+
+    click(&mut visual, leak(reasoning_toggle_selector(1)));
+
+    assert_eq!(thought_chevrons(&mut visual, 1), (true, false));
+    let thinking = bounds_of(&mut visual, leak(reasoning_body_selector(1)));
+    assert_near(
+        thinking.left() - name.left(),
+        0.,
+        "the rule starts the column",
+    );
+    assert_near(
+        chat.right() - thinking.right(),
+        20.,
+        "the block fills the column",
+    );
+    assert_near(thinking.top() - toggle.bottom(), 4., "toggle to thinking");
+    assert_near(thinking.size.height, 26., "one line of 13 px, padded by 4");
+    assert_near(
+        body_text_bounds(&mut visual, 1).top() - thinking.bottom(),
+        4.,
+        "thinking to text",
     );
 }
 
@@ -9677,7 +9791,7 @@ fn store_cast_session(
 }
 
 #[gpui::test]
-async fn message_headers_show_portrait_name_and_timestamp_with_user_messages_mirrored(
+async fn message_headers_name_the_author_and_say_when_the_message_was_sent(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -9686,7 +9800,7 @@ async fn message_headers_show_portrait_name_and_timestamp_with_user_messages_mir
         Some("charles"),
         &[(Role::Assistant, None), (Role::User, None)],
     );
-    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let (view, visual) = open_visual_app_with(cx, startup);
     let sent = adamantine_app::message_header::sent_label(SENT_AT);
 
     let reply = header_of(&view, &visual, 0);
@@ -9700,24 +9814,215 @@ async fn message_headers_show_portrait_name_and_timestamp_with_user_messages_mir
         (question.name.as_str(), question.sent_at.as_ref()),
         ("Charles", Some(&sent))
     );
+}
 
-    let row = rendered(&mut visual, leak(message_selector(0))).expect("the reply is drawn");
-    let [portrait, name, time] = header_bounds(&mut visual, 0);
-    assert!(portrait.right() <= name.left() && name.right() <= time.left());
-    assert!(
-        portrait.left() - row.left() < px(16.),
-        "{portrait:?} {row:?}"
+#[gpui::test]
+async fn the_chat_pane_has_no_title_header_and_messages_start_at_its_top(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = store_cast_session(&["ada-lovelace"], None, &[(Role::Assistant, None)]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+
+    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    let portrait = bounds_of(&mut visual, leak(header_portrait_selector(0)));
+
+    assert_eq!(
+        list.top(),
+        chat.top(),
+        "nothing is drawn above the messages"
     );
-    assert_eq!(portrait.size.width * 1.5, portrait.size.height);
-    let body = rendered(&mut visual, leak(body_selector(0))).expect("the body is drawn");
-    assert!(portrait.bottom() <= body.top());
+    assert_eq!(portrait.top() - chat.top(), px(16.));
+    assert_eq!(portrait.left() - chat.left(), px(20.));
+}
 
-    let row = rendered(&mut visual, leak(message_selector(1))).expect("the question is drawn");
-    let [portrait, name, time] = header_bounds(&mut visual, 1);
-    assert!(time.right() <= name.left() && name.right() <= portrait.left());
+/// Layout lands on device pixels, so a length the frame gives is met to within one.
+#[track_caller]
+fn assert_near(actual: Pixels, expected: f32, what: &str) {
     assert!(
-        row.right() - portrait.right() < px(16.),
-        "{portrait:?} {row:?}"
+        (actual - px(expected)).abs() <= px(1.),
+        "{what}: {actual:?}, expected {expected}px"
+    );
+}
+
+/// The text of message row `index` as laid out: its body without the focus outline that the
+/// rendered markdown reserves around it.
+fn body_text_bounds(visual: &mut VisualTestContext, index: usize) -> Bounds<Pixels> {
+    bounds_of(visual, leak(body_selector(index))).dilate(px(-2.))
+}
+
+/// A chat of a reply taller than its portrait, then a one-line message of the user and of the
+/// character.
+fn open_framed_chat(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestContext) {
+    let (view, visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[
+            (Role::Assistant, "one\ntwo\nthree\nfour"),
+            (Role::User, "Words"),
+            (Role::Assistant, "Words"),
+        ],
+    );
+    (view, visual)
+}
+
+#[gpui::test]
+async fn a_message_puts_its_portrait_beside_the_name_time_and_text(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_framed_chat(cx);
+    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+
+    let [portrait, name, time] = header_bounds(&mut visual, 2);
+    let text = body_text_bounds(&mut visual, 2);
+
+    assert_eq!(portrait.size, size(px(40.), px(60.)));
+    assert_near(
+        portrait.left() - chat.left(),
+        20.,
+        "the lane's side padding",
+    );
+    assert_near(name.top() - portrait.top(), 0., "the rows are top aligned");
+    assert_near(name.left() - portrait.right(), 12., "portrait to column");
+    assert_near(time.left() - name.right(), 8., "name to time");
+    assert_near(text.left() - name.left(), 0., "the text starts the column");
+    assert_near(
+        text.right() - chat.right(),
+        -20.,
+        "the column fills the lane",
+    );
+    assert_near(text.top() - name.bottom(), 4., "header to text");
+    assert_near(name.size.height, 19., "the 14 px name");
+    assert_near(time.size.height, 16., "the 12 px time");
+    assert_near(text.size.height, 20., "one line of 15 px text");
+}
+
+#[gpui::test]
+async fn a_users_message_is_the_mirror_image_down_to_its_text(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_framed_chat(cx);
+    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+
+    let [portrait, name, time] = header_bounds(&mut visual, 1);
+    let text = body_text_bounds(&mut visual, 1);
+
+    assert_near(
+        chat.right() - portrait.right(),
+        20.,
+        "the lane's side padding",
+    );
+    assert_near(portrait.left() - name.right(), 12., "column to portrait");
+    assert_near(name.left() - time.right(), 8., "time to name");
+    assert_near(text.right() - name.right(), 0., "the text ends the column");
+    assert_near(text.top() - name.bottom(), 4., "header to text");
+    assert!(
+        text.size.width < chat.size.width / 2.,
+        "a short text takes no more than its own width: {text:?} {chat:?}"
+    );
+}
+
+#[gpui::test]
+async fn messages_are_24_pixels_apart_under_the_taller_of_portrait_and_text(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_framed_chat(cx);
+
+    let [first, ..] = header_bounds(&mut visual, 0);
+    let first_text = body_text_bounds(&mut visual, 0);
+    let [second, ..] = header_bounds(&mut visual, 1);
+    let second_text = body_text_bounds(&mut visual, 1);
+    let [third, ..] = header_bounds(&mut visual, 2);
+
+    assert!(
+        first_text.bottom() > first.bottom(),
+        "{first_text:?} {first:?}"
+    );
+    assert_near(second.top() - first_text.bottom(), 24., "under a tall text");
+    assert!(second_text.bottom() < second.bottom(), "{second_text:?}");
+    assert_near(third.top() - second.bottom(), 24., "under a portrait");
+}
+
+#[gpui::test]
+async fn a_messages_actions_hang_under_its_text_in_its_column(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_framed_chat(cx);
+
+    for (index, outermost) in [(1, raw_toggle_selector(1)), (2, retry_row_selector(2))] {
+        hover(&mut visual, leak(message_selector(index)));
+        let row = bounds_of(&mut visual, leak(message_selector(index)));
+        let [_, name, _] = header_bounds(&mut visual, index);
+        let text = body_text_bounds(&mut visual, index);
+        let button = bounds_of(&mut visual, leak(outermost));
+
+        if index == 1 {
+            assert_near(
+                button.right() - name.right(),
+                0.,
+                "the user's actions end the column",
+            );
+        } else {
+            assert_near(
+                button.left() - name.left(),
+                0.,
+                "the actions start the column",
+            );
+        }
+        assert!(button.top() >= text.bottom(), "{button:?} {text:?}");
+        assert!(button.bottom() <= row.bottom(), "{button:?} {row:?}");
+
+        hover(&mut visual, leak(copy_selector(index)));
+        assert_eq!(rows_showing_actions(&mut visual, 3), [index]);
+    }
+}
+
+#[gpui::test]
+async fn a_table_in_the_users_message_keeps_the_width_of_the_column(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let table = "| first column | second column |\n|---|---|\n| a | b |";
+    let quoted = "> | first column | second column |\n> |---|---|\n> | a | b |";
+    let (_view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, table), (Role::User, quoted)],
+    );
+    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+
+    for index in [0, 1] {
+        let [portrait, ..] = header_bounds(&mut visual, index);
+        let text = body_text_bounds(&mut visual, index);
+
+        assert_near(
+            portrait.left() - text.right(),
+            12.,
+            "the text ends the column",
+        );
+        assert!(
+            text.size.width > chat.size.width / 2.,
+            "message {index} is squeezed: {text:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_link_in_the_users_right_aligned_message_opens_where_it_is_drawn(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, "[a link of my own](https://example.com/mine)")],
+    );
+    let text = body_text_bounds(&mut visual, 0);
+
+    visual.simulate_click(
+        point(text.right() - px(4.), text.center().y),
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+
+    assert_eq!(
+        visual.opened_url().as_deref(),
+        Some("https://example.com/mine")
     );
 }
 
@@ -9848,10 +10153,10 @@ async fn the_action_row_shows_on_hover_and_while_the_message_has_the_focus(
 
     hover(&mut visual, leak(message_selector(1)));
     assert_eq!(rows_showing_actions(&mut visual, 2), [1]);
-    let body = rendered(&mut visual, leak(body_selector(1))).expect("the reply is drawn");
+    let text = body_text_bounds(&mut visual, 1);
     let actions = rendered(&mut visual, leak(shown_actions_selector(1))).expect("shown");
     assert!(
-        body.bottom() <= actions.top(),
+        text.bottom() <= actions.top(),
         "the actions are under the reply"
     );
     hover(&mut visual, leak(message_selector(0)));

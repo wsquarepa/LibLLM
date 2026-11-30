@@ -36,7 +36,8 @@ use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_index};
 use crate::line_breaks::keep_line_breaks;
-use crate::panes::{CHAT_HEADING, CHAT_SELECTOR, pane};
+use crate::markdown::holds_table;
+use crate::panes::CHAT_SELECTOR;
 use crate::row_menu::RowMenu;
 use crate::theme;
 use crate::tokio_bridge;
@@ -89,7 +90,7 @@ pub fn raw_toggle_selector(index: usize) -> String {
     format!("chat-message-{index}-raw-toggle")
 }
 
-/// Names the "Reasoning" toggle of a message row that has reasoning.
+/// Names the toggle over the reasoning of a message row that has reasoning.
 pub fn reasoning_toggle_selector(index: usize) -> String {
     format!("chat-message-{index}-reasoning")
 }
@@ -97,6 +98,18 @@ pub fn reasoning_toggle_selector(index: usize) -> String {
 /// Names the reasoning text of a message row, which is only laid out while it is expanded.
 pub fn reasoning_body_selector(index: usize) -> String {
     format!("chat-message-{index}-reasoning-body")
+}
+
+/// Names the brain icon in the toggle over the reasoning of row `index`.
+pub fn thought_brain_selector(index: usize) -> String {
+    format!("chat-message-{index}-thought-brain")
+}
+
+/// Names the chevron in the toggle over the reasoning of row `index`: the one that points up
+/// while the reasoning is `open`, and down while it is not.
+pub fn thought_chevron_selector(index: usize, open: bool) -> String {
+    let direction = if open { "up" } else { "down" };
+    format!("chat-message-{index}-thought-chevron-{direction}")
 }
 
 pub fn retry_row_selector(index: usize) -> String {
@@ -175,6 +188,8 @@ pub struct ChatMessage {
     pub text: String,
     /// `text` as handed to the markdown renderer, with its single newlines kept as line breaks.
     markdown: String,
+    /// Whether `text` has a table, which needs the whole width of the message's column.
+    has_table: bool,
     /// The model's thinking, shown above the text and collapsible.
     pub reasoning: Option<String>,
     /// How long the thinking took, when that was recorded.
@@ -196,6 +211,7 @@ impl ChatMessage {
             sent_at: sent_label(&now_iso8601()),
             stored_text: text.clone(),
             markdown: keep_line_breaks(&text).into_owned(),
+            has_table: holds_table(&text),
             text,
             reasoning: None,
             thought_seconds: None,
@@ -235,6 +251,7 @@ pub fn visible_messages(session: &Session, shown: Vec<ShownMessage>) -> Vec<Chat
                 speaker: node.message.speaker.clone(),
                 sent_at: sent_label(&node.message.timestamp),
                 markdown: keep_line_breaks(&shown.text).into_owned(),
+                has_table: holds_table(&shown.text),
                 text: shown.text,
                 reasoning: shown.reasoning,
                 thought_seconds: node.message.thought_seconds,
@@ -1614,8 +1631,7 @@ impl Render for ChatView {
             .map(|element| theme::focus_ring(element, false, cx))
             .focus(|style| theme::focus_ring(style, true, cx))
             .rounded(cx.theme().radius)
-            .gap_3()
-            .p_1()
+            .map(message_row::lane_padding)
             .on_action(cx.listener(|view, _: &PreviousItem, window, cx| {
                 view.move_message(CursorDirection::Previous, window, cx);
             }))
@@ -1637,27 +1653,7 @@ impl Render for ChatView {
                 list.child(self.streaming_row(window, cx))
             })
             .when_some(self.error.clone(), |list, message| {
-                list.child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .debug_selector(|| CHAT_ERROR_SELECTOR.to_owned())
-                                .text_color(cx.theme().danger)
-                                .child(message),
-                        )
-                        .when(self.retry.is_some(), |error| {
-                            error.child(
-                                div().debug_selector(|| RETRY_SELECTOR.to_owned()).child(
-                                    Button::new("chat-retry")
-                                        .label("Retry")
-                                        .on_click(cx.listener(|view, _, window, cx| {
-                                            view.retry_failed(window, cx);
-                                        })),
-                                ),
-                            )
-                        }),
-                )
+                list.child(self.failure_line(message, cx))
             });
 
         let unavailable = self.unavailable.clone();
@@ -1681,32 +1677,21 @@ impl Render for ChatView {
             .token_estimate
             .map_or_else(String::new, |tokens| format!("{tokens} tokens"));
 
-        pane(CHAT_HEADING, CHAT_SELECTOR)
-            .child(self.row_menu.clone())
-            .on_action(cx.listener(|view, _: &Escape, window, cx| {
-                if view.editing.is_some() {
-                    view.cancel_edit(window, cx);
-                } else if view.generation.is_some() {
-                    view.stop_generation(cx);
-                } else {
-                    cx.propagate();
-                }
-            }))
+        // What is docked under the messages keeps its own padding, apart from the lane's.
+        let dock = v_flex()
+            .px_4()
+            .pb_4()
             .gap_2()
-            .when_some(self.shown.as_ref(), |pane, shown| {
-                pane.child(div().font_medium().child(shown.name.clone()))
-            })
-            .child(list)
-            .when_some(self.note.clone(), |pane, note| {
-                pane.child(
+            .when_some(self.note.clone(), |dock, note| {
+                dock.child(
                     div()
                         .debug_selector(|| COMMAND_NOTE_SELECTOR.to_owned())
                         .text_color(cx.theme().warning)
                         .child(note),
                 )
             })
-            .when_some(unavailable, |pane, reason| {
-                pane.child(
+            .when_some(unavailable, |dock, reason| {
+                dock.child(
                     div()
                         .debug_selector(|| UNAVAILABLE_SELECTOR.to_owned())
                         .text_color(cx.theme().danger)
@@ -1717,8 +1702,8 @@ impl Render for ChatView {
                 self.shown
                     .as_ref()
                     .and_then(|shown| shown.role_problem.clone()),
-                |pane, problem| {
-                    pane.child(
+                |dock, problem| {
+                    dock.child(
                         h_flex()
                             .debug_selector(|| DOCKED_BANNER_SELECTOR.to_owned())
                             .items_center()
@@ -1776,7 +1761,23 @@ impl Render for ChatView {
                             .child(div().flex_1().min_w_0().child(self.chips.clone()))
                             .child(action),
                     ),
-            )
+            );
+
+        v_flex()
+            .debug_selector(|| CHAT_SELECTOR.to_owned())
+            .size_full()
+            .child(self.row_menu.clone())
+            .on_action(cx.listener(|view, _: &Escape, window, cx| {
+                if view.editing.is_some() {
+                    view.cancel_edit(window, cx);
+                } else if view.generation.is_some() {
+                    view.stop_generation(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .child(list)
+            .child(dock)
     }
 }
 

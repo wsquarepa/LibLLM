@@ -49,7 +49,7 @@ With "Send with Enter" switched off in Settings, Shift+Enter sends from the comp
 inserts a newline there, and Shift+Enter takes Enter's part in slash-command suggestions. The
 inline message editor keeps the keys above.
 
-In messages, use Up/Down to focus a message, then Tab to reach its Reasoning toggle,
+In messages, use Up/Down to focus a message, then Tab to reach its thought toggle,
 previous/next branch, Retry, Copy, Edit, Fork and Raw controls. Disabled actions are skipped, and
 Enter and Space activate the focused control. The controls under a message are visible while the
 pointer is over it or the keyboard focus is in it. Right-click, Shift+F10 or the Menu key opens a

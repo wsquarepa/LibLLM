@@ -7,7 +7,7 @@ use gpui::{App, AssetSource, Result, SharedString};
 // The icons the toolkit's default bundle leaves out.
 gpui_kit_assets::icon_assets!(
     ExtraIcons,
-    [LibraryBig, Pencil, SlidersHorizontal, SquarePen, User]
+    [Brain, LibraryBig, Pencil, SlidersHorizontal, SquarePen, User]
 );
 
 const NOTO_SANS: [(&str, &[u8]); 5] = [
@@ -100,6 +100,8 @@ mod tests {
             IconName::Close,
             IconName::ArrowLeft,
             IconName::ChevronDown,
+            IconName::ChevronUp,
+            IconName::Brain,
             IconName::Search,
             IconName::PanelLeft,
             IconName::PanelLeftOpen,

@@ -13,9 +13,7 @@ const DARK_THEME: &str = include_str!("../assets/themes/dark.json");
 pub(crate) mod type_scale {
     use gpui::{Pixels, px};
 
-    #[expect(dead_code, reason = "Used by the follow-up message view changes")]
     pub(crate) const MESSAGE_BODY_SIZE: Pixels = px(15.);
-    #[expect(dead_code, reason = "Used by the follow-up message view changes")]
     pub(crate) const THOUGHT_SIZE: Pixels = px(13.);
     pub(crate) const SECONDARY_SIZE: Pixels = px(12.);
     /// Card names and the explanatory text of the wizard and its detail panel.

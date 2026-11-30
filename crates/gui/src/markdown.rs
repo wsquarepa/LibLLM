@@ -1,5 +1,6 @@
 //! Read-only Markdown shared by the chat, Library, and new-chat wizard.
 
+use std::panic::catch_unwind;
 use std::sync::LazyLock;
 
 use gpui::{App, Entity, Window};
@@ -7,6 +8,7 @@ use gpui_component::text::{
     InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
     MarkdownPlugin, TextView, TextViewState, markdown_ast::Node,
 };
+use markdown::{ParseOptions, to_mdast};
 
 use crate::links::open_link;
 use crate::theme;
@@ -80,6 +82,40 @@ pub(crate) fn read_only_markdown(
         cx,
     )
     .on_link_click(open_link)
+}
+
+/// The syntax tree of `text`, read as GitHub's markdown with block math, which is what the
+/// toolkit renders. `None`, logged, when the parser refuses the text or panics on it.
+pub(crate) fn parse(text: &str) -> Option<Node> {
+    // Like the toolkit, contain markdown-rs panics on model and user input.
+    let parsed = catch_unwind(|| {
+        let mut options = ParseOptions::gfm();
+        options.constructs.math_flow = true;
+        to_mdast(text, &options)
+    });
+    match parsed {
+        Ok(Ok(root)) => Some(root),
+        Ok(Err(error)) => {
+            tracing::warn!(failure = "parse_error", rule_id = %error.rule_id, "markdown.parse");
+            None
+        }
+        Err(_) => {
+            tracing::warn!(failure = "parser_panic", "markdown.parse");
+            None
+        }
+    }
+}
+
+/// Whether `text` has a table anywhere in it. `false` for text that cannot be parsed.
+pub(crate) fn holds_table(text: &str) -> bool {
+    parse(text).is_some_and(|root| contains_table(&root))
+}
+
+fn contains_table(node: &Node) -> bool {
+    matches!(node, Node::Table(_))
+        || node
+            .children()
+            .is_some_and(|children| children.iter().any(contains_table))
 }
 
 struct LiteralInlineHtml;

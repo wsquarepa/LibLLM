@@ -15,6 +15,7 @@
 use std::borrow::Cow;
 use std::iter;
 use std::ops::Range;
+use std::panic::catch_unwind;
 
 use markdown::{ParseOptions, mdast::Node, to_mdast};
 
@@ -65,18 +66,32 @@ pub fn keep_line_breaks(text: &str) -> Cow<'_, str> {
     Cow::Owned(output)
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "markdown-rs documents that non-MDX parsing cannot error"
-)]
 fn html_block_ranges(text: &str) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
-    if text.contains('<') {
+    if !text.contains('<') {
+        return Vec::new();
+    }
+
+    // The toolkit's block hook sees spans only after it parses the text we prepare here.
+    // Like the toolkit, contain markdown-rs panics on model and user input.
+    let parsed = catch_unwind(|| {
         let mut options = ParseOptions::gfm();
         options.constructs.math_flow = true;
-        let root = to_mdast(text, &options).expect("non-MDX Markdown has no syntax errors");
-        collect_html_blocks(&root, &mut ranges);
-    }
+        to_mdast(text, &options)
+    });
+    let root = match parsed {
+        Ok(Ok(root)) => root,
+        Ok(Err(error)) => {
+            tracing::warn!(failure = "parse_error", rule_id = %error.rule_id, "markdown.html_block_ranges");
+            return Vec::new();
+        }
+        Err(_) => {
+            tracing::warn!(failure = "parser_panic", "markdown.html_block_ranges");
+            return Vec::new();
+        }
+    };
+
+    let mut ranges = Vec::new();
+    collect_html_blocks(&root, &mut ranges);
     ranges
 }
 
@@ -362,6 +377,14 @@ mod tests {
         assert_eq!(
             kept("<think>\n  thought \n</think>\n\none\ntwo"),
             "<think>\n  thought \n</think>\n\none  \ntwo"
+        );
+    }
+
+    #[test]
+    fn the_line_scanner_keeps_working_when_the_markdown_parser_panics() {
+        assert_eq!(
+            kept("<b>x</b>\na\n===\n---\nb\n==="),
+            "<b>x</b>  \na\n===\n---\nb\n==="
         );
     }
 

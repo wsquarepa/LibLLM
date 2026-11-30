@@ -7273,10 +7273,14 @@ async fn reasoning_off_renders_multiline_thinking_tags_literally(cx: &mut TestAp
     let replies = [
         "<think>\nfoo\n</think>\n\nreply",
         "<think>\nline1\n\nline2\n</think>\n\nreply",
+        "<script>\nconst value = 1;\n</script>",
+        "<style>\np { color: red; }\n</style>",
     ];
     let messages = [
         (Role::Assistant, replies[0]),
         (Role::Assistant, replies[1]),
+        (Role::Assistant, replies[2]),
+        (Role::Assistant, replies[3]),
         (Role::Assistant, "<b>\nnative HTML\n</b>"),
     ];
     let (view, visual, _) = open_chat_showing(cx, &server, config, &messages);
@@ -7288,7 +7292,7 @@ async fn reasoning_off_renders_multiline_thinking_tags_literally(cx: &mut TestAp
         assert_eq!(actual.trim_end_matches('\n'), source.replace("\n\n", "\n"));
     }
     assert_eq!(
-        rendered_text(&view, &visual, 2)
+        rendered_text(&view, &visual, replies.len())
             .as_deref()
             .map(str::trim_end),
         Some("native HTML")

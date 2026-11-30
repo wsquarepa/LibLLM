@@ -61,12 +61,7 @@ pub const PICTURE_ERROR_SELECTOR: &str = "library-picture-error";
 pub const EMPTY_SELECTOR: &str = "library-empty";
 pub const FIRST_MESSAGE_SELECTOR: &str = "library-first-message";
 pub const NEW_SELECTOR: &str = "library-new";
-pub const IMPORT_SELECTOR: &str = "library-import";
 pub const EMPTY_NEW_SELECTOR: &str = "library-empty-new";
-pub const EMPTY_IMPORT_SELECTOR: &str = "library-empty-import";
-pub const CARD_EDIT_SELECTOR: &str = "library-card-edit";
-pub const CARD_DUPLICATE_SELECTOR: &str = "library-card-duplicate";
-pub const CARD_DELETE_SELECTOR: &str = "library-card-delete";
 
 /// The modal's preferred width; the dialog shrinks it to fit the window.
 pub(crate) const DIALOG_WIDTH: Pixels = px(1000.);
@@ -613,8 +608,10 @@ impl Library {
     /// The detail panel, empty without anything at the cursor.
     fn details(&self, own_view: bool, window: &Window, cx: &Context<Self>) -> Div {
         let parts = match self.kind.cards() {
-            Some(_) => self.card_detail(own_view, window, cx),
-            None => self.preset_detail(own_view, cx),
+            Some(_) => self
+                .card_detail(own_view, window, cx)
+                .map(|details| vec![details.into_any_element()]),
+            None => self.preset_detail(own_view, cx).map(Vec::from),
         };
         let panel = detail_panel::column(DETAIL_WIDTH, cx)
             .track_focus(&self.detail_focus)

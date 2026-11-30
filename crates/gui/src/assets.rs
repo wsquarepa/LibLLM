@@ -15,7 +15,6 @@ gpui_kit_assets::icon_assets!(
         SlidersHorizontal,
         SquarePen,
         Trash,
-        Upload,
         User
     ]
 );
@@ -125,7 +124,6 @@ mod tests {
             IconName::Pencil,
             IconName::Image,
             IconName::Trash,
-            IconName::Upload,
         ] {
             let path = icon.path();
             let loaded = AppAssets.load(&path).expect("the icon is bundled");

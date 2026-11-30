@@ -1,23 +1,21 @@
 //! The detail panel beside a card grid: the object at the cursor with its picture, chat count,
-//! About, first message and actions.
+//! Change picture, About and first message.
 
 use adamantine_app::characters::LibraryEntry;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, Hsla, Pixels, Role, SharedString,
-    Window, div, prelude::*, px,
+    AppContext as _, Context, Div, Entity, Role, SharedString, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::text::TextViewState;
-use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, h_flex};
 use gpui_kit_assets::IconName;
 
 use super::{
-    BACK_SELECTOR, CARD_DELETE_SELECTOR, CARD_DUPLICATE_SELECTOR, CARD_EDIT_SELECTOR,
-    CHANGE_PICTURE_SELECTOR, FIRST_MESSAGE_SELECTOR, Library, PICTURE_ERROR_SELECTOR,
-    chat_count_label,
+    BACK_SELECTOR, CHANGE_PICTURE_SELECTOR, FIRST_MESSAGE_SELECTOR, Library,
+    PICTURE_ERROR_SELECTOR, chat_count_label,
 };
 use crate::detail_panel::{self, IdentityShape, section_label};
-use crate::dialog_controls::{CONTROL_SIZE, labelled_button};
+use crate::dialog_controls::labelled_button;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
 
 const IDENTITY: IdentityShape = IdentityShape {
@@ -26,13 +24,7 @@ const IDENTITY: IdentityShape = IdentityShape {
     gap: px(12.),
     line_gap: px(6.),
 };
-const ACTION_ICON_SIZE: Pixels = px(16.);
 pub(crate) const NO_DESCRIPTION: &str = "No description";
-// The Library has no editor for Characters or Personas yet, so their actions are drawn switched
-// off. Give them behaviour here once it has one.
-const EDIT_UNAVAILABLE: &str = "Editing here is not available yet";
-const DUPLICATE_UNAVAILABLE: &str = "Duplicating here is not available yet";
-const DELETE_UNAVAILABLE: &str = "Deleting here is not available yet";
 
 /// The rendered markdown of the selected object, parsed when the selection changes.
 #[derive(Default)]
@@ -67,53 +59,6 @@ pub(super) fn marked(selector: &'static str, element: impl IntoElement) -> Div {
         .child(element)
 }
 
-pub(super) fn edit_button(id: &'static str) -> Button {
-    labelled_button(id, Some(IconName::Pencil), "Edit\u{2026}", None).secondary()
-}
-
-/// A square button named `name` that holds only `icon`, drawn in `color`. Without a colour the
-/// icon takes the button's, which is how a switched-off button looks switched off.
-fn icon_button(
-    id: &'static str,
-    icon: IconName,
-    color: Option<Hsla>,
-    name: &'static str,
-) -> Button {
-    Button::new(id)
-        .size(CONTROL_SIZE)
-        .p_0()
-        // A child rather than `icon`, which resizes the icon to the button.
-        .child(
-            Icon::new(icon)
-                .with_size(ACTION_ICON_SIZE)
-                .when_some(color, |icon, color| icon.text_color(color)),
-        )
-        .accessibility_label(name)
-}
-
-pub(super) fn duplicate_button(id: &'static str, enabled: bool, cx: &App) -> Button {
-    let color = enabled.then(|| cx.theme().muted_foreground);
-    icon_button(id, IconName::Copy, color, "Duplicate")
-        .secondary()
-        .disabled(!enabled)
-}
-
-pub(super) fn delete_button(id: &'static str, enabled: bool, cx: &App) -> Button {
-    let color = enabled.then(|| cx.theme().danger);
-    icon_button(id, IconName::Trash, color, "Delete")
-        .ghost()
-        .disabled(!enabled)
-}
-
-/// The actions at the bottom of a panel, with Delete held apart from the others.
-pub(super) fn actions(edit: Div, duplicate: Div, delete: Div) -> Div {
-    detail_panel::footer()
-        .child(edit)
-        .child(duplicate)
-        .child(div().flex_1())
-        .child(delete)
-}
-
 impl Library {
     /// The About text the detail panel shows for the selected object, as written.
     pub fn about(&self) -> Option<String> {
@@ -139,14 +84,14 @@ impl Library {
         ))
     }
 
-    /// What the panel holds for the card at the cursor: its details, and below them its
-    /// actions. `None` without a card there. As a view of its own the details start with Back.
+    /// What the panel holds for the card at the cursor: its details. `None` without a card
+    /// there. As a view of its own the details start with Back.
     pub(super) fn card_detail(
         &self,
         own_view: bool,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Option<[AnyElement; 2]> {
+    ) -> Option<Div> {
         let entry = self.selected()?;
         let mut contents = Vec::new();
         if own_view {
@@ -182,10 +127,7 @@ impl Library {
         }
         // Without its own id every object would share one scroll position.
         let id = format!("library-detail-scroll-{}-{}", self.kind.key(), entry.slug);
-        Some([
-            detail_panel::scrolled(SharedString::from(id), contents).into_any_element(),
-            card_actions(cx).into_any_element(),
-        ])
+        Some(detail_panel::scrolled(SharedString::from(id), contents))
     }
 
     fn card_identity(&self, entry: &LibraryEntry, cx: &Context<Self>) -> Div {
@@ -214,23 +156,4 @@ impl Library {
         )
         .items_start()
     }
-}
-
-fn card_actions(cx: &App) -> Div {
-    actions(
-        marked(
-            CARD_EDIT_SELECTOR,
-            edit_button(CARD_EDIT_SELECTOR)
-                .disabled(true)
-                .tooltip(EDIT_UNAVAILABLE),
-        ),
-        marked(
-            CARD_DUPLICATE_SELECTOR,
-            duplicate_button(CARD_DUPLICATE_SELECTOR, false, cx).tooltip(DUPLICATE_UNAVAILABLE),
-        ),
-        marked(
-            CARD_DELETE_SELECTOR,
-            delete_button(CARD_DELETE_SELECTOR, false, cx).tooltip(DELETE_UNAVAILABLE),
-        ),
-    )
 }

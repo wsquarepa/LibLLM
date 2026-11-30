@@ -69,16 +69,16 @@ use adamantine_gui::keyboard::{
 };
 use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::library::{
-    BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CARD_DELETE_SELECTOR, CARD_DUPLICATE_SELECTOR,
-    CARD_EDIT_SELECTOR, CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR,
+    BACK_SELECTOR as LIBRARY_BACK_SELECTOR,
+    CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR,
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
     EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR, EDITOR_RESET_SELECTOR, EDITOR_SAVE_SELECTOR,
-    EMPTY_IMPORT_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
-    FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR, IMPORT_SELECTOR, Kind,
-    LIBRARY_SELECTOR, Library, NEW_SELECTOR as LIBRARY_NEW_SELECTOR,
-    PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR, PRESET_DELETE_SELECTOR,
-    PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR, PRESET_RENAME_ERROR_SELECTOR, card_selector,
-    parameter_selector, preset_row_selector, rail_count_selector, rail_selector, slider_selector,
+    EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
+    FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR, Kind, LIBRARY_SELECTOR, Library,
+    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR,
+    PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
+    PRESET_RENAME_ERROR_SELECTOR, card_selector, parameter_selector, preset_row_selector,
+    rail_count_selector, rail_selector, slider_selector,
 };
 use adamantine_gui::new_chat::{
     NEW_CHAT_WIZARD_SELECTOR, NewChatWizard, PersonaPick, WIZARD_BACK_SELECTOR,
@@ -11037,81 +11037,131 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
     assert_eq!(rail_labels(&view, &visual)[2], "Sampling presets, 2");
 }
 
+/// The controls the Library leaves out because nothing is behind them: no kind can import, and a
+/// card cannot be edited, duplicated or deleted.
+const ABSENT_IMPORTS: [&str; 2] = ["library-import", "library-empty-import"];
+const ABSENT_CARD_ACTIONS: [&str; 3] = [
+    "library-card-edit",
+    "library-card-duplicate",
+    "library-card-delete",
+];
+
+fn assert_not_drawn(visual: &mut VisualTestContext, selectors: &[&'static str], kind: Kind) {
+    for selector in selectors {
+        assert_eq!(rendered(visual, selector), None, "{selector} for {kind:?}");
+    }
+}
+
 #[gpui::test]
-async fn library_toolbar_names_the_kind_and_offers_import_and_new(cx: &mut TestAppContext) {
+async fn library_toolbar_names_the_kind_and_offers_new_only_for_presets(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
-    for (kind, placeholder) in [
-        (Kind::Character, "Filter characters"),
-        (Kind::Persona, "Filter personas"),
-        (Kind::SamplingPreset, "Filter sampling presets"),
+    for (kind, placeholder, creates) in [
+        (Kind::Character, "Filter characters", false),
+        (Kind::Persona, "Filter personas", false),
+        (Kind::SamplingPreset, "Filter sampling presets", true),
     ] {
         click(&mut visual, leak(rail_selector(kind)));
         assert_eq!(
             library(&view, &visual).read_with(&visual, |library, _| library.filter_label()),
             placeholder
         );
-        let import = bounds_of(&mut visual, IMPORT_SELECTOR);
-        let create = bounds_of(&mut visual, LIBRARY_NEW_SELECTOR);
-        assert!(import.right() < create.left(), "{kind:?}");
-        assert_eq!(import.top(), create.top(), "{kind:?}");
+        assert_eq!(
+            rendered(&mut visual, LIBRARY_NEW_SELECTOR).is_some(),
+            creates,
+            "{kind:?}"
+        );
+        assert_not_drawn(&mut visual, &ABSENT_IMPORTS, kind);
     }
 }
 
 #[gpui::test]
-async fn an_empty_library_kind_offers_import_and_new(cx: &mut TestAppContext) {
+async fn an_empty_library_kind_without_new_shows_only_its_message(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (_window, view, mut visual) = open_library(cx, many_characters_startup(1), WIDE_WINDOW);
-    type_text(&mut visual, "zzz");
-    assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_some());
-    assert_eq!(
-        rendered(&mut visual, EMPTY_NEW_SELECTOR),
-        None,
-        "a filter with no match is not an empty kind"
-    );
+    let (_window, _view, mut visual) = open_library(cx, many_characters_startup(1), WIDE_WINDOW);
 
     click(&mut visual, leak(rail_selector(Kind::Persona)));
 
-    let empty = bounds_of(&mut visual, LIBRARY_EMPTY_SELECTOR);
-    for selector in [EMPTY_IMPORT_SELECTOR, EMPTY_NEW_SELECTOR] {
-        let action = bounds_of(&mut visual, selector);
-        assert!(empty.contains(&action.center()), "{selector}");
-        // Neither does anything for a persona yet.
-        click(&mut visual, selector);
-    }
-    assert!(!visual.did_prompt_for_paths());
-    assert_eq!(editor_breadcrumb(&view, &visual), None);
-    assert!(!library_closed(&view, &visual));
+    assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_some());
+    assert_not_drawn(
+        &mut visual,
+        &[LIBRARY_NEW_SELECTOR, EMPTY_NEW_SELECTOR],
+        Kind::Persona,
+    );
+    assert_not_drawn(&mut visual, &ABSENT_IMPORTS, Kind::Persona);
     assert_eq!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR), None);
 }
 
 #[gpui::test]
-async fn library_actions_a_character_does_not_support_yet_do_nothing(cx: &mut TestAppContext) {
+async fn an_empty_library_kind_with_new_offers_it_in_place_of_the_list(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let dir = adamantine_config::data_dir();
+    drop(set_up_plaintext(&dir).expect("plaintext database is created"));
+    // The Library cannot delete the default preset, so only a direct delete empties the list.
+    rusqlite::Connection::open(dir.join("data.db"))
+        .expect("the database opens")
+        .execute_batch("DELETE FROM sampling_presets;")
+        .expect("the presets are removed");
+    let startup = launch::acquire(&Target::explicit(&dir));
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    show_presets(&mut visual);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, LIBRARY_EMPTY_SELECTOR).is_some()
+    });
+
+    let empty = bounds_of(&mut visual, LIBRARY_EMPTY_SELECTOR);
+    let create = bounds_of(&mut visual, EMPTY_NEW_SELECTOR);
+    assert!(empty.contains(&create.center()));
+    assert_not_drawn(&mut visual, &ABSENT_IMPORTS, Kind::SamplingPreset);
+    click(&mut visual, EMPTY_NEW_SELECTOR);
+    assert!(editor_breadcrumb(&view, &visual).is_some());
+}
+
+#[gpui::test]
+async fn a_library_filter_with_no_match_is_not_an_empty_kind(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_window, _view, mut visual) = open_library(cx, many_characters_startup(1), WIDE_WINDOW);
+
+    type_text(&mut visual, "zzz");
+
+    assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, EMPTY_NEW_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn library_details_offer_actions_only_for_sampling_presets(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
-    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    let cards = card_labels(&view, &visual);
-    let detail = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let preset_actions = [
+        PRESET_EDIT_SELECTOR,
+        PRESET_DUPLICATE_SELECTOR,
+        PRESET_DELETE_SELECTOR,
+    ];
 
-    for selector in [
-        CARD_EDIT_SELECTOR,
-        CARD_DUPLICATE_SELECTOR,
-        CARD_DELETE_SELECTOR,
-    ] {
+    for kind in [Kind::Character, Kind::Persona] {
+        click(&mut visual, leak(rail_selector(kind)));
+        let detail = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
+        let change_picture = bounds_of(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
+        assert!(detail.contains(&change_picture.center()), "{kind:?}");
+        assert_not_drawn(&mut visual, &ABSENT_CARD_ACTIONS, kind);
+        assert_not_drawn(&mut visual, &preset_actions, kind);
+    }
+
+    show_presets(&mut visual);
+    let detail = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
+    for selector in preset_actions {
         let action = bounds_of(&mut visual, selector);
         assert!(detail.contains(&action.center()), "{selector}");
-        click(&mut visual, selector);
+        assert!(
+            action.top() > detail.center().y,
+            "{selector} ends the panel"
+        );
     }
-    click(&mut visual, IMPORT_SELECTOR);
-    click(&mut visual, LIBRARY_NEW_SELECTOR);
-    press(&mut visual, NEW_ITEM_KEYS);
-
-    assert_eq!(rendered(&mut visual, CONFIRM_CANCEL_SELECTOR), None);
-    assert!(!visual.did_prompt_for_paths());
-    assert_eq!(editor_breadcrumb(&view, &visual), None);
-    assert_eq!(card_labels(&view, &visual), cards);
+    assert_eq!(rendered(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR), None);
 }
 
 #[gpui::test]
@@ -11612,7 +11662,6 @@ async fn library_details_of_another_card_start_at_the_top(cx: &mut TestAppContex
     let top = rendered(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR)
         .expect("the details show")
         .top();
-    let actions = bounds_of(&mut visual, CARD_EDIT_SELECTOR);
 
     let detail = rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).expect("the details show");
     visual.simulate_event(ScrollEvent {
@@ -11625,13 +11674,6 @@ async fn library_details_of_another_card_start_at_the_top(cx: &mut TestAppContex
         rendered(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR)
             .is_some_and(|button| button.top() < top),
         "the details scroll"
-    );
-    assert_eq!(bounds_of(&mut visual, CARD_EDIT_SELECTOR), actions);
-    let panel = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
-    assert!(panel.contains(&actions.center()));
-    assert!(
-        actions.top() > panel.center().y,
-        "the actions end the panel"
     );
 
     click(&mut visual, character_card("second"));

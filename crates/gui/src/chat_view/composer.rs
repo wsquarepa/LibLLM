@@ -1,0 +1,414 @@
+//! The composer: the card that holds the text and the chips, the line over it while a reply
+//! generates, and the context strip under it.
+
+use adamantine_core::session::Role;
+use gpui::{
+    AnyElement, App, BoxShadow, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Pixels, SharedString, Styled, Window, div, hsla,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea};
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, h_flex, v_flex,
+};
+use gpui_kit_assets::IconName;
+
+use super::{
+    COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, ChatView, SEND_HINT_SELECTOR, SEND_SELECTOR,
+    STATUS_STOP_SELECTOR, STOP_SELECTOR, TOKEN_ESTIMATE_SELECTOR, WRITING_STATUS_SELECTOR,
+};
+use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, SECONDARY_SIZE};
+
+const CARD_RADIUS: Pixels = px(16.);
+const CARD_SHADOW_OFFSET_Y: Pixels = px(1.);
+/// GPUI takes a shadow's blur as the Gaussian's deviation, half of the design's 3 px radius.
+const CARD_SHADOW_BLUR: Pixels = px(1.5);
+const CARD_SHADOW_ALPHA: f32 = 0.06;
+const BODY_MIN_HEIGHT: Pixels = px(52.);
+const BODY_PADDING_TOP: Pixels = px(14.);
+const BODY_PADDING_BOTTOM: Pixels = px(6.);
+const BODY_PADDING_X: Pixels = px(16.);
+/// The text field's size, whose own padding the body's padding makes up to the design's.
+const FIELD_SIZE: Size = Size::Small;
+const TYPED_LINE_HEIGHT: Pixels = px(21.);
+const FOOTER_MIN_HEIGHT: Pixels = px(40.);
+const FOOTER_PADDING: Pixels = px(8.);
+const FOOTER_GAP: Pixels = px(4.);
+const ACTION_SIZE: Pixels = px(32.);
+const ACTION_RADIUS: Pixels = px(16.);
+const ACTION_ICON_SIZE: Pixels = px(16.);
+const STOP_SQUARE_SIZE: Pixels = px(8.);
+const STOP_SQUARE_RADIUS: Pixels = px(1.);
+const STATUS_HEIGHT: Pixels = px(24.);
+const STATUS_PADDING_X: Pixels = px(6.);
+const STATUS_PADDING_BOTTOM: Pixels = px(8.);
+const STATUS_GAP: Pixels = px(6.);
+const STATUS_LINE_HEIGHT: Pixels = px(16.);
+const STATUS_DOT_SIZE: Pixels = px(6.);
+const STRIP_PADDING_X: Pixels = px(8.);
+const STRIP_GAP: Pixels = px(8.);
+const STRIP_LINE_HEIGHT: Pixels = px(15.);
+/// The space between the card, the strip under it and what is docked above the card.
+const COMPOSER_GAP: Pixels = px(6.);
+
+const STATUS_STOP_LABEL: &str = "Stop (Esc)";
+const STATUS_SEPARATOR: &str = "\u{b7}";
+/// What the placeholder says after naming the character.
+const PLACEHOLDER_HINTS: &str = "   / commands  \u{b7}  @ mention";
+const ENTER_SENDS_HINT: &str = "Enter to send \u{b7} Shift+Enter for a new line";
+/// With "Send with Enter" off Shift+Enter sends too, but the platform's primary modifier with
+/// Enter sends whatever the setting, so it is the one named.
+const MODIFIER_ENTER_SENDS_HINT: &str = if cfg!(target_os = "macos") {
+    "Cmd+Enter to send \u{b7} Enter for a new line"
+} else {
+    "Ctrl+Enter to send \u{b7} Enter for a new line"
+};
+
+/// `number` with a comma before every group of three digits but the first.
+fn thousands_separated(number: usize) -> String {
+    let digits = number.to_string();
+    digits
+        .chars()
+        .enumerate()
+        .flat_map(|(index, digit)| {
+            let starts_group = index > 0 && (digits.len() - index).is_multiple_of(3);
+            starts_group.then_some(',').into_iter().chain([digit])
+        })
+        .collect()
+}
+
+/// The token count the context strip shows: `tokens`, and the context size after a slash when
+/// the server reported one. Both numbers have their thousands separated by commas.
+fn context_strip_label(tokens: usize, context_size: Option<usize>) -> String {
+    let tokens = thousands_separated(tokens);
+    match context_size {
+        Some(size) => format!("{tokens} / {} tokens", thousands_separated(size)),
+        None => format!("{tokens} tokens"),
+    }
+}
+
+fn send_hint_for(send_with_enter: bool) -> &'static str {
+    if send_with_enter {
+        ENTER_SENDS_HINT
+    } else {
+        MODIFIER_ENTER_SENDS_HINT
+    }
+}
+
+/// What the empty composer says in a session with `character`, or in one without.
+pub(super) fn placeholder_for(character: Option<&str>) -> SharedString {
+    character.map_or_else(
+        || "Message\u{2026}".into(),
+        |name| format!("Message {name}\u{2026}{PLACEHOLDER_HINTS}").into(),
+    )
+}
+
+fn writing_label(name: &str, seconds: u64) -> String {
+    format!("{name} is writing\u{2026} {seconds}s")
+}
+
+impl ChatView {
+    /// The token count under the composer, as the context strip shows it. A draft not yet
+    /// counted, the empty one included, reads as none.
+    pub fn context_strip(&self) -> String {
+        context_strip_label(self.token_estimate.unwrap_or(0), self.context_size)
+    }
+
+    /// The hint under the composer that says which keys send.
+    pub fn send_hint(&self) -> &'static str {
+        send_hint_for(self.send_with_enter)
+    }
+
+    /// The text of the line over the composer while a reply generates.
+    pub fn writing_status(&self, cx: &App) -> Option<String> {
+        let generation = self.generation.as_ref().filter(|_| self.draft.is_some())?;
+        let writer = self.shown.as_ref().map_or_else(Default::default, |shown| {
+            shown.authors.author(Role::Assistant, None).name.to_owned()
+        });
+        let elapsed = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(generation.started_at);
+        Some(writing_label(&writer, elapsed.as_secs()))
+    }
+
+    /// What the empty composer says.
+    pub fn composer_placeholder(&self, cx: &App) -> String {
+        self.composer
+            .read(cx)
+            .presentation()
+            .placeholder()
+            .to_string()
+    }
+
+    /// Whether the composer's round button, Send or Stop, has the keyboard focus.
+    pub fn action_focused(&self, window: &Window) -> bool {
+        self.action_focus.is_focused(window)
+    }
+
+    /// Makes the composer's placeholder name the character of the session now shown.
+    pub(super) fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let character = self.shown.as_ref().and_then(|shown| {
+            let author = shown.authors.author(Role::Assistant, None);
+            author.portrait.map(|_| author.name)
+        });
+        let placeholder = placeholder_for(character);
+        self.composer.update(cx, |composer, cx| {
+            if *composer.presentation().placeholder() != placeholder {
+                composer.set_placeholder(placeholder, window, cx);
+            }
+        });
+    }
+
+    fn can_send(&self, cx: &App) -> bool {
+        self.unavailable.is_none() && !self.composer.read(cx).value().trim().is_empty()
+    }
+
+    /// The lists docked over the card, the card with its status line, and the context strip.
+    pub(super) fn composer_area(
+        &self,
+        suggestion_list: Option<Div>,
+        drawer: Option<impl IntoElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let status = self
+            .writing_status(cx)
+            .map(|status| self.status_line(status, cx));
+        v_flex()
+            .gap(COMPOSER_GAP)
+            .children(suggestion_list)
+            .children(drawer)
+            .child(v_flex().children(status).child(self.composer_card(cx)))
+            .child(self.context_strip_row(cx))
+    }
+
+    fn composer_card(&self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let (background, border) = (theme.background, theme.border);
+        let shadow = BoxShadow::new(
+            px(0.),
+            CARD_SHADOW_OFFSET_Y,
+            hsla(0., 0., 0., CARD_SHADOW_ALPHA),
+        )
+        .blur_radius(CARD_SHADOW_BLUR);
+        v_flex()
+            .debug_selector(|| COMPOSER_CARD_SELECTOR.to_owned())
+            .bg(background)
+            .border_1()
+            .border_color(border)
+            .rounded(CARD_RADIUS)
+            .overflow_hidden()
+            .shadow(vec![shadow])
+            .child(self.composer_body(cx))
+            .child(self.composer_footer(cx))
+    }
+
+    fn composer_body(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .debug_selector(|| COMPOSER_SELECTOR.to_owned())
+            .min_h(BODY_MIN_HEIGHT)
+            .pt(BODY_PADDING_TOP - FIELD_SIZE.input_py())
+            .pb(BODY_PADDING_BOTTOM - FIELD_SIZE.input_py())
+            .px(BODY_PADDING_X - FIELD_SIZE.input_px())
+            // The padding around the field has no border to tell it apart from the field.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _, window, cx| {
+                    window.focus(&view.composer_focus(cx), cx);
+                    window.prevent_default();
+                }),
+            )
+            .capture_action(cx.listener(|view, _: &MoveUp, _, cx| {
+                view.move_suggestion(-1, cx);
+            }))
+            .capture_action(cx.listener(|view, _: &MoveDown, _, cx| {
+                view.move_suggestion(1, cx);
+            }))
+            .capture_action(cx.listener(|view, enter: &Enter, window, cx| {
+                view.enter_in_composer(enter, window, cx);
+            }))
+            .capture_action(cx.listener(|view, _: &IndentInline, window, cx| {
+                view.tab_in_suggestions(window, cx);
+            }))
+            .capture_action(cx.listener(|view, _: &Escape, _, cx| {
+                view.close_suggestions(cx);
+            }))
+            .child(
+                Textarea::new(&self.composer)
+                    .appearance(false)
+                    .with_size(FIELD_SIZE)
+                    .text_size(cx.theme().font_size)
+                    .line_height(TYPED_LINE_HEIGHT)
+                    .aria_label("Message"),
+            )
+    }
+
+    /// The chips, pushed to the right, and the round button after them.
+    fn composer_footer(&self, cx: &mut Context<Self>) -> Div {
+        let action = if self.generation.is_some() {
+            self.stop_button(cx)
+        } else {
+            self.send_button(cx)
+        };
+        h_flex()
+            .min_h(FOOTER_MIN_HEIGHT)
+            .px(FOOTER_PADDING)
+            .pb(FOOTER_PADDING)
+            .gap(FOOTER_GAP)
+            .items_center()
+            .child(div().flex_1().min_w_0().child(self.chips.clone()))
+            .child(action)
+    }
+
+    /// The round button's shape and focus, which Send and Stop share.
+    fn round_button(&self, id: &'static str) -> Button {
+        Button::new(id)
+            .track_focus(&self.action_focus)
+            .size(ACTION_SIZE)
+            .p_0()
+            .rounded(ACTION_RADIUS)
+    }
+
+    fn send_button(&self, cx: &mut Context<Self>) -> Div {
+        let enabled = self.can_send(cx);
+        let theme = cx.theme();
+        let arrow = if enabled {
+            theme.primary_foreground
+        } else {
+            theme.muted_foreground
+        };
+        let disabled_fill = theme.foreground;
+        let button = self
+            .round_button(SEND_SELECTOR)
+            .primary()
+            .when(!enabled, |button| button.bg(disabled_fill))
+            .disabled(!enabled)
+            .accessibility_label("Send")
+            .child(
+                Icon::new(IconName::ArrowUp)
+                    .with_size(ACTION_ICON_SIZE)
+                    .text_color(arrow),
+            )
+            .on_click(cx.listener(|view, _, window, cx| view.submit_composer(window, cx)));
+        div()
+            .flex_shrink_0()
+            .debug_selector(|| SEND_SELECTOR.to_owned())
+            .child(button)
+    }
+
+    fn stop_button(&self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let (fill, square) = (theme.danger, theme.danger_foreground);
+        // The toolkit's danger button is a pale tint of the colour, and the design's is solid.
+        let solid = ButtonCustomVariant::new(cx)
+            .color(fill)
+            .foreground(square)
+            .hover(theme.danger_hover)
+            .active(theme.danger_active);
+        let button = self
+            .round_button(STOP_SELECTOR)
+            .custom(solid)
+            .bg(fill)
+            .accessibility_label("Stop")
+            .child(
+                div()
+                    .size(STOP_SQUARE_SIZE)
+                    .rounded(STOP_SQUARE_RADIUS)
+                    .bg(square),
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.stop_generation(cx)));
+        div()
+            .flex_shrink_0()
+            .debug_selector(|| STOP_SELECTOR.to_owned())
+            .child(button)
+    }
+
+    fn status_line(&self, status: String, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let stop = Button::new(STATUS_STOP_SELECTOR)
+            .text()
+            // Escape and the round button already stop from the keyboard, and a stop here
+            // would come before the field in the Tab order.
+            .tab_stop(false)
+            .accessibility_label(STATUS_STOP_LABEL)
+            .child(
+                div()
+                    .text_size(SECONDARY_SIZE)
+                    .line_height(STATUS_LINE_HEIGHT)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.foreground)
+                    .child(STATUS_STOP_LABEL),
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.stop_generation(cx)));
+        h_flex()
+            .debug_selector(|| WRITING_STATUS_SELECTOR.to_owned())
+            .h(STATUS_HEIGHT)
+            .px(STATUS_PADDING_X)
+            .pb(STATUS_PADDING_BOTTOM)
+            .gap(STATUS_GAP)
+            .items_center()
+            .text_size(SECONDARY_SIZE)
+            .line_height(STATUS_LINE_HEIGHT)
+            .text_color(theme.muted_foreground)
+            .child(
+                div()
+                    .size(STATUS_DOT_SIZE)
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(theme.success),
+            )
+            .child(div().min_w_0().truncate().child(status))
+            .child(STATUS_SEPARATOR)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .debug_selector(|| STATUS_STOP_SELECTOR.to_owned())
+                    .child(stop),
+            )
+            .into_any_element()
+    }
+
+    fn context_strip_row(&self, cx: &App) -> Div {
+        h_flex()
+            .flex_wrap()
+            .items_start()
+            .gap_x(STRIP_GAP)
+            .px(STRIP_PADDING_X)
+            .text_size(CONTEXT_STRIP_SIZE)
+            .line_height(STRIP_LINE_HEIGHT)
+            .text_color(cx.theme().muted_foreground)
+            .child(
+                div()
+                    .debug_selector(|| TOKEN_ESTIMATE_SELECTOR.to_owned())
+                    .child(self.context_strip()),
+            )
+            // A narrow chat wraps the hint under the count, still against the right edge.
+            .child(
+                div()
+                    .ml_auto()
+                    .debug_selector(|| SEND_HINT_SELECTOR.to_owned())
+                    .child(self.send_hint()),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::context_strip_label;
+
+    #[test]
+    fn the_context_strip_separates_thousands_and_names_the_context_size_only_when_reported() {
+        for (tokens, context_size, expected) in [
+            (0, None, "0 tokens"),
+            (999, None, "999 tokens"),
+            (1000, None, "1,000 tokens"),
+            (1284, Some(8192), "1,284 / 8,192 tokens"),
+            (7, Some(512), "7 / 512 tokens"),
+            (100_005, Some(131_072), "100,005 / 131,072 tokens"),
+            (1_234_567, Some(2_000_000), "1,234,567 / 2,000,000 tokens"),
+        ] {
+            assert_eq!(context_strip_label(tokens, context_size), expected);
+        }
+    }
+}

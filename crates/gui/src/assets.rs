@@ -15,7 +15,9 @@ gpui_kit_assets::icon_assets!(
         SlidersHorizontal,
         SquarePen,
         Trash,
-        User
+        User,
+        UserRound,
+        Users
     ]
 );
 
@@ -119,6 +121,9 @@ mod tests {
             IconName::SlidersHorizontal,
             IconName::SquarePen,
             IconName::User,
+            IconName::UserRound,
+            IconName::Users,
+            IconName::ArrowUp,
             IconName::Check,
             IconName::Copy,
             IconName::Pencil,

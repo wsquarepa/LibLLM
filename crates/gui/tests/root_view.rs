@@ -43,16 +43,17 @@ use adamantine_gui::app_view::{
     observe_feedback_text, set_askpass_program, set_credential_store,
 };
 use adamantine_gui::chat_view::{
-    CHAT_ERROR_SELECTOR, COMMAND_DRAWER_SELECTOR, COMMAND_NOTE_SELECTOR, COMPOSER_SELECTOR,
-    ChatView, DOCKED_BANNER_SELECTOR, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
-    DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
-    MESSAGE_LIST_SELECTOR, MessageHeader, RETRY_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
-    SEND_SELECTOR, STOP_SELECTOR, SUGGESTIONS_SELECTOR, TOKEN_ESTIMATE_SELECTOR,
-    UNAVAILABLE_SELECTOR, author_selector, body_selector, branch_indicator_selector, copy_selector,
-    drawer_row_selector, edit_selector, fork_selector, header_portrait_selector, message_selector,
-    next_selector, previous_selector, raw_selector, raw_toggle_selector, reasoning_body_selector,
-    reasoning_toggle_selector, retry_row_selector, shown_actions_selector, suggestion_selector,
-    thought_brain_selector, thought_chevron_selector, timestamp_selector,
+    CHAT_ERROR_SELECTOR, COMMAND_DRAWER_SELECTOR, COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR,
+    COMPOSER_SELECTOR, ChatView, DOCKED_BANNER_SELECTOR, DRAFT_BODY_SELECTOR,
+    DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR,
+    EDIT_SAVE_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR, MessageHeader, RETRY_SELECTOR,
+    REVIEW_SESSION_ROLES_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR,
+    STOP_SELECTOR, SUGGESTIONS_SELECTOR, TOKEN_ESTIMATE_SELECTOR, UNAVAILABLE_SELECTOR,
+    WRITING_STATUS_SELECTOR, author_selector, body_selector, branch_indicator_selector,
+    copy_selector, drawer_row_selector, edit_selector, fork_selector, header_portrait_selector,
+    message_selector, next_selector, previous_selector, raw_selector, raw_toggle_selector,
+    reasoning_body_selector, reasoning_toggle_selector, retry_row_selector, shown_actions_selector,
+    suggestion_selector, thought_brain_selector, thought_chevron_selector, timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, CHIP_MENU_SELECTOR, ChipKind, Chosen,
@@ -13881,6 +13882,307 @@ async fn opening_a_plaintext_directory_names_the_preset_files_that_were_not_impo
     assert_unimported_presets_are_named(&mut visual, &feedback);
 }
 
+fn context_strip(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
+    chat_value(view, visual, |chat, _| chat.context_strip())
+}
+
+fn send_hint(view: &Entity<AppView>, visual: &VisualTestContext) -> &'static str {
+    chat_value(view, visual, |chat, _| chat.send_hint())
+}
+
+fn composer_placeholder(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
+    chat_value(view, visual, |chat, cx| chat.composer_placeholder(cx))
+}
+
+fn writing_status(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    chat_value(view, visual, |chat, cx| chat.writing_status(cx))
+}
+
+fn action_focused(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
+    let chat = view.read_with(visual, |view, _| view.chat().clone());
+    visual.update(|window, cx| chat.read(cx).action_focused(window))
+}
+
+/// Tabs from the composer past the last chip, to whatever takes the focus after it.
+fn tab_past_the_chips(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    focus_composer(visual);
+    for _ in 0..3 {
+        press(visual, "tab");
+        if chip_focused(view, visual, ChipKind::Sampling) {
+            press(visual, "tab");
+            return;
+        }
+    }
+    panic!("Tab did not reach the sampling chip");
+}
+
+/// A disabled button is not a Tab stop, so whether Tab can reach Send is whether it is enabled.
+#[gpui::test]
+async fn send_is_disabled_while_the_draft_is_empty_or_only_whitespace(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), &[]);
+
+    tab_past_the_chips(&view, &mut visual);
+    assert!(!action_focused(&view, &mut visual), "an empty draft");
+
+    paste_into_composer(&mut visual, " \n \t ");
+    tab_past_the_chips(&view, &mut visual);
+    assert!(!action_focused(&view, &mut visual), "a blank draft");
+    click(&mut visual, SEND_SELECTOR);
+    assert_eq!(stored_messages(&id), Vec::new());
+
+    focus_composer(&mut visual);
+    keys(&mut visual, "ctrl-a backspace");
+    type_text(&mut visual, "hi");
+    tab_past_the_chips(&view, &mut visual);
+    assert!(action_focused(&view, &mut visual), "Send follows the chips");
+    activate_focused(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
+    assert_eq!(stored_messages(&id)[0], (Role::User, "hi".to_owned()));
+    tab_past_the_chips(&view, &mut visual);
+    assert!(
+        !action_focused(&view, &mut visual),
+        "sending empties the draft"
+    );
+}
+
+const ENTER_SENDS_HINT: &str = "Enter to send \u{b7} Shift+Enter for a new line";
+const MODIFIER_ENTER_SENDS_HINT: &str = if cfg!(target_os = "macos") {
+    "Cmd+Enter to send \u{b7} Enter for a new line"
+} else {
+    "Ctrl+Enter to send \u{b7} Enter for a new line"
+};
+
+#[gpui::test]
+async fn the_send_hint_follows_the_send_with_enter_setting(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    assert_eq!(send_hint(&view, &visual), ENTER_SENDS_HINT);
+    let hint = rendered(&mut visual, SEND_HINT_SELECTOR).expect("the hint renders");
+    let card = rendered(&mut visual, COMPOSER_CARD_SELECTOR).expect("the card renders");
+    assert!(hint.top() >= card.bottom(), "{hint:?} {card:?}");
+
+    open_settings(&mut visual);
+    click(&mut visual, SEND_WITH_ENTER_SELECTOR);
+    keys(&mut visual, "escape");
+
+    assert_eq!(send_hint(&view, &visual), MODIFIER_ENTER_SENDS_HINT);
+}
+
+#[gpui::test]
+async fn the_send_hint_reads_the_saved_setting_at_launch(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, visual, _) = open_chat_sending_with_shift_enter(cx, &server);
+
+    assert_eq!(send_hint(&view, &visual), MODIFIER_ENTER_SENDS_HINT);
+}
+
+#[gpui::test]
+async fn the_context_strip_is_always_shown_and_names_the_reported_context_size(
+    cx: &mut TestAppContext,
+) {
+    const REPORTED_CONTEXT_SIZE: usize = 8192;
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    runtime.block_on(async {
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(models_response())
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/props"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "default_generation_settings": { "n_ctx": REPORTED_CONTEXT_SIZE }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "tokens": vec![0; 1284]
+            })))
+            .mount(&server)
+            .await;
+    });
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
+    assert_eq!(context_strip(&view, &visual), "0 tokens");
+    assert!(rendered(&mut visual, TOKEN_ESTIMATE_SELECTOR).is_some());
+
+    let client = ApiClient::new(&mock_backend_url(&server), false, Auth::None);
+    view.update(&mut visual, |view, cx| view.probe_backend(client, cx))
+        .await;
+    visual.run_until_parked();
+    assert_eq!(context_strip(&view, &visual), "0 / 8,192 tokens");
+
+    type_message(&mut visual, "a long story");
+    visual.executor().advance_clock(Duration::from_millis(500));
+    wait_until(&mut visual, |visual| {
+        context_strip(&view, visual) == "1,284 / 8,192 tokens"
+    });
+}
+
+const COMPOSER_HINTS: &str = "   / commands  \u{b7}  @ mention";
+
+#[gpui::test]
+async fn the_composer_placeholder_names_the_sessions_character(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    assert_eq!(composer_placeholder(&view, &visual), "Message\u{2026}");
+
+    pick(
+        &mut visual,
+        CHARACTER_CHIP_SELECTOR,
+        character_option_selector(Some("ada-lovelace")),
+    );
+    assert_eq!(
+        composer_placeholder(&view, &visual),
+        format!("Message Ada Lovelace\u{2026}{COMPOSER_HINTS}")
+    );
+
+    pick(
+        &mut visual,
+        CHARACTER_CHIP_SELECTOR,
+        character_option_selector(None),
+    );
+    assert_eq!(composer_placeholder(&view, &visual), "Message\u{2026}");
+}
+
+/// Opens the chat of a session whose character is Ada, sends a message and leaves the reply
+/// streaming.
+fn start_a_reply_from_ada(
+    cx: &mut TestAppContext,
+    stream: &ScriptedStream,
+) -> (Entity<AppView>, VisualTestContext) {
+    let (startup, _) = startup_with_roles(&[]);
+    adamantine_config::save(&Config {
+        api_url: Some(stream.api_url.clone()),
+        ..Config::default()
+    })
+    .expect("config is saved");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    pick(
+        &mut visual,
+        CHARACTER_CHIP_SELECTOR,
+        character_option_selector(Some("ada-lovelace")),
+    );
+    type_message(&mut visual, "Say hello");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Once");
+    (view, visual)
+}
+
+#[gpui::test]
+async fn the_status_line_counts_the_seconds_a_reply_has_been_writing_and_escape_stops_it(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = start_a_reply_from_ada(cx, &stream);
+
+    assert_eq!(
+        writing_status(&view, &visual).as_deref(),
+        Some("Ada Lovelace is writing\u{2026} 0s")
+    );
+    let status = rendered(&mut visual, WRITING_STATUS_SELECTOR).expect("the status line renders");
+    let card = rendered(&mut visual, COMPOSER_CARD_SELECTOR).expect("the card renders");
+    assert!(status.bottom() <= card.top(), "{status:?} {card:?}");
+
+    visual.executor().advance_clock(Duration::from_secs(12));
+    visual.run_until_parked();
+    assert_eq!(
+        writing_status(&view, &visual).as_deref(),
+        Some("Ada Lovelace is writing\u{2026} 12s")
+    );
+
+    visual.simulate_keystrokes("escape");
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(writing_status(&view, &visual), None);
+    assert_eq!(rendered(&mut visual, WRITING_STATUS_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn the_status_lines_stop_text_stops_the_reply(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = start_a_reply_from_ada(cx, &stream);
+
+    click(&mut visual, STATUS_STOP_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+
+    wait_until(&mut visual, |_| stream.client_left());
+}
+
+#[gpui::test]
+async fn the_field_grows_with_its_text_to_eight_lines_and_then_scrolls(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    let mut height_with = |lines: usize| {
+        paste_into_composer(&mut visual, &vec!["line"; lines].join("\n"));
+        let height = rendered(&mut visual, COMPOSER_SELECTOR)
+            .expect("the field renders")
+            .size
+            .height;
+        visual.simulate_keystrokes("ctrl-a backspace");
+        visual.run_until_parked();
+        height
+    };
+
+    let (two, five, eight, twenty) = (
+        height_with(2),
+        height_with(5),
+        height_with(8),
+        height_with(20),
+    );
+
+    assert!(two < five && five < eight, "{two:?} {five:?} {eight:?}");
+    assert_eq!(twenty, eight);
+}
+
+#[gpui::test]
+async fn the_composer_is_one_card_holding_the_field_the_chips_and_send(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+
+    let card = rendered(&mut visual, COMPOSER_CARD_SELECTOR).expect("the card renders");
+    let field = rendered(&mut visual, COMPOSER_SELECTOR).expect("the field renders");
+    let send = rendered(&mut visual, SEND_SELECTOR).expect("Send renders");
+    for selector in [
+        CHARACTER_CHIP_SELECTOR,
+        PERSONA_CHIP_SELECTOR,
+        SAMPLING_CHIP_SELECTOR,
+        SEND_SELECTOR,
+    ] {
+        let control = rendered(&mut visual, selector).expect("the control renders");
+        assert!(
+            card.contains(&control.origin) && card.contains(&control.bottom_right()),
+            "{selector} {control:?} {card:?}"
+        );
+        assert!(control.top() >= field.bottom(), "{selector} {control:?}");
+        assert!(control.right() <= send.right(), "{selector} {control:?}");
+    }
+    let sampling = rendered(&mut visual, SAMPLING_CHIP_SELECTOR).expect("the chip renders");
+    assert!(
+        card.right() - send.right() < send.left() - card.left() && sampling.right() <= send.left(),
+        "the chips sit on the right, before Send: {sampling:?} {send:?} {card:?}"
+    );
+}
+
 /// The menus open upward from their chip with their right edges together. A window too narrow
 /// for that shifts the menu to stay inside it, and a window too short makes the menu shorter
 /// rather than let it cover its chip.
@@ -13933,4 +14235,54 @@ async fn every_chip_menu_opens_inside_the_window_above_its_chip(cx: &mut TestApp
             press(&mut visual, "escape");
         }
     }
+}
+
+/// The field is inset in the card's body, and the space around it is still part of the field to
+/// whoever clicks it.
+#[gpui::test]
+async fn a_click_beside_the_field_inside_the_card_focuses_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+    press(&mut visual, "escape");
+    assert!(!composer_focused(&view, &mut visual));
+    let body = rendered(&mut visual, COMPOSER_SELECTOR).expect("the body renders");
+
+    visual.simulate_click(body.origin + point(px(3.), px(3.)), Modifiers::none());
+    visual.run_until_parked();
+
+    assert!(composer_focused(&view, &mut visual));
+}
+
+#[gpui::test]
+async fn the_empty_composer_has_the_designs_measurements(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    let window = size(px(1200.), px(800.));
+    visual.simulate_resize(window);
+    visual.run_until_parked();
+    let mut bounds =
+        |selector: &'static str| rendered(&mut visual, selector).expect("the part renders");
+
+    let chat = bounds(CHAT_SELECTOR);
+    let card = bounds(COMPOSER_CARD_SELECTOR);
+    let strip = bounds(TOKEN_ESTIMATE_SELECTOR);
+    assert_eq!(card.left() - chat.left(), px(16.));
+    assert_eq!(chat.right() - card.right(), px(16.));
+    // A 52 px body over a 40 px footer, inside a 1 px border.
+    assert_eq!(card.size.height, px(94.));
+    assert_eq!(bounds(COMPOSER_SELECTOR).size.height, px(52.));
+    assert_eq!(strip.top() - card.bottom(), px(6.));
+    assert_eq!(window.height - strip.bottom(), px(12.));
+    for chip in [
+        CHARACTER_CHIP_SELECTOR,
+        PERSONA_CHIP_SELECTOR,
+        SAMPLING_CHIP_SELECTOR,
+    ] {
+        assert_eq!(bounds(chip).size.height, px(28.), "{chip}");
+    }
+    let send = bounds(SEND_SELECTOR);
+    assert_eq!(send.size, size(px(32.), px(32.)));
+    assert_eq!(card.right() - send.right(), px(9.));
+    assert_eq!(card.bottom() - send.bottom(), px(9.));
 }

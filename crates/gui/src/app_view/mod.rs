@@ -483,11 +483,15 @@ impl AppView {
             }),
             _ => Ok(None),
         };
-        self.chat.update(cx, |chat, cx| match context {
-            Ok(context) => chat.connect(context, cx),
-            Err(error) => {
-                tracing::error!(error = %error, "app_view.chat_presets");
-                chat.disconnect(error.clone(), cx);
+        let context_size = self.backend.context_size;
+        self.chat.update(cx, |chat, cx| {
+            chat.set_context_size(context_size, cx);
+            match context {
+                Ok(context) => chat.connect(context, cx),
+                Err(error) => {
+                    tracing::error!(error = %error, "app_view.chat_presets");
+                    chat.disconnect(error.clone(), cx);
+                }
             }
         });
     }

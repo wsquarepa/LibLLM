@@ -1,5 +1,5 @@
-//! The chat pane: the open session's messages, the reply as it streams in, the composer with the
-//! session's chips in its footer, and the input token estimate.
+//! The chat pane: the open session's messages, the reply as it streams in, and the composer with
+//! the session's chips in its footer and the input token estimate under it.
 //!
 //! The view owns what it shows and talks to the application crate's chat operations itself. It
 //! reports [`ChatViewEvent::Settled`] when a generation has ended so the owner can reload the
@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adamantine_app::branches::{self, Direction, EditOutcome};
 use adamantine_app::chat::{self, ChatContext, ChatError, ChatEvent, Generation, StopHandle};
@@ -19,16 +19,14 @@ use adamantine_core::commands::{self, CommandInfo, Input};
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, Image, InteractiveElement as _, IntoElement, ParentElement, Render, ScrollEvent,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
-    Window, div, prelude::FluentBuilder as _,
+    Focusable, Image, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
+    ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::Button;
-use gpui_component::input::{
-    Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Position, Textarea, TextareaState,
-};
+use gpui_component::input::{Enter, Escape, InputEvent, Position, TextareaState};
 use gpui_component::text::TextViewState;
-use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
 use self::command_drawer::CommandDrawer;
 pub use self::command_drawer::{COMMAND_DRAWER_SELECTOR, drawer_row_selector};
@@ -43,6 +41,7 @@ use crate::theme;
 use crate::tokio_bridge;
 
 mod command_drawer;
+mod composer;
 mod message_actions;
 mod message_row;
 
@@ -56,7 +55,16 @@ pub const SEND_SELECTOR: &str = "chat-send";
 pub const STOP_SELECTOR: &str = "chat-stop";
 pub const CHAT_ERROR_SELECTOR: &str = "chat-error";
 pub const UNAVAILABLE_SELECTOR: &str = "chat-unavailable";
+/// Names the token count of the context strip under the composer.
 pub const TOKEN_ESTIMATE_SELECTOR: &str = "chat-token-estimate";
+/// Names the hint of the context strip that says which keys send.
+pub const SEND_HINT_SELECTOR: &str = "chat-send-hint";
+/// Names the card that holds the composer's text and its footer.
+pub const COMPOSER_CARD_SELECTOR: &str = "chat-composer-card";
+/// Names the line over the composer card while a reply generates.
+pub const WRITING_STATUS_SELECTOR: &str = "chat-writing-status";
+/// Names the "Stop (Esc)" text of that line.
+pub const STATUS_STOP_SELECTOR: &str = "chat-writing-status-stop";
 pub const DRAFT_BODY_SELECTOR: &str = "chat-draft-body";
 pub const DRAFT_REASONING_TOGGLE_SELECTOR: &str = "chat-draft-reasoning";
 pub const DRAFT_REASONING_BODY_SELECTOR: &str = "chat-draft-reasoning-body";
@@ -166,6 +174,11 @@ const ESCAPED_SLASH: &str = "//";
 /// Typing pauses this long before the token estimate is requested, so a burst of keystrokes costs
 /// one tokenize request.
 const ESTIMATE_DEBOUNCE: Duration = Duration::from_millis(300);
+/// How often the line over the composer counts another second of a reply.
+const STATUS_TICK: Duration = Duration::from_secs(1);
+/// What is docked under the messages is this far in from the pane's sides and its bottom.
+const DOCK_PADDING_X: Pixels = px(16.);
+const DOCK_PADDING_BOTTOM: Pixels = px(12.);
 const COMPOSER_MAX_ROWS: usize = 8;
 const RAW_MAX_ROWS: usize = 30;
 /// Shown in place of a reply that has not produced any text yet.
@@ -422,7 +435,11 @@ fn run_request(
 struct ActiveGeneration {
     stop: StopHandle,
     request: Request,
+    /// When the request was made, which the line over the composer counts from.
+    started_at: Instant,
     _events: Task<()>,
+    /// Redraws that line as the seconds pass, while a reply is wanted.
+    _tick: Option<Task<()>>,
 }
 
 impl Drop for ActiveGeneration {
@@ -488,6 +505,10 @@ pub struct ChatView {
     drawer: Option<CommandDrawer>,
     /// Whether Enter sends what is composed. Otherwise Shift+Enter does, and Enter adds a line.
     send_with_enter: bool,
+    /// Held by the composer's round button, whether it reads Send or Stop.
+    action_focus: FocusHandle,
+    /// The context size the server reported, if it did.
+    context_size: Option<usize>,
     chips: Entity<ComposerChips>,
     focus_handle: FocusHandle,
     message_focus: Vec<FocusHandle>,
@@ -515,7 +536,7 @@ impl ChatView {
             TextareaState::new(window, cx)
                 .auto_grow(1, COMPOSER_MAX_ROWS)
                 .submit_on_enter(true)
-                .placeholder("Message")
+                .placeholder(composer::placeholder_for(None))
         });
         let subscription = cx.subscribe_in(
             &composer,
@@ -562,6 +583,8 @@ impl ChatView {
             composer_was_empty: true,
             drawer: None,
             send_with_enter: true,
+            action_focus: cx.focus_handle(),
+            context_size: None,
             chips: cx.new(ComposerChips::new),
             focus_handle: cx.focus_handle(),
             message_focus: Vec::new(),
@@ -805,6 +828,12 @@ impl ChatView {
         self.context = None;
         self.unavailable = Some(reason.into());
         self.estimator = None;
+        cx.notify();
+    }
+
+    /// The context size the server reported, which the count under the composer is set against.
+    pub(crate) fn set_context_size(&mut self, context_size: Option<usize>, cx: &mut Context<Self>) {
+        self.context_size = context_size;
         cx.notify();
     }
 
@@ -1053,12 +1082,27 @@ impl ChatView {
             this.update_in(cx, |view, window, cx| view.ended_without_result(window, cx))
                 .ok();
         });
+        let tick = request.generates().then(|| Self::tick_status(cx));
         self.generation = Some(ActiveGeneration {
             stop,
             request,
+            started_at: cx.background_executor().now(),
             _events: events,
+            _tick: tick,
         });
         cx.notify();
+    }
+
+    /// Redraws the view every [`STATUS_TICK`] for as long as the task is kept.
+    fn tick_status(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(STATUS_TICK).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })
     }
 
     /// Ends the generation in progress; the partial reply is kept as a branch.
@@ -1375,10 +1419,11 @@ impl ChatView {
         self.composer_was_empty = text.is_empty();
         self.note = None;
         self.suggestions = Suggestions::for_text(&text);
+        // Whether Send is enabled follows the text.
+        cx.notify();
         if text.trim().is_empty() {
             self.estimate_task = None;
             self.token_estimate = None;
-            cx.notify();
             return;
         }
         let Some(context) = self.context.clone() else {
@@ -1611,9 +1656,9 @@ impl Render for ChatView {
             self.scroll.scroll_to_bottom();
         }
         self.sync_markdown(cx);
+        self.sync_placeholder(window, cx);
         let row_count = self.messages().len() + usize::from(self.draft.is_some());
         self.size_message_focus(row_count, window, cx);
-        let generating = self.generation.is_some();
         let rows: Vec<_> = self
             .messages()
             .iter()
@@ -1659,28 +1704,11 @@ impl Render for ChatView {
         let unavailable = self.unavailable.clone();
         let suggestion_list = self.suggestion_list(cx);
         let drawer = self.drawer_element(window, cx);
-        let action = if generating {
-            div().debug_selector(|| STOP_SELECTOR.to_owned()).child(
-                Button::new("chat-stop")
-                    .label("Stop")
-                    .on_click(cx.listener(|view, _, _, cx| view.stop_generation(cx))),
-            )
-        } else {
-            div().debug_selector(|| SEND_SELECTOR.to_owned()).child(
-                Button::new("chat-send")
-                    .label("Send")
-                    .disabled(self.unavailable.is_some())
-                    .on_click(cx.listener(|view, _, window, cx| view.submit_composer(window, cx))),
-            )
-        };
-        let estimate = self
-            .token_estimate
-            .map_or_else(String::new, |tokens| format!("{tokens} tokens"));
 
         // What is docked under the messages keeps its own padding, apart from the lane's.
         let dock = v_flex()
-            .px_4()
-            .pb_4()
+            .px(DOCK_PADDING_X)
+            .pb(DOCK_PADDING_BOTTOM)
             .gap_2()
             .when_some(self.note.clone(), |dock, note| {
                 dock.child(
@@ -1724,44 +1752,7 @@ impl Render for ChatView {
                     )
                 },
             )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .children(suggestion_list)
-                    .child(
-                        div()
-                            .debug_selector(|| TOKEN_ESTIMATE_SELECTOR.to_owned())
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(estimate),
-                    )
-                    .children(drawer)
-                    .child(
-                        div()
-                            .debug_selector(|| COMPOSER_SELECTOR.to_owned())
-                            .capture_action(cx.listener(|view, _: &MoveUp, _, cx| {
-                                view.move_suggestion(-1, cx);
-                            }))
-                            .capture_action(cx.listener(|view, _: &MoveDown, _, cx| {
-                                view.move_suggestion(1, cx);
-                            }))
-                            .capture_action(cx.listener(Self::enter_in_composer))
-                            .capture_action(cx.listener(|view, _: &IndentInline, window, cx| {
-                                view.tab_in_suggestions(window, cx);
-                            }))
-                            .capture_action(cx.listener(|view, _: &Escape, _, cx| {
-                                view.close_suggestions(cx);
-                            }))
-                            .child(Textarea::new(&self.composer).aria_label("Message")),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_end()
-                            .child(div().flex_1().min_w_0().child(self.chips.clone()))
-                            .child(action),
-                    ),
-            );
+            .child(self.composer_area(suggestion_list, drawer, cx));
 
         v_flex()
             .debug_selector(|| CHAT_SELECTOR.to_owned())

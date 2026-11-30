@@ -15,17 +15,15 @@ use std::sync::Arc;
 
 use adamantine_app::characters::{CharacterEntry, PersonaEntry};
 use gpui::{
-    Anchor, AnyElement, App, Context, EventEmitter, FocusHandle, Image, InteractiveElement as _,
-    IntoElement, ParentElement, Pixels, Render, SharedString, Styled, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Image,
+    InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString, Styled,
+    WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Escape;
 use gpui_component::popover::Popover;
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex,
-    v_flex,
-};
+use gpui_component::{ActiveTheme as _, Disableable as _, Icon, StyledExt as _, h_flex, v_flex};
+use gpui_kit_assets::IconName;
 use uuid::Uuid;
 
 use self::menu::{MenuRow, MenuState, MenuView, RowInfo};
@@ -59,7 +57,16 @@ const NAME_LINE_HEIGHT: Pixels = px(19.);
 const SECOND_LINE_HEIGHT: Pixels = px(16.);
 const TEXT_LINES_GAP: Pixels = px(1.);
 const MENU_PORTRAIT_WIDTH: Pixels = px(24.);
-const CHIP_PORTRAIT_WIDTH: Pixels = px(14.);
+const CHIPS_GAP: Pixels = px(4.);
+const CHIP_HEIGHT: Pixels = px(28.);
+const CHIP_RADIUS: Pixels = px(8.);
+const CHIP_PADDING_X: Pixels = px(8.);
+const CHIP_CONTENT_GAP: Pixels = px(6.);
+const CHIP_ICON_SIZE: Pixels = px(16.);
+const CHIP_CHEVRON_SIZE: Pixels = px(12.);
+const CHIP_LABEL_OPACITY: f32 = 0.85;
+/// A longer label is cut short, so that every chip fits beside Send in the narrowest chat.
+const CHIP_LABEL_MAX_WIDTH: Pixels = px(168.);
 
 /// Names a character menu entry (`None` for "no character") so headless tests can click it.
 pub fn character_option_selector(slug: Option<&str>) -> String {
@@ -109,6 +116,14 @@ impl ChipKind {
             Self::Character => CHARACTER_CHIP_SELECTOR,
             Self::Persona => PERSONA_CHIP_SELECTOR,
             Self::Sampling => SAMPLING_CHIP_SELECTOR,
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::Character => IconName::UserRound,
+            Self::Persona => IconName::Users,
+            Self::Sampling => IconName::SlidersHorizontal,
         }
     }
 
@@ -565,35 +580,17 @@ impl ComposerChips {
         let open = menu.is_some();
         let disabled = self.disabled_reason(kind).is_some();
         let label = self.label(kind);
-        let portrayed = kind.role().and_then(|role| {
-            let slug = self.chosen.as_ref()?.slug(role)?;
-            (!self.needs_character(kind)).then_some((role, slug))
-        });
-        let chevron = if open {
-            IconName::ChevronUp
-        } else {
-            IconName::ChevronDown
-        };
         let button = Button::new(kind.selector())
             .track_focus(self.focus(kind))
-            .outline()
-            .small()
+            .ghost()
+            .h(CHIP_HEIGHT)
+            .px(CHIP_PADDING_X)
+            .rounded(CHIP_RADIUS)
+            .when(open, |button| button.bg(cx.theme().accent))
             .accessibility_label(format!("{}: {label}", kind.title()))
             .aria_expanded(open)
             .disabled(disabled)
-            .when_some(portrayed, |button, (role, slug)| {
-                button.child(portrait(
-                    &label,
-                    self.role_picture(role, slug).cloned(),
-                    CHIP_PORTRAIT_WIDTH,
-                ))
-            })
-            .child(label.clone())
-            .child(
-                div()
-                    .debug_selector(move || chip_chevron_selector(kind, open))
-                    .child(Icon::new(chevron).xsmall()),
-            );
+            .child(chip_face(kind, label, open, disabled, cx));
         let top = self.chip_tops[kind as usize].clone();
         let chip = div()
             .debug_selector(move || kind.selector().to_owned())
@@ -637,6 +634,49 @@ impl ComposerChips {
         }))
         .into_any_element()
     }
+}
+
+/// What a chip shows: the icon of its kind, the current choice, and a chevron that points up
+/// while the menu is open.
+fn chip_face(kind: ChipKind, label: SharedString, open: bool, disabled: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    // The character's icon is drawn in the foreground colour and the other chips' icons muted.
+    let icon_color = match kind {
+        ChipKind::Character if !disabled => theme.foreground,
+        ChipKind::Character | ChipKind::Persona | ChipKind::Sampling => muted,
+    };
+    let label_color = if disabled {
+        muted
+    } else {
+        theme.foreground.opacity(CHIP_LABEL_OPACITY)
+    };
+    let chevron = if open {
+        IconName::ChevronUp
+    } else {
+        IconName::ChevronDown
+    };
+    h_flex()
+        .gap(CHIP_CONTENT_GAP)
+        .child(
+            Icon::new(kind.icon())
+                .size(CHIP_ICON_SIZE)
+                .text_color(icon_color),
+        )
+        .child(
+            div()
+                .max_w(CHIP_LABEL_MAX_WIDTH)
+                .truncate()
+                .text_size(SECONDARY_SIZE)
+                .font_medium()
+                .text_color(label_color)
+                .child(label),
+        )
+        .child(
+            div()
+                .debug_selector(move || chip_chevron_selector(kind, open))
+                .child(Icon::new(chevron).size(CHIP_CHEVRON_SIZE).text_color(muted)),
+        )
 }
 
 /// What an open menu lists, kept as plain data because the popover builds the menu's entries
@@ -704,7 +744,7 @@ fn menu_content(
 }
 
 /// The text column of a row: its name over an optional muted second line, each on one line.
-fn row_text(name: SharedString, second: Option<SharedString>, cx: &App) -> gpui::Div {
+fn row_text(name: SharedString, second: Option<SharedString>, cx: &App) -> Div {
     v_flex()
         .flex_1()
         .min_w_0()
@@ -753,8 +793,16 @@ impl Render for ComposerChips {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let chips = ChipKind::ALL.map(|kind| self.chip(kind, cx));
         v_flex()
+            .items_end()
             .gap_1()
-            .child(h_flex().flex_wrap().gap_2().children(chips))
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(CHIPS_GAP)
+                    .children(chips),
+            )
             .when_some(self.error.clone(), |footer, message| {
                 footer.child(div().text_xs().text_color(cx.theme().danger).child(message))
             })

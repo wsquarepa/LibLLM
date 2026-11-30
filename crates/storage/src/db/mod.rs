@@ -25,6 +25,7 @@ mod personas;
 mod prompts;
 mod reasoning_presets;
 mod sampling_presets;
+mod session_usage;
 mod sessions;
 mod worldbooks;
 
@@ -591,6 +592,14 @@ impl Database {
         personas::update_persona(&self.conn, slug, persona)
     }
 
+    /// Overwrites every field of the persona at `slug`, clearing its picture, since a persona
+    /// file carries none.
+    ///
+    /// Returns an error for an unknown slug or a database failure, and then changes nothing.
+    pub fn replace_persona(&self, slug: &str, persona: &PersonaFile) -> Result<()> {
+        personas::replace_persona(&self.conn, slug, persona)
+    }
+
     pub fn delete_persona(&self, slug: &str) -> Result<()> {
         personas::delete_persona(&self.conn, slug)
     }
@@ -609,6 +618,26 @@ impl Database {
 
     pub fn session_exists(&self, id: &str) -> Result<bool> {
         sessions::session_exists(&self.conn, id)
+    }
+
+    /// The sessions the character at `slug` leads or is in the cast of.
+    pub fn count_sessions_with_character(&self, slug: &str) -> Result<usize> {
+        session_usage::with_character(&self.conn, slug)
+    }
+
+    pub fn count_sessions_with_persona(&self, slug: &str) -> Result<usize> {
+        session_usage::with_persona(&self.conn, slug)
+    }
+
+    /// The sessions the world book at `slug` is attached to.
+    pub fn count_sessions_with_worldbook(&self, slug: &str) -> Result<usize> {
+        session_usage::with_worldbook(&self.conn, slug)
+    }
+
+    /// The sessions without a system prompt of their own: with a character when
+    /// `with_character` holds, without one otherwise.
+    pub fn count_sessions_without_own_prompt(&self, with_character: bool) -> Result<usize> {
+        session_usage::without_own_prompt(&self.conn, with_character)
     }
 
     pub fn session_ids_matching_display_name(&self, substring: &str) -> Result<Vec<String>> {

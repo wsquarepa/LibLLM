@@ -127,6 +127,30 @@ pub fn update_persona(conn: &Connection, slug: &str, persona: &PersonaFile) -> R
     })
 }
 
+/// Overwrites every field of the persona at `slug`, keeping its slug. A persona file carries no
+/// picture, so the stored picture is cleared.
+///
+/// Returns an error for an unknown slug or a database failure, and then changes nothing.
+pub fn replace_persona(conn: &Connection, slug: &str, persona: &PersonaFile) -> Result<()> {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.replace", slug = slug ; {
+        let affected = conn
+            .execute(
+                "UPDATE personas SET name = ?1, persona = ?2, picture_png = NULL,
+                     picture_key = NULL, updated_at = ?3
+                 WHERE slug = ?4",
+                params![persona.name, persona.persona, now_iso8601(), slug],
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to replace persona".to_owned(),
+                source,
+            })?;
+        if affected == 0 {
+            return Err(DbError::PersonaNotFound { slug: slug.to_owned() });
+        }
+        Ok(())
+    })
+}
+
 pub fn delete_persona(conn: &Connection, slug: &str) -> Result<()> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.delete", slug = slug ; {
         let affected = conn

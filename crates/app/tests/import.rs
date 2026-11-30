@@ -5,14 +5,18 @@
 
 use std::path::{Path, PathBuf};
 
+use adamantine_app::backup_points::list_backup_points;
 use adamantine_app::characters::character_picture;
 use adamantine_app::import::{
-    BatchEntry, CollisionChoice, ImportError, ImportItem, ImportKind, ItemResult, Resolution,
-    StoredNames, find_by_name, import_without_overwrite, insert, list_names, read_file, replace,
-    resolve,
+    BatchEntry, CollisionChoice, CommitError, CommitRow, ImportError, ImportItem, ImportKind,
+    ItemResult, Resolution, StoredNames, Taken, commit, find_by_name, import_without_overwrite,
+    insert, list_names, read_file, replace, resolve, session_count,
 };
 use adamantine_app::sessions_store::{create_session_with, open_session};
+use adamantine_core::config::BackupConfig;
+use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::preset::ContextPreset;
+use adamantine_core::session::{Session, generate_session_id};
 use adamantine_storage::db::Database;
 use tempfile::TempDir;
 
@@ -469,15 +473,28 @@ fn entry(kind: ImportKind, name: &str, choice: CollisionChoice) -> BatchEntry<'_
 fn stored(name: &str) -> Resolution {
     Resolution::Store {
         name: name.to_owned(),
-        collision: false,
+        taken: None,
     }
 }
 
+/// Stored under `name` because its own name was taken by a stored item.
 fn renamed(name: &str) -> Resolution {
     Resolution::Store {
         name: name.to_owned(),
-        collision: true,
+        taken: Some(Taken::ByStoredItem),
     }
+}
+
+/// Stored under `name` because an earlier row of the batch took its own name.
+fn renamed_in_batch(name: &str) -> Resolution {
+    Resolution::Store {
+        name: name.to_owned(),
+        taken: Some(Taken::ByEarlierRow),
+    }
+}
+
+fn skipped(taken: Taken) -> Resolution {
+    Resolution::Skip { taken }
 }
 
 #[test]
@@ -523,9 +540,9 @@ fn an_earlier_row_of_the_batch_takes_its_name_from_the_rows_after_it() {
         resolutions,
         [
             stored("Dana"),
-            renamed("dana (2)"),
-            renamed("DANA (3)"),
-            renamed("Dana (2) (2)"),
+            renamed_in_batch("dana (2)"),
+            renamed_in_batch("DANA (3)"),
+            renamed_in_batch("Dana (2) (2)"),
         ]
     );
 }
@@ -556,10 +573,10 @@ fn a_skipped_collision_is_left_out_and_frees_nothing_for_the_rows_after_it() {
     assert_eq!(
         resolutions,
         [
-            Resolution::Skip,
+            skipped(Taken::ByStoredItem),
             stored("Eve"),
-            Resolution::Skip,
-            renamed("EVE (2)"),
+            skipped(Taken::ByEarlierRow),
+            renamed_in_batch("EVE (2)"),
         ]
     );
 }
@@ -622,8 +639,8 @@ fn a_name_that_shares_an_earlier_rows_key_is_taken() {
         resolutions,
         [
             stored("Ada Lovelace"),
-            Resolution::Skip,
-            renamed("Ada-Lovelace (2)"),
+            skipped(Taken::ByEarlierRow),
+            renamed_in_batch("Ada-Lovelace (2)"),
         ]
     );
 }
@@ -651,4 +668,305 @@ fn rename_passes_over_a_suffix_whose_key_a_stored_item_has() {
     );
     item.set_name("Ada (3)".to_owned());
     assert_eq!(insert(&db, &item).unwrap().name(), "Ada (3)");
+}
+
+#[test]
+fn replace_takes_a_stored_items_name_and_is_offered_only_against_a_stored_item() {
+    let (dir, db) = database();
+    store_card(&dir, &db, "ada.json", "Ada");
+    let names = StoredNames::read(&db).unwrap();
+
+    let resolutions = resolve(
+        &[
+            entry(ImportKind::CharacterCard, "ADA", CollisionChoice::Replace),
+            entry(ImportKind::CharacterCard, "ada", CollisionChoice::Replace),
+            entry(ImportKind::CharacterCard, "Bob", CollisionChoice::Replace),
+            entry(ImportKind::CharacterCard, "bob", CollisionChoice::Replace),
+        ],
+        &names,
+    );
+
+    assert_eq!(
+        resolutions,
+        [
+            Resolution::Replace {
+                name: "ADA".to_owned()
+            },
+            renamed_in_batch("ada (2)"),
+            stored("Bob"),
+            renamed_in_batch("bob (2)"),
+        ],
+        "a name an earlier row took offers no Replace, so its Replace falls back to Rename"
+    );
+    let offered: Vec<bool> = resolutions.iter().map(Resolution::offers_replace).collect();
+    assert_eq!(offered, [true, false, false, false]);
+    assert!(skipped(Taken::ByStoredItem).offers_replace());
+    assert!(renamed("Ada (2)").offers_replace());
+    assert!(!skipped(Taken::ByEarlierRow).offers_replace());
+}
+
+#[test]
+fn a_text_persona_replacing_one_with_a_picture_keeps_its_identity_and_clears_the_picture() {
+    let (dir, mut db) = database();
+    let stored = insert(
+        &db,
+        &only_item(&write(&dir, "Dana.txt", b"old"), Some(ImportKind::Persona)),
+    )
+    .unwrap();
+    db.set_persona_picture(
+        stored.key(),
+        include_bytes!("../../cli/tests/fixtures/ada-card.png"),
+    )
+    .unwrap();
+    let session =
+        create_session_with(&mut db, None, Some(stored.key()), &ContextPreset::default()).unwrap();
+
+    replace(
+        &mut db,
+        &stored,
+        &only_item(&write(&dir, "dana.txt", b"new"), Some(ImportKind::Persona)),
+    )
+    .unwrap();
+
+    let persona = db.load_persona(stored.key()).unwrap();
+    assert_eq!(
+        (persona.name.as_str(), persona.persona.as_str()),
+        ("dana", "new")
+    );
+    assert_eq!(db.load_persona_picture(stored.key()).unwrap(), None);
+    assert_eq!(db.load_persona_picture_key(stored.key()).unwrap(), None);
+    assert_eq!(
+        open_session(&db, &session).unwrap().persona.as_deref(),
+        Some(stored.key())
+    );
+}
+
+#[test]
+fn a_built_in_system_prompt_is_replaced_in_place_and_stays_built_in() {
+    let (dir, mut db) = database();
+    db.ensure_builtin_prompts().unwrap();
+    let found = find_by_name(&db, ImportKind::SystemPrompt, "Roleplay")
+        .unwrap()
+        .expect("the built-in prompt is stored");
+
+    replace(
+        &mut db,
+        &found,
+        &only_item(
+            &write(&dir, "Roleplay.txt", b"Stay in character."),
+            Some(ImportKind::SystemPrompt),
+        ),
+    )
+    .unwrap();
+
+    let prompt = db.load_prompt(found.key()).unwrap();
+    assert_eq!(
+        (prompt.name.as_str(), prompt.content.as_str()),
+        ("Roleplay", "Stay in character.")
+    );
+    let entry = db
+        .list_prompts()
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.slug == found.key())
+        .unwrap();
+    assert!(entry.builtin);
+}
+
+#[test]
+fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
+    let (dir, mut db) = database();
+    db.ensure_builtin_prompts().unwrap();
+    store_card(&dir, &db, "ada.json", "Ada");
+    store_card(&dir, &db, "bob.json", "Bob");
+    let text = write(&dir, "Dana.txt", b"text");
+    let dana = insert(&db, &only_item(&text, Some(ImportKind::Persona))).unwrap();
+    let muse = insert(&db, &only_item(&text, Some(ImportKind::SystemPrompt))).unwrap();
+    let lore = insert(
+        &db,
+        &only_item(&write(&dir, "Lore.json", br#"{"entries": {}}"#), None),
+    )
+    .unwrap();
+    let template = ContextPreset::default();
+    create_session_with(&mut db, Some("ada"), None, &template).unwrap();
+    create_session_with(&mut db, Some("ada"), Some(dana.key()), &template).unwrap();
+    // A group chat led by Bob with Ada in its cast, and a book attached.
+    let group = Session {
+        character: Some("bob".to_owned()),
+        characters: vec![
+            CharacterAttachment::new("bob"),
+            CharacterAttachment::new("ada"),
+        ],
+        worldbooks: vec![lore.key().to_owned()],
+        ..Session::default()
+    };
+    db.insert_session(&generate_session_id(), &group).unwrap();
+    // Without a prompt of its own, a chat with one character is given the Roleplay prompt and
+    // any other chat, a group chat included, the Assistant prompt. Ada's chats have none either,
+    // since the default template renders an empty prompt.
+    let solo = Session {
+        character: Some("bob".to_owned()),
+        characters: vec![CharacterAttachment::new("bob")],
+        ..Session::default()
+    };
+    db.insert_session(&generate_session_id(), &solo).unwrap();
+    db.insert_session(&generate_session_id(), &Session::default())
+        .unwrap();
+
+    let count = |kind, name| {
+        let stored = find_by_name(&db, kind, name).unwrap().unwrap();
+        session_count(&db, &stored).unwrap()
+    };
+    assert_eq!(count(ImportKind::CharacterCard, "Ada"), 3);
+    assert_eq!(count(ImportKind::CharacterCard, "Bob"), 2);
+    assert_eq!(count(ImportKind::Persona, "Dana"), 1);
+    assert_eq!(count(ImportKind::WorldBook, "Lore"), 1);
+    assert_eq!(count(ImportKind::SystemPrompt, muse.name()), 0);
+    assert_eq!(count(ImportKind::SystemPrompt, "assistant"), 2);
+    assert_eq!(count(ImportKind::SystemPrompt, "roleplay"), 3);
+}
+
+fn card_item(dir: &TempDir, file: &str, name: &str, description: &str) -> ImportItem {
+    let card = format!(r#"{{"name": "{name}", "description": "{description}"}}"#);
+    only_item(&write(dir, file, card.as_bytes()), None)
+}
+
+/// Commits `rows` to the database in `dir` and returns each row's outcome in order.
+fn commit_rows(
+    dir: &TempDir,
+    db: &mut Database,
+    rows: Vec<CommitRow>,
+) -> (Result<(), CommitError>, Vec<Result<(), String>>) {
+    let mut outcomes = Vec::new();
+    let committed = commit(
+        dir.path(),
+        None,
+        &BackupConfig::default(),
+        db,
+        rows,
+        |row, outcome| {
+            assert_eq!(row, outcomes.len(), "rows are reported in order");
+            outcomes.push(outcome.map_err(|error| error.to_string()));
+        },
+    );
+    (committed, outcomes)
+}
+
+#[test]
+fn a_commit_with_a_replace_row_takes_a_backup_first_then_stores_each_row() {
+    let (dir, mut db) = database();
+    store_card(&dir, &db, "ada.json", "Ada");
+    let ada = find_by_name(&db, ImportKind::CharacterCard, "Ada")
+        .unwrap()
+        .unwrap();
+
+    let (committed, outcomes) = commit_rows(
+        &dir,
+        &mut db,
+        vec![
+            CommitRow {
+                item: card_item(&dir, "new-ada.json", "ADA", "Replaced"),
+                replaces: true,
+            },
+            CommitRow {
+                item: card_item(&dir, "bob.json", "Bob", "New"),
+                replaces: false,
+            },
+        ],
+    );
+
+    committed.unwrap();
+    assert_eq!(outcomes, [Ok(()), Ok(())]);
+    assert_eq!(list_backup_points(dir.path(), None).unwrap().len(), 1);
+    let card = db.load_character(ada.key()).unwrap();
+    assert_eq!(
+        (card.name.as_str(), card.description.as_str()),
+        ("ADA", "Replaced")
+    );
+    let mut names = list_names(&db, ImportKind::CharacterCard).unwrap();
+    names.sort();
+    assert_eq!(names, ["ADA", "Bob"]);
+}
+
+#[test]
+fn a_commit_without_a_replace_row_takes_no_backup() {
+    let (dir, mut db) = database();
+
+    let (committed, outcomes) = commit_rows(
+        &dir,
+        &mut db,
+        vec![CommitRow {
+            item: card_item(&dir, "bob.json", "Bob", "New"),
+            replaces: false,
+        }],
+    );
+
+    committed.unwrap();
+    assert_eq!(outcomes, [Ok(())]);
+    assert!(list_backup_points(dir.path(), None).unwrap().is_empty());
+}
+
+#[test]
+fn a_failed_backup_aborts_the_commit_before_any_row_is_stored() {
+    let (dir, mut db) = database();
+    store_card(&dir, &db, "ada.json", "Ada");
+    // A file where the backups directory belongs cannot hold backup points.
+    std::fs::write(dir.path().join("backups"), "").unwrap();
+
+    let (committed, outcomes) = commit_rows(
+        &dir,
+        &mut db,
+        vec![
+            CommitRow {
+                item: card_item(&dir, "bob.json", "Bob", "New"),
+                replaces: false,
+            },
+            CommitRow {
+                item: card_item(&dir, "new-ada.json", "Ada", "Replaced"),
+                replaces: true,
+            },
+        ],
+    );
+
+    let error = committed.unwrap_err();
+    assert!(matches!(error, CommitError::Backup(_)), "{error:?}");
+    assert!(
+        error
+            .to_string()
+            .starts_with("The backup taken before replacing failed, so nothing was imported: "),
+        "{error}"
+    );
+    assert!(outcomes.is_empty(), "{outcomes:?}");
+    assert_eq!(list_names(&db, ImportKind::CharacterCard).unwrap(), ["Ada"]);
+    let ada = find_by_name(&db, ImportKind::CharacterCard, "Ada")
+        .unwrap()
+        .unwrap();
+    assert_eq!(db.load_character(ada.key()).unwrap().description, "d");
+}
+
+#[test]
+fn a_replace_row_whose_stored_item_is_gone_fails_alone() {
+    let (dir, mut db) = database();
+
+    let (committed, outcomes) = commit_rows(
+        &dir,
+        &mut db,
+        vec![
+            CommitRow {
+                item: card_item(&dir, "ada.json", "Ada", "Replaced"),
+                replaces: true,
+            },
+            CommitRow {
+                item: card_item(&dir, "bob.json", "Bob", "New"),
+                replaces: false,
+            },
+        ],
+    );
+
+    committed.unwrap();
+    let [Err(reason), Ok(())] = outcomes.as_slice() else {
+        panic!("{outcomes:?}");
+    };
+    assert!(reason.contains("\"Ada\""), "{reason}");
+    assert_eq!(list_names(&db, ImportKind::CharacterCard).unwrap(), ["Bob"]);
 }

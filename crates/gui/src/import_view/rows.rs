@@ -1,5 +1,6 @@
 //! How the Import view draws its rows, the line under them and "Import N".
 
+use adamantine_app::import::CollisionChoice;
 use gpui::{AnyElement, Context, Div, Pixels, Role, SharedString, Window, div, prelude::*, px};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::select::Select;
@@ -25,6 +26,7 @@ fn state_text(state: &RowState) -> Option<String> {
         RowState::Skipped => Some("Skipped".to_owned()),
         RowState::Importing => Some("Importing…".to_owned()),
         RowState::Imported => Some("Imported".to_owned()),
+        RowState::NotImported => Some("Not imported".to_owned()),
     }
 }
 
@@ -67,7 +69,13 @@ impl ImportView {
     }
 
     /// The choice for a taken name while choices can change, and what was chosen otherwise.
-    fn collision_control(&self, index: usize, item: usize, row: &ImportRow) -> AnyElement {
+    fn collision_control(
+        &self,
+        index: usize,
+        item: usize,
+        row: &ImportRow,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let select = match &self.files[index].content {
             Content::Read(items) => items.get(item).map(|item| &item.choice_select),
             Content::Reading | Content::Unreadable(_) => None,
@@ -85,6 +93,9 @@ impl ImportView {
             (Some(choice), _, _) => div()
                 .w(SELECT_WIDTH)
                 .flex_shrink_0()
+                .when(choice == CollisionChoice::Replace, |label| {
+                    label.text_color(cx.theme().danger)
+                })
                 .child(collision_label(choice))
                 .into_any_element(),
             (None, _, _) => div().w(SELECT_WIDTH).flex_shrink_0().into_any_element(),
@@ -129,7 +140,7 @@ impl ImportView {
                     ),
             )
             .child(self.kind_control(index, &self.files[index], row, item == 0))
-            .child(self.collision_control(index, item, row))
+            .child(self.collision_control(index, item, row, cx))
             .child(
                 div()
                     .w(STATE_WIDTH)

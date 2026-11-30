@@ -3,8 +3,8 @@
 //!
 //! The view owns the files, the user's choices and the rows' outcomes. It reads the files itself,
 //! since reading needs no database. [`AppView`](crate::app_view::AppView) hands it the stored
-//! names the collision rules compare against, and commits what `begin_commit` gives it,
-//! reporting each row back.
+//! names the collision rules compare against, asks before a row is set to Replace, and commits
+//! what `begin_commit` gives it, reporting each row back.
 
 mod drop;
 mod rows;
@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::import::{
-    self, BatchEntry, CollisionChoice, ImportError, ImportItem, ImportKind, ParsedFile, Resolution,
-    StoredNames,
+    self, BatchEntry, CollisionChoice, CommitRow, ImportError, ImportItem, ImportKind, ParsedFile,
+    Resolution, StoredNames,
 };
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, SharedString, Subscription, Task, Window,
@@ -33,8 +33,13 @@ pub const IMPORT_STATUS_SELECTOR: &str = "import-status";
 /// What a file no signature recognised says on its row.
 const NOT_RECOGNISED: &str = "Not a recognised file; choose its kind";
 
-/// The choices a taken name offers, in the order its select lists them. Replace joins them here.
-const COLLISION_CHOICES: [CollisionChoice; 2] = [CollisionChoice::Rename, CollisionChoice::Skip];
+/// The choices a taken name offers, in the order its select lists them. Replace, last and in
+/// danger colour, is offered only when a stored item has the name.
+const COLLISION_CHOICES: [CollisionChoice; 3] = [
+    CollisionChoice::Rename,
+    CollisionChoice::Skip,
+    CollisionChoice::Replace,
+];
 
 fn kind_key(kind: ImportKind) -> &'static str {
     match kind {
@@ -49,6 +54,7 @@ fn collision_key(choice: CollisionChoice) -> &'static str {
     match choice {
         CollisionChoice::Rename => "rename",
         CollisionChoice::Skip => "skip",
+        CollisionChoice::Replace => "replace",
     }
 }
 
@@ -56,7 +62,27 @@ fn collision_label(choice: CollisionChoice) -> &'static str {
     match choice {
         CollisionChoice::Rename => "Rename",
         CollisionChoice::Skip => "Skip",
+        CollisionChoice::Replace => "Replace",
     }
+}
+
+/// The options of the collision select of the item `id`, with Replace when `offers_replace`.
+fn collision_choices(id: ItemId, offers_replace: bool) -> Vec<Choice<CollisionChoice>> {
+    COLLISION_CHOICES
+        .into_iter()
+        .filter(|&choice| offers_replace || choice != CollisionChoice::Replace)
+        .map(|choice| {
+            let option = Choice::new(
+                choice,
+                collision_label(choice),
+                collision_option_selector(id.file, id.item, choice),
+            );
+            match choice {
+                CollisionChoice::Replace => option.danger(),
+                CollisionChoice::Rename | CollisionChoice::Skip => option,
+            }
+        })
+        .collect()
 }
 
 /// Names the kind select of the `file`th file, in the order the files were given.
@@ -91,6 +117,8 @@ pub enum RowState {
     Importing,
     Imported,
     Failed(String),
+    /// The commit stopped before storing anything; the line under the rows says why.
+    NotImported,
 }
 
 /// One row of the Import view, as the user sees it.
@@ -122,13 +150,20 @@ pub(crate) struct ItemId {
 /// An item the commit stores, already under the name it is stored as.
 pub(crate) struct CommitItem {
     pub(crate) id: ItemId,
-    pub(crate) item: ImportItem,
+    pub(crate) row: CommitRow,
 }
 
 pub(crate) enum ImportViewEvent {
     /// The user asked for the ready rows to be stored. Answered by `begin_commit`
     /// or [`ImportView::refuse_commit`].
     Commit,
+    /// The user chose Replace for the item `id`, which overwrites the stored `kind` named
+    /// `name`. Only [`ImportView::confirm_replace`] sets the choice.
+    ConfirmReplace {
+        id: ItemId,
+        kind: ImportKind,
+        name: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +179,7 @@ enum Outcome {
     Importing,
     Imported,
     Failed(String),
+    NotImported,
 }
 
 struct Item {
@@ -154,6 +190,8 @@ struct Item {
     content: Option<ImportItem>,
     choice: CollisionChoice,
     choice_select: ChoiceSelect<CollisionChoice>,
+    /// Whether `choice_select` lists Replace.
+    offers_replace: bool,
     /// What the commit decided and how it went, once it has begun.
     committed: Option<(Resolution, Outcome)>,
     _subscription: Subscription,
@@ -198,7 +236,7 @@ pub struct ImportView {
     /// The stored names, or why they could not be read; `None` until they arrive.
     stored: Option<Result<Arc<StoredNames>, String>>,
     phase: Phase,
-    /// Why the last "Import N" did not start.
+    /// Why the last "Import N" stored nothing: it did not start, or stopped before any row.
     refusal: Option<SharedString>,
     data_operations: DataOperations,
     focus: FocusHandle,
@@ -333,7 +371,12 @@ impl ImportView {
     pub fn ready_count(&self) -> usize {
         self.resolutions()
             .iter()
-            .filter(|resolution| matches!(resolution, Resolution::Store { .. }))
+            .filter(|resolution| {
+                matches!(
+                    resolution,
+                    Resolution::Store { .. } | Resolution::Replace { .. }
+                )
+            })
             .count()
     }
 
@@ -367,7 +410,7 @@ impl ImportView {
                     counts.0 += 1;
                     counts.1 += 1;
                 }
-                Outcome::Failed(_) => counts.1 += 1,
+                Outcome::Failed(_) | Outcome::NotImported => counts.1 += 1,
             }
             counts.2 += 1;
         }
@@ -416,10 +459,48 @@ impl ImportView {
     pub(crate) fn show_stored_names(
         &mut self,
         stored: Result<StoredNames, String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.stored = Some(stored.map(Arc::new));
+        self.sync_choices(window, cx);
         cx.notify();
+    }
+
+    /// Offers Replace on exactly the items whose name a stored item has, and moves an item whose
+    /// Replace no longer applies, because an earlier item now replaces the same stored item, back
+    /// to Rename, so a destructive choice never returns without being confirmed again.
+    fn sync_choices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut resolutions = self.resolutions().into_iter();
+        for (file_index, file) in self.files.iter_mut().enumerate() {
+            let Content::Read(items) = &mut file.content else {
+                continue;
+            };
+            for (item_index, item) in items.iter_mut().enumerate() {
+                let Some(resolution) = resolutions.next() else {
+                    return;
+                };
+                let offers_replace = resolution.offers_replace();
+                if item.offers_replace != offers_replace {
+                    item.offers_replace = offers_replace;
+                    let choices = collision_choices(
+                        ItemId {
+                            file: file_index,
+                            item: item_index,
+                        },
+                        offers_replace,
+                    );
+                    item.choice_select
+                        .update(cx, |select, cx| select.set_items(choices, window, cx));
+                }
+                if item.choice == CollisionChoice::Replace
+                    && !matches!(resolution, Resolution::Replace { .. })
+                {
+                    item.choice = CollisionChoice::Rename;
+                }
+                show_choice(&item.choice_select, &item.choice, window, cx);
+            }
+        }
     }
 
     /// Reads the `index`th file again as `kind`, never detecting it.
@@ -439,6 +520,7 @@ impl ImportView {
         file.forced = Some(kind);
         file.content = Content::Reading;
         self.refusal = None;
+        self.sync_choices(window, cx);
         self.read(index, window, cx);
     }
 
@@ -508,6 +590,7 @@ impl ImportView {
             file.content = content;
             file.reading = None;
         }
+        self.sync_choices(window, cx);
         cx.notify();
     }
 
@@ -518,22 +601,12 @@ impl ImportView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Item {
-        let choices = COLLISION_CHOICES
-            .into_iter()
-            .map(|choice| {
-                Choice::new(
-                    choice,
-                    collision_label(choice),
-                    collision_option_selector(id.file, id.item, choice),
-                )
-            })
-            .collect();
         let (choice_select, subscription) = choice_select(
-            choices,
+            collision_choices(id, false),
             window,
             cx,
-            move |view: &mut Self, choice, _, cx| {
-                view.choose(id, choice, cx);
+            move |view: &mut Self, choice, window, cx| {
+                view.choose(id, choice, window, cx);
             },
         );
         show_choice(&choice_select, &CollisionChoice::default(), window, cx);
@@ -544,6 +617,7 @@ impl ImportView {
             content: Some(item),
             choice: CollisionChoice::default(),
             choice_select,
+            offers_replace: false,
             committed: None,
             _subscription: subscription,
         }
@@ -556,14 +630,71 @@ impl ImportView {
         }
     }
 
-    fn choose(&mut self, id: ItemId, choice: CollisionChoice, cx: &mut Context<Self>) {
+    /// What committing now would do with the item `id`.
+    fn resolution_of(&self, id: ItemId) -> Option<Resolution> {
+        let mut resolutions = self.resolutions().into_iter();
+        for (file_index, file) in self.files.iter().enumerate() {
+            for item_index in 0..file.items().len() {
+                let resolution = resolutions.next()?;
+                if (file_index, item_index) == (id.file, id.item) {
+                    return Some(resolution);
+                }
+            }
+        }
+        None
+    }
+
+    /// Records the user's choice for a taken name. Replace is only asked for: the select keeps
+    /// showing the current choice until [`Self::confirm_replace`].
+    fn choose(
+        &mut self,
+        id: ItemId,
+        choice: CollisionChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.phase != Phase::Choosing {
             return;
         }
-        if let Some(item) = self.item_mut(id) {
+        let Some(item) = self.item_mut(id) else {
+            return;
+        };
+        if choice != CollisionChoice::Replace {
             item.choice = choice;
+            self.sync_choices(window, cx);
             cx.notify();
+            return;
         }
+        show_choice(&item.choice_select, &item.choice, window, cx);
+        let (kind, name) = (item.kind, item.name.clone());
+        if self
+            .resolution_of(id)
+            .is_some_and(|resolution| resolution.offers_replace())
+        {
+            cx.emit(ImportViewEvent::ConfirmReplace { id, kind, name });
+        }
+    }
+
+    /// Sets the item `id` to Replace once the user has confirmed it, if a stored item still has
+    /// its name and no earlier item replaces that item meanwhile.
+    pub(crate) fn confirm_replace(
+        &mut self,
+        id: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let offered = self.phase == Phase::Choosing
+            && self
+                .resolution_of(id)
+                .is_some_and(|resolution| resolution.offers_replace());
+        if !offered {
+            return;
+        }
+        if let Some(item) = self.item_mut(id) {
+            item.choice = CollisionChoice::Replace;
+        }
+        self.sync_choices(window, cx);
+        cx.notify();
     }
 
     fn request_commit(&mut self, cx: &mut Context<Self>) {
@@ -592,16 +723,32 @@ impl ImportView {
                 continue;
             };
             for (item_index, item) in items.iter_mut().enumerate() {
-                let resolution = resolutions.next().unwrap_or(Resolution::Skip);
+                let Some(resolution) = resolutions.next() else {
+                    continue;
+                };
+                let id = ItemId {
+                    file: file_index,
+                    item: item_index,
+                };
                 let outcome = match (&resolution, item.content.take()) {
                     (Resolution::Store { name, .. }, Some(mut content)) => {
                         content.set_name(name.clone());
                         stored.push(CommitItem {
-                            id: ItemId {
-                                file: file_index,
-                                item: item_index,
+                            id,
+                            row: CommitRow {
+                                item: content,
+                                replaces: false,
                             },
-                            item: content,
+                        });
+                        Outcome::Importing
+                    }
+                    (Resolution::Replace { .. }, Some(content)) => {
+                        stored.push(CommitItem {
+                            id,
+                            row: CommitRow {
+                                item: content,
+                                replaces: true,
+                            },
                         });
                         Outcome::Importing
                     }
@@ -647,6 +794,22 @@ impl ImportView {
         self.phase = Phase::Finished;
         cx.notify();
     }
+
+    /// Ends a commit that stopped before storing anything, saying why under the rows.
+    pub(crate) fn abort_commit(&mut self, reason: String, cx: &mut Context<Self>) {
+        for file in &mut self.files {
+            if let Content::Read(items) = &mut file.content {
+                for item in items {
+                    if let Some((_, outcome @ Outcome::Importing)) = &mut item.committed {
+                        *outcome = Outcome::NotImported;
+                    }
+                }
+            }
+        }
+        self.refusal = Some(reason.into());
+        self.phase = Phase::Finished;
+        cx.notify();
+    }
 }
 
 /// The name a row shows and the choice it shows for a taken name.
@@ -654,10 +817,11 @@ fn shown_name(item: &Item, resolution: Option<&Resolution>) -> (String, Option<C
     match resolution {
         Some(Resolution::Store {
             name,
-            collision: true,
+            taken: Some(_),
         }) => (name.clone(), Some(CollisionChoice::Rename)),
-        Some(Resolution::Store { name, .. }) => (name.clone(), None),
-        Some(Resolution::Skip) => (item.name.clone(), Some(CollisionChoice::Skip)),
+        Some(Resolution::Store { name, taken: None }) => (name.clone(), None),
+        Some(Resolution::Replace { name }) => (name.clone(), Some(CollisionChoice::Replace)),
+        Some(Resolution::Skip { .. }) => (item.name.clone(), Some(CollisionChoice::Skip)),
         None => (item.name.clone(), None),
     }
 }
@@ -667,8 +831,11 @@ fn row_state(resolution: Option<&Resolution>, outcome: Option<&Outcome>) -> RowS
         (_, Some(Outcome::Importing)) => RowState::Importing,
         (_, Some(Outcome::Imported)) => RowState::Imported,
         (_, Some(Outcome::Failed(reason))) => RowState::Failed(reason.clone()),
-        (Some(Resolution::Skip), _) | (_, Some(Outcome::Skipped)) => RowState::Skipped,
-        (Some(Resolution::Store { .. }), None) | (None, None) => RowState::Ready,
+        (_, Some(Outcome::NotImported)) => RowState::NotImported,
+        (Some(Resolution::Skip { .. }), _) | (_, Some(Outcome::Skipped)) => RowState::Skipped,
+        (Some(Resolution::Store { .. } | Resolution::Replace { .. }), None) | (None, None) => {
+            RowState::Ready
+        }
     }
 }
 

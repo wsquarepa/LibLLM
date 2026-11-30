@@ -7,6 +7,7 @@
 
 mod batch;
 mod character_card;
+mod commit;
 mod persona;
 mod slug_key;
 mod system_prompt;
@@ -24,7 +25,8 @@ use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use serde_json::{Map, Value};
 
-pub use self::batch::{BatchEntry, CollisionChoice, Resolution, StoredNames, resolve};
+pub use self::batch::{BatchEntry, CollisionChoice, Resolution, StoredNames, Taken, resolve};
+pub use self::commit::{CommitError, CommitRow, commit};
 
 /// A kind of stored item an import can produce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -336,6 +338,9 @@ pub enum ImportError {
     #[error("a {kind} named \"{name}\" already exists")]
     NameTaken { kind: ImportKind, name: String },
 
+    #[error("the {kind} \"{name}\" to replace is no longer stored")]
+    ReplacedItemGone { kind: ImportKind, name: String },
+
     #[error("cannot replace a stored {stored} with a {item}")]
     KindMismatch {
         stored: ImportKind,
@@ -344,6 +349,14 @@ pub enum ImportError {
 
     #[error("failed to store {kind} \"{name}\": {source}")]
     Storage {
+        kind: ImportKind,
+        name: String,
+        #[source]
+        source: DbError,
+    },
+
+    #[error("failed to count the sessions that use the {kind} \"{name}\": {source}")]
+    SessionCount {
         kind: ImportKind,
         name: String,
         #[source]
@@ -603,6 +616,23 @@ pub fn list_names(db: &Database, kind: ImportKind) -> Result<Vec<String>, Import
         ImportKind::SystemPrompt => system_prompt::names(db),
     }
     .map_err(|source| ImportError::Lookup { kind, source })
+}
+
+/// How many sessions use `stored`, so would read its new content once it is replaced.
+///
+/// Errors when the sessions cannot be counted.
+pub fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, ImportError> {
+    match stored.kind {
+        ImportKind::CharacterCard => character_card::session_count(db, stored),
+        ImportKind::WorldBook => world_book::session_count(db, stored),
+        ImportKind::Persona => persona::session_count(db, stored),
+        ImportKind::SystemPrompt => system_prompt::session_count(db, stored),
+    }
+    .map_err(|source| ImportError::SessionCount {
+        kind: stored.kind,
+        name: stored.name.clone(),
+        source,
+    })
 }
 
 /// Stores `item` as a new item, under a key its adapter assigns.

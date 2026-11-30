@@ -100,6 +100,11 @@ pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
         .collect())
 }
 
+/// The sessions the character leads or is in the cast of.
+pub(super) fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, DbError> {
+    db.count_sessions_with_character(stored.key())
+}
+
 pub(super) fn insert(
     db: &Database,
     card: &CharacterCard,

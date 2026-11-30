@@ -1,17 +1,43 @@
-//! The import flow: where a file drop goes, Import… in the Library, and the commit behind
-//! "Import N". The Import view shows it all in the Library.
+//! The import flow: where a file drop goes, Import… in the Library, the confirmation behind
+//! Replace, and the commit behind "Import N". The Import view shows it all in the Library.
 
 use std::path::PathBuf;
 
 use adamantine_app::data_dir::Database;
 use adamantine_app::data_operation::DataOperation;
-use adamantine_app::import::{self, ImportKind, StoredNames};
+use adamantine_app::import::{self, ImportError, ImportKind, StoredNames};
+use adamantine_core::config::BackupConfig;
 use gpui::{AppContext as _, Context, Entity, ExternalPaths, PathPromptOptions, Window};
 use gpui_component::WindowExt as _;
 
 use super::{AppView, Screen, feedback};
-use crate::import_view::{CommitItem, ImportView, ImportViewEvent};
+use crate::confirm;
+use crate::import_view::{CommitItem, ImportView, ImportViewEvent, ItemId};
 use crate::tokio_bridge;
+
+/// What the Replace confirmation says: the stored item and the sessions that use it.
+fn replace_consequence(kind: ImportKind, name: &str, sessions: usize) -> String {
+    let used = match sessions {
+        0 => "Used by no sessions".to_owned(),
+        1 => "Used by 1 session".to_owned(),
+        count => format!("Used by {count} sessions"),
+    };
+    format!(
+        "Replace the {} \"{name}\" with the imported one? {used}. Every field is overwritten, \
+         and a backup is taken before the import.",
+        kind.to_string().to_lowercase()
+    )
+}
+
+/// How a commit ended.
+enum CommitEnd {
+    /// Every row was tried.
+    Finished,
+    /// Nothing was stored, for this reason.
+    Aborted(String),
+    /// The commit stopped partway, for this reason.
+    Stopped(String),
+}
 
 impl AppView {
     /// Whether files dropped on the window outside the composer import now: the layout shows,
@@ -134,6 +160,16 @@ impl AppView {
             window,
             |view, import, event: &ImportViewEvent, window, cx| match event {
                 ImportViewEvent::Commit => view.commit_import(import.clone(), window, cx),
+                ImportViewEvent::ConfirmReplace { id, kind, name } => {
+                    view.confirm_import_replace(
+                        import.clone(),
+                        *id,
+                        *kind,
+                        name.clone(),
+                        window,
+                        cx,
+                    );
+                }
             },
         ));
         let reading = tokio_bridge::spawn_blocking(cx, move || {
@@ -141,7 +177,7 @@ impl AppView {
             StoredNames::read(&db).map_err(|error| error.to_string())
         });
         let showing = import.downgrade();
-        cx.spawn(async move |_, cx| {
+        cx.spawn_in(window, async move |_, cx| {
             let stored = reading
                 .await
                 .map_err(|error| error.to_string())
@@ -150,7 +186,9 @@ impl AppView {
                 tracing::error!(error = %error, "app_view.import_names");
             }
             showing
-                .update(cx, |import, cx| import.show_stored_names(stored, cx))
+                .update_in(cx, |import, window, cx| {
+                    import.show_stored_names(stored, window, cx);
+                })
                 .ok();
         })
         .detach();
@@ -159,15 +197,73 @@ impl AppView {
         });
     }
 
-    /// Stores the Import view's ready rows as the import data operation, each in its own
-    /// transaction on a worker thread, and shows each row's outcome as it comes.
+    /// Asks before the item `id` of the Import view is set to Replace, naming the stored `kind`
+    /// named `name` it would overwrite and how many sessions use it, both read off the
+    /// foreground. Focus starts on Cancel, which leaves the item's choice as it was.
+    fn confirm_import_replace(
+        &mut self,
+        import: Entity<ImportView>,
+        id: ItemId,
+        kind: ImportKind,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((path, key)) = self.database_location() else {
+            return;
+        };
+        let reading = tokio_bridge::spawn_blocking(cx, move || {
+            let db = Database::open_for_reading(&path, key.as_ref()).map_err(|e| e.to_string())?;
+            let read = || -> Result<(String, usize), ImportError> {
+                let stored = import::find_by_name(&db, kind, &name)?
+                    .ok_or(ImportError::ReplacedItemGone { kind, name })?;
+                let sessions = import::session_count(&db, &stored)?;
+                Ok((stored.name().to_owned(), sessions))
+            };
+            read().map_err(|error| error.to_string())
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            let read = reading
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|read| read);
+            cx.update(|window, cx| match read {
+                Ok((stored, sessions)) => {
+                    tracing::info!(kind = %kind, sessions, "app_view.import_replace");
+                    confirm::destructive(
+                        "Replace item",
+                        replace_consequence(kind, &stored, sessions),
+                        "Replace",
+                        window,
+                        cx,
+                        move |window, cx| {
+                            import.update(cx, |import, cx| import.confirm_replace(id, window, cx));
+                        },
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "app_view.import_replace");
+                    feedback::failure("Could not choose Replace", error, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Stores the Import view's ready rows as the import data operation on a worker thread,
+    /// and shows each row's outcome as it comes. When any row replaces a stored item, a backup is
+    /// taken first under the same operation, with the `[backup]` settings `config.toml` holds
+    /// now; if it fails, nothing is stored and the view says why.
     fn commit_import(
         &mut self,
         import: Entity<ImportView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((path, key)) = self.database_location() else {
+        let (Some((path, key)), Some(directory)) =
+            (self.database_location(), self.session.directory.clone())
+        else {
             return;
         };
         let operation = match self.data_operations.begin(DataOperation::ImportCommit) {
@@ -182,33 +278,64 @@ impl AppView {
         if items.is_empty() {
             return;
         }
-        tracing::info!(items = items.len(), "app_view.import_commit");
+        let replaces = items.iter().filter(|item| item.row.replaces).count();
+        tracing::info!(items = items.len(), replaces, "app_view.import_commit");
+        // `config.toml` is read only when a backup will be taken, so an unreadable one never
+        // blocks an import that replaces nothing.
+        let backup = if replaces > 0 {
+            match adamantine_config::load() {
+                Ok(config) => config.backup,
+                Err(error) => {
+                    drop(operation);
+                    let reason = format!(
+                        "The backup settings could not be read, so nothing was imported: {error}"
+                    );
+                    self.finish_import_commit(import, CommitEnd::Aborted(reason), window, cx);
+                    return;
+                }
+            }
+        } else {
+            BackupConfig::default()
+        };
+        let keys = self.session.keys.clone();
+        let (ids, rows): (Vec<ItemId>, Vec<_>) = items
+            .into_iter()
+            .map(|CommitItem { id, row }| (id, row))
+            .unzip();
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let work = tokio_bridge::spawn_blocking(cx, move || {
-            let outcome = Database::open(&path, key.as_ref()).map(|db| {
-                for CommitItem { id, item } in items {
-                    let stored = import::insert(&db, &item);
-                    tracing::debug!(kind = %item.kind(), result = if stored.is_ok() { "ok" } else { "error" }, "app_view.import_item");
-                    // The view may be gone; the remaining rows are stored all the same.
-                    sender
-                        .send((id, stored.map(|_| ()).map_err(|error| error.to_string())))
-                        .ok();
-                }
-            });
+            let committed = match Database::open(&path, key.as_ref()) {
+                Ok(mut db) => import::commit(
+                    directory.path(),
+                    keys.as_ref(),
+                    &backup,
+                    &mut db,
+                    rows,
+                    |position, stored| {
+                        // The view may be gone; the remaining rows are stored all the same.
+                        sender
+                            .send((ids[position], stored.map_err(|error| error.to_string())))
+                            .ok();
+                    },
+                )
+                .map_err(|error| error.to_string()),
+                Err(error) => Err(format!("The database could not be opened: {error}")),
+            };
             // The operation ends with the work, whether or not anything waits for its outcome.
             drop(operation);
-            outcome.map_err(|error| format!("The database could not be opened: {error}"))
+            committed
         });
         cx.spawn_in(window, async move |this, cx| {
             while let Some((id, outcome)) = receiver.recv().await {
                 import.update(cx, |import, cx| import.item_committed(id, outcome, cx));
             }
-            let stopped = match work.await {
-                Ok(outcome) => outcome.err(),
-                Err(error) => Some(error.to_string()),
+            let end = match work.await {
+                Ok(Ok(())) => CommitEnd::Finished,
+                Ok(Err(reason)) => CommitEnd::Aborted(reason),
+                Err(error) => CommitEnd::Stopped(error.to_string()),
             };
             this.update_in(cx, |view, window, cx| {
-                view.finish_import_commit(import, stopped, window, cx);
+                view.finish_import_commit(import, end, window, cx);
             })
             .ok();
         })
@@ -221,14 +348,21 @@ impl AppView {
     fn finish_import_commit(
         &mut self,
         import: Entity<ImportView>,
-        stopped: Option<String>,
+        end: CommitEnd,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(error) = &stopped {
-            tracing::error!(error = %error, "app_view.import_commit");
-        }
-        import.update(cx, |import, cx| import.finish_commit(stopped, cx));
+        import.update(cx, |import, cx| match end {
+            CommitEnd::Finished => import.finish_commit(None, cx),
+            CommitEnd::Aborted(reason) => {
+                tracing::error!(error = %reason, result = "aborted", "app_view.import_commit");
+                import.abort_commit(reason, cx);
+            }
+            CommitEnd::Stopped(reason) => {
+                tracing::error!(error = %reason, "app_view.import_commit");
+                import.finish_commit(Some(reason), cx);
+            }
+        });
         let (imported, _, total) = import.read(cx).commit_counts();
         tracing::info!(imported, total, "app_view.import_commit");
         self.publish_roles(cx);
@@ -271,5 +405,24 @@ impl AppView {
                 library.show_import(import, true, window, cx)
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use adamantine_app::import::ImportKind;
+
+    use super::replace_consequence;
+
+    #[test]
+    fn a_replace_confirmation_names_the_item_and_the_sessions_that_use_it() {
+        let used = |sessions| replace_consequence(ImportKind::WorldBook, "Lore", sessions);
+        assert_eq!(
+            used(0),
+            "Replace the world book \"Lore\" with the imported one? Used by no sessions. Every \
+             field is overwritten, and a backup is taken before the import."
+        );
+        assert!(used(1).contains("? Used by 1 session. "), "{}", used(1));
+        assert!(used(2).contains("? Used by 2 sessions. "), "{}", used(2));
     }
 }

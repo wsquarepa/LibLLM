@@ -64,6 +64,11 @@ pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
         .collect())
 }
 
+/// The sessions the book is attached to.
+pub(super) fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, DbError> {
+    db.count_sessions_with_worldbook(stored.key())
+}
+
 pub(super) fn insert(db: &Database, book: &WorldBook) -> Result<StoredItem, DbError> {
     slug_key::insert(KIND, &book.name, |key| db.insert_worldbook(key, book))
 }

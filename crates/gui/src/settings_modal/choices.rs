@@ -2,8 +2,10 @@
 
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Pixels, SharedString, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
+use gpui_component::ActiveTheme as _;
 use gpui_component::searchable_list::SearchableListItem;
 use gpui_component::select::{SelectEvent, SelectState};
 
@@ -19,6 +21,8 @@ pub(crate) struct Choice<V> {
     value: V,
     title: SharedString,
     selector: SharedString,
+    /// Drawn in the danger colour: the option overwrites or throws away stored data.
+    danger: bool,
 }
 
 impl<V> Choice<V> {
@@ -31,6 +35,15 @@ impl<V> Choice<V> {
             value,
             title: title.into(),
             selector: selector.into(),
+            danger: false,
+        }
+    }
+
+    /// Marks the option as one that overwrites or throws away stored data.
+    pub(crate) fn danger(self) -> Self {
+        Self {
+            danger: true,
+            ..self
         }
     }
 }
@@ -46,8 +59,9 @@ impl<V: Clone + PartialEq + 'static> SearchableListItem for Choice<V> {
         &self.value
     }
 
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let selector = self.selector.to_string();
+        let danger = self.danger.then(|| cx.theme().danger);
         div()
             .flex()
             .items_center()
@@ -56,6 +70,7 @@ impl<V: Clone + PartialEq + 'static> SearchableListItem for Choice<V> {
             .px(OPTION_CONTENT_INSET)
             .text_base()
             .debug_selector(move || selector)
+            .when_some(danger, |option, color| option.text_color(color))
             .child(self.title.clone())
     }
 }

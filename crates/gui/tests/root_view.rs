@@ -16277,3 +16277,218 @@ async fn an_import_is_chosen_and_committed_by_keyboard_alone(cx: &mut TestAppCon
         ["Ada Lovelace", "Bob Builder", "Grace Hopper"]
     );
 }
+
+/// The library start-up with a third chat of Ada's, so Replace has "Used by 3 sessions" to name.
+fn library_startup_with_ada_in_three_chats() -> Startup {
+    let (startup, _) = library_startup();
+    let mut db = stored_database();
+    sessions_store::create_session_with(
+        &mut db,
+        Some(ADA_SLUG),
+        None,
+        &adamantine_core::preset::ContextPreset::default(),
+    )
+    .expect("a session is created");
+    startup
+}
+
+const REPLACE_ADA_QUESTION: &str = "Replace the character card \"Ada Lovelace\" with the imported \
+     one? Used by 3 sessions. Every field is overwritten, and a backup is taken before the import.";
+
+/// Chooses Replace for the `item`th item of the `file`th file, which opens its confirmation.
+fn choose_replace(visual: &mut VisualTestContext, file: usize, item: usize) {
+    pick(
+        visual,
+        leak(collision_select_selector(file, item)),
+        collision_option_selector(file, item, CollisionChoice::Replace),
+    );
+    settle_stored_work(visual);
+}
+
+/// Whether the open collision select of the `item`th item of the `file`th file offers Replace.
+fn offers_replace(visual: &mut VisualTestContext, file: usize, item: usize) -> bool {
+    click(visual, leak(collision_select_selector(file, item)));
+    let offered = rendered(
+        visual,
+        leak(collision_option_selector(
+            file,
+            item,
+            CollisionChoice::Replace,
+        )),
+    )
+    .is_some();
+    press(visual, "escape");
+    offered
+}
+
+fn backup_point_count() -> usize {
+    adamantine_app::backup_points::list_backup_points(&adamantine_config::data_dir(), None)
+        .expect("the backup points are listed")
+        .len()
+}
+
+#[gpui::test]
+async fn replace_is_offered_against_a_stored_item_and_asks_naming_the_sessions_that_use_it(
+    cx: &mut TestAppContext,
+) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let startup = library_startup_with_ada_in_three_chats();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let grace_again = DROPPED_CARD.replace("Grace Hopper", "grace hopper");
+    let (_files, paths) = files_to_import(&[
+        ("ada.json", DROPPED_ADA),
+        ("ada-again.json", DROPPED_LOWERCASE_ADA),
+        ("grace.json", DROPPED_CARD),
+        ("grace-again.json", &grace_again),
+    ]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    assert!(
+        offers_replace(&mut visual, 0, 0),
+        "a stored item has the name"
+    );
+    assert!(
+        !offers_replace(&mut visual, 3, 0),
+        "only an earlier row has the name, so nothing stored would be replaced"
+    );
+
+    choose_replace(&mut visual, 0, 0);
+
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+    assert_eq!(
+        shown.borrow().last(),
+        Some(&FeedbackText::Question {
+            title: "Replace item",
+            body: REPLACE_ADA_QUESTION.into(),
+        })
+    );
+    activate_focused(&mut visual);
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
+    let rows = import_rows(&view, &mut visual);
+    assert_eq!(
+        (rows[0].name.as_str(), rows[0].collision),
+        ("Ada Lovelace (2)", Some(CollisionChoice::Rename)),
+        "Cancel has the focus and keeps Rename"
+    );
+
+    choose_replace(&mut visual, 1, 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    assert_eq!(
+        import_rows(&view, &mut visual)[1].collision,
+        Some(CollisionChoice::Replace)
+    );
+    choose_replace(&mut visual, 0, 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    let rows = import_rows(&view, &mut visual);
+    let shown_rows: Vec<(&str, Option<CollisionChoice>, &RowState)> = rows
+        .iter()
+        .map(|row| (row.name.as_str(), row.collision, &row.state))
+        .collect();
+    assert_eq!(
+        shown_rows[..2],
+        [
+            (
+                "Ada Lovelace",
+                Some(CollisionChoice::Replace),
+                &RowState::Ready
+            ),
+            (
+                "ada lovelace (2)",
+                Some(CollisionChoice::Rename),
+                &RowState::Ready
+            ),
+        ]
+    );
+    assert!(
+        !offers_replace(&mut visual, 1, 0),
+        "the first row replaces Ada, so the second cannot"
+    );
+    assert_eq!(ready_count(&view, &visual), 4);
+
+    pick(
+        &mut visual,
+        leak(collision_select_selector(0, 0)),
+        collision_option_selector(0, 0, CollisionChoice::Rename),
+    );
+    let rows = import_rows(&view, &mut visual);
+    assert_eq!(
+        (rows[1].name.as_str(), rows[1].collision),
+        ("ada lovelace (3)", Some(CollisionChoice::Rename)),
+        "a Replace that stopped applying never comes back unconfirmed"
+    );
+}
+
+#[gpui::test]
+async fn a_confirmed_replace_backs_up_then_overwrites_the_stored_item_in_place(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ada_session) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("ada.json", DROPPED_ADA)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    choose_replace(&mut visual, 0, 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    let points_before = backup_point_count();
+
+    commit_import(&view, &mut visual);
+
+    let rows = import_rows(&view, &mut visual);
+    assert_eq!(rows[0].state, RowState::Imported);
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 1 of 1")
+    );
+    assert_eq!(backup_point_count(), points_before + 1);
+    assert_eq!(stored_character_names(), ["Ada Lovelace", "Bob Builder"]);
+    let ada = stored_database()
+        .load_character(ADA_SLUG)
+        .expect("Ada keeps her key");
+    assert_eq!(ada.description, "Another Ada.");
+    assert_eq!(stored_roles(&ada_session).0.as_deref(), Some(ADA_SLUG));
+}
+
+#[gpui::test]
+async fn a_failed_backup_before_a_replace_stores_nothing_and_says_why(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) =
+        files_to_import(&[("ada.json", DROPPED_ADA), ("grace.json", DROPPED_CARD)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    choose_replace(&mut visual, 0, 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    // A file where the backups directory belongs makes the backup fail.
+    std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("the file is written");
+
+    commit_import(&view, &mut visual);
+
+    let status = import_status(&view, &visual).expect("the abort is reported");
+    assert!(
+        status.starts_with("The backup taken before replacing failed, so nothing was imported: "),
+        "{status}"
+    );
+    let states: Vec<RowState> = import_rows(&view, &mut visual)
+        .into_iter()
+        .map(|row| row.state)
+        .collect();
+    assert_eq!(states, [RowState::NotImported, RowState::NotImported]);
+    assert_eq!(stored_character_names(), ["Ada Lovelace", "Bob Builder"]);
+    assert_eq!(
+        stored_database()
+            .load_character(ADA_SLUG)
+            .expect("Ada is stored")
+            .description,
+        "The model-facing definition."
+    );
+}

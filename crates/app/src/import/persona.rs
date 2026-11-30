@@ -41,15 +41,19 @@ pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
         .collect())
 }
 
+pub(super) fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, DbError> {
+    db.count_sessions_with_persona(stored.key())
+}
+
 pub(super) fn insert(db: &Database, persona: &PersonaFile) -> Result<StoredItem, DbError> {
     slug_key::insert(KIND, &persona.name, |key| db.insert_persona(key, persona))
 }
 
-/// Overwrites the name and text. A persona file carries no picture, so a stored one is kept.
+/// Overwrites every field. A persona file carries no picture, so a stored one is cleared.
 pub(super) fn replace(
     db: &Database,
     stored: &StoredItem,
     persona: &PersonaFile,
 ) -> Result<(), DbError> {
-    db.update_persona(stored.key(), persona)
+    db.replace_persona(stored.key(), persona)
 }

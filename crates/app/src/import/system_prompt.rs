@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use adamantine_core::system_prompt::SystemPromptFile;
+use adamantine_core::system_prompt::{BUILTIN_ASSISTANT, BUILTIN_ROLEPLAY, SystemPromptFile};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 
@@ -44,6 +44,18 @@ pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbEr
 
 pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
     Ok(stored(db)?.into_iter().map(|(_, name)| name).collect())
+}
+
+/// The sessions that are given the prompt when theirs is built. A session keeps a copy of its
+/// prompt's text, so only a built-in prompt is used, by the sessions without a prompt of their
+/// own: Roleplay by those with a character and Assistant by the rest, as
+/// `prompt::build_effective_system_prompt` picks them.
+pub(super) fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, DbError> {
+    match stored.key() {
+        BUILTIN_ROLEPLAY => db.count_sessions_without_own_prompt(true),
+        BUILTIN_ASSISTANT => db.count_sessions_without_own_prompt(false),
+        _ => Ok(0),
+    }
 }
 
 pub(super) fn insert(db: &Database, prompt: &SystemPromptFile) -> Result<StoredItem, DbError> {

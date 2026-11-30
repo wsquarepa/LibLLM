@@ -87,7 +87,7 @@ impl AppView {
     }
 
     /// Quits after saving window geometry and attempting the close backup, without prompting.
-    pub fn quit_from_signal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn quit_from_signal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close(CloseRequest::Signal, window, cx);
     }
 

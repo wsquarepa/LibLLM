@@ -120,8 +120,8 @@ use adamantine_gui::sidebar::{
     age_selector, portrait_selector, preview_selector, row_selector, title_selector,
 };
 use adamantine_gui::startup::{
-    APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_TITLE, init, open_main_window,
-    window_options,
+    APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_TITLE, answer_quit_signal, init,
+    open_main_window, window_options,
 };
 use adamantine_protocol::client::ApiClient;
 use gpui::AppContext as _;
@@ -134,6 +134,7 @@ use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, MouseDownEvent, MouseUpEvent};
 use gpui_component::command::CommandState;
 use gpui_component::{Root, Theme, ThemeMode as ToolkitThemeMode, WindowExt as _};
 use serde_json::json;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -8691,6 +8692,39 @@ async fn slash_quit_closes_the_window_and_saves_the_settings(cx: &mut TestAppCon
     // The window closes once the backup taken on closing is written, on the tokio runtime.
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
     assert!(saved_config().window.sidebar_collapsed);
+}
+
+#[gpui::test]
+async fn a_quit_signal_closes_through_the_app_view_without_asking_about_a_draft(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_presets(&mut visual);
+    edit_from_list(&mut visual, creative);
+    type_into_focus(&mut visual, "!");
+    view.update(&mut visual, |view, cx| view.toggle_sidebar(cx));
+
+    let answered = cx.update(|cx| answer_quit_signal(window, cx));
+
+    assert_eq!(answered, ControlFlow::Continue(()));
+    // The window closes once the backup taken on closing is written, on the tokio runtime. The
+    // test platform's quit does nothing, so only the app view's own way out closes it.
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    assert!(saved_config().window.sidebar_collapsed);
+    assert_eq!(stored_preset(creative).name, "Creative");
+}
+
+#[gpui::test]
+async fn a_quit_signal_for_a_window_that_is_gone_ends_the_watch(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, view, visual) = open_visual_app(cx, Config::default());
+    close_app(window, view, visual, cx);
+
+    let answered = cx.update(|cx| answer_quit_signal(window, cx));
+
+    assert_eq!(answered, ControlFlow::Break(()));
 }
 
 const NEW_PASSKEY: &str = "an entirely different passkey";

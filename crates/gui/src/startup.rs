@@ -1,5 +1,9 @@
 //! Process-level setup shared by the `adamantine` binary and the headless view tests.
 
+#[cfg(unix)]
+use std::io;
+use std::ops::ControlFlow;
+
 use adamantine_app::settings::Environment;
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_core::config::{Config, WindowConfig};
@@ -93,6 +97,47 @@ pub fn open_main_window(
             cx.new(|cx| AppView::new(config, startup, update_check, environment, window, cx));
         cx.new(|cx| Root::new(view, window, cx))
     })
+}
+
+/// Answers one SIGTERM or SIGINT. The app view of `window` quits without prompting, and a window
+/// without one quits the app outright, as does a window that is gone. `Break` means that no
+/// window is left to answer another signal.
+pub fn answer_quit_signal(window: WindowHandle<Root>, cx: &mut App) -> ControlFlow<()> {
+    let routed = window.update(cx, |root, window, cx| {
+        let Ok(view) = root.view().clone().downcast::<AppView>() else {
+            tracing::error!(window = ?window.window_handle(), "launch.signal_app_view_missing");
+            cx.quit();
+            return;
+        };
+        view.update(cx, |view, cx| view.quit_from_signal(window, cx));
+    });
+    match routed {
+        Ok(()) => ControlFlow::Continue(()),
+        Err(error) => {
+            tracing::debug!(%error, "launch.signal_window_unavailable");
+            cx.quit();
+            ControlFlow::Break(())
+        }
+    }
+}
+
+/// Answers each SIGTERM and SIGINT with [`answer_quit_signal`] for as long as `window` is there.
+/// Call after [`init`]. Returns an I/O error if either listener cannot be registered.
+#[cfg(unix)]
+pub fn watch_quit_signals(cx: &App, window: WindowHandle<Root>) -> io::Result<()> {
+    let (mut signals, waiter) = tokio_bridge::quit_signals(cx)?;
+    cx.spawn(async move |cx| {
+        while signals.recv().await.is_some() {
+            if cx.update(|cx| answer_quit_signal(window, cx)).is_break() {
+                return;
+            }
+        }
+        if let Err(error) = waiter.await {
+            tracing::error!(%error, "launch.quit_signal");
+        }
+    })
+    .detach();
+    Ok(())
 }
 
 #[cfg(test)]

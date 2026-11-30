@@ -29,7 +29,6 @@ pub mod session_backup;
 pub mod sessions;
 pub mod sessions_store;
 pub mod settings;
-pub mod token_estimate;
 pub mod unlock;
 pub mod update_check;
 pub mod writer_lock;

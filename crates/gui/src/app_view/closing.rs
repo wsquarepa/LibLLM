@@ -141,31 +141,16 @@ impl AppView {
             return;
         };
         let data_dir = directory.path().to_path_buf();
-        let backup = match adamantine_config::load() {
-            Ok(config) => config.backup,
-            Err(error) => {
-                drop(operation);
-                self.finish_close_backup(request, &data_dir, Err(error.to_string()), window, cx);
-                return;
-            }
-        };
-        let keys = self.session.keys.clone();
-        // Tokio joins its blocking workers on shutdown. GPUI can quit with this snapshot still
-        // running, so the worker keeps the writer lock for as long as it can write to the directory.
-        let work = cx.background_executor().spawn(async move {
-            let outcome =
-                session_backup::snapshot_session(directory.path(), keys.as_ref(), &backup);
-            drop(operation);
-            outcome
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let outcome = work.await.map_err(|error| error.to_string());
-            this.update_in(cx, |view, window, cx| {
+        self.back_up_in_background(
+            directory,
+            operation,
+            session_backup::snapshot_session,
+            move |view, outcome, window, cx| {
                 view.finish_close_backup(request, &data_dir, outcome, window, cx);
-            })
-            .ok();
-        })
-        .detach();
+            },
+            window,
+            cx,
+        );
     }
 
     pub(super) fn close_backup_progress(&self, cx: &App) -> Option<Div> {

@@ -76,29 +76,14 @@ impl AppView {
             }
         };
         timer.last_attempt = now;
-        let backup = match adamantine_config::load() {
-            Ok(config) => config.backup,
-            Err(error) => {
-                drop(operation);
-                self.finish_hourly_backup(Err(error.to_string()), window, cx);
-                return;
-            }
-        };
-        let keys = self.session.keys.clone();
-        let work = cx.background_executor().spawn(async move {
-            let outcome =
-                backup_schedule::take_hourly_backup(directory.path(), keys.as_ref(), &backup);
-            drop(operation);
-            outcome.map_err(|error| error.to_string())
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let outcome = work.await;
-            this.update_in(cx, |view, window, cx| {
-                view.finish_hourly_backup(outcome, window, cx);
-            })
-            .ok();
-        })
-        .detach();
+        self.back_up_in_background(
+            directory,
+            operation,
+            backup_schedule::take_hourly_backup,
+            Self::finish_hourly_backup,
+            window,
+            cx,
+        );
     }
 
     /// Lists a new point in the open Settings, or shows a failure toast.

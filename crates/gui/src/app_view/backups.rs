@@ -1,7 +1,15 @@
-//! Back up now and the backup point list of Settings › Data & security.
+//! Taking a backup off the foreground thread, Back up now, and the backup point list of
+//! Settings › Data & security.
+
+use std::fmt::Display;
+use std::path::Path;
+use std::sync::Arc;
 
 use adamantine_app::backup_points;
-use adamantine_app::data_operation::{DataOperation, DataOperations};
+use adamantine_app::data_dir::OpenedDataDir;
+use adamantine_app::data_operation::{DataOperation, DataOperationGuard, DataOperations};
+use adamantine_app::unlock::KeySet;
+use adamantine_core::config::BackupConfig;
 use gpui::{Context, Window};
 
 use super::{AppView, feedback};
@@ -60,30 +68,60 @@ impl AppView {
                 return;
             }
         };
-        let backup = match adamantine_config::load() {
-            Ok(config) => config.backup,
-            Err(error) => {
-                drop(operation);
-                self.finish_back_up_now(Err(error.to_string()), window, cx);
-                return;
-            }
-        };
         if let Some(modal) = &self.settings_modal {
             modal.update(cx, |modal, cx| modal.begin_backup(cx));
         }
+        self.back_up_in_background(
+            directory,
+            operation,
+            backup_points::back_up_now,
+            Self::finish_back_up_now,
+            window,
+            cx,
+        );
+    }
+
+    /// Runs `backup` on the background executor against `directory`, with the session's keys
+    /// and the `[backup]` settings `config.toml` holds now, as the data operation `operation`
+    /// holds. The operation ends as soon as `backup` returns, before `finish` runs and whether
+    /// or not anything still waits for the outcome, so work that must hold the operation
+    /// (the operation a guarding backup guards) belongs inside `backup`. `finish` gets the
+    /// outcome on the foreground, or why `config.toml` could not be read, in which case `backup`
+    /// never ran; both as text to show.
+    ///
+    /// GPUI's background executor runs it, not tokio: tokio joins its blocking workers on
+    /// shutdown, and GPUI can quit with a backup still running, so the worker keeps the writer
+    /// lock for as long as it can write to the directory.
+    pub(super) fn back_up_in_background<T, E>(
+        &mut self,
+        directory: Arc<OpenedDataDir>,
+        operation: DataOperationGuard,
+        backup: impl FnOnce(&Path, Option<&KeySet>, &BackupConfig) -> Result<T, E> + Send + 'static,
+        finish: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        E: Display,
+    {
+        let settings = match adamantine_config::load() {
+            Ok(config) => config.backup,
+            Err(error) => {
+                drop(operation);
+                finish(self, Err(error.to_string()), window, cx);
+                return;
+            }
+        };
         let keys = self.session.keys.clone();
         let work = cx.background_executor().spawn(async move {
-            let outcome = backup_points::back_up_now(directory.path(), keys.as_ref(), &backup);
-            // The operation ends with the work, whether or not anything waits for its outcome.
+            let outcome = backup(directory.path(), keys.as_ref(), &settings);
             drop(operation);
             outcome.map_err(|error| error.to_string())
         });
         cx.spawn_in(window, async move |this, cx| {
             let outcome = work.await;
-            this.update_in(cx, |view, window, cx| {
-                view.finish_back_up_now(outcome, window, cx);
-            })
-            .ok();
+            this.update_in(cx, |view, window, cx| finish(view, outcome, window, cx))
+                .ok();
         })
         .detach();
     }

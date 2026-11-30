@@ -4526,6 +4526,26 @@ async fn a_failed_back_up_now_is_reported_in_its_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn back_up_now_with_an_unreadable_config_reports_it_and_ends_the_operation(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::DataSecurity);
+    std::fs::write(adamantine_config::config_path(), "[backup\n").expect("config is written");
+
+    click(&mut visual, BACK_UP_NOW_SELECTOR);
+
+    let note = backup_note(&view, &visual).expect("the failure is shown");
+    assert!(note.contains("config.toml"), "{note}");
+    assert!(!adamantine_config::data_dir().join("backups").exists());
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+}
+
+#[gpui::test]
 async fn back_up_now_waits_while_another_data_operation_runs(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());

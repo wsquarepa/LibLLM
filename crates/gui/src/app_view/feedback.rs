@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use adamantine_app::data_dir::RejectedPresetFile;
 use gpui::{
     Anchor, App, Context, Global, InteractiveElement as _, ParentElement as _, SharedString,
@@ -90,6 +92,33 @@ pub(super) fn success_with_details(
         window,
         cx,
     );
+}
+
+/// The toast for a commit that finished after the Library closed: "Imported N of M", with
+/// Details, which runs `details` to show the result again. It stays while any row failed.
+pub(super) fn import_finished(
+    imported: usize,
+    total: usize,
+    details: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let message: SharedString = format!("Imported {imported} of {total}").into();
+    observe(cx, || FeedbackText::Toast(message.clone()));
+    let notification = if imported == total {
+        Notification::success(message)
+    } else {
+        Notification::error(message)
+    };
+    let details = Rc::new(details);
+    let notification = notification.action(move |_, _, _| {
+        let details = details.clone();
+        Button::new(FEEDBACK_DETAILS_SELECTOR)
+            .debug_selector(|| FEEDBACK_DETAILS_SELECTOR.to_owned())
+            .label("Details")
+            .on_click(move |_, window, cx| details(window, cx))
+    });
+    window.push_notification(notification, cx);
 }
 
 /// One sticky failure toast that names every preset file the import left on disk, and why.

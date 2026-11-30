@@ -5,6 +5,7 @@
 //! cap, per-item preview line and storage operations. The engine never interprets storage keys:
 //! a [`StoredItem`] carries one opaquely, so a kind's key scheme can change behind its adapter.
 
+mod batch;
 mod character_card;
 mod persona;
 mod slug_key;
@@ -22,6 +23,8 @@ use adamantine_core::worldinfo::{ParseWorldBookError, WorldBook};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use serde_json::{Map, Value};
+
+pub use self::batch::{BatchEntry, CollisionChoice, Resolution, StoredNames, resolve};
 
 /// A kind of stored item an import can produce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -139,6 +142,16 @@ impl ImportItem {
             Self::WorldBook(book) => &book.name,
             Self::Persona(persona) => &persona.name,
             Self::SystemPrompt(prompt) => &prompt.name,
+        }
+    }
+
+    /// Gives the item the name it is stored under instead of its own, as Rename does.
+    pub fn set_name(&mut self, name: String) {
+        match self {
+            Self::CharacterCard { card, .. } => card.name = name,
+            Self::WorldBook(book) => book.name = name,
+            Self::Persona(persona) => persona.name = name,
+            Self::SystemPrompt(prompt) => prompt.name = name,
         }
     }
 
@@ -354,11 +367,7 @@ fn kind_list(kinds: &[ImportKind]) -> String {
 /// the forced kind, it exceeds the cap, no signature matches, it does not parse, or an item's
 /// name is empty or not one its adapter can store.
 pub fn read_file(path: &Path, forced: Option<ImportKind>) -> Result<ParsedFile, ImportError> {
-    let extension = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or_default()
-        .to_lowercase();
+    let extension = lowercase_extension(path);
     let candidates = candidate_kinds(path, &extension, forced)?;
     let not_detected = || ImportError::KindNotDetected {
         path: path.to_owned(),
@@ -444,6 +453,19 @@ fn candidate_kinds(
             .filter(|kind| kind.accepts(extension))
             .collect()),
     }
+}
+
+/// The kinds whose parser reads `path`'s extension, in a fixed order: Character card, World
+/// book, Persona, System prompt. Empty when no kind reads it.
+pub fn kinds_reading_file(path: &Path) -> Vec<ImportKind> {
+    kinds_reading(&lowercase_extension(path))
+}
+
+fn lowercase_extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_lowercase()
 }
 
 fn kinds_reading(extension: &str) -> Vec<ImportKind> {

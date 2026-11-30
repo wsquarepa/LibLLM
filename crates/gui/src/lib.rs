@@ -13,6 +13,7 @@ pub mod confirm;
 mod detail_panel;
 mod dialog_controls;
 pub mod form;
+pub mod import_view;
 pub mod keyboard;
 pub mod launch;
 pub mod library;

@@ -6,6 +6,7 @@ mod closing;
 pub(crate) mod feedback;
 mod fork;
 mod hourly_backup;
+mod import;
 mod library;
 mod new_chat;
 mod passkey_change;
@@ -44,8 +45,8 @@ use adamantine_core::session::NodeId;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::tokenizer::TokenCounter;
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable as _, Image, IntoElement, Pixels, Render,
-    Subscription, Task, Window, actions, div, prelude::*, px,
+    AnyElement, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable as _, Image,
+    IntoElement, Pixels, Render, Subscription, Task, Window, actions, div, prelude::*, px,
 };
 use gpui_component::input::Escape;
 use gpui_component::resizable::{
@@ -329,6 +330,9 @@ pub struct AppView {
     row_operation: Option<RunningRowOperation>,
     chain_passkey_dialog: Option<Entity<ChainPasskeyDialog>>,
     _chain_passkey_subscription: Option<Subscription>,
+    /// The files dragged from the platform, while they are over the window.
+    file_drag: Option<ExternalPaths>,
+    _import_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
     _screen_subscription: Option<Subscription>,
     _settings_subscription: Option<Subscription>,
@@ -451,6 +455,8 @@ impl AppView {
             row_operation: None,
             chain_passkey_dialog: None,
             _chain_passkey_subscription: None,
+            file_drag: None,
+            _import_subscription: None,
             _subscriptions: subscriptions,
             _screen_subscription: None,
             _settings_subscription: None,
@@ -1182,7 +1188,10 @@ impl AppView {
 }
 
 impl Render for AppView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let drop_overlay = self
+            .shows_drop_overlay(window, cx)
+            .then(|| crate::import_view::drop_overlay(cx));
         let content = match &self.screen {
             Screen::FirstRun(screen) => screen.clone().into_any_element(),
             Screen::Unlock(screen) => screen.clone().into_any_element(),
@@ -1238,10 +1247,22 @@ impl Render for AppView {
             .on_action(cx.listener(|view, _: &ForgetThisDevice, window, cx| {
                 view.forget_this_device(window, cx);
             }))
+            .on_drag_move(
+                cx.listener(|view, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    view.file_dragged(event.drag(cx).clone(), cx);
+                }),
+            )
             .size_full()
             .relative()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .child(crate::import_view::file_drop_layer({
+                let view = cx.weak_entity();
+                move |window, cx| {
+                    view.update(cx, |view, cx| view.files_dropped(window, cx))
+                        .ok();
+                }
+            }))
             .child(
                 v_flex()
                     .size_full()
@@ -1249,5 +1270,6 @@ impl Render for AppView {
                     .children(self.close_backup_progress(cx)),
             )
             .child(focus_outline)
+            .children(drop_overlay)
     }
 }

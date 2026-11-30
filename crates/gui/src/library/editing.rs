@@ -28,6 +28,8 @@ pub(crate) enum Leave {
     },
     /// Settings, which replaces every other dialog.
     OpenSettings(Section),
+    /// The Import view, for files dropped on the Library or a finished commit's result.
+    Import,
 }
 
 /// What an editor asked for from outside the Library starts on.
@@ -158,7 +160,7 @@ impl Library {
                 self.request_leave(finished, window, cx);
                 false
             }
-            None => true,
+            None => self.dismiss_import(window, cx),
         }
     }
 
@@ -205,7 +207,7 @@ impl Library {
         match choice {
             UnsavedChoice::Save => self.save_draft(leave, cx),
             UnsavedChoice::Discard => self.leave(leave, window, cx),
-            UnsavedChoice::Cancel => {}
+            UnsavedChoice::Cancel => self.forget_held_import(),
         }
     }
 
@@ -263,6 +265,7 @@ impl Library {
                 window.focus(&self.presets.focus, cx);
                 cx.emit(LibraryEvent::OpenSettings(section));
             }
+            Leave::Import => self.import_held(window, cx),
         }
         cx.notify();
     }

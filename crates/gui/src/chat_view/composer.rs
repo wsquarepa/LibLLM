@@ -3,9 +3,9 @@
 
 use adamantine_core::session::Role;
 use gpui::{
-    AnyElement, App, BoxShadow, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, SharedString, Styled, Window, div, hsla,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, BoxShadow, Context, Div, DragMoveEvent, ExternalPaths, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
+    Styled, Window, div, hsla, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea};
@@ -188,6 +188,11 @@ impl ChatView {
             .child(self.context_strip_row(cx))
     }
 
+    /// Whether files dragged from the platform are over the composer now.
+    pub fn file_drag_over_composer(&self) -> bool {
+        self.file_drag_over_composer
+    }
+
     fn composer_card(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let (background, border) = (theme.background, theme.border);
@@ -205,6 +210,15 @@ impl ChatView {
             .rounded(CARD_RADIUS)
             .overflow_hidden()
             .shadow(vec![shadow])
+            .on_drag_move(
+                cx.listener(|view, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    let over = event.bounds.contains(&event.event.position);
+                    if view.file_drag_over_composer != over {
+                        view.file_drag_over_composer = over;
+                        cx.notify();
+                    }
+                }),
+            )
             .child(self.composer_body(cx))
             .child(self.composer_footer(cx))
     }

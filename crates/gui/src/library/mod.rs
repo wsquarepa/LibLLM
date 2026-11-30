@@ -9,19 +9,23 @@
 mod detail;
 mod editing;
 mod grid;
+mod importing;
 mod preset_detail;
 mod preset_list;
 mod rail;
 mod sampling_editor;
 mod toolbar;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use adamantine_app::characters::{LibraryEntries, LibraryEntry};
+use adamantine_app::data_operation::DataOperations;
+use adamantine_app::import::ImportKind;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Image,
-    Pixels, Render, Role, SharedString, Size, Subscription, Window, actions, div, prelude::*, px,
-    size,
+    AnyElement, App, Context, Div, DragMoveEvent, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable, Hsla, Image, Pixels, Render, Role, SharedString, Size, Subscription, Window,
+    actions, div, prelude::*, px, size,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex, window_paddings};
@@ -35,6 +39,8 @@ pub(crate) use self::grid::{
     CardGrid, CardGridHost, CardMove, RING as GRID_RING, column_count, matching_positions, moved,
     name_matches, render_card_grid,
 };
+pub use self::importing::IMPORT_BACK_SELECTOR;
+use self::importing::{HeldImport, OpenImport};
 pub use self::preset_detail::{
     PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
 };
@@ -47,6 +53,7 @@ pub use self::sampling_editor::{
 };
 use crate::detail_panel;
 use crate::dialog_controls::close_button;
+use crate::import_view::file_drop_layer;
 use crate::keyboard::{LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT};
 use crate::portrait_card::CardState;
 use crate::settings_modal::Section;
@@ -62,6 +69,7 @@ pub const EMPTY_SELECTOR: &str = "library-empty";
 pub const FIRST_MESSAGE_SELECTOR: &str = "library-first-message";
 pub const NEW_SELECTOR: &str = "library-new";
 pub const EMPTY_NEW_SELECTOR: &str = "library-empty-new";
+pub const IMPORT_SELECTOR: &str = "library-import";
 
 /// The modal's preferred width; the dialog shrinks it to fit the window.
 pub(crate) const DIALOG_WIDTH: Pixels = px(1000.);
@@ -238,6 +246,10 @@ pub(crate) enum LibraryEvent {
     },
     /// Settings that were held back for a draft may open.
     OpenSettings(Section),
+    /// Import these dropped files into a new Import view, shown in place of the list.
+    ImportFiles(Vec<PathBuf>),
+    /// Ask for files with the platform's dialog and import them as this kind.
+    ChooseImportFiles(ImportKind),
 }
 
 /// A change to the stored sampling presets that the user asked for.
@@ -275,6 +287,12 @@ pub struct Library {
     back_focus: FocusHandle,
     presets: PresetList,
     editor: Option<OpenEditor>,
+    import: Option<OpenImport>,
+    /// The import waiting while the unsaved-changes guard asks about the draft.
+    held_import: Option<HeldImport>,
+    /// The files dragged from the platform, while they are over the Library.
+    file_drag: Option<ExternalPaths>,
+    data_operations: DataOperations,
     _filter_subscription: Subscription,
 }
 
@@ -287,7 +305,11 @@ impl Focusable for Library {
 }
 
 impl Library {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        data_operations: DataOperations,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let kind = Kind::Character;
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(kind.filter_label()));
         let filter_subscription = cx.subscribe(&filter, |library, _, event: &InputEvent, cx| {
@@ -311,6 +333,10 @@ impl Library {
             back_focus: cx.focus_handle().tab_stop(true),
             presets: PresetList::new(cx),
             editor: None,
+            import: None,
+            held_import: None,
+            file_drag: None,
+            data_operations,
             _filter_subscription: filter_subscription,
         }
     }
@@ -527,6 +553,8 @@ impl Library {
             close_button("library-close", color).on_click(cx.listener(|library, _, window, cx| {
                 if library.editor.is_some() {
                     library.request_leave(Leave::CloseLibrary, window, cx);
+                } else if library.import.is_some() {
+                    library.leave_import(Leave::CloseLibrary, window, cx);
                 } else {
                     window.dispatch_action(Box::new(gpui_component::dialog::Cancel), cx);
                 }
@@ -693,13 +721,19 @@ impl Render for Library {
         self.adapt_layout(narrow, window, cx);
         self.close_orphaned_menu(window, cx);
 
-        let content = match &self.editor {
-            Some(editor) => div()
+        let overlay = self.drop_overlay(window, cx);
+        let content = match (&self.editor, &self.import) {
+            (Some(editor), _) => div()
                 .size_full()
                 .p(PADDING)
                 .child(self.editor_view(editor, cx))
                 .into_any_element(),
-            None => v_flex()
+            (None, Some(import)) => div()
+                .size_full()
+                .p(PADDING)
+                .child(self.import_page(import, cx))
+                .into_any_element(),
+            (None, None) => v_flex()
                 .size_full()
                 .child(self.header(cx))
                 .child(
@@ -721,10 +755,25 @@ impl Render for Library {
             .on_action(cx.listener(|library, _: &FocusFilter, window, cx| {
                 library.focus_filter(window, cx);
             }))
+            .on_drag_move(
+                cx.listener(|library, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    library.file_drag_moved(event, cx);
+                }),
+            )
             .map(|library| self.on_preset_keys(library, cx))
+            .relative()
             .w_full()
             .h(height - DIALOG_BORDER * 2.)
+            .child(file_drop_layer({
+                let library = cx.weak_entity();
+                move |window, cx| {
+                    library
+                        .update(cx, |library, cx| library.files_dropped(window, cx))
+                        .ok();
+                }
+            }))
             .child(self.presets.row_menu.clone())
             .child(content)
+            .children(overlay)
     }
 }

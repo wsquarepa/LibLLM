@@ -1,0 +1,681 @@
+//! The Import view: what a drop or an Import… button is about to store, one row per item with
+//! its kind, name and preview line, the choice for a name that is taken, and each row's commit.
+//!
+//! The view owns the files, the user's choices and the rows' outcomes. It reads the files itself,
+//! since reading needs no database. [`AppView`](crate::app_view::AppView) hands it the stored
+//! names the collision rules compare against, and commits what `begin_commit` gives it,
+//! reporting each row back.
+
+mod drop;
+mod rows;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use adamantine_app::data_operation::DataOperations;
+use adamantine_app::import::{
+    self, BatchEntry, CollisionChoice, ImportError, ImportItem, ImportKind, ParsedFile, Resolution,
+    StoredNames,
+};
+use gpui::{
+    App, Context, EventEmitter, FocusHandle, Focusable, SharedString, Subscription, Task, Window,
+};
+
+pub use self::drop::IMPORT_DROP_OVERLAY_SELECTOR;
+pub(crate) use self::drop::{drop_overlay, file_drop_layer};
+use crate::settings_modal::choices::{Choice, ChoiceSelect, choice_select, show_choice};
+use crate::tokio_bridge;
+
+pub const IMPORT_VIEW_SELECTOR: &str = "import-view";
+pub const IMPORT_COMMIT_SELECTOR: &str = "import-commit";
+pub const IMPORT_STATUS_SELECTOR: &str = "import-status";
+
+/// What a file no signature recognised says on its row.
+const NOT_RECOGNISED: &str = "Not a recognised file; choose its kind";
+
+/// The choices a taken name offers, in the order its select lists them. Replace joins them here.
+const COLLISION_CHOICES: [CollisionChoice; 2] = [CollisionChoice::Rename, CollisionChoice::Skip];
+
+fn kind_key(kind: ImportKind) -> &'static str {
+    match kind {
+        ImportKind::CharacterCard => "character-card",
+        ImportKind::WorldBook => "world-book",
+        ImportKind::Persona => "persona",
+        ImportKind::SystemPrompt => "system-prompt",
+    }
+}
+
+fn collision_key(choice: CollisionChoice) -> &'static str {
+    match choice {
+        CollisionChoice::Rename => "rename",
+        CollisionChoice::Skip => "skip",
+    }
+}
+
+fn collision_label(choice: CollisionChoice) -> &'static str {
+    match choice {
+        CollisionChoice::Rename => "Rename",
+        CollisionChoice::Skip => "Skip",
+    }
+}
+
+/// Names the kind select of the `file`th file, in the order the files were given.
+pub fn kind_select_selector(file: usize) -> String {
+    format!("import-kind-{file}")
+}
+
+/// Names `kind` in the open kind select of the `file`th file.
+pub fn kind_option_selector(file: usize, kind: ImportKind) -> String {
+    format!("import-kind-{file}-{}", kind_key(kind))
+}
+
+/// Names the collision select of the `item`th item of the `file`th file.
+pub fn collision_select_selector(file: usize, item: usize) -> String {
+    format!("import-collision-{file}-{item}")
+}
+
+/// Names `choice` in the open collision select of the `item`th item of the `file`th file.
+pub fn collision_option_selector(file: usize, item: usize, choice: CollisionChoice) -> String {
+    format!("import-collision-{file}-{item}-{}", collision_key(choice))
+}
+
+/// Where a row stands, as its row shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowState {
+    Reading,
+    /// The file cannot be imported, for this reason.
+    Unreadable(String),
+    /// "Import N" will store it.
+    Ready,
+    Skipped,
+    Importing,
+    Imported,
+    Failed(String),
+}
+
+/// One row of the Import view, as the user sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportRow {
+    /// The file's name.
+    pub file: String,
+    /// The kinds that read the file's extension; a choice between them shows when there are two
+    /// or more.
+    pub kinds: Vec<ImportKind>,
+    /// The kind the item is stored as, once the file has been read as one.
+    pub kind: Option<ImportKind>,
+    /// The name the item is stored under, which a Rename has suffixed. A skipped item shows its
+    /// own name, and a file that was not read shows its file name.
+    pub name: String,
+    pub preview: String,
+    /// The choice made for the item's name, when the name is taken.
+    pub collision: Option<CollisionChoice>,
+    pub state: RowState,
+}
+
+/// Identifies an item: its file's position, then its own within the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ItemId {
+    file: usize,
+    item: usize,
+}
+
+/// An item the commit stores, already under the name it is stored as.
+pub(crate) struct CommitItem {
+    pub(crate) id: ItemId,
+    pub(crate) item: ImportItem,
+}
+
+pub(crate) enum ImportViewEvent {
+    /// The user asked for the ready rows to be stored. Answered by `begin_commit`
+    /// or [`ImportView::refuse_commit`].
+    Commit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Choosing,
+    Committing,
+    Finished,
+}
+
+/// How a row's commit went.
+enum Outcome {
+    Skipped,
+    Importing,
+    Imported,
+    Failed(String),
+}
+
+struct Item {
+    kind: ImportKind,
+    name: String,
+    preview: String,
+    /// Taken by the commit.
+    content: Option<ImportItem>,
+    choice: CollisionChoice,
+    choice_select: ChoiceSelect<CollisionChoice>,
+    /// What the commit decided and how it went, once it has begun.
+    committed: Option<(Resolution, Outcome)>,
+    _subscription: Subscription,
+}
+
+enum Content {
+    Reading,
+    Unreadable(String),
+    Read(Vec<Item>),
+}
+
+struct ImportFile {
+    path: PathBuf,
+    kinds: Vec<ImportKind>,
+    /// The kind the file is read as without detection: preset by an Import… button, or chosen.
+    forced: Option<ImportKind>,
+    content: Content,
+    kind_select: Option<ChoiceSelect<ImportKind>>,
+    /// Replacing it drops the read before, so an older read never shows over a newer one.
+    reading: Option<Task<()>>,
+    _kind_subscription: Option<Subscription>,
+}
+
+impl ImportFile {
+    fn name(&self) -> String {
+        self.path.file_name().map_or_else(
+            || self.path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    }
+
+    fn items(&self) -> &[Item] {
+        match &self.content {
+            Content::Read(items) => items,
+            Content::Reading | Content::Unreadable(_) => &[],
+        }
+    }
+}
+
+pub struct ImportView {
+    files: Vec<ImportFile>,
+    /// The stored names, or why they could not be read; `None` until they arrive.
+    stored: Option<Result<Arc<StoredNames>, String>>,
+    phase: Phase,
+    /// Why the last "Import N" did not start.
+    refusal: Option<SharedString>,
+    data_operations: DataOperations,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<ImportViewEvent> for ImportView {}
+
+impl Focusable for ImportView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl ImportView {
+    /// Starts reading `paths`, each as `forced` when it is set and by detection otherwise.
+    pub(crate) fn new(
+        paths: Vec<PathBuf>,
+        forced: Option<ImportKind>,
+        data_operations: DataOperations,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self {
+            files: Vec::new(),
+            stored: None,
+            phase: Phase::Choosing,
+            refusal: None,
+            data_operations,
+            focus: cx.focus_handle(),
+        };
+        for path in paths {
+            let kinds = import::kinds_reading_file(&path);
+            let index = view.files.len();
+            let (kind_select, kind_subscription) = if kinds.len() > 1 {
+                let choices = kinds
+                    .iter()
+                    .map(|&kind| {
+                        Choice::new(kind, kind.to_string(), kind_option_selector(index, kind))
+                    })
+                    .collect();
+                let (select, subscription) = choice_select(
+                    choices,
+                    window,
+                    cx,
+                    move |view: &mut Self, kind, window, cx| {
+                        view.read_as(index, kind, window, cx);
+                    },
+                );
+                (Some(select), Some(subscription))
+            } else {
+                (None, None)
+            };
+            view.files.push(ImportFile {
+                path,
+                kinds,
+                forced,
+                content: Content::Reading,
+                kind_select,
+                reading: None,
+                _kind_subscription: kind_subscription,
+            });
+            view.read(index, window, cx);
+        }
+        view
+    }
+
+    /// Whether the stored names or any file are still being read.
+    pub fn is_reading(&self) -> bool {
+        self.stored.is_none()
+            || self
+                .files
+                .iter()
+                .any(|file| matches!(file.content, Content::Reading))
+    }
+
+    pub(crate) fn is_committing(&self) -> bool {
+        self.phase == Phase::Committing
+    }
+
+    /// The rows, one per item of each file in order, or one for a file without items.
+    pub fn rows(&self) -> Vec<ImportRow> {
+        let mut resolutions = self.resolutions().into_iter();
+        let mut rows = Vec::new();
+        for file in &self.files {
+            let row = |kind, name: String, preview: String, collision, state| ImportRow {
+                file: file.name(),
+                kinds: file.kinds.clone(),
+                kind,
+                name,
+                preview,
+                collision,
+                state,
+            };
+            match &file.content {
+                Content::Reading => rows.push(row(
+                    None,
+                    file.name(),
+                    String::new(),
+                    None,
+                    RowState::Reading,
+                )),
+                Content::Unreadable(reason) => rows.push(row(
+                    None,
+                    file.name(),
+                    String::new(),
+                    None,
+                    RowState::Unreadable(reason.clone()),
+                )),
+                Content::Read(items) => {
+                    for item in items {
+                        let live = resolutions.next();
+                        let (resolution, outcome) = match &item.committed {
+                            Some((resolution, outcome)) => (Some(resolution), Some(outcome)),
+                            None => (live.as_ref(), None),
+                        };
+                        let (name, collision) = shown_name(item, resolution);
+                        rows.push(row(
+                            Some(item.kind),
+                            name,
+                            item.preview.clone(),
+                            collision,
+                            row_state(resolution, outcome),
+                        ));
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    /// How many rows "Import N" stores: those neither skipped nor unreadable.
+    pub fn ready_count(&self) -> usize {
+        self.resolutions()
+            .iter()
+            .filter(|resolution| matches!(resolution, Resolution::Store { .. }))
+            .count()
+    }
+
+    /// The line under the rows: why nothing can be stored yet, or how the commit stands.
+    pub fn status(&self) -> Option<String> {
+        if let Some(refusal) = &self.refusal {
+            return Some(refusal.to_string());
+        }
+        if let Some(Err(error)) = &self.stored {
+            return Some(format!("The stored names could not be read: {error}"));
+        }
+        let (imported, done, total) = self.commit_counts();
+        match self.phase {
+            Phase::Choosing => self
+                .data_operations
+                .running()
+                .map(|running| format!("Wait for {running} to finish.")),
+            Phase::Committing => Some(format!("Importing {} of {total}…", (done + 1).min(total))),
+            Phase::Finished => Some(format!("Imported {imported} of {total}")),
+        }
+    }
+
+    /// The rows the commit stored, the rows it has finished, and the rows it set out to store.
+    pub(crate) fn commit_counts(&self) -> (usize, usize, usize) {
+        let mut counts = (0, 0, 0);
+        for (_, outcome) in self.committed_items() {
+            match outcome {
+                Outcome::Skipped => continue,
+                Outcome::Importing => {}
+                Outcome::Imported => {
+                    counts.0 += 1;
+                    counts.1 += 1;
+                }
+                Outcome::Failed(_) => counts.1 += 1,
+            }
+            counts.2 += 1;
+        }
+        counts
+    }
+
+    fn committed_items(&self) -> impl Iterator<Item = &(Resolution, Outcome)> {
+        self.files
+            .iter()
+            .flat_map(ImportFile::items)
+            .filter_map(|item| item.committed.as_ref())
+    }
+
+    /// Whether every row is settled and at least one would be stored.
+    fn ready_to_commit(&self) -> bool {
+        self.phase == Phase::Choosing
+            && !self.is_reading()
+            && matches!(self.stored, Some(Ok(_)))
+            && self.ready_count() > 0
+    }
+
+    /// Whether "Import N" can start now, with no other data operation running.
+    fn can_commit(&self) -> bool {
+        self.ready_to_commit() && self.data_operations.running().is_none()
+    }
+
+    /// What committing would do with each item that was read, in row order.
+    fn resolutions(&self) -> Vec<Resolution> {
+        let Some(Ok(stored)) = &self.stored else {
+            return Vec::new();
+        };
+        let entries: Vec<BatchEntry<'_>> = self
+            .files
+            .iter()
+            .flat_map(ImportFile::items)
+            .map(|item| BatchEntry {
+                kind: item.kind,
+                name: &item.name,
+                choice: item.choice,
+            })
+            .collect();
+        import::resolve(&entries, stored)
+    }
+
+    /// Shows the stored names the collision rules compare against, or why they are missing.
+    pub(crate) fn show_stored_names(
+        &mut self,
+        stored: Result<StoredNames, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.stored = Some(stored.map(Arc::new));
+        cx.notify();
+    }
+
+    /// Reads the `index`th file again as `kind`, never detecting it.
+    fn read_as(
+        &mut self,
+        index: usize,
+        kind: ImportKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file) = self.files.get_mut(index) else {
+            return;
+        };
+        if self.phase != Phase::Choosing || file.forced == Some(kind) {
+            return;
+        }
+        file.forced = Some(kind);
+        file.content = Content::Reading;
+        self.refusal = None;
+        self.read(index, window, cx);
+    }
+
+    /// Reads the `index`th file off the foreground thread.
+    fn read(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.files.get_mut(index) else {
+            return;
+        };
+        let (path, forced) = (file.path.clone(), file.forced);
+        let reading = tokio_bridge::spawn_blocking(cx, move || import::read_file(&path, forced));
+        file.reading = Some(cx.spawn_in(window, async move |view, cx| {
+            let read = match reading.await {
+                Ok(Ok(parsed)) => Ok(parsed),
+                Ok(Err(error)) => Err(unreadable_reason(&error)),
+                Err(error) => Err(error.to_string()),
+            };
+            view.update_in(cx, |view, window, cx| {
+                view.show_read(index, read, window, cx)
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn show_read(
+        &mut self,
+        index: usize,
+        read: Result<ParsedFile, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file) = self.files.get(index) else {
+            return;
+        };
+        let path = file.path.clone();
+        let content = match read {
+            Ok(parsed) => {
+                let kind = parsed.kind();
+                if let Some(select) = &file.kind_select {
+                    show_choice(select, &kind, window, cx);
+                }
+                Content::Read(
+                    parsed
+                        .into_items()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(position, item)| {
+                            self.item(
+                                ItemId {
+                                    file: index,
+                                    item: position,
+                                },
+                                item,
+                                window,
+                                cx,
+                            )
+                        })
+                        .collect(),
+                )
+            }
+            Err(reason) => {
+                tracing::info!(path = %path.display(), reason = %reason, "import_view.unreadable");
+                Content::Unreadable(reason)
+            }
+        };
+        if let Some(file) = self.files.get_mut(index) {
+            file.content = content;
+            file.reading = None;
+        }
+        cx.notify();
+    }
+
+    fn item(
+        &self,
+        id: ItemId,
+        item: ImportItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Item {
+        let choices = COLLISION_CHOICES
+            .into_iter()
+            .map(|choice| {
+                Choice::new(
+                    choice,
+                    collision_label(choice),
+                    collision_option_selector(id.file, id.item, choice),
+                )
+            })
+            .collect();
+        let (choice_select, subscription) = choice_select(
+            choices,
+            window,
+            cx,
+            move |view: &mut Self, choice, _, cx| {
+                view.choose(id, choice, cx);
+            },
+        );
+        show_choice(&choice_select, &CollisionChoice::default(), window, cx);
+        Item {
+            kind: item.kind(),
+            name: item.name().to_owned(),
+            preview: item.preview(),
+            content: Some(item),
+            choice: CollisionChoice::default(),
+            choice_select,
+            committed: None,
+            _subscription: subscription,
+        }
+    }
+
+    fn item_mut(&mut self, id: ItemId) -> Option<&mut Item> {
+        match &mut self.files.get_mut(id.file)?.content {
+            Content::Read(items) => items.get_mut(id.item),
+            Content::Reading | Content::Unreadable(_) => None,
+        }
+    }
+
+    fn choose(&mut self, id: ItemId, choice: CollisionChoice, cx: &mut Context<Self>) {
+        if self.phase != Phase::Choosing {
+            return;
+        }
+        if let Some(item) = self.item_mut(id) {
+            item.choice = choice;
+            cx.notify();
+        }
+    }
+
+    fn request_commit(&mut self, cx: &mut Context<Self>) {
+        if self.can_commit() {
+            cx.emit(ImportViewEvent::Commit);
+        }
+    }
+
+    /// Says why "Import N" did not start.
+    pub(crate) fn refuse_commit(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.refusal = Some(reason.into());
+        cx.notify();
+    }
+
+    /// Freezes what each row does and hands over the items to store, renamed where the user
+    /// chose Rename. The caller has begun the import data operation. Empty when the rows are not
+    /// ready to commit.
+    pub(crate) fn begin_commit(&mut self, cx: &mut Context<Self>) -> Vec<CommitItem> {
+        if !self.ready_to_commit() {
+            return Vec::new();
+        }
+        let mut resolutions = self.resolutions().into_iter();
+        let mut stored = Vec::new();
+        for (file_index, file) in self.files.iter_mut().enumerate() {
+            let Content::Read(items) = &mut file.content else {
+                continue;
+            };
+            for (item_index, item) in items.iter_mut().enumerate() {
+                let resolution = resolutions.next().unwrap_or(Resolution::Skip);
+                let outcome = match (&resolution, item.content.take()) {
+                    (Resolution::Store { name, .. }, Some(mut content)) => {
+                        content.set_name(name.clone());
+                        stored.push(CommitItem {
+                            id: ItemId {
+                                file: file_index,
+                                item: item_index,
+                            },
+                            item: content,
+                        });
+                        Outcome::Importing
+                    }
+                    _ => Outcome::Skipped,
+                };
+                item.committed = Some((resolution, outcome));
+            }
+        }
+        self.phase = Phase::Committing;
+        self.refusal = None;
+        cx.notify();
+        stored
+    }
+
+    /// Shows how storing one item went.
+    pub(crate) fn item_committed(
+        &mut self,
+        id: ItemId,
+        outcome: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, shown)) = self.item_mut(id).and_then(|item| item.committed.as_mut()) {
+            *shown = match outcome {
+                Ok(()) => Outcome::Imported,
+                Err(reason) => Outcome::Failed(reason),
+            };
+            cx.notify();
+        }
+    }
+
+    /// Ends the commit. Rows it never reached fail with `unreached`, the reason it stopped.
+    pub(crate) fn finish_commit(&mut self, unreached: Option<String>, cx: &mut Context<Self>) {
+        let reason = unreached.unwrap_or_else(|| "The import stopped before this item.".to_owned());
+        for file in &mut self.files {
+            if let Content::Read(items) = &mut file.content {
+                for item in items {
+                    if let Some((_, outcome @ Outcome::Importing)) = &mut item.committed {
+                        *outcome = Outcome::Failed(reason.clone());
+                    }
+                }
+            }
+        }
+        self.phase = Phase::Finished;
+        cx.notify();
+    }
+}
+
+/// The name a row shows and the choice it shows for a taken name.
+fn shown_name(item: &Item, resolution: Option<&Resolution>) -> (String, Option<CollisionChoice>) {
+    match resolution {
+        Some(Resolution::Store {
+            name,
+            collision: true,
+        }) => (name.clone(), Some(CollisionChoice::Rename)),
+        Some(Resolution::Store { name, .. }) => (name.clone(), None),
+        Some(Resolution::Skip) => (item.name.clone(), Some(CollisionChoice::Skip)),
+        None => (item.name.clone(), None),
+    }
+}
+
+fn row_state(resolution: Option<&Resolution>, outcome: Option<&Outcome>) -> RowState {
+    match (resolution, outcome) {
+        (_, Some(Outcome::Importing)) => RowState::Importing,
+        (_, Some(Outcome::Imported)) => RowState::Imported,
+        (_, Some(Outcome::Failed(reason))) => RowState::Failed(reason.clone()),
+        (Some(Resolution::Skip), _) | (_, Some(Outcome::Skipped)) => RowState::Skipped,
+        (Some(Resolution::Store { .. }), None) | (None, None) => RowState::Ready,
+    }
+}
+
+/// The reason a file's row shows when the file cannot be imported as it was read.
+fn unreadable_reason(error: &ImportError) -> String {
+    match error {
+        ImportError::KindNotDetected { .. } => NOT_RECOGNISED.to_owned(),
+        error => error.to_string(),
+    }
+}

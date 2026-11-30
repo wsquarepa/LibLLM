@@ -526,6 +526,9 @@ pub struct ChatView {
     prompt_tokens: Option<usize>,
     /// The count under way. Replacing it drops what it would still have shown.
     count_task: Option<Task<()>>,
+    /// Whether files dragged from the platform are over the composer, where a drop attaches
+    /// rather than imports.
+    file_drag_over_composer: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -605,6 +608,7 @@ impl ChatView {
             tokenizer: TokenizerState::default(),
             prompt_tokens: None,
             count_task: None,
+            file_drag_over_composer: false,
             _subscriptions: vec![subscription],
         }
     }
@@ -1639,6 +1643,9 @@ impl ChatView {
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.file_drag_over_composer = false;
+        }
         if self.follow.following() {
             self.scroll.scroll_to_bottom();
         }

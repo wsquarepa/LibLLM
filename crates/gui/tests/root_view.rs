@@ -19,6 +19,7 @@ use adamantine_app::data_dir::{
 };
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::display::DisplaySettings;
+use adamantine_app::import::{CollisionChoice, ImportKind};
 use adamantine_app::presets::PresetKind;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::remembered_device::{
@@ -73,6 +74,11 @@ use adamantine_gui::confirm::{
     CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR, UNSAVED_CANCEL_SELECTOR,
     UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
 };
+use adamantine_gui::import_view::{
+    IMPORT_COMMIT_SELECTOR, IMPORT_DROP_OVERLAY_SELECTOR, IMPORT_VIEW_SELECTOR, ImportRow,
+    ImportView, RowState, collision_option_selector, collision_select_selector,
+    kind_option_selector, kind_select_selector,
+};
 use adamantine_gui::keyboard::{
     DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS,
 };
@@ -83,7 +89,8 @@ use adamantine_gui::library::{
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
     EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR, EDITOR_RESET_SELECTOR, EDITOR_SAVE_SELECTOR,
     EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
-    FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR, Kind, LIBRARY_SELECTOR, Library,
+    FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR, IMPORT_BACK_SELECTOR,
+    IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR, Library,
     NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR,
     PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
     PRESET_RENAME_ERROR_SELECTOR, card_selector, parameter_selector, preset_row_selector,
@@ -134,9 +141,9 @@ use adamantine_gui::startup::{
 use adamantine_protocol::client::ApiClient;
 use gpui::AppContext as _;
 use gpui::{
-    Background, Bounds, ClipboardItem, Entity, Focusable as _, Global, Hsla, Modifiers,
-    MouseButton, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, WindowHandle,
-    point, px, size,
+    Background, Bounds, ClipboardItem, Entity, ExternalPaths, FileDropEvent, Focusable as _,
+    Global, Hsla, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, WindowHandle, point, px, size,
 };
 use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, MouseDownEvent, MouseUpEvent};
 use gpui_component::{Root, Theme, ThemeMode as ToolkitThemeMode, WindowExt as _};
@@ -12403,9 +12410,9 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
     assert_eq!(rail_labels(&view, &visual)[2], "Sampling presets, 2");
 }
 
-/// The controls the Library leaves out because nothing is behind them: no kind can import, and a
-/// card cannot be edited, duplicated or deleted.
-const ABSENT_IMPORTS: [&str; 2] = ["library-import", "library-empty-import"];
+/// The controls the Library leaves out because nothing is behind them: an empty kind offers no
+/// import of its own beside the toolbar's, and a card cannot be edited, duplicated or deleted.
+const ABSENT_IMPORTS: [&str; 1] = ["library-empty-import"];
 const ABSENT_CARD_ACTIONS: [&str; 3] = [
     "library-card-edit",
     "library-card-duplicate",
@@ -12419,7 +12426,9 @@ fn assert_not_drawn(visual: &mut VisualTestContext, selectors: &[&'static str], 
 }
 
 #[gpui::test]
-async fn library_toolbar_names_the_kind_and_offers_new_only_for_presets(cx: &mut TestAppContext) {
+async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_presets(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
@@ -12437,6 +12446,11 @@ async fn library_toolbar_names_the_kind_and_offers_new_only_for_presets(cx: &mut
         assert_eq!(
             rendered(&mut visual, LIBRARY_NEW_SELECTOR).is_some(),
             creates,
+            "{kind:?}"
+        );
+        assert_eq!(
+            rendered(&mut visual, LIBRARY_IMPORT_SELECTOR).is_some(),
+            !creates,
             "{kind:?}"
         );
         assert_not_drawn(&mut visual, &ABSENT_IMPORTS, kind);
@@ -12609,7 +12623,8 @@ async fn library_grid_is_virtualized_reflows_and_follows_the_arrow_keys(cx: &mut
     assert!(widths[0] > widths[1], "columns reflow: {widths:?}");
     let per_row = widths[1];
 
-    keys(&mut visual, "tab");
+    // From the filter, past Import…, to the grid.
+    keys(&mut visual, "tab tab");
     assert_eq!(selected_card(&view, &visual).as_deref(), Some("card-000"));
     keys(&mut visual, "right down");
     assert_eq!(
@@ -12642,7 +12657,7 @@ async fn library_narrow_layout_opens_details_with_enter_and_goes_back(cx: &mut T
     assert!(rendered(&mut visual, character_card(BOB_SLUG)).is_some());
     assert!(rendered(&mut visual, character_card(ADA_SLUG)).is_none());
 
-    keys(&mut visual, "tab right");
+    keys(&mut visual, "tab tab right");
     assert!(
         rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_none(),
         "moving the cursor keeps the grid"
@@ -15633,4 +15648,610 @@ async fn the_empty_composer_has_the_designs_measurements(cx: &mut TestAppContext
     assert_eq!(send.size, size(px(32.), px(32.)));
     assert_eq!(card.right() - send.right(), px(9.));
     assert_eq!(card.bottom() - send.bottom(), px(9.));
+}
+
+const DROPPED_CARD: &str =
+    r#"{"name": "Grace Hopper", "description": "An admiral.\nOf the navy.", "first_mes": "Hi."}"#;
+const DROPPED_BOOK: &str = r#"{"name": "Lore", "entries": {"0": {"key": ["k"], "content": "c"}, "1": {"key": ["l"], "content": "d"}}}"#;
+
+/// Writes `files` (name, contents) to a directory of their own and returns their paths in order.
+fn files_to_import(files: &[(&str, &str)]) -> (TempDir, Vec<PathBuf>) {
+    let dir = tempfile::tempdir().expect("a directory for the files");
+    let paths = files
+        .iter()
+        .map(|(name, contents)| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, contents).expect("the file is written");
+            path
+        })
+        .collect();
+    (dir, paths)
+}
+
+/// Drags `paths` from the platform into the window and holds them over `position`.
+fn drag_files_over(
+    visual: &mut VisualTestContext,
+    position: gpui::Point<Pixels>,
+    paths: &[PathBuf],
+) {
+    visual.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: ExternalPaths(paths.iter().cloned().collect()),
+    });
+    visual.simulate_event(FileDropEvent::Pending { position });
+}
+
+/// Drags `paths` over `position` and drops them there.
+fn drop_files(visual: &mut VisualTestContext, position: gpui::Point<Pixels>, paths: &[PathBuf]) {
+    drag_files_over(visual, position, paths);
+    visual.simulate_event(FileDropEvent::Submit { position });
+    settle_stored_work(visual);
+}
+
+fn import_view(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Entity<ImportView>> {
+    view.read_with(visual, |view, cx| {
+        view.library()?.read(cx).import_view().cloned()
+    })
+}
+
+/// Waits for the Import view to read its files and returns its rows.
+fn import_rows(view: &Entity<AppView>, visual: &mut VisualTestContext) -> Vec<ImportRow> {
+    wait_until(visual, |visual| {
+        import_view(view, visual)
+            .is_some_and(|import| import.read_with(visual, |import, _| !import.is_reading()))
+    });
+    import_view(view, visual)
+        .expect("the Import view is open")
+        .read_with(visual, |import, _| import.rows())
+}
+
+/// The rows as (kind, name, preview, state).
+fn row_summaries(rows: &[ImportRow]) -> Vec<(Option<ImportKind>, &str, &str, &RowState)> {
+    rows.iter()
+        .map(|row| {
+            (
+                row.kind,
+                row.name.as_str(),
+                row.preview.as_str(),
+                &row.state,
+            )
+        })
+        .collect()
+}
+
+fn somewhere_in_the_window(visual: &mut VisualTestContext) -> gpui::Point<Pixels> {
+    rendered(visual, SIDEBAR_SELECTOR)
+        .expect("the sidebar is shown")
+        .center()
+}
+
+#[gpui::test]
+async fn files_dropped_on_the_window_show_the_overlay_then_one_row_per_item(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[
+        ("grace.json", DROPPED_CARD),
+        ("lore.json", DROPPED_BOOK),
+        ("Dana.txt", "A dancer.\nOf note."),
+    ]);
+    let position = somewhere_in_the_window(&mut visual);
+
+    drag_files_over(&mut visual, position, &paths);
+    assert!(rendered(&mut visual, IMPORT_DROP_OVERLAY_SELECTOR).is_some());
+    assert!(view.read_with(&visual, |view, _| view.library().is_none()));
+
+    visual.simulate_event(FileDropEvent::Submit { position });
+    let rows = import_rows(&view, &mut visual);
+
+    assert_eq!(rendered(&mut visual, IMPORT_DROP_OVERLAY_SELECTOR), None);
+    assert!(rendered(&mut visual, IMPORT_VIEW_SELECTOR).is_some());
+    assert_eq!(
+        row_summaries(&rows),
+        [
+            (
+                Some(ImportKind::CharacterCard),
+                "Grace Hopper",
+                "An admiral.",
+                &RowState::Ready
+            ),
+            (
+                Some(ImportKind::WorldBook),
+                "Lore",
+                "2 entries",
+                &RowState::Ready
+            ),
+            (
+                None,
+                "Dana.txt",
+                "",
+                &RowState::Unreadable("Not a recognised file; choose its kind".to_owned())
+            ),
+        ]
+    );
+    let kinds: Vec<Vec<ImportKind>> = rows.iter().map(|row| row.kinds.clone()).collect();
+    assert_eq!(
+        kinds,
+        [
+            vec![ImportKind::CharacterCard, ImportKind::WorldBook],
+            vec![ImportKind::CharacterCard, ImportKind::WorldBook],
+            vec![ImportKind::Persona, ImportKind::SystemPrompt],
+        ],
+        "a row offers the kinds that read its extension"
+    );
+}
+
+#[gpui::test]
+async fn files_dropped_on_the_composer_are_not_imported(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    let composer = rendered(&mut visual, COMPOSER_CARD_SELECTOR)
+        .expect("the composer is shown")
+        .center();
+
+    drag_files_over(&mut visual, composer, &paths);
+    assert_eq!(rendered(&mut visual, IMPORT_DROP_OVERLAY_SELECTOR), None);
+    visual.simulate_event(FileDropEvent::Submit { position: composer });
+    settle_stored_work(&mut visual);
+
+    assert!(view.read_with(&visual, |view, _| view.library().is_none()));
+    assert!(!dialog_open(&mut visual));
+}
+
+#[gpui::test]
+async fn files_dropped_while_settings_is_open_are_ignored(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    open_settings(&mut visual);
+    let settings = rendered(&mut visual, SETTINGS_SELECTOR)
+        .expect("Settings is shown")
+        .center();
+
+    drag_files_over(&mut visual, settings, &paths);
+    assert_eq!(rendered(&mut visual, IMPORT_DROP_OVERLAY_SELECTOR), None);
+    visual.simulate_event(FileDropEvent::Submit { position: settings });
+    settle_stored_work(&mut visual);
+
+    assert!(view.read_with(&visual, |view, _| view.library().is_none()));
+    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn files_dropped_while_a_data_operation_runs_are_ignored(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    let position = somewhere_in_the_window(&mut visual);
+    let restore = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::Restore)
+        })
+        .expect("nothing else runs");
+
+    drag_files_over(&mut visual, position, &paths);
+    assert_eq!(rendered(&mut visual, IMPORT_DROP_OVERLAY_SELECTOR), None);
+    visual.simulate_event(FileDropEvent::Submit { position });
+    settle_stored_work(&mut visual);
+
+    assert!(view.read_with(&visual, |view, _| view.library().is_none()));
+    drop(restore);
+}
+
+fn in_the_library(visual: &mut VisualTestContext) -> gpui::Point<Pixels> {
+    rendered(visual, LIBRARY_SELECTOR)
+        .expect("the Library is shown")
+        .center()
+}
+
+#[gpui::test]
+async fn files_dropped_on_the_library_open_the_import_view_in_place_of_the_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    let position = in_the_library(&mut visual);
+
+    drag_files_over(&mut visual, position, &paths);
+    assert!(rendered(&mut visual, IMPORT_DROP_OVERLAY_SELECTOR).is_some());
+    visual.simulate_event(FileDropEvent::Submit { position });
+    let rows = import_rows(&view, &mut visual);
+
+    assert_eq!(rendered(&mut visual, IMPORT_DROP_OVERLAY_SELECTOR), None);
+    assert_eq!(
+        row_summaries(&rows),
+        [(
+            Some(ImportKind::CharacterCard),
+            "Grace Hopper",
+            "An admiral.",
+            &RowState::Ready
+        )]
+    );
+    click(&mut visual, IMPORT_BACK_SELECTOR);
+    assert!(import_view(&view, &visual).is_none());
+    assert!(!library_closed(&view, &visual), "Back returns to the list");
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Ada Lovelace, In 2 chats", "Bob Builder, In 0 chats"]
+    );
+}
+
+#[gpui::test]
+async fn a_drop_on_a_changed_draft_asks_first_and_cancel_drops_the_import(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    show_presets(&mut visual);
+    press(&mut visual, NEW_ITEM_KEYS);
+    type_into_focus(&mut visual, "Terse");
+    let position = in_the_library(&mut visual);
+
+    drop_files(&mut visual, position, &paths);
+    assert!(guard_open(&mut visual));
+    assert!(import_view(&view, &visual).is_none());
+    drag_files_over(&mut visual, position, &paths);
+    assert_eq!(
+        rendered(&mut visual, IMPORT_DROP_OVERLAY_SELECTOR),
+        None,
+        "the guard takes no drop"
+    );
+    visual.simulate_event(FileDropEvent::Exited);
+    click(&mut visual, UNSAVED_CANCEL_SELECTOR);
+
+    assert!(import_view(&view, &visual).is_none());
+    assert_eq!(editor_name(&view, &visual), "Terse");
+
+    drop_files(&mut visual, position, &paths);
+    click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+    let rows = import_rows(&view, &mut visual);
+    assert_eq!(rows.len(), 1);
+    assert!(
+        library(&view, &visual)
+            .read_with(&visual, |library, _| library.sampling_editor().is_none())
+    );
+}
+
+/// Clicks Import… and answers the file dialog with `paths`.
+fn import_through_the_dialog(visual: &mut VisualTestContext, paths: &[PathBuf]) {
+    click(visual, LIBRARY_IMPORT_SELECTOR);
+    assert!(visual.did_prompt_for_paths(), "the file dialog opens");
+    let paths = paths.to_vec();
+    visual.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && options.multiple);
+        Some(paths)
+    });
+    settle_stored_work(visual);
+}
+
+#[gpui::test]
+async fn import_in_characters_reads_every_file_as_a_character_card(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_files, paths) = files_to_import(&[("lore.json", DROPPED_BOOK)]);
+
+    import_through_the_dialog(&mut visual, &paths);
+    let rows = import_rows(&view, &mut visual);
+
+    assert_eq!(
+        row_summaries(&rows),
+        [(
+            Some(ImportKind::CharacterCard),
+            "Lore",
+            "",
+            &RowState::Ready
+        )],
+        "the World book signature is not looked at"
+    );
+}
+
+#[gpui::test]
+async fn import_in_personas_reads_a_text_file_as_a_persona(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_files, paths) = files_to_import(&[(" Dana .txt", "A dancer.\nOf note.")]);
+    click(&mut visual, leak(rail_selector(Kind::Persona)));
+
+    import_through_the_dialog(&mut visual, &paths);
+    let rows = import_rows(&view, &mut visual);
+
+    assert_eq!(
+        row_summaries(&rows),
+        [(
+            Some(ImportKind::Persona),
+            "Dana",
+            "A dancer.",
+            &RowState::Ready
+        )]
+    );
+}
+
+#[gpui::test]
+async fn the_kind_select_reads_a_file_as_the_kind_chosen(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("Dana.txt", "A dancer.\nOf note.")]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    assert_eq!(import_rows(&view, &mut visual)[0].kind, None);
+
+    pick(
+        &mut visual,
+        leak(kind_select_selector(0)),
+        kind_option_selector(0, ImportKind::SystemPrompt),
+    );
+    let rows = import_rows(&view, &mut visual);
+
+    assert_eq!(
+        row_summaries(&rows),
+        [(
+            Some(ImportKind::SystemPrompt),
+            "Dana",
+            "A dancer.",
+            &RowState::Ready
+        )]
+    );
+    pick(
+        &mut visual,
+        leak(kind_select_selector(0)),
+        kind_option_selector(0, ImportKind::Persona),
+    );
+    assert_eq!(
+        import_rows(&view, &mut visual)[0].kind,
+        Some(ImportKind::Persona)
+    );
+}
+
+const DROPPED_ADA: &str = r#"{"name": "Ada Lovelace", "description": "Another Ada."}"#;
+const DROPPED_LOWERCASE_ADA: &str = r#"{"name": "ada lovelace", "description": "Yet another."}"#;
+
+fn stored_character_names() -> Vec<String> {
+    let mut names: Vec<String> = stored_database()
+        .list_characters()
+        .expect("the characters are listed")
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect();
+    names.sort();
+    names
+}
+
+/// Clicks "Import N" and waits for the commit to end.
+fn commit_import(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    click(visual, IMPORT_COMMIT_SELECTOR);
+    wait_until(visual, |visual| {
+        view.read_with(visual, |view, _| view.data_operations().running().is_none())
+    });
+}
+
+fn import_status(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    import_view(view, visual)
+        .expect("the Import view is open")
+        .read_with(visual, |import, _| import.status())
+}
+
+fn ready_count(view: &Entity<AppView>, visual: &VisualTestContext) -> usize {
+    import_view(view, visual)
+        .expect("the Import view is open")
+        .read_with(visual, |import, _| import.ready_count())
+}
+
+#[gpui::test]
+async fn rename_is_the_default_for_taken_names_and_skip_leaves_an_item_out(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[
+        ("ada.json", DROPPED_ADA),
+        ("ada-again.json", DROPPED_LOWERCASE_ADA),
+        ("grace.json", DROPPED_CARD),
+    ]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+
+    let rows = import_rows(&view, &mut visual);
+    let shown: Vec<(&str, Option<CollisionChoice>)> = rows
+        .iter()
+        .map(|row| (row.name.as_str(), row.collision))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("Ada Lovelace (2)", Some(CollisionChoice::Rename)),
+            ("ada lovelace (3)", Some(CollisionChoice::Rename)),
+            ("Grace Hopper", None),
+        ]
+    );
+    assert_eq!(ready_count(&view, &visual), 3);
+
+    pick(
+        &mut visual,
+        leak(collision_select_selector(1, 0)),
+        collision_option_selector(1, 0, CollisionChoice::Skip),
+    );
+    let rows = import_rows(&view, &mut visual);
+    assert_eq!(
+        (rows[1].name.as_str(), rows[1].collision, &rows[1].state),
+        (
+            "ada lovelace",
+            Some(CollisionChoice::Skip),
+            &RowState::Skipped
+        )
+    );
+    assert_eq!(ready_count(&view, &visual), 2);
+
+    commit_import(&view, &mut visual);
+
+    let states: Vec<RowState> = import_rows(&view, &mut visual)
+        .into_iter()
+        .map(|row| row.state)
+        .collect();
+    assert_eq!(
+        states,
+        [RowState::Imported, RowState::Skipped, RowState::Imported]
+    );
+    assert_eq!(
+        stored_character_names(),
+        [
+            "Ada Lovelace",
+            "Ada Lovelace (2)",
+            "Bob Builder",
+            "Grace Hopper"
+        ]
+    );
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 2 of 2")
+    );
+    assert!(
+        !feedback
+            .borrow()
+            .iter()
+            .any(|text| matches!(text, FeedbackText::Toast(text) if text.starts_with("Imported"))),
+        "no toast while the Library shows the result"
+    );
+}
+
+#[gpui::test]
+async fn a_row_that_fails_to_store_shows_why_and_the_others_are_stored(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    // A name that only shares the stored Ada's slug is not a taken name, but its key is.
+    let (_files, paths) = files_to_import(&[
+        (
+            "dashed.json",
+            r#"{"name": "Ada-Lovelace", "description": "d"}"#,
+        ),
+        ("grace.json", DROPPED_CARD),
+    ]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    assert_eq!(ready_count(&view, &visual), 2);
+
+    commit_import(&view, &mut visual);
+
+    let rows = import_rows(&view, &mut visual);
+    let RowState::Failed(reason) = &rows[0].state else {
+        panic!("the first row fails: {:?}", rows[0]);
+    };
+    assert!(reason.contains("Ada-Lovelace"), "{reason}");
+    assert_eq!(rows[1].state, RowState::Imported);
+    assert_eq!(
+        stored_character_names(),
+        ["Ada Lovelace", "Bob Builder", "Grace Hopper"]
+    );
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 1 of 2")
+    );
+}
+
+#[gpui::test]
+async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the_result(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[
+        (
+            "dashed.json",
+            r#"{"name": "Ada-Lovelace", "description": "d"}"#,
+        ),
+        ("grace.json", DROPPED_CARD),
+    ]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    assert_eq!(ready_count(&view, &visual), 2);
+    // Another connection holds the write lock, so the commit waits on its first row.
+    let holder = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens");
+    holder
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the write lock is taken");
+
+    click(&mut visual, IMPORT_COMMIT_SELECTOR);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        Some(DataOperation::ImportCommit)
+    );
+    keys(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+    holder
+        .execute_batch("ROLLBACK")
+        .expect("the lock is released");
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    assert_toast_text(&feedback, "Imported 1 of 2");
+    assert_eq!(
+        stored_character_names(),
+        ["Ada Lovelace", "Bob Builder", "Grace Hopper"]
+    );
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    let states: Vec<RowState> = import_rows(&view, &mut visual)
+        .into_iter()
+        .map(|row| row.state)
+        .collect();
+    assert!(
+        matches!(states.as_slice(), [RowState::Failed(_), RowState::Imported]),
+        "{states:?}"
+    );
+    assert!(rendered(&mut visual, IMPORT_VIEW_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn an_import_is_chosen_and_committed_by_keyboard_alone(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_files, paths) =
+        files_to_import(&[("ada.json", DROPPED_ADA), ("grace.json", DROPPED_CARD)]);
+
+    // From the filter: Import….
+    keys(&mut visual, "tab");
+    activate_focused(&mut visual);
+    assert!(visual.did_prompt_for_paths(), "the file dialog opens");
+    visual.simulate_path_prompt_response(|_| Some(paths.clone()));
+    settle_stored_work(&mut visual);
+    assert_eq!(import_rows(&view, &mut visual)[0].name, "Ada Lovelace (2)");
+
+    // The first file's kind, then its collision choice.
+    keys(&mut visual, "tab tab");
+    keys(&mut visual, "enter down enter");
+    let rows = import_rows(&view, &mut visual);
+    assert_eq!(rows[0].collision, Some(CollisionChoice::Skip));
+    // The second file's kind, then "Import 1".
+    keys(&mut visual, "tab tab");
+    activate_focused(&mut visual);
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.data_operations().running().is_none())
+            && import_status(&view, visual).as_deref() == Some("Imported 1 of 1")
+    });
+
+    assert_eq!(
+        stored_character_names(),
+        ["Ada Lovelace", "Bob Builder", "Grace Hopper"]
+    );
 }

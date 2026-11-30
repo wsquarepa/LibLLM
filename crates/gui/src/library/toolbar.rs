@@ -1,13 +1,15 @@
-//! The bar over the cards or rows, with the filter and New, and what a kind that holds nothing
-//! shows in their place.
+//! The bar over the cards or rows, with the filter, Import… and New, and what a kind that holds
+//! nothing shows in their place.
 
 use gpui::{Context, Div, Pixels, div, prelude::*, px};
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::detail::marked;
-use super::{EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, Kind, Library, NEW_SELECTOR};
+use super::{
+    EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, IMPORT_SELECTOR, Kind, Library, LibraryEvent, NEW_SELECTOR,
+};
 use crate::dialog_controls::{labelled_button, search_field};
 
 const GAP: Pixels = px(8.);
@@ -28,6 +30,19 @@ impl Library {
         }
     }
 
+    /// Import…, for a kind that has it, which asks for files and imports them as that kind.
+    fn import_button(&self, cx: &Context<Self>) -> Option<Div> {
+        let kind = self.kind.import_kind()?;
+        Some(marked(
+            IMPORT_SELECTOR,
+            labelled_button(IMPORT_SELECTOR, Some(IconName::Download), "Import…", None)
+                .disabled(self.data_operations.running().is_some())
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(LibraryEvent::ChooseImportFiles(kind));
+                })),
+        ))
+    }
+
     pub(super) fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         h_flex()
             .flex_shrink_0()
@@ -37,6 +52,7 @@ impl Library {
                 self.filter_label(),
                 cx,
             )))
+            .children(self.import_button(cx))
             .children(self.new_button(NEW_SELECTOR, cx))
     }
 

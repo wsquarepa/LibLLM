@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 
 use adamantine_app::characters::character_picture;
 use adamantine_app::import::{
-    ImportError, ImportItem, ImportKind, ItemResult, find_by_name, import_without_overwrite,
-    insert, list_names, read_file, replace,
+    BatchEntry, CollisionChoice, ImportError, ImportItem, ImportKind, ItemResult, Resolution,
+    StoredNames, find_by_name, import_without_overwrite, insert, list_names, read_file, replace,
+    resolve,
 };
 use adamantine_app::sessions_store::{create_session_with, open_session};
 use adamantine_core::preset::ContextPreset;
@@ -459,4 +460,123 @@ fn import_without_overwrite_fails_the_file_when_it_does_not_read() {
     let error = import_without_overwrite(&db, &dir.path().join("missing.json"), None).unwrap_err();
 
     assert!(matches!(error, ImportError::NotFound { .. }), "{error:?}");
+}
+
+fn entry(kind: ImportKind, name: &str, choice: CollisionChoice) -> BatchEntry<'_> {
+    BatchEntry { kind, name, choice }
+}
+
+fn stored(name: &str) -> Resolution {
+    Resolution::Store {
+        name: name.to_owned(),
+        collision: false,
+    }
+}
+
+fn renamed(name: &str) -> Resolution {
+    Resolution::Store {
+        name: name.to_owned(),
+        collision: true,
+    }
+}
+
+#[test]
+fn rename_suffixes_a_name_taken_by_a_stored_item_until_it_is_free() {
+    let (dir, db) = database();
+    for (file, name) in [("a.json", "Ada"), ("b.json", "ada (2)")] {
+        let card = format!(r#"{{"name": "{name}", "description": "d"}}"#);
+        insert(&db, &only_item(&write(&dir, file, card.as_bytes()), None)).unwrap();
+    }
+    let names = StoredNames::read(&db).unwrap();
+
+    let resolutions = resolve(
+        &[
+            entry(ImportKind::CharacterCard, "ADA", CollisionChoice::Rename),
+            entry(ImportKind::CharacterCard, "Bob", CollisionChoice::Rename),
+            entry(ImportKind::Persona, "Ada", CollisionChoice::Rename),
+        ],
+        &names,
+    );
+
+    assert_eq!(
+        resolutions,
+        [renamed("ADA (3)"), stored("Bob"), stored("Ada")]
+    );
+}
+
+#[test]
+fn an_earlier_row_of_the_batch_takes_its_name_from_the_rows_after_it() {
+    let (_dir, db) = database();
+    let names = StoredNames::read(&db).unwrap();
+
+    let resolutions = resolve(
+        &[
+            entry(ImportKind::Persona, "Dana", CollisionChoice::Rename),
+            entry(ImportKind::Persona, "dana", CollisionChoice::Rename),
+            entry(ImportKind::Persona, "DANA", CollisionChoice::Rename),
+            entry(ImportKind::Persona, "Dana (2)", CollisionChoice::Rename),
+        ],
+        &names,
+    );
+
+    assert_eq!(
+        resolutions,
+        [
+            stored("Dana"),
+            renamed("dana (2)"),
+            renamed("DANA (3)"),
+            renamed("Dana (2) (2)"),
+        ]
+    );
+}
+
+#[test]
+fn a_skipped_collision_is_left_out_and_frees_nothing_for_the_rows_after_it() {
+    let (dir, db) = database();
+    insert(
+        &db,
+        &only_item(
+            &write(&dir, "Dana.txt", b"stored"),
+            Some(ImportKind::Persona),
+        ),
+    )
+    .unwrap();
+    let names = StoredNames::read(&db).unwrap();
+
+    let resolutions = resolve(
+        &[
+            entry(ImportKind::Persona, "Dana", CollisionChoice::Skip),
+            entry(ImportKind::Persona, "Eve", CollisionChoice::Skip),
+            entry(ImportKind::Persona, "eve", CollisionChoice::Skip),
+            entry(ImportKind::Persona, "EVE", CollisionChoice::Rename),
+        ],
+        &names,
+    );
+
+    assert_eq!(
+        resolutions,
+        [
+            Resolution::Skip,
+            stored("Eve"),
+            Resolution::Skip,
+            renamed("EVE (2)"),
+        ]
+    );
+}
+
+#[test]
+fn a_renamed_item_is_stored_under_its_new_name() {
+    let (dir, db) = database();
+    let path = write(&dir, "ada.json", br#"{"name": "Ada", "description": "d"}"#);
+    insert(&db, &only_item(&path, None)).unwrap();
+    let mut item = only_item(&path, None);
+
+    item.set_name("Ada (2)".to_owned());
+    let renamed = insert(&db, &item).unwrap();
+
+    assert_eq!(item.name(), "Ada (2)");
+    assert_eq!(renamed.name(), "Ada (2)");
+    let mut names = list_names(&db, ImportKind::CharacterCard).unwrap();
+    names.sort();
+    assert_eq!(names, ["Ada", "Ada (2)"]);
 }

@@ -152,15 +152,11 @@ impl AppView {
         if self.library.is_some() {
             return;
         }
-        let Some((path, key)) = self.database_location() else {
+        if self.database_location().is_none() {
             return;
-        };
-        let listing = tokio_bridge::spawn_blocking(cx, move || {
-            let db = Database::open_for_reading(&path, key.as_ref())?;
-            characters::list_library(&db)
-        });
-
-        let library = cx.new(|cx| Library::new(window, cx));
+        }
+        let operations = self.data_operations.clone();
+        let library = cx.new(|cx| Library::new(operations, window, cx));
         self._library_subscription = Some(cx.subscribe_in(
             &library,
             window,
@@ -180,6 +176,12 @@ impl AppView {
                 // Only the Settings button of a toast can ask while the Library is open.
                 LibraryEvent::OpenSettings(section) => {
                     view.open_settings(*section, ReturnFocus::Gear, window, cx);
+                }
+                LibraryEvent::ImportFiles(paths) => {
+                    view.import_files(paths.clone(), None, false, window, cx);
+                }
+                LibraryEvent::ChooseImportFiles(kind) => {
+                    view.choose_import_files(*kind, window, cx);
                 }
             },
         ));
@@ -216,8 +218,20 @@ impl AppView {
         });
         window.focus(&library.read(cx).filter_focus(cx), cx);
         self.show_library_presets(&library, edit, window, cx);
-        let loading = library.downgrade();
+        self.reload_library_entries(&library, cx);
         self.library = Some(library);
+    }
+
+    /// Reads the characters and personas the Library lists, off the foreground thread.
+    pub(super) fn reload_library_entries(&self, library: &Entity<Library>, cx: &mut Context<Self>) {
+        let Some((path, key)) = self.database_location() else {
+            return;
+        };
+        let listing = tokio_bridge::spawn_blocking(cx, move || {
+            let db = Database::open_for_reading(&path, key.as_ref())?;
+            characters::list_library(&db)
+        });
+        let loading = library.downgrade();
         cx.spawn(async move |_, cx| {
             let entries = match listing.await {
                 Ok(listed) => listed.map_err(|error| error.to_string()),

@@ -1027,18 +1027,6 @@ mod tests {
         adamantine_core::crypto::write_atomic(&base_path, &base_blob).unwrap();
         adamantine_core::crypto::write_atomic(&diff_path, &diff_blob).unwrap();
 
-        // Set the base file's mtime earlier than the diff so that rebuild_index processes
-        // the base before the diff (it sorts by mtime).
-        let base_mtime = std::time::SystemTime::now()
-            .checked_sub(std::time::Duration::from_secs(60))
-            .unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&base_path)
-            .unwrap()
-            .set_modified(base_mtime)
-            .unwrap();
-
         let (rebuilt, warnings) =
             rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();
 
@@ -1164,16 +1152,6 @@ mod tests {
         let diff_blob = crate::crypto::encrypt_payload(&patch_compressed, &kek).unwrap();
         adamantine_core::crypto::write_atomic(&base_path, &base_blob).unwrap();
         adamantine_core::crypto::write_atomic(&diff_path, &diff_blob).unwrap();
-
-        let base_mtime = std::time::SystemTime::now()
-            .checked_sub(std::time::Duration::from_secs(60))
-            .unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&base_path)
-            .unwrap()
-            .set_modified(base_mtime)
-            .unwrap();
 
         let (rebuilt, warnings) =
             rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();

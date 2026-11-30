@@ -17,9 +17,10 @@ use super::{
     new_chat_card_selector,
 };
 use crate::library::{
-    CardGrid, CardGridHost, CardKind, DetailText, NO_DESCRIPTION, PictureRequest, markdown,
+    CardGrid, CardGridHost, CardKind, DetailText, NO_DESCRIPTION, PictureRequest,
     matching_positions, render_card_grid, written,
 };
+use crate::markdown::read_only_markdown;
 
 const DETAIL_WIDTH: Pixels = px(260.);
 const GROUPS_UNAVAILABLE: &str = "Group chats are not available yet";
@@ -203,7 +204,9 @@ impl NewChatWizard {
             }))
             .child(heading("About"))
             .map(|panel| match &text.about {
-                Some(about) => panel.child(div().w_full().child(markdown(about, window, cx))),
+                Some(about) => {
+                    panel.child(div().w_full().child(read_only_markdown(about, window, cx)))
+                }
                 None => panel.child(NO_DESCRIPTION),
             })
             .when_some(text.first_message.as_ref(), |panel, message| {
@@ -211,7 +214,7 @@ impl NewChatWizard {
                     div()
                         .debug_selector(|| WIZARD_FIRST_MESSAGE_SELECTOR.to_owned())
                         .w_full()
-                        .child(markdown(message, window, cx)),
+                        .child(read_only_markdown(message, window, cx)),
                 )
             })
             .overflow_y_scrollbar()

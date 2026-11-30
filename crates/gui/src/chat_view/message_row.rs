@@ -9,7 +9,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::collapsible::Collapsible;
 use gpui_component::input::Textarea;
-use gpui_component::text::{TextView, TextViewState};
+use gpui_component::text::TextViewState;
 use gpui_component::{
     ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -21,7 +21,7 @@ use super::{
     raw_selector, reasoning_body_selector, reasoning_toggle_selector, thought_label,
     timestamp_selector,
 };
-use crate::links::open_link;
+use crate::markdown::read_only_markdown;
 use crate::portrait::portrait;
 use crate::theme;
 
@@ -179,17 +179,7 @@ impl ChatView {
                     .into_any_element(),
                 None => div()
                     .debug_selector(|| body_selector(index))
-                    .child(
-                        TextView::new(body_state)
-                            .map(|text| {
-                                theme::focus_ring(
-                                    text,
-                                    body_state.read(cx).focus_handle().is_focused(window),
-                                    cx,
-                                )
-                            })
-                            .on_link_click(open_link),
-                    )
+                    .child(read_only_markdown(body_state, window, cx))
                     .into_any_element(),
             },
         };
@@ -280,17 +270,7 @@ impl ChatView {
             .child(
                 div()
                     .debug_selector(|| DRAFT_BODY_SELECTOR.to_owned())
-                    .child(
-                        TextView::new(&self.draft_body)
-                            .map(|text| {
-                                theme::focus_ring(
-                                    text,
-                                    self.draft_body.read(cx).focus_handle().is_focused(window),
-                                    cx,
-                                )
-                            })
-                            .on_link_click(open_link),
-                    ),
+                    .child(read_only_markdown(&self.draft_body, window, cx)),
             )
             .child(self.action_row(index, window, cx));
         self.with_message_keys(row, index, window, cx)

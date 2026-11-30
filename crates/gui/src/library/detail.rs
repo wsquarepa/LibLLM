@@ -6,16 +6,15 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::text::{TextView, TextViewState};
+use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, v_flex};
 
 use super::{
     BACK_SELECTOR, CHANGE_PICTURE_SELECTOR, DETAIL_SELECTOR, FIRST_MESSAGE_SELECTOR, Library,
     PICTURE_ERROR_SELECTOR, chat_count_label,
 };
-use crate::links::open_link;
+use crate::markdown::read_only_markdown;
 use crate::portrait::portrait;
-use crate::theme;
 
 const PORTRAIT_WIDTH: Pixels = px(128.);
 pub(crate) const NO_DESCRIPTION: &str = "No description";
@@ -44,17 +43,6 @@ impl DetailText {
 
 pub(crate) fn written(text: Option<&str>) -> Option<&str> {
     text.filter(|text| !text.trim().is_empty())
-}
-
-/// Markdown from an imported card, so its links are opened only as the chat opens them.
-pub(crate) fn markdown<V>(
-    state: &Entity<TextViewState>,
-    window: &Window,
-    cx: &Context<V>,
-) -> TextView {
-    TextView::new(state)
-        .map(|text| theme::focus_ring(text, state.read(cx).focus_handle().is_focused(window), cx))
-        .on_link_click(open_link)
 }
 
 impl Library {
@@ -136,9 +124,8 @@ impl Library {
                         )
                         .child(heading("About"))
                         .map(|detail| match &self.detail_text.about {
-                            Some(about) => {
-                                detail.child(div().w_full().child(markdown(about, window, cx)))
-                            }
+                            Some(about) => detail
+                                .child(div().w_full().child(read_only_markdown(about, window, cx))),
                             None => detail.child(NO_DESCRIPTION),
                         })
                         .when_some(
@@ -148,7 +135,7 @@ impl Library {
                                     div()
                                         .debug_selector(|| FIRST_MESSAGE_SELECTOR.to_owned())
                                         .w_full()
-                                        .child(markdown(message, window, cx)),
+                                        .child(read_only_markdown(message, window, cx)),
                                 )
                             },
                         ),

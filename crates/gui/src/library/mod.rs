@@ -26,7 +26,7 @@ use gpui_component::{
 };
 use uuid::Uuid;
 
-pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, markdown, written};
+pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, written};
 use self::editing::OpenEditor;
 pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
 pub(crate) use self::editing::{EditorStart, Leave};

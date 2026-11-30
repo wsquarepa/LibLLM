@@ -31,7 +31,7 @@ use adamantine_core::commands::COMMANDS;
 use adamantine_core::config::{Auth, AuthKind, ComposerConfig, Config, MessagesConfig, ThemeMode};
 use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID,
-    builtin_instruct_presets,
+    OFF_REASONING_PRESET_ID, builtin_instruct_presets,
 };
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
@@ -7219,6 +7219,44 @@ async fn without_a_reasoning_preset_the_thinking_markers_stay_in_the_reply(
     assert_eq!(
         rendered(&mut visual, leak(reasoning_toggle_selector(1))),
         None
+    );
+}
+
+#[gpui::test]
+async fn reasoning_off_renders_thinking_tags_literally(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        reasoning_preset: Some(OFF_REASONING_PRESET_ID.to_string()),
+        ..Config::default()
+    };
+    let (view, visual, _) = open_chat_showing(
+        cx,
+        &server,
+        config,
+        &[
+            (Role::Assistant, "<think>a</think>b"),
+            (
+                Role::Assistant,
+                r#"first<br>second <sample data="**x** &amp;">*emphasis*</sample>"#,
+            ),
+        ],
+    );
+    visual.run_until_parked();
+
+    assert_eq!(
+        rendered_text(&view, &visual, 0)
+            .as_deref()
+            .map(str::trim_end),
+        Some("<think>a</think>b")
+    );
+    assert_eq!(
+        rendered_text(&view, &visual, 1)
+            .as_deref()
+            .map(str::trim_end),
+        Some("first\nsecond <sample data=\"**x** &amp;\">emphasis</sample>")
     );
 }
 

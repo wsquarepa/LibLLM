@@ -3,8 +3,8 @@ use adamantine_app::settings::{self, SettingChange};
 use adamantine_core::config::{Config, ThemeMode};
 use adamantine_protocol::client::ApiClient;
 use gpui::{AppContext as _, Context, Entity, Window, prelude::*, px};
-use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
+use gpui_component::{ActiveTheme as _, WindowExt as _};
 
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::{AppView, Screen};
@@ -233,13 +233,14 @@ impl AppView {
         ));
         let content = modal.clone();
         let this = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let content = content.clone();
             let changing = content.clone();
             let closed = this.clone();
             dialog
                 .w(DIALOG_WIDTH)
                 .p(px(0.))
+                .bg(cx.theme().popover)
                 .centered()
                 .entrance(DialogEntrance::None)
                 .overlay_closable(false)

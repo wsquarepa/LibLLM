@@ -2,10 +2,15 @@
 
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, Subscription, Window, div,
+    ParentElement as _, Pixels, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::searchable_list::SearchableListItem;
 use gpui_component::select::{SelectEvent, SelectState};
+
+/// With the padding the toolkit puts around an option's content, this makes the option's row
+/// 31 px high with its label 8 px in, as the design draws it.
+const OPTION_CONTENT_HEIGHT: Pixels = px(24.);
+const OPTION_CONTENT_INSET: Pixels = px(1.);
 
 /// One option of a select. Its row in the open list carries `selector` so headless tests can
 /// pick it.
@@ -44,7 +49,12 @@ impl<V: Clone + PartialEq + 'static> SearchableListItem for Choice<V> {
     fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let selector = self.selector.to_string();
         div()
+            .flex()
+            .items_center()
             .w_full()
+            .h(OPTION_CONTENT_HEIGHT)
+            .px(OPTION_CONTENT_INSET)
+            .text_base()
             .debug_selector(move || selector)
             .child(self.title.clone())
     }

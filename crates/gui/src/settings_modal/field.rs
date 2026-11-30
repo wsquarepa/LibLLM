@@ -68,6 +68,19 @@ impl Field {
         }
     }
 
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            Field::ApiUrl => "Where to reach your llama.cpp server",
+            Field::BasicUsername => "The name to sign in with",
+            Field::BasicPassword => "The password for that name",
+            Field::BearerToken => "The token sent with each request",
+            Field::HeaderName => "The header added to each request",
+            Field::HeaderValue => "What that header contains",
+            Field::QueryName => "The parameter added to each address",
+            Field::QueryValue => "What that parameter contains",
+        }
+    }
+
     fn is_secret(self) -> bool {
         matches!(
             self,

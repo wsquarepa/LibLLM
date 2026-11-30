@@ -5,6 +5,9 @@ use adamantine_core::config::AuthKind;
 
 use super::field::Field;
 
+pub(super) const SHIFT_ENTER_SENDS_DESCRIPTION: &str =
+    "Shift+Enter sends, and Enter inserts a new line";
+
 /// A section of Settings, listed in the rail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -82,6 +85,44 @@ impl Row {
             Row::RememberedDevice => "Remembered device",
             Row::Version => "Version",
             Row::UpdateChannel => "Update channel",
+        }
+    }
+
+    /// The heading of the group this row belongs to. The rows of a group are next to each other
+    /// in their section.
+    pub(super) fn heading(self) -> &'static str {
+        match self {
+            Row::SendWithEnter | Row::ShowThinking | Row::Theme => "Chat",
+            Row::ApiUrl => "Server",
+            Row::Authentication | Row::AuthField(_) => "Authentication",
+            Row::TlsSkipVerify | Row::TestConnection => "Verification",
+            Row::DefaultPreset(_) => "Default presets",
+            Row::Passkey | Row::RememberedDevice => "Encryption",
+            Row::Version | Row::UpdateChannel => "This build",
+        }
+    }
+
+    /// The line under the title that says what the setting does. "Send with Enter" has a second
+    /// wording, [`SHIFT_ENTER_SENDS_DESCRIPTION`], while it is off.
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            Row::SendWithEnter => "Shift+Enter inserts a new line",
+            Row::ShowThinking => r#"Expand "Thought for Ns" blocks when they arrive"#,
+            Row::Theme => "Follows the OS unless set",
+            Row::ApiUrl => Field::ApiUrl.description(),
+            Row::Authentication => "How requests sign in to the server",
+            Row::AuthField(field) => field.description(),
+            Row::TlsSkipVerify => "Accept certificates that cannot be verified",
+            Row::TestConnection => "Check that the server answers",
+            Row::DefaultPreset(PresetKind::Instruct) => {
+                "The chat template that prompts are written in"
+            }
+            Row::DefaultPreset(PresetKind::Context) => "How each prompt is put together",
+            Row::DefaultPreset(PresetKind::Reasoning) => "How a model's thinking is recognised",
+            Row::Passkey => "Encrypts everything in this data directory",
+            Row::RememberedDevice => "Unlocks here without asking for the passkey",
+            Row::Version => "The release of this app you are running",
+            Row::UpdateChannel => "Which releases update checks look at",
         }
     }
 

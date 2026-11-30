@@ -1,12 +1,7 @@
-//! Building blocks of Settings: a text input that commits on Enter or blur, and a labelled
-//! row that says why a value is read-only.
+//! The text input of Settings, which commits on Enter or blur.
 
-use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, ParentElement, SharedString,
-    Styled, Subscription, Window, div,
-};
+use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
 
 /// A single-line input that reports its text when the user presses Enter or leaves the field.
 ///
@@ -54,35 +49,8 @@ impl CommitInput {
             .update(cx, |state, cx| state.set_value(text.to_owned(), window, cx));
     }
 
-    fn element(&self, read_only: bool) -> Input {
+    /// The input, which cannot be edited while `read_only`.
+    pub(crate) fn element(&self, read_only: bool) -> Input {
         Input::new(&self.state).disabled(read_only)
-    }
-}
-
-/// A label above `input`, and below it the reason the value cannot be edited when `locked_by`
-/// is set. `selector` names the input's box so headless tests can find and click it.
-pub fn field_row(
-    label: &'static str,
-    selector: &'static str,
-    input: &CommitInput,
-    locked_by: Option<SharedString>,
-    cx: &App,
-) -> gpui::Div {
-    let row = v_flex()
-        .gap_1()
-        .child(div().text_sm().font_medium().child(label))
-        .child(
-            div()
-                .debug_selector(|| selector.to_owned())
-                .child(input.element(locked_by.is_some()).aria_label(label)),
-        );
-    match locked_by {
-        Some(reason) => row.child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(reason),
-        ),
-        None => row,
     }
 }

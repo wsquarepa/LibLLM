@@ -97,11 +97,12 @@ use adamantine_gui::screens::{
 };
 use adamantine_gui::settings_modal::{
     AUTH_SELECTOR, BREADCRUMB_SELECTOR, CLOSE_SELECTOR, ConnectionTest, EMPTY_SEARCH_SELECTOR,
-    FORGET_DEVICE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR, Row, SEARCH_SELECTOR,
-    SEND_WITH_ENTER_SELECTOR, SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR, SHOW_THINKING_SELECTOR,
-    SWITCH_AUTH_DIALOG_SELECTOR, Section, SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR,
-    TLS_SELECTOR, auth_mode_selector, preset_option_selector, preset_select_selector,
-    section_selector, settings_row_selector, theme_mode_selector,
+    FORGET_DEVICE_SELECTOR, Field, NAV_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, Row,
+    SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR,
+    SHOW_THINKING_SELECTOR, SWITCH_AUTH_DIALOG_SELECTOR, Section, SettingsModal,
+    TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, auth_mode_selector,
+    preset_option_selector, preset_select_selector, section_selector, settings_row_selector,
+    theme_mode_selector,
 };
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, COLLAPSE_SIDEBAR_SELECTOR, DISMISS_UPDATE_SELECTOR,
@@ -2813,6 +2814,173 @@ async fn the_settings_rail_moves_between_sections_with_the_arrow_keys(cx: &mut T
     keys(&mut visual, "up");
     assert_eq!(breadcrumb(&view, &visual), "Settings / Connection");
     assert!(row_shown(&mut visual, Row::ApiUrl));
+}
+
+#[gpui::test]
+async fn general_describes_show_thinking_and_search_still_filters_settings(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+
+    let title = "settings-title-Show thinking by default";
+    let description = r#"settings-description-Expand "Thought for Ns" blocks when they arrive"#;
+    let row = rendered(&mut visual, "settings-row-show-thinking").expect("thinking row is shown");
+    let title_bounds = rendered(&mut visual, title).expect("thinking title is rendered");
+    let description_bounds =
+        rendered(&mut visual, description).expect("thinking description is rendered");
+    assert!(row.top() <= title_bounds.top());
+    assert!(title_bounds.bottom() <= description_bounds.top());
+    assert!(description_bounds.bottom() <= row.bottom());
+
+    type_text(&mut visual, "thinking");
+    assert!(rendered(&mut visual, description).is_some());
+    assert!(!row_shown(&mut visual, Row::SendWithEnter));
+    assert!(!row_shown(&mut visual, Row::Theme));
+}
+
+#[gpui::test]
+async fn settings_is_laid_out_as_its_design_frame(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    let mut shown = |selector: &'static str| {
+        rendered(&mut visual, selector).unwrap_or_else(|| panic!("{selector} is not rendered"))
+    };
+
+    let dialog = shown("dialog-0");
+    assert_eq!(dialog.size, size(px(820.), px(540.)));
+
+    let nav = shown(NAV_SELECTOR);
+    assert_eq!(nav.size, size(px(210.), px(538.)));
+    assert_eq!(nav.left(), dialog.left() + px(1.));
+
+    let search = shown(SEARCH_SELECTOR);
+    assert_eq!(search.size, size(px(185.), px(32.)));
+    assert_eq!(search.origin, nav.origin + point(px(12.), px(12.)));
+
+    let general = shown(section_selector(Section::General));
+    let connection = shown(section_selector(Section::Connection));
+    assert_eq!(general.size, size(px(185.), px(33.)));
+    assert_eq!(general.left(), search.left());
+    assert_eq!(general.top(), search.bottom() + px(12.));
+    assert_eq!(connection.top(), general.bottom() + px(2.));
+
+    let close = shown(CLOSE_SELECTOR);
+    assert_eq!(close.size, size(px(32.), px(32.)));
+    assert_eq!(close.top(), nav.top() + px(12.));
+    assert_eq!(close.right(), dialog.right() - px(1.) - px(20.));
+    assert_eq!(shown(BREADCRUMB_SELECTOR).left(), nav.right() + px(20.));
+
+    let heading = shown("settings-heading-Chat");
+    assert_eq!(heading.top(), nav.top() + px(56.) + px(8.));
+
+    let enter = shown("settings-row-send-with-enter");
+    let thinking = shown("settings-row-show-thinking");
+    assert_eq!(enter.size, size(px(568.), px(60.)));
+    assert_eq!(enter.left(), nav.right() + px(20.));
+    assert_eq!(enter.top(), heading.bottom() + px(4.));
+    assert_eq!(thinking.top(), enter.bottom() + px(4.));
+
+    assert_eq!(shown(SEND_WITH_ENTER_SELECTOR).right(), enter.right());
+    let theme = shown(THEME_SELECTOR);
+    assert_eq!(theme.size, size(px(140.), px(32.)));
+    assert_eq!(theme.right(), enter.right());
+}
+
+#[gpui::test]
+async fn every_settings_row_without_a_note_fits_the_frames_row_height(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+
+    for (section, _, rows) in SECTION_ROWS {
+        click(&mut visual, section_selector(section));
+        // A plaintext directory has no passkey to change, so that row also says why.
+        for &row in rows.iter().filter(|&&row| row != Row::Passkey) {
+            let bounds =
+                rendered(&mut visual, leak(settings_row_selector(row))).expect("row is shown");
+            assert_eq!(bounds.size.height, px(60.), "{row:?}");
+        }
+    }
+}
+
+#[gpui::test]
+async fn the_theme_select_lists_the_modes_in_the_frames_order_and_row_height(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+
+    click(&mut visual, THEME_SELECTOR);
+
+    let [light, dark, system] = [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System]
+        .map(|mode| rendered(&mut visual, theme_mode_selector(mode)).expect("the mode is listed"));
+    assert_eq!(dark.top() - light.top(), px(31.));
+    assert_eq!(system.top() - dark.top(), px(31.));
+}
+
+#[gpui::test]
+async fn the_send_with_enter_description_says_what_the_keys_do_now(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    let on = "settings-description-Shift+Enter inserts a new line";
+    let off = "settings-description-Shift+Enter sends, and Enter inserts a new line";
+    assert!(rendered(&mut visual, on).is_some());
+    assert!(rendered(&mut visual, off).is_none());
+
+    click(&mut visual, SEND_WITH_ENTER_SELECTOR);
+
+    assert!(rendered(&mut visual, off).is_some());
+    assert!(rendered(&mut visual, on).is_none());
+}
+
+const SECTION_HEADINGS: [(Section, &[&str]); 5] = [
+    (Section::General, &["settings-heading-Chat"]),
+    (
+        Section::Connection,
+        &[
+            "settings-heading-Server",
+            "settings-heading-Authentication",
+            "settings-heading-Verification",
+        ],
+    ),
+    (Section::Generation, &["settings-heading-Default presets"]),
+    (Section::DataSecurity, &["settings-heading-Encryption"]),
+    (Section::About, &["settings-heading-This build"]),
+];
+
+#[gpui::test]
+async fn each_settings_section_groups_its_rows_under_headings(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+
+    for (section, headings) in SECTION_HEADINGS {
+        click(&mut visual, section_selector(section));
+        for (_, others) in SECTION_HEADINGS {
+            for heading in others {
+                assert_eq!(
+                    rendered(&mut visual, heading).is_some(),
+                    headings.contains(heading),
+                    "{heading} in {section:?}"
+                );
+            }
+        }
+    }
+
+    click(&mut visual, section_selector(Section::General));
+    let heading = rendered(&mut visual, "settings-heading-Chat").expect("heading is rendered");
+    let first = rendered(&mut visual, "settings-row-send-with-enter").expect("row is shown");
+    assert!(heading.bottom() <= first.top());
+
+    keys(&mut visual, filter_shortcut());
+    type_text(&mut visual, "tls");
+    assert!(rendered(&mut visual, "settings-heading-Verification").is_some());
+    assert!(rendered(&mut visual, "settings-heading-Server").is_none());
 }
 
 #[gpui::test]

@@ -20,14 +20,15 @@ use adamantine_app::probes::ConnectionReport;
 use adamantine_app::settings::{EffectiveSettings, SettingChange};
 use adamantine_core::config::{AuthKind, ComposerConfig, Config, MessagesConfig, ThemeMode};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Role, ScrollHandle,
-    SharedString, Subscription, Window, actions, div, prelude::*, px,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, Pixels,
+    Role, ScrollHandle, SharedString, Styled, StyledText, Subscription, Window, actions, div,
+    prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _,
-    h_flex, v_flex, window_paddings,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
+    WindowExt as _, h_flex, v_flex, window_paddings,
 };
 use uuid::Uuid;
 
@@ -36,17 +37,19 @@ pub use self::catalog::{Row, Section};
 use self::choices::{Choice, ChoiceSelect, choice_select, show_choice};
 use self::field::Inputs;
 pub use self::field::{Field, FieldView};
+use self::rows::{CONTROL_HEIGHT, TEXT_LINE_HEIGHT};
 use crate::keyboard::{
     CursorDirection, NextItem, PreviousItem, SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT,
     SETTINGS_RAIL_CONTEXT, cursor_index,
 };
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
-use crate::theme;
+use crate::theme::{self, type_scale::SECONDARY_SIZE};
 
 pub const SETTINGS_SELECTOR: &str = "settings";
 pub const CLOSE_SELECTOR: &str = "settings-close";
 pub const SETTINGS_BACK_SELECTOR: &str = "settings-back";
 pub const SEARCH_SELECTOR: &str = "settings-search";
+pub const NAV_SELECTOR: &str = "settings-nav";
 pub const BREADCRUMB_SELECTOR: &str = "settings-breadcrumb";
 pub const EMPTY_SEARCH_SELECTOR: &str = "settings-no-match";
 pub const SEND_WITH_ENTER_SELECTOR: &str = "settings-send-with-enter";
@@ -61,13 +64,29 @@ pub const OPEN_PASSKEY_DIALOG_SELECTOR: &str = "settings-change-passkey";
 pub const FORGET_DEVICE_SELECTOR: &str = "settings-forget-device";
 
 /// The modal's preferred width; the dialog shrinks it to fit the window.
-pub(crate) const DIALOG_WIDTH: Pixels = px(760.);
-const DIALOG_MAX_HEIGHT: Pixels = px(560.);
+pub(crate) const DIALOG_WIDTH: Pixels = px(820.);
+const DIALOG_MAX_HEIGHT: Pixels = px(540.);
 /// The dialog surface's border, on each side.
 const DIALOG_BORDER: Pixels = px(1.);
-const PADDING: Pixels = px(16.);
-const GAP: Pixels = px(12.);
-const RAIL_WIDTH: Pixels = px(172.);
+const NAV_WIDTH: Pixels = px(210.);
+const NAV_BORDER: Pixels = px(1.);
+const NAV_PADDING: Pixels = px(12.);
+const NAV_GAP: Pixels = px(2.);
+/// With the gap on each side of it, this sets the first section 12 px below the search field.
+const SEARCH_SPACER: Pixels = px(8.);
+const SEARCH_ICON_SIZE: Pixels = px(14.);
+const NAV_ITEM_PADDING_X: Pixels = px(10.);
+const NAV_ITEM_PADDING_Y: Pixels = px(7.);
+const HEADER_HEIGHT: Pixels = px(56.);
+const HEADER_GAP: Pixels = px(8.);
+const BREADCRUMB_SIZE: Pixels = px(16.);
+const CLOSE_SIZE: Pixels = px(32.);
+const CLOSE_ICON_SIZE: Pixels = px(16.);
+const PAGE_PADDING_X: Pixels = px(20.);
+const BODY_PADDING_Y: Pixels = px(8.);
+/// Between a heading and its rows, and between rows.
+const BODY_GAP: Pixels = px(4.);
+const GROUP_GAP: Pixels = px(16.);
 
 const AUTH_KINDS: [AuthKind; 5] = [
     AuthKind::None,
@@ -76,7 +95,7 @@ const AUTH_KINDS: [AuthKind; 5] = [
     AuthKind::Header,
     AuthKind::Query,
 ];
-const THEME_MODES: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+const THEME_MODES: [ThemeMode; 3] = [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System];
 
 actions!(settings_modal, [FocusSearch, LeavePasskeyForm]);
 
@@ -702,9 +721,10 @@ impl SettingsModal {
             .track_focus(&self.rail_focus)
             .role(Role::ListBox)
             .aria_label("Settings sections")
-            .w_full()
             .flex_1()
-            .gap_1()
+            .gap(NAV_GAP)
+            // The reserved focus outline hangs outside the entries so they keep their place.
+            .m(-theme::FOCUS_RING_WIDTH)
             .map(|rail| theme::focus_ring(rail, false, cx))
             .focus(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(|view, _: &PreviousItem, window, cx| {
@@ -720,18 +740,65 @@ impl SettingsModal {
                     .role(Role::ListBoxOption)
                     .aria_label(section.label())
                     .aria_selected(section == self.section)
-                    .px_2()
-                    .py_1()
+                    .px(NAV_ITEM_PADDING_X)
+                    .py(NAV_ITEM_PADDING_Y)
+                    .text_base()
+                    .line_height(TEXT_LINE_HEIGHT)
                     .rounded(cx.theme().radius)
                     .cursor_pointer()
-                    .when(section == self.section, |entry| entry.bg(cx.theme().accent))
-                    .hover(|entry| entry.bg(cx.theme().accent))
+                    .map(|entry| {
+                        let fill = cx.theme().sidebar_accent;
+                        if section == self.section {
+                            entry.font_medium().bg(fill)
+                        } else {
+                            entry.hover(move |entry| entry.bg(fill.opacity(0.5)))
+                        }
+                    })
                     .child(section.label())
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.select_section(section, window, cx);
                         window.focus(&view.rail_focus, cx);
                     }))
             }))
+    }
+
+    /// The grey column on the left: the search field over the rail.
+    fn navigation(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let searching = self.search_focus(cx).is_focused(window);
+        let search = Input::new(&self.search)
+            // The halo is replaced by the ring colour on the field's own border.
+            .focus_bordered(false)
+            .when(searching, |search| search.border_color(cx.theme().ring))
+            .py_0()
+            .text_base()
+            .aria_label("Search settings")
+            .prefix(
+                Icon::new(IconName::Search)
+                    .with_size(SEARCH_ICON_SIZE)
+                    .text_color(cx.theme().muted_foreground),
+            );
+        let corner = cx.theme().radius_lg - DIALOG_BORDER;
+        v_flex()
+            .debug_selector(|| NAV_SELECTOR.to_owned())
+            .w(NAV_WIDTH)
+            .h_full()
+            .flex_shrink_0()
+            .p(NAV_PADDING)
+            .gap(NAV_GAP)
+            .bg(cx.theme().sidebar)
+            .border_r(NAV_BORDER)
+            .border_color(cx.theme().border)
+            // The dialog does not clip its children to its rounded corners.
+            .rounded_tl(corner)
+            .rounded_bl(corner)
+            .child(
+                div()
+                    .debug_selector(|| SEARCH_SELECTOR.to_owned())
+                    .flex_shrink_0()
+                    .child(Styled::h(search, CONTROL_HEIGHT)),
+            )
+            .child(div().h(SEARCH_SPACER).flex_shrink_0())
+            .child(self.rail(cx))
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -748,29 +815,82 @@ impl SettingsModal {
                         .on_click(cx.listener(|view, _, _, cx| view.leave_passkey_form(cx))),
                 )
         });
+        let trail = self.breadcrumb();
+        // What leads to the shown page is muted; the page's own name is not.
+        let name_start = trail.rfind('/').map_or(0, |slash| slash + 1);
+        let highlights = [
+            (
+                0..name_start,
+                HighlightStyle {
+                    color: Some(cx.theme().muted_foreground),
+                    ..Default::default()
+                },
+            ),
+            (
+                name_start..trail.len(),
+                HighlightStyle {
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                },
+            ),
+        ];
         h_flex()
+            .flex_shrink_0()
+            .h(HEADER_HEIGHT)
+            .px(PAGE_PADDING_X)
             .justify_between()
             .child(
-                h_flex().gap_2().children(back).child(
+                h_flex().gap(HEADER_GAP).children(back).child(
                     div()
                         .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
-                        .text_lg()
-                        .font_semibold()
-                        .child(self.breadcrumb()),
+                        .text_size(BREADCRUMB_SIZE)
+                        .child(StyledText::new(trail).with_highlights(highlights)),
                 ),
             )
             .child(
                 div().debug_selector(|| CLOSE_SELECTOR.to_owned()).child(
                     Button::new("settings-close")
-                        .small()
                         .ghost()
-                        .icon(IconName::Close)
+                        .w(CLOSE_SIZE)
+                        .h(CLOSE_SIZE)
+                        .p_0()
+                        // A child rather than `icon`, which resizes the icon to the button.
+                        .child(
+                            Icon::new(IconName::Close)
+                                .with_size(CLOSE_ICON_SIZE)
+                                .text_color(cx.theme().muted_foreground),
+                        )
                         .accessibility_label("Close")
                         .on_click(cx.listener(|_, _, window, cx| {
                             window.dispatch_action(Box::new(gpui_component::dialog::Cancel), cx);
                         })),
                 ),
             )
+    }
+
+    /// Rows that share a heading, under it. `rows` must not be empty.
+    fn group(
+        &self,
+        rows: &[Row],
+        settings: &EffectiveSettings,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let heading = rows[0].heading();
+        let rows = rows
+            .iter()
+            .map(|&row| self.row(row, settings, cx))
+            .collect::<Vec<_>>();
+        v_flex()
+            .gap(BODY_GAP)
+            .child(
+                div()
+                    .debug_selector(move || format!("settings-heading-{heading}"))
+                    .text_base()
+                    .line_height(TEXT_LINE_HEIGHT)
+                    .font_semibold()
+                    .child(heading),
+            )
+            .children(rows)
     }
 
     fn content(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -786,18 +906,21 @@ impl SettingsModal {
             Some(settings) => sections
                 .into_iter()
                 .map(|(section, rows)| {
-                    let heading = searching.then(|| {
+                    let section_label = searching.then(|| {
                         div()
-                            .text_xs()
+                            .text_size(SECONDARY_SIZE)
                             .font_medium()
                             .text_color(cx.theme().muted_foreground)
                             .child(section.label())
                     });
-                    let rows = rows
-                        .into_iter()
-                        .map(|row| self.row(row, &settings, cx))
+                    let groups = rows
+                        .chunk_by(|a, b| a.heading() == b.heading())
+                        .map(|group| self.group(group, &settings, cx))
                         .collect::<Vec<_>>();
-                    v_flex().gap_4().children(heading).children(rows)
+                    v_flex()
+                        .gap(GROUP_GAP)
+                        .children(section_label)
+                        .children(groups)
                 })
                 .collect(),
             None => Vec::new(),
@@ -807,9 +930,10 @@ impl SettingsModal {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            // Room for the focus rings of the controls, which the scroll area would clip.
-            .p_1()
-            .gap_6()
+            // The padding also keeps the controls' focus rings clear of the scroll area's clip.
+            .px(PAGE_PADDING_X)
+            .py(BODY_PADDING_Y)
+            .gap(GROUP_GAP)
             .children(groups)
             .children(empty)
     }
@@ -826,32 +950,30 @@ impl Render for SettingsModal {
             DIALOG_MAX_HEIGHT.min(viewport.height - padding.top - padding.bottom - margins);
 
         let shown_form = self.passkey_form.as_ref().map(|shown| shown.form.clone());
-        let navigation = v_flex()
-            .w(RAIL_WIDTH)
-            .h_full()
-            .flex_shrink_0()
-            .gap(GAP)
-            .child(
-                div()
-                    .debug_selector(|| SEARCH_SELECTOR.to_owned())
-                    .child(Input::new(&self.search).aria_label("Search settings")),
-            )
-            .child(self.rail(cx));
-        let error = self
-            .error
-            .clone()
-            .map(|message| div().text_color(cx.theme().danger).child(message));
+        let navigation = shown_form.is_none().then(|| self.navigation(window, cx));
+        let error = self.error.clone().map(|message| {
+            div()
+                .px(PAGE_PADDING_X)
+                .text_color(cx.theme().danger)
+                .child(message)
+        });
         let page = v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .gap(GAP)
             .child(self.header(cx))
             .children(error)
-            .child(div().flex_1().min_h_0().child(match &shown_form {
-                Some(form) => form.clone().into_any_element(),
-                None => self.content(cx).into_any_element(),
-            }));
+            .child(
+                div().flex_1().min_h_0().child(match &shown_form {
+                    Some(form) => div()
+                        .size_full()
+                        .px(PAGE_PADDING_X)
+                        .py(BODY_PADDING_Y)
+                        .child(form.clone())
+                        .into_any_element(),
+                    None => self.content(cx).into_any_element(),
+                }),
+            );
         let key_context = match &shown_form {
             Some(_) => format!("{SETTINGS_CONTEXT} {SETTINGS_PASSKEY_CONTEXT}"),
             None => SETTINGS_CONTEXT.to_owned(),
@@ -875,9 +997,7 @@ impl Render for SettingsModal {
             .w_full()
             .h(height - DIALOG_BORDER * 2.)
             .items_start()
-            .p(PADDING)
-            .gap(PADDING)
-            .when(shown_form.is_none(), |settings| settings.child(navigation))
+            .children(navigation)
             .child(page)
     }
 }

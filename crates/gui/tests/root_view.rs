@@ -10003,6 +10003,24 @@ async fn a_table_in_the_users_message_keeps_the_width_of_the_column(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn a_long_paragraph_of_the_user_wraps_as_wide_as_a_reply(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let paragraph = "word ".repeat(80);
+    let (_view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, &paragraph), (Role::Assistant, &paragraph)],
+    );
+    let [_, name, _] = header_bounds(&mut visual, 0);
+
+    let mine = body_text_bounds(&mut visual, 0);
+    let reply = body_text_bounds(&mut visual, 1);
+
+    assert_eq!(mine.size, reply.size);
+    assert_near(mine.right() - name.right(), 0., "the text ends the column");
+}
+
+#[gpui::test]
 async fn a_link_in_the_users_message_opens_where_its_block_hangs_at_the_right(
     cx: &mut TestAppContext,
 ) {

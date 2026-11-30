@@ -165,17 +165,28 @@ impl TextPlacement {
     }
 }
 
-/// Sets a message's rendered text, pulled out by the focus outline the markdown reserves around
-/// itself so that the text lines up with the header.
-fn message_text(placement: TextPlacement, markdown: impl IntoElement) -> Div {
-    let text = div()
+/// The part of a message's column that its text has to itself, by `placement`.
+fn text_slot(placement: TextPlacement) -> Div {
+    let slot = div().flex().flex_col();
+    match placement {
+        TextPlacement::Start => slot,
+        TextPlacement::End => slot.self_end().max_w_full(),
+    }
+}
+
+/// The box of a message's rendered text, pulled out by the focus outline the markdown reserves
+/// around itself so that the text lines up with the header. The pull is on its own box inside
+/// the slot: on the slot itself it would not widen a slot that takes the width of its text, and
+/// that text would wrap short of the column.
+fn text_box() -> Div {
+    div()
         .m(-theme::FOCUS_RING_WIDTH)
         .text_size(MESSAGE_BODY_SIZE)
-        .child(markdown);
-    match placement {
-        TextPlacement::Start => text,
-        TextPlacement::End => text.self_end().max_w_full(),
-    }
+}
+
+/// Sets a message's rendered `markdown` in its column. `selector` names the box around it.
+fn message_text(placement: TextPlacement, selector: String, markdown: impl IntoElement) -> Div {
+    text_slot(placement).child(text_box().debug_selector(|| selector).child(markdown))
 }
 
 impl ChatView {
@@ -310,9 +321,9 @@ impl ChatView {
                     .into_any_element(),
                 None => message_text(
                     TextPlacement::of(message),
+                    body_selector(index),
                     read_only_markdown(body_state, window, cx),
                 )
-                .debug_selector(|| body_selector(index))
                 .into_any_element(),
             },
         };
@@ -444,9 +455,9 @@ impl ChatView {
         parts.push(
             message_text(
                 TextPlacement::Start,
+                DRAFT_BODY_SELECTOR.to_owned(),
                 read_only_markdown(&self.draft_body, window, cx),
             )
-            .debug_selector(|| DRAFT_BODY_SELECTOR.to_owned())
             .into_any_element(),
         );
         let row = self.row_frame(
@@ -469,10 +480,10 @@ mod tests {
     /// without the alignment, so the alignment itself is what is checked.
     #[test]
     fn message_text_is_never_moved_from_where_gpui_looks_for_it() {
-        for placement in [TextPlacement::Start, TextPlacement::End] {
-            let mut text = message_text(placement, div());
+        let slots = [TextPlacement::Start, TextPlacement::End].map(text_slot);
 
-            assert_eq!(text.style().text.text_align, None);
+        for mut part in slots.into_iter().chain([text_box()]) {
+            assert_eq!(part.style().text.text_align, None);
         }
     }
 }

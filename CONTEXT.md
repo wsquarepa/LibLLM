@@ -33,47 +33,128 @@ The complete text assembled for one model request from the branch path, system p
 **Group chat**:
 A session in which several characters take turns replying.
 
+**Cast**:
+The characters attached to a group chat, two to eight, in order.
+_Avoid_: members list, roster
+
+**Speaker**:
+The cast member who wrote a reply, recorded on the message rather than in its text.
+
+**Talkativeness**:
+A cast member's share of automatic turns, from 0 (never picked automatically) to 1.
+
+**Speaker mode**:
+How a group chat picks the next speaker: action value, weighted random, round robin, or directed.
+_Avoid_: chat mode, turn-order mode
+
+**Action value**:
+A cast member's time until its next automatic turn; the lowest goes next in action-value mode.
+
+**Turn chain**:
+The run of automatic replies, one speaker at a time, that follows a user message.
+
+**Forced turn**:
+A reply from a named cast member, asked for with `@Name`, that bypasses the speaker mode and starts no turn chain.
+
 ### Prompt shaping
 
 **Character card**:
 An imported character definition (name, description, scenario, greetings) that the model speaks as. Its description is the model-facing definition; its human-facing summary, shown in the app, is its About text.
 _Avoid_: bot, agent
 
+**Authored object**:
+A character card, persona, system prompt, world book or preset: something the user creates or imports in the Library. Each is identified by a UUID; its name is free text, unique within its kind regardless of case, and renaming changes nothing else.
+_Avoid_: slug (as an identity)
+
+**Deleted character**:
+A character card whose content was deleted but whose UUID and name remain, so the sessions and messages that used it still name it. It appears in no list or picker, and a session left with only deleted characters cannot send.
+
+**Alternate greeting**:
+An extra opening message on a character card. A new one-character session stores the first message and each alternate greeting as sibling branches of its first reply.
+
 **Persona**:
 The user's own identity as presented to the model.
 _Avoid_: user profile
 
 **System prompt**:
-Standing instructions placed at the top of every turn prompt.
+Standing instructions placed at the top of every turn prompt. An authored object in the Library; every session links one, Assistant or Roleplay by default, and edits reach every linked session from its next turn. A character card's own system prompt overrides it, or extends it through `{{original}}`.
+
+**Character definition**:
+The character card's model-facing fields (description, personality, scenario, example messages) rendered through the session's context preset at every turn. Never stored in the session.
+_Avoid_: character prompt
 
 **World book**:
-A set of entries injected into the turn prompt when their keywords appear in recent messages.
+A set of entries injected into the turn prompt when their keywords appear in recent messages. It applies to a session when the session attaches it or when it is a global world book.
 _Avoid_: lorebook
 
+**Entry**:
+One item of a world book: its keys, its content, and the depth and order at which it is injected when it activates. Its optional title names it in the app and never reaches the model.
+_Avoid_: lore item, world info
+
+**Global world book**:
+A world book attached to every session by the "Attach to every chat" switch in its Library detail panel, in addition to each session's own attachments.
+_Avoid_: default world book
+
+**Active entry**:
+An entry that activated in the last turn prompt sent for a session. Shown in the World books chip; not stored.
+
 **Author's note**:
-A short instruction injected at a fixed depth in the turn prompt.
+A short instruction injected as a system message at a fixed depth in the turn prompt, or above the history when pinned. A session has its own, and a character card may carry one that is injected in addition.
 
 **Preset**:
-A named bundle of settings, identified by a UUID and stored in the database. Instruct presets define the chat template, context presets define prompt assembly, and reasoning presets define how model thinking is handled. Each kind has a default that cannot be deleted.
+A named bundle of settings, identified by a UUID and stored in the database. Instruct presets define the chat template, context presets define prompt assembly, and reasoning presets define how model thinking is handled. Each kind has a default that cannot be deleted. Instruct, context and reasoning presets are global: the Settings default of each kind applies to every session.
 
 **Sampling preset**:
 The preset kind holding sampling parameters. Unlike the other kinds, every session links to one; the built-in Default cannot be deleted.
 
-**Regex rule**:
-A pattern-and-replacement applied to message text on display or before sending.
+**Built-in preset**:
+A preset seeded with a fixed, well-known UUID. It can be edited, and restored to its bundled copy; Raw (instruct) and Off (reasoning) are locked and cannot be changed at all.
 
-### Files
+**Server template**:
+The chat template the server reports for its loaded model. It is compared with every instruct preset, and a better match than the active one is offered in a docked banner.
+_Avoid_: model template, Jinja template
+
+**Turn prompt preview**:
+The turn prompt a preset editor shows, rendered from its unsaved draft against the current chat or a fixed sample conversation, with whitespace made visible.
+
+**Regex rule**:
+A pattern-and-replacement in one global ordered list, applied to the message roles it targets at the scopes it lists: display, prompt send, prompt receive (rewriting a reply once as it is stored), and export. Only prompt receive changes stored text.
+
+**Macro**:
+A named template with positional placeholders (`{{1}}`, `{{2..}}`, `{{}}`), run from the composer with `/macro <name> <args>`. Its expansion is sent and stored as an ordinary user message.
+_Avoid_: snippet, quick reply
+
+**Name placeholder**:
+`{{char}}` or `{{user}}` in stored text, replaced with the character's and persona's names each time the text is shown, built into a turn prompt or exported, and only in sessions with a character card. Never stored substituted.
+_Avoid_: macro, template variable
+
+### Files and condensing
+
+**Attachment**:
+A text file or PDF attached to a user message: a thumbnail in the composer before sending, a chip in the message header after. Stored as one file snapshot per file.
+_Avoid_: file reference, upload
+
+**File snapshot**:
+The system message holding an attachment's extracted text between fixed delimiters, placed directly above its user message and never re-read from disk.
+_Avoid_: snapshot (alone)
 
 **File reference**:
-A file attached to a message by path.
+An `@<path>` token in `admc` message text, read into a file snapshot at send time. The desktop app has none.
+
+**Summary**:
+A message that stands in for the older part of a branch path in every later turn prompt. It is edited in place, never by branching.
+
+**Condensing**:
+Replacing the older part of a branch path with a summary when the turn prompt nears the context limit, keeping the last few messages verbatim.
+_Avoid_: auto-summarization, compaction
 
 **File summary**:
-A model-generated condensation of a referenced file, produced in the background and substituted into the turn prompt in place of the raw file.
+A model-generated condensation of one attachment, used only inside a condensing request in place of the file's text, and generated only when condensing or the user asks for it.
 
 ### Storage and safety
 
 **Data directory**:
-The per-user location holding the database, config, presets, and backups.
+The per-user location holding the database, config, custom themes, and backups.
 
 **Passkey**:
 The secret from which the key set is derived.
@@ -89,11 +170,33 @@ An executable named by `ADAMANTINE_ASKPASS` that prints the passkey, used instea
 An opt-in entry in the OS credential store holding a key set, bound to one data directory and salt.
 _Avoid_: saved password
 
+**OS re-authentication**:
+An operating-system identity check (polkit, Touch ID or the account password, Windows Hello) that a remembered device can require before its key set is used. A UI gate, not encryption. UI copy calls it "OS sign-in".
+_Avoid_: biometric lock, app lock
+
 **Writer lock**:
 The exclusive lock a process holds on a data directory while it may write to it. The desktop app holds it for its lifetime.
 
-**Snapshot**:
-A point-in-time backup of the database taken before a risky operation.
+**Backup point**:
+One entry in the backup set: a base holding the whole database, or a diff against the base before it. Taken on close, hourly when the database changed, before a risky operation, or on demand.
+_Avoid_: snapshot
+
+**Chain**:
+A base backup point and the diffs that depend on it; restoring any point replays its chain.
+
+**Archived chain**:
+A chain whose key was made under an earlier passkey; replaying it needs that passkey.
+
+**Safety copy**:
+The single copy of the live database a restore keeps before replacing it, overwritten by the next restore.
+
+**Export**:
+A file rendered from one branch path as Markdown or HTML (human-readable, showing what the chat shows) or JSONL (lossless, in the SillyTavern chat-log shape).
+_Avoid_: transcript, save
+
+**Export database**:
+A decrypted SQLite copy of the whole database, taken in one read transaction, for backup or inspection. `admc db dump` is its command-line form.
+_Avoid_: dump (except as the command name), backup
 
 **Migration**:
 A numbered schema upgrade step applied once when the database is opened.
@@ -107,8 +210,15 @@ _Avoid_: flag
 **Sidebar**:
 The pane listing sessions, with the search field and the Library and New chat buttons.
 
+**Message search**:
+Full-text search over every stored message of every session and branch, from the sidebar's search field or `admc search`, with one query language for both. It is distinct from the sidebar's filter on session names. Choosing a hit moves the session's branch path to the matched message.
+_Avoid_: find
+
 **Library**:
 The modal holding every authored object: characters, personas, world books, system prompts, presets, regex rules, macros, and themes.
+
+**Import view**:
+The Library's review step for imported files: one row per file with its detected kind, name and preview, where name collisions are resolved before anything is stored.
 
 **Settings**:
 The modal holding configuration values only. A setting that picks an authored object links into the Library to edit it.
@@ -126,3 +236,15 @@ A message about the open session shown directly above the composer, with actions
 
 **Unsaved-changes guard**:
 The dialog shown when leaving an editor with unsaved changes, offering Save, Discard, or Cancel.
+
+**Theme**:
+A named set of window colours and type settings that declares itself light or dark. The built-ins Light and Dark ship with the app; custom themes are files in the data directory's `themes/` folder, the one authored kind kept outside the database.
+_Avoid_: skin, colour scheme
+
+**Derived colour**:
+A theme colour the theme leaves unset, which the toolkit computes from the theme's base colours (background, foreground, primary and the rest) or the mode's default.
+_Avoid_: inherited colour
+
+**Code block**:
+A fenced block of code in a message, shown syntax-highlighted for the language named on its fence, under a header with that language and a Copy action that copies exactly the code shown. Inline code spans are not code blocks.
+_Avoid_: snippet

@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use adamantine_app::data_dir::{self, DataDirError, DataDirState, MainDatabase, UnlockError};
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
@@ -81,7 +82,7 @@ impl AppView {
         } = opened;
         let state = directory.state();
         let path = directory.path().to_path_buf();
-        self.session.directory = Some(directory);
+        self.session.directory = Some(Arc::new(directory));
         if let Some(requests) = focus_requests {
             self.serve_focus_requests(requests, window, cx);
         }

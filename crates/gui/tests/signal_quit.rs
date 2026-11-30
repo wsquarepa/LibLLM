@@ -62,7 +62,7 @@ fn wait_for_window(app: &mut Child, log: &Path) -> io::Result<()> {
     }
 }
 
-fn send_signal_and_wait(app: &mut Child, signal: &str, log: &Path) -> io::Result<()> {
+fn send_signal(app: &Child, signal: &str) -> io::Result<()> {
     let output = Command::new("kill")
         .args(["-s", signal, &app.id().to_string()])
         .output()?;
@@ -71,6 +71,10 @@ fn send_signal_and_wait(app: &mut Child, signal: &str, log: &Path) -> io::Result
         "could not send {signal}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    Ok(())
+}
+
+fn wait_for_exit(app: &mut Child, signal: &str, log: &Path) -> io::Result<()> {
     let deadline = Instant::now() + TIMEOUT;
     loop {
         if let Some(status) = app.try_wait()? {
@@ -113,8 +117,8 @@ fn termination_signals_quit_cleanly_and_save_window_geometry() {
             fs::write(&backups, "").unwrap();
         }
 
-        send_signal_and_wait(&mut app.0, signal, &log)
-            .expect("signal the app and read its exit status");
+        send_signal(&app.0, signal).expect("signal the app");
+        wait_for_exit(&mut app.0, signal, &log).expect("read the app's exit status");
 
         let _lock = WriterLock::acquire(&data).unwrap();
         let saved = adamantine_config::load_at(&config).unwrap().window;
@@ -135,4 +139,50 @@ fn termination_signals_quit_cleanly_and_save_window_geometry() {
             assert!(backups.join("index.json").is_file());
         }
     }
+}
+
+#[test]
+fn a_second_signal_quits_while_the_close_backup_is_blocked() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    fs::create_dir(&data).unwrap();
+    drop(data_dir::set_up_plaintext(&data).unwrap());
+    let log = dir.path().join("stderr.log");
+    let mut app = launch(&data, &log).unwrap();
+    wait_for_window(&mut app.0, &log).unwrap();
+
+    // Keep the backup blocked on its index read until after the process exits.
+    let backups = data.join("backups");
+    fs::create_dir(&backups).unwrap();
+    let index = backups.join("index.json");
+    let output = Command::new("mkfifo").arg(&index).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _pipe = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&index)
+        .unwrap();
+    send_signal(&app.0, "TERM").unwrap();
+
+    let fds = format!("/proc/{}/fd", app.0.id());
+    let deadline = Instant::now() + TIMEOUT;
+    while !fs::read_dir(&fds)
+        .unwrap()
+        .any(|entry| fs::read_link(entry.unwrap().path()).is_ok_and(|target| target == index))
+    {
+        assert!(
+            app.0.try_wait().unwrap().is_none(),
+            "app exited during backup"
+        );
+        assert!(Instant::now() < deadline, "backup never opened its index");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    send_signal(&app.0, "INT").unwrap();
+    wait_for_exit(&mut app.0, "INT", &log).unwrap();
+    let _lock = WriterLock::acquire(&data).unwrap();
 }

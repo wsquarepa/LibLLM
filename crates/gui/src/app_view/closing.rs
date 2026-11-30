@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use adamantine_app::session_backup::{self, SessionBackup};
 use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
@@ -6,7 +7,6 @@ use gpui_component::ActiveTheme as _;
 
 use super::{AppView, feedback};
 use crate::library::Leave;
-use crate::tokio_bridge;
 
 /// Where the backup taken when the window closes stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,14 +105,10 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(data_dir) = self
-            .session
-            .directory
-            .as_ref()
-            .map(|directory| directory.path().to_path_buf())
-        else {
+        let Some(directory) = self.session.directory.as_ref().map(Arc::clone) else {
             return;
         };
+        let data_dir = directory.path().to_path_buf();
         let backup = match adamantine_config::load() {
             Ok(config) => config.backup,
             Err(error) => {
@@ -123,15 +119,13 @@ impl AppView {
         self.close_backup = CloseBackup::Running;
         cx.notify();
         let keys = self.session.keys.clone();
-        let snapshot_dir = data_dir.clone();
-        let work = tokio_bridge::spawn_blocking(cx, move || {
-            session_backup::snapshot_session(&snapshot_dir, keys.as_ref(), &backup)
+        // Tokio joins its blocking workers on shutdown. GPUI can quit with this snapshot still
+        // running, so the worker keeps the writer lock for as long as it can write to the directory.
+        let work = cx.background_executor().spawn(async move {
+            session_backup::snapshot_session(directory.path(), keys.as_ref(), &backup)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = match work.await {
-                Ok(result) => result.map_err(|error| error.to_string()),
-                Err(error) => Err(error.to_string()),
-            };
+            let outcome = work.await.map_err(|error| error.to_string());
             this.update_in(cx, |view, window, cx| {
                 view.finish_close_backup(request, &data_dir, outcome, window, cx);
             })

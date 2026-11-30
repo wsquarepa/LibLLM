@@ -223,7 +223,7 @@ pub enum Screen {
 /// database and (for an encrypted directory) the keys. The lock is held as long as this lives.
 #[derive(Default)]
 struct Session {
-    directory: Option<OpenedDataDir>,
+    directory: Option<Arc<OpenedDataDir>>,
     database: Option<Database>,
     keys: Option<KeySet>,
     /// The instruct, context and reasoning presets of the database, set when it is.
@@ -456,7 +456,7 @@ impl AppView {
     }
 
     pub fn data_dir(&self) -> Option<&Path> {
-        self.session.directory.as_ref().map(OpenedDataDir::path)
+        self.session.directory.as_deref().map(OpenedDataDir::path)
     }
 
     /// Gives the chat pane its current connection settings. The chat resolves sampling when the

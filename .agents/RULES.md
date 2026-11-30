@@ -52,7 +52,10 @@ Integration tests live in `crates/cli/tests/` across thirteen files: `business_l
 
 The app crate has five integration test binaries in `crates/app/tests/`: `askpass`, `remembered_device`, `sessions_store`, `unlock`, `writer_lock_process`. Keep this list in sync too.
 
-The GUI crate has one integration test binary, `crates/gui/tests/root_view.rs`, which drives the whole window through the root view, the way a user would. It runs the root view under GPUI's headless test context (`gpui-pre` `test-support`, enabled as a dev-dependency) against a wiremock completions server. wiremock needs a tokio reactor that GPUI's test executor lacks, so each test owns a `tokio::runtime::Runtime` for the mock server and calls `cx.executor().allow_parking()` before awaiting a view task that waits on the GUI's own runtime.
+The GUI crate has two integration test binaries. Keep this list in sync.
+
+- `crates/gui/tests/root_view.rs` drives the whole window through the root view under GPUI's headless test context (`gpui-pre` `test-support`, enabled as a dev-dependency) against a wiremock completions server. wiremock needs a tokio reactor that GPUI's test executor lacks, so each test owns a `tokio::runtime::Runtime` for the mock server and calls `cx.executor().allow_parking()` before awaiting a view task that waits on the GUI's own runtime.
+- `crates/gui/tests/signal_quit.rs` spawns the compiled `adamantine` binary under `ZED_HEADLESS=1` to verify Unix signal handling, geometry saves, backup behavior, and writer lock release. The process test runs on Linux and requires local Unix socket access.
 
 ### OnceLock constraint
 

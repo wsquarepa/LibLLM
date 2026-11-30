@@ -12,7 +12,11 @@ use gpui::{App, Global};
 use tokio::runtime::{Builder, Runtime};
 #[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
+#[cfg(unix)]
+use tokio::sync::mpsc;
 use tokio::task::JoinError;
+#[cfg(unix)]
+use tokio::task::JoinHandle;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TokioBridgeError {
@@ -37,21 +41,28 @@ pub fn init(cx: &mut App) -> Result<(), TokioBridgeError> {
     Ok(())
 }
 
-/// Registers SIGTERM and SIGINT before returning a future that resolves after either signal.
-/// Returns an I/O error if a listener cannot be registered, or a task error if the waiter fails.
+/// Registers SIGTERM and SIGINT and returns a receiver for subsequent quit requests and the
+/// task serving it. Returns an I/O error if either listener cannot be registered.
 #[cfg(unix)]
-pub fn wait_for_quit_signal(
-    cx: &App,
-) -> io::Result<impl Future<Output = Result<(), TokioBridgeError>> + use<>> {
-    let _runtime = cx.global::<TokioRuntime>().0.enter();
+pub fn quit_signals(cx: &App) -> io::Result<(mpsc::Receiver<()>, JoinHandle<()>)> {
+    let runtime = &cx.global::<TokioRuntime>().0;
+    let _guard = runtime.enter();
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    Ok(spawn(cx, async move {
-        tokio::select! {
-            _ = terminate.recv() => {},
-            _ = interrupt.recv() => {},
+    let (sender, receiver) = mpsc::channel(1);
+    let waiter = runtime.spawn(async move {
+        loop {
+            tokio::select! {
+                _ = terminate.recv() => {},
+                _ = interrupt.recv() => {},
+                _ = sender.closed() => break,
+            }
+            if sender.send(()).await.is_err() {
+                break;
+            }
         }
-    }))
+    });
+    Ok((receiver, waiter))
 }
 
 /// Runs the blocking `work` on the GUI's tokio runtime and returns a future for its output. For

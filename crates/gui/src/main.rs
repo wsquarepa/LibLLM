@@ -38,27 +38,24 @@ fn init_tracing() -> Result<(), String> {
 
 #[cfg(unix)]
 fn watch_quit_signals(cx: &App, window: WindowHandle<Root>) -> std::io::Result<()> {
-    let signal = tokio_bridge::wait_for_quit_signal(cx)?;
+    let (mut signals, waiter) = tokio_bridge::quit_signals(cx)?;
     cx.spawn(async move |cx| {
-        if let Err(error) = signal.await {
-            tracing::error!(%error, "launch.quit_signal");
-        }
-        let routed = window
-            .update(cx, |root, window, cx| -> gpui::Result<()> {
-                let view = root
-                    .view()
-                    .clone()
-                    .downcast::<app_view::AppView>()
-                    .map_err(|_| {
-                        std::io::Error::other("the main window no longer hosts the app view")
-                    })?;
+        while signals.recv().await.is_some() {
+            let routed = window.update(cx, |root, window, cx| {
+                let Ok(view) = root.view().clone().downcast::<app_view::AppView>() else {
+                    tracing::error!(window = ?window.window_handle(), "launch.signal_app_view_missing");
+                    return;
+                };
                 view.update(cx, |view, cx| view.quit_from_signal(window, cx));
-                Ok(())
-            })
-            .and_then(std::convert::identity);
-        if let Err(error) = routed {
-            tracing::debug!(%error, "launch.signal_window_unavailable");
-            cx.update(|cx| cx.quit());
+            });
+            if let Err(error) = routed {
+                tracing::debug!(%error, "launch.signal_window_unavailable");
+                cx.update(|cx| cx.quit());
+                return;
+            }
+        }
+        if let Err(error) = waiter.await {
+            tracing::error!(%error, "launch.quit_signal");
         }
     })
     .detach();

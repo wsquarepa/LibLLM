@@ -23,13 +23,15 @@ use gpui::{
     ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
     Task, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::Button;
 use gpui_component::input::{Enter, Escape, InputEvent, Position, TextareaState};
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
 use self::command_drawer::CommandDrawer;
-pub use self::command_drawer::{COMMAND_DRAWER_SELECTOR, drawer_row_selector};
+pub use self::command_drawer::{
+    COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, drawer_category_selector,
+    drawer_row_selector,
+};
 use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_index};
@@ -42,6 +44,7 @@ use crate::tokio_bridge;
 
 mod command_drawer;
 mod composer;
+mod dock;
 mod message_actions;
 mod message_row;
 
@@ -49,6 +52,8 @@ pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
 pub const DRAFT_SELECTOR: &str = "chat-draft";
 pub const COMPOSER_SELECTOR: &str = "chat-composer";
 pub const DOCKED_BANNER_SELECTOR: &str = "docked-banner";
+/// Names the close button of the docked banner.
+pub const BANNER_DISMISS_SELECTOR: &str = "docked-banner-dismiss";
 pub const REVIEW_SESSION_ROLES_SELECTOR: &str = "review-session-roles";
 pub const RETRY_SELECTOR: &str = "chat-retry";
 pub const SEND_SELECTOR: &str = "chat-send";
@@ -493,6 +498,8 @@ pub struct ChatView {
     /// What a slash command wants to tell the user, shown under the messages until they type,
     /// send or switch session.
     note: Option<SharedString>,
+    /// The role problem whose banner the user closed.
+    dismissed_role_problem: Option<SharedString>,
     suggestions: Option<Suggestions>,
     /// Whose branch controls a slash command asked to focus: the message at this index.
     branch_target: Option<usize>,
@@ -575,6 +582,7 @@ impl ChatView {
             retry: None,
             queued: None,
             note: None,
+            dismissed_role_problem: None,
             suggestions: None,
             branch_target: None,
             branch_focus: cx.focus_handle(),
@@ -841,6 +849,10 @@ impl ChatView {
     /// generation in progress, which keeps what it had received.
     pub fn show(&mut self, shown: Option<ShownSession>, cx: &mut Context<Self>) {
         let same_session = self.shown.as_ref().map(|s| &s.id) == shown.as_ref().map(|s| &s.id);
+        let role_problem = shown.as_ref().and_then(|s| s.role_problem.as_ref());
+        if !same_session || role_problem != self.dismissed_role_problem.as_ref() {
+            self.dismissed_role_problem = None;
+        }
         if !same_session {
             self.abandon_generation();
             self.error = None;
@@ -1703,7 +1715,7 @@ impl Render for ChatView {
 
         let unavailable = self.unavailable.clone();
         let suggestion_list = self.suggestion_list(cx);
-        let drawer = self.drawer_element(window, cx);
+        let docked = self.docked_element(window, cx);
 
         // What is docked under the messages keeps its own padding, apart from the lane's.
         let dock = v_flex()
@@ -1726,33 +1738,7 @@ impl Render for ChatView {
                         .child(reason),
                 )
             })
-            .when_some(
-                self.shown
-                    .as_ref()
-                    .and_then(|shown| shown.role_problem.clone()),
-                |dock, problem| {
-                    dock.child(
-                        h_flex()
-                            .debug_selector(|| DOCKED_BANNER_SELECTOR.to_owned())
-                            .items_center()
-                            .gap_2()
-                            .p_2()
-                            .rounded(cx.theme().radius)
-                            .bg(cx.theme().muted)
-                            .child(div().flex_1().min_w_0().child(problem))
-                            .child(
-                                Button::new(REVIEW_SESSION_ROLES_SELECTOR)
-                                    .debug_selector(|| REVIEW_SESSION_ROLES_SELECTOR.to_owned())
-                                    .flex_shrink_0()
-                                    .label("Review roles")
-                                    .on_click(cx.listener(|view, _, window, cx| {
-                                        view.open_chip_menu(ChipKind::Character, window, cx);
-                                    })),
-                            ),
-                    )
-                },
-            )
-            .child(self.composer_area(suggestion_list, drawer, cx));
+            .child(self.composer_area(suggestion_list, docked, cx));
 
         v_flex()
             .debug_selector(|| CHAT_SELECTOR.to_owned())

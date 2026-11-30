@@ -49,7 +49,7 @@ const STATUS_DOT_SIZE: Pixels = px(6.);
 const STRIP_PADDING_X: Pixels = px(8.);
 const STRIP_GAP: Pixels = px(8.);
 const STRIP_LINE_HEIGHT: Pixels = px(15.);
-/// The space between the card, the strip under it and what is docked above the card.
+/// The space between the card, the strip under it and the suggestions over it.
 const COMPOSER_GAP: Pixels = px(6.);
 
 const STATUS_STOP_LABEL: &str = "Stop (Esc)";
@@ -165,11 +165,12 @@ impl ChatView {
         self.unavailable.is_none() && !self.composer.read(cx).value().trim().is_empty()
     }
 
-    /// The lists docked over the card, the card with its status line, and the context strip.
+    /// The suggestions over the card, the card with its status line and what is docked on it,
+    /// and the context strip.
     pub(super) fn composer_area(
         &self,
         suggestion_list: Option<Div>,
-        drawer: Option<impl IntoElement>,
+        docked: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> Div {
         let status = self
@@ -178,8 +179,12 @@ impl ChatView {
         v_flex()
             .gap(COMPOSER_GAP)
             .children(suggestion_list)
-            .children(drawer)
-            .child(v_flex().children(status).child(self.composer_card(cx)))
+            .child(
+                v_flex()
+                    .children(status)
+                    .children(docked)
+                    .child(self.composer_card(cx)),
+            )
             .child(self.context_strip_row(cx))
     }
 

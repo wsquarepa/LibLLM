@@ -24,6 +24,7 @@
 //! `/continue` is in the last group because the chat operations cannot continue a stored reply.
 
 use adamantine_core::commands::CommandInfo;
+use gpui_kit_assets::IconName;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -62,6 +63,49 @@ pub fn action_for(command: &CommandInfo) -> Option<Action> {
     }
 }
 
+const CHAT: &str = "Chat";
+const SETTINGS: &str = "Settings";
+const WINDOW: &str = "Window";
+
+/// What a command's row in the command drawer shows beside its name and description.
+pub(crate) struct Listing {
+    pub(crate) icon: IconName,
+    /// The part of the app the command acts on.
+    pub(crate) category: &'static str,
+}
+
+/// How the command drawer lists `command`, or `None` for a command it has no listing for,
+/// which no entry of `adamantine_core::commands::COMMANDS` is.
+pub(crate) fn listing_of(command: &CommandInfo) -> Option<Listing> {
+    let (icon, category) = match command.name {
+        "/clear" => (IconName::SquarePen, CHAT),
+        "/new" => (IconName::Plus, CHAT),
+        "/retry" => (IconName::RotateCcw, CHAT),
+        "/continue" => (IconName::StepForward, CHAT),
+        "/branch" => (IconName::GitBranch, CHAT),
+        "/chat" => (IconName::MessageSquare, CHAT),
+        "/export" => (IconName::Download, CHAT),
+        "/character" => (IconName::UserRound, "Characters"),
+        "/persona" => (IconName::Users, "Personas"),
+        "/preset" => (IconName::SlidersHorizontal, "Sampling presets"),
+        "/system" => (IconName::SlidersHorizontal, "System prompts"),
+        "/note" => (IconName::StickyNote, "Author's note"),
+        "/worldbook" => (IconName::BookOpen, "World books"),
+        "/macro" => (IconName::SquareTerminal, "Macros"),
+        "/next" => (IconName::SkipForward, "Group chats"),
+        "/regex" => (IconName::Regex, "Regex rules"),
+        "/library" => (IconName::LibraryBig, "Library"),
+        "/config" => (IconName::Settings, SETTINGS),
+        "/passkey" => (IconName::KeyRound, SETTINGS),
+        "/sidebar" => (IconName::PanelLeft, WINDOW),
+        "/composer" => (IconName::TextCursorInput, WINDOW),
+        "/quit" => (IconName::LogOut, WINDOW),
+        "/report" => (IconName::Bug, "Diagnostics"),
+        _ => return None,
+    };
+    Some(Listing { icon, category })
+}
+
 /// What the chat says after `command`, which has no operation, was run.
 pub fn unavailable_note(command: &CommandInfo) -> String {
     format!("{} is not available yet", command.name)
@@ -69,9 +113,38 @@ pub fn unavailable_note(command: &CommandInfo) -> String {
 
 #[cfg(test)]
 mod tests {
-    use adamantine_core::commands::find;
+    use adamantine_core::commands::{COMMANDS, find};
+    use gpui::AssetSource as _;
 
     use super::*;
+    use crate::assets::AppAssets;
+
+    #[test]
+    fn every_command_is_listed_with_a_category_and_a_bundled_icon() {
+        for command in COMMANDS {
+            let listing =
+                listing_of(command).unwrap_or_else(|| panic!("{} has no listing", command.name));
+            assert!(!listing.category.is_empty(), "{}", command.name);
+            let path = listing.icon.path();
+            let loaded = AppAssets.load(&path).expect("the icon is bundled");
+            assert!(loaded.is_some_and(|svg| !svg.is_empty()), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_commands_the_design_draws_carry_its_icons_and_category() {
+        for (name, icon) in [
+            ("/worldbook", IconName::BookOpen),
+            ("/persona", IconName::Users),
+            ("/note", IconName::StickyNote),
+            ("/system", IconName::SlidersHorizontal),
+        ] {
+            let listing = find(name).and_then(listing_of).expect("a listed command");
+            assert_eq!(listing.icon.path(), icon.path(), "{name}");
+        }
+        let worldbook = find("/worldbook").and_then(listing_of).expect("listed");
+        assert_eq!(worldbook.category, "World books");
+    }
 
     #[test]
     fn aliases_run_the_operation_of_their_command() {

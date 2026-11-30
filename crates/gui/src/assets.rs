@@ -9,11 +9,23 @@ gpui_kit_assets::icon_assets!(
     ExtraIcons,
     [
         Brain,
+        Bug,
+        Download,
+        GitBranch,
         Image,
+        KeyRound,
         LibraryBig,
+        LogOut,
+        MessageSquare,
         Pencil,
+        Regex,
+        RotateCcw,
+        SkipForward,
         SlidersHorizontal,
         SquarePen,
+        StepForward,
+        StickyNote,
+        TextCursorInput,
         Trash,
         User,
         UserRound,
@@ -129,6 +141,7 @@ mod tests {
             IconName::Pencil,
             IconName::Image,
             IconName::Trash,
+            IconName::TriangleAlert,
         ] {
             let path = icon.path();
             let loaded = AppAssets.load(&path).expect("the icon is bundled");

@@ -43,17 +43,18 @@ use adamantine_gui::app_view::{
     observe_feedback_text, set_askpass_program, set_credential_store,
 };
 use adamantine_gui::chat_view::{
-    CHAT_ERROR_SELECTOR, COMMAND_DRAWER_SELECTOR, COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR,
-    COMPOSER_SELECTOR, ChatView, DOCKED_BANNER_SELECTOR, DRAFT_BODY_SELECTOR,
-    DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR,
-    EDIT_SAVE_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR, MessageHeader, RETRY_SELECTOR,
-    REVIEW_SESSION_ROLES_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR,
-    STOP_SELECTOR, SUGGESTIONS_SELECTOR, TOKEN_ESTIMATE_SELECTOR, UNAVAILABLE_SELECTOR,
-    WRITING_STATUS_SELECTOR, author_selector, body_selector, branch_indicator_selector,
-    copy_selector, drawer_row_selector, edit_selector, fork_selector, header_portrait_selector,
-    message_selector, next_selector, previous_selector, raw_selector, raw_toggle_selector,
-    reasoning_body_selector, reasoning_toggle_selector, retry_row_selector, shown_actions_selector,
-    suggestion_selector, thought_brain_selector, thought_chevron_selector, timestamp_selector,
+    BANNER_DISMISS_SELECTOR, CHAT_ERROR_SELECTOR, COMMAND_DRAWER_HEADING_SELECTOR,
+    COMMAND_DRAWER_SELECTOR, COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
+    ChatView, DOCKED_BANNER_SELECTOR, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
+    DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
+    MESSAGE_LIST_SELECTOR, MessageHeader, RETRY_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
+    SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR, SUGGESTIONS_SELECTOR,
+    TOKEN_ESTIMATE_SELECTOR, UNAVAILABLE_SELECTOR, WRITING_STATUS_SELECTOR, author_selector,
+    body_selector, branch_indicator_selector, copy_selector, drawer_category_selector,
+    drawer_row_selector, edit_selector, fork_selector, header_portrait_selector, message_selector,
+    next_selector, previous_selector, raw_selector, raw_toggle_selector, reasoning_body_selector,
+    reasoning_toggle_selector, retry_row_selector, shown_actions_selector, suggestion_selector,
+    thought_brain_selector, thought_chevron_selector, timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, CHIP_MENU_SELECTOR, ChipKind, Chosen,
@@ -123,8 +124,9 @@ use adamantine_gui::startup::{
 use adamantine_protocol::client::ApiClient;
 use gpui::AppContext as _;
 use gpui::{
-    Bounds, ClipboardItem, Entity, Focusable as _, Global, Modifiers, MouseButton, Pixels,
-    ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, WindowHandle, point, px, size,
+    Background, Bounds, ClipboardItem, Entity, Focusable as _, Global, Hsla, Modifiers,
+    MouseButton, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, WindowHandle,
+    point, px, size,
 };
 use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, MouseDownEvent, MouseUpEvent};
 use gpui_component::command::CommandState;
@@ -9018,6 +9020,228 @@ async fn escape_in_the_drawer_leaves_the_reply_streaming(cx: &mut TestAppContext
     assert!(is_generating(&view, &visual), "Esc closes one layer");
     visual.simulate_keystrokes("escape");
     wait_for_idle_chat(&view, &mut visual);
+}
+
+/// How far in from each side of the composer card the frames draw what is docked on it, which
+/// keeps its square bottom corners on the straight part of the card's rounded top edge.
+const DOCK_INSET: Pixels = px(22.);
+
+/// Asserts that what is rendered under `selector` rests on the composer card's top edge, the
+/// design's inset in from each of the card's sides.
+fn assert_docked_on_the_card(visual: &mut VisualTestContext, selector: &'static str) {
+    let docked = bounds_of(visual, selector);
+    let card = bounds_of(visual, COMPOSER_CARD_SELECTOR);
+    assert_eq!(
+        docked.bottom(),
+        card.top(),
+        "{selector} {docked:?} {card:?}"
+    );
+    assert_eq!(docked.left() - card.left(), DOCK_INSET, "{selector}");
+    assert_eq!(card.right() - docked.right(), DOCK_INSET, "{selector}");
+}
+
+/// Whether the last frame painted a single quad of `fill` over the whole of `area`.
+fn painted_over(visual: &mut VisualTestContext, area: Bounds<Pixels>, fill: Hsla) -> bool {
+    visual.update(|window, _| {
+        let area = area.scale(window.scale_factor());
+        window.painted_quads().iter().any(|quad| {
+            // The union, because `Bounds::contains` leaves out the far edges.
+            quad.background == Background::from(fill) && quad.bounds.union(&area) == quad.bounds
+        })
+    })
+}
+
+#[gpui::test]
+async fn the_drawer_rests_on_the_composer_card_under_the_status_line_too(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["A partial reply"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, &stream.api_url, &[]);
+
+    open_drawer_with_keys(&view, &mut visual);
+    assert_docked_on_the_card(&mut visual, COMMAND_DRAWER_SELECTOR);
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    type_message(&mut visual, "Tell a story");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "A partial reply");
+    open_drawer_with_keys(&view, &mut visual);
+
+    assert_docked_on_the_card(&mut visual, COMMAND_DRAWER_SELECTOR);
+    let status = bounds_of(&mut visual, WRITING_STATUS_SELECTOR);
+    let drawer = bounds_of(&mut visual, COMMAND_DRAWER_SELECTOR);
+    assert!(status.bottom() <= drawer.top(), "{status:?} {drawer:?}");
+    visual.simulate_keystrokes("escape");
+    visual.simulate_keystrokes("escape");
+    wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn every_drawer_row_ends_in_its_category(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    open_drawer_with_keys(&view, &mut visual);
+    let state = drawer_state(&view, &visual);
+
+    let heading = bounds_of(&mut visual, COMMAND_DRAWER_HEADING_SELECTOR);
+    let first = leak(drawer_row_selector(drawer_commands(&view, &visual)[0]));
+    assert!(heading.bottom() <= bounds_of(&mut visual, first).top());
+
+    for command in COMMANDS {
+        state.update_in(&mut visual, |state, window, cx| {
+            state.set_query(command.name, window, cx)
+        });
+        visual.run_until_parked();
+
+        let row = bounds_of(&mut visual, leak(drawer_row_selector(command.name)));
+        let category = bounds_of(&mut visual, leak(drawer_category_selector(command.name)));
+        assert_eq!(category.right(), row.right(), "{}", command.name);
+        assert!(
+            category.left() > row.center().x,
+            "{}: {category:?} {row:?}",
+            command.name
+        );
+        assert!(
+            category.top() >= row.top() && category.bottom() <= row.bottom(),
+            "{}: {category:?} {row:?}",
+            command.name
+        );
+    }
+}
+
+#[gpui::test]
+async fn the_drawer_highlights_the_current_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    open_drawer_with_keys(&view, &mut visual);
+    type_into_focus(&mut visual, "/re");
+    let accent = visual.update(|_, cx| Theme::global(cx).accent);
+
+    for (keys, current) in [
+        (None, "/retry"),
+        (Some("down"), "/regex"),
+        (Some("down"), "/report"),
+        (Some("up"), "/regex"),
+    ] {
+        if let Some(keys) = keys {
+            visual.simulate_keystrokes(keys);
+            visual.run_until_parked();
+        }
+        for name in ["/retry", "/regex", "/report"] {
+            let row = bounds_of(&mut visual, leak(drawer_row_selector(name)));
+            assert_eq!(
+                painted_over(&mut visual, row, accent),
+                name == current,
+                "{name} while {current} is current"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn the_drawer_stays_inside_the_chat_in_the_smallest_window(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+
+    open_drawer_with_keys(&view, &mut visual);
+    visual.run_until_parked();
+
+    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+    let drawer = bounds_of(&mut visual, COMMAND_DRAWER_SELECTOR);
+    assert!(drawer.top() >= chat.top(), "{drawer:?} {chat:?}");
+    assert_docked_on_the_card(&mut visual, COMMAND_DRAWER_SELECTOR);
+
+    let state = drawer_state(&view, &visual);
+    for command in COMMANDS {
+        state.update_in(&mut visual, |state, window, cx| {
+            state.set_query(command.name, window, cx)
+        });
+        visual.run_until_parked();
+
+        let row = bounds_of(&mut visual, leak(drawer_row_selector(command.name)));
+        let category = bounds_of(&mut visual, leak(drawer_category_selector(command.name)));
+        assert!(
+            category.right() <= row.right(),
+            "{}: {category:?} {row:?}",
+            command.name
+        );
+    }
+}
+
+/// Opens a chat whose character's card can no longer be read, which docks the banner about its
+/// roles. Returns the ids of that chat and of one without the problem.
+fn open_chat_with_unreadable_character(
+    cx: &mut TestAppContext,
+) -> (Entity<AppView>, VisualTestContext, String, String) {
+    let (startup, first) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    pick(
+        &mut visual,
+        CHARACTER_CHIP_SELECTOR,
+        character_option_selector(Some("ada-lovelace")),
+    );
+    new_blank_chat(&mut visual);
+    let second = open_id(&view, &visual).expect("the new chat is open");
+    corrupt_stored_card("ada-lovelace");
+    click_row(&mut visual, &first);
+    (view, visual, first, second)
+}
+
+#[gpui::test]
+async fn the_banner_is_a_neutral_card_resting_on_the_composer_card(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _first, _second) = open_chat_with_unreadable_character(cx);
+
+    assert_docked_on_the_card(&mut visual, DOCKED_BANNER_SELECTOR);
+    let banner = bounds_of(&mut visual, DOCKED_BANNER_SELECTOR);
+    let fill = visual.update(|_, cx| Theme::global(cx).foreground.alpha(0.08));
+    assert!(painted_over(&mut visual, banner, fill), "{banner:?}");
+    let dismiss = bounds_of(&mut visual, BANNER_DISMISS_SELECTOR);
+    let review = bounds_of(&mut visual, REVIEW_SESSION_ROLES_SELECTOR);
+    assert!(dismiss.bottom() <= review.top(), "{dismiss:?} {review:?}");
+    assert!(dismiss.left() > review.right(), "{dismiss:?} {review:?}");
+}
+
+#[gpui::test]
+async fn a_closed_banner_stays_closed_until_the_chat_is_opened_again(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, first, second) = open_chat_with_unreadable_character(cx);
+
+    click(&mut visual, BANNER_DISMISS_SELECTOR);
+
+    assert_eq!(rendered(&mut visual, DOCKED_BANNER_SELECTOR), None);
+    assert!(composer_focused(&view, &mut visual));
+    click_row(&mut visual, &first);
+    assert_eq!(
+        rendered(&mut visual, DOCKED_BANNER_SELECTOR),
+        None,
+        "the chat is already open"
+    );
+
+    click_row(&mut visual, &second);
+    click_row(&mut visual, &first);
+
+    assert!(rendered(&mut visual, DOCKED_BANNER_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn the_open_drawer_takes_the_banners_place_on_the_card(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _first, _second) = open_chat_with_unreadable_character(cx);
+
+    open_drawer_with_keys(&view, &mut visual);
+
+    assert_eq!(rendered(&mut visual, DOCKED_BANNER_SELECTOR), None);
+    assert_docked_on_the_card(&mut visual, COMMAND_DRAWER_SELECTOR);
+
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    assert_docked_on_the_card(&mut visual, DOCKED_BANNER_SELECTOR);
 }
 
 #[gpui::test]

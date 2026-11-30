@@ -1,5 +1,5 @@
-//! The command drawer: a list of slash commands with its own query line, docked to the top of
-//! the composer. Running a command from it never edits the draft.
+//! The command drawer: a list of slash commands with its own query line, docked on the composer
+//! card. Running a command from it never edits the draft.
 //!
 //! The query is matched by [`commands::matching_commands`], as slash completion is, and the chosen
 //! command is reported like one typed in the composer. The drawer closes when a command is chosen,
@@ -10,26 +10,53 @@
 
 use adamantine_core::commands::{self, CommandInfo};
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, ParentElement as _, Pixels, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement as _,
+    ParentElement as _, Pixels, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, px,
 };
 use gpui_component::command::{Command, CommandItem, CommandState};
 use gpui_component::input::Escape;
-use gpui_component::{ActiveTheme as _, h_flex};
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 
+use super::dock::docked_surface;
 use super::{ChatView, ChatViewEvent, DRAWER_TRIGGER};
-use crate::theme;
+use crate::slash_commands;
+use crate::theme::type_scale::{SECONDARY_SIZE, SECTION_LABEL_SIZE, SUPPORTING_SIZE};
 
 pub const COMMAND_DRAWER_SELECTOR: &str = "command-drawer";
+/// Names the "Commands" heading at the top of the drawer.
+pub const COMMAND_DRAWER_HEADING_SELECTOR: &str = "command-drawer-heading";
 
 const TITLE: &str = "Command drawer";
 const QUERY_PLACEHOLDER: &str = "Type a command";
+const HEADING: &str = "Commands";
 const LIST_MAX_HEIGHT: Pixels = px(240.);
+const PADDING: Pixels = px(6.);
+const HEADING_LINE_HEIGHT: Pixels = px(15.);
+const ROW_HEIGHT: Pixels = px(32.);
+const ROW_PADDING_X: Pixels = px(8.);
+const ROW_RADIUS: Pixels = px(8.);
+const ROW_GAP: Pixels = px(10.);
+const ROW_LINE_HEIGHT: Pixels = px(17.);
+const ICON_SIZE: Pixels = px(16.);
+const CATEGORY_PADDING_X: Pixels = px(6.);
+const CATEGORY_PADDING_Y: Pixels = px(1.);
+const CATEGORY_RADIUS: Pixels = px(4.);
+const CATEGORY_LINE_HEIGHT: Pixels = px(18.);
+// The toolkit's command list fixes these in rems: the inset of the list of rows, and the padding
+// it puts around a row's content. The drawer's own spacing makes up the rest of the design's.
+const TOOLKIT_LIST_INSET_REMS: f32 = 0.25;
+const TOOLKIT_ROW_PADDING_X_REMS: f32 = 0.5;
+const TOOLKIT_ROW_PADDING_Y_REMS: f32 = 0.375;
 
 /// Names the drawer row of the command called `name` (with its slash).
 pub fn drawer_row_selector(name: &str) -> String {
     format!("command-drawer-row-{name}")
+}
+
+/// Names the category at the right end of the drawer row of the command called `name`.
+pub fn drawer_category_selector(name: &str) -> String {
+    format!("command-drawer-category-{name}")
 }
 
 /// The open drawer. Each opening gets a new one, so its query starts empty.
@@ -48,16 +75,76 @@ fn listed(list: &Entity<CommandState>, cx: &App) -> Vec<&'static CommandInfo> {
 }
 
 fn row(command: &'static CommandInfo) -> CommandItem {
-    CommandItem::new().label(command.name).child(move |_, cx| {
-        let muted = cx.theme().muted_foreground;
-        h_flex()
-            .debug_selector(|| drawer_row_selector(command.name))
-            .flex_1()
+    CommandItem::new()
+        .label(command.name)
+        .child(move |window, cx| row_content(command, window, cx))
+}
+
+fn row_content(command: &'static CommandInfo, window: &Window, cx: &App) -> Div {
+    let theme = cx.theme();
+    let rem = window.rem_size();
+    let listing = slash_commands::listing_of(command);
+    let icon = listing.as_ref().map(|listing| {
+        Icon::new(listing.icon)
+            .with_size(ICON_SIZE)
+            .flex_shrink_0()
+            .text_color(theme.muted_foreground)
+    });
+    let category = listing.map(|listing| {
+        div()
+            .debug_selector(|| drawer_category_selector(command.name))
+            // In a narrow chat the description gives way first, and then this.
             .min_w_0()
-            .gap_3()
-            .child(div().child(command.name))
-            .child(div().text_color(muted).child(command.description))
-    })
+            .truncate()
+            .px(CATEGORY_PADDING_X)
+            .py(CATEGORY_PADDING_Y)
+            .rounded(CATEGORY_RADIUS)
+            .bg(theme.muted)
+            .text_size(SUPPORTING_SIZE)
+            .line_height(CATEGORY_LINE_HEIGHT)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.muted_foreground)
+            .child(listing.category)
+    });
+    h_flex()
+        .debug_selector(|| drawer_row_selector(command.name))
+        .flex_1()
+        .min_w_0()
+        .h(ROW_HEIGHT - rem * (2. * TOOLKIT_ROW_PADDING_Y_REMS))
+        .mx(ROW_PADDING_X - rem * TOOLKIT_ROW_PADDING_X_REMS)
+        .gap(ROW_GAP)
+        .items_center()
+        .text_size(SECONDARY_SIZE)
+        .line_height(ROW_LINE_HEIGHT)
+        .children(icon)
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.foreground)
+                .child(command.name),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.muted_foreground)
+                .child(command.description),
+        )
+        .children(category)
+}
+
+/// The heading over the list, in line with the rows' own left edge.
+fn heading(inset: Pixels, cx: &App) -> Div {
+    div()
+        .debug_selector(|| COMMAND_DRAWER_HEADING_SELECTOR.to_owned())
+        .px(inset)
+        .text_size(SECTION_LABEL_SIZE)
+        .line_height(HEADING_LINE_HEIGHT)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().muted_foreground)
+        .child(HEADING)
 }
 
 impl ChatView {
@@ -160,11 +247,14 @@ impl ChatView {
     ) -> Option<Stateful<Div>> {
         let drawer = self.drawer.as_ref()?;
         let commands = listed(&drawer.list, cx);
-        let query_focused = drawer.list.focus_handle(cx).is_focused(window);
+        let list_inset = window.rem_size() * TOOLKIT_LIST_INSET_REMS;
         let this = cx.weak_entity();
         let queried = this.clone();
         let list = Command::new(&drawer.list)
-            .map(|list| theme::focus_ring(list, query_focused, cx))
+            .bordered(false)
+            // The toolkit rounds a row by the list's radius less the list's inset.
+            .rounded(ROW_RADIUS + list_inset)
+            .header(move |_, _, cx| heading(list_inset, cx))
             .placeholder(QUERY_PLACEHOLDER)
             .max_h(LIST_MAX_HEIGHT)
             .filterable(false)
@@ -184,13 +274,17 @@ impl ChatView {
                 .ok();
             });
         Some(
-            div()
+            docked_surface()
                 .id("command-drawer")
                 .debug_selector(|| COMMAND_DRAWER_SELECTOR.to_owned())
                 .role(gpui::Role::Group)
                 .aria_label(TITLE)
                 .track_focus(&drawer.focus)
                 .bg(cx.theme().popover)
+                .border_color(cx.theme().border)
+                .pt(PADDING)
+                .pb(PADDING - list_inset)
+                .px(PADDING - list_inset)
                 // The query line would clear its text with the first Escape, and the chat
                 // would stop the reply with it.
                 .capture_action(cx.listener(|view, _: &Escape, window, cx| {

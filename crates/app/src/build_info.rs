@@ -4,7 +4,8 @@
 /// Release channel (`stable`, `preview`, a branch name), or `unknown` for a developer build.
 pub const CHANNEL: &str = env!("ADAMANTINE_CHANNEL");
 pub const COMMIT: &str = env!("ADAMANTINE_COMMIT");
-/// `+dirty` when the working tree had uncommitted changes at build time, otherwise empty.
+/// `+dirty` when the working tree had uncommitted changes when `build.rs` last ran (a clean
+/// build or a commit move), otherwise empty.
 pub const GIT_DIRTY: &str = env!("ADAMANTINE_GIT_DIRTY");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

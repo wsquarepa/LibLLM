@@ -30,13 +30,18 @@ fn main() {
     println!("cargo:rerun-if-env-changed=ADAMANTINE_CHANNEL");
 }
 
-/// The files whose change moves the commit or dirtiness reported above: `HEAD`, the ref it
-/// points to (or `packed-refs` when that ref is packed) and the index. Resolved through git so
-/// worktrees, where `.git` is a file, work. Only existing files are returned because cargo
-/// reruns a build script on every build when a watched path is missing.
+/// The files whose change moves the commit reported above: `HEAD` and the ref it points to (or
+/// `packed-refs` when that ref is packed). Resolved through git so worktrees, where `.git` is a
+/// file, work. Only existing files are returned because cargo reruns a build script on every
+/// build when a watched path is missing.
+///
+/// The index is deliberately not watched: `git status` and editors' git integrations rewrite it
+/// constantly, and each rewrite rebuilt this crate and every test binary above it. The dirty flag
+/// is therefore sampled when the commit moves (and on every clean build, which is how releases
+/// are built), not on every working-tree edit.
 fn git_state_files() -> Vec<PathBuf> {
     let current_ref = git_output(&["symbolic-ref", "--quiet", "HEAD"]);
-    ["HEAD", "index", "packed-refs"]
+    ["HEAD", "packed-refs"]
         .into_iter()
         .map(str::to_owned)
         .chain(current_ref)

@@ -338,6 +338,17 @@ Rules:
   `FileSummarizer`), or, in the GUI, through `tokio_bridge::spawn` and
   `tokio_bridge::spawn_blocking`, whose futures a GPUI task awaits. Never block
   the GPUI foreground on application work.
+- The GPUI background executor (`cx.background_executor().spawn`) is the place for
+  blocking work that must not delay quitting, such as the close backup. Dropping
+  the tokio runtime waits for its blocking tasks, while GPUI can quit with a
+  background task still running. Such work owns the guard on whatever it writes
+  (the close backup shares ownership of the writer lock), so the guard lasts as
+  long as the work can write. Other blocking application calls go through
+  `tokio_bridge::spawn_blocking`.
+- `tokio_bridge` also carries the quit-signal stream. On Unix,
+  `tokio_bridge::quit_signals` listens for SIGTERM and SIGINT on the runtime,
+  because tokio's signal listeners need it, and returns a channel that a GPUI
+  task drains.
 - Pass cancellation, timeout, and shutdown signals explicitly.
 - Do not block inside async code. Use the runtime's blocking facilities for
   unavoidable blocking work.

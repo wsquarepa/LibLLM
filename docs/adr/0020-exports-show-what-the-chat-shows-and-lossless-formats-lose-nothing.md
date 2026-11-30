@@ -1,0 +1,9 @@
+# Exports show what the chat shows, and lossless formats lose nothing
+
+A conversation export covers one Branch path and comes in two kinds. Markdown and HTML are human-readable: they show what the chat view shows. Names are resolved through their UUIDs when the export runs, references that no longer resolve are left out, `{{char}}` and `{{user}}` are substituted only where the chat view substitutes them, each group reply carries its recorded speaker, and a file snapshot appears as an `Attached: <name> (<size>)` line under its user message instead of as the file body. JSONL is lossless within the SillyTavern chat-log shape it keeps for compatibility: snapshots stay as full System lines, reasoning is not split, and the 3.x field semantics (including `create_date` as the export time) are frozen. Export database is the lossless whole-library form: a decrypted SQLite copy read in one transaction on its own connection, which `admc db dump` and the desktop app share.
+
+Exports have no options. Export-scope Regex rules are the only way to reshape exported text, and they skip snapshots just as prompt-send rules do. Display rules, the raw toggle and the "show thinking" setting never reach a file.
+
+Fixed 3.x output was considered and rejected. Its "Assistant"/"User" substitution, its single Character label for group chats and its inline snapshot bodies made a human-readable export contradict the chat it came from. Per-export option switches were also rejected: they add a dialog for choices that export-scope rules and the JSONL and database forms already cover.
+
+Files are always written to a temporary file beside the destination with owner-only permissions and renamed into place, so an export never leaves a partial file and is never more readable than the data directory. The one deliberate exception to "as private as the data directory" is the plaintext database copy from an encrypted directory, which needs a typed confirmation in the app.

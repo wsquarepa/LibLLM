@@ -1,0 +1,16 @@
+# The desktop app backs up on a schedule, and read-only recover never writes
+
+Amends ADR-0003 (the pre-import backup uses the user's `[backup]` config).
+
+3.x took a backup when each run ended. The desktop app runs for days, so it takes a backup:
+
+- on close;
+- every 60 minutes, only when the database's plaintext hash differs from the latest backup point's;
+- before an import that replaces stored data, and before a passkey change, where a failure aborts the operation;
+- on demand (Back up now).
+
+Periodic backups skip while a reply streams or another data operation runs. `[backup] enabled` governs automatic backups only. A restore keeps exactly one safety copy of the replaced database, overwriting the previous one only after the new copy is written, instead of accumulating a full copy per restore. After unlock the app opens the backup index once, so an interrupted passkey change is resolved, or reported with its recovery steps, before the closing backup needs the index.
+
+Opening the backup index for writing can resolve a re-key journal, migrate the index and save it. `admc recover list` and `verify` do not take the writer lock (ADR-0008), so they use a non-writing open that refuses, asking the user to close the app, when a journal is pending or the index is older than the current version. That keeps them usable while the app runs without racing its backups. Taking the writer lock for them was rejected because it would break that promise. A configurable period and change counting were rejected: comparing the hash the snapshot already computes costs one replay of the database and needs no tracking.
+
+Restoring a backup that predates content tables the live database has would silently discard those rows. One table of (schema version that added a table, table, label) drives a guard that names every predated table and its row count, and refuses unless the user accepts (`--discard-newer-data`). Each spec that adds a content table adds its row.

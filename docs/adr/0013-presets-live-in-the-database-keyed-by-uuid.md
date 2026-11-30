@@ -1,6 +1,6 @@
 # Presets live in the database, keyed by UUID
 
-Supersedes v4-cleanup decision D-1 (sampling stays global).
+Supersedes v4-cleanup decision D-1 (sampling stays global). Name uniqueness is refined by ADR-0018 (case-insensitive across every authored kind), and the restore flag `--discard-presets` is generalized by ADR-0024 to `--discard-newer-data`.
 
 Every preset kind (sampling, instruct, context, reasoning) is stored in the encrypted database, one table per kind, and identified only by a UUID primary key. A preset's name is free text (spaces allowed) and unique within its kind; renaming changes the name and nothing else. Every stored reference is a UUID: the `config.toml` defaults for new sessions and every session link. Names are resolved to UUIDs only at input boundaries, such as `admc -t <name>`. The `presets/` directory stops being a storage location, and with it go the file-stem lookup, case-insensitive name matching, `backward_compat_alias`, `ensure_default_presets`, `regenerate_builtins`, and the `*_presets_dir()` helpers.
 

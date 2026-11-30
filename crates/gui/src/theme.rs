@@ -18,7 +18,6 @@ pub(crate) mod type_scale {
     #[expect(dead_code, reason = "Used by the follow-up message view changes")]
     pub(crate) const THOUGHT_SIZE: Pixels = px(13.);
     pub(crate) const SECONDARY_SIZE: Pixels = px(12.);
-    #[expect(dead_code, reason = "Used by the follow-up context strip changes")]
     pub(crate) const CONTEXT_STRIP_SIZE: Pixels = px(11.);
 }
 

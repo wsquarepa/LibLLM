@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use gpui::{App, AssetSource, Result, SharedString};
 
 // The icons the toolkit's default bundle leaves out.
-gpui_kit_assets::icon_assets!(ExtraIcons, [LibraryBig, SquarePen, User]);
+gpui_kit_assets::icon_assets!(ExtraIcons, [LibraryBig, Pencil, SquarePen, User]);
 
 const NOTO_SANS: [(&str, &[u8]); 5] = [
     (
@@ -91,7 +91,7 @@ mod tests {
     }
 
     #[test]
-    fn the_toolkits_icons_and_the_sidebars_own_are_drawn() {
+    fn the_toolkits_icons_and_the_apps_own_are_drawn() {
         for icon in [
             IconName::Settings,
             IconName::Close,
@@ -104,6 +104,9 @@ mod tests {
             IconName::Plus,
             IconName::SquarePen,
             IconName::User,
+            IconName::Check,
+            IconName::Copy,
+            IconName::Pencil,
         ] {
             let path = icon.path();
             let loaded = AppAssets.load(&path).expect("the icon is bundled");

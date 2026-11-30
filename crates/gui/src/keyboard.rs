@@ -32,6 +32,7 @@ pub(crate) const LIBRARY_DETAIL_VIEW_CONTEXT: &str = "LibraryDetailView";
 pub(crate) const LIBRARY_LIST_CONTEXT: &str = "LibraryList";
 pub(crate) const LIBRARY_EDITOR_CONTEXT: &str = "LibraryEditor";
 pub(crate) const CONFIRMATION_CONTEXT: &str = "Confirmation";
+pub(crate) const CHIP_MENU_CONTEXT: &str = "ChipMenu";
 pub(crate) const SAMPLING_MENU_CONTEXT: &str = "SamplingMenu";
 pub(crate) const CHIP_ROW_ACTION_CONTEXT: &str = "ChipRowAction";
 pub(crate) const NEW_CHAT_CONTEXT: &str = "NewChat";
@@ -162,6 +163,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(SAVE_DRAFT_KEYS, SaveDraft, Some(LIBRARY_EDITOR_CONTEXT)),
         // As in the Library, the dialog's own Enter would confirm over the focused button.
         KeyBinding::new("enter", NoAction, Some(CONFIRMATION_CONTEXT)),
+        KeyBinding::new("up", PreviousItem, Some(CHIP_MENU_CONTEXT)),
+        KeyBinding::new("down", NextItem, Some(CHIP_MENU_CONTEXT)),
+        KeyBinding::new("enter", ActivateItem, Some(CHIP_MENU_CONTEXT)),
+        // The popover's own Escape would leave the focus where it was before the menu opened,
+        // which need not be the chip.
+        KeyBinding::new("escape", Escape, Some(CHIP_MENU_CONTEXT)),
         KeyBinding::new("f2", EditPreset, Some(SAMPLING_MENU_CONTEXT)),
         KeyBinding::new(
             DUPLICATE_ITEM_KEYS,

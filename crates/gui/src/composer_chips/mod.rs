@@ -1,10 +1,11 @@
 //! The composer footer's chips: the per-session switches.
 //!
-//! Each chip shows the current choice and opens a filterable menu of the choices. The view owns
+//! Each chip shows the current choice and opens a menu of the choices. The view owns
 //! what it displays and reports the user's pick as a [`ChipEvent`].
 //! [`AppView`](crate::app_view::AppView) stores the change and calls [`ComposerChips::show`]
 //! with what is now on record, so a refused change snaps back.
 
+mod menu;
 mod sampling;
 
 use std::collections::HashMap;
@@ -12,19 +13,20 @@ use std::sync::Arc;
 
 use adamantine_app::characters::{CharacterEntry, PersonaEntry};
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
-    Focusable as _, Image, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
-    SharedString, Styled, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, Context, EventEmitter, FocusHandle, Image, InteractiveElement as _,
+    IntoElement, ParentElement, Pixels, Render, SharedString, Styled, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::Button;
-use gpui_component::command::{Command, CommandItem, CommandState};
 use gpui_component::input::Escape;
 use gpui_component::popover::Popover;
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex,
+    v_flex,
 };
 use uuid::Uuid;
 
+use self::menu::{MenuRow, MenuState, MenuView, RowInfo};
 pub(crate) use self::sampling::summary as sampling_summary;
 pub(crate) use self::sampling::{DuplicatePreset, EditPreset, NewPreset};
 pub use self::sampling::{
@@ -32,11 +34,12 @@ pub use self::sampling::{
     sampling_option_selector,
 };
 use crate::portrait::portrait;
+use crate::theme::type_scale::SECONDARY_SIZE;
 
 pub const CHARACTER_CHIP_SELECTOR: &str = "character-chip";
 pub const PERSONA_CHIP_SELECTOR: &str = "persona-chip";
 pub const SAMPLING_CHIP_SELECTOR: &str = "sampling-chip";
-/// Names the label of the checked row of the open menu.
+/// Names the check of the checked row of the open menu.
 pub const CHECKED_CHOICE_SELECTOR: &str = "chip-menu-checked-choice";
 
 const NO_CHOICE: &str = "None";
@@ -44,8 +47,11 @@ const CHOOSE_CHARACTER_FIRST: &str = "Choose a character first";
 const NO_OPEN_CHAT: &str = "No chat is open";
 const CHOICES_UNLISTED: &str = "The characters and personas cannot be listed";
 const PRESETS_UNLISTED: &str = "The sampling presets cannot be listed";
-const MENU_WIDTH: Pixels = px(280.);
-const MENU_LIST_MAX_HEIGHT: Pixels = px(320.);
+/// The gap between a chip and the menu that opens above it.
+const MENU_OFFSET: Pixels = px(9.);
+const NAME_LINE_HEIGHT: Pixels = px(19.);
+const SECOND_LINE_HEIGHT: Pixels = px(16.);
+const TEXT_LINES_GAP: Pixels = px(1.);
 const MENU_PORTRAIT_WIDTH: Pixels = px(24.);
 const CHIP_PORTRAIT_WIDTH: Pixels = px(14.);
 
@@ -108,11 +114,12 @@ impl ChipKind {
         }
     }
 
-    fn filter_placeholder(self) -> &'static str {
+    /// The sampling presets are few enough to go without a filter.
+    fn filter_placeholder(self) -> Option<&'static str> {
         match self {
-            Self::Character => "Filter characters",
-            Self::Persona => "Filter personas",
-            Self::Sampling => "Filter sampling presets",
+            Self::Character => Some("Filter characters"),
+            Self::Persona => Some("Filter personas"),
+            Self::Sampling => None,
         }
     }
 }
@@ -190,10 +197,19 @@ struct Choice {
     problem: Option<SharedString>,
 }
 
-/// The menu on screen. Each opening gets a new list, so its filter starts empty.
+impl Choice {
+    fn info(&self) -> RowInfo {
+        RowInfo {
+            label: self.label.clone(),
+            pickable: self.problem.is_none(),
+        }
+    }
+}
+
+/// The menu on screen.
 struct OpenMenu {
     kind: ChipKind,
-    list: Entity<CommandState>,
+    state: MenuState,
 }
 
 pub struct ComposerChips {
@@ -368,15 +384,15 @@ impl ComposerChips {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
-        // Focus moves to the menu's filter once the popover opens, and the popover returns it to
-        // what holds it now when it closes.
+        // Focus moves into the menu once the popover opens, and the popover returns it to what
+        // holds it now when it closes.
         window.focus(self.focus(kind), cx);
         if let Some(reason) = self.disabled_reason(kind) {
             return Err(reason);
         }
         self.menu = Some(OpenMenu {
             kind,
-            list: new_list(window, cx),
+            state: MenuState::new(kind.filter_placeholder(), window, cx),
         });
         cx.notify();
         Ok(())
@@ -407,9 +423,9 @@ impl ComposerChips {
         cx: &mut Context<Self>,
     ) {
         if open {
-            let list = new_list(window, cx);
-            list.update(cx, |list, cx| list.focus(window, cx));
-            self.menu = Some(OpenMenu { kind, list });
+            let state = MenuState::new(kind.filter_placeholder(), window, cx);
+            window.focus(&state.focus_handle(cx), cx);
+            self.menu = Some(OpenMenu { kind, state });
         } else if self.open_menu_kind() == Some(kind) {
             self.menu = None;
         }
@@ -506,6 +522,19 @@ impl ComposerChips {
         cx.emit(event);
     }
 
+    /// What each row of a menu filters and picks by, in the order [`Self::picked`] counts them.
+    fn row_infos(&self, kind: ChipKind) -> Vec<RowInfo> {
+        match kind.role() {
+            Some(role) => self.choices(role).iter().map(Choice::info).collect(),
+            None => self
+                .sampling
+                .iter()
+                .flat_map(|sampling| &sampling.presets)
+                .map(sampling::info)
+                .collect(),
+        }
+    }
+
     fn menu_rows(&self, kind: ChipKind) -> MenuRows {
         match kind.role() {
             Some(role) => MenuRows::Role {
@@ -563,8 +592,10 @@ impl ComposerChips {
 
         let this = cx.entity().downgrade();
         let popover = Popover::new(("composer-chip-menu", kind as usize))
-            .anchor(Anchor::BottomLeft)
-            .p_0()
+            .anchor(Anchor::BottomRight)
+            .offset(MENU_OFFSET)
+            // The menu draws its own surface.
+            .appearance(false)
             .open(open)
             .on_open_change({
                 let this = this.clone();
@@ -579,23 +610,16 @@ impl ComposerChips {
         let Some(menu) = menu else {
             return chip.child(popover).into_any_element();
         };
-        let list = menu.list.clone();
+        let focus = menu.state.focus_handle(cx);
+        let view = MenuView::of(&menu.state);
         let rows = self.menu_rows(kind);
         chip.child(
             popover
-                .track_focus(&list.focus_handle(cx))
-                .content(move |_, _, _| menu_content(kind, &list, rows.items(&this), this.clone())),
+                .track_focus(&focus)
+                .content(move |_, _, cx| menu_content(kind, view.clone(), &rows, this.clone(), cx)),
         )
         .into_any_element()
     }
-}
-
-/// A list with nothing highlighted, so that Enter pressed right after opening a menu changes
-/// nothing.
-fn new_list(window: &mut Window, cx: &mut App) -> Entity<CommandState> {
-    let list = cx.new(|cx| CommandState::new(window, cx));
-    list.update(cx, |list, cx| list.set_selected_index(None, window, cx));
-    list
 }
 
 /// What an open menu lists, kept as plain data because the popover builds the menu's entries
@@ -610,7 +634,7 @@ enum MenuRows {
 }
 
 impl MenuRows {
-    fn items(&self, chips: &WeakEntity<ComposerChips>) -> Vec<CommandItem> {
+    fn drawn(&self, chips: &WeakEntity<ComposerChips>, cx: &App) -> Vec<MenuRow> {
         match self {
             Self::Role {
                 kind,
@@ -618,42 +642,37 @@ impl MenuRows {
                 selected,
             } => choices
                 .iter()
-                .map(|choice| {
-                    let checked = choice.slug == *selected;
-                    role_item(*kind, choice.clone(), checked)
-                })
+                .map(|choice| role_row(*kind, choice, choice.slug == *selected, cx))
                 .collect(),
-            Self::Sampling(choices) => sampling::items(choices, chips),
+            Self::Sampling(choices) => sampling::rows(choices, chips, cx),
         }
     }
 }
 
 fn menu_content(
     kind: ChipKind,
-    list: &Entity<CommandState>,
-    items: Vec<CommandItem>,
+    view: MenuView,
+    rows: &MenuRows,
     chips: WeakEntity<ComposerChips>,
+    cx: &App,
 ) -> impl IntoElement + use<> {
-    let confirmed = chips.clone();
-    let commands = Command::new(list)
-        .placeholder(kind.filter_placeholder())
-        .max_h(MENU_LIST_MAX_HEIGHT)
-        .items(items)
-        .on_confirm(move |index, window, cx| {
-            confirmed
-                .update(cx, |chips, cx| chips.choose(kind, index.row, window, cx))
-                .ok();
-        })
-        .into_any_element();
-    let (width, menu) = match kind.role() {
-        Some(_) => (MENU_WIDTH, commands),
-        None => (
-            sampling::MENU_WIDTH,
-            sampling::menu(commands, list, &chips).into_any_element(),
-        ),
+    let below = match rows {
+        MenuRows::Role { .. } => Vec::new(),
+        MenuRows::Sampling(_) => sampling::below_rows(&chips, cx),
+    };
+    let frame = menu::render(
+        kind.title().to_uppercase(),
+        view,
+        rows.drawn(&chips, cx),
+        below,
+        chips.clone(),
+        cx,
+    );
+    let menu = match rows {
+        MenuRows::Role { .. } => frame.into_any_element(),
+        MenuRows::Sampling(_) => sampling::with_actions(frame, &chips).into_any_element(),
     };
     div()
-        .w(width)
         // The filter field and the chat would otherwise take Escape: the first to clear its
         // text, the second to stop the reply.
         .capture_action(move |_: &Escape, window, cx| {
@@ -665,44 +684,50 @@ fn menu_content(
         .child(menu)
 }
 
-fn role_item(kind: RoleKind, choice: Choice, checked: bool) -> CommandItem {
-    CommandItem::new()
-        .label(choice.label.clone())
-        .checked(checked)
-        .disabled(choice.problem.is_some())
-        .child(move |_, cx| {
-            let choice = choice.clone();
-            let selector = kind.option_selector(choice.slug.as_deref());
-            let picture = match &choice.slug {
-                Some(_) => portrait(&choice.label, choice.picture, MENU_PORTRAIT_WIDTH),
-                None => div().w(MENU_PORTRAIT_WIDTH).flex_shrink_0(),
-            };
-            h_flex()
-                .debug_selector(move || selector)
-                .flex_1()
-                .min_w_0()
-                .gap_2()
-                .child(picture)
-                .child(
-                    v_flex()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .when(checked, |name| {
-                                    name.debug_selector(|| CHECKED_CHOICE_SELECTOR.to_owned())
-                                })
-                                .child(choice.label),
-                        )
-                        .when_some(choice.problem, |entry, problem| {
-                            entry.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(SharedString::from(format!("Unreadable: {problem}"))),
-                            )
-                        }),
-                )
+/// The text column of a row: its name over an optional muted second line, each on one line.
+fn row_text(name: SharedString, second: Option<SharedString>, cx: &App) -> gpui::Div {
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(TEXT_LINES_GAP)
+        .child(
+            div()
+                .truncate()
+                .text_size(cx.theme().font_size)
+                .line_height(NAME_LINE_HEIGHT)
+                .font_medium()
+                .child(name),
+        )
+        .when_some(second, |text, second| {
+            text.child(
+                div()
+                    .truncate()
+                    .text_size(SECONDARY_SIZE)
+                    .line_height(SECOND_LINE_HEIGHT)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(second),
+            )
         })
+}
+
+fn role_row(kind: RoleKind, choice: &Choice, checked: bool, cx: &App) -> MenuRow {
+    let picture = match &choice.slug {
+        Some(_) => portrait(&choice.label, choice.picture.clone(), MENU_PORTRAIT_WIDTH),
+        None => div().w(MENU_PORTRAIT_WIDTH).flex_shrink_0(),
+    };
+    let problem = choice
+        .problem
+        .as_ref()
+        .map(|problem| format!("Unreadable: {problem}").into());
+    MenuRow {
+        info: choice.info(),
+        checked,
+        selector: kind.option_selector(choice.slug.as_deref()),
+        content: vec![
+            picture.into_any_element(),
+            row_text(choice.label.clone(), problem, cx).into_any_element(),
+        ],
+    }
 }
 
 impl Render for ComposerChips {

@@ -56,8 +56,9 @@ use adamantine_gui::chat_view::{
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, ChipKind, Chosen, ComposerChips,
-    PERSONA_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, character_option_selector,
-    chip_chevron_selector, persona_option_selector, sampling_option_selector,
+    PERSONA_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR,
+    character_option_selector, chip_chevron_selector, persona_option_selector,
+    sampling_duplicate_selector, sampling_edit_selector, sampling_option_selector,
 };
 use adamantine_gui::confirm::{
     CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR, UNSAVED_CANCEL_SELECTOR,
@@ -5639,6 +5640,45 @@ async fn only_the_active_row_of_a_chip_menu_is_checked(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn the_character_and_persona_menus_have_a_heading_and_check_on_the_left(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    pick(
+        &mut visual,
+        CHARACTER_CHIP_SELECTOR,
+        character_option_selector(Some("ada-lovelace")),
+    );
+
+    for (chip, heading, active) in [
+        (
+            CHARACTER_CHIP_SELECTOR,
+            "CHARACTER",
+            character_option_selector(Some("ada-lovelace")),
+        ),
+        (
+            PERSONA_CHIP_SELECTOR,
+            "PERSONA",
+            persona_option_selector(None),
+        ),
+    ] {
+        click(&mut visual, chip);
+
+        let heading = rendered(&mut visual, heading).expect("the menu shows its heading");
+        let row = rendered(&mut visual, leak(active)).expect("the active row renders");
+        let check = rendered(&mut visual, CHECKED_CHOICE_SELECTOR).expect("a row is checked");
+        assert_eq!(heading.size, size(px(310.), px(27.)), "{chip}");
+        assert_eq!(row.size, size(px(310.), px(48.)), "{chip}");
+        assert_eq!(check.size, size(px(14.), px(14.)), "{chip}");
+        assert_eq!(check.left(), row.left() + px(8.), "{chip}");
+        assert!(row.contains(&check.center()), "{chip}");
+        press(&mut visual, "escape");
+    }
+}
+
+#[gpui::test]
 async fn the_chips_have_the_stored_pictures_of_characters_and_personas(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = startup_with_roles(&[]);
@@ -11166,6 +11206,39 @@ async fn the_sampling_chip_shows_the_sessions_preset_and_checks_only_its_row(
 }
 
 #[gpui::test]
+async fn the_sampling_menu_fits_four_presets_and_opens_new_preset(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, _) = startup_with_preset();
+    store_preset(&stored_database(), "Precise", 0.3);
+    store_preset(&stored_database(), "Wild", 1.4);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+
+    let heading = rendered(&mut visual, "SAMPLING PRESET").expect("the menu shows its heading");
+    let chip = rendered(&mut visual, SAMPLING_CHIP_SELECTOR).expect("the chip renders");
+    let row = rendered(&mut visual, sampling_option(DEFAULT_SAMPLING_PRESET_ID))
+        .expect("the active preset renders");
+    let check =
+        rendered(&mut visual, CHECKED_CHOICE_SELECTOR).expect("the active preset is checked");
+    let footer = rendered(&mut visual, "sampling-new").expect("New preset is visible");
+    assert_eq!(heading.size, size(px(310.), px(27.)));
+    assert_eq!(row.size.height, px(48.));
+    assert!(row.contains(&check.center()));
+    assert_eq!(check.left(), row.left() + px(8.));
+    assert_eq!(footer.right() + px(5.), chip.right());
+    assert_eq!(footer.bottom() + px(5.) + px(9.), chip.top());
+    assert_eq!(footer.bottom() - heading.top() + px(10.), px(277.));
+
+    click(&mut visual, "sampling-new");
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / New preset")
+    );
+}
+
+#[gpui::test]
 async fn the_sampling_chip_follows_the_persona_chip_and_chooses_by_keyboard(
     cx: &mut TestAppContext,
 ) {
@@ -11189,7 +11262,18 @@ async fn the_sampling_chip_follows_the_persona_chip_and_chooses_by_keyboard(
     assert!(chip_focused(&view, &mut visual, ChipKind::Sampling));
 
     activate_focused(&mut visual);
-    type_into_focus(&mut visual, "creat");
+    activate_focused(&mut visual);
+    assert_eq!(
+        linked_preset(&id),
+        DEFAULT_SAMPLING_PRESET_ID,
+        "nothing is highlighted yet"
+    );
+    type_into_focus(&mut visual, "default");
+    assert!(
+        rendered(&mut visual, sampling_option(creative)).is_some(),
+        "the menu has no filter"
+    );
+    press(&mut visual, "down");
     activate_focused(&mut visual);
 
     assert_eq!(linked_preset(&id), creative);
@@ -12147,7 +12231,7 @@ async fn the_sampling_menu_edits_duplicates_and_creates_by_keyboard(cx: &mut Tes
         (NEW_ITEM_KEYS, "New preset"),
     ] {
         click(&mut visual, SAMPLING_CHIP_SELECTOR);
-        type_into_focus(&mut visual, "creat");
+        press(&mut visual, "down");
 
         press(&mut visual, keystrokes);
 
@@ -12181,6 +12265,88 @@ async fn enter_on_a_row_action_reached_by_tab_runs_it_without_choosing_a_preset(
         Some("Library / Sampling presets / Creative")
     );
     assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
+}
+
+#[gpui::test]
+async fn enter_on_new_preset_reached_by_tab_opens_the_editor_without_choosing_a_preset(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+    // Past Edit and Duplicate of both presets.
+    press(&mut visual, "down tab tab tab tab tab");
+
+    activate_focused(&mut visual);
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / New preset")
+    );
+    assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
+}
+
+#[gpui::test]
+async fn the_row_actions_of_the_sampling_menu_have_tooltips(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+
+    for (action, tooltip) in [
+        (sampling_edit_selector(creative), "Edit"),
+        (sampling_duplicate_selector(creative), "Duplicate"),
+    ] {
+        let action = leak(action);
+        let button = rendered(&mut visual, action).expect("the action renders");
+        assert_eq!(button.size, size(px(26.), px(26.)), "{action}");
+
+        hover(&mut visual, action);
+        visual.executor().advance_clock(Duration::from_secs(1));
+        visual.run_until_parked();
+
+        assert!(rendered(&mut visual, tooltip).is_some(), "{tooltip}");
+    }
+}
+
+#[gpui::test]
+async fn a_long_sampling_menu_scrolls_inside_and_keeps_new_preset_in_the_smallest_window(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, _) = startup_with_preset();
+    let stored: Vec<Uuid> = (0..12)
+        .map(|number| store_preset(&stored_database(), &format!("Preset {number:02}"), 0.5))
+        .collect();
+    let last = *stored.last().expect("presets are stored");
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+
+    let heading = rendered(&mut visual, "SAMPLING PRESET").expect("the heading renders");
+    let footer = rendered(&mut visual, SAMPLING_NEW_SELECTOR).expect("the footer renders");
+    assert!(heading.top() >= px(0.), "{heading:?}");
+    assert!(footer.bottom() <= px(MIN_WINDOW_HEIGHT), "{footer:?}");
+    assert_eq!(footer.size.height, px(35.));
+    let hidden = rendered(&mut visual, sampling_option(last)).expect("the row is laid out");
+    assert!(hidden.top() >= footer.top(), "{hidden:?} {footer:?}");
+
+    press(&mut visual, "up");
+
+    let shown = rendered(&mut visual, sampling_option(last)).expect("the row is laid out");
+    assert!(
+        shown.top() >= heading.bottom() && shown.bottom() <= footer.top(),
+        "the highlighted row scrolls into view: {shown:?}"
+    );
+    assert_eq!(
+        rendered(&mut visual, SAMPLING_NEW_SELECTOR),
+        Some(footer),
+        "only the rows scroll"
+    );
 }
 
 #[gpui::test]

@@ -133,7 +133,7 @@ fn contains_table(node: &Node) -> bool {
         // Inline HTML such as a `<table>` mentioned in prose renders literally, never as a table.
         Node::Paragraph(_) | Node::Heading(_) => false,
         // The toolkit renders an HTML table as it does a markdown one.
-        Node::Html(html) => html.value.to_ascii_lowercase().contains("<table"),
+        Node::Html(html) => !is_drawn_literally(&html.value) && has_table_element(&html.value),
         _ => node
             .children()
             .is_some_and(|children| children.iter().any(contains_table)),
@@ -186,18 +186,74 @@ fn element_name(html: &str) -> Option<&str> {
         .then_some(name)
 }
 
+/// Whether an HTML block is shown as written, which its leading element decides. A block that
+/// starts with a comment, a declaration or text is left to the toolkit.
+fn is_drawn_literally(html: &str) -> bool {
+    element_name(html).is_some_and(|name| {
+        !NATIVE_HTML_BLOCK_ELEMENTS
+            .iter()
+            .any(|element| name.eq_ignore_ascii_case(element))
+    })
+}
+
 fn literal_html_block(node: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
     let Node::Html(html) = node else {
         return None;
     };
-    let name = element_name(&html.value)?;
-    if NATIVE_HTML_BLOCK_ELEMENTS
-        .iter()
-        .any(|element| name.eq_ignore_ascii_case(element))
-    {
-        return None;
+    is_drawn_literally(&html.value)
+        .then(|| MarkdownNode::new("literal-html-block", ()).text(html.value.clone()))
+}
+
+/// Whether `html` has the start tag of a `table` element outside comments and attribute values.
+///
+/// Ceiling: this reads tags only, so a `<table>` inside the raw text of a nested `script`,
+/// `style` or `textarea` element counts as one. Reading the toolkit's parsed HTML tree, should
+/// it expose one, would remove the limit.
+fn has_table_element(html: &str) -> bool {
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        rest = &rest[start..];
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            rest = comment.split_once("-->").map_or("", |(_, after)| after);
+            continue;
+        }
+        let name = element_name(rest);
+        let is_end_tag = rest.starts_with("</");
+        if !is_end_tag && name.is_some_and(|name| name.eq_ignore_ascii_case("table")) {
+            return true;
+        }
+        rest = match name {
+            Some(_) => after_tag(rest),
+            None => &rest['<'.len_utf8()..],
+        };
     }
-    Some(MarkdownNode::new("literal-html-block", ()).text(html.value.clone()))
+    false
+}
+
+/// What follows the `>` that ends the tag `tag` starts with, where a `>` inside a quoted
+/// attribute value ends nothing. Empty when the tag never ends.
+fn after_tag(tag: &str) -> &str {
+    let mut open_quote = None;
+    let mut value_is_next = false;
+    for (index, ch) in tag.char_indices() {
+        if let Some(quote) = open_quote {
+            if ch == quote {
+                open_quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '>' => return &tag[index + ch.len_utf8()..],
+            '"' | '\'' if value_is_next => {
+                open_quote = Some(ch);
+                value_is_next = false;
+            }
+            '=' => value_is_next = true,
+            _ if !ch.is_ascii_whitespace() => value_is_next = false,
+            _ => {}
+        }
+    }
+    ""
 }
 
 #[cfg(test)]
@@ -227,5 +283,42 @@ mod tests {
     #[test]
     fn a_table_tag_mentioned_in_prose_holds_no_table() {
         assert!(!holds_table("Wrap the rows in a <table> element."));
+    }
+
+    #[test]
+    fn a_table_element_in_an_html_block_drawn_as_html_holds_a_table() {
+        for text in [
+            "<table><tr><td>cell</td></tr></table>",
+            "<div>\n<TABLE>\n<tr><td>cell</td></tr>\n</TABLE>\n</div>",
+            "<!-- note --><table><tr><td>cell</td></tr></table>",
+            "<div data-note='a > b'><table></table></div>",
+            "> <table><tr><td>cell</td></tr></table>",
+        ] {
+            assert!(holds_table(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_html_block_drawn_literally_holds_no_table() {
+        assert!(!holds_table(
+            "<think>\n<table><tr><td>cell</td></tr></table>\n</think>"
+        ));
+    }
+
+    #[test]
+    fn a_tag_whose_name_only_starts_with_table_holds_no_table() {
+        assert!(!holds_table("<div>\n<tablet>device</tablet>\n</div>"));
+    }
+
+    #[test]
+    fn a_table_tag_that_is_not_an_element_holds_no_table() {
+        for text in [
+            "<!-- <table> -->",
+            "<div>\n<!-- <table> -->\n</div>",
+            "<div title=\"<table>\">text</div>",
+            "<div>\n</table>\n</div>",
+        ] {
+            assert!(!holds_table(text), "{text:?}");
+        }
     }
 }

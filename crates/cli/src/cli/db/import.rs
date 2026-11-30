@@ -1,10 +1,9 @@
 //! `admc db import <path>`: replace the encrypted database with the
-//! contents of a plaintext SQLite file at the given path. Always backs up first;
-//! aborts on schema-version mismatch.
+//! contents of a plaintext SQLite file at the given path. Always backs up first, with the
+//! user's `[backup]` settings; aborts on schema-version mismatch.
 
 use std::path::Path;
 
-use adamantine_core::config::BackupConfig;
 use anyhow::{Context, Result};
 
 use super::exit;
@@ -38,14 +37,11 @@ pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
     }
 
     if ctx.db_path.exists() {
-        let backup_config = BackupConfig {
-            enabled: true,
-            keep_all_days: 7,
-            keep_daily_days: 30,
-            keep_weekly_days: 90,
-            rebase_threshold_percent: 50,
-            rebase_hard_ceiling: 10,
-        };
+        // Mandatory whatever `[backup] enabled` says (ADR-0003); the user's settings choose the
+        // base or diff and the retention.
+        let backup_config = adamantine_config::load()
+            .context("the [backup] settings for the pre-import backup could not be read")?
+            .backup;
         adamantine_backup::snapshot::create_snapshot(
             &ctx.data_dir,
             ctx.keys.as_ref(),

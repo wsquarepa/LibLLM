@@ -17,15 +17,42 @@ use crate::index::{
 ///
 /// Automatically decides between a base and diff snapshot based on the rebase threshold
 /// and hard ceiling in `config`. Runs retention thinning after writing the snapshot.
-#[expect(
-    clippy::expect_used,
-    reason = "kek_fingerprint and existing_chain_dek are resolved above whenever backup_key is present"
-)]
 pub fn create_snapshot(
     data_dir: &Path,
     keys: Option<&KeySet>,
     config: &BackupConfig,
 ) -> Result<()> {
+    snapshot(data_dir, keys, config, false).map(drop)
+}
+
+/// What [`create_snapshot_if_changed`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Snapshot {
+    Taken,
+    /// The database's plaintext hash matches the newest entry's, so nothing was written.
+    Unchanged,
+}
+
+/// [`create_snapshot`], unless the database's plaintext hash matches the newest index entry's.
+/// The comparison reuses the hash the snapshot computes, so it costs no extra read.
+pub fn create_snapshot_if_changed(
+    data_dir: &Path,
+    keys: Option<&KeySet>,
+    config: &BackupConfig,
+) -> Result<Snapshot> {
+    snapshot(data_dir, keys, config, true)
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "kek_fingerprint and existing_chain_dek are resolved above whenever backup_key is present"
+)]
+fn snapshot(
+    data_dir: &Path,
+    keys: Option<&KeySet>,
+    config: &BackupConfig,
+    only_when_changed: bool,
+) -> Result<Snapshot> {
     let db_path = data_dir.join("data.db");
     let backups_dir = data_dir.join("backups");
     std::fs::create_dir_all(&backups_dir).map_err(BackupError::CreateBackupsDir)?;
@@ -44,6 +71,10 @@ pub fn create_snapshot(
 
     let plaintext = crate::export::export_plaintext_db(&db_path, db_key)?;
     let plaintext_hash = crate::hash::hash_bytes(&plaintext);
+    let newest = index.entries.iter().max_by_key(|entry| entry.created_at);
+    if only_when_changed && newest.is_some_and(|entry| entry.plaintext_hash == plaintext_hash) {
+        return Ok(Snapshot::Unchanged);
+    }
 
     let (backup_type, compressed) = build_payload(
         &plaintext,
@@ -126,7 +157,7 @@ pub fn create_snapshot(
     })?;
     retention_result?;
 
-    Ok(())
+    Ok(Snapshot::Taken)
 }
 
 /// Returns a (id, filename, file_path) triple that does not yet exist on disk.

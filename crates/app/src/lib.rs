@@ -5,6 +5,7 @@
 pub mod askpass;
 pub mod backup_points;
 pub mod backup_restore;
+pub mod backup_schedule;
 pub mod branches;
 pub mod build_info;
 pub mod characters;

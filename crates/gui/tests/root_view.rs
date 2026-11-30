@@ -4580,6 +4580,109 @@ async fn closing_while_a_data_operation_runs_waits_for_it_and_then_takes_the_bac
     assert_eq!(indexed_points_newest_first().len(), 1);
 }
 
+/// Long enough for the hourly backup to come due, with a tick to spare.
+const AN_HOUR_AND_A_TICK: Duration = Duration::from_secs(61 * 60);
+
+fn advance_clock(visual: &mut VisualTestContext, duration: Duration) {
+    visual.executor().advance_clock(duration);
+    visual.run_until_parked();
+}
+
+fn change_the_database(view: &Entity<AppView>, visual: &VisualTestContext) {
+    view.read_with(visual, |view, _| {
+        view.database()
+            .expect("the database is open")
+            .insert_persona(
+                "alice",
+                &adamantine_core::persona::PersonaFile {
+                    name: "Alice".to_owned(),
+                    persona: "curious".to_owned(),
+                },
+            )
+            .expect("a persona is stored");
+    });
+}
+
+#[gpui::test]
+async fn the_hourly_backup_takes_a_point_only_when_the_database_changed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let backups = adamantine_config::data_dir().join("backups");
+
+    advance_clock(&mut visual, Duration::from_secs(59 * 60));
+    assert!(!backups.exists(), "no backup within the first hour");
+
+    advance_clock(&mut visual, Duration::from_secs(2 * 60));
+    assert_eq!(indexed_points_newest_first().len(), 1);
+
+    advance_clock(&mut visual, AN_HOUR_AND_A_TICK);
+    assert_eq!(
+        indexed_points_newest_first().len(),
+        1,
+        "an unchanged database gets no new point"
+    );
+
+    change_the_database(&view, &visual);
+    advance_clock(&mut visual, AN_HOUR_AND_A_TICK);
+    assert_eq!(indexed_points_newest_first().len(), 2);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+}
+
+#[gpui::test]
+async fn a_due_hourly_backup_waits_out_a_data_operation_and_runs_on_the_next_tick(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let backups = adamantine_config::data_dir().join("backups");
+    let rebuilding = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::RebuildIndex)
+        })
+        .expect("nothing else runs");
+
+    advance_clock(&mut visual, AN_HOUR_AND_A_TICK);
+    assert!(
+        !backups.exists(),
+        "no backup while the other operation runs"
+    );
+
+    drop(rebuilding);
+    advance_clock(&mut visual, Duration::from_secs(60));
+    assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+#[gpui::test]
+async fn with_automatic_backups_off_no_hourly_backup_is_taken(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    adamantine_config::save(&automatic_backups_off()).expect("config is saved");
+    let (_view, mut visual) = open_visual_app_with_config(cx, saved_config(), plaintext_startup());
+
+    advance_clock(&mut visual, 3 * AN_HOUR_AND_A_TICK);
+
+    assert!(!adamantine_config::data_dir().join("backups").exists());
+}
+
+#[gpui::test]
+async fn a_failed_hourly_backup_is_a_failure_toast_with_details(cx: &mut TestAppContext) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    // A file where the backups directory belongs makes the backup fail.
+    std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("file is written");
+
+    advance_clock(&mut visual, AN_HOUR_AND_A_TICK);
+
+    assert_toast_text(&feedback, "The hourly backup failed");
+    assert_eq!(toast_count(&mut visual), 1);
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
+    assert_report_text(&feedback, "The hourly backup failed", &["backups"]);
+}
+
 #[gpui::test]
 async fn the_backup_switch_and_a_retention_number_are_saved_to_config(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -9072,6 +9175,67 @@ async fn changing_the_passkey_from_the_dialog_is_what_the_next_launch_asks_for(
     unlock_with_typed_passkey(&view, &mut visual, NEW_PASSKEY);
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
+}
+
+#[gpui::test]
+async fn a_passkey_change_takes_a_backup_point_first_even_with_automatic_backups_off(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = encrypted_dir_startup();
+    adamantine_config::save(&automatic_backups_off()).expect("config is saved");
+    let (view, mut visual) = open_visual_app_with_config(cx, saved_config(), startup);
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+
+    fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+    submit_passkey_dialog(&view, &mut visual);
+
+    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert_eq!(indexed_points_newest_first().len(), 1);
+    let keys = view.read_with(&visual, |view, _| view.keys().cloned().expect("unlocked"));
+    let verified = adamantine_backup::verify::verify_chain(
+        &adamantine_config::data_dir(),
+        Some(&keys),
+        None,
+        true,
+    )
+    .expect("the backup index opens with the new keys");
+    assert!(verified.errors.is_empty(), "{:?}", verified.errors);
+}
+
+#[gpui::test]
+async fn a_failed_backup_aborts_the_passkey_change_with_a_report_in_the_dialog(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    // A file where the backups directory belongs makes the backup fail.
+    std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("file is written");
+
+    fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+    submit_passkey_dialog(&view, &mut visual);
+
+    let error = passkey_dialog_error(&view, &visual).expect("the failure is reported");
+    assert!(
+        error.starts_with(
+            "The backup taken before changing the passkey failed, so nothing was changed: "
+        ),
+        "{error}"
+    );
+    assert!(dialog_open(&mut visual), "the dialog stays open");
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+    click(&mut visual, CANCEL_PASSKEY_SELECTOR);
+    drop(visual);
+    drop(view);
+    cx.update(|_| ());
+    assert!(
+        adamantine_app::data_dir::unlock(&adamantine_config::data_dir(), passkey(PASSKEY)).is_ok(),
+        "the old passkey still unlocks"
+    );
 }
 
 #[gpui::test]

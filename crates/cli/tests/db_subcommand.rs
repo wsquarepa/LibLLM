@@ -196,6 +196,72 @@ fn import_round_trip_unencrypted() {
 }
 
 #[test]
+fn import_backs_up_with_the_users_backup_config() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path();
+    common::seed_persona_db(&data_dir.join("data.db"));
+    adamantine_backup::snapshot::create_snapshot(
+        data_dir,
+        None,
+        &adamantine_core::config::BackupConfig::default(),
+    )
+    .expect("the first point is taken");
+    // The default ceiling would make the next point a diff of the first; this one forces a base.
+    std::fs::write(
+        data_dir.join("config.toml"),
+        "[backup]\nrebase_hard_ceiling = 0\n",
+    )
+    .expect("config is written");
+    let dump_path = dir.path().join("dump.db");
+    let data = data_dir.to_str().unwrap();
+    let dump = Command::new(client_bin())
+        .args([
+            "-d",
+            data,
+            "--no-encrypt",
+            "db",
+            "dump",
+            dump_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn dump");
+    assert!(
+        dump.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dump.stderr)
+    );
+
+    let output = Command::new(client_bin())
+        .args([
+            "-d",
+            data,
+            "--no-encrypt",
+            "db",
+            "import",
+            "--yes",
+            dump_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn import");
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let index = adamantine_backup::index::load_index(&data_dir.join("backups").join("index.json"))
+        .expect("the backup index reads");
+    let types: Vec<_> = index.entries.iter().map(|entry| entry.entry_type).collect();
+    assert_eq!(
+        types,
+        [
+            adamantine_backup::index::BackupType::Base,
+            adamantine_backup::index::BackupType::Base
+        ]
+    );
+}
+
+#[test]
 fn import_failure_leaves_original_intact() {
     let dir = common::temp_dir();
     let data_dir = dir.path();

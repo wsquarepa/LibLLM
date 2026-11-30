@@ -5,6 +5,7 @@ mod backups;
 mod closing;
 pub(crate) mod feedback;
 mod fork;
+mod hourly_backup;
 mod library;
 mod new_chat;
 mod passkey_change;
@@ -56,6 +57,7 @@ pub use self::feedback::{
     FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
     REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text,
 };
+use self::hourly_backup::HourlyBackupTimer;
 pub use self::remembered_device::set_credential_store;
 use self::settings::ReturnFocus;
 pub use self::unlock::set_askpass_program;
@@ -317,6 +319,8 @@ pub struct AppView {
     /// Shows the latest read of the backup points in Settings. Replacing it drops what the
     /// read before would still have shown.
     backup_points_reading: Option<Task<()>>,
+    /// Runs the hourly backup while the directory is unlocked.
+    hourly_backup: Option<HourlyBackupTimer>,
     _subscriptions: Vec<Subscription>,
     _screen_subscription: Option<Subscription>,
     _settings_subscription: Option<Subscription>,
@@ -435,6 +439,7 @@ impl AppView {
             close_backup: CloseBackup::NotStarted,
             data_operations: DataOperations::default(),
             backup_points_reading: None,
+            hourly_backup: None,
             _subscriptions: subscriptions,
             _screen_subscription: None,
             _settings_subscription: None,

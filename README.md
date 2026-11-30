@@ -57,7 +57,7 @@ admc db sql "SELECT slug, name FROM personas;"
 - **Local-first storage:** sessions, characters, personas, worldbooks, and prompts stay in your local data directory.
 - **Encrypted storage:** sessions use a passkey-protected local database, unlocked in the desktop app or with `--passkey`, or plaintext with `--no-encrypt`.
 - **Character and group chats:** attach one or more character cards, use personas, and steer multi-character sessions.
-- **Backup and recovery:** automatic versioned backups, taken after every saved `admc` session and when the desktop app's window closes, with configurable retention; restore any snapshot with `admc recover`.
+- **Backup and recovery:** automatic versioned backups, taken after every saved `admc` session, when the desktop app's window closes and hourly while it runs, with configurable retention; restore any snapshot with `admc recover`.
 - **Direct database access:** inspect, repair, or export your data with `admc db sql`, `admc db shell`, and `admc db dump`.
 - **Script-friendly workflow:** use `admc -m` for one-off prompts and saved conversations.
 

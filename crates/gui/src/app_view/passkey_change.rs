@@ -103,9 +103,11 @@ impl AppView {
         cx.notify();
     }
 
-    /// Checks the typed current passkey and changes it to the new one on the worker thread. The
-    /// database and the keys travel with the work and come back with its result, because the
-    /// database is re-keyed in place and nothing else may use it meanwhile.
+    /// Checks the typed current passkey, takes a backup point and changes the passkey to the new
+    /// one on the worker thread, all as one passkey change data operation, so nothing starts
+    /// between the backup and the re-key. A failed backup aborts the change and the form reports
+    /// it. The database and the keys travel with the work and come back with its result, because
+    /// the database is re-keyed in place and nothing else may use it meanwhile.
     fn submit_passkey_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.passkey_dialog.clone() else {
             return;
@@ -126,6 +128,14 @@ impl AppView {
         else {
             return;
         };
+        // The backup taken first uses the retention settings `config.toml` holds now.
+        let backup = match adamantine_config::load() {
+            Ok(config) => config.backup,
+            Err(error) => {
+                form.update(cx, |form, cx| form.fail(error.to_string(), window, cx));
+                return;
+            }
+        };
         let (Some(database), Some(keys)) = (self.session.database.take(), self.session.keys.take())
         else {
             form.update(cx, |form, cx| {
@@ -144,6 +154,7 @@ impl AppView {
                         &database,
                         &keys,
                         new_passkey,
+                        &backup,
                         store.as_deref(),
                     )
                 });

@@ -231,7 +231,7 @@ rebase_threshold_percent = 50
 rebase_hard_ceiling = 10
 ```
 
-`enabled` governs automatic backups only. In the desktop app, Settings › Data & security lists the backup points, edits these values, and offers Back up now, which takes a backup point even with `enabled = false`.
+`enabled` governs automatic backups only: the desktop app takes one when its window closes, and every hour while it runs if the database changed since the newest backup point. The backups taken before a passkey change and before `admc db import` are always taken, with these settings, and a failure stops the change or the import. In the desktop app, Settings › Data & security lists the backup points, edits these values, and offers Back up now, which takes a backup point even with `enabled = false`.
 
 Use `admc recover` to list, verify, and restore backup points.
 

@@ -172,7 +172,7 @@ admc db import edited.db
 admc db import --yes edited.db
 ```
 
-`sql` and `shell` are read-only unless you pass `--write`. `dump` writes a decrypted SQLite copy. `import` replaces the live database from a plaintext SQLite file and creates a backup first.
+`sql` and `shell` are read-only unless you pass `--write`. `dump` writes a decrypted SQLite copy. `import` replaces the live database from a plaintext SQLite file and creates a backup first, with your `[backup]` settings.
 
 `db shell` supports dot-commands such as `.help`, `.tables`, `.schema`, and `.read`.
 

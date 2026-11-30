@@ -314,6 +314,9 @@ pub struct AppView {
     close_backup: CloseBackup,
     /// The one data operation that may run at a time.
     data_operations: DataOperations,
+    /// Shows the latest read of the backup points in Settings. Replacing it drops what the
+    /// read before would still have shown.
+    backup_points_reading: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     _screen_subscription: Option<Subscription>,
     _settings_subscription: Option<Subscription>,
@@ -431,6 +434,7 @@ impl AppView {
             pending_geometry_save: None,
             close_backup: CloseBackup::NotStarted,
             data_operations: DataOperations::default(),
+            backup_points_reading: None,
             _subscriptions: subscriptions,
             _screen_subscription: None,
             _settings_subscription: None,

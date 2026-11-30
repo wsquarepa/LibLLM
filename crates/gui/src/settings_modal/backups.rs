@@ -216,7 +216,7 @@ impl SettingsModal {
         let selected = self.backups.cursor == Some(position);
         let selector = backup_point_selector(&point.id);
         let when = point.when_label();
-        let key_status = point.key_status.to_string();
+        let key_status = point.key_status_label();
         let label = format!(
             "{when}, {}, {}, {}, {key_status}",
             point.kind_label(),

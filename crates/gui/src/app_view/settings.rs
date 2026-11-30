@@ -272,6 +272,7 @@ impl AppView {
             return;
         };
         self._settings_subscription = None;
+        self.backup_points_reading = None;
         self.forget_passkey_form();
         for change in modal.read(cx).uncommitted_changes(cx) {
             self.apply_setting(change, window, cx);

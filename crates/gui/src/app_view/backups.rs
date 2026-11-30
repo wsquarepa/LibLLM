@@ -13,30 +13,37 @@ impl AppView {
     }
 
     /// Reads the backup points for the open Settings off the foreground thread. Reading opens
-    /// the backup index for writing, which must not race a data operation, so it is left for
-    /// the operation to ask again once it ends.
+    /// the backup index for writing, so the read is a data operation of its own for as long as
+    /// it runs. While another operation runs the read is left for that operation to ask for
+    /// again once it ends. A newer read replaces the task of the one before, so an older list
+    /// never overwrites a newer one.
     pub(super) fn load_backup_points(&mut self, cx: &mut Context<Self>) {
         let (Some(modal), Some(directory)) =
             (self.settings_modal.clone(), self.session.directory.clone())
         else {
             return;
         };
-        if let Some(running) = self.data_operations.running() {
-            tracing::debug!(running = %running, result = "deferred", "app_view.backup_points");
-            return;
-        }
+        let operation = match self.data_operations.begin(DataOperation::BackupIndexRead) {
+            Ok(operation) => operation,
+            Err(busy) => {
+                tracing::debug!(running = %busy.running, result = "deferred", "app_view.backup_points");
+                return;
+            }
+        };
+        modal.update(cx, |_, cx| cx.notify());
         let keys = self.session.keys.clone();
         let work = cx.background_executor().spawn(async move {
-            backup_points::list_backup_points(directory.path(), keys.as_ref())
+            let points = backup_points::list_backup_points(directory.path(), keys.as_ref());
+            drop(operation);
+            points
         });
-        cx.spawn(async move |_, cx| {
+        self.backup_points_reading = Some(cx.spawn(async move |_, cx| {
             let points = work.await.map_err(|error| {
                 tracing::error!(error = %error, "app_view.backup_points");
                 error.to_string()
             });
             modal.update(cx, |modal, cx| modal.show_backup_points(points, cx));
-        })
-        .detach();
+        }));
     }
 
     /// Takes a backup point now, whether or not automatic backups are on, with the retention

@@ -40,8 +40,8 @@ impl AppView {
     /// the next request closes without one. A request while the backup is still being written
     /// closes at once, so a slow backup never holds the app open.
     ///
-    /// The close backup is a backup data operation. While another data operation runs (Back up
-    /// now, say) the window closes without it, as it would for a close backup still running.
+    /// The close backup is a backup data operation: while another data operation runs it waits
+    /// for that one to end, with the window open, and a further request closes at once.
     ///
     /// A Library draft that changed comes first: the request is refused and the unsaved-changes
     /// guard asks about the draft. Discarding it, or saving it successfully, makes the request
@@ -72,18 +72,13 @@ impl AppView {
             });
             return false;
         }
+        // A passkey change has the database on loan, so a running operation also means the
+        // directory is unlocked.
+        let unlocked = self.session.database.is_some() || self.data_operations.running().is_some();
         match self.close_backup {
-            CloseBackup::NotStarted if self.session.database.is_some() => {
-                match self.data_operations.begin(DataOperation::Backup) {
-                    Ok(operation) => {
-                        self.start_close_backup(request, operation, window, cx);
-                        false
-                    }
-                    Err(busy) => {
-                        tracing::warn!(running = %busy.running, result = "skipped", "app_view.close_backup");
-                        true
-                    }
-                }
+            CloseBackup::NotStarted if self.session.directory.is_some() && unlocked => {
+                self.start_close_backup(request, window, cx);
+                false
             }
             CloseBackup::Running => {
                 tracing::warn!(result = "abandoned", "app_view.close_backup");
@@ -109,28 +104,51 @@ impl AppView {
         }
     }
 
+    /// Waits for any running data operation to end, then takes the close backup as a backup
+    /// data operation of its own.
+    fn start_close_backup(
+        &mut self,
+        request: CloseRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_backup = CloseBackup::Running;
+        cx.notify();
+        let operations = self.data_operations.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let operation = operations.begin_when_free(DataOperation::Backup).await;
+            this.update_in(cx, |view, window, cx| {
+                view.take_close_backup(request, operation, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Snapshots the open data directory with the backup settings `config.toml` holds now, as
     /// 3.x did after a session, off the foreground thread.
-    fn start_close_backup(
+    fn take_close_backup(
         &mut self,
         request: CloseRequest,
         operation: DataOperationGuard,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        cx.notify();
         let Some(directory) = self.session.directory.as_ref().map(Arc::clone) else {
+            self.close_backup = CloseBackup::Attempted;
+            request.finish(window, cx);
             return;
         };
         let data_dir = directory.path().to_path_buf();
         let backup = match adamantine_config::load() {
             Ok(config) => config.backup,
             Err(error) => {
+                drop(operation);
                 self.finish_close_backup(request, &data_dir, Err(error.to_string()), window, cx);
                 return;
             }
         };
-        self.close_backup = CloseBackup::Running;
-        cx.notify();
         let keys = self.session.keys.clone();
         // Tokio joins its blocking workers on shutdown. GPUI can quit with this snapshot still
         // running, so the worker keeps the writer lock for as long as it can write to the directory.
@@ -152,12 +170,18 @@ impl AppView {
 
     pub(super) fn close_backup_progress(&self, cx: &App) -> Option<Div> {
         (self.close_backup == CloseBackup::Running).then(|| {
+            let progress = match self.data_operations.running() {
+                Some(running) if running != DataOperation::Backup => {
+                    format!("Waiting for {running} to finish, then taking a backup before closing…")
+                }
+                _ => "Taking a backup before closing…".to_owned(),
+            };
             div()
                 .px_3()
                 .py_1()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("Taking a backup before closing…")
+                .child(progress)
         })
     }
 

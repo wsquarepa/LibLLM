@@ -1,18 +1,17 @@
 //! The backup points of a data directory as the desktop app lists them, and taking one on
 //! demand.
 //!
-//! Both open the backup index for writing, which can resolve a re-key journal or migrate the
-//! index (ADR-0024). The caller holds the writer lock and runs neither while a data operation
-//! (see [`crate::data_operation`]) is under way.
+//! Both open the backup index for writing, which can resolve a re-key journal, migrate the index
+//! and save it (ADR-0024). The caller holds the writer lock and runs each as a data operation
+//! (see [`crate::data_operation`]), so no other writer to the index runs meanwhile.
 
 use std::fmt;
 use std::path::Path;
 
 use adamantine_backup::BackupError;
 use adamantine_backup::crypto::{compute_kek_fingerprint, resolve_backup_key};
-use adamantine_backup::index::{
-    BackupEntry, BackupIndex, BackupType, FingerprintField, open_index,
-};
+pub use adamantine_backup::index::KeyStatus;
+use adamantine_backup::index::{BackupIndex, BackupType, chain_root, key_status, open_index};
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::crypto::KeySet;
@@ -24,36 +23,6 @@ use crate::sessions_store::age_between;
 const SHOWN_FINGERPRINT_DIGITS: usize = 8;
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
-
-/// Which key a backup point's chain was encrypted with, compared to the open directory's.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum KeyStatus {
-    /// The chain is encrypted under the current passkey.
-    Current,
-    /// The chain is encrypted under an earlier passkey whose key has this fingerprint.
-    Archived { fingerprint: String },
-    /// The chain is encrypted under an earlier passkey that left no fingerprint.
-    ArchivedUnknown,
-    /// The chain is not encrypted.
-    Unencrypted,
-}
-
-impl fmt::Display for KeyStatus {
-    /// "Current", "Archived (key 1a2b3c4d)", "Archived (unknown key)" or "Unencrypted".
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Current => f.write_str("Current"),
-            Self::Archived { fingerprint } => {
-                let shown = fingerprint
-                    .get(..SHOWN_FINGERPRINT_DIGITS)
-                    .unwrap_or(fingerprint);
-                write!(f, "Archived (key {shown})")
-            }
-            Self::ArchivedUnknown => f.write_str("Archived (unknown key)"),
-            Self::Unencrypted => f.write_str("Unencrypted"),
-        }
-    }
-}
 
 /// One backup point, with what the backup point list shows of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,15 +60,24 @@ impl BackupPoint {
         if self.is_base { "Base" } else { "Diff" }
     }
 
-    /// The size of the point's file, as "512 B", "1.5 KB" or "2.0 MB".
+    /// The size of the point's file, as [`format_size`] writes it.
     pub fn size_label(&self) -> String {
-        let bytes = self.stored_size;
-        if bytes >= MIB {
-            format!("{:.1} MB", bytes as f64 / MIB as f64)
-        } else if bytes >= KIB {
-            format!("{:.1} KB", bytes as f64 / KIB as f64)
-        } else {
-            format!("{bytes} B")
+        format_size(self.stored_size)
+    }
+
+    /// The chain's key status: "Current", "Archived (key 1a2b3c4d)", "Archived (unknown key)"
+    /// or "Unencrypted".
+    pub fn key_status_label(&self) -> String {
+        match &self.key_status {
+            KeyStatus::Current => "Current".to_owned(),
+            KeyStatus::Archived(fingerprint) => {
+                let shown = fingerprint
+                    .get(..SHOWN_FINGERPRINT_DIGITS)
+                    .unwrap_or(fingerprint);
+                format!("Archived (key {shown})")
+            }
+            KeyStatus::ArchivedUnknown => "Archived (unknown key)".to_owned(),
+            KeyStatus::Unencrypted => "Unencrypted".to_owned(),
         }
     }
 
@@ -109,6 +87,17 @@ impl BackupPoint {
         } else {
             "Not encrypted"
         }
+    }
+}
+
+/// A size in bytes as "512 B", "1.5 KB" or "2.0 MB", in powers of 1024.
+pub fn format_size(bytes: u64) -> String {
+    if bytes >= MIB {
+        format!("{:.1} MB", bytes as f64 / MIB as f64)
+    } else if bytes >= KIB {
+        format!("{:.1} KB", bytes as f64 / KIB as f64)
+    } else {
+        format!("{bytes} B")
     }
 }
 
@@ -152,27 +141,6 @@ fn backup_points(index: &BackupIndex, current: Option<&str>) -> Vec<BackupPoint>
         .collect();
     points.sort_by_key(|point| std::cmp::Reverse(point.created_at));
     points
-}
-
-/// The base of `entry`'s chain: itself for a base, and a diff whose base is gone stands alone.
-fn chain_root<'a>(index: &'a BackupIndex, entry: &'a BackupEntry) -> &'a BackupEntry {
-    match (&entry.entry_type, &entry.base_id) {
-        (BackupType::Diff, Some(base)) => index.find_entry(base).unwrap_or(entry),
-        _ => entry,
-    }
-}
-
-fn key_status(root: &BackupEntry, current: Option<&str>) -> KeyStatus {
-    match &root.kek_fingerprint {
-        Some(FingerprintField::Known(fingerprint)) if Some(fingerprint.as_str()) == current => {
-            KeyStatus::Current
-        }
-        Some(FingerprintField::Known(fingerprint)) => KeyStatus::Archived {
-            fingerprint: fingerprint.clone(),
-        },
-        Some(FingerprintField::Unknown) => KeyStatus::ArchivedUnknown,
-        None => KeyStatus::Unencrypted,
-    }
 }
 
 #[cfg(test)]
@@ -240,7 +208,7 @@ mod tests {
                 (
                     point.kind_label(),
                     point.encryption_label(),
-                    point.key_status.to_string(),
+                    point.key_status_label(),
                 )
             })
             .collect();
@@ -316,7 +284,10 @@ mod tests {
 
         let shown: Vec<_> = backup_points(&index, Some(current))
             .into_iter()
-            .map(|point| (point.id, point.key_status.to_string()))
+            .map(|point| {
+                let status = point.key_status_label();
+                (point.id, status)
+            })
             .collect();
 
         assert_eq!(

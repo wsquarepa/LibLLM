@@ -10,9 +10,12 @@ use anyhow::{Context, Result, bail};
 use clap::CommandFactory;
 use zeroize::Zeroizing;
 
+use adamantine_app::backup_points::format_size;
 use adamantine_backup::error::BackupError;
+// The shared classification keeps the names this module used when it held its own copy.
 use adamantine_backup::index::{
-    BackupIndex, BackupType, load_index, open_index, open_index_read_only,
+    BackupIndex, BackupType, KeyStatus as FingerprintStatus, chain_root as chain_root_for,
+    key_status as fingerprint_status, load_index, open_index, open_index_read_only,
 };
 use adamantine_backup::snapshot::rebuild_index;
 use adamantine_backup::verify::verify_chain_with_index;
@@ -20,19 +23,6 @@ use adamantine_backup::verify::verify_chain_with_index;
 use crate::cli::RecoverCommand;
 use crate::time::format_relative;
 use crate::validation;
-
-fn format_size(bytes: u64) -> String {
-    const KB: u64 = 1024;
-    const MB: u64 = 1024 * KB;
-
-    if bytes >= MB {
-        format!("{:.1} MB", bytes as f64 / MB as f64)
-    } else if bytes >= KB {
-        format!("{:.1} KB", bytes as f64 / KB as f64)
-    } else {
-        format!("{bytes} B")
-    }
-}
 
 pub fn run(
     data_dir: &Path,
@@ -264,50 +254,6 @@ fn restore_failure(error: RestoreError, id: &str) -> anyhow::Error {
             "{refused}; to restore it anyway, run `admc recover restore {id} --discard-newer-data`"
         ),
         failure => failure.into(),
-    }
-}
-
-fn chain_root_for<'a>(
-    index: &'a adamantine_backup::index::BackupIndex,
-    entry: &'a adamantine_backup::index::BackupEntry,
-) -> &'a adamantine_backup::index::BackupEntry {
-    if entry.entry_type == adamantine_backup::index::BackupType::Base {
-        return entry;
-    }
-    entry
-        .base_id
-        .as_deref()
-        .and_then(|bid| index.find_entry(bid))
-        .unwrap_or(entry)
-}
-
-enum FingerprintStatus<'a> {
-    Current,
-    Archived(&'a str),
-    ArchivedUnknown,
-    Unencrypted,
-}
-
-/// Classifies a chain root against the fingerprint of the current backup key: `Current` when
-/// they match, `Archived` with the recorded fingerprint when they differ, `ArchivedUnknown`
-/// when the root carries no usable fingerprint, and `Unencrypted` when it carries none at all.
-fn fingerprint_status<'a>(
-    root: &'a adamantine_backup::index::BackupEntry,
-    current_fp: Option<&str>,
-) -> FingerprintStatus<'a> {
-    match &root.kek_fingerprint {
-        Some(adamantine_backup::index::FingerprintField::Known(fp))
-            if Some(fp.as_str()) == current_fp =>
-        {
-            FingerprintStatus::Current
-        }
-        Some(adamantine_backup::index::FingerprintField::Known(fp)) => {
-            FingerprintStatus::Archived(fp)
-        }
-        Some(adamantine_backup::index::FingerprintField::Unknown) => {
-            FingerprintStatus::ArchivedUnknown
-        }
-        None => FingerprintStatus::Unencrypted,
     }
 }
 

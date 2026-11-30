@@ -232,6 +232,44 @@ impl BackupIndex {
     }
 }
 
+/// Which key a chain was encrypted with, compared to the key the data directory uses now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyStatus {
+    /// The chain's key fingerprint is the current one.
+    Current,
+    /// The chain was made under an earlier passkey whose key has this fingerprint.
+    Archived(String),
+    /// The chain was made under an earlier passkey that left no usable fingerprint.
+    ArchivedUnknown,
+    /// The chain carries no fingerprint at all: it is not encrypted.
+    Unencrypted,
+}
+
+/// The base of `entry`'s chain in `index`: `entry` itself for a base, its base for a diff, and
+/// `entry` again for a diff whose base is not in `index`.
+pub fn chain_root<'a>(index: &'a BackupIndex, entry: &'a BackupEntry) -> &'a BackupEntry {
+    match (&entry.entry_type, &entry.base_id) {
+        (BackupType::Diff, Some(base_id)) => index.find_entry(base_id).unwrap_or(entry),
+        _ => entry,
+    }
+}
+
+/// Classifies the chain whose base is `root` (see [`chain_root`]) against
+/// `current_fingerprint`, the fingerprint of the current backup key, or `None` for a plaintext
+/// directory.
+pub fn key_status(root: &BackupEntry, current_fingerprint: Option<&str>) -> KeyStatus {
+    match &root.kek_fingerprint {
+        Some(FingerprintField::Known(fingerprint))
+            if Some(fingerprint.as_str()) == current_fingerprint =>
+        {
+            KeyStatus::Current
+        }
+        Some(FingerprintField::Known(fingerprint)) => KeyStatus::Archived(fingerprint.clone()),
+        Some(FingerprintField::Unknown) => KeyStatus::ArchivedUnknown,
+        None => KeyStatus::Unencrypted,
+    }
+}
+
 /// Generates a backup identifier from the current UTC time.
 ///
 /// Format: "YYYYMMDDTHHmmss.mmmZ" (20 characters, e.g. "20260414T153000.123Z").

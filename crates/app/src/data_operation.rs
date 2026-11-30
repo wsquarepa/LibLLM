@@ -1,17 +1,19 @@
 //! The one data operation the app runs at a time.
 //!
 //! A data operation replaces or rewrites what the data directory holds: a backup, a restore, a
-//! database replace, a passkey change, Rebuild index, or an import commit (ADR-0024). Two of them
-//! at once could interleave writes to the database or the backup index, so the app holds one
-//! [`DataOperations`] and every operation begins through it: [`DataOperations::begin`] refuses
-//! while another runs, and the returned [`DataOperationGuard`] ends the operation when it is
-//! dropped, whether the work finished or failed. Work the app only schedules, such as the hourly
-//! backup, asks [`DataOperations::running`] and skips instead.
+//! database replace, a passkey change, Rebuild index, or an import commit (ADR-0024). Reading the
+//! backup index for the desktop app's list counts too, because that open can resolve a journal,
+//! migrate the index and save it. Two of them at once could interleave writes to the database or
+//! the backup index, so the app holds one [`DataOperations`] and every operation begins through
+//! it: [`DataOperations::begin`] refuses while another runs, [`DataOperations::begin_when_free`]
+//! waits its turn, and the returned [`DataOperationGuard`] ends the operation when it is dropped,
+//! whether the work finished or failed. Work the app only schedules, such as the hourly backup,
+//! asks [`DataOperations::running`] and skips instead.
 
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use thiserror::Error;
+use tokio::sync::watch;
 
 /// Which data operation runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +24,8 @@ pub enum DataOperation {
     PasskeyChange,
     RebuildIndex,
     ImportCommit,
+    /// Opening the backup index to list its points.
+    BackupIndexRead,
 }
 
 impl fmt::Display for DataOperation {
@@ -34,6 +38,7 @@ impl fmt::Display for DataOperation {
             Self::PasskeyChange => "the passkey change",
             Self::RebuildIndex => "the index rebuild",
             Self::ImportCommit => "the import",
+            Self::BackupIndexRead => "the backup index read",
         })
     }
 }
@@ -46,28 +51,63 @@ pub struct DataOperationBusy {
 }
 
 /// The app's single slot for a running data operation. Clones share the slot.
-#[derive(Clone, Debug, Default)]
+///
+/// The slot is a [`watch`] channel, which needs no runtime, so a waiter can await it on any
+/// executor, the GUI's foreground included.
+#[derive(Clone, Debug)]
 pub struct DataOperations {
-    slot: Arc<Mutex<Option<DataOperation>>>,
+    slot: watch::Sender<Option<DataOperation>>,
+}
+
+impl Default for DataOperations {
+    fn default() -> Self {
+        Self {
+            slot: watch::Sender::new(None),
+        }
+    }
 }
 
 impl DataOperations {
     /// Marks `operation` as running until the returned guard drops. Errors with
     /// [`DataOperationBusy`] naming the running operation when one runs already.
     pub fn begin(&self, operation: DataOperation) -> Result<DataOperationGuard, DataOperationBusy> {
-        let mut slot = lock(&self.slot);
-        if let Some(running) = *slot {
-            return Err(DataOperationBusy { running });
+        let mut refused = None;
+        self.slot.send_if_modified(|slot| match *slot {
+            Some(running) => {
+                refused = Some(running);
+                false
+            }
+            None => {
+                *slot = Some(operation);
+                true
+            }
+        });
+        match refused {
+            Some(running) => Err(DataOperationBusy { running }),
+            None => Ok(DataOperationGuard {
+                slot: self.slot.clone(),
+            }),
         }
-        *slot = Some(operation);
-        Ok(DataOperationGuard {
-            slot: Arc::clone(&self.slot),
-        })
+    }
+
+    /// Waits until no operation runs, then marks `operation` as running until the returned
+    /// guard drops. Waiters that wake together race for the slot; the others wait again.
+    pub async fn begin_when_free(&self, operation: DataOperation) -> DataOperationGuard {
+        // Subscribed before the first attempt, so a release between a refusal and the wait
+        // still wakes it.
+        let mut released = self.slot.subscribe();
+        loop {
+            if let Ok(guard) = self.begin(operation) {
+                return guard;
+            }
+            // `self` holds the sender, so the channel cannot close while this waits.
+            let _open = released.changed().await;
+        }
     }
 
     /// The operation that runs now, if any.
     pub fn running(&self) -> Option<DataOperation> {
-        *lock(&self.slot)
+        *self.slot.borrow()
     }
 }
 
@@ -76,19 +116,13 @@ impl DataOperations {
 #[derive(Debug)]
 #[must_use = "the operation ends as soon as the guard is dropped"]
 pub struct DataOperationGuard {
-    slot: Arc<Mutex<Option<DataOperation>>>,
+    slot: watch::Sender<Option<DataOperation>>,
 }
 
 impl Drop for DataOperationGuard {
     fn drop(&mut self) {
-        *lock(&self.slot) = None;
+        self.slot.send_replace(None);
     }
-}
-
-/// The slot holds a plain value that no panic can leave half-written, so a poisoned lock is
-/// still sound to use.
-fn lock(slot: &Mutex<Option<DataOperation>>) -> MutexGuard<'_, Option<DataOperation>> {
-    slot.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -140,6 +174,34 @@ mod tests {
 
         assert_eq!(operations.running(), None);
         assert!(operations.begin(DataOperation::Restore).is_ok());
+    }
+
+    #[tokio::test]
+    async fn begin_when_free_waits_for_the_running_operation_and_then_holds_the_slot() {
+        let operations = DataOperations::default();
+        let read = operations
+            .begin(DataOperation::BackupIndexRead)
+            .expect("nothing else runs");
+        let waiting = tokio::spawn({
+            let operations = operations.clone();
+            async move {
+                let guard = operations.begin_when_free(DataOperation::Backup).await;
+                let running = operations.running();
+                drop(guard);
+                running
+            }
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished(), "it waits while the read runs");
+        assert_eq!(operations.running(), Some(DataOperation::BackupIndexRead));
+
+        drop(read);
+
+        assert_eq!(
+            waiting.await.expect("the waiter finishes"),
+            Some(DataOperation::Backup)
+        );
+        assert_eq!(operations.running(), None);
     }
 
     #[test]

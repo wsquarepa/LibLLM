@@ -4434,7 +4434,7 @@ fn listed_points(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<(Str
             .expect("the backup points are listed");
         listed
             .iter()
-            .map(|point| (point.id.clone(), point.key_status.to_string()))
+            .map(|point| (point.id.clone(), point.key_status_label()))
             .collect()
     })
 }
@@ -4543,7 +4543,41 @@ async fn back_up_now_waits_while_another_data_operation_runs(cx: &mut TestAppCon
         Some("Wait for the index rebuild to finish.")
     );
     assert!(!adamantine_config::data_dir().join("backups").exists());
+    let read =
+        settings_modal(&view, &visual).read_with(&visual, |s, _| s.backup_points().is_some());
+    assert!(
+        !read,
+        "the index is not opened while another data operation runs"
+    );
     drop(rebuilding);
+}
+
+#[gpui::test]
+async fn closing_while_a_data_operation_runs_waits_for_it_and_then_takes_the_backup(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let index = adamantine_config::data_dir()
+        .join("backups")
+        .join("index.json");
+    let rebuilding = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::RebuildIndex)
+        })
+        .expect("nothing else runs");
+
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    visual.run_until_parked();
+    assert!(!index.exists(), "no backup while the other operation runs");
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        Some(DataOperation::RebuildIndex)
+    );
+
+    drop(rebuilding);
+    wait_until(&mut visual, |_| index.exists());
+    assert_eq!(indexed_points_newest_first().len(), 1);
 }
 
 #[gpui::test]

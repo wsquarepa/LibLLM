@@ -195,7 +195,7 @@ pub(super) fn below_rows(chips: &WeakEntity<ComposerChips>, cx: &App) -> Vec<Any
                         .child(
                             Icon::new(IconName::Plus)
                                 .size(ICON_SIZE)
-                                .text_color(cx.theme().muted_foreground),
+                                .text_color(cx.theme().foreground),
                         )
                         .child(
                             div()

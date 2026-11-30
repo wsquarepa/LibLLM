@@ -370,7 +370,7 @@ fn render_row(
                 .child(
                     Icon::new(IconName::Check)
                         .size(ICON_SIZE)
-                        .text_color(theme.muted_foreground),
+                        .text_color(theme.foreground),
                 )
         }))
         .children(content)

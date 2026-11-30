@@ -16,8 +16,8 @@ pub(crate) mod type_scale {
     pub(crate) const MESSAGE_BODY_SIZE: Pixels = px(15.);
     pub(crate) const THOUGHT_SIZE: Pixels = px(13.);
     pub(crate) const SECONDARY_SIZE: Pixels = px(12.);
-    /// Card names, the explanatory text of the wizard and its detail panel, a docked banner's
-    /// title and a command drawer row's category.
+    /// Card names, the explanatory text of the wizard and its detail panel and a docked
+    /// banner's title.
     pub(crate) const SUPPORTING_SIZE: Pixels = px(13.);
     /// Small labels that head a section: the uppercase ones of a dialog, and the one over the
     /// command drawer's list.
@@ -25,6 +25,8 @@ pub(crate) mod type_scale {
     /// A dialog's title and the name at the top of a detail panel.
     pub(crate) const HEADING_SIZE: Pixels = px(16.);
     pub(crate) const CONTEXT_STRIP_SIZE: Pixels = px(11.);
+    /// The text of a small filled tag, like the category on a command drawer row.
+    pub(crate) const BADGE_SIZE: Pixels = px(11.);
 }
 
 /// Installs the bundled themes as the toolkit's active light and dark choices. Returns an error

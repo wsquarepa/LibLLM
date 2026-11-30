@@ -9078,6 +9078,9 @@ async fn the_drawer_rests_on_the_composer_card_under_the_status_line_too(cx: &mu
     wait_for_idle_chat(&view, &mut visual);
 }
 
+/// The height of a category's badge: the 11 px text's line and 1 px of padding over and under it.
+const CATEGORY_BADGE_HEIGHT: Pixels = px(17.);
+
 #[gpui::test]
 async fn every_drawer_row_ends_in_its_category(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -9098,6 +9101,11 @@ async fn every_drawer_row_ends_in_its_category(cx: &mut TestAppContext) {
         let row = bounds_of(&mut visual, leak(drawer_row_selector(command.name)));
         let category = bounds_of(&mut visual, leak(drawer_category_selector(command.name)));
         assert_eq!(category.right(), row.right(), "{}", command.name);
+        assert_eq!(
+            category.size.height, CATEGORY_BADGE_HEIGHT,
+            "{}",
+            command.name
+        );
         assert!(
             category.left() > row.center().x,
             "{}: {category:?} {row:?}",

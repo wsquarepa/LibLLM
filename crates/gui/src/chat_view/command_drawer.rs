@@ -21,7 +21,7 @@ use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use super::dock::docked_surface;
 use super::{ChatView, ChatViewEvent, DRAWER_TRIGGER};
 use crate::slash_commands;
-use crate::theme::type_scale::{SECONDARY_SIZE, SECTION_LABEL_SIZE, SUPPORTING_SIZE};
+use crate::theme::type_scale::{BADGE_SIZE, SECONDARY_SIZE, SECTION_LABEL_SIZE};
 
 pub const COMMAND_DRAWER_SELECTOR: &str = "command-drawer";
 /// Names the "Commands" heading at the top of the drawer.
@@ -42,7 +42,7 @@ const ICON_SIZE: Pixels = px(16.);
 const CATEGORY_PADDING_X: Pixels = px(6.);
 const CATEGORY_PADDING_Y: Pixels = px(1.);
 const CATEGORY_RADIUS: Pixels = px(4.);
-const CATEGORY_LINE_HEIGHT: Pixels = px(18.);
+const CATEGORY_LINE_HEIGHT: Pixels = px(15.);
 // The toolkit's command list fixes these in rems: the inset of the list of rows, and the padding
 // it puts around a row's content. The drawer's own spacing makes up the rest of the design's.
 const TOOLKIT_LIST_INSET_REMS: f32 = 0.25;
@@ -100,7 +100,7 @@ fn row_content(command: &'static CommandInfo, window: &Window, cx: &App) -> Div 
             .py(CATEGORY_PADDING_Y)
             .rounded(CATEGORY_RADIUS)
             .bg(theme.muted)
-            .text_size(SUPPORTING_SIZE)
+            .text_size(BADGE_SIZE)
             .line_height(CATEGORY_LINE_HEIGHT)
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.muted_foreground)

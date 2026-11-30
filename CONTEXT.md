@@ -118,7 +118,7 @@ _Avoid_: preferences
 A per-session switch in the composer footer (character or cast, persona, sampling preset, world books, prompt) that opens a menu.
 
 **Command drawer**:
-The searchable list of slash commands docked above the composer, opened by Ctrl/Cmd+K or by typing `/` into an empty composer.
+The list of slash commands docked above the composer, filtered by the command name being typed in the composer. Typing `/` at the start of the composer opens it; Ctrl/Cmd+K focuses the composer and types that `/` when the composer is empty.
 _Avoid_: command palette
 
 **Docked banner**:

@@ -250,6 +250,103 @@ pub fn retry(
     start_generation(ctx, db, session, session_id, user_node, stop)
 }
 
+/// Whether the counter's tokenizer has answered every count asked of it so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TokenizerState {
+    #[default]
+    Answering,
+    Failed,
+}
+
+/// The size of a prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PromptTokens {
+    pub count: usize,
+    /// What to pass to the next count made with the same counter.
+    pub tokenizer: TokenizerState,
+}
+
+/// The prompt [`send`] would build, read from the database and not yet counted.
+pub struct NextPrompt {
+    prompt: TurnPrompt,
+    token_counter: TokenCounter,
+    context_limit: usize,
+}
+
+impl NextPrompt {
+    /// The tokens of the prompt as sending it would fit it to the context, counted with the
+    /// counter that would fit it.
+    ///
+    /// When the tokenizer cannot count, sending leaves nothing out, so the answer is the
+    /// character estimate of the whole prompt. A [`TokenizerState::Failed`] tokenizer is not
+    /// asked, because each failed request is logged as an error.
+    pub async fn token_count(&self, tokenizer: TokenizerState) -> PromptTokens {
+        if tokenizer == TokenizerState::Answering {
+            match self.fitted_token_count().await {
+                Ok(count) => return PromptTokens { count, tokenizer },
+                Err(error) => {
+                    tracing::warn!(result = "fallback_estimate", error = %error, "chat.prompt.count");
+                }
+            }
+        }
+        PromptTokens {
+            count: self
+                .token_counter
+                .heuristic_count(&self.prompt.render(0), 1),
+            tokenizer: TokenizerState::Failed,
+        }
+    }
+
+    async fn fitted_token_count(&self) -> Result<usize, ApiError> {
+        let dropped = self
+            .prompt
+            .drop_to_fit(&self.token_counter, self.context_limit)
+            .await?;
+        self.token_counter
+            .count_authoritative(&self.prompt.render(dropped))
+            .await
+    }
+}
+
+/// Reads what [`send`] would build its prompt from if `draft` were sent in `session_id` now. A
+/// blank `draft`, which cannot be sent, leaves the stored branch as the whole history. Nothing is
+/// stored.
+///
+/// This blocks on the database, so call it off the UI thread. Errors with
+/// [`ChatError::SessionNotFound`] for an unknown session and [`ChatError::Storage`] when the
+/// database, or a card, persona or world book the prompt names, cannot be read.
+pub fn next_prompt(
+    ctx: &ChatContext,
+    session_id: &str,
+    draft: &str,
+) -> Result<NextPrompt, ChatError> {
+    let (db, mut session) = open_session(ctx, session_id)?;
+    if !draft.trim().is_empty() {
+        let head = session.tree.head();
+        session
+            .tree
+            .push(head, Message::new(Role::User, draft.to_owned()));
+    }
+    Ok(NextPrompt {
+        prompt: turn_prompt(ctx, &db, &session)?,
+        token_counter: ctx.token_counter.clone(),
+        context_limit: ctx.context_limit,
+    })
+}
+
+/// The one way a turn's prompt is read, for sending it and for counting it.
+fn turn_prompt(ctx: &ChatContext, db: &Database, session: &Session) -> Result<TurnPrompt, DbError> {
+    TurnPrompt::load(
+        session,
+        db,
+        &ContextManager::new(ctx.context_limit),
+        &ctx.worldbooks,
+        &ctx.regex,
+        &ctx.instruct_preset,
+        ctx.reasoning_preset.as_ref(),
+    )
+}
+
 pub(crate) fn open_session(
     ctx: &ChatContext,
     session_id: &str,
@@ -276,15 +373,7 @@ pub(crate) fn start_generation(
     user_node: NodeId,
     stop: StopHandle,
 ) -> Result<Generation, ChatError> {
-    let prompt = TurnPrompt::load(
-        &session,
-        &db,
-        &ContextManager::new(ctx.context_limit),
-        &ctx.worldbooks,
-        &ctx.regex,
-        &ctx.instruct_preset,
-        ctx.reasoning_preset.as_ref(),
-    )?;
+    let prompt = turn_prompt(ctx, &db, &session)?;
 
     let sampling = sampling_presets::resolve(&db, Some(session_id), &ctx.sampling_overrides)?;
     let (events_tx, events) = mpsc::channel(EVENT_BUFFER);
@@ -604,6 +693,7 @@ pub(crate) mod tests {
     use adamantine_core::preset::builtin_context_presets;
     use adamantine_core::regex_rules::{Scope, Target};
     use adamantine_core::worldinfo::{Entry, WorldBook};
+    use adamantine_protocol::tokenizer::{ServerTokenizeFlavor, ServerTokenizer};
     use serde_json::json;
     use tempfile::TempDir;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1610,6 +1700,132 @@ pub(crate) mod tests {
                 .is_empty()
         );
         assert_eq!(stored(&store).tree.node_count(), 0);
+    }
+
+    async fn tokens_of_next_prompt(ctx: &ChatContext, session_id: &str, draft: &str) -> usize {
+        next_prompt(ctx, session_id, draft)
+            .expect("the next prompt is read")
+            .token_count(TokenizerState::Answering)
+            .await
+            .count
+    }
+
+    fn estimate(prompt: &str) -> usize {
+        HeuristicTokenizer::standard().count(prompt, 1)
+    }
+
+    /// Six messages the character estimate puts near 180 tokens each.
+    fn padded_history() -> Vec<Message> {
+        let padding = "x".repeat(600);
+        (0..6)
+            .map(|i| {
+                let role = if i % 2 == 0 {
+                    Role::User
+                } else {
+                    Role::Assistant
+                };
+                Message::new(role, format!("message {i} {padding}"))
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_next_prompt_counts_what_sending_the_draft_then_sends() {
+        for context_limit in [8192, 500] {
+            let mut store = store();
+            seed(&mut store, padded_history());
+            let mut ctx = context(&store, "http://127.0.0.1:9/v1");
+            ctx.context_limit = context_limit;
+
+            let counted =
+                tokens_of_next_prompt(&ctx, &store.session_id, "the newest question").await;
+            let nodes_after_counting = stored(&store).tree.node_count();
+            let sent = prompt_sent(&store, &store.session_id, "the newest question", |ctx| {
+                ctx.context_limit = context_limit;
+            })
+            .await;
+
+            assert_eq!(counted, estimate(&sent), "limit {context_limit}: {sent}");
+            assert_eq!(nodes_after_counting, 6, "counting stores nothing");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_draft_the_next_prompt_is_the_stored_history() {
+        let mut store = store();
+        let ctx = context(&store, "http://127.0.0.1:9/v1");
+        let empty = tokens_of_next_prompt(&ctx, &store.session_id, "").await;
+        seed(&mut store, padded_history());
+        let history = tokens_of_next_prompt(&ctx, &store.session_id, "").await;
+        let blank = tokens_of_next_prompt(&ctx, &store.session_id, " \n ").await;
+        let drafted = tokens_of_next_prompt(&ctx, &store.session_id, "and more").await;
+
+        assert!(history > empty + 6 * 180, "{history} against {empty}");
+        assert!(drafted > history, "{drafted} against {history}");
+        assert_eq!(blank, history, "a blank draft cannot be sent");
+    }
+
+    #[tokio::test]
+    async fn a_tokenizer_that_stops_answering_is_replaced_by_the_estimate_and_not_asked_again() {
+        let mut store = store();
+        seed(&mut store, padded_history());
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let mut ctx = context(&store, &api_url(&server));
+        let (refresh, _unread) = mpsc::channel(1);
+        ctx.token_counter = TokenCounter::new_with_backend(
+            TokenizerBackend::Server(ServerTokenizer::new(
+                ctx.client.clone(),
+                ServerTokenizeFlavor::LlamaCpp,
+            )),
+            refresh,
+        );
+        // Sending trims nothing when the prompt cannot be counted.
+        ctx.context_limit = 300;
+        let whole = TurnPrompt::load(
+            &stored(&store),
+            &store.reader,
+            &ContextManager::new(ctx.context_limit),
+            &ctx.worldbooks,
+            &ctx.regex,
+            &ctx.instruct_preset,
+            None,
+        )
+        .expect("the prompt loads")
+        .render(0);
+
+        let prompt = next_prompt(&ctx, &store.session_id, "").expect("the next prompt is read");
+        let first = prompt.token_count(TokenizerState::Answering).await;
+        let second = prompt.token_count(first.tokenizer).await;
+
+        let expected = PromptTokens {
+            count: estimate(&whole),
+            tokenizer: TokenizerState::Failed,
+        };
+        assert_eq!(first, expected);
+        assert_eq!(second, expected);
+        let requests = server
+            .received_requests()
+            .await
+            .expect("requests are recorded");
+        assert_eq!(requests.len(), 1, "the failed tokenizer is left alone");
+    }
+
+    #[tokio::test]
+    async fn the_next_prompt_of_an_unknown_session_is_refused() {
+        let store = store();
+        let ctx = context(&store, "http://127.0.0.1:9/v1");
+
+        let refused = next_prompt(&ctx, "no-such-session", "");
+
+        assert!(matches!(
+            refused,
+            Err(ChatError::SessionNotFound { id }) if id == "no-such-session"
+        ));
     }
 
     fn push_all(stream: &mut ReplyStream, fragments: &[&str]) -> Vec<ChatEvent> {

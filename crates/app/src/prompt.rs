@@ -359,9 +359,7 @@ impl TurnPrompt {
     /// prompt can still be over the limit. When the tokens cannot be counted the whole prompt is
     /// sent, as 3.x did, and the failure is logged.
     pub async fn fitted(&self, counter: &TokenCounter, token_limit: usize) -> String {
-        let max_drop = self.droppable().saturating_sub(1);
-        let dropped = match smallest_drop(counter, token_limit, max_drop, |k| self.render(k)).await
-        {
+        let dropped = match self.drop_to_fit(counter, token_limit).await {
             Ok(dropped) => dropped,
             Err(error) => {
                 tracing::warn!(result = "fallback_untrimmed", error = %error, "chat.prompt.fit");
@@ -376,6 +374,16 @@ impl TurnPrompt {
             "chat.prompt.fit"
         );
         self.render(dropped)
+    }
+
+    /// How many of the oldest messages [`Self::fitted`] leaves out.
+    pub(crate) async fn drop_to_fit(
+        &self,
+        counter: &TokenCounter,
+        token_limit: usize,
+    ) -> adamantine_protocol::error::Result<usize> {
+        let max_drop = self.droppable().saturating_sub(1);
+        smallest_drop(counter, token_limit, max_drop, |k| self.render(k)).await
     }
 
     fn droppable(&self) -> usize {

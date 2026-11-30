@@ -261,7 +261,8 @@ pub fn rebuild_index(
 ///
 /// Files are taken oldest first by the time their backup id records (see
 /// [`backup_id_time`]), which is also each point's `created_at`, and each diff joins the newest
-/// base taken before it. A file whose id records no time is skipped with a warning. `step` is called with how many of the files are done, out of how many,
+/// base taken before it. A file whose id records no time is skipped with a warning, and so is
+/// every diff after a base that was skipped, up to the next usable base. `step` is called with how many of the files are done, out of how many,
 /// before each file and once all are done; when it breaks, the rebuild stops there and
 /// returns its break value. A file being worked on is always finished first, so stopping
 /// leaves every file whole, though a legacy file it upgraded stays upgraded.
@@ -340,16 +341,24 @@ pub fn rebuild_index_stepwise<B>(
         file_entries.push((taken_at, filename, id, entry_type));
     }
 
-    file_entries.sort_by(|(a_time, _, a_id, _), (b_time, _, b_id, _)| {
-        a_time.cmp(b_time).then_with(|| a_id.cmp(b_id))
+    // A base before a diff of the same id: second-resolution ids could give a base and its
+    // first diff the same one.
+    file_entries.sort_by_key(|(time, _, id, entry_type)| {
+        (*time, id.clone(), *entry_type == BackupType::Diff)
     });
 
     let mut index = BackupIndex::new();
     let total = file_entries.len();
+    // The newest base file met so far, whether or not it could be used. A diff after a base
+    // that was skipped belongs to that base, so it cannot be placed in an older chain.
+    let mut newest_base: Option<String> = None;
 
     for (done, (created_at, filename, id, entry_type)) in file_entries.into_iter().enumerate() {
         if let ControlFlow::Break(stopped) = step(done, total) {
             return Ok(ControlFlow::Break(stopped));
+        }
+        if entry_type == BackupType::Base {
+            newest_base = Some(id.clone());
         }
         let file_path = backups_dir.join(&filename);
         let file_bytes = match std::fs::read(&file_path) {
@@ -569,9 +578,16 @@ pub fn rebuild_index_stepwise<B>(
             }
 
             BackupType::Diff => {
-                let base_entry = match index.latest_base() {
-                    Some(e) => e.clone(),
-                    None => {
+                let base_entry = match (index.latest_base(), &newest_base) {
+                    (Some(base), Some(newest)) if base.id == *newest => base.clone(),
+                    (_, Some(newest)) => {
+                        let msg =
+                            format!("skipping {filename}: its base {newest} could not be used");
+                        tracing::warn!(result = "error", filename = %filename, base_id = %newest, "backup.rebuild_index.base_unusable");
+                        warnings.push(msg);
+                        continue;
+                    }
+                    _ => {
                         let msg =
                             format!("skipping {filename}: no base entry in rebuilt index yet");
                         tracing::warn!(result = "error", filename = %filename, "backup.rebuild_index.missing_base");
@@ -1639,6 +1655,125 @@ mod tests {
                 rebuilt.id
             );
         }
+    }
+
+    #[test]
+    fn diffs_after_a_damaged_base_are_warned_about_not_filed_under_an_older_archived_chain() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let data_dir = dir.path();
+        let db_path = setup_encrypted_test_db(data_dir, "one");
+        let config = BackupConfig::default();
+        let earlier = tempfile::TempDir::new().unwrap();
+        std::fs::copy(data_dir.join(".salt"), earlier.path().join(".salt")).unwrap();
+        let earlier_db = setup_encrypted_test_db(earlier.path(), "zero");
+        let zero = key_set(earlier.path(), "zero");
+        create_snapshot(earlier.path(), Some(&zero), &config).unwrap();
+        modify_encrypted_test_db(&earlier_db, "zero");
+        create_snapshot(earlier.path(), Some(&zero), &config).unwrap();
+        let archived = load_test_index(earlier.path());
+        let backups_dir = data_dir.join("backups");
+        std::fs::create_dir_all(&backups_dir).unwrap();
+        for entry in &archived.entries {
+            std::fs::copy(
+                earlier.path().join("backups").join(&entry.filename),
+                backups_dir.join(&entry.filename),
+            )
+            .unwrap();
+        }
+        let one = key_set(data_dir, "one");
+        create_snapshot(data_dir, Some(&one), &config).unwrap();
+        for _ in 0..2 {
+            modify_encrypted_test_db(&db_path, "one");
+            create_snapshot(data_dir, Some(&one), &config).unwrap();
+        }
+        let current = load_test_index(data_dir);
+        std::fs::write(backups_dir.join(&current.entries[0].filename), [0u8; 128]).unwrap();
+        std::fs::remove_file(backups_dir.join("index.json")).unwrap();
+
+        let (rebuilt, warnings) = rebuild_index(&backups_dir, Some(&one)).unwrap();
+
+        let ids: Vec<&str> = rebuilt.entries.iter().map(|e| e.id.as_str()).collect();
+        let archived_ids: Vec<&str> = archived.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, archived_ids, "only the archived chain is kept");
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        for (warning, entry) in warnings.iter().zip(&current.entries) {
+            assert!(warning.contains(&entry.filename), "{warnings:?}");
+        }
+    }
+
+    #[test]
+    fn diffs_after_a_damaged_base_are_not_applied_to_the_base_before_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = setup_test_db(dir.path());
+        let config = BackupConfig {
+            rebase_hard_ceiling: 1,
+            ..BackupConfig::default()
+        };
+        create_snapshot(dir.path(), None, &config).unwrap();
+        for _ in 0..3 {
+            modify_test_db(&db_path);
+            create_snapshot(dir.path(), None, &config).unwrap();
+        }
+        let original = load_test_index(dir.path());
+        let kinds: Vec<BackupType> = original.entries.iter().map(|e| e.entry_type).collect();
+        assert_eq!(
+            kinds,
+            [
+                BackupType::Base,
+                BackupType::Diff,
+                BackupType::Base,
+                BackupType::Diff
+            ]
+        );
+        let backups_dir = dir.path().join("backups");
+        std::fs::write(backups_dir.join(&original.entries[2].filename), b"damaged").unwrap();
+
+        let (rebuilt, warnings) = rebuild_index(&backups_dir, None).unwrap();
+
+        let ids: Vec<&str> = rebuilt.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                original.entries[0].id.as_str(),
+                original.entries[1].id.as_str()
+            ],
+            "{warnings:?}"
+        );
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings[1].contains(&original.entries[3].filename),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_base_sorts_before_a_diff_with_the_same_id() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = setup_test_db(dir.path());
+        let config = BackupConfig::default();
+        create_snapshot(dir.path(), None, &config).unwrap();
+        modify_test_db(&db_path);
+        create_snapshot(dir.path(), None, &config).unwrap();
+        let original = load_test_index(dir.path());
+        let backups_dir = dir.path().join("backups");
+        // Legacy second-resolution ids could give a base and its diff the same id.
+        let id = "20260101T000000Z";
+        std::fs::rename(
+            backups_dir.join(&original.entries[1].filename),
+            backups_dir.join(crate::index::backup_filename(id, BackupType::Diff)),
+        )
+        .unwrap();
+        std::fs::rename(
+            backups_dir.join(&original.entries[0].filename),
+            backups_dir.join(crate::index::backup_filename(id, BackupType::Base)),
+        )
+        .unwrap();
+
+        let (rebuilt, warnings) = rebuild_index(&backups_dir, None).unwrap();
+
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let kinds: Vec<BackupType> = rebuilt.entries.iter().map(|e| e.entry_type).collect();
+        assert_eq!(kinds, [BackupType::Base, BackupType::Diff]);
     }
 
     #[test]

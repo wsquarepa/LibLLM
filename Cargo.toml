@@ -79,3 +79,8 @@ wiremock = "0.6"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 zeroize = "1.8.2"
 zstd = "0.13"
+
+# Dependencies carry no debuginfo in dev and test builds: it halved the target dir and cut
+# incremental test-binary relinks by about two thirds. Workspace crates keep full debuginfo.
+[profile.dev.package."*"]
+debug = false

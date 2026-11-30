@@ -5,14 +5,15 @@ use std::ops::ControlFlow;
 use std::path::Path;
 
 use adamantine_core::crypto::KeySet;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rand::Rng;
 
 use crate::BackupConfig;
 use crate::error::{BackupError, Result};
 use crate::index::{
     BackupEntry, BackupIndex, BackupType, FingerprintField, WrappedDek, backup_filename,
-    generate_backup_id, is_safe_backup_filename, open_index, parse_backup_filename, save_index,
+    backup_id_time, generate_backup_id, is_safe_backup_filename, open_index, parse_backup_filename,
+    save_index,
 };
 
 /// Creates a new backup snapshot (base or diff) of the database at `data_dir/data.db`.
@@ -261,8 +262,9 @@ pub fn rebuild_index(
 /// failures. Callers should surface these warnings to the user; they are also
 /// emitted via `tracing::warn!` for debug-log subscribers.
 ///
-/// Files are taken oldest first by modification time, and each diff joins the newest base
-/// taken before it. `step` is called with how many of the files are done, out of how many,
+/// Files are taken oldest first by the time their backup id records (see
+/// [`backup_id_time`]), which is also each point's `created_at`, and each diff joins the newest
+/// base taken before it. A file whose id records no time is skipped with a warning. `step` is called with how many of the files are done, out of how many,
 /// before each file and once all are done; when it breaks, the rebuild stops there and
 /// returns its break value. A file being worked on is always finished first, so stopping
 /// leaves every file whole, though a legacy file it upgraded stays upgraded.
@@ -304,7 +306,8 @@ pub fn rebuild_index_stepwise<B>(
     let backup_key = crate::crypto::resolve_backup_key(keys);
     let dir_is_encrypted = data_dir.join(".salt").exists();
 
-    let mut file_entries: Vec<(std::time::SystemTime, String, String, BackupType)> = Vec::new();
+    let mut file_entries: Vec<(DateTime<Utc>, String, String, BackupType)> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
 
     for dir_entry in
         std::fs::read_dir(backups_dir).map_err(|source| BackupError::ReadBackupsDir {
@@ -327,21 +330,27 @@ pub fn rebuild_index_stepwise<B>(
             continue;
         };
 
-        let mtime = dir_entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        // Not the file's mtime: a passkey change rewrites every current base, which would then
+        // sort after its own diffs.
+        let Some(taken_at) = backup_id_time(&id) else {
+            tracing::warn!(result = "error", filename = %filename, "backup.rebuild_index.no_time");
+            warnings.push(format!(
+                "skipping {filename}: its name does not say when it was taken"
+            ));
+            continue;
+        };
 
-        file_entries.push((mtime, filename, id, entry_type));
+        file_entries.push((taken_at, filename, id, entry_type));
     }
 
-    file_entries.sort_by_key(|(mtime, _, _, _)| *mtime);
+    file_entries.sort_by(|(a_time, _, a_id, _), (b_time, _, b_id, _)| {
+        a_time.cmp(b_time).then_with(|| a_id.cmp(b_id))
+    });
 
     let mut index = BackupIndex::new();
-    let mut warnings: Vec<String> = Vec::new();
     let total = file_entries.len();
 
-    for (done, (mtime, filename, id, entry_type)) in file_entries.into_iter().enumerate() {
+    for (done, (created_at, filename, id, entry_type)) in file_entries.into_iter().enumerate() {
         if let ControlFlow::Break(stopped) = step(done, total) {
             return Ok(ControlFlow::Break(stopped));
         }
@@ -358,8 +367,6 @@ pub fn rebuild_index_stepwise<B>(
 
         let mut file_hash = crate::hash::hash_bytes(&file_bytes);
         let mut stored_size = file_bytes.len() as u64;
-
-        let created_at = chrono::DateTime::<Utc>::from(mtime);
 
         match entry_type {
             BackupType::Base => {
@@ -1250,7 +1257,7 @@ mod tests {
     }
 
     #[test]
-    fn rebuild_index_uses_file_mtime_for_created_at() {
+    fn rebuild_index_takes_created_at_from_the_backup_id_not_the_file_mtime() {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = setup_test_db(dir.path());
         let config = BackupConfig::default();
@@ -1262,8 +1269,8 @@ mod tests {
         let backups_dir = dir.path().join("backups");
         let idx = load_test_index(dir.path());
 
-        // Backdate every backup file's mtime by exactly one hour so that the
-        // rebuilt `created_at` values are definitively distant from `Utc::now()`.
+        // Backdate every backup file's mtime by an hour: a passkey change rewrites base files,
+        // so a file's mtime is not when its point was taken.
         let past = std::time::SystemTime::now()
             .checked_sub(std::time::Duration::from_secs(3600))
             .unwrap();
@@ -1279,26 +1286,15 @@ mod tests {
 
         let (rebuilt, _warnings) = rebuild_index(&backups_dir, None).unwrap();
 
-        let now = Utc::now();
-        let expected_mtime: chrono::DateTime<Utc> = past.into();
-
-        for entry in &rebuilt.entries {
-            let delta_from_mtime = (entry.created_at - expected_mtime).abs().num_seconds();
-            let delta_from_now = (entry.created_at - now).abs().num_seconds();
-
+        assert_eq!(rebuilt.entries.len(), idx.entries.len());
+        for (entry, original) in rebuilt.entries.iter().zip(&idx.entries) {
+            let delta = (entry.created_at - original.created_at).abs();
             assert!(
-                delta_from_mtime < 2,
-                "entry {} created_at should be within 2s of file mtime ({}), got {} (delta from now: {}s)",
+                delta < chrono::Duration::seconds(1),
+                "entry {} created_at should be the time in its id, near {}, got {}",
                 entry.id,
-                expected_mtime,
+                original.created_at,
                 entry.created_at,
-                delta_from_now,
-            );
-            assert!(
-                delta_from_now > 3500,
-                "entry {} created_at must not be close to Utc::now(); expected ~3600s gap, got {}s",
-                entry.id,
-                delta_from_now,
             );
         }
     }
@@ -1564,6 +1560,108 @@ mod tests {
         let replayed =
             crate::restore::replay_point(data_dir, &diff.id, Some(&after), Some(&before));
         assert!(replayed.is_ok(), "the archived passkey restores it");
+    }
+
+    /// Rekeys the backups and the database of `data_dir` from `old` to `new`, as a passkey
+    /// change does.
+    fn change_passkey(data_dir: &std::path::Path, old: &str, new: &str) {
+        let (old_keys, new_keys) = (key_set(data_dir, old), key_set(data_dir, new));
+        crate::rekey::prepare_rekey(data_dir, &old_keys, &new_keys).unwrap();
+        let conn = rusqlite::Connection::open(data_dir.join("data.db")).unwrap();
+        conn.execute_batch(&old_keys.db_key().key_pragma()).unwrap();
+        conn.execute_batch(&new_keys.db_key().rekey_pragma())
+            .unwrap();
+        drop(conn);
+        crate::rekey::finalize_rekey(data_dir).unwrap();
+    }
+
+    #[test]
+    fn rebuild_index_after_two_passkey_changes_files_each_diff_under_its_own_base() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let data_dir = dir.path();
+        let db_path = setup_encrypted_test_db(data_dir, "one");
+        let config = BackupConfig::default();
+        // A chain from before "one", archived, made first so its ids are the oldest.
+        let earlier = tempfile::TempDir::new().unwrap();
+        std::fs::copy(data_dir.join(".salt"), earlier.path().join(".salt")).unwrap();
+        let earlier_db = setup_encrypted_test_db(earlier.path(), "zero");
+        let zero = key_set(earlier.path(), "zero");
+        create_snapshot(earlier.path(), Some(&zero), &config).unwrap();
+        modify_encrypted_test_db(&earlier_db, "zero");
+        create_snapshot(earlier.path(), Some(&zero), &config).unwrap();
+        let archived = load_test_index(earlier.path());
+        let backups_dir = data_dir.join("backups");
+        std::fs::create_dir_all(&backups_dir).unwrap();
+        for entry in &archived.entries {
+            std::fs::copy(
+                earlier.path().join("backups").join(&entry.filename),
+                backups_dir.join(&entry.filename),
+            )
+            .unwrap();
+        }
+
+        create_snapshot(data_dir, Some(&key_set(data_dir, "one")), &config).unwrap();
+        modify_encrypted_test_db(&db_path, "one");
+        create_snapshot(data_dir, Some(&key_set(data_dir, "one")), &config).unwrap();
+        change_passkey(data_dir, "one", "two");
+        modify_encrypted_test_db(&db_path, "two");
+        create_snapshot(data_dir, Some(&key_set(data_dir, "two")), &config).unwrap();
+        change_passkey(data_dir, "two", "three");
+        let current = load_test_index(data_dir);
+        assert_eq!(current.entries.len(), 3, "a base and two diffs");
+        std::fs::remove_file(backups_dir.join("index.json")).unwrap();
+        let three = key_set(data_dir, "three");
+
+        let (rebuilt, warnings) = rebuild_index(&backups_dir, Some(&three)).unwrap();
+
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let ids: Vec<&str> = rebuilt.entries.iter().map(|e| e.id.as_str()).collect();
+        let expected: Vec<&str> = archived
+            .entries
+            .iter()
+            .chain(&current.entries)
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(ids, expected, "oldest first, by the time in each id");
+        let [x_base, x_diff, base, diff_one, diff_two] = rebuilt.entries.as_slice() else {
+            panic!("five points: {ids:?}");
+        };
+        assert_eq!(x_base.kek_fingerprint, Some(FingerprintField::Unknown));
+        assert_eq!(x_diff.base_id.as_deref(), Some(x_base.id.as_str()));
+        assert_eq!(
+            base.kek_fingerprint,
+            Some(FingerprintField::Known(
+                crate::crypto::compute_kek_fingerprint(three.backup_key())
+            ))
+        );
+        for (rebuilt, original) in [base, diff_one, diff_two].into_iter().zip(&current.entries) {
+            assert_eq!(rebuilt.base_id, original.base_id, "{}", rebuilt.id);
+            assert_eq!(
+                rebuilt.plaintext_hash, original.plaintext_hash,
+                "{}",
+                rebuilt.id
+            );
+        }
+    }
+
+    #[test]
+    fn rebuild_index_warns_about_a_file_whose_name_carries_no_time() {
+        let dir = tempfile::TempDir::new().unwrap();
+        setup_test_db(dir.path());
+        create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+        let backups_dir = dir.path().join("backups");
+        let index = load_test_index(dir.path());
+        std::fs::copy(
+            backups_dir.join(&index.entries[0].filename),
+            backups_dir.join("stray-base.bak"),
+        )
+        .unwrap();
+
+        let (rebuilt, warnings) = rebuild_index(&backups_dir, None).unwrap();
+
+        assert_eq!(rebuilt.entries.len(), 1);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("stray-base.bak"), "{warnings:?}");
     }
 
     #[test]

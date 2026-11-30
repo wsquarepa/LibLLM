@@ -5358,8 +5358,8 @@ async fn cancelling_a_rebuild_saves_nothing(cx: &mut TestAppContext) {
     let startup = plaintext_startup();
     take_points(2);
     let old = backup_index_bytes();
-    // The FIFO is the newest file, so the rebuild takes it last.
-    let mut held = HeldFile::new(point_file(0));
+    // The diff, the newest point, so the rebuild takes it last.
+    let mut held = HeldFile::new(point_file(1));
     let (view, mut visual) = open_visual_app_with(cx, startup);
     open_settings_at(&mut visual, Section::DataSecurity);
     click(&mut visual, REBUILD_INDEX_SELECTOR);

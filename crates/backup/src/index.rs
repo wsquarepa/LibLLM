@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{BackupError, Result};
@@ -288,7 +288,22 @@ pub fn key_status(root: &BackupEntry, current_fingerprint: Option<&str>) -> KeyS
 /// Format: "YYYYMMDDTHHmmss.mmmZ" (20 characters, e.g. "20260414T153000.123Z").
 /// Millisecond resolution prevents collisions between snapshots taken within the same second.
 pub fn generate_backup_id() -> String {
-    Utc::now().format("%Y%m%dT%H%M%S.%3fZ").to_string()
+    Utc::now().format(BACKUP_ID_FORMAT).to_string()
+}
+
+const BACKUP_ID_FORMAT: &str = "%Y%m%dT%H%M%S.%3fZ";
+/// The second-resolution ids written before ids carried milliseconds.
+const SECOND_BACKUP_ID_FORMAT: &str = "%Y%m%dT%H%M%SZ";
+
+/// When the backup point `id` was taken, read from the id: a [`generate_backup_id`] id, an
+/// older second-resolution one ("20260414T153000Z"), either with the "-1a2b" suffix that
+/// separates ids taken in the same millisecond. `None` for an id that carries no such time.
+pub fn backup_id_time(id: &str) -> Option<DateTime<Utc>> {
+    let stamp = id.split_once('-').map_or(id, |(stamp, _)| stamp);
+    [BACKUP_ID_FORMAT, SECOND_BACKUP_ID_FORMAT]
+        .into_iter()
+        .find_map(|format| NaiveDateTime::parse_from_str(stamp, format).ok())
+        .map(|time| time.and_utc())
 }
 
 /// Constructs the filename for a backup file given its id and type.
@@ -464,6 +479,26 @@ mod tests {
             wrapped_dek: None,
             kek_fingerprint: None,
         }
+    }
+
+    #[test]
+    fn a_backup_id_gives_the_time_it_was_taken() {
+        let at = |text: &str| Some(text.parse::<DateTime<Utc>>().unwrap());
+
+        assert_eq!(
+            backup_id_time("20260414T153000.123Z"),
+            at("2026-04-14T15:30:00.123Z")
+        );
+        assert_eq!(
+            backup_id_time("20260414T153000.123Z-1a2b"),
+            at("2026-04-14T15:30:00.123Z")
+        );
+        assert_eq!(
+            backup_id_time("20260414T153000Z"),
+            at("2026-04-14T15:30:00Z")
+        );
+        assert!(backup_id_time(&generate_backup_id()).is_some());
+        assert_eq!(backup_id_time("stray"), None);
     }
 
     #[test]

@@ -858,7 +858,7 @@ impl SettingsModal {
                         .child(
                             Icon::new(IconName::Close)
                                 .with_size(CLOSE_ICON_SIZE)
-                                .text_color(cx.theme().muted_foreground),
+                                .text_color(cx.theme().foreground),
                         )
                         .accessibility_label("Close")
                         .on_click(cx.listener(|_, _, window, cx| {

@@ -1,5 +1,7 @@
 //! Snapshot creation pipeline with automatic base/diff decision logic.
 
+use std::convert::Infallible;
+use std::ops::ControlFlow;
 use std::path::Path;
 
 use adamantine_core::crypto::KeySet;
@@ -240,12 +242,30 @@ fn build_payload(
     Ok((BackupType::Diff, compressed_patch))
 }
 
-/// Reconstructs `backups/index.json` from the on-disk backup files.
+/// Reconstructs `backups/index.json` from the on-disk backup files, as
+/// [`rebuild_index_stepwise`] does, in one go.
+pub fn rebuild_index(
+    backups_dir: &Path,
+    keys: Option<&KeySet>,
+) -> Result<(BackupIndex, Vec<String>)> {
+    let ControlFlow::Continue(rebuilt) = rebuild_index_stepwise(backups_dir, keys, |_, _| {
+        ControlFlow::<Infallible>::Continue(())
+    })?;
+    Ok(rebuilt)
+}
+
+/// Reconstructs `backups/index.json` from the on-disk backup files, without saving it.
 ///
 /// Returns the rebuilt index and a (possibly empty) list of human-readable
 /// warning strings for files that were skipped due to read/decompression/patch
 /// failures. Callers should surface these warnings to the user; they are also
 /// emitted via `tracing::warn!` for debug-log subscribers.
+///
+/// Files are taken oldest first by modification time, and each diff joins the newest base
+/// taken before it. `step` is called with how many of the files are done, out of how many,
+/// before each file and once all are done; when it breaks, the rebuild stops there and
+/// returns its break value. A file being worked on is always finished first, so stopping
+/// leaves every file whole, though a legacy file it upgraded stays upgraded.
 ///
 /// For both unencrypted and encrypted data dirs, the rebuilt index carries accurate
 /// `plaintext_hash` and `plaintext_size` values when the payload can be recovered.
@@ -258,6 +278,10 @@ fn build_payload(
 ///   fresh chain DEK, decompresses to record the real plaintext hash and size,
 ///   re-encrypts the base as type-3 and re-encrypts every following type-1
 ///   (KEK-direct) diff under that same DEK (hashing each diff via chain replay).
+/// - **Header present, but its DEK does not unwrap under the KEK:** the chain was made
+///   under an earlier passkey. The base and the diffs after it are kept as an archived chain
+///   whose key is unknown (`FingerprintField::Unknown`), with the base's wrapped DEK from the
+///   header and no recorded plaintext hash or size, since nothing of them can be read.
 /// - **No header, KEK decrypt fails (type-2 orphaned, index lost):** skips with an
 ///   honest warning; the DEK is gone with the lost index and cannot be recovered.
 ///
@@ -266,10 +290,11 @@ fn build_payload(
     clippy::expect_used,
     reason = "backup_key is Some on that path: the None case continued above"
 )]
-pub fn rebuild_index(
+pub fn rebuild_index_stepwise<B>(
     backups_dir: &Path,
     keys: Option<&KeySet>,
-) -> Result<(BackupIndex, Vec<String>)> {
+    mut step: impl FnMut(usize, usize) -> ControlFlow<B>,
+) -> Result<ControlFlow<B, (BackupIndex, Vec<String>)>> {
     let data_dir = backups_dir
         .parent()
         .ok_or_else(|| BackupError::BackupsDirNoParent {
@@ -314,8 +339,12 @@ pub fn rebuild_index(
 
     let mut index = BackupIndex::new();
     let mut warnings: Vec<String> = Vec::new();
+    let total = file_entries.len();
 
-    for (mtime, filename, id, entry_type) in file_entries {
+    for (done, (mtime, filename, id, entry_type)) in file_entries.into_iter().enumerate() {
+        if let ControlFlow::Break(stopped) = step(done, total) {
+            return Ok(ControlFlow::Break(stopped));
+        }
         let file_path = backups_dir.join(&filename);
         let file_bytes = match std::fs::read(&file_path) {
             Ok(b) => b,
@@ -354,15 +383,27 @@ pub fn rebuild_index(
                         if let Some((wrapped, payload)) =
                             crate::format::decode_base_blob(&file_bytes)
                         {
-                            let dek = match crate::crypto::unwrap_dek(&wrapped, kek) {
-                                Ok(d) => d,
-                                Err(e) => {
-                                    let msg =
-                                        format!("skipping {filename}: decryption failed: {e}");
-                                    tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.decrypt_failed");
-                                    warnings.push(msg);
-                                    continue;
-                                }
+                            let Ok(dek) = crate::crypto::unwrap_dek(&wrapped, kek) else {
+                                tracing::info!(
+                                    result = "archived_unknown",
+                                    filename = %filename,
+                                    "backup.rebuild_index.foreign_key"
+                                );
+                                index.entries.push(BackupEntry {
+                                    id,
+                                    entry_type: BackupType::Base,
+                                    filename,
+                                    base_id: None,
+                                    plaintext_hash: String::new(),
+                                    file_hash,
+                                    plaintext_size: 0,
+                                    stored_size,
+                                    encrypted: true,
+                                    created_at,
+                                    wrapped_dek: Some(wrapped),
+                                    kek_fingerprint: Some(FingerprintField::Unknown),
+                                });
+                                continue;
                             };
                             let compressed = match crate::crypto::decrypt_payload(payload, &dek) {
                                 Ok(c) => c,
@@ -537,6 +578,26 @@ pub fn rebuild_index(
 
                 let base_id = base_entry.id.clone();
 
+                if base_entry.kek_fingerprint == Some(FingerprintField::Unknown) {
+                    // The chain's key is unknown, so the diff cannot be read; it stays sealed
+                    // with its base until that chain's passkey is given.
+                    index.entries.push(BackupEntry {
+                        id,
+                        entry_type: BackupType::Diff,
+                        filename,
+                        base_id: Some(base_id),
+                        plaintext_hash: String::new(),
+                        file_hash,
+                        plaintext_size: 0,
+                        stored_size,
+                        encrypted: true,
+                        created_at,
+                        wrapped_dek: None,
+                        kek_fingerprint: None,
+                    });
+                    continue;
+                }
+
                 let (plaintext_hash, plaintext_size) = {
                     // Encrypted diffs must share the chain DEK on the base. Type-3
                     // chains already do; type-1 (KEK-direct) diffs must be rekeyed
@@ -686,11 +747,14 @@ pub fn rebuild_index(
         }
     }
 
+    if let ControlFlow::Break(stopped) = step(total, total) {
+        return Ok(ControlFlow::Break(stopped));
+    }
     let warnings = warnings
         .into_iter()
         .map(|w| sanitize_rebuild_warning(&w))
         .collect();
-    Ok((index, warnings))
+    Ok(ControlFlow::Continue((index, warnings)))
 }
 
 /// Strips terminal control sequences from rebuild-index warning text so untrusted
@@ -1442,6 +1506,99 @@ mod tests {
             1,
             "only the valid entry should be in the rebuilt index"
         );
+    }
+
+    fn modify_encrypted_test_db(db_path: &std::path::Path, passkey: &str) {
+        let salt =
+            adamantine_core::crypto::load_or_create_salt(&db_path.with_file_name(".salt")).unwrap();
+        let key = adamantine_core::crypto::derive_key(passkey, &salt).unwrap();
+        let conn = rusqlite::Connection::open(db_path).unwrap();
+        conn.execute_batch(&key.key_pragma()).unwrap();
+        conn.execute("INSERT INTO test (value) VALUES (?1)", ["world"])
+            .unwrap();
+    }
+
+    #[test]
+    fn rebuild_index_marks_a_chain_under_another_key_archived_with_an_unknown_key() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let data_dir = dir.path();
+        let db_path = setup_encrypted_test_db(data_dir, "before");
+        let before = key_set(data_dir, "before");
+        let config = BackupConfig::default();
+        create_snapshot(data_dir, Some(&before), &config).unwrap();
+        modify_encrypted_test_db(&db_path, "before");
+        create_snapshot(data_dir, Some(&before), &config).unwrap();
+        let backups_dir = data_dir.join("backups");
+        std::fs::remove_file(backups_dir.join("index.json")).unwrap();
+        let after = key_set(data_dir, "after");
+
+        let (rebuilt, warnings) = rebuild_index(&backups_dir, Some(&after)).unwrap();
+
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let [base, diff] = rebuilt.entries.as_slice() else {
+            panic!("both points are kept: {:?}", rebuilt.entries);
+        };
+        assert_eq!(base.entry_type, BackupType::Base);
+        assert_eq!(base.kek_fingerprint, Some(FingerprintField::Unknown));
+        assert!(
+            base.wrapped_dek.is_some(),
+            "the archived passkey still unwraps it"
+        );
+        assert_eq!(diff.base_id.as_deref(), Some(base.id.as_str()));
+        assert_eq!(base.recorded_plaintext_hash(), None);
+        assert_eq!(diff.recorded_plaintext_hash(), None);
+        assert!(
+            crate::verify::check_point_file(&backups_dir, base).is_ok()
+                && crate::verify::check_point_file(&backups_dir, diff).is_ok()
+        );
+        assert_eq!(
+            crate::verify::check_point_replay(
+                &backups_dir,
+                &[base, diff],
+                Some(before.backup_key())
+            ),
+            Ok(())
+        );
+
+        crate::index::save_index(&backups_dir.join("index.json"), &rebuilt).unwrap();
+        let replayed =
+            crate::restore::replay_point(data_dir, &diff.id, Some(&after), Some(&before));
+        assert!(replayed.is_ok(), "the archived passkey restores it");
+    }
+
+    #[test]
+    fn rebuild_index_stepwise_reports_each_file_and_stops_when_asked() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = setup_test_db(dir.path());
+        let config = BackupConfig::default();
+        create_snapshot(dir.path(), None, &config).unwrap();
+        modify_test_db(&db_path);
+        create_snapshot(dir.path(), None, &config).unwrap();
+        let backups_dir = dir.path().join("backups");
+
+        let mut steps = Vec::new();
+        let finished = rebuild_index_stepwise(&backups_dir, None, |done, total| {
+            steps.push((done, total));
+            std::ops::ControlFlow::<()>::Continue(())
+        })
+        .unwrap();
+        assert!(
+            matches!(&finished, std::ops::ControlFlow::Continue((index, _)) if index.entries.len() == 2)
+        );
+        assert_eq!(steps, [(0, 2), (1, 2), (2, 2)]);
+
+        let mut steps = Vec::new();
+        let stopped = rebuild_index_stepwise(&backups_dir, None, |done, total| {
+            steps.push((done, total));
+            if done == 1 {
+                std::ops::ControlFlow::Break("stopped")
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        })
+        .unwrap();
+        assert!(matches!(stopped, std::ops::ControlFlow::Break("stopped")));
+        assert_eq!(steps, [(0, 2), (1, 2)]);
     }
 
     #[test]

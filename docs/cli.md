@@ -117,6 +117,8 @@ admc recover rebuild-index
 
 Use `ADAMANTINE_ARCHIVED_PASSKEY` or `--archived-passkey` when verifying or restoring archived encrypted backups that were created with a different passkey.
 
+`rebuild-index` reconstructs `backups/index.json` from the backup files and warns about each file it cannot use. A chain made under a passkey other than the current one is kept as archived with an unknown key; it records no content hash, so its replay is checked only by its encryption, and it restores with `--archived-passkey`.
+
 A backup made before a table of your content (sampling, instruct, context or reasoning presets) was added to the database holds none of its rows, and the upgrade removed the `[sampling]` section and preset files some of them came from. `restore` refuses such a backup when the live table holds rows a new database would not have, those you made and built-ins you changed, and names each table the backup predates with how many of its rows would be lost. Built-ins left as they came are not counted, so an old backup over a database with nothing of yours in those tables restores without asking. It also refuses an old backup when the live database cannot be read to tell. `--discard-newer-data` restores it anyway; `--discard-presets` still works as its old name for one release. The interactive menu cannot discard data, so it prints the command to run.
 
 Each restore keeps one safety copy of the database it replaced, `pre_restore/pre-restore-<timestamp>.db` in the data directory (with a `-wal` file beside it when the database had one). The previous safety copy is removed only after the new one is written. Backup retention never touches it.

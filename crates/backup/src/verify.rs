@@ -45,7 +45,8 @@ pub fn check_point_file(
 
 /// Replays `chain`, base first as [`BackupIndex::chain_to`] returns it, under `kek` (`None` for
 /// an unencrypted chain) and compares the result with the content hash recorded for its last
-/// point. Errors with what is wrong, as one line of a verification report.
+/// point, when one was recorded (see [`BackupEntry::recorded_plaintext_hash`]). Errors with
+/// what is wrong, as one line of a verification report.
 ///
 /// # Panics
 ///
@@ -59,13 +60,12 @@ pub fn check_point_replay(
     let plaintext = crate::restore::replay_chain(backups_dir, chain, kek)
         .map_err(|e| format!("chain replay failed for id {}: {e}", entry.id))?;
     let actual_hash = crate::hash::hash_bytes(&plaintext);
-    if actual_hash == entry.plaintext_hash {
-        Ok(())
-    } else {
-        Err(format!(
-            "plaintext hash mismatch after chain replay for id {}: expected {}, got {actual_hash}",
-            entry.id, entry.plaintext_hash
-        ))
+    match entry.recorded_plaintext_hash() {
+        Some(expected) if actual_hash != expected => Err(format!(
+            "plaintext hash mismatch after chain replay for id {}: expected {expected}, got {actual_hash}",
+            entry.id
+        )),
+        _ => Ok(()),
     }
 }
 

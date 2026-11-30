@@ -111,6 +111,8 @@ pub struct BackupEntry {
     pub filename: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_id: Option<String>,
+    /// The hash of the database the point restores to, or empty when it was never recorded
+    /// (see [`BackupEntry::recorded_plaintext_hash`]).
     pub plaintext_hash: String,
     pub file_hash: String,
     pub plaintext_size: u64,
@@ -121,6 +123,16 @@ pub struct BackupEntry {
     pub wrapped_dek: Option<WrappedDek>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kek_fingerprint: Option<FingerprintField>,
+}
+
+impl BackupEntry {
+    /// The hash of the database the point restores to, or `None` when Rebuild index could not
+    /// read the point: its chain is under a key it could not identify, so its content stays
+    /// sealed until that chain's passkey is given. Replaying such a chain is still
+    /// authenticated, because every file of it decrypts under the chain's key or fails.
+    pub fn recorded_plaintext_hash(&self) -> Option<&str> {
+        (!self.plaintext_hash.is_empty()).then_some(self.plaintext_hash.as_str())
+    }
 }
 
 /// The persistent backup index: a versioned list of all backup entries in chronological order.

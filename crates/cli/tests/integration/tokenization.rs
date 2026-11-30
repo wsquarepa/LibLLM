@@ -1,11 +1,5 @@
 //! End-to-end pre-send token-counting behavior against a mock llama.cpp server.
 
-#[expect(
-    dead_code,
-    reason = "each test binary uses a different subset of common helpers"
-)]
-mod common;
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

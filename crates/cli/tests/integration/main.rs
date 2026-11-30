@@ -1,0 +1,18 @@
+//! The CLI integration suite, linked as one test binary so a change relinks one executable
+//! instead of one per file. Each module is a former standalone test file.
+
+mod common;
+
+mod business_logic;
+mod cli;
+mod configuration;
+mod content;
+mod danger_subprocess;
+mod data_dir_migration;
+mod db_subcommand;
+mod file_summary;
+mod group_chats;
+mod import_subcommand;
+mod persistence;
+mod recover_subcommand;
+mod tokenization;

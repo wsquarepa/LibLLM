@@ -46,9 +46,9 @@ Only re-run `cargo xtask ci` after editing code to fix a failure.
 
 ### Test suites
 
-Integration tests live in `crates/cli/tests/` across thirteen files: `business_logic`, `cli`, `configuration`, `content`, `data_dir_migration`, `danger_subprocess`, `db_subcommand`, `file_summary`, `group_chats`, `import_subcommand`, `persistence`, `recover_subcommand`, `tokenization`. Keep this list in sync when adding or removing a test binary. Shared helpers are in `crates/cli/tests/common/mod.rs`; each binary compiles its own copy of `mod common;` and uses a different subset, so the declaration carries `#[expect(dead_code, reason = "...")]`, never `#[allow]`.
+Integration tests in `crates/cli/tests/` link as one binary, `integration` (`crates/cli/tests/integration/main.rs`), so a change relinks one executable instead of thirteen. Its modules are `business_logic`, `cli`, `configuration`, `content`, `data_dir_migration`, `danger_subprocess`, `db_subcommand`, `file_summary`, `group_chats`, `import_subcommand`, `persistence`, `recover_subcommand`, `tokenization`; keep this list in sync, and add new CLI integration tests as modules there rather than as new files in `crates/cli/tests/`. Run one module with `cargo test -p adamantine-cli --test integration <module>::`. Shared helpers are in `crates/cli/tests/integration/common/mod.rs`, declared once in `main.rs`; modules reach it with `use crate::common;`. Fixtures shared with the app and GUI tests stay in `crates/cli/tests/fixtures/`.
 
-`cli`, `configuration`, `danger_subprocess`, `data_dir_migration`, `db_subcommand`, `group_chats`, `import_subcommand`, and `recover_subcommand` spawn the compiled `admc` binary via `common::client_bin()` to test the CLI contract end-to-end (exit codes, stderr/stdout split, env-var passkey, `--no-encrypt` data dirs). Use `.output()`, not `.status()`, so stderr is captured in failure messages. The `edit` regression test uses an `$EDITOR` mock on Unix. The `update` subcommand needs network access.
+The `cli`, `configuration`, `danger_subprocess`, `data_dir_migration`, `db_subcommand`, `group_chats`, `import_subcommand`, and `recover_subcommand` modules spawn the compiled `admc` binary via `common::client_bin()` to test the CLI contract end-to-end (exit codes, stderr/stdout split, env-var passkey, `--no-encrypt` data dirs). Use `.output()`, not `.status()`, so stderr is captured in failure messages. The `edit` regression test uses an `$EDITOR` mock on Unix. The `update` subcommand needs network access.
 
 The app crate has six integration test binaries in `crates/app/tests/`: `askpass`, `import`, `remembered_device`, `sessions_store`, `unlock`, `writer_lock_process`. Keep this list in sync too.
 
@@ -59,7 +59,7 @@ The GUI crate has two integration test binaries. Keep this list in sync.
 
 ### OnceLock constraint
 
-`config::set_data_dir()` uses `OnceLock` and can only be called once per process. Each integration-test binary is a separate process, so the rule applies per-binary: the first call in a binary uses `.unwrap()`; subsequent calls in other tests of the same binary use `.ok()` to tolerate "already set". When in doubt, pass an explicit path through your call chain instead of relying on `data_dir()`.
+`config::set_data_dir()` uses `OnceLock` and can only be called once per process. Each integration-test binary is a separate process (the whole CLI suite is one binary), so the rule applies per-binary: the first call in a binary uses `.unwrap()`; subsequent calls in other tests of the same binary use `.ok()` to tolerate "already set". When in doubt, pass an explicit path through your call chain instead of relying on `data_dir()`.
 
 ## Commit messages
 

@@ -5,7 +5,10 @@ use std::borrow::Cow;
 use gpui::{App, AssetSource, Result, SharedString};
 
 // The icons the toolkit's default bundle leaves out.
-gpui_kit_assets::icon_assets!(ExtraIcons, [LibraryBig, Pencil, SquarePen, User]);
+gpui_kit_assets::icon_assets!(
+    ExtraIcons,
+    [LibraryBig, Pencil, SlidersHorizontal, SquarePen, User]
+);
 
 const NOTO_SANS: [(&str, &[u8]); 5] = [
     (
@@ -102,6 +105,7 @@ mod tests {
             IconName::PanelLeftOpen,
             IconName::LibraryBig,
             IconName::Plus,
+            IconName::SlidersHorizontal,
             IconName::SquarePen,
             IconName::User,
             IconName::Check,

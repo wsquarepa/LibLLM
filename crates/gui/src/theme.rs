@@ -18,6 +18,12 @@ pub(crate) mod type_scale {
     #[expect(dead_code, reason = "Used by the follow-up message view changes")]
     pub(crate) const THOUGHT_SIZE: Pixels = px(13.);
     pub(crate) const SECONDARY_SIZE: Pixels = px(12.);
+    /// Card names and the explanatory text of the wizard and its detail panel.
+    pub(crate) const SUPPORTING_SIZE: Pixels = px(13.);
+    /// Uppercase labels that head a section of a dialog.
+    pub(crate) const SECTION_LABEL_SIZE: Pixels = px(11.);
+    /// A dialog's title and the name at the top of a detail panel.
+    pub(crate) const HEADING_SIZE: Pixels = px(16.);
     pub(crate) const CONTEXT_STRIP_SIZE: Pixels = px(11.);
 }
 

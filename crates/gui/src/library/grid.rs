@@ -8,12 +8,11 @@ use std::sync::Arc;
 
 use adamantine_app::characters::LibraryEntry;
 use gpui::{
-    App, Context, FocusHandle, Image, Pixels, Render, Role, ScrollStrategy, SharedString, Window,
-    div, prelude::*, px, size,
+    App, Context, Div, FocusHandle, Image, Pixels, Render, Role, ScrollStrategy, SharedString,
+    Size, Window, div, prelude::*, px, size,
 };
 use gpui_component::{
-    ActiveTheme as _, Icon, IconName, StyledExt as _, VirtualListScrollHandle, h_flex, v_flex,
-    v_virtual_list,
+    ActiveTheme as _, StyledExt as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list,
 };
 
 use super::{
@@ -27,11 +26,11 @@ use crate::theme;
 const CARD_WIDTH: Pixels = px(116.);
 /// The name and chat count under a card's portrait.
 const CAPTION_HEIGHT: Pixels = px(44.);
-/// The inset the focus ring reserves on each side of the grid and of a card.
-const RING: Pixels = px(2.);
+/// The inset the focus ring reserves on each side of the grid and of a Library card.
+pub(crate) const RING: Pixels = px(2.);
 
 #[derive(Clone, Copy)]
-enum Move {
+pub(crate) enum CardMove {
     Left,
     Right,
     Up,
@@ -41,27 +40,42 @@ enum Move {
 /// Where the cursor goes among `count` cards in rows of `columns`. The first move places it on
 /// the first card. It stops at the grid's edges; moving down into a shorter last row lands on
 /// that row's last card.
-fn moved(cursor: Option<usize>, movement: Move, count: usize, columns: usize) -> Option<usize> {
+pub(crate) fn moved(
+    cursor: Option<usize>,
+    movement: CardMove,
+    count: usize,
+    columns: usize,
+) -> Option<usize> {
     let last = count.checked_sub(1)?;
     let Some(at) = cursor else {
         return Some(0);
     };
     Some(match movement {
-        Move::Left => at.saturating_sub(1),
-        Move::Right => (at + 1).min(last),
-        Move::Up => at.checked_sub(columns).unwrap_or(at),
-        Move::Down if at / columns < last / columns => (at + columns).min(last),
-        Move::Down => at,
+        CardMove::Left => at.saturating_sub(1),
+        CardMove::Right => (at + 1).min(last),
+        CardMove::Up => at.checked_sub(columns).unwrap_or(at),
+        CardMove::Down if at / columns < last / columns => (at + columns).min(last),
+        CardMove::Down => at,
     })
 }
 
-/// Positions of the entries whose name contains `query`, ignoring case.
+/// How many cards of `card_width`, [`GAP`] apart, a row of `width` holds. A row holds at least
+/// one.
+pub(crate) fn column_count(width: Pixels, card_width: Pixels) -> usize {
+    (((width + GAP) / (card_width + GAP)).floor() as usize).max(1)
+}
+
+/// Whether `name` contains `query`, ignoring case.
+pub(crate) fn name_matches(name: &str, query: &str) -> bool {
+    name.to_lowercase().contains(&query.to_lowercase())
+}
+
+/// Positions of the entries whose name [matches](name_matches) `query`.
 pub(crate) fn matching_positions(entries: &[LibraryEntry], query: &str) -> Vec<usize> {
-    let query = query.to_lowercase();
     entries
         .iter()
         .enumerate()
-        .filter(|(_, entry)| entry.name.to_lowercase().contains(&query))
+        .filter(|(_, entry)| name_matches(&entry.name, query))
         .map(|(position, _)| position)
         .collect()
 }
@@ -94,10 +108,20 @@ impl CardGrid {
         &self.focus
     }
 
+    /// The cursor's position among the listed cards.
+    pub(crate) fn cursor(&self) -> Option<usize> {
+        self.cursor
+    }
+
     /// Moves or removes the cursor, which the host does through
     /// [`CardGridHost::set_card_cursor`] so that what follows the cursor follows.
     pub(crate) fn place_cursor(&mut self, cursor: Option<usize>) {
         self.cursor = cursor;
+    }
+
+    /// Whether the grid lists no cards.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.filtered.is_empty()
     }
 
     /// Lists the entries at `positions`, scrolled to the top.
@@ -152,6 +176,15 @@ impl CardGrid {
     }
 }
 
+/// What a card shows, for [`CardGridHost::card_tile`].
+pub(crate) struct CardFace<'a> {
+    pub(crate) entry: &'a LibraryEntry,
+    pub(crate) picture: Option<Arc<Image>>,
+    /// The width [`CardGridHost::card_size`] gave.
+    pub(crate) width: Pixels,
+    pub(crate) at_cursor: bool,
+}
+
 /// A view that shows a [`CardGrid`] over its own entries.
 pub(crate) trait CardGridHost: Render {
     fn card_grid(&self) -> &CardGrid;
@@ -168,6 +201,17 @@ pub(crate) trait CardGridHost: Render {
     /// makes the card at the cursor the selected one.
     fn card_mark(&self, _slug: &str) -> Option<bool> {
         None
+    }
+
+    /// The size of each card in a grid `width` wide.
+    fn card_size(&self, width: Pixels) -> Size<Pixels> {
+        let width = width.min(CARD_WIDTH);
+        size(width, card_height(width))
+    }
+
+    /// How a card looks. The grid makes it a cell that is clicked and announced.
+    fn card_tile(&self, face: CardFace<'_>, cx: &App) -> Div {
+        portrait_tile(face, cx)
     }
 
     fn set_card_cursor(&mut self, cursor: Option<usize>, cx: &mut Context<Self>);
@@ -196,7 +240,12 @@ pub(crate) trait CardGridHost: Render {
     }
 }
 
-fn move_cursor<H: CardGridHost>(host: &mut H, movement: Move, columns: usize, cx: &mut Context<H>) {
+fn move_cursor<H: CardGridHost>(
+    host: &mut H,
+    movement: CardMove,
+    columns: usize,
+    cx: &mut Context<H>,
+) {
     let grid = host.card_grid();
     let Some(position) = moved(grid.cursor, movement, grid.filtered.len(), columns) else {
         return;
@@ -250,8 +299,8 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
     cx: &Context<H>,
 ) -> impl IntoElement + use<H> {
     let width = (width - RING * 2.).max(px(0.));
-    let card_width = width.min(CARD_WIDTH);
-    let columns = (((width + GAP) / (card_width + GAP)).floor() as usize).max(1);
+    let card_size = host.card_size(width);
+    let columns = column_count(width, card_size.width);
     let state = host.card_grid();
     let rows = state.filtered.len().div_ceil(columns);
     let grid = div()
@@ -268,16 +317,16 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
         .map(|grid| theme::focus_ring(grid, false, cx))
         .focus(|style| theme::focus_ring(style, true, cx))
         .on_action(cx.listener(move |host: &mut H, _: &CursorLeft, _, cx| {
-            move_cursor(host, Move::Left, columns, cx);
+            move_cursor(host, CardMove::Left, columns, cx);
         }))
         .on_action(cx.listener(move |host: &mut H, _: &CursorRight, _, cx| {
-            move_cursor(host, Move::Right, columns, cx);
+            move_cursor(host, CardMove::Right, columns, cx);
         }))
         .on_action(cx.listener(move |host: &mut H, _: &CursorUp, _, cx| {
-            move_cursor(host, Move::Up, columns, cx);
+            move_cursor(host, CardMove::Up, columns, cx);
         }))
         .on_action(cx.listener(move |host: &mut H, _: &CursorDown, _, cx| {
-            move_cursor(host, Move::Down, columns, cx);
+            move_cursor(host, CardMove::Down, columns, cx);
         }))
         .on_action(cx.listener(move |host: &mut H, _: &OpenCard, window, cx| {
             let position = host.card_grid().cursor.unwrap_or(0);
@@ -293,7 +342,7 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
         );
     }
 
-    let row_height = card_height(card_width) + GAP;
+    let row_height = card_size.height + GAP;
     grid.child(
         v_virtual_list(
             cx.entity(),
@@ -318,7 +367,7 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
                             .gap(GAP)
                             .h(row_height)
                             .children((start..end).filter_map(|position| {
-                                card(host, cards, position, card_width, narrow, cx)
+                                card(host, cards, position, card_size.width, narrow, cx)
                             }))
                     })
                     .collect()
@@ -352,61 +401,59 @@ fn card<H: CardGridHost>(
     let at_cursor = grid.cursor == Some(position);
     let mark = host.card_mark(&entry.slug);
     let selector = host.card_element_selector(cards, &entry.slug);
-    let picture = grid.picture(cards, &entry.slug).cloned();
+    let face = CardFace {
+        entry,
+        picture: grid.picture(cards, &entry.slug).cloned(),
+        width,
+        at_cursor,
+    };
     Some(
-        v_flex()
+        host.card_tile(face, cx)
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .role(Role::GridCell)
             .aria_label(card_label(entry))
             .aria_selected(mark.unwrap_or(at_cursor))
-            .w(width)
-            .h(card_height(width))
-            .flex_shrink_0()
-            .overflow_hidden()
-            .rounded(cx.theme().radius)
-            .cursor_pointer()
-            .map(|card| theme::focus_ring(card, at_cursor, cx))
-            .when(at_cursor, |card| card.bg(cx.theme().accent))
-            .hover(|card| card.bg(cx.theme().accent))
-            .child(
-                div()
-                    .relative()
-                    .child(portrait(&entry.name, picture, width - RING * 2.))
-                    .when(mark == Some(true), |face| face.child(check_badge(cx))),
-            )
-            .child(
-                div()
-                    .px_1()
-                    .text_sm()
-                    .truncate()
-                    .font_medium()
-                    .child(entry.name.clone()),
-            )
-            .child(
-                div()
-                    .px_1()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(chat_count_label(entry.chat_count)),
-            )
             .on_click(cx.listener(move |host: &mut H, _, window, cx| {
                 host.open_card(position, narrow, window, cx);
             })),
     )
 }
 
-/// The check on a selected card's portrait.
-fn check_badge(cx: &App) -> impl IntoElement + use<> {
-    div()
-        .absolute()
-        .top_1()
-        .right_1()
-        .p_1()
-        .rounded_full()
-        .bg(cx.theme().primary)
-        .text_color(cx.theme().primary_foreground)
-        .child(Icon::new(IconName::Check))
+/// A card with its portrait across its width and the chat count under the name.
+fn portrait_tile(face: CardFace<'_>, cx: &App) -> Div {
+    let CardFace {
+        entry,
+        picture,
+        width,
+        at_cursor,
+    } = face;
+    v_flex()
+        .w(width)
+        .h(card_height(width))
+        .flex_shrink_0()
+        .overflow_hidden()
+        .rounded(cx.theme().radius)
+        .cursor_pointer()
+        .map(|card| theme::focus_ring(card, at_cursor, cx))
+        .when(at_cursor, |card| card.bg(cx.theme().accent))
+        .hover(|card| card.bg(cx.theme().accent))
+        .child(portrait(&entry.name, picture, width - RING * 2.))
+        .child(
+            div()
+                .px_1()
+                .text_sm()
+                .truncate()
+                .font_medium()
+                .child(entry.name.clone()),
+        )
+        .child(
+            div()
+                .px_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(chat_count_label(entry.chat_count)),
+        )
 }
 
 fn card_height(width: Pixels) -> Pixels {
@@ -415,25 +462,25 @@ fn card_height(width: Pixels) -> Pixels {
 
 #[cfg(test)]
 mod tests {
-    use super::{Move, moved};
+    use super::{CardMove, moved};
 
     #[test]
     fn the_grid_cursor_stops_at_edges_and_reaches_a_short_last_row() {
         // Seven cards in rows of three: 0 1 2 / 3 4 5 / 6.
         let cases = [
-            (None, Move::Down, Some(0)),
-            (Some(0), Move::Left, Some(0)),
-            (Some(6), Move::Right, Some(6)),
-            (Some(2), Move::Right, Some(3)),
-            (Some(2), Move::Up, Some(2)),
-            (Some(4), Move::Up, Some(1)),
-            (Some(1), Move::Down, Some(4)),
-            (Some(5), Move::Down, Some(6)),
-            (Some(6), Move::Down, Some(6)),
+            (None, CardMove::Down, Some(0)),
+            (Some(0), CardMove::Left, Some(0)),
+            (Some(6), CardMove::Right, Some(6)),
+            (Some(2), CardMove::Right, Some(3)),
+            (Some(2), CardMove::Up, Some(2)),
+            (Some(4), CardMove::Up, Some(1)),
+            (Some(1), CardMove::Down, Some(4)),
+            (Some(5), CardMove::Down, Some(6)),
+            (Some(6), CardMove::Down, Some(6)),
         ];
         for (cursor, movement, expected) in cases {
             assert_eq!(moved(cursor, movement, 7, 3), expected, "from {cursor:?}");
         }
-        assert_eq!(moved(None, Move::Down, 0, 3), None);
+        assert_eq!(moved(None, CardMove::Down, 0, 3), None);
     }
 }

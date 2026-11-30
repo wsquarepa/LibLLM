@@ -17,10 +17,12 @@ use crate::new_chat::{ChosenChat, DIALOG_WIDTH, NewChatOffer, NewChatWizard, Wiz
 use crate::tokio_bridge;
 
 fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
+    let library = characters::list_library(db)?;
     Ok(NewChatOffer {
-        characters: characters::list_library(db)?.characters,
+        characters: library.characters,
         cards: characters::list_characters(db)?,
         personas: characters::list_personas(db)?,
+        persona_entries: library.personas,
         presets: sampling_presets::list(db)?,
     })
 }

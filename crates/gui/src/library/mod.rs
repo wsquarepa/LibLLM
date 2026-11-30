@@ -30,7 +30,10 @@ pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, written};
 use self::editing::OpenEditor;
 pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
 pub(crate) use self::editing::{EditorStart, Leave};
-pub(crate) use self::grid::{CardGrid, CardGridHost, matching_positions, render_card_grid};
+pub(crate) use self::grid::{
+    CardFace, CardGrid, CardGridHost, CardMove, RING as GRID_RING, column_count,
+    matching_positions, moved, name_matches, render_card_grid,
+};
 pub use self::preset_detail::{
     PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
 };
@@ -67,6 +70,8 @@ const DIALOG_BORDER: Pixels = px(1.);
 const NARROW_BELOW: Pixels = px(820.);
 const PADDING: Pixels = px(16.);
 const GAP: Pixels = px(12.);
+/// Between the cards of a grid, across and down.
+pub(crate) const GRID_CARD_GAP: Pixels = GAP;
 const RAIL_WIDTH: Pixels = px(132.);
 const DETAIL_WIDTH: Pixels = px(260.);
 

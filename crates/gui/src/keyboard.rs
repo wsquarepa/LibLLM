@@ -36,7 +36,6 @@ pub(crate) const CHIP_MENU_CONTEXT: &str = "ChipMenu";
 pub(crate) const SAMPLING_MENU_CONTEXT: &str = "SamplingMenu";
 pub(crate) const CHIP_ROW_ACTION_CONTEXT: &str = "ChipRowAction";
 pub(crate) const NEW_CHAT_CONTEXT: &str = "NewChat";
-pub(crate) const NEW_CHAT_PERSONAS_CONTEXT: &str = "NewChatPersonas";
 
 /// Makes a new object in the focused list: a Library object, a sampling preset or a chat.
 pub const NEW_ITEM_KEYS: &str = if cfg!(target_os = "macos") {
@@ -185,7 +184,7 @@ fn bind_new_chat_keys(cx: &mut App) {
     // A closed select takes Ctrl/Cmd+Enter to open itself, and only a binding at its own depth
     // outranks that one.
     let over_select = format!("{NEW_CHAT_CONTEXT} > Select");
-    // The card grid is multi-select here, so Space selects the card at the cursor.
+    // The wizard picks apart from the cursor, so Space picks the card at the cursor.
     let over_grid = format!("{NEW_CHAT_CONTEXT} > {CARD_GRID_CONTEXT}");
     cx.bind_keys([
         // As in the Library, Enter belongs to the focused control and confirms nothing.
@@ -194,8 +193,6 @@ fn bind_new_chat_keys(cx: &mut App) {
         KeyBinding::new(NEXT_STEP_KEYS, NextStep, Some(&over_select)),
         KeyBinding::new(FILTER_KEYS, FocusFilter, Some(NEW_CHAT_CONTEXT)),
         KeyBinding::new("space", OpenCard, Some(&over_grid)),
-        KeyBinding::new("up", PreviousItem, Some(NEW_CHAT_PERSONAS_CONTEXT)),
-        KeyBinding::new("down", NextItem, Some(NEW_CHAT_PERSONAS_CONTEXT)),
     ]);
 }
 

@@ -81,7 +81,8 @@ use adamantine_gui::library::{
 };
 use adamantine_gui::new_chat::{
     NEW_CHAT_WIZARD_SELECTOR, NewChatWizard, PersonaPick, WIZARD_BACK_SELECTOR,
-    WIZARD_CANCEL_SELECTOR, WIZARD_ERROR_SELECTOR, WIZARD_FIRST_MESSAGE_SELECTOR,
+    WIZARD_CLOSE_SELECTOR, WIZARD_DETAIL_SELECTOR, WIZARD_ERROR_SELECTOR, WIZARD_FILTER_SELECTOR,
+    WIZARD_FIRST_MESSAGE_SELECTOR, WIZARD_FOOTER_SELECTOR, WIZARD_HEADER_SELECTOR,
     WIZARD_NEXT_SELECTOR, WIZARD_NOTE_SELECTOR, WIZARD_PRESET_SELECTOR, WIZARD_SUMMARY_SELECTOR,
     new_chat_card_selector, new_chat_persona_selector, new_chat_preset_selector,
 };
@@ -90,6 +91,7 @@ use adamantine_gui::passkey_dialog::{
     CANCEL_PASSKEY_SELECTOR, CHANGE_PASSKEY_SELECTOR, PASSKEY_DIALOG_ERROR_SELECTOR,
     PASSKEY_DIALOG_SELECTOR,
 };
+use adamantine_gui::portrait_card::PICKED_BADGE_SELECTOR;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::screens::{
     ERROR_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_SELECTOR, REMEMBER_NOTE,
@@ -10436,7 +10438,7 @@ fn many_characters_startup(count: usize) -> Startup {
     launch::acquire(&Target::explicit(&dir))
 }
 
-fn character_card(slug: &str) -> &'static str {
+fn portrait_card(slug: &str) -> &'static str {
     leak(card_selector(Kind::Character, slug))
 }
 
@@ -10600,9 +10602,9 @@ async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut Te
     );
     assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_none());
 
-    click(&mut visual, character_card(ADA_SLUG));
+    click(&mut visual, portrait_card(ADA_SLUG));
     let detail = rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).expect("the detail panel shows");
-    let card = rendered(&mut visual, character_card(ADA_SLUG)).expect("the grid stays beside it");
+    let card = rendered(&mut visual, portrait_card(ADA_SLUG)).expect("the grid stays beside it");
     assert!(detail.left() >= card.right());
     assert_eq!(
         library(&view, &visual).read_with(&visual, |library, _| library.about()),
@@ -10610,7 +10612,7 @@ async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut Te
     );
     assert!(rendered(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR).is_some());
 
-    click(&mut visual, character_card(BOB_SLUG));
+    click(&mut visual, portrait_card(BOB_SLUG));
     assert_eq!(
         library(&view, &visual).read_with(&visual, |library, _| library.about()),
         Some("No description".to_owned())
@@ -10636,17 +10638,17 @@ async fn library_grid_is_virtualized_reflows_and_follows_the_arrow_keys(cx: &mut
     let _data_dir = isolated_data_dir();
     let (window, view, mut visual) = open_library(cx, many_characters_startup(CARDS), WIDE_WINDOW);
     let columns = |visual: &mut VisualTestContext| {
-        let top = rendered(visual, character_card("card-000"))
+        let top = rendered(visual, portrait_card("card-000"))
             .expect("the first card is drawn")
             .top();
         (0..10)
             .filter(|index| {
-                rendered(visual, character_card(&format!("card-{index:03}")))
+                rendered(visual, portrait_card(&format!("card-{index:03}")))
                     .is_some_and(|card| card.top() == top)
             })
             .count()
     };
-    let last = character_card("card-119");
+    let last = portrait_card("card-119");
     assert!(
         rendered(&mut visual, last).is_none(),
         "off-screen cards are not drawn"
@@ -10682,7 +10684,7 @@ async fn library_grid_is_virtualized_reflows_and_follows_the_arrow_keys(cx: &mut
         rendered(&mut visual, last).is_some(),
         "the cursor stays in view"
     );
-    assert!(rendered(&mut visual, character_card("card-000")).is_none());
+    assert!(rendered(&mut visual, portrait_card("card-000")).is_none());
 }
 
 #[gpui::test]
@@ -10691,8 +10693,8 @@ async fn library_narrow_layout_opens_details_with_enter_and_goes_back(cx: &mut T
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, NARROW_WINDOW);
     type_text(&mut visual, "bUiL");
-    assert!(rendered(&mut visual, character_card(BOB_SLUG)).is_some());
-    assert!(rendered(&mut visual, character_card(ADA_SLUG)).is_none());
+    assert!(rendered(&mut visual, portrait_card(BOB_SLUG)).is_some());
+    assert!(rendered(&mut visual, portrait_card(ADA_SLUG)).is_none());
 
     keys(&mut visual, "tab right");
     assert!(
@@ -10704,12 +10706,12 @@ async fn library_narrow_layout_opens_details_with_enter_and_goes_back(cx: &mut T
     let detail = rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).expect("Enter opens the details");
     let modal = rendered(&mut visual, LIBRARY_SELECTOR).expect("the Library is open");
     assert!(detail.size.width > modal.size.width * 0.9);
-    assert!(rendered(&mut visual, character_card(BOB_SLUG)).is_none());
+    assert!(rendered(&mut visual, portrait_card(BOB_SLUG)).is_none());
 
     activate_focused(&mut visual);
     visual.run_until_parked();
     assert!(
-        rendered(&mut visual, character_card(BOB_SLUG)).is_some(),
+        rendered(&mut visual, portrait_card(BOB_SLUG)).is_some(),
         "Back holds focus, so Enter activates it"
     );
     assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_none());
@@ -10717,7 +10719,7 @@ async fn library_narrow_layout_opens_details_with_enter_and_goes_back(cx: &mut T
     press_enter(&mut visual);
     visual.run_until_parked();
     click(&mut visual, LIBRARY_BACK_SELECTOR);
-    assert!(rendered(&mut visual, character_card(BOB_SLUG)).is_some());
+    assert!(rendered(&mut visual, portrait_card(BOB_SLUG)).is_some());
 
     press_enter(&mut visual);
     visual.run_until_parked();
@@ -10726,7 +10728,7 @@ async fn library_narrow_layout_opens_details_with_enter_and_goes_back(cx: &mut T
         dialog_open(&mut visual),
         "Escape closes the detail view first"
     );
-    assert!(rendered(&mut visual, character_card(BOB_SLUG)).is_some());
+    assert!(rendered(&mut visual, portrait_card(BOB_SLUG)).is_some());
     assert_eq!(selected_card(&view, &visual).as_deref(), Some(BOB_SLUG));
 
     press_enter(&mut visual);
@@ -10760,7 +10762,7 @@ async fn library_filter_shortcut_works_from_the_grid_and_a_widened_detail_view(
     visual.run_until_parked();
     visual.simulate_window_resize(window.into(), size(px(WIDE_WINDOW), px(720.)));
     visual.run_until_parked();
-    assert!(rendered(&mut visual, character_card(ADA_SLUG)).is_some());
+    assert!(rendered(&mut visual, portrait_card(ADA_SLUG)).is_some());
     assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_some());
     assert!(rendered(&mut visual, LIBRARY_BACK_SELECTOR).is_none());
     assert!(
@@ -10830,7 +10832,7 @@ async fn library_change_picture_updates_every_portrait_of_a_character(cx: &mut T
     let data_dir = isolated_data_dir();
     let (startup, session_id) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    click(&mut visual, character_card(ADA_SLUG));
+    click(&mut visual, portrait_card(ADA_SLUG));
     let stored = |view: &Entity<AppView>, visual: &VisualTestContext| {
         view.read_with(visual, |view, _| {
             adamantine_app::characters::character_picture(
@@ -10905,7 +10907,7 @@ async fn library_change_picture_updates_every_portrait_of_a_character(cx: &mut T
         assert_eq!(stored(&view, &visual), previous);
     }
 
-    click(&mut visual, character_card(BOB_SLUG));
+    click(&mut visual, portrait_card(BOB_SLUG));
     assert_eq!(picture_error(&view, &visual), None);
 
     keys(&mut visual, "escape");
@@ -11040,7 +11042,7 @@ async fn library_picture_failure_after_closing_is_a_toast_with_details(cx: &mut 
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     let shown = capture_feedback(cx);
-    click(&mut visual, character_card(ADA_SLUG));
+    click(&mut visual, portrait_card(ADA_SLUG));
     let path = data_dir.path().join("animation.gif");
     std::fs::write(&path, b"GIF89a").expect("the file is written");
     click(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
@@ -11076,7 +11078,7 @@ async fn library_details_of_another_card_start_at_the_top(cx: &mut TestAppContex
     drop(db);
     let (_window, _view, mut visual) =
         open_library(cx, launch::acquire(&Target::explicit(&dir)), WIDE_WINDOW);
-    click(&mut visual, character_card("first"));
+    click(&mut visual, portrait_card("first"));
     let top = rendered(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR)
         .expect("the details show")
         .top();
@@ -11094,7 +11096,7 @@ async fn library_details_of_another_card_start_at_the_top(cx: &mut TestAppContex
         "the details scroll"
     );
 
-    click(&mut visual, character_card("second"));
+    click(&mut visual, portrait_card("second"));
     assert_eq!(
         rendered(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR).map(|button| button.top()),
         Some(top)
@@ -12437,6 +12439,8 @@ fn wizard_value<T>(
 
 /// Runs `/new` from the composer and waits for the wizard to load its choices.
 fn open_wizard(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    // GPUI tells focus listeners nothing while a window is inactive.
+    activate_window(visual);
     allow_library_reads(visual);
     submit(visual, "/new");
     let wizard = wizard(view, visual);
@@ -12482,7 +12486,7 @@ fn chosen_persona(view: &Entity<AppView>, visual: &VisualTestContext) -> Persona
 }
 
 fn persona_labels(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    wizard_value(view, visual, NewChatWizard::persona_labels)
+    wizard(view, visual).read_with(visual, |wizard, cx| wizard.persona_labels(cx))
 }
 
 fn wizard_summary(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
@@ -12607,12 +12611,18 @@ async fn the_wizard_is_finished_by_keyboard_alone(cx: &mut TestAppContext) {
         chosen_persona(&view, &visual),
         PersonaPick::Persona(CHARLES_SLUG.to_owned())
     );
-    keys(&mut visual, "down");
+    keys(&mut visual, "tab right");
+    assert_eq!(
+        chosen_persona(&view, &visual),
+        PersonaPick::Persona(CHARLES_SLUG.to_owned()),
+        "arrows move the cursor without picking"
+    );
+    keys(&mut visual, "space");
     assert_eq!(
         chosen_persona(&view, &visual),
         PersonaPick::Persona(DANA_SLUG.to_owned())
     );
-    keys(&mut visual, "up");
+    keys(&mut visual, "left space");
     keys(&mut visual, primary_enter());
 
     assert_eq!(announced(&view, &visual), "Step 3 of 3");
@@ -12699,7 +12709,7 @@ async fn the_wizard_side_panel_shows_about_and_the_first_message_of_the_card_at_
     };
     assert_eq!(about(&view, &visual), None);
 
-    keys(&mut visual, "tab right");
+    keys(&mut visual, "tab");
 
     assert_eq!(
         about(&view, &visual).as_deref(),
@@ -12715,6 +12725,28 @@ async fn the_wizard_side_panel_shows_about_and_the_first_message_of_the_card_at_
 
     assert_eq!(about(&view, &visual).as_deref(), Some("No description"));
     assert_eq!(rendered(&mut visual, WIZARD_FIRST_MESSAGE_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn focusing_a_wizard_grid_with_the_mouse_leaves_its_cursor_alone(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, None);
+    open_wizard(&view, &mut visual);
+    let card = bounds_of(&mut visual, leak(new_chat_card_selector(ADA_SLUG)));
+    let below_the_cards = point(card.center().x, card.bottom() + px(60.));
+
+    visual.simulate_click(below_the_cards, Modifiers::none());
+    visual.run_until_parked();
+
+    assert_eq!(wizard_value(&view, &visual, NewChatWizard::about), None);
+
+    keys(&mut visual, "right");
+
+    assert_eq!(
+        wizard_value(&view, &visual, NewChatWizard::about).as_deref(),
+        Some("A **pioneer** of computing."),
+        "the press focused the grid, whose first move starts on the first card"
+    );
 }
 
 #[gpui::test]
@@ -12739,6 +12771,171 @@ async fn the_wizard_grid_loads_the_pictures_of_its_cards(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn the_wizard_draws_characters_as_cards_and_badges_the_picked_one(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, None);
+    open_wizard(&view, &mut visual);
+    let ada = leak(new_chat_card_selector(ADA_SLUG));
+    let rest = bounds_of(&mut visual, ada);
+    let neighbour = bounds_of(&mut visual, leak(new_chat_card_selector(BOB_SLUG)));
+    assert_eq!(rest.size, size(px(104.), px(150.)));
+    assert_eq!(neighbour.left() - rest.right(), px(12.));
+    assert_eq!(rendered(&mut visual, PICKED_BADGE_SELECTOR), None);
+
+    click(&mut visual, ada);
+
+    let picked = bounds_of(&mut visual, ada);
+    assert_eq!(picked.size, size(px(104.), px(152.)));
+    let badge = bounds_of(&mut visual, PICKED_BADGE_SELECTOR);
+    assert_eq!(badge.size, size(px(20.), px(20.)));
+    assert_eq!(badge.top() - picked.top(), px(6.));
+    assert_eq!(picked.right() - badge.right(), px(6.));
+
+    keys(&mut visual, "right");
+
+    let focused = bounds_of(&mut visual, leak(new_chat_card_selector(BOB_SLUG)));
+    assert_eq!(focused.size, size(px(104.), px(152.)), "the cursor shows");
+    let badge = bounds_of(&mut visual, PICKED_BADGE_SELECTOR);
+    assert!(
+        badge.right() < focused.left(),
+        "the badge stays on the picked card"
+    );
+}
+
+#[gpui::test]
+async fn the_wizard_is_laid_out_header_picker_detail_panel_and_footer(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, None);
+    open_wizard(&view, &mut visual);
+
+    let dialog = bounds_of(&mut visual, NEW_CHAT_WIZARD_SELECTOR);
+    let header = bounds_of(&mut visual, WIZARD_HEADER_SELECTOR);
+    let close = bounds_of(&mut visual, WIZARD_CLOSE_SELECTOR);
+    let search = bounds_of(&mut visual, WIZARD_FILTER_SELECTOR);
+    let card = bounds_of(&mut visual, leak(new_chat_card_selector(ADA_SLUG)));
+    let detail = bounds_of(&mut visual, WIZARD_DETAIL_SELECTOR);
+    let footer = bounds_of(&mut visual, WIZARD_FOOTER_SELECTOR);
+    let next = bounds_of(&mut visual, WIZARD_NEXT_SELECTOR);
+    let summary = bounds_of(&mut visual, WIZARD_SUMMARY_SELECTOR);
+
+    assert_eq!(dialog.size, size(px(778.), px(538.)), "inside the border");
+    assert_eq!(header.size.height, px(57.));
+    assert_eq!(close.size, size(px(32.), px(32.)));
+    assert_eq!(header.right() - close.right(), px(16.));
+    assert_eq!(close.top() - header.top(), px(12.));
+    assert_eq!(search.size, size(px(466.), px(32.)));
+    assert_eq!(search.left() - dialog.left(), px(16.));
+    assert_eq!(search.top() - header.bottom(), px(16.));
+    assert_eq!(card.left(), search.left());
+    assert_eq!(card.top() - search.bottom(), px(12.));
+    assert_eq!(detail.size, size(px(280.), px(424.)));
+    assert_eq!(detail.right(), dialog.right());
+    assert_eq!(detail.top(), header.bottom());
+    assert_eq!(footer.size.height, px(57.));
+    assert_eq!(footer.top(), detail.bottom());
+    assert_eq!(next.size.height, px(32.));
+    assert_eq!(footer.right() - next.right(), px(16.));
+    assert_eq!(summary.left() - footer.left(), px(16.));
+    assert_eq!(rendered(&mut visual, WIZARD_BACK_SELECTOR), None);
+
+    click(&mut visual, WIZARD_CLOSE_SELECTOR);
+
+    assert!(!dialog_open(&mut visual));
+    assert!(!wizard_is_open(&view, &visual));
+}
+
+#[gpui::test]
+async fn the_persona_step_shows_cards_with_a_search_and_a_description(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, Some(CHARLES_SLUG));
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card_selector(ADA_SLUG)));
+    keys(&mut visual, primary_enter());
+    let about = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        wizard_value(view, visual, NewChatWizard::about)
+    };
+    let without = leak(new_chat_persona_selector(None));
+    let charles = leak(new_chat_persona_selector(Some(CHARLES_SLUG)));
+
+    assert_eq!(wizard_summary(&view, &visual).as_deref(), Some("Charles"));
+    assert_eq!(
+        about(&view, &visual).as_deref(),
+        Some("An inventor of engines."),
+        "the picked persona is described before the cursor is anywhere"
+    );
+    let rest = bounds_of(&mut visual, without);
+    let picked = bounds_of(&mut visual, charles);
+    assert_eq!(rest.size, size(px(104.), px(150.)));
+    assert_eq!(picked.size, size(px(104.), px(152.)));
+    assert_eq!(picked.left() - rest.right(), px(12.));
+    let badge = bounds_of(&mut visual, PICKED_BADGE_SELECTOR);
+    assert_eq!(picked.right() - badge.right(), px(6.));
+    let search = bounds_of(&mut visual, WIZARD_FILTER_SELECTOR);
+    assert_eq!(search.size, size(px(466.), px(32.)));
+    assert_eq!(rest.left(), search.left());
+    assert_eq!(rest.top() - search.bottom(), px(12.));
+    let detail = bounds_of(&mut visual, WIZARD_DETAIL_SELECTOR);
+    assert_eq!(detail.size, size(px(280.), px(424.)));
+    let footer = bounds_of(&mut visual, WIZARD_FOOTER_SELECTOR);
+    let back = bounds_of(&mut visual, WIZARD_BACK_SELECTOR);
+    let summary = bounds_of(&mut visual, WIZARD_SUMMARY_SELECTOR);
+    let next = bounds_of(&mut visual, WIZARD_NEXT_SELECTOR);
+    assert_eq!(back.left() - footer.left(), px(16.));
+    assert_eq!(next.left() - summary.right(), px(8.));
+
+    type_text(&mut visual, "dAn");
+    assert_eq!(persona_labels(&view, &visual), ["Dana"]);
+    assert_eq!(
+        chosen_persona(&view, &visual),
+        PersonaPick::Persona(CHARLES_SLUG.to_owned())
+    );
+
+    keys(&mut visual, "tab");
+    assert_eq!(about(&view, &visual).as_deref(), Some("A reader."));
+
+    keys(&mut visual, filter_shortcut());
+    keys(&mut visual, "backspace backspace backspace");
+    assert_eq!(
+        persona_labels(&view, &visual),
+        ["No persona", "Charles, default", "Dana"]
+    );
+
+    click(&mut visual, without);
+    assert_eq!(chosen_persona(&view, &visual), PersonaPick::Without);
+    assert_eq!(
+        wizard_summary(&view, &visual).as_deref(),
+        Some("No persona")
+    );
+}
+
+#[gpui::test]
+async fn finalize_for_one_character_holds_the_sampling_preset_alone(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, Some(CHARLES_SLUG));
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card_selector(ADA_SLUG)));
+    keys(&mut visual, primary_enter());
+    keys(&mut visual, primary_enter());
+
+    let dialog = bounds_of(&mut visual, NEW_CHAT_WIZARD_SELECTOR);
+    let preset = bounds_of(&mut visual, WIZARD_PRESET_SELECTOR);
+    assert_eq!(preset.size, size(px(240.), px(32.)));
+    assert_eq!(preset.left() - dialog.left(), px(20.));
+    assert_eq!(rendered(&mut visual, WIZARD_DETAIL_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, WIZARD_FILTER_SELECTOR), None);
+    let footer = bounds_of(&mut visual, WIZARD_FOOTER_SELECTOR);
+    let back = bounds_of(&mut visual, WIZARD_BACK_SELECTOR);
+    let summary = bounds_of(&mut visual, WIZARD_SUMMARY_SELECTOR);
+    let create = bounds_of(&mut visual, WIZARD_NEXT_SELECTOR);
+    assert_eq!(summary.left() - back.right(), px(8.));
+    assert_eq!(footer.right() - create.right(), px(16.));
+    assert_eq!(
+        wizard_summary(&view, &visual).as_deref(),
+        Some("Creating a chat with Ada Lovelace as Charles")
+    );
+}
+
+#[gpui::test]
 async fn a_second_character_is_not_added_and_the_wizard_says_why(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) = open_wizard_app(cx, None);
@@ -12746,12 +12943,20 @@ async fn a_second_character_is_not_added_and_the_wizard_says_why(cx: &mut TestAp
     let ada = leak(new_chat_card_selector(ADA_SLUG));
     let bob = leak(new_chat_card_selector(BOB_SLUG));
     let note = Some("Group chats are not available yet".to_owned());
+    let one_selected = Some("1 character selected".to_owned());
+    assert_eq!(
+        wizard_summary(&view, &visual).as_deref(),
+        Some("Choose a character to continue")
+    );
     click(&mut visual, ada);
     assert_eq!(wizard_note(&view, &visual), None);
+    assert_eq!(wizard_summary(&view, &visual), one_selected);
+    assert!(rendered(&mut visual, WIZARD_SUMMARY_SELECTOR).is_some());
 
     click(&mut visual, bob);
 
     assert_eq!(chosen_character(&view, &visual).as_deref(), Some(ADA_SLUG));
+    assert_eq!(wizard_summary(&view, &visual), one_selected);
     assert_eq!(wizard_note(&view, &visual), note);
     assert!(rendered(&mut visual, WIZARD_NOTE_SELECTOR).is_some());
 
@@ -12814,7 +13019,7 @@ async fn advancing_needs_a_character_and_back_keeps_the_choices(cx: &mut TestApp
         "the filter hides the chosen card without dropping the choice"
     );
 
-    click(&mut visual, WIZARD_CANCEL_SELECTOR);
+    click(&mut visual, WIZARD_CLOSE_SELECTOR);
     assert!(!dialog_open(&mut visual));
     assert!(!wizard_is_open(&view, &visual));
     assert_eq!(stored_sessions().len(), 1);
@@ -12864,7 +13069,7 @@ async fn a_default_persona_that_is_not_stored_is_named_and_a_persona_must_be_cho
     keys(&mut visual, primary_enter());
     assert_eq!(announced(&view, &visual), "Step 2 of 3");
 
-    keys(&mut visual, "down");
+    keys(&mut visual, "tab space");
     assert_eq!(chosen_persona(&view, &visual), PersonaPick::Without);
     assert_eq!(wizard_error(&view, &visual), None);
     keys(&mut visual, primary_enter());

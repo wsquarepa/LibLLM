@@ -1,25 +1,36 @@
-//! Step 2: the personas as a single-choice list, with the config's default marked and
-//! preselected.
+//! Step 2: the personas as a single-choice grid of cards with its filter, the config's default
+//! preselected, and beside it the persona at the cursor, or without one the picked persona.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use adamantine_app::characters::PersonaEntry;
+use adamantine_app::characters::{LibraryEntry, PersonaEntry};
 use gpui::{
-    Context, FocusHandle, Image, Pixels, Role, ScrollHandle, SharedString, div, prelude::*, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Image, Pixels, Role,
+    ScrollHandle, SharedString, Subscription, Window, div, prelude::*,
 };
-use gpui_component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
+use gpui_component::input::{InputEvent, InputState};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
-use super::{NewChatWizard, new_chat_persona_selector};
-use crate::keyboard::{
-    CursorDirection, NEW_CHAT_PERSONAS_CONTEXT, NextItem, PreviousItem, cursor_index,
+use super::{
+    CARD_WIDTH, NewChatWizard, PICKER_GAP, PICKER_PADDING, detail_panel, filter_field,
+    new_chat_persona_selector, on_keyboard_focus, picker_grid_width, picker_note, section_label,
 };
-use crate::portrait::portrait;
+use crate::keyboard::CARD_GRID_CONTEXT;
+use crate::library::{
+    CardMove, CursorDown, CursorLeft, CursorRight, CursorUp, DetailText, GRID_CARD_GAP, GRID_RING,
+    NO_DESCRIPTION, OpenCard, column_count, moved, name_matches,
+};
+use crate::portrait_card::{self, CardState, portrait_card};
 use crate::theme;
+use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
 
-const PORTRAIT_WIDTH: Pixels = px(24.);
-const MARK_WIDTH: Pixels = px(16.);
-const WITHOUT_LABEL: &str = "No persona";
+pub(super) const WITHOUT_LABEL: &str = "No persona";
+const WITHOUT_DESCRIPTION: &str = "The chat starts without a persona.";
+const SEARCH_LABEL: &str = "Search personas";
+const GRID_LABEL: &str = "Personas";
+const NO_MATCHES: &str = "No matches";
+const NOTHING_AT_CURSOR: &str = "Move to a persona to see its details";
 
 /// The persona chosen for the new chat.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,20 +73,9 @@ fn preselected(default: Option<&str>, personas: &[PersonaEntry]) -> (PersonaPick
     }
 }
 
-/// The choices a cursor can reach, in list order: no persona, then each readable one.
-fn choices(personas: &[PersonaEntry]) -> Vec<PersonaPick> {
-    let readable = personas
-        .iter()
-        .filter(|persona| persona.problem.is_none())
-        .map(|persona| PersonaPick::Persona(persona.slug.clone()));
-    std::iter::once(PersonaPick::Without)
-        .chain(readable)
-        .collect()
-}
-
-/// A row of the list. Rows are plain elements, not a virtual list, so every stored persona is
-/// laid out; switch to `v_virtual_list` if that ever measures slow.
-struct Row<'a> {
+/// A card of the grid. Cards are plain elements, not a virtual list, so every stored persona is
+/// laid out; switch to the [`CardGrid`](crate::library::CardGrid) if that ever measures slow.
+struct PersonaCard<'a> {
     pick: PersonaPick,
     slug: Option<&'a str>,
     name: &'a str,
@@ -83,7 +83,7 @@ struct Row<'a> {
     default: bool,
 }
 
-impl Row<'_> {
+impl PersonaCard<'_> {
     fn label(&self) -> String {
         let mut label = self.name.to_owned();
         if self.default {
@@ -94,6 +94,33 @@ impl Row<'_> {
         }
         label
     }
+
+    /// The choice picking the card makes, or why it cannot be made.
+    fn choice(&self) -> Result<PersonaPick, String> {
+        match self.problem {
+            Some(problem) => Err(format!("This persona cannot be read: {problem}")),
+            None => Ok(self.pick.clone()),
+        }
+    }
+}
+
+/// "No persona" and then each stored persona.
+fn persona_cards<'a>(default: Option<&str>, personas: &'a [PersonaEntry]) -> Vec<PersonaCard<'a>> {
+    let without = PersonaCard {
+        pick: PersonaPick::Without,
+        slug: None,
+        name: WITHOUT_LABEL,
+        problem: None,
+        default: false,
+    };
+    let stored = personas.iter().map(|persona| PersonaCard {
+        pick: PersonaPick::Persona(persona.slug.clone()),
+        slug: Some(&persona.slug),
+        name: &persona.name,
+        problem: persona.problem.as_deref(),
+        default: default == Some(persona.slug.as_str()),
+    });
+    std::iter::once(without).chain(stored).collect()
 }
 
 pub(super) struct PersonaStep {
@@ -102,20 +129,45 @@ pub(super) struct PersonaStep {
     /// Why the default persona is not preselected, until another choice is made.
     problem: Option<SharedString>,
     pictures: HashMap<String, Arc<Image>>,
+    filter: Entity<InputState>,
+    /// The cursor's position among the listed cards.
+    cursor: Option<usize>,
+    /// The slug of the persona whose description `detail_text` holds.
+    described: Option<String>,
+    detail_text: DetailText,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    _subscriptions: [Subscription; 2],
 }
 
 impl PersonaStep {
-    pub(super) fn new(default: Option<String>, cx: &mut Context<NewChatWizard>) -> Self {
+    pub(super) fn new(
+        default: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<NewChatWizard>,
+    ) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(SEARCH_LABEL));
+        let filter_subscription = cx.subscribe(&filter, |wizard, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                wizard.persona.scroll.set_offset(gpui::Point::default());
+                wizard.set_persona_cursor(None, cx);
+            }
+        });
+        let focus = cx.focus_handle();
+        let focus_subscription =
+            on_keyboard_focus(&focus, window, cx, NewChatWizard::place_persona_cursor);
         Self {
             default,
             pick: PersonaPick::Undecided,
             problem: None,
             pictures: HashMap::new(),
-            // GPUI reads the Tab order from a tracked handle, not from the element.
-            focus: cx.focus_handle().tab_stop(true),
+            filter,
+            cursor: None,
+            described: None,
+            detail_text: DetailText::default(),
+            focus,
             scroll: ScrollHandle::new(),
+            _subscriptions: [filter_subscription, focus_subscription],
         }
     }
 
@@ -130,8 +182,8 @@ impl PersonaStep {
         self.pictures = pictures;
     }
 
-    pub(super) fn focus(&self) -> &FocusHandle {
-        &self.focus
+    pub(super) fn filter_focus(&self, cx: &App) -> FocusHandle {
+        self.filter.read(cx).focus_handle(cx)
     }
 
     pub(super) fn problem(&self) -> Option<&str> {
@@ -153,24 +205,6 @@ impl PersonaStep {
         self.pick = pick;
         self.problem = None;
     }
-
-    fn rows<'a>(&self, personas: &'a [PersonaEntry]) -> Vec<Row<'a>> {
-        let without = Row {
-            pick: PersonaPick::Without,
-            slug: None,
-            name: WITHOUT_LABEL,
-            problem: None,
-            default: false,
-        };
-        let stored = personas.iter().map(|persona| Row {
-            pick: PersonaPick::Persona(persona.slug.clone()),
-            slug: Some(&persona.slug),
-            name: &persona.name,
-            problem: persona.problem.as_deref(),
-            default: self.default.as_deref() == Some(persona.slug.as_str()),
-        });
-        std::iter::once(without).chain(stored).collect()
-    }
 }
 
 impl NewChatWizard {
@@ -178,123 +212,271 @@ impl NewChatWizard {
         &self.persona.pick
     }
 
-    /// The picture the persona's row shows. A persona without one draws a monogram.
+    /// The picture the persona's card shows. A persona without one draws a monogram.
     pub fn persona_picture(&self, slug: &str) -> Option<&Arc<Image>> {
         self.persona.pictures.get(slug)
     }
 
-    /// The accessible labels of the persona rows, in order.
-    pub fn persona_labels(&self) -> Vec<String> {
-        self.persona
-            .rows(self.personas())
+    /// The accessible labels of the persona cards the filter keeps, in order.
+    pub fn persona_labels(&self, cx: &App) -> Vec<String> {
+        self.listed_personas(cx)
             .iter()
-            .map(Row::label)
+            .map(PersonaCard::label)
             .collect()
     }
 
-    /// Moves the choice to the neighbouring row, as arrows do in a radio group.
-    fn move_persona(&mut self, direction: CursorDirection, cx: &mut Context<Self>) {
-        let choices = choices(self.personas());
-        let current = choices.iter().position(|pick| pick == self.persona());
-        let Some(index) = cursor_index(current, choices.len(), direction) else {
-            return;
-        };
-        let pick = choices[index].clone();
-        let row = self
-            .persona
-            .rows(self.personas())
-            .iter()
-            .position(|row| row.pick == pick);
-        if let Some(row) = row {
-            self.persona.scroll.scroll_to_item(row);
+    fn listed_personas(&self, cx: &App) -> Vec<PersonaCard<'_>> {
+        let query = self.persona.filter.read(cx).value();
+        let mut listed = persona_cards(self.persona.default.as_deref(), self.personas());
+        listed.retain(|entry| name_matches(entry.name, &query));
+        listed
+    }
+
+    /// The card the detail panel describes: the one at the cursor, or without a cursor the
+    /// picked one.
+    fn described_persona(&self, cx: &App) -> Option<PersonaCard<'_>> {
+        match self.persona.cursor {
+            Some(cursor) => self.listed_personas(cx).into_iter().nth(cursor),
+            None => persona_cards(self.persona.default.as_deref(), self.personas())
+                .into_iter()
+                .find(|entry| entry.pick == self.persona.pick),
         }
-        self.persona.choose(pick);
+    }
+
+    /// The stored fields of the persona the detail panel describes.
+    pub(super) fn described_persona_entry(&self) -> Option<&LibraryEntry> {
+        let described = self.persona.described.as_deref()?;
+        self.loaded()?
+            .persona_entries
+            .iter()
+            .find(|entry| entry.slug == described)
+    }
+
+    /// Parses the description of the persona the panel now shows, if it shows another one.
+    pub(super) fn describe_persona(&mut self, cx: &mut Context<Self>) {
+        let slug = self
+            .described_persona(cx)
+            .and_then(|entry| entry.slug.map(str::to_owned));
+        if slug != self.persona.described {
+            self.persona.described = slug;
+            let text = DetailText::of(self.described_persona_entry(), cx);
+            self.persona.detail_text = text;
+        }
         cx.notify();
     }
 
-    pub(super) fn persona_body(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let rows: Vec<_> = self
-            .persona
-            .rows(self.personas())
-            .into_iter()
-            .map(|row| self.persona_row(row, cx))
-            .collect();
-        v_flex()
-            .id("new-chat-personas")
-            .key_context(NEW_CHAT_PERSONAS_CONTEXT)
-            .track_focus(&self.persona.focus)
-            .role(Role::ListBox)
-            .aria_label("Persona")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.persona.scroll)
-            .gap_1()
-            .map(|list| theme::focus_ring(list, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
-            .on_action(cx.listener(|wizard, _: &PreviousItem, _, cx| {
-                wizard.move_persona(CursorDirection::Previous, cx);
-            }))
-            .on_action(cx.listener(|wizard, _: &NextItem, _, cx| {
-                wizard.move_persona(CursorDirection::Next, cx);
-            }))
-            .children(rows)
+    fn set_persona_cursor(&mut self, cursor: Option<usize>, cx: &mut Context<Self>) {
+        self.persona.cursor = cursor;
+        self.describe_persona(cx);
     }
 
-    fn persona_row(&self, row: Row<'_>, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let selector = new_chat_persona_selector(row.slug);
-        let label = row.label();
-        let chosen = row.pick == *self.persona();
-        let unreadable = row.problem.is_some();
-        let picture = row.slug.map(|slug| {
-            let picture = self.persona.pictures.get(slug).cloned();
-            portrait(row.name, picture, PORTRAIT_WIDTH)
-        });
-        let muted = cx.theme().muted_foreground;
-        let pick = row.pick;
+    /// Puts the cursor on the picked card, or on the first, when the grid has none.
+    fn place_persona_cursor(&mut self, cx: &mut Context<Self>) {
+        if self.persona.cursor.is_some() {
+            return;
+        }
+        let listed = self.listed_personas(cx);
+        let picked = listed
+            .iter()
+            .position(|entry| entry.pick == self.persona.pick);
+        let cursor = picked.or((!listed.is_empty()).then_some(0));
+        self.set_persona_cursor(cursor, cx);
+    }
+
+    fn move_persona(&mut self, movement: CardMove, columns: usize, cx: &mut Context<Self>) {
+        let count = self.listed_personas(cx).len();
+        let Some(position) = moved(self.persona.cursor, movement, count, columns) else {
+            return;
+        };
+        self.persona.scroll.scroll_to_item(position / columns);
+        self.set_persona_cursor(Some(position), cx);
+    }
+
+    /// Picks the card at `position` among the listed ones.
+    fn pick_persona(&mut self, position: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(choice) = self
+            .listed_personas(cx)
+            .get(position)
+            .map(PersonaCard::choice)
+        else {
+            return;
+        };
+        self.note = None;
+        match choice {
+            Ok(pick) => self.persona.choose(pick),
+            Err(refusal) => self.note = Some(refusal.into()),
+        }
+        window.focus(&self.persona.focus, cx);
+        self.set_persona_cursor(Some(position), cx);
+    }
+
+    pub(super) fn persona_body(
+        &self,
+        width: Pixels,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         h_flex()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .role(Role::ListBoxOption)
-            .aria_label(label)
-            .aria_selected(chosen)
-            .flex_shrink_0()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .rounded(cx.theme().radius)
-            .when(chosen, |element| element.bg(cx.theme().accent))
-            .child(
-                div()
-                    .w(MARK_WIDTH)
-                    .flex_shrink_0()
-                    .when(chosen, |mark| mark.child(Icon::new(IconName::Check))),
-            )
-            .child(div().w(PORTRAIT_WIDTH).flex_shrink_0().children(picture))
+            .size_full()
+            .items_start()
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().child(row.name.to_owned()))
-                    .children(row.problem.map(|problem| {
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(format!("Cannot be read: {problem}"))
-                    })),
+                    .h_full()
+                    .p(PICKER_PADDING)
+                    .gap(PICKER_GAP)
+                    .child(filter_field(&self.persona.filter, SEARCH_LABEL, cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .m(-GRID_RING)
+                            .child(self.persona_grid(picker_grid_width(width), cx)),
+                    )
+                    .children(picker_note(self.note.clone(), cx)),
             )
-            .when(row.default, |element| {
-                element.child(div().text_xs().text_color(muted).child("Default"))
+            .child(self.persona_panel(window, cx))
+    }
+
+    fn persona_grid(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let listed = self.listed_personas(cx);
+        let count = listed.len();
+        let columns = column_count(width - GRID_RING * 2., CARD_WIDTH);
+        let mut cards = listed
+            .into_iter()
+            .enumerate()
+            .map(|(position, entry)| self.persona_card(position, entry, cx));
+        let rows: Vec<_> = (0..count.div_ceil(columns))
+            .map(|row| {
+                h_flex()
+                    .id(("new-chat-persona-row", row))
+                    .role(Role::Row)
+                    .flex_shrink_0()
+                    .items_start()
+                    .gap(GRID_CARD_GAP)
+                    .h(portrait_card::MAX_HEIGHT)
+                    .children(cards.by_ref().take(columns))
             })
-            .when(!unreadable, |element| {
-                element
-                    .cursor_pointer()
-                    .hover(|element| element.bg(cx.theme().accent))
-                    .on_click(cx.listener(move |wizard, _, window, cx| {
-                        wizard.persona.choose(pick.clone());
-                        window.focus(&wizard.persona.focus, cx);
-                        cx.notify();
-                    }))
+            .collect();
+        v_flex()
+            .id("new-chat-personas")
+            .key_context(CARD_GRID_CONTEXT)
+            .track_focus(&self.persona.focus.clone().tab_stop(count > 0))
+            .role(Role::Grid)
+            .aria_label(GRID_LABEL)
+            .aria_column_count(columns)
+            .aria_row_count(rows.len())
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.persona.scroll)
+            .gap(GRID_CARD_GAP)
+            .map(|grid| theme::focus_ring(grid, false, cx))
+            .focus(|style| theme::focus_ring(style, true, cx))
+            .on_action(cx.listener(move |wizard, _: &CursorLeft, _, cx| {
+                wizard.move_persona(CardMove::Left, columns, cx);
+            }))
+            .on_action(cx.listener(move |wizard, _: &CursorRight, _, cx| {
+                wizard.move_persona(CardMove::Right, columns, cx);
+            }))
+            .on_action(cx.listener(move |wizard, _: &CursorUp, _, cx| {
+                wizard.move_persona(CardMove::Up, columns, cx);
+            }))
+            .on_action(cx.listener(move |wizard, _: &CursorDown, _, cx| {
+                wizard.move_persona(CardMove::Down, columns, cx);
+            }))
+            .on_action(cx.listener(|wizard, _: &OpenCard, window, cx| {
+                wizard.pick_persona(wizard.persona.cursor.unwrap_or(0), window, cx);
+            }))
+            .when(count == 0, |grid| {
+                grid.child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(NO_MATCHES),
+                )
             })
+            .children(rows)
+    }
+
+    fn persona_card(
+        &self,
+        position: usize,
+        entry: PersonaCard<'_>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let selector = new_chat_persona_selector(entry.slug);
+        let label = entry.label();
+        let picked = entry.pick == self.persona.pick;
+        let state = if picked {
+            CardState::Picked
+        } else if self.persona.cursor == Some(position) {
+            CardState::Selected
+        } else {
+            CardState::Rest
+        };
+        let picture = entry
+            .slug
+            .and_then(|slug| self.persona.pictures.get(slug).cloned());
+        portrait_card(entry.name, picture, CARD_WIDTH, state, cx)
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .role(Role::GridCell)
+            .aria_label(label)
+            .aria_selected(picked)
+            .on_click(cx.listener(move |wizard, _, window, cx| {
+                wizard.pick_persona(position, window, cx);
+            }))
+    }
+
+    fn persona_panel(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let Some(entry) = self.described_persona(cx) else {
+            return detail_panel::panel(
+                "new-chat-persona-detail-scroll".into(),
+                vec![detail_panel::hint(NOTHING_AT_CURSOR, cx).into_any_element()],
+                cx,
+            );
+        };
+        let picture = entry
+            .slug
+            .and_then(|slug| self.persona.pictures.get(slug).cloned());
+        let default_mark = entry.default.then(|| {
+            div()
+                .text_size(SECONDARY_SIZE)
+                .text_color(cx.theme().muted_foreground)
+                .child("Default")
+                .into_any_element()
+        });
+        let mut contents = vec![
+            detail_panel::identity(entry.name, picture, default_mark.into_iter().collect())
+                .into_any_element(),
+        ];
+        contents.extend(entry.problem.map(|problem| {
+            div()
+                .text_size(SUPPORTING_SIZE)
+                .text_color(cx.theme().danger)
+                .child(format!("This persona cannot be read: {problem}"))
+                .into_any_element()
+        }));
+        let missing = match entry.slug {
+            Some(_) => NO_DESCRIPTION,
+            None => WITHOUT_DESCRIPTION,
+        };
+        contents.push(section_label("PERSONA", cx).into_any_element());
+        contents.push(
+            detail_panel::body_text(self.persona.detail_text.about.as_ref(), missing, window, cx)
+                .into_any_element(),
+        );
+        detail_panel::panel(
+            format!(
+                "new-chat-persona-detail-scroll-{}",
+                entry.slug.unwrap_or_default()
+            )
+            .into(),
+            contents,
+            cx,
+        )
     }
 }
 
@@ -302,7 +484,7 @@ impl NewChatWizard {
 mod tests {
     use adamantine_app::characters::PersonaEntry;
 
-    use super::{PersonaPick, choices, preselected};
+    use super::{PersonaPick, persona_cards, preselected};
 
     fn persona(slug: &str, problem: Option<&str>) -> PersonaEntry {
         PersonaEntry {
@@ -333,12 +515,21 @@ mod tests {
     }
 
     #[test]
-    fn the_cursor_skips_a_persona_that_cannot_be_read() {
+    fn picking_a_card_that_cannot_be_read_is_refused_with_the_reason() {
         let personas = [persona("ada", Some("bad text")), persona("bob", None)];
 
+        let choices: Vec<_> = persona_cards(None, &personas)
+            .iter()
+            .map(super::PersonaCard::choice)
+            .collect();
+
         assert_eq!(
-            choices(&personas),
-            [PersonaPick::Without, PersonaPick::Persona("bob".to_owned())]
+            choices,
+            [
+                Ok(PersonaPick::Without),
+                Err("This persona cannot be read: bad text".to_owned()),
+                Ok(PersonaPick::Persona("bob".to_owned())),
+            ]
         );
     }
 }

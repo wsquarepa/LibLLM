@@ -16,7 +16,7 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Open settings | Ctrl+, | Cmd+, |
 | Go to the sidebar's search field; in Settings, the Library or the new-chat wizard, to that dialog's search or filter field | Ctrl+F | Cmd+F |
 | Go to the next step of the new-chat wizard, or create the chat on the last one | Ctrl+Enter | Cmd+Enter |
-| Choose or drop the character at the cursor in the new-chat wizard | Space / Enter | Space / Enter |
+| Pick the card at the cursor in the new-chat wizard (a picked character is dropped) | Space / Enter | Space / Enter |
 | Open the command drawer (not while a dialog is open) | Ctrl+K | Cmd+K |
 | Move between controls | Tab / Shift+Tab | Tab / Shift+Tab |
 | Activate a button, picker, toggle or message action | Enter / Space | Enter / Space |
@@ -103,13 +103,15 @@ Deleting asks first, with the focus on **Cancel**, so Enter does not delete unle
 ## New Chats
 
 `/new` and the sidebar's **New chat** button open the new-chat wizard, which starts a chat with
-one character in three steps. First choose a character from the grid, which has a name filter;
-beside it are the About text and first message of the card at the cursor. Group chats cannot be
-started here yet. Then choose a persona. The `default_persona` of the config is marked and
-preselected, and without one the wizard starts on **No persona**. Last, choose the sampling
+one character in three steps. First choose a character from the grid of cards, which has a
+search field; beside it are the About text (labelled **Description**) and first message of the
+card at the cursor. Group chats cannot be started here yet. Then choose a persona from a grid of
+the same kind. The `default_persona` of the config is preselected and marked as the default in
+its details, and without one the wizard starts on **No persona**. Last, choose the sampling
 preset, which starts on Default. **Create chat** opens the new chat, starting from the
-character's greeting. Ctrl/Cmd+Enter moves on a step, **Back** returns to the one before, and
-Escape closes the wizard without creating anything.
+character's greeting. Tab moves from the search field into the grid, where the arrows move
+between cards and Space or Enter picks one. Ctrl/Cmd+Enter moves on a step, **Back** returns to
+the one before, and Escape or the close button closes the wizard without creating anything.
 
 `/clear` starts an empty chat.
 

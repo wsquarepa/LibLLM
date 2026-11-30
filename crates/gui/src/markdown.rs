@@ -85,8 +85,9 @@ pub(crate) fn read_only_markdown(
 }
 
 /// The syntax tree of `text`, read as GitHub's markdown with block math, which is what the
-/// toolkit renders. `None`, logged, when the parser refuses the text or panics on it.
-pub(crate) fn parse(text: &str) -> Option<Node> {
+/// toolkit renders. `None` when the parser refuses the text or panics on it, which is logged
+/// with `purpose`, what the tree was wanted for.
+pub(crate) fn parse(text: &str, purpose: &'static str) -> Option<Node> {
     // Like the toolkit, contain markdown-rs panics on model and user input.
     let parsed = catch_unwind(|| {
         let mut options = ParseOptions::gfm();
@@ -96,26 +97,33 @@ pub(crate) fn parse(text: &str) -> Option<Node> {
     match parsed {
         Ok(Ok(root)) => Some(root),
         Ok(Err(error)) => {
-            tracing::warn!(failure = "parse_error", rule_id = %error.rule_id, "markdown.parse");
+            tracing::warn!(purpose, failure = "parse_error", rule_id = %error.rule_id, "markdown.parse");
             None
         }
         Err(_) => {
-            tracing::warn!(failure = "parser_panic", "markdown.parse");
+            tracing::warn!(purpose, failure = "parser_panic", "markdown.parse");
             None
         }
     }
 }
 
-/// Whether `text` has a table anywhere in it. `false` for text that cannot be parsed.
+/// Whether `text` has a table anywhere in it, written as markdown or as HTML. `false` for text
+/// that cannot be parsed.
 pub(crate) fn holds_table(text: &str) -> bool {
-    parse(text).is_some_and(|root| contains_table(&root))
+    // A markdown table needs a pipe and an HTML one a `<`, so most text needs no parsing.
+    text.contains(['|', '<'])
+        && parse(text, "table_detection").is_some_and(|root| contains_table(&root))
 }
 
 fn contains_table(node: &Node) -> bool {
-    matches!(node, Node::Table(_))
-        || node
+    match node {
+        Node::Table(_) => true,
+        // The toolkit renders an HTML table as it does a markdown one.
+        Node::Html(html) => html.value.to_ascii_lowercase().contains("<table"),
+        _ => node
             .children()
-            .is_some_and(|children| children.iter().any(contains_table))
+            .is_some_and(|children| children.iter().any(contains_table)),
+    }
 }
 
 struct LiteralInlineHtml;

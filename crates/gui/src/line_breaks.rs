@@ -73,7 +73,7 @@ fn html_block_ranges(text: &str) -> Vec<Range<usize>> {
     }
 
     // The toolkit's block hook sees spans only after it parses the text we prepare here.
-    let Some(root) = parse(text) else {
+    let Some(root) = parse(text, "line_breaks") else {
         return Vec::new();
     };
 

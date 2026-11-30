@@ -9979,14 +9979,18 @@ async fn a_table_in_the_users_message_keeps_the_width_of_the_column(cx: &mut Tes
     let _data_dir = isolated_data_dir();
     let table = "| first column | second column |\n|---|---|\n| a | b |";
     let quoted = "> | first column | second column |\n> |---|---|\n> | a | b |";
+    let html = "<table><tr><td>first column</td><td>second column</td></tr></table>";
+    let wrapped_html =
+        "<div>\n<TABLE><tr><td>first column</td><td>second column</td></tr></TABLE>\n</div>";
+    let tables = [table, quoted, html, wrapped_html];
     let (_view, mut visual, _) = open_chat(
         cx,
         "http://127.0.0.1:9/v1",
-        &[(Role::User, table), (Role::User, quoted)],
+        &tables.map(|text| (Role::User, text)),
     );
     let chat = bounds_of(&mut visual, CHAT_SELECTOR);
 
-    for index in [0, 1] {
+    for index in 0..tables.len() {
         let [portrait, ..] = header_bounds(&mut visual, index);
         let text = body_text_bounds(&mut visual, index);
 

@@ -1,8 +1,7 @@
 //! Operations on the sampling preset library and per-session choice.
 
 use adamantine_core::sampling::{
-    DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingOverrides, SamplingParams,
-    SamplingPreset,
+    DEFAULT_SAMPLING_PRESET_ID, SamplingOverrides, SamplingParams, SamplingPreset,
 };
 use adamantine_storage::db::Database;
 use adamantine_storage::error::Result;
@@ -11,20 +10,6 @@ use uuid::Uuid;
 /// Lists sampling presets ordered by name. Returns a database error if the rows cannot be read.
 pub fn list(db: &Database) -> Result<Vec<SamplingPreset>> {
     db.list_sampling_presets()
-}
-
-/// How many sampling presets are not as a new library has them: the user's own, and Default once
-/// renamed or changed from the built-in values.
-pub(crate) fn unbundled_count(db: &Database) -> Result<usize> {
-    let bundled = SamplingPreset {
-        id: DEFAULT_SAMPLING_PRESET_ID,
-        name: DEFAULT_SAMPLING_PRESET_NAME.to_owned(),
-        params: SamplingParams::default(),
-    };
-    Ok(list(db)?
-        .iter()
-        .filter(|preset| **preset != bundled)
-        .count())
 }
 
 /// Loads the preset identified by `id`, or returns `SamplingPresetNotFound` if it is absent.

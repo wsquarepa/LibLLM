@@ -184,16 +184,18 @@ impl ReplayedPoint {
         &self.plaintext
     }
 
-    /// Creates a pre-restore safety backup of the live database, then writes the replayed one to
-    /// `data_dir/data.db`.
+    /// Replaces the data directory's one safety copy with a copy of the live database, then writes
+    /// the replayed one to `data_dir/data.db`.
     ///
     /// The live database is copied byte for byte without opening `SQLite`, so corrupt or
     /// differently encrypted databases can be restored over. Any WAL is copied beside the safety
-    /// database with its `-wal` suffix so `SQLite` can replay committed pages when the safety
-    /// backup is opened. Each safety file is staged to `.tmp`, then renamed to
-    /// `data_dir/pre_restore/pre-restore-<timestamp>.db` (or `.db-wal`). It lives outside
-    /// `data_dir/backups/` so that `parse_backup_filename` and retention logic never attempt to
-    /// index or prune it.
+    /// database with its `-wal` suffix so `SQLite` can replay committed pages when the safety copy
+    /// is opened. Each safety file is staged to `.tmp`, then renamed to
+    /// `data_dir/pre_restore/pre-restore-<timestamp>.db` (or `.db-wal`), and only then is every
+    /// earlier `pre-restore-*` file removed, so a failure while copying leaves the previous safety
+    /// copy in place. A name already taken within the same second gets a `-2`, `-3` and so on
+    /// before the extension. The copy lives outside `data_dir/backups/` so that
+    /// `parse_backup_filename` and retention logic never attempt to index or prune it.
     ///
     /// `keys` supplies the database key for the restored file; `None` writes plaintext `SQLite`.
     /// Returns an error for failed file operations or database writes.
@@ -205,14 +207,7 @@ impl ReplayedPoint {
 fn write_live_database(data_dir: &Path, plaintext: &[u8], keys: Option<&KeySet>) -> Result<()> {
     let db_path = data_dir.join("data.db");
     if db_path.exists() {
-        let pre_restore_dir = data_dir.join("pre_restore");
-        std::fs::create_dir_all(&pre_restore_dir).map_err(BackupError::CreatePreRestoreDir)?;
-        let timestamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
-        let safety_path = pre_restore_dir.join(format!("pre-restore-{timestamp}.db"));
-        let tmp_path = path_with_suffix(&safety_path, ".tmp");
-        std::fs::copy(&db_path, &tmp_path).map_err(BackupError::StagePreRestoreBackup)?;
-        std::fs::rename(&tmp_path, &safety_path).map_err(BackupError::CommitPreRestoreBackup)?;
-        copy_pre_restore_wal(&db_path, &safety_path)?;
+        replace_safety_copy(&data_dir.join("pre_restore"), &db_path)?;
     }
 
     match keys {
@@ -288,26 +283,89 @@ fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn copy_pre_restore_wal(db_path: &Path, safety_path: &Path) -> Result<()> {
+const SAFETY_COPY_PREFIX: &str = "pre-restore-";
+
+/// Copies the database at `db_path`, with any WAL, into `pre_restore_dir` as the one safety copy,
+/// then removes every earlier safety file there, a stray `.tmp` from a failed copy included.
+fn replace_safety_copy(pre_restore_dir: &Path, db_path: &Path) -> Result<()> {
+    std::fs::create_dir_all(pre_restore_dir).map_err(BackupError::CreatePreRestoreDir)?;
+    let earlier = safety_files(pre_restore_dir)?;
+    let timestamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let safety_path = pre_restore_dir.join(format!("{}.db", unused_stem(&timestamp, &earlier)));
+
+    let staged_db = path_with_suffix(&safety_path, ".tmp");
+    std::fs::copy(db_path, &staged_db).map_err(BackupError::StagePreRestoreBackup)?;
+    let staged_wal = stage_pre_restore_wal(db_path, &safety_path)?;
+    if let Some((staged, committed)) = staged_wal {
+        std::fs::rename(&staged, &committed).map_err(|source| {
+            BackupError::CommitPreRestoreWal {
+                path: committed.clone(),
+                source,
+            }
+        })?;
+    }
+    std::fs::rename(&staged_db, &safety_path).map_err(BackupError::CommitPreRestoreBackup)?;
+
+    for path in earlier {
+        std::fs::remove_file(&path)
+            .map_err(|source| BackupError::RemoveEarlierSafetyCopy { path, source })?;
+    }
+    Ok(())
+}
+
+/// The safety files in `pre_restore_dir`: every entry whose name starts with
+/// [`SAFETY_COPY_PREFIX`].
+fn safety_files(pre_restore_dir: &Path) -> Result<Vec<PathBuf>> {
+    let list_error = |source| BackupError::ListPreRestoreDir {
+        path: pre_restore_dir.to_path_buf(),
+        source,
+    };
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(pre_restore_dir).map_err(list_error)? {
+        let path = entry.map_err(list_error)?.path();
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(SAFETY_COPY_PREFIX))
+        {
+            files.push(path);
+        }
+    }
+    Ok(files)
+}
+
+/// `pre-restore-<timestamp>`, or `pre-restore-<timestamp>-<n>` for the smallest `n` from 2 that
+/// no file of `taken` is named after, so a new safety file never lands on an earlier one.
+fn unused_stem(timestamp: &str, taken: &[PathBuf]) -> String {
+    let is_taken = |stem: &str| {
+        let prefix = format!("{stem}.");
+        taken.iter().any(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+        })
+    };
+    let mut stem = format!("{SAFETY_COPY_PREFIX}{timestamp}");
+    let mut number = 1_u32;
+    while is_taken(&stem) {
+        number += 1;
+        stem = format!("{SAFETY_COPY_PREFIX}{timestamp}-{number}");
+    }
+    stem
+}
+
+/// Copies the WAL of `db_path`, when it has one, to a staging path beside `safety_path`, and
+/// returns the staging path with the `-wal` path it is to be renamed to.
+fn stage_pre_restore_wal(db_path: &Path, safety_path: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
     let wal_path = path_with_suffix(db_path, "-wal");
     let safety_wal_path = path_with_suffix(safety_path, "-wal");
     let tmp_path = path_with_suffix(&safety_wal_path, ".tmp");
     match std::fs::copy(&wal_path, &tmp_path) {
-        Ok(_) => std::fs::rename(&tmp_path, &safety_wal_path).map_err(|source| {
-            BackupError::CommitPreRestoreWal {
-                path: safety_wal_path,
-                source,
-            }
-        })?,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(BackupError::StagePreRestoreWal {
-                path: wal_path,
-                source,
-            });
-        }
+        Ok(_) => Ok(Some((tmp_path, safety_wal_path))),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(BackupError::StagePreRestoreWal {
+            path: wal_path,
+            source,
+        }),
     }
-    Ok(())
 }
 
 fn archived_chain_error(target_id: &str, fingerprint: &FingerprintField) -> BackupError {

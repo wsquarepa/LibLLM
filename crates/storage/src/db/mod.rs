@@ -35,7 +35,7 @@ pub use dismissed_templates::{
 pub use file_summaries::{FileSummaryRow, FileSummaryStatus};
 pub use library::LibraryEntry;
 pub use migrations::{
-    CURRENT_VERSION, MigrationInputs, PRESET_IMPORT_VERSION, SAMPLING_PRESET_VERSION,
+    CONTENT_TABLES, CURRENT_VERSION, ContentTable, MigrationInputs, PRESET_IMPORT_VERSION,
 };
 pub use prompts::PromptListEntry;
 pub use sessions::{CharacterBinding, LastMessage, SessionListEntry};

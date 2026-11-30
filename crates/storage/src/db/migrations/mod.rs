@@ -39,6 +39,42 @@ pub const SAMPLING_PRESET_VERSION: i64 = v14::VERSION;
 /// database whose schema is older than this.
 pub const PRESET_IMPORT_VERSION: i64 = v16::VERSION;
 
+/// A table of the user's content, with the migration that created it and the name the user knows
+/// its rows by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentTable {
+    /// The schema version whose migration created the table.
+    pub added_in: i64,
+    pub table: &'static str,
+    /// Plural, lowercase, as it reads inside a sentence: "sampling presets".
+    pub label: &'static str,
+}
+
+/// Every content table a backup can predate. Restoring such a backup discards the table's rows,
+/// so the migration that creates a content table adds its row here.
+pub const CONTENT_TABLES: &[ContentTable] = &[
+    ContentTable {
+        added_in: SAMPLING_PRESET_VERSION,
+        table: "sampling_presets",
+        label: "sampling presets",
+    },
+    ContentTable {
+        added_in: PRESET_IMPORT_VERSION,
+        table: "instruct_presets",
+        label: "instruct presets",
+    },
+    ContentTable {
+        added_in: PRESET_IMPORT_VERSION,
+        table: "context_presets",
+        label: "context presets",
+    },
+    ContentTable {
+        added_in: PRESET_IMPORT_VERSION,
+        table: "reasoning_presets",
+        label: "reasoning presets",
+    },
+];
+
 /// What the migrations take from outside the database. Every migration is handed all of it.
 #[derive(Debug, Default, Clone)]
 pub struct MigrationInputs {

@@ -903,14 +903,14 @@ fn restoring_a_backup_from_before_the_preset_import_is_refused() {
     assert!(!output.status.success(), "stderr: {stderr}");
     assert!(
         stderr.contains(
-            "this backup predates instruct, context and reasoning presets in the database; \
-             restoring it would discard your 2 presets"
+            "this backup predates data in the database that restoring it would discard \
+             (instruct presets: 1, context presets: 0, reasoning presets: 1)"
         ),
         "stderr: {stderr}"
     );
     assert!(
         stderr.contains(&format!(
-            "admc recover restore {snapshot_id} --discard-presets"
+            "admc recover restore {snapshot_id} --discard-newer-data"
         )),
         "stderr: {stderr}"
     );
@@ -956,8 +956,8 @@ fn a_backup_from_before_sampling_presets_is_refused_for_the_sampling_presets_alo
     assert!(!output.status.success(), "stderr: {stderr}");
     assert!(
         stderr.contains(
-            "this backup predates sampling, instruct, context and reasoning presets in the \
-             database; restoring it would discard your 5 presets"
+            "this backup predates data in the database that restoring it would discard \
+             (sampling presets: 5, instruct presets: 0, context presets: 0, reasoning presets: 0)"
         ),
         "stderr: {stderr}"
     );
@@ -972,24 +972,45 @@ fn a_backup_from_before_sampling_presets_is_refused_for_the_sampling_presets_alo
 }
 
 #[test]
-fn discard_presets_restores_a_backup_from_before_the_preset_import() {
-    let dir = common::temp_dir();
-    let data_dir = dir.path();
-    let snapshot_id = back_up_before_the_preset_import(data_dir);
+fn discard_newer_data_and_its_old_name_restore_a_backup_from_before_the_preset_import() {
+    for flag in ["--discard-newer-data", "--discard-presets"] {
+        let dir = common::temp_dir();
+        let data_dir = dir.path();
+        let snapshot_id = back_up_before_the_preset_import(data_dir);
 
-    let output = restore(data_dir, &[&snapshot_id, "--yes", "--discard-presets"]);
+        let output = restore(data_dir, &[&snapshot_id, "--yes", flag]);
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let version: i64 = rusqlite::Connection::open(data_dir.join("data.db"))
-        .unwrap()
-        .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
-            row.get(0)
-        })
+        assert!(
+            output.status.success(),
+            "{flag} stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let version: i64 = rusqlite::Connection::open(data_dir.join("data.db"))
+            .unwrap()
+            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(version, 15, "{flag}");
+        assert_eq!(
+            std::fs::read_dir(data_dir.join("pre_restore"))
+                .unwrap()
+                .count(),
+            1,
+            "{flag}"
+        );
+    }
+}
+
+#[test]
+fn restore_help_names_discard_newer_data_and_hides_its_old_name() {
+    let output = Command::new(client_bin())
+        .args(["recover", "restore", "--help"])
+        .output()
         .unwrap();
-    assert_eq!(version, 15);
-    assert!(data_dir.join("pre_restore").is_dir());
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "stdout: {stdout}");
+    assert!(stdout.contains("--discard-newer-data"), "stdout: {stdout}");
+    assert!(!stdout.contains("--discard-presets"), "stdout: {stdout}");
 }

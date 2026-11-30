@@ -166,6 +166,22 @@ pub enum BackupError {
         source: std::io::Error,
     },
 
+    /// The pre-restore directory could not be listed to find the earlier safety copy.
+    #[error("list the safety copies in {path}: {source}")]
+    ListPreRestoreDir {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// A file of the earlier safety copy could not be removed after the new copy was written.
+    #[error("remove the earlier safety copy file {path}: {source}")]
+    RemoveEarlierSafetyCopy {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     /// The target backup id was not found in the index during restore.
     #[error("unknown backup id: {id}")]
     RestoreUnknownId { id: String },

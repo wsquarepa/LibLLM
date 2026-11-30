@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 use std::path::Path;
 
-use adamantine_app::backup_restore::{PresetLoss, RestoreError, restore_backup};
+use adamantine_app::backup_restore::{NewerDataLoss, RestoreError, restore_backup};
 use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::unlock::KeySet;
 use anyhow::{Context, Result, bail};
@@ -59,15 +59,15 @@ pub fn run(
         Some(RecoverCommand::Restore {
             id,
             yes,
-            discard_presets,
+            discard_newer_data,
             ..
         }) => {
-            let preset_loss = if *discard_presets {
-                PresetLoss::Accept
+            let newer_data_loss = if *discard_newer_data {
+                NewerDataLoss::Accept
             } else {
-                PresetLoss::Refuse
+                NewerDataLoss::Refuse
             };
-            cmd_restore(data_dir, keys, id, *yes, preset_loss, archived_passkey)
+            cmd_restore(data_dir, keys, id, *yes, newer_data_loss, archived_passkey)
         }
         Some(RecoverCommand::RebuildIndex) => cmd_rebuild_index(data_dir, keys, interactive),
         None if interactive => run_interactive_menu(data_dir, keys),
@@ -236,7 +236,7 @@ fn interactive_restore(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
         encrypted = entry.encrypted,
         source = "interactive" ;
         {
-            restore(data_dir, &entry.id, keys, archived_keys.as_ref(), PresetLoss::Refuse)
+            restore(data_dir, &entry.id, keys, archived_keys.as_ref(), NewerDataLoss::Refuse)
         }
     )?;
 
@@ -244,24 +244,24 @@ fn interactive_restore(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     Ok(())
 }
 
-/// [`restore_backup`], with the command that gets past a refusal to lose presets.
+/// [`restore_backup`], with the command that gets past a refusal to discard newer data.
 fn restore(
     data_dir: &Path,
     id: &str,
     keys: Option<&KeySet>,
     archived_keys: Option<&KeySet>,
-    preset_loss: PresetLoss,
+    newer_data_loss: NewerDataLoss,
 ) -> Result<()> {
-    restore_backup(data_dir, id, keys, archived_keys, preset_loss)
+    restore_backup(data_dir, id, keys, archived_keys, newer_data_loss)
         .map_err(|error| restore_failure(error, id))
 }
 
 /// What the user is told when the restore of the backup `id` fails.
 fn restore_failure(error: RestoreError, id: &str) -> anyhow::Error {
     match error {
-        refused @ (RestoreError::WouldDiscardPresets { .. }
-        | RestoreError::LivePresetsUnreadable { .. }) => anyhow::anyhow!(
-            "{refused}; to restore it anyway, run `admc recover restore {id} --discard-presets`"
+        refused @ (RestoreError::WouldDiscardNewerData { .. }
+        | RestoreError::LiveDataUnreadable { .. }) => anyhow::anyhow!(
+            "{refused}; to restore it anyway, run `admc recover restore {id} --discard-newer-data`"
         ),
         failure => failure.into(),
     }
@@ -420,7 +420,7 @@ fn cmd_restore(
     keys: Option<&KeySet>,
     id: &str,
     yes: bool,
-    preset_loss: PresetLoss,
+    newer_data_loss: NewerDataLoss,
     archived_passkey: Option<Zeroizing<String>>,
 ) -> Result<()> {
     let index_path = data_dir.join("backups").join("index.json");
@@ -489,7 +489,7 @@ fn cmd_restore(
         plaintext_size = entry.plaintext_size,
         stored_size = entry.stored_size,
         encrypted = entry.encrypted ;
-        { restore(data_dir, id, keys, archived_keys.as_ref(), preset_loss)}
+        { restore(data_dir, id, keys, archived_keys.as_ref(), newer_data_loss)}
     )?;
     println!("Restore to '{id}' completed successfully.");
     Ok(())
@@ -616,12 +616,13 @@ fn resolve_archived_keys(
 
 #[cfg(test)]
 mod tests {
-    use adamantine_app::backup_restore::PresetKinds;
+    use adamantine_app::backup_restore::PredatedRows;
     use adamantine_storage::DbError;
 
     use super::*;
 
-    const HINT: &str = "to restore it anyway, run `admc recover restore the-id --discard-presets`";
+    const HINT: &str =
+        "to restore it anyway, run `admc recover restore the-id --discard-newer-data`";
 
     fn unreadable() -> DbError {
         DbError::SamplingPresetNameInUse {
@@ -630,14 +631,16 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_to_lose_presets_names_the_command_that_accepts_the_loss() {
+    fn a_refusal_to_discard_newer_data_names_the_command_that_accepts_the_loss() {
         for refusal in [
-            RestoreError::WouldDiscardPresets {
-                kinds: PresetKinds::All,
-                count: 3,
+            RestoreError::WouldDiscardNewerData {
+                predated: vec![PredatedRows {
+                    label: "sampling presets",
+                    count: 3,
+                }],
             },
-            RestoreError::LivePresetsUnreadable {
-                kinds: PresetKinds::All,
+            RestoreError::LiveDataUnreadable {
+                labels: vec!["sampling presets"],
                 source: unreadable(),
             },
         ] {
@@ -648,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_that_is_not_about_losing_presets_does_not_offer_to_discard_them() {
+    fn a_failure_that_is_not_about_discarding_newer_data_does_not_offer_to_discard_it() {
         let io_error = || io::Error::other("disk full");
         for failure in [
             RestoreError::StageBackup(io_error()),

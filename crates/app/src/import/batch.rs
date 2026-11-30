@@ -2,10 +2,9 @@
 //! name a stored item or an earlier item of the batch already has is renamed or skipped, as the
 //! user chooses.
 //!
-//! Names are compared case-insensitively against the stored names [`list_names`] gives. A
-//! slug-keyed kind also refuses a name that only shares a stored item's slug ("Ada-Lovelace"
-//! beside "Ada Lovelace"); such an item fails at its commit with the adapter's reason instead.
-//! That ceiling goes away with each kind's UUID migration (ADR-0018).
+//! Names are compared under each kind's own comparison key, which its adapter supplies: the slug
+//! while the kind is keyed by slug, the case-folded name after its UUID migration (ADR-0018).
+//! So a name is taken exactly when the adapter's "find by name" would find it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -44,12 +43,12 @@ pub enum Resolution {
     Skip,
 }
 
-/// The names stored for every import kind, lowercased for comparison.
+/// The comparison keys of the names stored for every import kind.
 #[derive(Debug, Clone, Default)]
 pub struct StoredNames(HashMap<ImportKind, HashSet<String>>);
 
 impl StoredNames {
-    /// Reads the stored names of every kind.
+    /// Reads the stored names of every kind, as their comparison keys.
     ///
     /// Errors when a kind's stored items cannot be listed.
     pub fn read(db: &Database) -> Result<Self, ImportError> {
@@ -57,7 +56,7 @@ impl StoredNames {
             .into_iter()
             .map(|kind| {
                 let names = list_names(db, kind)?;
-                Ok((kind, names.iter().map(|name| name.to_lowercase()).collect()))
+                Ok((kind, names.iter().map(|name| kind.name_key(name)).collect()))
             })
             .collect::<Result<_, ImportError>>()
             .map(Self)
@@ -66,31 +65,33 @@ impl StoredNames {
 
 /// Decides, in batch order, what happens to each entry: one per entry, in the same order. An
 /// entry is taken when a stored item of its kind or an earlier stored entry of the batch has its
-/// name; a skipped entry takes no name.
+/// comparison key; a skipped entry takes no key.
 pub fn resolve(entries: &[BatchEntry<'_>], stored: &StoredNames) -> Vec<Resolution> {
     let mut taken = stored.0.clone();
     entries
         .iter()
         .map(|entry| {
-            let names = taken.entry(entry.kind).or_default();
-            let collision = names.contains(&entry.name.to_lowercase());
+            let kind = entry.kind;
+            let keys = taken.entry(kind).or_default();
+            let collision = keys.contains(&kind.name_key(entry.name));
             let name = match (collision, entry.choice) {
                 (false, _) => entry.name.to_owned(),
-                (true, CollisionChoice::Rename) => free_name(entry.name, names),
+                (true, CollisionChoice::Rename) => free_name(kind, entry.name, keys),
                 (true, CollisionChoice::Skip) => return Resolution::Skip,
             };
-            names.insert(name.to_lowercase());
+            keys.insert(kind.name_key(&name));
             Resolution::Store { name, collision }
         })
         .collect()
 }
 
-/// `name` with the first suffix " (2)", " (3)" and so on that no name in `taken` has.
-fn free_name(name: &str, taken: &HashSet<String>) -> String {
+/// `name` with the first suffix " (2)", " (3)" and so on whose comparison key as a `kind` is not
+/// in `taken`.
+fn free_name(kind: ImportKind, name: &str, taken: &HashSet<String>) -> String {
     let mut number = 2_u64;
     loop {
         let candidate = format!("{name} ({number})");
-        if !taken.contains(&candidate.to_lowercase()) {
+        if !taken.contains(&kind.name_key(&candidate)) {
             return candidate;
         }
         number += 1;

@@ -25,6 +25,10 @@ pub(super) fn validate_name(path: &Path, name: &str) -> Result<(), ImportError> 
     slug_key::validate_name(path, KIND, name)
 }
 
+pub(super) fn name_key(name: &str) -> String {
+    slug_key::key(name)
+}
+
 /// The stored prompts as `(key, name)` pairs.
 fn stored(db: &Database) -> Result<Vec<(String, String)>, DbError> {
     Ok(db

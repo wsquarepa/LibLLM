@@ -580,3 +580,75 @@ fn a_renamed_item_is_stored_under_its_new_name() {
     names.sort();
     assert_eq!(names, ["Ada", "Ada (2)"]);
 }
+
+fn store_card(dir: &TempDir, db: &Database, file: &str, name: &str) {
+    let card = format!(r#"{{"name": "{name}", "description": "d"}}"#);
+    insert(db, &only_item(&write(dir, file, card.as_bytes()), None)).unwrap();
+}
+
+#[test]
+fn a_name_that_shares_a_stored_items_key_is_taken() {
+    let (dir, db) = database();
+    store_card(&dir, &db, "ada.json", "Ada Lovelace");
+    let names = StoredNames::read(&db).unwrap();
+
+    let resolutions = resolve(
+        &[entry(
+            ImportKind::CharacterCard,
+            "Ada-Lovelace",
+            CollisionChoice::Rename,
+        )],
+        &names,
+    );
+
+    assert_eq!(resolutions, [renamed("Ada-Lovelace (2)")]);
+}
+
+#[test]
+fn a_name_that_shares_an_earlier_rows_key_is_taken() {
+    let (_dir, db) = database();
+    let names = StoredNames::read(&db).unwrap();
+
+    let resolutions = resolve(
+        &[
+            entry(ImportKind::Persona, "Ada Lovelace", CollisionChoice::Rename),
+            entry(ImportKind::Persona, "ada_lovelace!", CollisionChoice::Skip),
+            entry(ImportKind::Persona, "Ada-Lovelace", CollisionChoice::Rename),
+        ],
+        &names,
+    );
+
+    assert_eq!(
+        resolutions,
+        [
+            stored("Ada Lovelace"),
+            Resolution::Skip,
+            renamed("Ada-Lovelace (2)"),
+        ]
+    );
+}
+
+#[test]
+fn rename_passes_over_a_suffix_whose_key_a_stored_item_has() {
+    let (dir, db) = database();
+    store_card(&dir, &db, "a.json", "Ada");
+    store_card(&dir, &db, "b.json", "Ada 2");
+    let names = StoredNames::read(&db).unwrap();
+
+    let resolutions = resolve(
+        &[entry(
+            ImportKind::CharacterCard,
+            "Ada",
+            CollisionChoice::Rename,
+        )],
+        &names,
+    );
+
+    assert_eq!(resolutions, [renamed("Ada (3)")]);
+    let mut item = only_item(
+        &write(&dir, "c.json", br#"{"name": "Ada", "description": "d"}"#),
+        None,
+    );
+    item.set_name("Ada (3)".to_owned());
+    assert_eq!(insert(&db, &item).unwrap().name(), "Ada (3)");
+}

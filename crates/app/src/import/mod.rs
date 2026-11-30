@@ -91,6 +91,17 @@ impl ImportKind {
         }
     }
 
+    /// The key the adapter compares names under: two names with one key collide. A name its
+    /// adapter accepts always has a non-empty key.
+    fn name_key(self, name: &str) -> String {
+        match self {
+            Self::CharacterCard => character_card::name_key(name),
+            Self::WorldBook => world_book::name_key(name),
+            Self::Persona => persona::name_key(name),
+            Self::SystemPrompt => system_prompt::name_key(name),
+        }
+    }
+
     fn parse(self, file: &FileContent<'_>) -> Result<Vec<ImportItem>, ImportError> {
         match self {
             Self::CharacterCard => character_card::parse(file).map(|card| vec![card]),

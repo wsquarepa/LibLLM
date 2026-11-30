@@ -16129,23 +16129,34 @@ async fn rename_is_the_default_for_taken_names_and_skip_leaves_an_item_out(
     );
 }
 
+/// Stores Grace Hopper from another connection after the Import view has read the stored
+/// names, so the row that brings her fails when it is stored.
+fn store_grace_behind_the_import_view() {
+    import_card(&stored_database(), DROPPED_CARD);
+}
+
 #[gpui::test]
 async fn a_row_that_fails_to_store_shows_why_and_the_others_are_stored(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
     allow_library_reads(&visual);
-    // A name that only shares the stored Ada's slug is not a taken name, but its key is.
     let (_files, paths) = files_to_import(&[
+        ("grace.json", DROPPED_CARD),
         (
             "dashed.json",
             r#"{"name": "Ada-Lovelace", "description": "d"}"#,
         ),
-        ("grace.json", DROPPED_CARD),
     ]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
-    assert_eq!(ready_count(&view, &visual), 2);
+    let rows = import_rows(&view, &mut visual);
+    assert_eq!(
+        (rows[1].name.as_str(), rows[1].collision),
+        ("Ada-Lovelace (2)", Some(CollisionChoice::Rename)),
+        "a name sharing the stored Ada's key is taken"
+    );
+    store_grace_behind_the_import_view();
 
     commit_import(&view, &mut visual);
 
@@ -16153,11 +16164,16 @@ async fn a_row_that_fails_to_store_shows_why_and_the_others_are_stored(cx: &mut 
     let RowState::Failed(reason) = &rows[0].state else {
         panic!("the first row fails: {:?}", rows[0]);
     };
-    assert!(reason.contains("Ada-Lovelace"), "{reason}");
+    assert!(reason.contains("Grace Hopper"), "{reason}");
     assert_eq!(rows[1].state, RowState::Imported);
     assert_eq!(
         stored_character_names(),
-        ["Ada Lovelace", "Bob Builder", "Grace Hopper"]
+        [
+            "Ada Lovelace",
+            "Ada-Lovelace (2)",
+            "Bob Builder",
+            "Grace Hopper"
+        ]
     );
     assert_eq!(
         import_status(&view, &visual).as_deref(),
@@ -16175,15 +16191,16 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
     let (view, mut visual) = open_visual_app_with(cx, startup);
     allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[
+        ("grace.json", DROPPED_CARD),
         (
             "dashed.json",
             r#"{"name": "Ada-Lovelace", "description": "d"}"#,
         ),
-        ("grace.json", DROPPED_CARD),
     ]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
     assert_eq!(ready_count(&view, &visual), 2);
+    store_grace_behind_the_import_view();
     // Another connection holds the write lock, so the commit waits on its first row.
     let holder = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("the database opens");
@@ -16206,7 +16223,12 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
     assert_toast_text(&feedback, "Imported 1 of 2");
     assert_eq!(
         stored_character_names(),
-        ["Ada Lovelace", "Bob Builder", "Grace Hopper"]
+        [
+            "Ada Lovelace",
+            "Ada-Lovelace (2)",
+            "Bob Builder",
+            "Grace Hopper"
+        ]
     );
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, FEEDBACK_DETAILS_SELECTOR);

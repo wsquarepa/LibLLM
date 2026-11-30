@@ -10,7 +10,7 @@ use super::{ImportError, ImportKind, StoredItem};
 
 /// Rejects a name whose slug is empty, since such a name has no key to store it under.
 pub(super) fn validate_name(path: &Path, kind: ImportKind, name: &str) -> Result<(), ImportError> {
-    if slugify(name).is_empty() {
+    if key(name).is_empty() {
         return Err(ImportError::NameWithoutKey {
             path: path.to_owned(),
             kind,
@@ -20,6 +20,12 @@ pub(super) fn validate_name(path: &Path, kind: ImportKind, name: &str) -> Result
     Ok(())
 }
 
+/// The key a name is stored and compared under: its slug, so names differing only in case,
+/// punctuation or spacing share one.
+pub(super) fn key(name: &str) -> String {
+    slugify(name)
+}
+
 /// The stored item, among `(key, name)` pairs, whose key is the slug of `name`. This matches
 /// case-insensitively and also matches names differing only in punctuation or spacing.
 pub(super) fn find(
@@ -27,7 +33,7 @@ pub(super) fn find(
     stored: Vec<(String, String)>,
     name: &str,
 ) -> Option<StoredItem> {
-    let key = slugify(name);
+    let key = key(name);
     stored
         .into_iter()
         .find(|(stored_key, _)| *stored_key == key)
@@ -40,7 +46,7 @@ pub(super) fn insert(
     name: &str,
     store: impl FnOnce(&str) -> Result<(), DbError>,
 ) -> Result<StoredItem, DbError> {
-    let key = slugify(name);
+    let key = key(name);
     store(&key)?;
     Ok(StoredItem {
         kind,

@@ -84,6 +84,10 @@ pub(super) fn validate_name(path: &Path, name: &str) -> Result<(), ImportError> 
     slug_key::validate_name(path, KIND, name)
 }
 
+pub(super) fn name_key(name: &str) -> String {
+    slug_key::key(name)
+}
+
 pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
     Ok(slug_key::find(KIND, db.list_characters()?, name))
 }

@@ -6,7 +6,6 @@ use std::path::Path;
 
 use adamantine_core::crypto::KeySet;
 use chrono::{DateTime, Utc};
-use rand::Rng;
 
 use crate::BackupConfig;
 use crate::error::{BackupError, Result};
@@ -163,33 +162,31 @@ fn snapshot(
     Ok(Snapshot::Taken)
 }
 
-/// Returns a (id, filename, file_path) triple that does not yet exist on disk.
+/// Returns a (id, filename, file_path) triple whose id no base or diff file uses yet.
 ///
-/// Uses millisecond-resolution timestamps as the base ID. If the derived filename already
-/// exists (same-millisecond collision), a 4-hex random suffix is appended and the check
-/// is retried until a free slot is found.
+/// The id is the millisecond the point is taken. When a point of either type already has it
+/// (two points in the same millisecond), a 4-hex counter is appended and raised until the id
+/// is free, so points taken in the same millisecond still sort by id in the order they were
+/// taken, which is the order a rebuilt index files them in.
 fn unique_backup_id(
     backups_dir: &Path,
     backup_type: BackupType,
 ) -> (String, String, std::path::PathBuf) {
-    let base_id = generate_backup_id();
-    let base_filename = backup_filename(&base_id, backup_type);
-    let base_path = backups_dir.join(&base_filename);
-    if !base_path.exists() {
-        return (base_id, base_filename, base_path);
+    let taken = |id: &str| {
+        [BackupType::Base, BackupType::Diff]
+            .into_iter()
+            .any(|other| backups_dir.join(backup_filename(id, other)).exists())
+    };
+    let time_id = generate_backup_id();
+    let mut id = time_id.clone();
+    let mut counter: u16 = 0;
+    while taken(&id) {
+        counter += 1;
+        id = format!("{time_id}-{counter:04x}");
     }
-
-    loop {
-        let mut suffix_bytes = [0u8; 2];
-        rand::rng().fill_bytes(&mut suffix_bytes);
-        let suffix = format!("{:04x}", u16::from_le_bytes(suffix_bytes));
-        let id = format!("{base_id}-{suffix}");
-        let filename = backup_filename(&id, backup_type);
-        let path = backups_dir.join(&filename);
-        if !path.exists() {
-            return (id, filename, path);
-        }
-    }
+    let filename = backup_filename(&id, backup_type);
+    let path = backups_dir.join(&filename);
+    (id, filename, path)
 }
 
 /// Returns (BackupType, compressed_payload). The payload is already zstd-compressed.
@@ -1297,6 +1294,28 @@ mod tests {
                 entry.created_at,
             );
         }
+    }
+
+    #[test]
+    fn points_taken_in_the_same_millisecond_get_ids_that_sort_in_the_order_taken() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let taken: Vec<String> = (0..40)
+            .map(|n| {
+                let backup_type = if n % 2 == 0 {
+                    BackupType::Base
+                } else {
+                    BackupType::Diff
+                };
+                let (id, _, path) = unique_backup_id(dir.path(), backup_type);
+                std::fs::write(path, b"").unwrap();
+                id
+            })
+            .collect();
+
+        let mut sorted = taken.clone();
+        sorted.sort_by_key(|id| (crate::index::backup_id_time(id), id.clone()));
+        sorted.dedup();
+        assert_eq!(sorted, taken);
     }
 
     #[test]

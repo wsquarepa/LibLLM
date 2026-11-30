@@ -38,6 +38,7 @@ use self::choices::{Choice, ChoiceSelect, choice_select, show_choice};
 use self::field::Inputs;
 pub use self::field::{Field, FieldView};
 use self::rows::{CONTROL_HEIGHT, TEXT_LINE_HEIGHT};
+use crate::dialog_controls::close_button;
 use crate::keyboard::{
     CursorDirection, NextItem, PreviousItem, SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT,
     SETTINGS_RAIL_CONTEXT, cursor_index,
@@ -80,8 +81,6 @@ const NAV_ITEM_PADDING_Y: Pixels = px(7.);
 const HEADER_HEIGHT: Pixels = px(56.);
 const HEADER_GAP: Pixels = px(8.);
 const BREADCRUMB_SIZE: Pixels = px(16.);
-const CLOSE_SIZE: Pixels = px(32.);
-const CLOSE_ICON_SIZE: Pixels = px(16.);
 const PAGE_PADDING_X: Pixels = px(20.);
 const BODY_PADDING_Y: Pixels = px(8.);
 /// Between a heading and its rows, and between rows.
@@ -723,7 +722,7 @@ impl SettingsModal {
             .aria_label("Settings sections")
             .flex_1()
             .gap(NAV_GAP)
-            // The reserved focus outline hangs outside the entries so they keep their place.
+            // Pulled out by the outline's width, so the entries line up with the search field.
             .m(-theme::FOCUS_RING_WIDTH)
             .map(|rail| theme::focus_ring(rail, false, cx))
             .focus(|style| theme::focus_ring(style, true, cx))
@@ -788,7 +787,7 @@ impl SettingsModal {
             .bg(cx.theme().sidebar)
             .border_r(NAV_BORDER)
             .border_color(cx.theme().border)
-            // The dialog does not clip its children to its rounded corners.
+            // The column's own fill has to follow the dialog's rounded corners.
             .rounded_tl(corner)
             .rounded_bl(corner)
             .child(
@@ -847,25 +846,13 @@ impl SettingsModal {
                         .child(StyledText::new(trail).with_highlights(highlights)),
                 ),
             )
-            .child(
-                div().debug_selector(|| CLOSE_SELECTOR.to_owned()).child(
-                    Button::new("settings-close")
-                        .ghost()
-                        .w(CLOSE_SIZE)
-                        .h(CLOSE_SIZE)
-                        .p_0()
-                        // A child rather than `icon`, which resizes the icon to the button.
-                        .child(
-                            Icon::new(IconName::Close)
-                                .with_size(CLOSE_ICON_SIZE)
-                                .text_color(cx.theme().foreground),
-                        )
-                        .accessibility_label("Close")
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            window.dispatch_action(Box::new(gpui_component::dialog::Cancel), cx);
-                        })),
-                ),
-            )
+            .child(div().debug_selector(|| CLOSE_SELECTOR.to_owned()).child(
+                close_button("settings-close", cx.theme().foreground).on_click(cx.listener(
+                    |_, _, window, cx| {
+                        window.dispatch_action(Box::new(gpui_component::dialog::Cancel), cx);
+                    },
+                )),
+            ))
     }
 
     /// Rows that share a heading, under it. `rows` must not be empty.

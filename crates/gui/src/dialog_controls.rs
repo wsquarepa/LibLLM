@@ -1,4 +1,4 @@
-//! The 32 px controls in the bars and panels of the Library and the new-chat wizard.
+//! The 32 px controls in the bars and panels of the Library, Settings and the new-chat wizard.
 
 use gpui::{App, ElementId, Entity, Hsla, Pixels, Styled, div, prelude::*, px};
 use gpui_component::button::{Button, ButtonVariants as _};

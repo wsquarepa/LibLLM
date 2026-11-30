@@ -7261,6 +7261,41 @@ async fn reasoning_off_renders_thinking_tags_literally(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn reasoning_off_renders_multiline_thinking_tags_literally(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        reasoning_preset: Some(OFF_REASONING_PRESET_ID.to_string()),
+        ..Config::default()
+    };
+    let replies = [
+        "<think>\nfoo\n</think>\n\nreply",
+        "<think>\nline1\n\nline2\n</think>\n\nreply",
+    ];
+    let messages = [
+        (Role::Assistant, replies[0]),
+        (Role::Assistant, replies[1]),
+        (Role::Assistant, "<b>\nnative HTML\n</b>"),
+    ];
+    let (view, visual, _) = open_chat_showing(cx, &server, config, &messages);
+    visual.run_until_parked();
+
+    for (index, source) in replies.iter().enumerate() {
+        let actual = rendered_text(&view, &visual, index).expect("the reply is rendered");
+        // GPUI's rendered text uses one newline for each inter-block gap.
+        assert_eq!(actual.trim_end_matches('\n'), source.replace("\n\n", "\n"));
+    }
+    assert_eq!(
+        rendered_text(&view, &visual, 2)
+            .as_deref()
+            .map(str::trim_end),
+        Some("native HTML")
+    );
+}
+
+#[gpui::test]
 async fn reasoning_streams_into_a_collapsed_section_above_the_reply(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(

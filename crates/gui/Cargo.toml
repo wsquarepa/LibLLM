@@ -21,6 +21,7 @@ clap.workspace = true
 gpui-component.workspace = true
 gpui-kit-assets.workspace = true
 interprocess.workspace = true
+markdown.workspace = true
 gpui-pre.workspace = true
 gpui-pre-platform.workspace = true
 serde_json.workspace = true

@@ -5,14 +5,18 @@
 //! model or the user wrote. [`keep_line_breaks`] turns the newlines that CommonMark would join
 //! into hard breaks and leaves every other construct as written.
 //!
-//! This is a line scanner, not a markdown parser. Its ceiling: it recognises fenced code,
+//! Outside HTML blocks, this is a line scanner. Its ceiling: it recognises fenced code,
 //! indented code, block quotes, list items, headings, thematic breaks, setext underlines and
-//! table rows by their first characters only, so an unusual construct (an HTML block, a link
-//! reference definition) can get trailing spaces on a line, which markdown ignores. It never
-//! changes a line inside a code block, including one inside a block quote or a list item.
+//! table rows by their first characters only, so a link reference definition can get trailing
+//! spaces on a line, which markdown ignores. It never changes a line inside a code block,
+//! including one inside a block quote or a list item.
 //! Upgrade path: take the paragraph spans from the markdown parser's AST.
 
 use std::borrow::Cow;
+use std::iter;
+use std::ops::Range;
+
+use markdown::{ParseOptions, mdast::Node, to_mdast};
 
 const HARD_BREAK: &str = "  ";
 const INDENTED_CODE_COLUMNS: usize = 4;
@@ -26,8 +30,8 @@ const MAX_MARKER_PADDING: usize = 4;
 
 /// `text` with each newline that CommonMark would render as a space inside a paragraph made a
 /// hard break. Line endings come out as `\n` whatever they were; fenced and indented code (also
-/// inside a quote or a list item), blank lines, list item boundaries, headings and table rows
-/// keep their lines, and a line that already ends in a hard break is not given another.
+/// inside a quote or a list item), HTML blocks, blank lines, list item boundaries, headings and
+/// table rows keep their lines. A line that already ends in a hard break is not given another.
 pub fn keep_line_breaks(text: &str) -> Cow<'_, str> {
     if !text.contains('\n') {
         return Cow::Borrowed(text);
@@ -36,18 +40,64 @@ pub fn keep_line_breaks(text: &str) -> Cow<'_, str> {
         .split('\n')
         .map(|line| Line::new(line.strip_suffix('\r').unwrap_or(line)))
         .collect();
+    let mut html_blocks = html_block_ranges(text).into_iter().peekable();
+    let line_ends = text
+        .match_indices('\n')
+        .map(|(offset, _)| text[..offset].strip_suffix('\r').map_or(offset, str::len))
+        .chain(iter::once(text.len()));
     let mut output = String::with_capacity(text.len() + lines.len() * HARD_BREAK.len());
     let mut scan = Scan::default();
-    for (index, line) in lines.iter().enumerate() {
+    for (index, (line, line_end)) in lines.iter().zip(line_ends).enumerate() {
         if index > 0 {
             output.push('\n');
         }
         output.push_str(line.whole);
-        if scan.takes_break(line, lines.get(index + 1)) {
+        while html_blocks.peek().is_some_and(|block| block.end < line_end) {
+            html_blocks.next();
+        }
+        let in_html = html_blocks
+            .peek()
+            .is_some_and(|block| block.start <= line_end);
+        if scan.takes_break(line, lines.get(index + 1)) && !in_html {
             output.push_str(HARD_BREAK);
         }
     }
     Cow::Owned(output)
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "markdown-rs documents that non-MDX parsing cannot error"
+)]
+fn html_block_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    if text.contains('<') {
+        let mut options = ParseOptions::gfm();
+        options.constructs.math_flow = true;
+        let root = to_mdast(text, &options).expect("non-MDX Markdown has no syntax errors");
+        collect_html_blocks(&root, &mut ranges);
+    }
+    ranges
+}
+
+fn collect_html_blocks(node: &Node, ranges: &mut Vec<Range<usize>>) {
+    match node {
+        Node::Html(html) => {
+            if let Some(position) = &html.position {
+                ranges.push(position.start.offset..position.end.offset);
+            }
+        }
+        Node::Root(_)
+        | Node::Blockquote(_)
+        | Node::List(_)
+        | Node::ListItem(_)
+        | Node::FootnoteDefinition(_) => {
+            for child in node.children().into_iter().flatten() {
+                collect_html_blocks(child, ranges);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A line split into the block quote markers it starts with and what follows them.
@@ -305,6 +355,14 @@ mod tests {
     #[test]
     fn blank_lines_between_paragraphs_are_left_alone() {
         assert_eq!(kept("one\n\ntwo\nthree\n"), "one\n\ntwo  \nthree\n");
+    }
+
+    #[test]
+    fn html_blocks_keep_their_original_spaces_and_line_breaks() {
+        assert_eq!(
+            kept("<think>\n  thought \n</think>\n\none\ntwo"),
+            "<think>\n  thought \n</think>\n\none  \ntwo"
+        );
     }
 
     #[test]

@@ -47,6 +47,7 @@ infer = "0.19"
 keyring = "4.2"
 interprocess = "2"
 lru = "0.18"
+markdown = "=1.0.0"
 minijinja = { version = "2", default-features = false, features = ["builtins", "serde", "fuel"] }
 pdf-extract = "0.10"
 rand = "0.10"

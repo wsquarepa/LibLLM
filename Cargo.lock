@@ -244,6 +244,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "interprocess",
+ "markdown",
  "rusqlite",
  "serde_json",
  "tempfile",

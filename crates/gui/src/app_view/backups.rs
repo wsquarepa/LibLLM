@@ -89,6 +89,11 @@ impl AppView {
     /// outcome on the foreground, or why `config.toml` could not be read, in which case `backup`
     /// never ran; both as text to show.
     ///
+    /// Only for backups whose `finish` restores no session state. An operation that lends the
+    /// session's database and keys to its worker (a restore, a database replace) must keep its
+    /// guard until they are back on the session, as the passkey change does; ending it here would
+    /// let a waiting close backup or an hourly tick begin while the session holds no keys.
+    ///
     /// GPUI's background executor runs it, not tokio: tokio joins its blocking workers on
     /// shutdown, and GPUI can quit with a backup still running, so the worker keeps the writer
     /// lock for as long as it can write to the directory.

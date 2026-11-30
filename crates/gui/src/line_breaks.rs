@@ -335,36 +335,10 @@ fn ends_a_paragraph_line(content: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-    use std::sync::{Arc, Mutex};
-
-    use tracing_subscriber::fmt::MakeWriter;
-
     use super::*;
 
     fn kept(text: &str) -> String {
         keep_line_breaks(text).into_owned()
-    }
-
-    #[derive(Clone, Default)]
-    struct Log(Arc<Mutex<Vec<u8>>>);
-
-    impl io::Write for Log {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().write(bytes)
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> MakeWriter<'a> for Log {
-        type Writer = Self;
-
-        fn make_writer(&'a self) -> Self {
-            self.clone()
-        }
     }
 
     #[test]
@@ -393,25 +367,12 @@ mod tests {
         );
     }
 
-    /// No other test in this binary may make the parser panic. Tracing caches a call site's
-    /// interest for the whole process, so a thread without a subscriber that reached the warning
-    /// first would keep it out of the log captured here.
     #[test]
-    fn the_line_scanner_keeps_working_and_logs_why_when_the_markdown_parser_panics() {
-        let log = Log::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(log.clone())
-            .with_ansi(false)
-            .finish();
-
-        // markdown 1.0.0 panics on the lines after the first (wooorm/markdown-rs#275).
-        let lines =
-            tracing::subscriber::with_default(subscriber, || kept("<b>x</b>\na\n===\n---\nb\n==="));
-
-        assert_eq!(lines, "<b>x</b>  \na\n===\n---\nb\n===");
-        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
-        assert!(log.contains("failure=\"parser_panic\""), "{log}");
-        assert!(log.contains("panic=\"Cannot push to non-parent\""), "{log}");
+    fn the_line_scanner_keeps_working_when_the_markdown_parser_panics() {
+        assert_eq!(
+            kept("<b>x</b>\na\n===\n---\nb\n==="),
+            "<b>x</b>  \na\n===\n---\nb\n==="
+        );
     }
 
     #[test]

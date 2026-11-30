@@ -231,6 +231,8 @@ rebase_threshold_percent = 50
 rebase_hard_ceiling = 10
 ```
 
+`enabled` governs automatic backups only. In the desktop app, Settings › Data & security lists the backup points, edits these values, and offers Back up now, which takes a backup point even with `enabled = false`.
+
 Use `admc recover` to list, verify, and restore backup points.
 
 ## Appearance

@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use adamantine_app::data_dir::Database;
+use adamantine_app::data_operation::DataOperation;
 use adamantine_app::passkey_change::{self, CleanupFailure, PasskeyChange, PasskeyChangeError};
 use adamantine_app::remembered_device;
 use adamantine_app::unlock::KeySet;
@@ -112,6 +113,14 @@ impl AppView {
         let Some(path) = self.data_dir().map(Path::to_path_buf) else {
             return;
         };
+        // The database is re-keyed in place, so nothing else may write to the directory meanwhile.
+        let operation = match self.data_operations.begin(DataOperation::PasskeyChange) {
+            Ok(operation) => operation,
+            Err(busy) => {
+                form.update(cx, |form, cx| form.fail(busy.to_string(), window, cx));
+                return;
+            }
+        };
         let Some((current_passkey, new_passkey)) =
             form.update(cx, |form, cx| form.take_entries(window, cx))
         else {
@@ -143,6 +152,9 @@ impl AppView {
         cx.spawn_in(window, async move |this, cx| {
             let joined = work.await;
             this.update_in(cx, |view, window, cx| {
+                // The database and keys go back to the session in the same turn, so nothing can
+                // start in between.
+                drop(operation);
                 view.finish_passkey_change(joined, window, cx);
             })
             .ok();
@@ -178,6 +190,8 @@ impl AppView {
                 self.connect_chat(cx);
                 let problems = self.finish_passkey_cleanup(&cleanup_failures);
                 self.publish_security(cx);
+                // The chains of the old passkey are archived now.
+                self.load_backup_points(cx);
                 self.close_passkey_dialog(window, cx);
                 if problems.is_empty() {
                     feedback::success(

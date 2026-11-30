@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::session_backup::{self, SessionBackup};
 use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
 use gpui_component::ActiveTheme as _;
@@ -39,6 +40,9 @@ impl AppView {
     /// the next request closes without one. A request while the backup is still being written
     /// closes at once, so a slow backup never holds the app open.
     ///
+    /// The close backup is a backup data operation. While another data operation runs (Back up
+    /// now, say) the window closes without it, as it would for a close backup still running.
+    ///
     /// A Library draft that changed comes first: the request is refused and the unsaved-changes
     /// guard asks about the draft. Discarding it, or saving it successfully, makes the request
     /// again. A guard already open for another way out keeps its own destination, so the close
@@ -70,8 +74,16 @@ impl AppView {
         }
         match self.close_backup {
             CloseBackup::NotStarted if self.session.database.is_some() => {
-                self.start_close_backup(request, window, cx);
-                false
+                match self.data_operations.begin(DataOperation::Backup) {
+                    Ok(operation) => {
+                        self.start_close_backup(request, operation, window, cx);
+                        false
+                    }
+                    Err(busy) => {
+                        tracing::warn!(running = %busy.running, result = "skipped", "app_view.close_backup");
+                        true
+                    }
+                }
             }
             CloseBackup::Running => {
                 tracing::warn!(result = "abandoned", "app_view.close_backup");
@@ -102,6 +114,7 @@ impl AppView {
     fn start_close_backup(
         &mut self,
         request: CloseRequest,
+        operation: DataOperationGuard,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -122,7 +135,10 @@ impl AppView {
         // Tokio joins its blocking workers on shutdown. GPUI can quit with this snapshot still
         // running, so the worker keeps the writer lock for as long as it can write to the directory.
         let work = cx.background_executor().spawn(async move {
-            session_backup::snapshot_session(directory.path(), keys.as_ref(), &backup)
+            let outcome =
+                session_backup::snapshot_session(directory.path(), keys.as_ref(), &backup);
+            drop(operation);
+            outcome
         });
         cx.spawn_in(window, async move |this, cx| {
             let outcome = work.await.map_err(|error| error.to_string());

@@ -19,6 +19,7 @@ pub(crate) const APP_CONTEXT: &str = "AppView";
 pub(crate) const SETTINGS_CONTEXT: &str = "Settings";
 pub(crate) const SETTINGS_RAIL_CONTEXT: &str = "SettingsRail";
 pub(crate) const SETTINGS_PASSKEY_CONTEXT: &str = "SettingsPasskeyForm";
+pub(crate) const SETTINGS_BACKUPS_CONTEXT: &str = "SettingsBackups";
 pub(crate) const MESSAGES_CONTEXT: &str = "ChatMessages";
 /// One message that holds the focus, outside its text fields.
 pub(crate) const MESSAGE_CONTEXT: &str = "ChatMessage";
@@ -150,6 +151,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", LeavePasskeyForm, Some(SETTINGS_PASSKEY_CONTEXT)),
         KeyBinding::new("up", PreviousItem, Some(SETTINGS_RAIL_CONTEXT)),
         KeyBinding::new("down", NextItem, Some(SETTINGS_RAIL_CONTEXT)),
+        KeyBinding::new("up", PreviousItem, Some(SETTINGS_BACKUPS_CONTEXT)),
+        KeyBinding::new("down", NextItem, Some(SETTINGS_BACKUPS_CONTEXT)),
         KeyBinding::new(NEW_ITEM_KEYS, NewItem, Some(LIBRARY_CONTEXT)),
         KeyBinding::new(DUPLICATE_ITEM_KEYS, DuplicateItem, Some(LIBRARY_CONTEXT)),
         KeyBinding::new("up", PreviousItem, Some(LIBRARY_LIST_CONTEXT)),

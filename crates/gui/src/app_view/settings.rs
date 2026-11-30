@@ -83,7 +83,7 @@ impl AppView {
 
     /// Takes from `file` what Settings can change about chatting: how the composer sends,
     /// whether reasoning starts expanded, and the default presets, which shape the next prompt
-    /// and how replies are shown.
+    /// and how replies are shown. The `[backup]` settings come along, for Settings to show.
     fn adopt_chat_settings(&mut self, file: Config, cx: &mut Context<Self>) {
         let send_with_enter = file.composer.send_with_enter;
         let show_thinking = file.messages.show_thinking;
@@ -93,6 +93,7 @@ impl AppView {
         });
         self.chat_config.composer = file.composer;
         self.chat_config.messages = file.messages;
+        self.chat_config.backup = file.backup;
         let reasoning_changed = self.chat_config.reasoning_preset != file.reasoning_preset;
         self.chat_config.instruct_preset = file.instruct_preset;
         self.chat_config.template_preset = file.template_preset;
@@ -110,10 +111,9 @@ impl AppView {
             return;
         };
         let mode = self.settings.theme_mode();
-        let composer = &self.chat_config.composer;
-        let messages = &self.chat_config.messages;
+        let config = &self.chat_config;
         modal.update(cx, |modal, cx| {
-            modal.show(effective, mode, composer, messages, window, cx);
+            modal.show(effective, mode, config, window, cx);
         });
         self.publish_presets(&modal, window, cx);
         self.publish_security(cx);
@@ -225,7 +225,8 @@ impl AppView {
             version: self.update_check.version.clone(),
             channel: self.update_check.channel.clone(),
         };
-        let modal = cx.new(|cx| SettingsModal::new(about, window, cx));
+        let operations = self.data_operations.clone();
+        let modal = cx.new(|cx| SettingsModal::new(about, operations, window, cx));
         self._settings_subscription = Some(cx.subscribe_in(
             &modal,
             window,
@@ -261,6 +262,7 @@ impl AppView {
         modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
         self.settings_modal = Some(modal);
         self.publish_settings(window, cx);
+        self.load_backup_points(cx);
         cx.notify();
     }
 
@@ -294,6 +296,7 @@ impl AppView {
             SettingsEvent::TestConnection => self.test_connection(window, cx),
             SettingsEvent::ChangePasskey => self.open_passkey_dialog(window, cx),
             SettingsEvent::ForgetThisDevice => self.forget_this_device(window, cx),
+            SettingsEvent::BackUpNow => self.back_up_now(window, cx),
         }
     }
 

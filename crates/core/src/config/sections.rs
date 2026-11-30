@@ -86,7 +86,7 @@ impl SummarizationConfig {
 }
 
 /// Backup retention and rebase policy settings, nested under `[backup]` in config.toml.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BackupConfig {
     #[serde(default = "BackupConfig::default_enabled")]
     pub enabled: bool,

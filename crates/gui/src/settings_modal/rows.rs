@@ -1,7 +1,7 @@
 //! How each row of Settings is drawn: its title, the control, and what the user needs to know
 //! about it. A row whose value is overridden has its control locked and says what overrides it.
 
-use adamantine_app::settings::{EffectiveSettings, SettingChange};
+use adamantine_app::settings::{EffectiveSettings, RetentionNumber, SettingChange};
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels,
     SharedString, Styled, div, px,
@@ -16,10 +16,11 @@ use gpui_component::{
 
 use super::catalog::SHIFT_ENTER_SENDS_DESCRIPTION;
 use super::{
-    AUTH_SELECTOR, CONNECTION_RESULT_SELECTOR, ConnectionTest, FORGET_DEVICE_SELECTOR, Field,
-    OPEN_PASSKEY_DIALOG_SELECTOR, Row, SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR,
-    SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
-    preset_select_selector, settings_row_selector,
+    AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CONNECTION_RESULT_SELECTOR,
+    ConnectionTest, FORGET_DEVICE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR, Row,
+    SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR, SettingsEvent, SettingsModal,
+    TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, preset_select_selector,
+    retention_selector, settings_row_selector,
 };
 use crate::theme::type_scale::SECONDARY_SIZE;
 
@@ -27,6 +28,7 @@ const THEME_SELECT_WIDTH: Pixels = px(140.);
 /// Wide enough for the longest authentication mode and for typical preset names.
 const SELECT_WIDTH: Pixels = px(200.);
 const FIELD_WIDTH: Pixels = px(240.);
+const NUMBER_WIDTH: Pixels = px(96.);
 pub(super) const CONTROL_HEIGHT: Pixels = px(32.);
 const ROW_GAP: Pixels = px(16.);
 const ROW_PADDING_Y: Pixels = px(10.);
@@ -127,6 +129,12 @@ impl SettingsModal {
         settings: &EffectiveSettings,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if row == Row::BackupPoints {
+            return self
+                .backup_point_list(cx)
+                .debug_selector(move || settings_row_selector(row))
+                .into_any_element();
+        }
         let title = row.title();
         let description = match row {
             Row::SendWithEnter if !self.send_with_enter => SHIFT_ENTER_SENDS_DESCRIPTION,
@@ -258,6 +266,43 @@ impl SettingsModal {
                 )
                 .into_any_element(),
             ),
+            Row::BackUpNow => (
+                self.backup_note_element(cx),
+                button(
+                    BACK_UP_NOW_SELECTOR,
+                    Button::new("settings-back-up-now")
+                        .label("Back up")
+                        .accessibility_label(title)
+                        .disabled(self.backups.busy())
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(SettingsEvent::BackUpNow);
+                        })),
+                )
+                .into_any_element(),
+            ),
+            // Drawn by `backup_point_list` above.
+            Row::BackupPoints => (None, div().into_any_element()),
+            Row::BackupsEnabled => (
+                locked_note,
+                switch(
+                    BACKUPS_ENABLED_SELECTOR,
+                    Switch::new("settings-backups-enabled")
+                        .checked(self.backup.enabled)
+                        .disabled(disabled)
+                        .accessibility_label(title)
+                        .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                            cx.emit(SettingsEvent::Change(SettingChange::BackupsEnabled(
+                                *checked,
+                            )));
+                        })),
+                )
+                .into_any_element(),
+            ),
+            Row::Retention(number) => (
+                locked_note,
+                self.retention_control(number, title, disabled)
+                    .into_any_element(),
+            ),
             Row::Version => (None, value(&self.about.version).into_any_element()),
             Row::UpdateChannel => (None, value(&self.about.channel).into_any_element()),
         };
@@ -277,6 +322,24 @@ impl SettingsModal {
         div()
             .debug_selector(move || field.selector().to_owned())
             .w(FIELD_WIDTH)
+            .child(Styled::h(input, CONTROL_HEIGHT))
+    }
+
+    fn retention_control(
+        &self,
+        number: RetentionNumber,
+        title: &'static str,
+        read_only: bool,
+    ) -> gpui::Div {
+        let input = self
+            .retention_input(number)
+            .element(read_only)
+            .py_0()
+            .text_base()
+            .aria_label(title);
+        div()
+            .debug_selector(move || retention_selector(number).to_owned())
+            .w(NUMBER_WIDTH)
             .child(Styled::h(input, CONTROL_HEIGHT))
     }
 

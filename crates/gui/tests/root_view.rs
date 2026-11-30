@@ -12,9 +12,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use adamantine_app::backup_points::back_up_now;
 use adamantine_app::data_dir::{
     DEV_CHANNEL, DataDirState, Database, set_up_passkey, set_up_plaintext,
 };
+use adamantine_app::data_operation::DataOperation;
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::presets::PresetKind;
 use adamantine_app::probes::ConnectionReport;
@@ -24,12 +26,13 @@ use adamantine_app::remembered_device::{
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self, SessionSummary};
-use adamantine_app::settings::Environment;
+use adamantine_app::settings::{Environment, RetentionNumber};
 use adamantine_app::update_check::{NewerRelease, REPO, UpdateCheck};
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::commands::COMMANDS;
 use adamantine_core::config::{
-    Auth, AuthKind, ComposerConfig, Config, MessagesConfig, SummarizationConfig, ThemeMode,
+    Auth, AuthKind, BackupConfig, ComposerConfig, Config, MessagesConfig, SummarizationConfig,
+    ThemeMode,
 };
 use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID,
@@ -104,13 +107,13 @@ use adamantine_gui::screens::{
     UNLOCK_ERROR_SELECTOR, UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE,
 };
 use adamantine_gui::settings_modal::{
-    AUTH_SELECTOR, BREADCRUMB_SELECTOR, CLOSE_SELECTOR, ConnectionTest, EMPTY_SEARCH_SELECTOR,
-    FORGET_DEVICE_SELECTOR, Field, NAV_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, Row,
-    SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR,
-    SHOW_THINKING_SELECTOR, SWITCH_AUTH_DIALOG_SELECTOR, Section, SettingsModal,
-    TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, auth_mode_selector,
-    preset_option_selector, preset_select_selector, section_selector, settings_row_selector,
-    theme_mode_selector,
+    AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR,
+    CLOSE_SELECTOR, ConnectionTest, EMPTY_SEARCH_SELECTOR, FORGET_DEVICE_SELECTOR, Field,
+    NAV_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, Row, SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR,
+    SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR, SHOW_THINKING_SELECTOR, SWITCH_AUTH_DIALOG_SELECTOR,
+    Section, SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
+    auth_mode_selector, backup_point_selector, preset_option_selector, preset_select_selector,
+    retention_selector, section_selector, settings_row_selector, theme_mode_selector,
 };
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, COLLAPSE_SIDEBAR_SELECTOR, DISMISS_UPDATE_SELECTOR,
@@ -2791,7 +2794,17 @@ const SECTION_ROWS: [(Section, &str, &[Row]); 5] = [
     (
         Section::DataSecurity,
         "Settings / Data & security",
-        &[Row::Passkey],
+        &[
+            Row::Passkey,
+            Row::BackUpNow,
+            Row::BackupPoints,
+            Row::BackupsEnabled,
+            Row::Retention(RetentionNumber::KeepAllDays),
+            Row::Retention(RetentionNumber::KeepDailyDays),
+            Row::Retention(RetentionNumber::KeepWeeklyDays),
+            Row::Retention(RetentionNumber::RebaseThresholdPercent),
+            Row::Retention(RetentionNumber::RebaseHardCeiling),
+        ],
     ),
     (
         Section::About,
@@ -2917,8 +2930,12 @@ async fn every_settings_row_without_a_note_fits_the_frames_row_height(cx: &mut T
 
     for (section, _, rows) in SECTION_ROWS {
         click(&mut visual, section_selector(section));
-        // A plaintext directory has no passkey to change, so that row also says why.
-        for &row in rows.iter().filter(|&&row| row != Row::Passkey) {
+        // A plaintext directory has no passkey to change, so that row also says why. The backup
+        // point list is as tall as its points.
+        for &row in rows
+            .iter()
+            .filter(|&&row| row != Row::Passkey && row != Row::BackupPoints)
+        {
             let bounds =
                 rendered(&mut visual, leak(settings_row_selector(row))).expect("row is shown");
             assert_eq!(bounds.size.height, px(60.), "{row:?}");
@@ -2969,7 +2986,14 @@ const SECTION_HEADINGS: [(Section, &[&str]); 5] = [
         ],
     ),
     (Section::Generation, &["settings-heading-Default presets"]),
-    (Section::DataSecurity, &["settings-heading-Encryption"]),
+    (
+        Section::DataSecurity,
+        &[
+            "settings-heading-Encryption",
+            "settings-heading-Backups",
+            "settings-heading-Retention",
+        ],
+    ),
     (Section::About, &["settings-heading-This build"]),
 ];
 
@@ -4349,6 +4373,10 @@ async fn a_passkey_changed_in_settings_cannot_be_abandoned_midway_and_returns_to
     click(&mut visual, CLOSE_SELECTOR);
     assert!(form.read_with(&visual, |form, _| form.is_busy()));
     assert!(rendered(&mut visual, PASSKEY_DIALOG_SELECTOR).is_some());
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        Some(DataOperation::PasskeyChange)
+    );
 
     release.send(()).expect("the store is waiting");
     wait_until(&mut visual, |visual| {
@@ -4358,6 +4386,10 @@ async fn a_passkey_changed_in_settings_cannot_be_abandoned_midway_and_returns_to
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
     assert!(row_shown(&mut visual, Row::Passkey));
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
 }
 
 #[gpui::test]
@@ -4374,6 +4406,203 @@ async fn an_unencrypted_directory_locks_change_passkey_with_the_reason(cx: &mut 
     );
     click(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
     assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+}
+
+/// The ids of the backup points `index.json` holds, newest first.
+fn indexed_points_newest_first() -> Vec<String> {
+    let index = adamantine_backup::index::load_index(
+        &adamantine_config::data_dir()
+            .join("backups")
+            .join("index.json"),
+    )
+    .expect("the backup index reads");
+    index
+        .entries
+        .into_iter()
+        .rev()
+        .map(|entry| entry.id)
+        .collect()
+}
+
+/// The backup points Settings lists, as their ids and key statuses.
+fn listed_points(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<(String, String)> {
+    settings_modal(view, visual).read_with(visual, |settings, _| {
+        let listed = settings
+            .backup_points()
+            .expect("the backup points have been read")
+            .as_ref()
+            .expect("the backup points are listed");
+        listed
+            .iter()
+            .map(|point| (point.id.clone(), point.key_status.to_string()))
+            .collect()
+    })
+}
+
+fn backup_note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    settings_modal(view, visual).read_with(visual, |settings, _| settings.backup_note())
+}
+
+fn automatic_backups_off() -> Config {
+    Config {
+        backup: BackupConfig {
+            enabled: false,
+            ..BackupConfig::default()
+        },
+        ..Config::default()
+    }
+}
+
+#[gpui::test]
+async fn data_and_security_lists_a_plaintext_directorys_points_newest_first_as_unencrypted(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    let dir = adamantine_config::data_dir();
+    for _ in 0..2 {
+        back_up_now(&dir, None, &BackupConfig::default()).expect("a point is taken");
+    }
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    let expected: Vec<(String, String)> = indexed_points_newest_first()
+        .into_iter()
+        .map(|id| (id, "Unencrypted".to_owned()))
+        .collect();
+    assert_eq!(expected.len(), 2);
+    assert_eq!(listed_points(&view, &visual), expected);
+    assert!(rendered(&mut visual, "settings-heading-Backups").is_some());
+    assert!(rendered(&mut visual, leak(backup_point_selector(&expected[0].0))).is_some());
+}
+
+#[gpui::test]
+async fn back_up_now_takes_a_point_with_automatic_backups_off_and_lists_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    adamantine_config::save(&automatic_backups_off()).expect("config is saved");
+    let (view, mut visual) = open_visual_app_with_config(cx, saved_config(), plaintext_startup());
+    open_settings_at(&mut visual, Section::DataSecurity);
+    assert_eq!(listed_points(&view, &visual), []);
+
+    click(&mut visual, BACK_UP_NOW_SELECTOR);
+
+    let on_disk = indexed_points_newest_first();
+    assert_eq!(on_disk.len(), 1);
+    assert_eq!(
+        listed_points(&view, &visual),
+        [(on_disk[0].clone(), "Unencrypted".to_owned())]
+    );
+    assert_eq!(backup_note(&view, &visual), None);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+}
+
+#[gpui::test]
+async fn a_failed_back_up_now_is_reported_in_its_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    // A file where the backups directory belongs cannot hold backup points.
+    std::fs::write(
+        adamantine_config::data_dir().join("backups"),
+        b"not a directory",
+    )
+    .expect("the blocking file is written");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    click(&mut visual, BACK_UP_NOW_SELECTOR);
+
+    let note = backup_note(&view, &visual).expect("the failure is shown");
+    assert!(note.starts_with("The backup failed: "), "{note}");
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+}
+
+#[gpui::test]
+async fn back_up_now_waits_while_another_data_operation_runs(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let rebuilding = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::RebuildIndex)
+        })
+        .expect("nothing else runs");
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    click(&mut visual, BACK_UP_NOW_SELECTOR);
+
+    assert_eq!(
+        backup_note(&view, &visual).as_deref(),
+        Some("Wait for the index rebuild to finish.")
+    );
+    assert!(!adamantine_config::data_dir().join("backups").exists());
+    drop(rebuilding);
+}
+
+#[gpui::test]
+async fn the_backup_switch_and_a_retention_number_are_saved_to_config(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    type_text(&mut visual, "keep all");
+    assert!(row_shown(
+        &mut visual,
+        Row::Retention(RetentionNumber::KeepAllDays)
+    ));
+
+    type_into(
+        &mut visual,
+        retention_selector(RetentionNumber::KeepAllDays),
+        "3",
+    );
+    assert_eq!(saved_config().backup.keep_all_days, 3);
+
+    type_into(
+        &mut visual,
+        retention_selector(RetentionNumber::KeepAllDays),
+        "three",
+    );
+    let error = settings_modal(&view, &visual)
+        .read_with(&visual, |s, _| s.error().map(str::to_owned))
+        .expect("the refusal is shown");
+    assert!(error.contains("backup.keep_all_days"), "{error}");
+    assert_eq!(saved_config().backup.keep_all_days, 3);
+
+    keys(&mut visual, filter_shortcut());
+    keys(&mut visual, "ctrl-a");
+    type_text(&mut visual, "automatic");
+    click(&mut visual, BACKUPS_ENABLED_SELECTOR);
+    assert!(!saved_config().backup.enabled);
+    assert_eq!(saved_config().backup.keep_all_days, 3);
+}
+
+#[gpui::test]
+async fn back_up_now_and_a_retention_number_work_from_the_keyboard(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+
+    type_text(&mut visual, "back up now");
+    // From the search field: the rail, the Close button, then Back up now.
+    keys(&mut visual, "tab tab tab");
+    activate_focused(&mut visual);
+    assert_eq!(indexed_points_newest_first().len(), 1);
+
+    keys(&mut visual, "shift-tab shift-tab shift-tab");
+    keys(&mut visual, "ctrl-a");
+    type_text(&mut visual, "rebase ceiling");
+    keys(&mut visual, "tab tab tab");
+    keys(&mut visual, "ctrl-a");
+    type_text(&mut visual, "4");
+    keys(&mut visual, "enter");
+    assert_eq!(saved_config().backup.rebase_hard_ceiling, 4);
 }
 
 #[gpui::test]

@@ -1,6 +1,7 @@
 //! The root view: the screens that open the data directory, then the three-pane layout, its
 //! persisted state, and the connection to the application crate's backend probes.
 
+mod backups;
 mod closing;
 pub(crate) mod feedback;
 mod fork;
@@ -24,6 +25,7 @@ use adamantine_app::characters::{self, CharacterEntry, PersonaEntry};
 use adamantine_app::chat::{ChatContext, ServerReports};
 use adamantine_app::config::EffectiveConnectionConfig;
 use adamantine_app::data_dir::{Database, OpenedDataDir, RejectedPresetFile};
+use adamantine_app::data_operation::DataOperations;
 use adamantine_app::display::{DisplaySettings, shown_branch};
 use adamantine_app::message_header::MessageAuthors;
 use adamantine_app::presets::PresetLibrary;
@@ -310,6 +312,8 @@ pub struct AppView {
     chat: Entity<ChatView>,
     pending_geometry_save: Option<Task<()>>,
     close_backup: CloseBackup,
+    /// The one data operation that may run at a time.
+    data_operations: DataOperations,
     _subscriptions: Vec<Subscription>,
     _screen_subscription: Option<Subscription>,
     _settings_subscription: Option<Subscription>,
@@ -426,6 +430,7 @@ impl AppView {
             chat,
             pending_geometry_save: None,
             close_backup: CloseBackup::NotStarted,
+            data_operations: DataOperations::default(),
             _subscriptions: subscriptions,
             _screen_subscription: None,
             _settings_subscription: None,

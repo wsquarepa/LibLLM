@@ -1,0 +1,355 @@
+//! The backup points of a data directory as the desktop app lists them, and taking one on
+//! demand.
+//!
+//! Both open the backup index for writing, which can resolve a re-key journal or migrate the
+//! index (ADR-0024). The caller holds the writer lock and runs neither while a data operation
+//! (see [`crate::data_operation`]) is under way.
+
+use std::fmt;
+use std::path::Path;
+
+use adamantine_backup::BackupError;
+use adamantine_backup::crypto::{compute_kek_fingerprint, resolve_backup_key};
+use adamantine_backup::index::{
+    BackupEntry, BackupIndex, BackupType, FingerprintField, open_index,
+};
+use adamantine_backup::snapshot::create_snapshot;
+use adamantine_core::config::BackupConfig;
+use adamantine_core::crypto::KeySet;
+use chrono::{DateTime, Local, TimeZone, Utc};
+
+use crate::sessions_store::age_between;
+
+/// How many hex digits of an archived chain's key fingerprint a point shows.
+const SHOWN_FINGERPRINT_DIGITS: usize = 8;
+const KIB: u64 = 1024;
+const MIB: u64 = 1024 * KIB;
+
+/// Which key a backup point's chain was encrypted with, compared to the open directory's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyStatus {
+    /// The chain is encrypted under the current passkey.
+    Current,
+    /// The chain is encrypted under an earlier passkey whose key has this fingerprint.
+    Archived { fingerprint: String },
+    /// The chain is encrypted under an earlier passkey that left no fingerprint.
+    ArchivedUnknown,
+    /// The chain is not encrypted.
+    Unencrypted,
+}
+
+impl fmt::Display for KeyStatus {
+    /// "Current", "Archived (key 1a2b3c4d)", "Archived (unknown key)" or "Unencrypted".
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Current => f.write_str("Current"),
+            Self::Archived { fingerprint } => {
+                let shown = fingerprint
+                    .get(..SHOWN_FINGERPRINT_DIGITS)
+                    .unwrap_or(fingerprint);
+                write!(f, "Archived (key {shown})")
+            }
+            Self::ArchivedUnknown => f.write_str("Archived (unknown key)"),
+            Self::Unencrypted => f.write_str("Unencrypted"),
+        }
+    }
+}
+
+/// One backup point, with what the backup point list shows of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupPoint {
+    pub id: String,
+    pub created_at: DateTime<Utc>,
+    pub is_base: bool,
+    pub stored_size: u64,
+    pub encrypted: bool,
+    pub key_status: KeyStatus,
+}
+
+impl BackupPoint {
+    /// When the point was taken, in local time, and how long ago: "2026-11-30 11:05 · 3h".
+    pub fn when_label(&self) -> String {
+        self.when_label_at(&Local::now())
+    }
+
+    /// [`Self::when_label`] at `now`, in the time zone of `now`.
+    fn when_label_at<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> String
+    where
+        Tz::Offset: fmt::Display,
+    {
+        let created = self.created_at.with_timezone(&now.timezone());
+        format!(
+            "{} · {}",
+            created.format("%Y-%m-%d %H:%M"),
+            age_between(&created, now)
+        )
+    }
+
+    /// "Base" for a point that holds the whole database, "Diff" for one that holds the changes
+    /// since its base.
+    pub fn kind_label(&self) -> &'static str {
+        if self.is_base { "Base" } else { "Diff" }
+    }
+
+    /// The size of the point's file, as "512 B", "1.5 KB" or "2.0 MB".
+    pub fn size_label(&self) -> String {
+        let bytes = self.stored_size;
+        if bytes >= MIB {
+            format!("{:.1} MB", bytes as f64 / MIB as f64)
+        } else if bytes >= KIB {
+            format!("{:.1} KB", bytes as f64 / KIB as f64)
+        } else {
+            format!("{bytes} B")
+        }
+    }
+
+    pub fn encryption_label(&self) -> &'static str {
+        if self.encrypted {
+            "Encrypted"
+        } else {
+            "Not encrypted"
+        }
+    }
+}
+
+/// Lists the backup points of `data_dir`, newest first, with `keys` for an encrypted directory
+/// and `None` for a plaintext one. A directory without backups lists none. Errors with the
+/// [`BackupError`] of opening the index.
+pub fn list_backup_points(
+    data_dir: &Path,
+    keys: Option<&KeySet>,
+) -> Result<Vec<BackupPoint>, BackupError> {
+    let kek = resolve_backup_key(keys);
+    let index = open_index(&data_dir.join("backups").join("index.json"), kek)?;
+    let current = kek.map(compute_kek_fingerprint);
+    Ok(backup_points(&index, current.as_deref()))
+}
+
+/// Takes a backup point of `data_dir` now, whatever `config.enabled` says, then thins the
+/// points as the retention settings of `config` ask. `keys` are those of an encrypted
+/// directory, `None` for a plaintext one. Errors with the snapshot's [`BackupError`].
+pub fn back_up_now(
+    data_dir: &Path,
+    keys: Option<&KeySet>,
+    config: &BackupConfig,
+) -> Result<(), BackupError> {
+    create_snapshot(data_dir, keys, config)
+}
+
+/// The points of `index`, newest first, judged against the key whose fingerprint is `current`.
+fn backup_points(index: &BackupIndex, current: Option<&str>) -> Vec<BackupPoint> {
+    let mut points: Vec<BackupPoint> = index
+        .entries
+        .iter()
+        .map(|entry| BackupPoint {
+            id: entry.id.clone(),
+            created_at: entry.created_at,
+            is_base: entry.entry_type == BackupType::Base,
+            stored_size: entry.stored_size,
+            encrypted: entry.encrypted,
+            key_status: key_status(chain_root(index, entry), current),
+        })
+        .collect();
+    points.sort_by_key(|point| std::cmp::Reverse(point.created_at));
+    points
+}
+
+/// The base of `entry`'s chain: itself for a base, and a diff whose base is gone stands alone.
+fn chain_root<'a>(index: &'a BackupIndex, entry: &'a BackupEntry) -> &'a BackupEntry {
+    match (&entry.entry_type, &entry.base_id) {
+        (BackupType::Diff, Some(base)) => index.find_entry(base).unwrap_or(entry),
+        _ => entry,
+    }
+}
+
+fn key_status(root: &BackupEntry, current: Option<&str>) -> KeyStatus {
+    match &root.kek_fingerprint {
+        Some(FingerprintField::Known(fingerprint)) if Some(fingerprint.as_str()) == current => {
+            KeyStatus::Current
+        }
+        Some(FingerprintField::Known(fingerprint)) => KeyStatus::Archived {
+            fingerprint: fingerprint.clone(),
+        },
+        Some(FingerprintField::Unknown) => KeyStatus::ArchivedUnknown,
+        None => KeyStatus::Unencrypted,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use adamantine_backup::index::{
+        BackupEntry, BackupIndex, BackupType, FingerprintField, backup_filename,
+    };
+    use adamantine_core::config::BackupConfig;
+    use chrono::{DateTime, FixedOffset, Utc};
+    use zeroize::Zeroizing;
+
+    use super::{BackupPoint, KeyStatus, back_up_now, backup_points, list_backup_points};
+    use crate::data_dir::{set_up_passkey, set_up_plaintext};
+
+    const AUTOMATIC_BACKUPS_OFF: BackupConfig = BackupConfig {
+        enabled: false,
+        keep_all_days: 7,
+        keep_daily_days: 30,
+        keep_weekly_days: 90,
+        rebase_threshold_percent: 50,
+        rebase_hard_ceiling: 10,
+    };
+
+    fn at(timestamp: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(timestamp)
+            .expect("the time reads")
+            .with_timezone(&Utc)
+    }
+
+    fn entry(
+        id: &str,
+        entry_type: BackupType,
+        base_id: Option<&str>,
+        created_at: &str,
+        fingerprint: Option<FingerprintField>,
+    ) -> BackupEntry {
+        BackupEntry {
+            id: id.to_owned(),
+            entry_type,
+            filename: backup_filename(id, entry_type),
+            base_id: base_id.map(str::to_owned),
+            plaintext_hash: "aa".to_owned(),
+            file_hash: "bb".to_owned(),
+            plaintext_size: 4096,
+            stored_size: 1536,
+            encrypted: fingerprint.is_some(),
+            created_at: at(created_at),
+            wrapped_dek: None,
+            kek_fingerprint: fingerprint,
+        }
+    }
+
+    #[test]
+    fn back_up_now_takes_a_point_with_automatic_backups_off_and_lists_it_newest_first() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        set_up_plaintext(dir.path()).expect("plaintext database is created");
+
+        back_up_now(dir.path(), None, &AUTOMATIC_BACKUPS_OFF).expect("the first point is taken");
+        back_up_now(dir.path(), None, &AUTOMATIC_BACKUPS_OFF).expect("the second point is taken");
+        let points = list_backup_points(dir.path(), None).expect("the points are listed");
+
+        let shown: Vec<_> = points
+            .iter()
+            .map(|point| {
+                (
+                    point.kind_label(),
+                    point.encryption_label(),
+                    point.key_status.to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Diff", "Not encrypted", "Unencrypted".to_owned()),
+                ("Base", "Not encrypted", "Unencrypted".to_owned()),
+            ]
+        );
+        assert!(points[0].created_at >= points[1].created_at);
+    }
+
+    #[test]
+    fn a_point_of_the_current_passkey_is_current() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (_database, keys) = set_up_passkey(dir.path(), Zeroizing::new("passkey".to_owned()))
+            .expect("encrypted database is created");
+
+        back_up_now(dir.path(), Some(&keys), &AUTOMATIC_BACKUPS_OFF).expect("the point is taken");
+        let points = list_backup_points(dir.path(), Some(&keys)).expect("the points are listed");
+
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0].encryption_label(), "Encrypted");
+        assert_eq!(points[0].key_status, KeyStatus::Current);
+    }
+
+    #[test]
+    fn no_backups_directory_lists_nothing() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        set_up_plaintext(dir.path()).expect("plaintext database is created");
+
+        assert_eq!(list_backup_points(dir.path(), None).expect("listed"), []);
+    }
+
+    #[test]
+    fn each_point_takes_the_key_status_of_its_chain() {
+        let current = "1a2b3c4d5e6f708192a3b4c5d6e7f801";
+        let earlier = "99887766554433221100ffeeddccbbaa";
+        let index = BackupIndex {
+            version: 3,
+            entries: vec![
+                entry(
+                    "old",
+                    BackupType::Base,
+                    None,
+                    "2026-11-01T10:00:00Z",
+                    Some(FingerprintField::Unknown),
+                ),
+                entry(
+                    "archived",
+                    BackupType::Base,
+                    None,
+                    "2026-11-10T10:00:00Z",
+                    Some(FingerprintField::Known(earlier.to_owned())),
+                ),
+                entry(
+                    "archived-diff",
+                    BackupType::Diff,
+                    Some("archived"),
+                    "2026-11-11T10:00:00Z",
+                    None,
+                ),
+                entry(
+                    "now",
+                    BackupType::Base,
+                    None,
+                    "2026-11-20T10:00:00Z",
+                    Some(FingerprintField::Known(current.to_owned())),
+                ),
+            ],
+        };
+
+        let shown: Vec<_> = backup_points(&index, Some(current))
+            .into_iter()
+            .map(|point| (point.id, point.key_status.to_string()))
+            .collect();
+
+        assert_eq!(
+            shown,
+            [
+                ("now".to_owned(), "Current".to_owned()),
+                (
+                    "archived-diff".to_owned(),
+                    "Archived (key 99887766)".to_owned()
+                ),
+                ("archived".to_owned(), "Archived (key 99887766)".to_owned()),
+                ("old".to_owned(), "Archived (unknown key)".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_point_shows_its_local_time_age_and_stored_size() {
+        let index = BackupIndex {
+            version: 3,
+            entries: vec![entry(
+                "p",
+                BackupType::Base,
+                None,
+                "2026-11-30T09:05:00Z",
+                None,
+            )],
+        };
+        let point: BackupPoint = backup_points(&index, None).remove(0);
+        let two_hours_east = FixedOffset::east_opt(2 * 60 * 60).expect("a real offset");
+        let now = at("2026-11-30T12:10:00Z").with_timezone(&two_hours_east);
+
+        assert_eq!(point.when_label_at(&now), "2026-11-30 11:05 · 3h");
+        assert_eq!(point.size_label(), "1.5 KB");
+    }
+}

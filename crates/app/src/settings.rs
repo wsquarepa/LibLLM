@@ -7,7 +7,9 @@
 //! [`write_settings`] edits only the file, and refuses a value that something else overrides.
 
 use adamantine_config::ConfigError;
-use adamantine_core::config::{Auth, AuthKind, AuthOverrides, CliOverrides, Config, resolve_auth};
+use adamantine_core::config::{
+    Auth, AuthKind, AuthOverrides, BackupConfig, CliOverrides, Config, resolve_auth,
+};
 use adamantine_protocol::client::validate_header_name;
 use thiserror::Error;
 use uuid::Uuid;
@@ -273,6 +275,58 @@ pub fn load_effective_settings(
     Ok(effective_settings(&adamantine_config::load()?, env, cli))
 }
 
+/// A number of `[backup]`: how long backup points are kept, and when a new base is taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetentionNumber {
+    KeepAllDays,
+    KeepDailyDays,
+    KeepWeeklyDays,
+    RebaseThresholdPercent,
+    RebaseHardCeiling,
+}
+
+impl RetentionNumber {
+    /// Every number, in the order Settings lists them.
+    pub const ALL: [RetentionNumber; 5] = [
+        RetentionNumber::KeepAllDays,
+        RetentionNumber::KeepDailyDays,
+        RetentionNumber::KeepWeeklyDays,
+        RetentionNumber::RebaseThresholdPercent,
+        RetentionNumber::RebaseHardCeiling,
+    ];
+
+    /// The setting's name in `config.toml` and in error messages.
+    pub fn field(self) -> &'static str {
+        match self {
+            Self::KeepAllDays => "backup.keep_all_days",
+            Self::KeepDailyDays => "backup.keep_daily_days",
+            Self::KeepWeeklyDays => "backup.keep_weekly_days",
+            Self::RebaseThresholdPercent => "backup.rebase_threshold_percent",
+            Self::RebaseHardCeiling => "backup.rebase_hard_ceiling",
+        }
+    }
+
+    pub fn value(self, backup: &BackupConfig) -> u32 {
+        match self {
+            Self::KeepAllDays => backup.keep_all_days,
+            Self::KeepDailyDays => backup.keep_daily_days,
+            Self::KeepWeeklyDays => backup.keep_weekly_days,
+            Self::RebaseThresholdPercent => backup.rebase_threshold_percent,
+            Self::RebaseHardCeiling => backup.rebase_hard_ceiling,
+        }
+    }
+
+    fn slot(self, backup: &mut BackupConfig) -> &mut u32 {
+        match self {
+            Self::KeepAllDays => &mut backup.keep_all_days,
+            Self::KeepDailyDays => &mut backup.keep_daily_days,
+            Self::KeepWeeklyDays => &mut backup.keep_weekly_days,
+            Self::RebaseThresholdPercent => &mut backup.rebase_threshold_percent,
+            Self::RebaseHardCeiling => &mut backup.rebase_hard_ceiling,
+        }
+    }
+}
+
 /// One edit to a file-backed setting. A change to an auth field applies to the auth mode the file
 /// is in; switch the mode first with [`SettingChange::AuthKind`], which starts the new mode with
 /// empty fields.
@@ -297,6 +351,12 @@ pub enum SettingChange {
     /// The preset of a kind that sessions use, stored by identity. Nothing outside the file sets
     /// it, so it is never refused as overridden.
     DefaultPreset(PresetKind, Uuid),
+    /// Whether backups are taken automatically. Nothing outside the file sets it, so it is never
+    /// refused as overridden.
+    BackupsEnabled(bool),
+    /// A retention number as typed: a whole number of 0 or more, surrounding spaces ignored.
+    /// Nothing outside the file sets it, so it is never refused as overridden.
+    Retention(RetentionNumber, String),
 }
 
 impl SettingChange {
@@ -316,6 +376,8 @@ impl SettingChange {
             Self::SendWithEnter(_) => "composer.send_with_enter",
             Self::ShowThinking(_) => "messages.show_thinking",
             Self::DefaultPreset(kind, _) => kind.setting(),
+            Self::BackupsEnabled(_) => "backup.enabled",
+            Self::Retention(number, _) => number.field(),
         }
     }
 
@@ -331,9 +393,11 @@ impl SettingChange {
             Self::HeaderValue(_) => settings.auth.header_value.source,
             Self::QueryName(_) => settings.auth.query_name.source,
             Self::QueryValue(_) => settings.auth.query_value.source,
-            Self::SendWithEnter(_) | Self::ShowThinking(_) | Self::DefaultPreset(..) => {
-                Source::File
-            }
+            Self::SendWithEnter(_)
+            | Self::ShowThinking(_)
+            | Self::DefaultPreset(..)
+            | Self::BackupsEnabled(_)
+            | Self::Retention(..) => Source::File,
         }
     }
 }
@@ -368,6 +432,14 @@ fn checked_api_url(raw: &str) -> Result<Option<String>, SettingsWriteError> {
             reason: format!("{url:?} must start with http:// or https://"),
         })
     }
+}
+
+fn checked_retention(number: RetentionNumber, text: &str) -> Result<u32, SettingsWriteError> {
+    let text = text.trim();
+    text.parse().map_err(|_| SettingsWriteError::Invalid {
+        field: number.field(),
+        reason: format!("{text:?} is not a whole number of 0 or more"),
+    })
 }
 
 fn set_auth_field(auth: &mut Auth, change: SettingChange) -> Result<(), SettingsWriteError> {
@@ -415,6 +487,10 @@ fn apply_change(cfg: &mut Config, change: SettingChange) -> Result<(), SettingsW
                 PresetKind::Context => cfg.template_preset = choice,
                 PresetKind::Reasoning => cfg.reasoning_preset = choice,
             }
+        }
+        SettingChange::BackupsEnabled(enabled) => cfg.backup.enabled = enabled,
+        SettingChange::Retention(number, text) => {
+            *number.slot(&mut cfg.backup) = checked_retention(number, &text)?;
         }
         auth_field => set_auth_field(&mut cfg.auth, auth_field)?,
     }
@@ -737,6 +813,65 @@ mod tests {
 
         assert!(write(SettingChange::ApiUrl("localhost:5001".to_owned())).contains("api_url"));
         assert!(!adamantine_config::config_path().exists());
+    }
+
+    #[test]
+    fn the_backup_switch_and_retention_numbers_are_saved_and_leave_the_rest_alone() {
+        let _dir = isolated_data_dir();
+        adamantine_config::save(&bearer_config()).unwrap();
+
+        write_settings(
+            &Environment::default(),
+            &CliOverrides::default(),
+            &[
+                SettingChange::BackupsEnabled(false),
+                SettingChange::Retention(RetentionNumber::KeepAllDays, " 3 ".to_owned()),
+                SettingChange::Retention(RetentionNumber::KeepDailyDays, "14".to_owned()),
+                SettingChange::Retention(RetentionNumber::KeepWeeklyDays, "60".to_owned()),
+                SettingChange::Retention(RetentionNumber::RebaseThresholdPercent, "25".to_owned()),
+                SettingChange::Retention(RetentionNumber::RebaseHardCeiling, "0".to_owned()),
+            ],
+        )
+        .unwrap();
+
+        let saved = adamantine_config::load().unwrap();
+        assert_eq!(
+            saved.backup,
+            adamantine_core::config::BackupConfig {
+                enabled: false,
+                keep_all_days: 3,
+                keep_daily_days: 14,
+                keep_weekly_days: 60,
+                rebase_threshold_percent: 25,
+                rebase_hard_ceiling: 0,
+            }
+        );
+        assert_eq!(saved.api_url.as_deref(), Some("http://file.test/v1"));
+    }
+
+    #[test]
+    fn a_retention_number_that_is_not_a_whole_number_is_refused_with_its_key() {
+        let _dir = isolated_data_dir();
+        adamantine_config::save(&bearer_config()).unwrap();
+
+        for text in ["seven", "-1", "2.5", ""] {
+            let refused = write_settings(
+                &Environment::default(),
+                &CliOverrides::default(),
+                &[SettingChange::Retention(
+                    RetentionNumber::KeepWeeklyDays,
+                    text.to_owned(),
+                )],
+            )
+            .unwrap_err()
+            .to_string();
+
+            assert!(refused.contains("backup.keep_weekly_days"), "{refused}");
+        }
+        assert_eq!(
+            adamantine_config::load().unwrap().backup.keep_weekly_days,
+            90
+        );
     }
 
     #[test]

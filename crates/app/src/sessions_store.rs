@@ -109,8 +109,13 @@ fn relative_age<Tz: TimeZone>(
     now: &DateTime<Tz>,
 ) -> Result<String, chrono::ParseError> {
     let sent = DateTime::parse_from_rfc3339(timestamp)?.with_timezone(&now.timezone());
-    let elapsed = now.clone().signed_duration_since(&sent);
-    Ok(if elapsed.num_days() > 0 {
+    Ok(age_between(&sent, now))
+}
+
+/// The age at `now` of `sent`, by the rules of [`relative_age`].
+pub(crate) fn age_between<Tz: TimeZone>(sent: &DateTime<Tz>, now: &DateTime<Tz>) -> String {
+    let elapsed = now.clone().signed_duration_since(sent);
+    if elapsed.num_days() > 0 {
         let dates = now.date_naive().signed_duration_since(sent.date_naive());
         // A date lasts 25 hours when the clocks fall back, so a full day can pass within one.
         format!("{}d", dates.num_days().max(1))
@@ -120,7 +125,7 @@ fn relative_age<Tz: TimeZone>(
         format!("{}m", elapsed.num_minutes())
     } else {
         "now".to_owned()
-    })
+    }
 }
 
 /// The first line of `text` with anything on it, trimmed and cut at [`PREVIEW_CHARS`].

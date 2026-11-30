@@ -10,15 +10,17 @@
 //! with the result, so what the controls hold is always what was saved. Values forced by the
 //! environment or a flag are locked with their source.
 
+mod backups;
 mod catalog;
 pub(crate) mod choices;
 mod field;
 mod rows;
 
+use adamantine_app::data_operation::DataOperations;
 use adamantine_app::presets::{PresetKind, PresetLibrary};
 use adamantine_app::probes::ConnectionReport;
-use adamantine_app::settings::{EffectiveSettings, SettingChange};
-use adamantine_core::config::{AuthKind, ComposerConfig, Config, MessagesConfig, ThemeMode};
+use adamantine_app::settings::{EffectiveSettings, RetentionNumber, SettingChange};
+use adamantine_core::config::{AuthKind, BackupConfig, Config, ThemeMode};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, Pixels,
     Role, ScrollHandle, SharedString, Styled, StyledText, Subscription, Window, actions, div,
@@ -32,6 +34,8 @@ use gpui_component::{
 };
 use uuid::Uuid;
 
+use self::backups::Backups;
+pub use self::backups::{BACK_UP_NOW_SELECTOR, backup_point_selector};
 use self::catalog::{Conditions, matching_rows, section_rows, selection_for};
 pub use self::catalog::{Row, Section};
 use self::choices::{Choice, ChoiceSelect, choice_select, show_choice};
@@ -39,6 +43,7 @@ use self::field::Inputs;
 pub use self::field::{Field, FieldView};
 use self::rows::{CONTROL_HEIGHT, TEXT_LINE_HEIGHT};
 use crate::dialog_controls::close_button;
+use crate::form::CommitInput;
 use crate::keyboard::{
     CursorDirection, NextItem, PreviousItem, SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT,
     SETTINGS_RAIL_CONTEXT, cursor_index,
@@ -63,6 +68,7 @@ pub const CONNECTION_RESULT_SELECTOR: &str = "settings-connection-result";
 pub const SWITCH_AUTH_DIALOG_SELECTOR: &str = "settings-switch-auth-dialog";
 pub const OPEN_PASSKEY_DIALOG_SELECTOR: &str = "settings-change-passkey";
 pub const FORGET_DEVICE_SELECTOR: &str = "settings-forget-device";
+pub const BACKUPS_ENABLED_SELECTOR: &str = "settings-backups-enabled";
 
 /// The modal's preferred width; the dialog shrinks it to fit the window.
 pub(crate) const DIALOG_WIDTH: Pixels = px(820.);
@@ -130,6 +136,17 @@ pub fn preset_select_selector(kind: PresetKind) -> &'static str {
 /// Names a preset's option in an open select.
 pub fn preset_option_selector(id: Uuid) -> String {
     format!("settings-preset-option-{id}")
+}
+
+/// Names the input of a retention number.
+pub fn retention_selector(number: RetentionNumber) -> &'static str {
+    match number {
+        RetentionNumber::KeepAllDays => "settings-keep-all-days",
+        RetentionNumber::KeepDailyDays => "settings-keep-daily-days",
+        RetentionNumber::KeepWeeklyDays => "settings-keep-weekly-days",
+        RetentionNumber::RebaseThresholdPercent => "settings-rebase-threshold-percent",
+        RetentionNumber::RebaseHardCeiling => "settings-rebase-hard-ceiling",
+    }
 }
 
 /// Names a section's rail entry.
@@ -206,6 +223,7 @@ pub enum SettingsEvent {
     TestConnection,
     ChangePasskey,
     ForgetThisDevice,
+    BackUpNow,
 }
 
 /// The select of one kind of default preset, with the names it lists.
@@ -264,6 +282,11 @@ pub struct SettingsModal {
     passkey_form: Option<ShownPasskeyForm>,
     /// Where the focus returns when the passkey form is left.
     passkey_button_focus: FocusHandle,
+    backups: Backups,
+    /// The `[backup]` settings as saved.
+    backup: BackupConfig,
+    /// An input per retention number, in the order of [`RetentionNumber::ALL`].
+    retention: [CommitInput; RetentionNumber::ALL.len()],
     focus: FocusHandle,
     rail_focus: FocusHandle,
     scroll: ScrollHandle,
@@ -279,7 +302,14 @@ impl Focusable for SettingsModal {
 }
 
 impl SettingsModal {
-    pub(crate) fn new(about: About, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `operations` is the app's data operation state, which decides whether Back up now can
+    /// run and what it shows meanwhile.
+    pub(crate) fn new(
+        about: About,
+        operations: DataOperations,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let search_subscription = cx.subscribe(&search, |view, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -287,6 +317,11 @@ impl SettingsModal {
             }
         });
         let inputs = Inputs::new(window, cx, Self::commit);
+        let retention = RetentionNumber::ALL.map(|number| {
+            CommitInput::new(false, window, cx, move |view: &mut Self, text, _, cx| {
+                view.commit_retention(number, text, cx);
+            })
+        });
 
         let themes =
             THEME_MODES.map(|mode| Choice::new(mode, theme_label(mode), theme_mode_selector(mode)));
@@ -337,6 +372,9 @@ impl SettingsModal {
             passkey_locked: None,
             passkey_form: None,
             passkey_button_focus: cx.focus_handle().tab_stop(true),
+            backups: Backups::new(operations, cx),
+            backup: BackupConfig::default(),
+            retention,
             focus: cx.focus_handle(),
             // GPUI reads the Tab order from a tracked handle, not from the element.
             rail_focus: cx.focus_handle().tab_stop(true),
@@ -484,6 +522,11 @@ impl SettingsModal {
         self.auth_select.read(cx).selected_value().copied()
     }
 
+    fn retention_input(&self, number: RetentionNumber) -> &CommitInput {
+        // `RetentionNumber::ALL` lists the variants in declaration order.
+        &self.retention[number as usize]
+    }
+
     /// Why the control of `row` cannot be used, such as "Set by ADAMANTINE_API_URL".
     pub fn locked_reason(&self, row: Row) -> Option<String> {
         if row == Row::Passkey {
@@ -501,25 +544,30 @@ impl SettingsModal {
     }
 
     /// Replaces what every control but the preset selects displays with the saved settings,
-    /// discarding unsaved text.
+    /// discarding unsaved text. `config` supplies the composer, message and `[backup]` settings.
     pub(crate) fn show(
         &mut self,
         settings: EffectiveSettings,
         theme_mode: ThemeMode,
-        composer: &ComposerConfig,
-        messages: &MessagesConfig,
+        config: &Config,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let backup = &config.backup;
         for field in Field::ALL {
             let value = &field.setting(&settings).value;
             self.inputs.get(field).set_text(value, window, cx);
         }
+        for number in RetentionNumber::ALL {
+            let value = number.value(backup).to_string();
+            self.retention_input(number).set_text(&value, window, cx);
+        }
+        self.backup = backup.clone();
         show_choice(&self.theme_select, &theme_mode, window, cx);
         show_choice(&self.auth_select, &settings.auth.kind.value, window, cx);
         self.effective = Some(settings);
-        self.send_with_enter = composer.send_with_enter;
-        self.show_thinking = messages.show_thinking;
+        self.send_with_enter = config.composer.send_with_enter;
+        self.show_thinking = config.messages.show_thinking;
         cx.notify();
     }
 
@@ -597,11 +645,27 @@ impl SettingsModal {
             return Vec::new();
         };
         let kind = settings.auth.kind.value;
+        let retention = RetentionNumber::ALL.into_iter().filter_map(|number| {
+            self.retention_edit(number, self.retention_input(number).text(cx))
+        });
         Field::ALL
             .into_iter()
             .filter(|field| *field == Field::ApiUrl || field.belongs_to(kind))
             .filter_map(|field| field.edit(self.inputs.get(field).text(cx), settings))
+            .chain(retention)
             .collect()
+    }
+
+    /// The change that saves `text` as `number`, or `None` if it reads as the saved value.
+    fn retention_edit(&self, number: RetentionNumber, text: String) -> Option<SettingChange> {
+        let saved = number.value(&self.backup).to_string();
+        (text.trim() != saved).then_some(SettingChange::Retention(number, text))
+    }
+
+    fn commit_retention(&mut self, number: RetentionNumber, text: String, cx: &mut Context<Self>) {
+        if let Some(change) = self.retention_edit(number, text) {
+            cx.emit(SettingsEvent::Change(change));
+        }
     }
 
     fn commit(&mut self, field: Field, text: String, cx: &mut Context<Self>) {

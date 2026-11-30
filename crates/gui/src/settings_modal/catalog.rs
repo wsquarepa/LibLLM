@@ -1,6 +1,7 @@
 //! What Settings offers: its sections, the rows each one holds and which rows a search keeps.
 
 use adamantine_app::presets::PresetKind;
+use adamantine_app::settings::RetentionNumber;
 use adamantine_core::config::AuthKind;
 
 use super::field::Field;
@@ -63,6 +64,10 @@ pub enum Row {
     DefaultPreset(PresetKind),
     Passkey,
     RememberedDevice,
+    BackUpNow,
+    BackupPoints,
+    BackupsEnabled,
+    Retention(RetentionNumber),
     Version,
     UpdateChannel,
 }
@@ -83,6 +88,14 @@ impl Row {
             Row::DefaultPreset(PresetKind::Reasoning) => "Reasoning preset",
             Row::Passkey => "Passkey",
             Row::RememberedDevice => "Remembered device",
+            Row::BackUpNow => "Back up now",
+            Row::BackupPoints => "Backup points",
+            Row::BackupsEnabled => "Enabled",
+            Row::Retention(RetentionNumber::KeepAllDays) => "Keep all (days)",
+            Row::Retention(RetentionNumber::KeepDailyDays) => "Keep daily (days)",
+            Row::Retention(RetentionNumber::KeepWeeklyDays) => "Keep weekly (days)",
+            Row::Retention(RetentionNumber::RebaseThresholdPercent) => "Rebase threshold (%)",
+            Row::Retention(RetentionNumber::RebaseHardCeiling) => "Rebase ceiling",
             Row::Version => "Version",
             Row::UpdateChannel => "Update channel",
         }
@@ -98,6 +111,8 @@ impl Row {
             Row::TlsSkipVerify | Row::TestConnection => "Verification",
             Row::DefaultPreset(_) => "Default presets",
             Row::Passkey | Row::RememberedDevice => "Encryption",
+            Row::BackUpNow | Row::BackupPoints => "Backups",
+            Row::BackupsEnabled | Row::Retention(_) => "Retention",
             Row::Version | Row::UpdateChannel => "This build",
         }
     }
@@ -121,6 +136,24 @@ impl Row {
             Row::DefaultPreset(PresetKind::Reasoning) => "How a model's thinking is recognised",
             Row::Passkey => "Encrypts everything in this data directory",
             Row::RememberedDevice => "Unlocks here without asking for the passkey",
+            Row::BackUpNow => "Takes a backup point, even with automatic backups off",
+            Row::BackupPoints => "Newest first",
+            Row::BackupsEnabled => "Back up automatically on closing and while the app runs",
+            Row::Retention(RetentionNumber::KeepAllDays) => {
+                "Every backup point younger than this is kept"
+            }
+            Row::Retention(RetentionNumber::KeepDailyDays) => {
+                "Until this age, the newest point of each day is kept"
+            }
+            Row::Retention(RetentionNumber::KeepWeeklyDays) => {
+                "Until this age the newest of each week, then of each month"
+            }
+            Row::Retention(RetentionNumber::RebaseThresholdPercent) => {
+                "A diff this large, against its base, starts a new base"
+            }
+            Row::Retention(RetentionNumber::RebaseHardCeiling) => {
+                "A new base is taken after this many diffs"
+            }
             Row::Version => "The release of this app you are running",
             Row::UpdateChannel => "Which releases update checks look at",
         }
@@ -132,6 +165,8 @@ impl Row {
             // "Password" or "Token" alone does not say what it belongs to.
             Row::AuthField(_) => Row::Authentication.title(),
             Row::RememberedDevice => "Forget this device",
+            // "Enabled" alone does not say what it switches on.
+            Row::BackupsEnabled => "Automatic backups",
             _ => "",
         }
     }
@@ -151,6 +186,14 @@ impl Row {
             Row::DefaultPreset(PresetKind::Reasoning) => "reasoning-preset",
             Row::Passkey => "passkey",
             Row::RememberedDevice => "remembered-device",
+            Row::BackUpNow => "back-up-now",
+            Row::BackupPoints => "backup-points",
+            Row::BackupsEnabled => "backups-enabled",
+            Row::Retention(RetentionNumber::KeepAllDays) => "keep-all-days",
+            Row::Retention(RetentionNumber::KeepDailyDays) => "keep-daily-days",
+            Row::Retention(RetentionNumber::KeepWeeklyDays) => "keep-weekly-days",
+            Row::Retention(RetentionNumber::RebaseThresholdPercent) => "rebase-threshold-percent",
+            Row::Retention(RetentionNumber::RebaseHardCeiling) => "rebase-hard-ceiling",
             Row::Version => "version",
             Row::UpdateChannel => "update-channel",
         }
@@ -198,6 +241,8 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
                     .device_remembered
                     .then_some(Row::RememberedDevice),
             )
+            .chain([Row::BackUpNow, Row::BackupPoints, Row::BackupsEnabled])
+            .chain(RetentionNumber::ALL.map(Row::Retention))
             .collect(),
         Section::About => vec![Row::Version, Row::UpdateChannel],
     }
@@ -265,10 +310,13 @@ mod tests {
             ..NOTHING
         };
 
-        assert_eq!(section_rows(Section::DataSecurity, NOTHING), [Row::Passkey]);
         assert_eq!(
-            section_rows(Section::DataSecurity, remembered),
-            [Row::Passkey, Row::RememberedDevice]
+            section_rows(Section::DataSecurity, NOTHING)[..2],
+            [Row::Passkey, Row::BackUpNow]
+        );
+        assert_eq!(
+            section_rows(Section::DataSecurity, remembered)[..3],
+            [Row::Passkey, Row::RememberedDevice, Row::BackUpNow]
         );
     }
 

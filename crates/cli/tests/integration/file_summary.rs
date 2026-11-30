@@ -5,12 +5,7 @@
 
 //! Integration tests for the file-summary cache feature.
 
-#[path = "common/mod.rs"]
-#[expect(
-    dead_code,
-    reason = "each test binary uses a different subset of common helpers"
-)]
-mod common;
+use crate::common;
 
 use adamantine_app::file_summarizer::FileSummarizer;
 use adamantine_core::files::{

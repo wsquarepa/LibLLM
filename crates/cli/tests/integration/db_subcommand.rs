@@ -1,8 +1,4 @@
-#[expect(
-    dead_code,
-    reason = "each test binary uses a different subset of common helpers"
-)]
-mod common;
+use crate::common;
 
 use std::io::Write as _;
 use std::process::{Command, Stdio};

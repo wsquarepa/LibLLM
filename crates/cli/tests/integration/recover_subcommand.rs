@@ -1,8 +1,4 @@
-#[expect(
-    dead_code,
-    reason = "each test binary uses a different subset of common helpers"
-)]
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::process::{Command, Output};

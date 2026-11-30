@@ -1,8 +1,4 @@
-#[expect(
-    dead_code,
-    reason = "each test binary uses a different subset of common helpers"
-)]
-mod common;
+use crate::common;
 
 use std::process::Command;
 
@@ -87,7 +83,7 @@ fn import_character_from_png_keeps_the_original_picture_and_about_text() {
     let dir = common::temp_dir();
     let data_dir = dir.path().join("data");
     let png_path = dir.path().join("ada.png");
-    let original = include_bytes!("fixtures/ada-card.png");
+    let original = include_bytes!("../fixtures/ada-card.png");
     std::fs::write(&png_path, original).unwrap();
 
     let output = Command::new(client_bin())

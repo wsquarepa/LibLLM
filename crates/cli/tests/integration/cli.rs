@@ -1,8 +1,4 @@
-#[expect(
-    dead_code,
-    reason = "each test binary uses a different subset of common helpers"
-)]
-mod common;
+use crate::common;
 
 use std::io::Write as _;
 #[cfg(unix)]
@@ -104,7 +100,7 @@ fn editing_a_character_name_preserves_the_picture_under_the_new_slug() {
     adamantine_app::characters::set_character_picture(
         &db,
         "ada",
-        include_bytes!("fixtures/ada-card.png"),
+        include_bytes!("../fixtures/ada-card.png"),
     )
     .unwrap();
     let original = db.load_character_picture("ada").unwrap().unwrap();

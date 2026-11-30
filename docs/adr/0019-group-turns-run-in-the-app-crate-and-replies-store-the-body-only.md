@@ -10,4 +10,4 @@ Round-robin order is derived, not stored: the next speaker follows the most rece
 
 - Text-handling code never needs to know whether a message belongs to a group.
 - A reply's speaker cannot be changed by editing its text; retry keeps the speaker and `@Name` asks someone else.
-- Replies whose speaker is unknown or whose card was deleted keep any prefix they were stored with.
+- Replies with no recorded speaker keep any prefix they were stored with. A deleted character keeps its name (ADR-0018), so its replies are stripped like any other.

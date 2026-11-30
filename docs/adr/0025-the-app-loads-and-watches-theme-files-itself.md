@@ -2,7 +2,7 @@
 
 Supersedes the clause of ADR-0015 that custom themes are "live-reloaded through the toolkit's theme registry". The rest of ADR-0015 stands.
 
-Custom themes are files in `<data_dir>/themes/`, one `ThemeSet` holding one theme per file, identified by the theme's `name`, which is unique case-insensitively. They are the one authored kind kept outside the encrypted database. The app reads, checks and watches that directory itself and installs a fully resolved theme on the toolkit's `Theme` global. The toolkit's `ThemeRegistry` keeps only the toolkit defaults; neither the built-in Light and Dark nor any custom theme is registered there.
+Custom themes are files in `<data_dir>/themes/`, one `ThemeSet` holding one theme per file, identified by the theme's `name`, which is unique case-insensitively. They are files, not database rows, and have no UUID. The app reads, checks and watches that directory itself and installs a fully resolved theme on the toolkit's `Theme` global. The toolkit's `ThemeRegistry` keeps only the toolkit defaults; neither the built-in Light and Dark nor any custom theme is registered there.
 
 A custom theme inherits from the built-in of its declared mode only the settings that are not colours (fonts, radii, shadow, the highlight block). Colours it omits stay unset so the toolkit derives them from the theme's own base colours. Copying the built-in's full colour JSON, as the v4-core overlay did, was rejected because it pins every derived colour, so a changed `background` would leave popovers and lists at the default.
 

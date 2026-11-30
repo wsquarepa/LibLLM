@@ -15,5 +15,6 @@ Each kind's spec owns its own migration. Converting from slugs never needs to de
 - Renaming can no longer orphan a session. In 3.x and 4.0, renaming a card deleted its row and re-inserted it under a new slug, leaving every reference behind.
 - Names made only of non-ASCII characters, which all slugified to the same empty slug, become ordinary distinct names.
 - `slugify` stops being a storage key. It survives only inside the migrations.
+- UUIDs are stable across restore. Restoring a backup older than a UUID migration re-runs that migration, and `config.toml` references (the default persona, global world books, preset defaults) must still resolve afterwards. Every migration that mints UUIDs for existing rows therefore derives them as UUIDv5 from the application namespace UUID `340fecf1-477f-419a-81eb-26945ab16a16` and the name `<kind>:<old slug>` (for example `character:ada`), so a re-run yields the same UUIDs. Rows created after migration get UUIDv4.
 
 Keeping slugs and rewriting every reference inside the rename transaction was rejected. Every new referencing column would have to join that rewrite, and the database could not enforce the links.

@@ -14,5 +14,5 @@ Each kind has its own numbered migration (ADR-0002). The legacy config table is 
 ## Consequences
 
 - A backup taken before a kind's migration holds none of that kind, and the config table it came from is gone. The restore guard over kinds a backup lacks a table for, owned by v4-data-management, gains a row for each table, and every row counts since neither kind has built-ins.
-- Sharing goes through Library export and import as files, as for presets.
+- Macros are shared through Library export and import as files, as presets are. Regex rules have no import or export, because the import flow resolves collisions by name (ADR-0023) and rule names are not unique.
 - Keeping the `[macros]` and `[[regex]]` tables as the source of truth was rejected: they would sit outside encryption and backups, and the Library would edit a hand-editable file whose changes it would also have to merge.

@@ -4,9 +4,8 @@ use std::io;
 
 use adamantine_core::config::ThemeMode;
 use gpui::{App, Styled, Window, WindowAppearance};
-use gpui_component::{
-    ActiveTheme as _, Theme, ThemeMode as ToolkitThemeMode, ThemeRegistry, ThemeSet,
-};
+use gpui_component::{ActiveTheme as _, Theme, ThemeMode as ToolkitThemeMode, ThemeRegistry};
+use serde_json::Value;
 
 const LIGHT_THEME: &str = include_str!("../assets/themes/light.json");
 const DARK_THEME: &str = include_str!("../assets/themes/dark.json");
@@ -27,15 +26,29 @@ pub(crate) mod type_scale {
 /// Installs the bundled themes as the toolkit's active light and dark choices. Returns an error
 /// if a bundled theme cannot be parsed or registered.
 pub(crate) fn register_built_in_themes(cx: &mut App) -> gpui::Result<()> {
+    register_theme_sets([LIGHT_THEME, DARK_THEME], cx)
+}
+
+fn register_theme_sets(bundles: [&str; 2], cx: &mut App) -> gpui::Result<()> {
     let registry = ThemeRegistry::global_mut(cx);
-    for json in [LIGHT_THEME, DARK_THEME] {
-        let mut set: ThemeSet = serde_json::from_str(json)?;
-        for config in &mut set.themes {
-            // The design's light tokens match the toolkit defaults. Inherit both palettes and
-            // their syntax colours so the toolkit retains its component-specific overrides.
-            let default = &registry.default_themes()[&config.mode];
-            config.colors.clone_from(&default.colors);
-            config.highlight.clone_from(&default.highlight);
+    for json in bundles {
+        let mut set: Value = serde_json::from_str(json)?;
+        let themes = set
+            .get_mut("themes")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "bundled theme set requires a themes array",
+                )
+            })?;
+        for config in themes {
+            let mode: ToolkitThemeMode = serde_json::from_value(config["mode"].clone())?;
+            let default = &registry.default_themes()[&mode];
+            let mut inherited = serde_json::to_value(default.as_ref())?;
+            // Overlay before deserialization so omitted fields retain their toolkit defaults.
+            apply_theme_overrides(&mut inherited, std::mem::take(config));
+            *config = inherited;
         }
         registry.load_themes_from_str(&serde_json::to_string(&set)?)?;
     }
@@ -55,6 +68,17 @@ pub(crate) fn register_built_in_themes(cx: &mut App) -> gpui::Result<()> {
     theme.dark_theme = dark;
     Theme::change(theme.mode, None, cx);
     Ok(())
+}
+
+fn apply_theme_overrides(inherited: &mut Value, overrides: Value) {
+    match (inherited, overrides) {
+        (Value::Object(inherited), Value::Object(overrides)) => {
+            for (key, value) in overrides {
+                apply_theme_overrides(inherited.entry(key).or_insert(Value::Null), value);
+            }
+        }
+        (inherited, value) => *inherited = value,
+    }
 }
 
 /// The toolkit theme for `mode`. `System` follows `system`, the window's current appearance;
@@ -84,8 +108,39 @@ pub(crate) fn focus_ring<E: Styled>(element: E, focused: bool, cx: &App) -> E {
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, px};
+    use gpui_component::highlighter::FontStyle;
 
     use super::*;
+
+    #[gpui::test]
+    fn bundled_theme_colors_and_highlights_override_toolkit_defaults(cx: &mut TestAppContext) {
+        let light = r##"{
+            "themes": [{
+                "name": "Light",
+                "mode": "light",
+                "colors": { "sidebar.background": "#f0f0f0" },
+                "highlight": { "syntax": { "link_text": { "color": "#eeeeee" } } }
+            }]
+        }"##;
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            register_theme_sets([light, DARK_THEME], cx).unwrap();
+            Theme::change(ToolkitThemeMode::Light, None, cx);
+
+            let theme = Theme::global(cx);
+            assert_eq!(theme.sidebar, gpui::rgb(0xf0f0f0).into());
+            assert_eq!(theme.sidebar_accent, gpui::rgb(0xe5e5e5).into());
+            let link = theme
+                .highlight_theme
+                .style
+                .syntax
+                .link_text
+                .as_ref()
+                .unwrap();
+            assert_eq!(link.color, Some(gpui::rgb(0xeeeeee).into()));
+            assert_eq!(link.font_style, Some(FontStyle::Normal));
+        });
+    }
 
     #[gpui::test]
     fn both_built_in_themes_supply_the_design_typography_and_radii(cx: &mut TestAppContext) {

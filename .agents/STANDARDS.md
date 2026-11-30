@@ -433,8 +433,9 @@ cargo xtask ci
 ```
 
 It runs, stopping at the first failure: `cargo fmt --all --check`, `cargo
-clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`,
-and `cargo doc --workspace --no-deps`. Output is teed to a timestamped
+clippy --workspace --all-targets -- -D warnings`, `cargo nextest run
+--workspace --no-fail-fast`, `cargo test --workspace --doc`, and `cargo doc
+--workspace --no-deps`. Output is teed to a timestamped
 log; read the log rather than re-running (see RULES.md "Build and Test").
 
 ## Dependencies

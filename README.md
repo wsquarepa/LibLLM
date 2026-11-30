@@ -73,7 +73,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-The full verification suite (fmt, clippy, tests, docs) is also available as `cargo xtask ci`.
+The full verification suite (fmt, clippy, tests, docs) is also available as `cargo xtask ci`. It runs the tests with [cargo-nextest](https://nexte.st), which must be installed.
 
 ## License
 

@@ -8,7 +8,7 @@ Adamantine Chat is a Rust chat client for the llama.cpp completions API: a GPUI 
 
 ## Build and Test
 
-`cargo xtask ci` is the one command for the full verification suite. It runs, in order and stopping at the first failure: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo doc --workspace --no-deps`. CI runs the same suite on Linux (with GPUI's system libraries installed) for every push and PR to `nextgen` and `master`, plus release-mode builds of both binaries on macOS and Windows.
+`cargo xtask ci` is the one command for the full verification suite. It runs, in order and stopping at the first failure: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace --no-fail-fast`, `cargo test --workspace --doc` (nextest does not run doctests), and `cargo doc --workspace --no-deps`. The test step needs [cargo-nextest](https://nexte.st) installed; nextest runs every test in its own process and runs test binaries in parallel. CI runs the same suite on Linux (with GPUI's system libraries installed) for every push and PR to `nextgen` and `master`, plus release-mode builds of both binaries on macOS and Windows.
 
 Every step is teed live to your terminal and to a single timestamped log (`<tempdir>/adamantine-ci-<date>-<time>-<rand>.log`). The path is printed at the start (`xtask ci: logging to …`) and again on success. Re-running the suite just to see its output burns 1-to-5 minutes of CPU; re-read that log instead.
 
@@ -24,16 +24,16 @@ Every step is teed live to your terminal and to a single timestamped log (`<temp
 
 Grep the log; do not `tail` it. Below, `<log>` is the printed path.
 
-Every test binary must show `0 failed` (some legitimately report `0 tests`):
+Tests passed when nextest's `Summary` line reports no failures and every doctest binary shows `0 failed` (some legitimately report `0 tests`):
 
 ```sh
-grep -E "^test result:" <log>
+grep -E "^ +Summary|^test result:" <log>
 ```
 
-When a line shows `FAILED`, the failing test's full stdout is already in the log; do not re-run a narrower `cargo test -p ...` to see it again:
+A failing test's full stdout and stderr are already in the log, printed under its `FAIL` line; do not re-run a narrower `cargo test -p ...` to see them again:
 
 ```sh
-grep -B2 -A20 -E "FAILED|^---- .* stdout ----" <log>
+grep -A30 -E "^ +FAIL \[|^---- .* stdout ----" <log>
 ```
 
 Clippy is clean when this is empty:

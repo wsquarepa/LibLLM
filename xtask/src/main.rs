@@ -70,7 +70,13 @@ fn ci() -> Result<(), String> {
             "warnings",
         ],
     )?;
-    run_step(&log, &log_path, &["test", "--workspace"])?;
+    run_step(
+        &log,
+        &log_path,
+        &["nextest", "run", "--workspace", "--no-fail-fast"],
+    )?;
+    // nextest does not run doctests, so they get their own step.
+    run_step(&log, &log_path, &["test", "--workspace", "--doc"])?;
     run_step(&log, &log_path, &["doc", "--workspace", "--no-deps"])?;
 
     println!("xtask ci: all checks passed (log: {})", log_path.display());

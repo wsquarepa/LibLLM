@@ -1,4 +1,4 @@
-//! The slash command suggestions shown above the composer while a command name is being typed.
+//! The slash commands listed on the composer card while a command name is being typed.
 
 use adamantine_core::commands::{self, CommandInfo};
 
@@ -19,14 +19,16 @@ pub enum Acceptance {
 }
 
 impl Suggestions {
-    /// The commands whose name or alias starts with `text`, or `None` when `text` is not a
-    /// command name being typed (it does not start with a slash, already has arguments, or
-    /// matches nothing).
+    /// The commands matching what follows the slash in `text`: those with a name or alias that
+    /// starts with it, then those whose description contains it, ignoring case. `None` when
+    /// `text` is not a command name being typed (it does not start with one slash, already has
+    /// arguments, or matches nothing).
     pub fn for_text(text: &str) -> Option<Self> {
-        if !text.starts_with('/') || text.contains(char::is_whitespace) {
+        let stem = text.strip_prefix('/')?;
+        if stem.starts_with('/') || text.contains(char::is_whitespace) {
             return None;
         }
-        let items = commands::matching_commands(text);
+        let items = commands::matching_commands(stem);
         (!items.is_empty()).then_some(Self { items, selected: 0 })
     }
 
@@ -80,12 +82,21 @@ mod tests {
 
     #[test]
     fn a_prefix_of_a_name_or_an_alias_narrows_the_list() {
-        assert_eq!(names(&Suggestions::for_text("/b").unwrap()), ["/branch"]);
         assert_eq!(
-            names(&Suggestions::for_text("/lor").unwrap()),
-            ["/worldbook"],
+            names(&Suggestions::for_text("/b").unwrap()).first(),
+            Some(&"/branch")
+        );
+        assert_eq!(
+            names(&Suggestions::for_text("/lor").unwrap()).first(),
+            Some(&"/worldbook"),
             "/lore is an alias of /worldbook"
         );
+    }
+
+    #[test]
+    fn a_word_from_a_description_finds_its_command_in_any_case() {
+        let named = names(&Suggestions::for_text("/SAMPLING").unwrap());
+        assert_eq!(named, ["/preset"], "only /preset says \"sampling\"");
     }
 
     #[test]
@@ -100,8 +111,9 @@ mod tests {
     #[test]
     fn the_selection_wraps_in_both_directions() {
         let mut suggestions = Suggestions::for_text("/ne").unwrap();
+        let last = suggestions.items().last().unwrap().name;
         suggestions.move_selection(-1);
-        assert_eq!(suggestions.selected().name, "/next");
+        assert_eq!(suggestions.selected().name, last);
         suggestions.move_selection(1);
         assert_eq!(suggestions.selected().name, "/new");
     }

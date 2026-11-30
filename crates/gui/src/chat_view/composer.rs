@@ -173,18 +173,12 @@ impl ChatView {
 
     /// The suggestions over the card, the card with its status line and what is docked on it,
     /// and the context strip.
-    pub(super) fn composer_area(
-        &self,
-        suggestion_list: Option<Div>,
-        docked: Option<AnyElement>,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(super) fn composer_area(&self, docked: Option<AnyElement>, cx: &mut Context<Self>) -> Div {
         let status = self
             .writing_status(cx)
             .map(|status| self.status_line(status, cx));
         v_flex()
             .gap(COMPOSER_GAP)
-            .children(suggestion_list)
             .child(
                 v_flex()
                     .children(status)

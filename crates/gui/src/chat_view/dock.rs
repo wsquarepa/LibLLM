@@ -54,12 +54,8 @@ pub(super) fn docked_surface() -> Div {
 
 impl ChatView {
     /// What rests on the card: the open command drawer, or else the banner.
-    pub(super) fn docked_element(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        self.drawer_element(window, cx)
+    pub(super) fn docked_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.drawer_element(cx)
             .map(IntoElement::into_any_element)
             .or_else(|| self.role_banner(cx).map(IntoElement::into_any_element))
     }

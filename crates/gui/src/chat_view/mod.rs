@@ -20,17 +20,16 @@ use adamantine_app::prompt::RoleNames;
 use adamantine_core::commands::{self, CommandInfo, Input};
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, Image, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
-    ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    Task, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Image, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, ScrollEvent,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Enter, Escape, InputEvent, Position, TextareaState};
 use gpui_component::text::TextViewState;
-use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, v_flex};
 use tokio::sync::oneshot;
 
-use self::command_drawer::CommandDrawer;
 pub use self::command_drawer::{
     COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, drawer_category_selector,
     drawer_row_selector,
@@ -80,12 +79,6 @@ pub const EDITOR_SELECTOR: &str = "chat-edit-editor";
 pub const EDIT_SAVE_SELECTOR: &str = "chat-edit-save";
 /// The inline note a slash command leaves under the messages.
 pub const COMMAND_NOTE_SELECTOR: &str = "chat-command-note";
-pub const SUGGESTIONS_SELECTOR: &str = "chat-command-suggestions";
-
-/// Names the suggestion row of the command called `name` (with its slash).
-pub fn suggestion_selector(name: &str) -> String {
-    format!("chat-command-suggestion-{name}")
-}
 
 /// Names a message row's root element so headless tests can find where it was laid out.
 pub fn message_selector(index: usize) -> String {
@@ -175,10 +168,8 @@ pub fn branch_indicator_selector(index: usize) -> String {
     format!("chat-message-{index}-branch")
 }
 
-/// Typed into an empty composer, this opens the command drawer.
+/// What Ctrl/Cmd+K types into the empty composer to open the command drawer.
 const DRAWER_TRIGGER: &str = "/";
-/// A message that starts with this is sent with one slash rather than read as a command.
-const ESCAPED_SLASH: &str = "//";
 /// Changes pause this long before the next prompt is counted, so a burst of keystrokes costs one
 /// count.
 const COUNT_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -512,16 +503,15 @@ pub struct ChatView {
     note: Option<SharedString>,
     /// The role problem whose banner the user closed.
     dismissed_role_problem: Option<SharedString>,
+    /// The commands matching the command name being typed, which the command drawer lists.
     suggestions: Option<Suggestions>,
+    /// Scrolls the command drawer's rows to keep the highlighted one in view.
+    drawer_scroll: ScrollHandle,
     /// Whose branch controls a slash command asked to focus: the message at this index.
     branch_target: Option<usize>,
     branch_focus: FocusHandle,
     editing: Option<Editing>,
     composer: Entity<TextareaState>,
-    /// Whether the composer held no text after its last change, which is what makes a typed
-    /// slash open the command drawer.
-    composer_was_empty: bool,
-    drawer: Option<CommandDrawer>,
     /// Whether Enter sends what is composed. Otherwise Shift+Enter does, and Enter adds a line.
     send_with_enter: bool,
     /// Held by the composer's round button, whether it reads Send or Stop.
@@ -568,8 +558,12 @@ impl ChatView {
                 {
                     view.submit_composer(window, cx);
                 }
-                InputEvent::Change => view.composer_edited(window, cx),
-                InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
+                InputEvent::Change => view.draft_changed(cx),
+                InputEvent::Focus => view.list_commands_for_draft(cx),
+                // Switching to another window reports a blur too, and the drawer is still wanted
+                // on the way back.
+                InputEvent::Blur if window.is_window_active() => view.close_command_list(cx),
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {}
             },
         );
         let draft_body = cx.new(|cx| TextViewState::markdown("", cx));
@@ -596,12 +590,11 @@ impl ChatView {
             note: None,
             dismissed_role_problem: None,
             suggestions: None,
+            drawer_scroll: ScrollHandle::new(),
             branch_target: None,
             branch_focus: cx.focus_handle(),
             editing: None,
             composer,
-            composer_was_empty: true,
-            drawer: None,
             send_with_enter: true,
             action_focus: cx.focus_handle(),
             chips: cx.new(ComposerChips::new),
@@ -696,18 +689,6 @@ impl ChatView {
     /// What the last slash command told the user, as shown under the messages.
     pub fn note(&self) -> Option<&str> {
         self.note.as_deref()
-    }
-
-    /// The commands suggested for what is typed, in the order shown. Empty when no list is open.
-    pub fn suggested_commands(&self) -> Vec<&'static str> {
-        self.suggestions
-            .as_ref()
-            .map_or_else(Vec::new, |s| s.items().iter().map(|c| c.name).collect())
-    }
-
-    /// The suggested command that Tab or Enter would take.
-    pub fn selected_suggestion(&self) -> Option<&'static str> {
-        self.suggestions.as_ref().map(|s| s.selected().name)
     }
 
     /// Whether the branch controls that a slash command pointed at have the keyboard focus.
@@ -937,7 +918,6 @@ impl ChatView {
     fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
-        self.composer_was_empty = true;
         self.suggestions = None;
         self.note = None;
         self.recount_prompt(cx);
@@ -1418,35 +1398,26 @@ impl ChatView {
         self.begin(request, window, cx);
     }
 
-    /// Follows an edit the user made in the composer. A slash typed into an empty composer
-    /// opens the command drawer instead of becoming part of the draft.
-    fn composer_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composer_was_empty && self.composer.read(cx).value() == DRAWER_TRIGGER {
-            self.composer
-                .update(cx, |composer, cx| composer.set_value("", window, cx));
-            self.open_command_drawer_on_typed_slash(window, cx);
-            return;
-        }
-        self.draft_changed(cx);
-    }
-
-    /// Puts [`ESCAPED_SLASH`] in the empty composer with the caret after it.
-    fn start_escaped_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.composer.update(cx, |composer, cx| {
-            composer.set_value(ESCAPED_SLASH, window, cx);
-            composer.set_cursor_position(Position::new(0, u32::MAX), window, cx);
-        });
-        self.draft_changed(cx);
-    }
-
     fn draft_changed(&mut self, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).value().to_string();
-        self.composer_was_empty = text.is_empty();
         self.note = None;
-        self.suggestions = Suggestions::for_text(&text);
         // Whether Send is enabled follows the text.
-        cx.notify();
+        self.list_commands_for_draft(cx);
         self.recount_prompt(cx);
+    }
+
+    /// Opens the command drawer on the commands matching the composer's text, or closes it when
+    /// that text is not a command name being typed.
+    fn list_commands_for_draft(&mut self, cx: &mut Context<Self>) {
+        self.suggestions = Suggestions::for_text(&self.composer.read(cx).value());
+        self.drawer_scroll.scroll_to_item(0);
+        cx.notify();
+    }
+
+    /// Closes the command drawer and leaves the composer's text as it is.
+    fn close_command_list(&mut self, cx: &mut Context<Self>) {
+        if self.suggestions.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// Counts the prompt that sending what is composed would build, once changes have paused for
@@ -1529,6 +1500,8 @@ impl ChatView {
     fn move_suggestion(&mut self, delta: isize, cx: &mut Context<Self>) {
         if let Some(suggestions) = self.suggestions.as_mut() {
             suggestions.move_selection(delta);
+            self.drawer_scroll
+                .scroll_to_item(suggestions.selected_index());
             cx.stop_propagation();
             cx.notify();
         }
@@ -1544,7 +1517,6 @@ impl ChatView {
         let text = self.composer.read(cx).value().to_string();
         let acceptance = self.suggestions.as_ref()?.accept(&text);
         if let Acceptance::Fill(name) = acceptance {
-            self.composer_was_empty = false;
             self.composer.update(cx, |composer, cx| {
                 composer.set_value(name, window, cx);
                 composer.set_cursor_position(Position::new(0, u32::MAX), window, cx);
@@ -1596,57 +1568,6 @@ impl ChatView {
             cx.stop_propagation();
             cx.notify();
         }
-    }
-
-    fn suggestion_list(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let suggestions = self.suggestions.as_ref()?;
-        let rows = suggestions
-            .items()
-            .iter()
-            .enumerate()
-            .map(|(index, command)| {
-                let name = command.name;
-                let aliases = command.aliases.join(" ");
-                let selected = index == suggestions.selected_index();
-                h_flex()
-                    .id(("chat-command-suggestion", index))
-                    .debug_selector(|| suggestion_selector(name))
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .when(selected, |row| row.bg(cx.theme().accent))
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        if let Some(suggestions) = view.suggestions.as_mut() {
-                            suggestions.select(index);
-                        }
-                        window.focus(&view.composer.read(cx).focus_handle(cx), cx);
-                        if let Some(Acceptance::Run) = view.accept_suggestion(window, cx) {
-                            view.submit_composer(window, cx);
-                        }
-                    }))
-                    .child(div().font_semibold().child(name))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(aliases),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(command.description),
-                    )
-            })
-            .collect::<Vec<_>>();
-        Some(
-            v_flex()
-                .debug_selector(|| SUGGESTIONS_SELECTOR.to_owned())
-                .border_1()
-                .border_color(cx.theme().border)
-                .rounded_md()
-                .children(rows),
-        )
     }
 
     /// Re-reads where the list is after the user scrolled it.
@@ -1768,8 +1689,7 @@ impl Render for ChatView {
             });
 
         let unavailable = self.unavailable.clone();
-        let suggestion_list = self.suggestion_list(cx);
-        let docked = self.docked_element(window, cx);
+        let docked = self.docked_element(cx);
 
         // What is docked under the messages keeps its own padding, apart from the lane's.
         let dock = v_flex()
@@ -1792,7 +1712,7 @@ impl Render for ChatView {
                         .child(reason),
                 )
             })
-            .child(self.composer_area(suggestion_list, docked, cx));
+            .child(self.composer_area(docked, cx));
 
         v_flex()
             .debug_selector(|| CHAT_SELECTOR.to_owned())

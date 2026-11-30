@@ -1,25 +1,23 @@
-//! The command drawer: a list of slash commands with its own query line, docked on the composer
-//! card. Running a command from it never edits the draft.
+//! The command drawer: the slash commands matching what is typed in the composer, docked on the
+//! composer card. It has no query line of its own; the composer's text is its query.
 //!
-//! The query is matched by [`commands::matching_commands`], as slash completion is, and the chosen
-//! command is reported like one typed in the composer. The drawer closes when a command is chosen,
-//! on Escape, and when the keyboard focus leaves it.
-//!
-//! A drawer that a typed slash opened also gives way to a second slash typed while its query is
-//! empty: both go to the composer, where `//` starts a message that begins with a slash.
+//! It is drawn whenever the composer holds a command name being typed (see
+//! [`Suggestions::for_text`](crate::command_suggestions::Suggestions::for_text)). The composer
+//! keeps the keyboard focus: Up and Down move the highlighted row, Tab or Enter takes it into the
+//! composer, Enter on a complete name runs it, and Escape closes the drawer and keeps the text.
+//! Clicking a row runs its command.
 
-use adamantine_core::commands::{self, CommandInfo};
+use adamantine_core::commands::CommandInfo;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement as _,
-    ParentElement as _, Pixels, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    App, Context, Div, FontWeight, InteractiveElement as _, ParentElement as _, Pixels, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use gpui_component::command::{Command, CommandItem, CommandState};
-use gpui_component::input::Escape;
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_component::input::Position;
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 
 use super::dock::docked_surface;
-use super::{ChatView, ChatViewEvent, DRAWER_TRIGGER};
+use super::{ChatView, DRAWER_TRIGGER};
 use crate::slash_commands;
 use crate::theme::type_scale::{BADGE_SIZE, SECONDARY_SIZE, SECTION_LABEL_SIZE};
 
@@ -28,7 +26,6 @@ pub const COMMAND_DRAWER_SELECTOR: &str = "command-drawer";
 pub const COMMAND_DRAWER_HEADING_SELECTOR: &str = "command-drawer-heading";
 
 const TITLE: &str = "Command drawer";
-const QUERY_PLACEHOLDER: &str = "Type a command";
 const HEADING: &str = "Commands";
 const LIST_MAX_HEIGHT: Pixels = px(240.);
 const PADDING: Pixels = px(6.);
@@ -43,11 +40,7 @@ const CATEGORY_PADDING_X: Pixels = px(6.);
 const CATEGORY_PADDING_Y: Pixels = px(1.);
 const CATEGORY_RADIUS: Pixels = px(4.);
 const CATEGORY_LINE_HEIGHT: Pixels = px(15.);
-// The toolkit's command list fixes these in rems: the inset of the list of rows, and the padding
-// it puts around a row's content. The drawer's own spacing makes up the rest of the design's.
-const TOOLKIT_LIST_INSET_REMS: f32 = 0.25;
-const TOOLKIT_ROW_PADDING_X_REMS: f32 = 0.5;
-const TOOLKIT_ROW_PADDING_Y_REMS: f32 = 0.375;
+const HEADING_GAP: Pixels = px(4.);
 
 /// Names the drawer row of the command called `name` (with its slash).
 pub fn drawer_row_selector(name: &str) -> String {
@@ -59,30 +52,8 @@ pub fn drawer_category_selector(name: &str) -> String {
     format!("command-drawer-category-{name}")
 }
 
-/// The open drawer. Each opening gets a new one, so its query starts empty.
-pub(super) struct CommandDrawer {
-    list: Entity<CommandState>,
-    opened_by_slash: bool,
-    /// Whether the query held no text after its last change.
-    query_was_empty: bool,
-    /// Held by the drawer's root element, so it holds the focus while anything inside does.
-    focus: FocusHandle,
-    _focus_left: Subscription,
-}
-
-fn listed(list: &Entity<CommandState>, cx: &App) -> Vec<&'static CommandInfo> {
-    commands::matching_commands(list.read(cx).query(cx).trim())
-}
-
-fn row(command: &'static CommandInfo) -> CommandItem {
-    CommandItem::new()
-        .label(command.name)
-        .child(move |window, cx| row_content(command, window, cx))
-}
-
-fn row_content(command: &'static CommandInfo, window: &Window, cx: &App) -> Div {
+fn row_content(command: &'static CommandInfo, cx: &App) -> Div {
     let theme = cx.theme();
-    let rem = window.rem_size();
     let listing = slash_commands::listing_of(command);
     let icon = listing.as_ref().map(|listing| {
         Icon::new(listing.icon)
@@ -110,8 +81,6 @@ fn row_content(command: &'static CommandInfo, window: &Window, cx: &App) -> Div 
         .debug_selector(|| drawer_row_selector(command.name))
         .flex_1()
         .min_w_0()
-        .h(ROW_HEIGHT - rem * (2. * TOOLKIT_ROW_PADDING_Y_REMS))
-        .mx(ROW_PADDING_X - rem * TOOLKIT_ROW_PADDING_X_REMS)
         .gap(ROW_GAP)
         .items_center()
         .text_size(SECONDARY_SIZE)
@@ -136,10 +105,10 @@ fn row_content(command: &'static CommandInfo, window: &Window, cx: &App) -> Div 
 }
 
 /// The heading over the list, in line with the rows' own left edge.
-fn heading(inset: Pixels, cx: &App) -> Div {
+fn heading(cx: &App) -> Div {
     div()
         .debug_selector(|| COMMAND_DRAWER_HEADING_SELECTOR.to_owned())
-        .px(inset)
+        .px(ROW_PADDING_X)
         .text_size(SECTION_LABEL_SIZE)
         .line_height(HEADING_LINE_HEIGHT)
         .font_weight(FontWeight::SEMIBOLD)
@@ -148,150 +117,93 @@ fn heading(inset: Pixels, cx: &App) -> Div {
 }
 
 impl ChatView {
-    /// The query line and list of the command drawer, while it is open.
-    pub fn command_drawer(&self) -> Option<&Entity<CommandState>> {
-        self.drawer.as_ref().map(|drawer| &drawer.list)
+    /// Whether the command drawer is drawn on the composer card.
+    pub fn command_drawer_open(&self) -> bool {
+        self.suggestions.is_some()
     }
 
-    /// The commands the open drawer lists, in the order shown. Empty while it is closed.
-    pub fn drawer_commands(&self, cx: &App) -> Vec<&'static str> {
-        self.drawer.as_ref().map_or_else(Vec::new, |drawer| {
-            listed(&drawer.list, cx)
-                .into_iter()
-                .map(|command| command.name)
-                .collect()
-        })
+    /// The commands the drawer lists, in the order shown. Empty while it is closed.
+    pub fn drawer_commands(&self) -> Vec<&'static str> {
+        self.suggestions
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.items().iter().map(|c| c.name).collect())
     }
 
-    /// Opens the drawer and puts the focus on its query line. An open drawer keeps its query.
+    /// The highlighted command, which Tab or Enter would take.
+    pub fn highlighted_command(&self) -> Option<&'static str> {
+        self.suggestions.as_ref().map(|s| s.selected().name)
+    }
+
+    /// Ctrl/Cmd+K: puts the keyboard focus in the composer and, when it is empty, types the slash
+    /// that opens the drawer. A draft is never edited: with a command name being typed the drawer
+    /// opens on it again, and with a message the shortcut only focuses the composer.
     pub(crate) fn open_command_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let list = match &self.drawer {
-            Some(drawer) => drawer.list.clone(),
-            None => {
-                let list = cx.new(|cx| CommandState::new(window, cx));
-                let focus = cx.focus_handle();
-                let focus_left = cx.on_focus_out(&focus, window, |view, _, window, cx| {
-                    // Switching to another window reports a focus-out too, and the drawer is
-                    // still wanted on the way back.
-                    if window.is_window_active() {
-                        view.drawer = None;
-                        cx.notify();
-                    }
-                });
-                self.drawer = Some(CommandDrawer {
-                    list: list.clone(),
-                    opened_by_slash: false,
-                    query_was_empty: true,
-                    focus,
-                    _focus_left: focus_left,
-                });
-                list
-            }
-        };
         // The drawer takes the place of the other lists of choices.
-        self.suggestions = None;
         self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
-        list.update(cx, |list, cx| list.focus(window, cx));
-        cx.notify();
-    }
-
-    /// [`ChatView::open_command_drawer`] for a slash typed into the empty composer, which a
-    /// second slash can undo.
-    pub(super) fn open_command_drawer_on_typed_slash(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_command_drawer(window, cx);
-        if let Some(drawer) = self.drawer.as_mut() {
-            drawer.opened_by_slash = true;
+        window.focus(&self.composer_focus(cx), cx);
+        if self.composer.read(cx).value().is_empty() {
+            self.composer.update(cx, |composer, cx| {
+                composer.set_value(DRAWER_TRIGGER, window, cx);
+                composer.set_cursor_position(Position::new(0, u32::MAX), window, cx);
+            });
+            self.draft_changed(cx);
+        } else {
+            self.list_commands_for_draft(cx);
         }
     }
 
-    fn drawer_query_changed(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(drawer) = self.drawer.as_mut() else {
+    /// Runs the command of the drawer row at `index`, as if its name were typed and sent.
+    fn run_drawer_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(command) = self.suggestions.as_ref().and_then(|s| s.items().get(index)) else {
             return;
         };
-        let was_empty = std::mem::replace(&mut drawer.query_was_empty, query.is_empty());
-        let second_slash = drawer.opened_by_slash && was_empty && query == DRAWER_TRIGGER;
-        // A refused message can come back to the composer while the drawer is open, and the
-        // slashes must not replace it.
-        if second_slash && self.composer.read(cx).value().is_empty() {
-            self.close_command_drawer(window, cx);
-            self.start_escaped_message(window, cx);
-        }
-    }
-
-    /// Closes the drawer and returns the focus to the composer.
-    fn close_command_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.drawer = None;
+        let name = command.name;
         window.focus(&self.composer_focus(cx), cx);
-        cx.notify();
+        self.composer
+            .update(cx, |composer, cx| composer.set_value(name, window, cx));
+        self.submit_composer(window, cx);
     }
 
-    fn choose_from_drawer(
-        &mut self,
-        command: &'static CommandInfo,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // The owner runs the command after this, so one that moves the focus has the last word.
-        self.close_command_drawer(window, cx);
-        cx.emit(ChatViewEvent::Command(command));
-    }
-
-    pub(super) fn drawer_element(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let drawer = self.drawer.as_ref()?;
-        let commands = listed(&drawer.list, cx);
-        let list_inset = window.rem_size() * TOOLKIT_LIST_INSET_REMS;
-        let this = cx.weak_entity();
-        let queried = this.clone();
-        let list = Command::new(&drawer.list)
-            .bordered(false)
-            // The toolkit rounds a row by the list's radius less the list's inset.
-            .rounded(ROW_RADIUS + list_inset)
-            .header(move |_, _, cx| heading(list_inset, cx))
-            .placeholder(QUERY_PLACEHOLDER)
-            .max_h(LIST_MAX_HEIGHT)
-            .filterable(false)
-            .items(commands.iter().copied().map(row))
-            .on_query(move |query, window, cx| {
-                queried
-                    .update(cx, |view, cx| view.drawer_query_changed(query, window, cx))
-                    .ok();
+    pub(super) fn drawer_element(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let suggestions = self.suggestions.as_ref()?;
+        let selected = suggestions.selected_index();
+        let rows = suggestions
+            .items()
+            .iter()
+            .enumerate()
+            .map(|(index, &command)| {
+                h_flex()
+                    .id(("command-drawer-row", index))
+                    .flex_shrink_0()
+                    .h(ROW_HEIGHT)
+                    .px(ROW_PADDING_X)
+                    .rounded(ROW_RADIUS)
+                    .when(index == selected, |row| row.bg(cx.theme().accent))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.run_drawer_row(index, window, cx);
+                    }))
+                    .child(row_content(command, cx))
             })
-            .on_confirm(move |index, window, cx| {
-                let Some(&command) = commands.get(index.row) else {
-                    return;
-                };
-                this.update(cx, |view, cx| {
-                    view.choose_from_drawer(command, window, cx);
-                })
-                .ok();
-            });
+            .collect::<Vec<_>>();
         Some(
             docked_surface()
                 .id("command-drawer")
                 .debug_selector(|| COMMAND_DRAWER_SELECTOR.to_owned())
                 .role(gpui::Role::Group)
                 .aria_label(TITLE)
-                .track_focus(&drawer.focus)
                 .bg(cx.theme().popover)
                 .border_color(cx.theme().border)
-                .pt(PADDING)
-                .pb(PADDING - list_inset)
-                .px(PADDING - list_inset)
-                // The query line would clear its text with the first Escape, and the chat
-                // would stop the reply with it.
-                .capture_action(cx.listener(|view, _: &Escape, window, cx| {
-                    cx.stop_propagation();
-                    view.close_command_drawer(window, cx);
-                }))
-                .child(list),
+                .p(PADDING)
+                .gap(HEADING_GAP)
+                .child(heading(cx))
+                .child(
+                    v_flex()
+                        .id("command-drawer-rows")
+                        .max_h(LIST_MAX_HEIGHT)
+                        .overflow_y_scroll()
+                        .track_scroll(&self.drawer_scroll)
+                        .children(rows),
+                ),
         )
     }
 }

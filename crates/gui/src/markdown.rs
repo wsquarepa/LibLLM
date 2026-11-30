@@ -110,14 +110,14 @@ pub(crate) fn parse(text: &str, purpose: &'static str) -> Option<Node> {
 /// Whether `text` has a table anywhere in it, written as markdown or as HTML. `false` for text
 /// that cannot be parsed.
 pub(crate) fn holds_table(text: &str) -> bool {
-    // A markdown table needs a pipe and an HTML one a `<`, so most text needs no parsing.
-    text.contains(['|', '<'])
-        && parse(text, "table_detection").is_some_and(|root| contains_table(&root))
+    parse(text, "table_detection").is_some_and(|root| contains_table(&root))
 }
 
 fn contains_table(node: &Node) -> bool {
     match node {
         Node::Table(_) => true,
+        // Inline HTML such as a `<table>` mentioned in prose renders literally, never as a table.
+        Node::Paragraph(_) | Node::Heading(_) => false,
         // The toolkit renders an HTML table as it does a markdown one.
         Node::Html(html) => html.value.to_ascii_lowercase().contains("<table"),
         _ => node
@@ -184,4 +184,19 @@ fn literal_html_block(node: &Node, _: &MarkdownParseContext<'_>) -> Option<Markd
         return None;
     }
     Some(MarkdownNode::new("literal-html-block", ()).text(html.value.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::holds_table;
+
+    #[test]
+    fn a_delimiter_row_without_pipes_still_holds_a_table() {
+        assert!(holds_table("first column\n:---\nvalue"));
+    }
+
+    #[test]
+    fn a_table_tag_mentioned_in_prose_holds_no_table() {
+        assert!(!holds_table("Wrap the rows in a <table> element."));
+    }
 }

@@ -182,6 +182,10 @@ impl PersonaStep {
         self.pictures = pictures;
     }
 
+    pub(super) fn detail_text(&self) -> &DetailText {
+        &self.detail_text
+    }
+
     pub(super) fn filter_focus(&self, cx: &App) -> FocusHandle {
         self.filter.read(cx).focus_handle(cx)
     }

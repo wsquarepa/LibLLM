@@ -166,7 +166,7 @@ pub struct NewChatWizard {
     character: CharacterStep,
     persona: PersonaStep,
     finalize: FinalizeStep,
-    /// Why the last attempt to pick a card or to advance did nothing.
+    /// Why the last attempt to pick a card did nothing.
     note: Option<SharedString>,
     /// Why the last attempt to store the chat failed.
     failure: Option<SharedString>,
@@ -217,7 +217,7 @@ impl NewChatWizard {
         self.describe_persona(cx);
     }
 
-    /// Why the last attempt to pick a card or to leave the step did nothing.
+    /// Why the last attempt to pick a card did nothing.
     pub fn note(&self) -> Option<&str> {
         self.note.as_deref()
     }
@@ -234,6 +234,21 @@ impl NewChatWizard {
                 .unwrap_or(NO_DESCRIPTION)
                 .to_owned()
         })
+    }
+
+    /// The detail panel's markdown as its views render it, top to bottom: the markup is gone,
+    /// and what it stands for is laid out as text.
+    pub fn detail_rendered_text(&self, cx: &App) -> Vec<String> {
+        let text = match self.step {
+            Step::Character => self.character.detail_text(),
+            Step::Persona => self.persona.detail_text(),
+            Step::Finalize => return Vec::new(),
+        };
+        [&text.about, &text.first_message]
+            .into_iter()
+            .flatten()
+            .map(|view| view.read(cx).rendered_text().as_str().trim_end().to_owned())
+            .collect()
     }
 
     /// Whether what the wizard offers, or the reason it cannot be read, has arrived.
@@ -322,9 +337,6 @@ impl NewChatWizard {
     /// Goes to the next step, or on the last one asks for the chat.
     fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_advance() {
-            if self.step == Step::Character {
-                self.ask_for_a_character(cx);
-            }
             return;
         }
         match self.step {
@@ -361,7 +373,7 @@ impl NewChatWizard {
             .child(
                 Icon::new(IconName::Close)
                     .with_size(CLOSE_ICON_SIZE)
-                    .text_color(cx.theme().muted_foreground),
+                    .text_color(cx.theme().foreground),
             )
             .accessibility_label("Close")
             .on_click(|_, window, cx| {
@@ -531,7 +543,7 @@ fn picker_grid_width(width: Pixels) -> Pixels {
     (width - detail_panel::WIDTH - PICKER_PADDING * 2. + GRID_RING * 2.).max(px(0.))
 }
 
-/// Why a pick or an attempt to advance did nothing, under a step's grid.
+/// Why a pick did nothing, under a step's grid.
 fn picker_note(note: Option<SharedString>, cx: &App) -> Option<impl IntoElement + use<>> {
     note.map(|note| {
         div()

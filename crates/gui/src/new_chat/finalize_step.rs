@@ -31,7 +31,7 @@ const SELECT_BORDER: Pixels = px(1.);
 
 /// What a run of the summary names, which decides how it stands out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Emphasis {
+enum Emphasis {
     Plain,
     Character,
     Persona,

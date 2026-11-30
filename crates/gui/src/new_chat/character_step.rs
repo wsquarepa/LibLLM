@@ -12,9 +12,9 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::{
-    CARD_WIDTH, CHOOSE_A_CHARACTER, NewChatWizard, PICKER_GAP, PICKER_PADDING,
-    WIZARD_FIRST_MESSAGE_SELECTOR, WizardEvent, detail_panel, filter_field, new_chat_card_selector,
-    on_keyboard_focus, picker_grid_width, picker_note, section_label,
+    CARD_WIDTH, NewChatWizard, PICKER_GAP, PICKER_PADDING, WIZARD_FIRST_MESSAGE_SELECTOR,
+    WizardEvent, detail_panel, filter_field, new_chat_card_selector, on_keyboard_focus,
+    picker_grid_width, picker_note, section_label,
 };
 use crate::library::{
     CardFace, CardGrid, CardGridHost, CardKind, DetailText, GRID_RING, NO_DESCRIPTION,
@@ -57,6 +57,10 @@ impl CharacterStep {
             chosen: None,
             _subscriptions: [filter_subscription, focus_subscription],
         }
+    }
+
+    pub(super) fn detail_text(&self) -> &DetailText {
+        &self.detail_text
     }
 
     pub(super) fn filter_focus(&self, cx: &App) -> FocusHandle {
@@ -119,11 +123,6 @@ impl NewChatWizard {
                 None => self.character.chosen = Some(slug),
             },
         }
-        cx.notify();
-    }
-
-    pub(super) fn ask_for_a_character(&mut self, cx: &mut Context<Self>) {
-        self.note = Some(CHOOSE_A_CHARACTER.into());
         cx.notify();
     }
 

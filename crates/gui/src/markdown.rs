@@ -14,8 +14,9 @@ use crate::links::open_link;
 use crate::theme;
 
 // The leading element decides whether the block stays with gpui-base 0.11's HTML renderer.
-// Tags nested in native HTML blocks still follow that renderer's rules. Use a native fallback
-// when the toolkit exposes one for unsupported elements within HTML blocks.
+// Ceiling: elements nested inside such a block are not checked against this list, so an
+// unsupported one follows that renderer's rules and is not shown literally. A toolkit fallback
+// that draws unsupported elements within HTML blocks as written would remove the limit.
 const NATIVE_HTML_BLOCK_ELEMENTS: &[&str] = &[
     "a",
     "address",

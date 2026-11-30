@@ -15,7 +15,7 @@ use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 
-use super::{CHECKED_CHOICE_SELECTOR, ComposerChips};
+use super::{CHECKED_CHOICE_SELECTOR, CHIP_MENU_SELECTOR, ComposerChips};
 use crate::keyboard::{ActivateItem, CHIP_MENU_CONTEXT, CursorDirection, NextItem, PreviousItem};
 use crate::theme::type_scale::CONTEXT_STRIP_SIZE;
 
@@ -23,8 +23,7 @@ const MENU_WIDTH: Pixels = px(320.);
 const MENU_PADDING: Pixels = px(4.);
 const MENU_ITEM_GAP: f32 = 2.;
 const ROW_HEIGHT: f32 = 48.;
-/// The most rows on show at once. A menu this tall still fits above the composer in the
-/// smallest window.
+/// The most rows on show at once. A menu with less room above its chip shows fewer.
 const VISIBLE_ROWS: f32 = 6.;
 const LIST_MAX_HEIGHT: Pixels = px(VISIBLE_ROWS * ROW_HEIGHT + (VISIBLE_ROWS - 1.) * MENU_ITEM_GAP);
 const ROW_PADDING_X: Pixels = px(8.);
@@ -259,6 +258,7 @@ pub(super) fn render(
                 .update(cx, |chips, cx| chips.choose_highlighted(window, cx))
                 .ok();
         })
+        .debug_selector(|| CHIP_MENU_SELECTOR.to_owned())
         .w(MENU_WIDTH)
         .p(MENU_PADDING)
         .gap(px(MENU_ITEM_GAP))

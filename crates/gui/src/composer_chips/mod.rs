@@ -8,7 +8,9 @@
 mod menu;
 mod sampling;
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use adamantine_app::characters::{CharacterEntry, PersonaEntry};
@@ -39,6 +41,8 @@ use crate::theme::type_scale::SECONDARY_SIZE;
 pub const CHARACTER_CHIP_SELECTOR: &str = "character-chip";
 pub const PERSONA_CHIP_SELECTOR: &str = "persona-chip";
 pub const SAMPLING_CHIP_SELECTOR: &str = "sampling-chip";
+/// Names the open menu's surface.
+pub const CHIP_MENU_SELECTOR: &str = "chip-menu";
 /// Names the check of the checked row of the open menu.
 pub const CHECKED_CHOICE_SELECTOR: &str = "chip-menu-checked-choice";
 
@@ -49,6 +53,8 @@ const CHOICES_UNLISTED: &str = "The characters and personas cannot be listed";
 const PRESETS_UNLISTED: &str = "The sampling presets cannot be listed";
 /// The gap between a chip and the menu that opens above it.
 const MENU_OFFSET: Pixels = px(9.);
+/// The toolkit's popover keeps this far inside the window, moving over its trigger if it must.
+const POPOVER_WINDOW_MARGIN: Pixels = px(8.);
 const NAME_LINE_HEIGHT: Pixels = px(19.);
 const SECOND_LINE_HEIGHT: Pixels = px(16.);
 const TEXT_LINES_GAP: Pixels = px(1.);
@@ -227,6 +233,9 @@ pub struct ComposerChips {
     sampling: Option<SamplingChoices>,
     error: Option<SharedString>,
     menu: Option<OpenMenu>,
+    /// Where each chip was last drawn, in the order of [`ChipKind::ALL`]. A menu is no taller
+    /// than the room above its chip.
+    chip_tops: [Rc<Cell<Option<Pixels>>>; ChipKind::ALL.len()],
 }
 
 impl EventEmitter<ChipEvent> for ComposerChips {}
@@ -245,6 +254,7 @@ impl ComposerChips {
             sampling: Some(SamplingChoices::default()),
             error: None,
             menu: None,
+            chip_tops: Default::default(),
         }
     }
 
@@ -584,7 +594,12 @@ impl ComposerChips {
                     .debug_selector(move || chip_chevron_selector(kind, open))
                     .child(Icon::new(chevron).xsmall()),
             );
-        let chip = div().debug_selector(move || kind.selector().to_owned());
+        let top = self.chip_tops[kind as usize].clone();
+        let chip = div()
+            .debug_selector(move || kind.selector().to_owned())
+            .on_children_prepainted(move |bounds, _, _| {
+                top.set(bounds.first().map(|bounds| bounds.top()));
+            });
         // A popover opens on any press of its trigger, so a disabled chip has none.
         if disabled {
             return chip.child(button).into_any_element();
@@ -613,11 +628,13 @@ impl ComposerChips {
         let focus = menu.state.focus_handle(cx);
         let view = MenuView::of(&menu.state);
         let rows = self.menu_rows(kind);
-        chip.child(
-            popover
-                .track_focus(&focus)
-                .content(move |_, _, cx| menu_content(kind, view.clone(), &rows, this.clone(), cx)),
-        )
+        let top = self.chip_tops[kind as usize].clone();
+        chip.child(popover.track_focus(&focus).content(move |_, _, cx| {
+            let room = top
+                .get()
+                .map(|top| top - MENU_OFFSET - POPOVER_WINDOW_MARGIN);
+            menu_content(kind, view.clone(), &rows, room, this.clone(), cx)
+        }))
         .into_any_element()
     }
 }
@@ -653,6 +670,7 @@ fn menu_content(
     kind: ChipKind,
     view: MenuView,
     rows: &MenuRows,
+    room: Option<Pixels>,
     chips: WeakEntity<ComposerChips>,
     cx: &App,
 ) -> impl IntoElement + use<> {
@@ -667,7 +685,8 @@ fn menu_content(
         below,
         chips.clone(),
         cx,
-    );
+    )
+    .when_some(room, |frame, room| frame.max_h(room));
     let menu = match rows {
         MenuRows::Role { .. } => frame.into_any_element(),
         MenuRows::Sampling(_) => sampling::with_actions(frame, &chips).into_any_element(),

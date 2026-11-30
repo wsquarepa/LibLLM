@@ -55,8 +55,8 @@ use adamantine_gui::chat_view::{
     thought_brain_selector, thought_chevron_selector, timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
-    CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, ChipKind, Chosen, ComposerChips,
-    PERSONA_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR,
+    CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, CHIP_MENU_SELECTOR, ChipKind, Chosen,
+    ComposerChips, PERSONA_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR,
     character_option_selector, chip_chevron_selector, persona_option_selector,
     sampling_duplicate_selector, sampling_edit_selector, sampling_option_selector,
 };
@@ -13879,4 +13879,58 @@ async fn opening_a_plaintext_directory_names_the_preset_files_that_were_not_impo
     let (_view, mut visual) = open_visual_app_with(cx, startup);
 
     assert_unimported_presets_are_named(&mut visual, &feedback);
+}
+
+/// The menus open upward from their chip with their right edges together. A window too narrow
+/// for that shifts the menu to stay inside it, and a window too short makes the menu shorter
+/// rather than let it cover its chip.
+#[gpui::test]
+async fn every_chip_menu_opens_inside_the_window_above_its_chip(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    for number in 0..12 {
+        store_preset(&stored_database(), &format!("Preset {number:02}"), 0.5);
+    }
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    pick(
+        &mut visual,
+        CHARACTER_CHIP_SELECTOR,
+        character_option_selector(Some("ada-lovelace")),
+    );
+
+    for window in [
+        size(px(1200.), px(800.)),
+        size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)),
+    ] {
+        visual.simulate_resize(window);
+        visual.run_until_parked();
+        for (chip, heading) in [
+            (CHARACTER_CHIP_SELECTOR, "CHARACTER"),
+            (PERSONA_CHIP_SELECTOR, "PERSONA"),
+            (SAMPLING_CHIP_SELECTOR, "SAMPLING PRESET"),
+        ] {
+            let trigger = rendered(&mut visual, chip).expect("the chip renders");
+            click(&mut visual, chip);
+            let heading_bounds = rendered(&mut visual, heading).expect("the menu opens");
+            assert!(
+                heading_bounds.left() >= px(0.)
+                    && heading_bounds.right() <= window.width
+                    && heading_bounds.top() >= px(0.)
+                    && heading_bounds.bottom() <= window.height,
+                "{chip} in {window:?}: {heading_bounds:?}"
+            );
+            let menu = rendered(&mut visual, CHIP_MENU_SELECTOR).expect("the menu renders");
+            assert!(
+                menu.top() >= px(0.) && menu.bottom() <= trigger.top(),
+                "{chip} in {window:?} covers its chip: {menu:?} {trigger:?}"
+            );
+            if window.width == px(1200.) {
+                // The heading ends one border and one padding inside the menu.
+                // Layout snaps the popover to whole pixels and not the chip under it.
+                let gap = trigger.right() - heading_bounds.right() - px(5.);
+                assert!(gap.abs() < px(1.), "{chip}: {heading_bounds:?} {trigger:?}");
+            }
+            press(&mut visual, "escape");
+        }
+    }
 }

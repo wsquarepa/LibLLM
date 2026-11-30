@@ -468,6 +468,19 @@ impl Database {
         characters::update_character(&self.conn, slug, card)
     }
 
+    /// Overwrites every field of the character at `slug`, its picture included, in one
+    /// transaction. `None` clears the picture.
+    ///
+    /// Returns an error for an unknown slug or a database failure, and then changes nothing.
+    pub fn replace_character(
+        &mut self,
+        slug: &str,
+        card: &CharacterCard,
+        picture_png: Option<&[u8]>,
+    ) -> Result<()> {
+        characters::replace_character(&mut self.conn, slug, card, picture_png)
+    }
+
     /// Replaces a character with its edited card at a new slug, carrying its picture over.
     ///
     /// Returns an error for an unknown source, an occupied destination, or a database failure.

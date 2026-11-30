@@ -50,7 +50,7 @@ Integration tests live in `crates/cli/tests/` across thirteen files: `business_l
 
 `cli`, `configuration`, `danger_subprocess`, `data_dir_migration`, `db_subcommand`, `group_chats`, `import_subcommand`, and `recover_subcommand` spawn the compiled `admc` binary via `common::client_bin()` to test the CLI contract end-to-end (exit codes, stderr/stdout split, env-var passkey, `--no-encrypt` data dirs). Use `.output()`, not `.status()`, so stderr is captured in failure messages. The `edit` regression test uses an `$EDITOR` mock on Unix. The `update` subcommand needs network access.
 
-The app crate has five integration test binaries in `crates/app/tests/`: `askpass`, `remembered_device`, `sessions_store`, `unlock`, `writer_lock_process`. Keep this list in sync too.
+The app crate has six integration test binaries in `crates/app/tests/`: `askpass`, `import`, `remembered_device`, `sessions_store`, `unlock`, `writer_lock_process`. Keep this list in sync too.
 
 The GUI crate has two integration test binaries. Keep this list in sync.
 

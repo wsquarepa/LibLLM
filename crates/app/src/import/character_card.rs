@@ -1,0 +1,101 @@
+//! The Character card adapter: SillyTavern V1 and V2 cards from JSON or a PNG's `chara` chunk.
+
+use std::io::Cursor;
+
+use adamantine_core::character::{CharacterCard, extract_png_card, parse_card_json};
+use adamantine_storage::DbError;
+use adamantine_storage::db::Database;
+use image::{ImageFormat, ImageReader};
+
+use super::{FileContent, ImportError, ImportItem, first_line};
+
+pub(super) const EXTENSIONS: &[&str] = &["json", "png"];
+
+const JSON_SIZE_CAP: u64 = 10 * 1024 * 1024;
+const PNG_SIZE_CAP: u64 = 50 * 1024 * 1024;
+
+/// Top-level fields of a V1 card. Any one of them marks a JSON object as a card.
+const V1_CARD_FIELDS: [&str; 5] = [
+    "description",
+    "personality",
+    "scenario",
+    "first_mes",
+    "mes_example",
+];
+
+pub(super) fn size_cap(extension: &str) -> u64 {
+    match extension {
+        "png" => PNG_SIZE_CAP,
+        _ => JSON_SIZE_CAP,
+    }
+}
+
+/// A PNG is a card by extension. A JSON object is one when it has a `spec` field, a `data`
+/// object, or a V1 card field.
+pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
+    if file.extension == "png" {
+        return true;
+    }
+    file.json_object.as_ref().is_some_and(|object| {
+        object.contains_key("spec")
+            || object.get("data").is_some_and(|data| data.is_object())
+            || V1_CARD_FIELDS
+                .iter()
+                .any(|field| object.contains_key(*field))
+    })
+}
+
+/// Parses the card, keeping a PNG card's file bytes as its picture once they decode as PNG.
+pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
+    let card_error = |source| ImportError::Card {
+        path: file.path.to_owned(),
+        source,
+    };
+    if file.extension != "png" {
+        let card = parse_card_json(file.text()?).map_err(card_error)?;
+        return Ok(ImportItem::CharacterCard {
+            card: Box::new(card),
+            picture: None,
+        });
+    }
+    let json = extract_png_card(file.bytes).map_err(card_error)?;
+    let card = parse_card_json(&json).map_err(card_error)?;
+    ImageReader::with_format(Cursor::new(file.bytes), ImageFormat::Png)
+        .decode()
+        .map_err(|source| ImportError::Picture {
+            path: file.path.to_owned(),
+            source,
+        })?;
+    Ok(ImportItem::CharacterCard {
+        card: Box::new(card),
+        picture: Some(file.bytes.to_vec()),
+    })
+}
+
+/// The first line of the card's description.
+pub(super) fn preview(card: &CharacterCard) -> String {
+    first_line(&card.description)
+}
+
+pub(super) fn stored(db: &Database) -> Result<Vec<(String, String)>, DbError> {
+    db.list_characters()
+}
+
+pub(super) fn insert(
+    db: &Database,
+    key: &str,
+    card: &CharacterCard,
+    picture: Option<&[u8]>,
+) -> Result<(), DbError> {
+    db.insert_character_with_picture(key, card, picture)
+}
+
+/// Overwrites every field, so a JSON card replacing a card with a picture clears the picture.
+pub(super) fn replace(
+    db: &mut Database,
+    key: &str,
+    card: &CharacterCard,
+    picture: Option<&[u8]>,
+) -> Result<(), DbError> {
+    db.replace_character(key, card, picture)
+}

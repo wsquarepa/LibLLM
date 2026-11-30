@@ -288,6 +288,36 @@ pub fn update_character(conn: &Connection, slug: &str, card: &CharacterCard) -> 
     )
 }
 
+/// Overwrites every field of the character at `slug`, its picture included, keeping its slug.
+///
+/// Returns an error for an unknown slug or a database failure, and then changes nothing.
+pub fn replace_character(
+    conn: &mut Connection,
+    slug: &str,
+    card: &CharacterCard,
+    picture_png: Option<&[u8]>,
+) -> Result<()> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|source| DbError::Query {
+            context: format!("failed to begin character replace: {slug}"),
+            source,
+        })?;
+    update_character(&tx, slug, card)?;
+    tx.execute(
+        "UPDATE characters SET picture_png = ?1, picture_key = ?2 WHERE slug = ?3",
+        params![picture_png, picture_png.map(picture_key), slug],
+    )
+    .map_err(|source| DbError::Query {
+        context: format!("failed to replace character picture: {slug}"),
+        source,
+    })?;
+    tx.commit().map_err(|source| DbError::Query {
+        context: format!("failed to commit character replace: {slug}"),
+        source,
+    })
+}
+
 pub fn delete_character(conn: &Connection, slug: &str) -> Result<()> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.character.delete", slug = slug ; {
         let affected = conn

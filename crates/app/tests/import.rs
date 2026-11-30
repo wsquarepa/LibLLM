@@ -1,0 +1,462 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers: a failed setup step should panic at its call site"
+)]
+
+use std::path::{Path, PathBuf};
+
+use adamantine_app::characters::character_picture;
+use adamantine_app::import::{
+    ImportError, ImportItem, ImportKind, ItemResult, find_by_name, import_without_overwrite,
+    insert, list_names, read_file, replace,
+};
+use adamantine_app::sessions_store::{create_session_with, open_session};
+use adamantine_core::preset::ContextPreset;
+use adamantine_storage::db::Database;
+use tempfile::TempDir;
+
+fn write(dir: &TempDir, file_name: &str, contents: &[u8]) -> PathBuf {
+    let path = dir.path().join(file_name);
+    std::fs::write(&path, contents).unwrap();
+    path
+}
+
+fn detected_kind(path: &Path) -> Result<ImportKind, ImportError> {
+    read_file(path, None).map(|parsed| parsed.kind())
+}
+
+#[test]
+fn a_named_json_object_without_a_card_signature_is_not_a_character_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let macro_file = write(
+        &dir,
+        "greet.json",
+        br#"{"name": "greet", "kind": "text", "body": "Hello"}"#,
+    );
+
+    let error = detected_kind(&macro_file).unwrap_err();
+
+    assert!(
+        matches!(error, ImportError::KindNotDetected { .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_preset_json_is_not_a_character_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let preset = write(
+        &dir,
+        "ChatML.json",
+        br#"{"name": "ChatML", "input_sequence": "<|im_start|>user", "output_sequence": "<|im_start|>assistant"}"#,
+    );
+
+    let error = detected_kind(&preset).unwrap_err();
+
+    assert!(
+        matches!(error, ImportError::KindNotDetected { .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_named_world_book_is_a_world_book_and_not_a_character_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = write(
+        &dir,
+        "lore.json",
+        br#"{"name": "Lore", "entries": {"0": {"key": ["k"], "content": "c"}}}"#,
+    );
+
+    assert_eq!(detected_kind(&book).unwrap(), ImportKind::WorldBook);
+}
+
+#[test]
+fn detection_tries_the_world_book_signature_before_the_card_signature() {
+    let dir = tempfile::tempdir().unwrap();
+    let both = write(
+        &dir,
+        "both.json",
+        br#"{"name": "Both", "description": "d", "entries": {}}"#,
+    );
+
+    assert_eq!(detected_kind(&both).unwrap(), ImportKind::WorldBook);
+}
+
+#[test]
+fn a_card_is_detected_by_spec_by_a_data_object_or_by_a_v1_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = [
+        ("spec.json", r#"{"spec": "chara_card_v2", "name": "Ada"}"#),
+        ("data.json", r#"{"data": {"name": "Ada"}}"#),
+        ("v1.json", r#"{"name": "Ada", "first_mes": "Hi"}"#),
+    ];
+
+    for (file_name, json) in cards {
+        let path = write(&dir, file_name, json.as_bytes());
+        assert_eq!(
+            detected_kind(&path).unwrap(),
+            ImportKind::CharacterCard,
+            "{file_name}"
+        );
+    }
+}
+
+#[test]
+fn a_data_field_that_is_not_an_object_is_no_card_signature() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(&dir, "data.json", br#"{"name": "Ada", "data": "text"}"#);
+
+    let error = detected_kind(&path).unwrap_err();
+
+    assert!(
+        matches!(error, ImportError::KindNotDetected { .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_png_is_a_character_card_by_extension_and_keeps_its_bytes_as_the_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = include_bytes!("../../cli/tests/fixtures/ada-card.png");
+    let path = write(&dir, "ada.png", original);
+
+    let parsed = read_file(&path, None).unwrap();
+
+    assert_eq!(parsed.kind(), ImportKind::CharacterCard);
+    let [ImportItem::CharacterCard { card, picture }] = parsed.items() else {
+        panic!("expected one card, got {:?}", parsed.items());
+    };
+    assert_eq!(card.name, "Ada");
+    assert_eq!(picture.as_deref(), Some(original.as_slice()));
+}
+
+#[test]
+fn a_txt_file_needs_its_kind_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(&dir, "notes.txt", b"text");
+
+    let error = detected_kind(&path).unwrap_err();
+
+    let ImportError::KindNotDetected { candidates, .. } = error else {
+        panic!("expected KindNotDetected, got {error:?}");
+    };
+    assert_eq!(candidates, [ImportKind::Persona, ImportKind::SystemPrompt]);
+}
+
+#[test]
+fn a_forced_kind_skips_the_signature_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let named_object = write(&dir, "odd.json", br#"{"name": "Odd", "kind": "text"}"#);
+
+    let parsed = read_file(&named_object, Some(ImportKind::CharacterCard)).unwrap();
+
+    assert_eq!(parsed.kind(), ImportKind::CharacterCard);
+    assert_eq!(parsed.items()[0].name(), "Odd");
+}
+
+#[test]
+fn a_forced_kind_reports_the_parsers_reason_when_the_file_does_not_parse() {
+    let dir = tempfile::tempdir().unwrap();
+    let card = write(&dir, "ada.json", br#"{"name": "Ada", "description": "d"}"#);
+
+    let error = read_file(&card, Some(ImportKind::WorldBook)).unwrap_err();
+
+    assert!(matches!(error, ImportError::WorldBook { .. }), "{error:?}");
+    assert!(error.to_string().contains("entries"), "{error}");
+}
+
+#[test]
+fn a_forced_kind_still_needs_an_extension_it_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = write(&dir, "ada.txt", b"Ada");
+
+    let error = read_file(&text, Some(ImportKind::CharacterCard)).unwrap_err();
+
+    assert!(
+        matches!(error, ImportError::ExtensionNotAccepted { .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_persona_and_a_system_prompt_take_the_trimmed_stem_verbatim() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(&dir, "  Dr. Who? (v2)  .txt", b"Line one\nLine two");
+
+    for kind in [ImportKind::Persona, ImportKind::SystemPrompt] {
+        let parsed = read_file(&path, Some(kind)).unwrap();
+        let [item] = parsed.items() else {
+            panic!("expected one item, got {:?}", parsed.items());
+        };
+        assert_eq!(item.kind(), kind);
+        assert_eq!(item.name(), "Dr. Who? (v2)");
+        assert_eq!(item.preview(), "Line one");
+    }
+}
+
+#[test]
+fn an_empty_trimmed_stem_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(&dir, "   .txt", b"text");
+
+    let error = read_file(&path, Some(ImportKind::Persona)).unwrap_err();
+
+    assert!(matches!(error, ImportError::EmptyName { .. }), "{error:?}");
+}
+
+#[test]
+fn a_name_that_produces_an_empty_slug_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(&dir, "日本.txt", b"text");
+
+    let error = read_file(&path, Some(ImportKind::SystemPrompt)).unwrap_err();
+
+    assert!(
+        matches!(error, ImportError::NameWithoutKey { ref name, .. } if name == "日本"),
+        "{error:?}"
+    );
+}
+
+const MIB: u64 = 1024 * 1024;
+
+/// Creates a sparse file of `len` bytes, so a size check sees its length without a large write.
+fn sized(dir: &TempDir, file_name: &str, len: u64) -> PathBuf {
+    let path = dir.path().join(file_name);
+    std::fs::File::create(&path).unwrap().set_len(len).unwrap();
+    path
+}
+
+fn limit_of(error: ImportError) -> u64 {
+    match error {
+        ImportError::TooLarge { limit, .. } => limit,
+        other => panic!("expected TooLarge, got {other:?}"),
+    }
+}
+
+#[test]
+fn each_kind_checks_its_size_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let json = sized(&dir, "big.json", 10 * MIB + 1);
+    let png = sized(&dir, "big.png", 50 * MIB + 1);
+    let txt = sized(&dir, "big.txt", 10 * MIB + 1);
+
+    assert_eq!(limit_of(read_file(&json, None).unwrap_err()), 10 * MIB);
+    assert_eq!(
+        limit_of(read_file(&json, Some(ImportKind::CharacterCard)).unwrap_err()),
+        10 * MIB
+    );
+    assert_eq!(
+        limit_of(read_file(&json, Some(ImportKind::WorldBook)).unwrap_err()),
+        10 * MIB
+    );
+    assert_eq!(limit_of(read_file(&png, None).unwrap_err()), 50 * MIB);
+    for kind in [ImportKind::Persona, ImportKind::SystemPrompt] {
+        assert_eq!(limit_of(read_file(&txt, Some(kind)).unwrap_err()), 10 * MIB);
+    }
+}
+
+#[test]
+fn a_png_card_over_the_json_cap_is_within_its_own_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = sized(&dir, "large.png", 10 * MIB + 1);
+
+    let error = read_file(&png, None).unwrap_err();
+
+    assert!(matches!(error, ImportError::Card { .. }), "{error:?}");
+}
+
+fn database() -> (TempDir, Database) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data.db"), None).unwrap();
+    (dir, db)
+}
+
+fn only_item(path: &Path, forced: Option<ImportKind>) -> ImportItem {
+    let mut items = read_file(path, forced).unwrap().into_items();
+    assert_eq!(items.len(), 1, "{items:?}");
+    items.remove(0)
+}
+
+#[test]
+fn an_inserted_item_is_found_by_name_case_insensitively_and_listed() {
+    let (dir, db) = database();
+    let path = write(&dir, "ada.json", br#"{"name": "Ada", "description": "d"}"#);
+
+    let stored = insert(&db, &only_item(&path, None)).unwrap();
+
+    let found = find_by_name(&db, ImportKind::CharacterCard, "ADA")
+        .unwrap()
+        .expect("found by name");
+    assert_eq!(found, stored);
+    assert_eq!(found.name(), "Ada");
+    assert_eq!(
+        find_by_name(&db, ImportKind::WorldBook, "Ada").unwrap(),
+        None
+    );
+    assert_eq!(list_names(&db, ImportKind::CharacterCard).unwrap(), ["Ada"]);
+}
+
+#[test]
+fn every_kind_lists_the_names_it_stores() {
+    let (dir, db) = database();
+    let card = write(&dir, "card.json", br#"{"name": "Ada", "description": "d"}"#);
+    let book = write(&dir, "Lore.json", br#"{"entries": {}}"#);
+    let text = write(&dir, "Muse.txt", b"text");
+    insert(&db, &only_item(&card, None)).unwrap();
+    insert(&db, &only_item(&book, None)).unwrap();
+    insert(&db, &only_item(&text, Some(ImportKind::Persona))).unwrap();
+    insert(&db, &only_item(&text, Some(ImportKind::SystemPrompt))).unwrap();
+
+    assert_eq!(list_names(&db, ImportKind::CharacterCard).unwrap(), ["Ada"]);
+    assert_eq!(list_names(&db, ImportKind::WorldBook).unwrap(), ["Lore"]);
+    assert_eq!(list_names(&db, ImportKind::Persona).unwrap(), ["Muse"]);
+    assert!(
+        list_names(&db, ImportKind::SystemPrompt)
+            .unwrap()
+            .contains(&"Muse".to_owned())
+    );
+}
+
+#[test]
+fn replacing_a_png_card_with_a_json_card_keeps_its_identity_and_clears_the_picture() {
+    let (dir, mut db) = database();
+    let png = write(
+        &dir,
+        "ada.png",
+        include_bytes!("../../cli/tests/fixtures/ada-card.png"),
+    );
+    let json = write(
+        &dir,
+        "ada.json",
+        br#"{"name": "ada", "description": "Replaced definition"}"#,
+    );
+    let stored = insert(&db, &only_item(&png, None)).unwrap();
+    let session =
+        create_session_with(&mut db, Some(stored.key()), None, &ContextPreset::default()).unwrap();
+
+    let found = find_by_name(&db, ImportKind::CharacterCard, "ada")
+        .unwrap()
+        .unwrap();
+    replace(&mut db, &found, &only_item(&json, None)).unwrap();
+
+    let card = db.load_character(stored.key()).unwrap();
+    assert_eq!(card.name, "ada");
+    assert_eq!(card.description, "Replaced definition");
+    assert_eq!(character_picture(&db, stored.key()).unwrap(), None);
+    assert_eq!(
+        open_session(&db, &session).unwrap().character.as_deref(),
+        Some(stored.key())
+    );
+}
+
+#[test]
+fn every_other_kind_replaces_a_stored_item_in_place() {
+    let (dir, mut db) = database();
+    let old_book = write(&dir, "Lore.json", br#"{"entries": {}}"#);
+    let new_book = write(
+        &dir,
+        "new.json",
+        br#"{"name": "LORE", "entries": {"0": {"key": ["k"], "content": "c"}}}"#,
+    );
+    let old_text = write(&dir, "Muse.txt", b"old");
+    let new_text = write(&dir, "muse .txt", b"new");
+
+    let book = insert(&db, &only_item(&old_book, None)).unwrap();
+    replace(&mut db, &book, &only_item(&new_book, None)).unwrap();
+    let stored = db.load_worldbook(book.key()).unwrap();
+    assert_eq!((stored.name.as_str(), stored.entries.len()), ("LORE", 1));
+
+    let persona = insert(&db, &only_item(&old_text, Some(ImportKind::Persona))).unwrap();
+    replace(
+        &mut db,
+        &persona,
+        &only_item(&new_text, Some(ImportKind::Persona)),
+    )
+    .unwrap();
+    let stored = db.load_persona(persona.key()).unwrap();
+    assert_eq!(
+        (stored.name.as_str(), stored.persona.as_str()),
+        ("muse", "new")
+    );
+
+    let prompt = insert(&db, &only_item(&old_text, Some(ImportKind::SystemPrompt))).unwrap();
+    replace(
+        &mut db,
+        &prompt,
+        &only_item(&new_text, Some(ImportKind::SystemPrompt)),
+    )
+    .unwrap();
+    let stored = db.load_prompt(prompt.key()).unwrap();
+    assert_eq!(
+        (stored.name.as_str(), stored.content.as_str()),
+        ("muse", "new")
+    );
+}
+
+#[test]
+fn replace_refuses_an_item_of_another_kind() {
+    let (dir, mut db) = database();
+    let text = write(&dir, "Muse.txt", b"text");
+    let persona = insert(&db, &only_item(&text, Some(ImportKind::Persona))).unwrap();
+
+    let error = replace(
+        &mut db,
+        &persona,
+        &only_item(&text, Some(ImportKind::SystemPrompt)),
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(error, ImportError::KindMismatch { .. }),
+        "{error:?}"
+    );
+    assert_eq!(db.load_persona(persona.key()).unwrap().persona, "text");
+}
+
+#[test]
+fn import_without_overwrite_reports_a_result_per_item_and_fails_only_the_colliding_one() {
+    let (dir, db) = database();
+    let first = write(
+        &dir,
+        "ada.json",
+        br#"{"name": "Ada", "description": "first"}"#,
+    );
+    let second = write(
+        &dir,
+        "ADA.json",
+        br#"{"name": "ADA", "description": "second"}"#,
+    );
+    let other = write(
+        &dir,
+        "bob.json",
+        br#"{"name": "Bob", "description": "other"}"#,
+    );
+
+    let results: Vec<ItemResult> = [&first, &second, &other]
+        .into_iter()
+        .flat_map(|path| import_without_overwrite(&db, path, None).unwrap())
+        .collect();
+
+    let outcomes: Vec<(&str, bool)> = results
+        .iter()
+        .map(|result| (result.name.as_str(), result.outcome.is_ok()))
+        .collect();
+    assert_eq!(outcomes, [("Ada", true), ("ADA", false), ("Bob", true)]);
+    assert!(
+        matches!(&results[1].outcome, Err(ImportError::NameTaken { .. })),
+        "{:?}",
+        results[1].outcome
+    );
+    assert_eq!(db.load_character("ada").unwrap().description, "first");
+    assert_eq!(results[2].kind, ImportKind::CharacterCard);
+}
+
+#[test]
+fn import_without_overwrite_fails_the_file_when_it_does_not_read() {
+    let (dir, db) = database();
+
+    let error = import_without_overwrite(&db, &dir.path().join("missing.json"), None).unwrap_err();
+
+    assert!(matches!(error, ImportError::NotFound { .. }), "{error:?}");
+}

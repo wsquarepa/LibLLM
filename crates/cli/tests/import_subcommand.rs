@@ -121,8 +121,7 @@ fn import_worldbook_from_json() {
     let dir = common::temp_dir();
     let data_dir = dir.path().join("data");
     // File stem "TestBook" becomes the fallback worldbook name when no "name" field is
-    // present. The character parser rejects JSON that has no name, so auto-detection
-    // falls through to the worldbook parser.
+    // present. The "entries" field is the World book signature.
     let json_path = dir.path().join("TestBook.json");
     std::fs::write(
         &json_path,
@@ -209,7 +208,7 @@ fn import_batch_two_json_files() {
     )
     .expect("write char json");
 
-    // No "name" field: character parser rejects it; worldbook parser accepts it.
+    // The "entries" field is the World book signature.
     let book_path = dir.path().join("batchbook.json");
     std::fs::write(
         &book_path,
@@ -348,4 +347,77 @@ fn import_rejects_oversized_persona_file() {
         stderr.contains("too large") || stderr.contains("limit"),
         "expected size-limit error, got: {stderr}"
     );
+}
+
+#[test]
+fn import_names_a_txt_item_by_its_trimmed_stem_verbatim() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let txt_path = dir.path().join("  Dr. Who? (v2)  .txt");
+    std::fs::write(&txt_path, "A time traveller.").expect("write txt");
+
+    let output = Command::new(client_bin())
+        .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
+        .args(["--type", "persona"])
+        .arg(&txt_path)
+        .output()
+        .expect("spawn client");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
+    let persona = db.load_persona("dr-who-v2").expect("load dr-who-v2");
+    assert_eq!(persona.name, "Dr. Who? (v2)");
+}
+
+#[test]
+fn import_does_not_take_a_named_json_object_without_a_card_signature_for_a_card() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let json_path = dir.path().join("greet.json");
+    std::fs::write(
+        &json_path,
+        r#"{"name": "greet", "kind": "text", "body": "Hi"}"#,
+    )
+    .expect("write json");
+
+    let output = Command::new(client_bin())
+        .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
+        .arg(&json_path)
+        .output()
+        .expect("spawn client");
+
+    assert!(!output.status.success(), "expected non-zero exit");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--type"), "stderr: {stderr}");
+    let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
+    assert!(db.list_characters().expect("list").is_empty());
+}
+
+#[test]
+fn import_fails_only_the_item_whose_name_is_taken() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let first = dir.path().join("first.json");
+    let taken = dir.path().join("taken.json");
+    let other = dir.path().join("other.json");
+    std::fs::write(&first, r#"{"name": "Ada", "description": "first"}"#).expect("write");
+    std::fs::write(&taken, r#"{"name": "ADA", "description": "second"}"#).expect("write");
+    std::fs::write(&other, r#"{"name": "Bob", "description": "other"}"#).expect("write");
+
+    let output = Command::new(client_bin())
+        .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
+        .args([&first, &taken, &other])
+        .output()
+        .expect("spawn client");
+
+    assert!(!output.status.success(), "expected non-zero exit");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("already exists"), "stderr: {stderr}");
+    let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
+    assert_eq!(db.load_character("ada").expect("ada").description, "first");
+    assert_eq!(db.load_character("bob").expect("bob").name, "Bob");
 }

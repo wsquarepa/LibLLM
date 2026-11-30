@@ -10,6 +10,8 @@ use std::io;
 
 use gpui::{App, Global};
 use tokio::runtime::{Builder, Runtime};
+#[cfg(unix)]
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinError;
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +35,23 @@ pub fn init(cx: &mut App) -> Result<(), TokioBridgeError> {
         .map_err(TokioBridgeError::Start)?;
     cx.set_global(TokioRuntime(runtime));
     Ok(())
+}
+
+/// Registers SIGTERM and SIGINT before returning a future that resolves after either signal.
+/// Returns an I/O error if a listener cannot be registered, or a task error if the waiter fails.
+#[cfg(unix)]
+pub fn wait_for_quit_signal(
+    cx: &App,
+) -> io::Result<impl Future<Output = Result<(), TokioBridgeError>> + use<>> {
+    let _runtime = cx.global::<TokioRuntime>().0.enter();
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(spawn(cx, async move {
+        tokio::select! {
+            _ = terminate.recv() => {},
+            _ = interrupt.recv() => {},
+        }
+    }))
 }
 
 /// Runs the blocking `work` on the GUI's tokio runtime and returns a future for its output. For

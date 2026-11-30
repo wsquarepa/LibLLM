@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use adamantine_app::session_backup;
+use adamantine_app::session_backup::{self, SessionBackup};
 use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
 use gpui_component::ActiveTheme as _;
 
@@ -15,6 +15,21 @@ pub(super) enum CloseBackup {
     Running,
     /// It was written or it failed; either way the next close request closes.
     Attempted,
+}
+
+#[derive(Clone, Copy)]
+enum CloseRequest {
+    Interactive { quit: bool },
+    Signal,
+}
+
+impl CloseRequest {
+    fn finish(self, window: &mut Window, cx: &App) {
+        window.remove_window();
+        if !matches!(self, Self::Interactive { quit: false }) {
+            cx.quit();
+        }
+    }
 }
 
 impl AppView {
@@ -34,8 +49,18 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.request_close(CloseRequest::Interactive { quit }, window, cx)
+    }
+
+    fn request_close(
+        &mut self,
+        request: CloseRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.save_geometry_now(window);
-        if let Some(library) = self.library.clone()
+        if let CloseRequest::Interactive { quit } = request
+            && let Some(library) = self.library.clone()
             && library.read(cx).has_unsaved_draft(cx)
         {
             library.update(cx, |library, cx| {
@@ -45,7 +70,7 @@ impl AppView {
         }
         match self.close_backup {
             CloseBackup::NotStarted if self.session.database.is_some() => {
-                self.start_close_backup(quit, window, cx);
+                self.start_close_backup(request, window, cx);
                 false
             }
             CloseBackup::Running => {
@@ -58,17 +83,28 @@ impl AppView {
 
     /// Closes the window, and quits with it if `quit`, once nothing holds the close back.
     pub(super) fn close_window(&mut self, quit: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_requested(quit, window, cx) {
-            window.remove_window();
-            if quit {
-                cx.quit();
-            }
+        self.close(CloseRequest::Interactive { quit }, window, cx);
+    }
+
+    /// Quits after saving window geometry and attempting the close backup, without prompting.
+    pub fn quit_from_signal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(CloseRequest::Signal, window, cx);
+    }
+
+    fn close(&mut self, request: CloseRequest, window: &mut Window, cx: &mut Context<Self>) {
+        if self.request_close(request, window, cx) {
+            request.finish(window, cx);
         }
     }
 
     /// Snapshots the open data directory with the backup settings `config.toml` holds now, as
     /// 3.x did after a session, off the foreground thread.
-    fn start_close_backup(&mut self, quit: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_close_backup(
+        &mut self,
+        request: CloseRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(data_dir) = self
             .session
             .directory
@@ -80,7 +116,7 @@ impl AppView {
         let backup = match adamantine_config::load() {
             Ok(config) => config.backup,
             Err(error) => {
-                self.close_backup_failed(&data_dir, error.to_string(), window, cx);
+                self.finish_close_backup(request, &data_dir, Err(error.to_string()), window, cx);
                 return;
             }
         };
@@ -96,16 +132,8 @@ impl AppView {
                 Ok(result) => result.map_err(|error| error.to_string()),
                 Err(error) => Err(error.to_string()),
             };
-            this.update_in(cx, |view, window, cx| match outcome {
-                Ok(backup) => {
-                    tracing::info!(data_dir = %data_dir.display(), outcome = ?backup, "app_view.close_backup");
-                    view.close_backup = CloseBackup::Attempted;
-                    window.remove_window();
-                    if quit {
-                        cx.quit();
-                    }
-                }
-                Err(error) => view.close_backup_failed(&data_dir, error, window, cx),
+            this.update_in(cx, |view, window, cx| {
+                view.finish_close_backup(request, &data_dir, outcome, window, cx);
             })
             .ok();
         })
@@ -123,21 +151,34 @@ impl AppView {
         })
     }
 
-    fn close_backup_failed(
+    fn finish_close_backup(
         &mut self,
+        request: CloseRequest,
         data_dir: &Path,
-        error: String,
+        outcome: Result<SessionBackup, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        tracing::error!(data_dir = %data_dir.display(), error = %error, "app_view.close_backup");
         self.close_backup = CloseBackup::Attempted;
-        feedback::show_report(
-            "The backup taken on closing failed",
-            format!("{error}\n\nClose the window again to quit without a backup.").into(),
-            window,
-            cx,
-        );
-        cx.notify();
+        match outcome {
+            Ok(backup) => {
+                tracing::info!(data_dir = %data_dir.display(), outcome = ?backup, "app_view.close_backup");
+            }
+            Err(error) => {
+                tracing::error!(data_dir = %data_dir.display(), error = %error, "app_view.close_backup");
+                if matches!(request, CloseRequest::Interactive { .. }) {
+                    feedback::show_report(
+                        "The backup taken on closing failed",
+                        format!("{error}\n\nClose the window again to quit without a backup.")
+                            .into(),
+                        window,
+                        cx,
+                    );
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        request.finish(window, cx);
     }
 }

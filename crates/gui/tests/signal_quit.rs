@@ -1,0 +1,138 @@
+#![cfg(target_os = "linux")]
+
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use adamantine_app::data_dir;
+use adamantine_app::writer_lock::{WriterLock, WriterLockError};
+
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+struct AppProcess(Child);
+
+impl AppProcess {
+    fn stop(&mut self) -> io::Result<()> {
+        if self.0.try_wait()?.is_none() {
+            self.0.kill()?;
+            self.0.wait()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for AppProcess {
+    fn drop(&mut self) {
+        if let Err(error) = self.stop() {
+            eprintln!("could not stop test process {}: {error}", self.0.id());
+        }
+    }
+}
+
+fn launch(data: &Path, log: &Path) -> io::Result<AppProcess> {
+    let stderr = fs::File::create(log)?;
+    Command::new(env!("CARGO_BIN_EXE_adamantine"))
+        .arg("--data")
+        .arg(data)
+        .env("ZED_HEADLESS", "1")
+        .env("ADAMANTINE_LOG", "adamantine=debug")
+        .stdout(Stdio::null())
+        .stderr(stderr)
+        .spawn()
+        .map(AppProcess)
+}
+
+fn wait_for_window(app: &mut Child, log: &Path) -> io::Result<()> {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let stderr = fs::read_to_string(log)?;
+        let status = app.try_wait()?;
+        assert!(
+            status.is_none(),
+            "app exited during startup: {status:?}\n{stderr}"
+        );
+        if stderr.contains("launch.main_window_open") {
+            return Ok(());
+        }
+        assert!(Instant::now() < deadline, "window did not open\n{stderr}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn send_signal_and_wait(app: &mut Child, signal: &str, log: &Path) -> io::Result<()> {
+    let output = Command::new("kill")
+        .args(["-s", signal, &app.id().to_string()])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "could not send {signal}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        if let Some(status) = app.try_wait()? {
+            assert!(
+                status.success(),
+                "{signal} did not quit cleanly: {status}\n{}",
+                fs::read_to_string(log)?
+            );
+            return Ok(());
+        }
+        assert!(
+            Instant::now() < deadline,
+            "app stayed open after {signal}\n{}",
+            fs::read_to_string(log)?
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn termination_signals_quit_cleanly_and_save_window_geometry() {
+    for (signal, backup_fails) in [("TERM", false), ("INT", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        fs::create_dir(&data).unwrap();
+        drop(data_dir::set_up_plaintext(&data).unwrap());
+        let log = dir.path().join("stderr.log");
+        let config = data.join("config.toml");
+        let mut app = launch(&data, &log).expect("launch the headless desktop app");
+        wait_for_window(&mut app.0, &log).expect("read the app's startup status");
+
+        assert!(matches!(
+            WriterLock::acquire(&data),
+            Err(WriterLockError::Held { .. })
+        ));
+        let before = adamantine_config::load_at(&config).unwrap().window;
+        assert_eq!((before.x, before.y), (None, None));
+        let backups = data.join("backups");
+        if backup_fails {
+            fs::write(&backups, "").unwrap();
+        }
+
+        send_signal_and_wait(&mut app.0, signal, &log)
+            .expect("signal the app and read its exit status");
+
+        let _lock = WriterLock::acquire(&data).unwrap();
+        let saved = adamantine_config::load_at(&config).unwrap().window;
+        assert_eq!((saved.width, saved.height), (1200.0, 800.0));
+        assert!(
+            saved.x.is_some() && saved.y.is_some(),
+            "{signal}: {saved:?}"
+        );
+        if backup_fails {
+            let stderr = fs::read_to_string(&log).unwrap();
+            assert!(
+                stderr
+                    .lines()
+                    .any(|line| line.contains("app_view.close_backup") && line.contains("error=")),
+                "{stderr}"
+            );
+        } else {
+            assert!(backups.join("index.json").is_file());
+        }
+    }
+}

@@ -28,7 +28,9 @@ use adamantine_app::settings::Environment;
 use adamantine_app::update_check::{NewerRelease, REPO, UpdateCheck};
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::commands::COMMANDS;
-use adamantine_core::config::{Auth, AuthKind, ComposerConfig, Config, MessagesConfig, ThemeMode};
+use adamantine_core::config::{
+    Auth, AuthKind, ComposerConfig, Config, MessagesConfig, SummarizationConfig, ThemeMode,
+};
 use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID,
     OFF_REASONING_PRESET_ID, builtin_instruct_presets,
@@ -4573,17 +4575,37 @@ fn open_chatting(
     api_url: &str,
     startup: Startup,
 ) -> (Entity<AppView>, VisualTestContext) {
-    adamantine_config::save(&Config {
+    open_chatting_configured(cx, Config::default(), api_url, startup)
+}
+
+/// Starts the app with `config` pointed at `api_url`, saved and launched with as `main` does.
+fn open_chatting_configured(
+    cx: &mut TestAppContext,
+    config: Config,
+    api_url: &str,
+    startup: Startup,
+) -> (Entity<AppView>, VisualTestContext) {
+    let config = Config {
         api_url: Some(api_url.to_owned()),
-        ..Config::default()
-    })
-    .expect("config is saved");
-    open_visual_app_with(cx, startup)
+        ..config
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    open_visual_app_with_config(cx, config, startup)
 }
 
 /// Opens the app on a stored session holding `messages`, a branch in the order given.
 fn open_chat(
     cx: &mut TestAppContext,
+    api_url: &str,
+    messages: &[(Role, &str)],
+) -> (Entity<AppView>, VisualTestContext, String) {
+    open_chat_configured(cx, Config::default(), api_url, messages)
+}
+
+/// [`open_chat`] launched with `config`.
+fn open_chat_configured(
+    cx: &mut TestAppContext,
+    config: Config,
     api_url: &str,
     messages: &[(Role, &str)],
 ) -> (Entity<AppView>, VisualTestContext, String) {
@@ -4602,7 +4624,7 @@ fn open_chat(
     sessions_store::rename_session(&db, &id, CHAT_NAME).expect("session is renamed");
     drop(db);
     let startup = launch::acquire(&Target::explicit(&dir));
-    let (view, visual) = open_chatting(cx, api_url, startup);
+    let (view, visual) = open_chatting_configured(cx, config, api_url, startup);
     (view, visual, id)
 }
 
@@ -5374,6 +5396,8 @@ async fn the_list_follows_new_text_only_while_it_is_at_the_bottom(cx: &mut TestA
 /// the instruct preset wraps them.
 const COUNTED_WORD: &str = "zebra";
 const PROBED_CONTEXT_SIZE: usize = 8192;
+/// How the strip ends when no server reports a context size: with the default configured limit.
+const DEFAULT_LIMIT_SUFFIX: &str = " / 131,072 tokens";
 const COUNT_PAUSE: Duration = Duration::from_millis(500);
 
 /// A server that reports a model, a context of `context_size` tokens, and a tokenizer that finds
@@ -5485,6 +5509,31 @@ async fn a_server_probed_at_startup_gives_the_strip_its_context_size_and_tokeniz
 }
 
 #[gpui::test]
+async fn the_strip_names_the_configured_limit_when_it_is_smaller_than_the_servers(
+    cx: &mut TestAppContext,
+) {
+    const SERVER_CONTEXT_SIZE: usize = 32_768;
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = probed_server(&runtime, SERVER_CONTEXT_SIZE, 11);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        summarization: SummarizationConfig {
+            context_size: PROBED_CONTEXT_SIZE,
+            ..SummarizationConfig::default()
+        },
+        ..Config::default()
+    };
+
+    let (view, mut visual, _) = open_chat_configured(cx, config, &mock_backend_url(&server), &[]);
+
+    wait_until(&mut visual, |visual| {
+        backend(&view, visual).context_size == Some(SERVER_CONTEXT_SIZE)
+    });
+    wait_for_strip_reading(&view, &mut visual, "11 / 8,192 tokens");
+}
+
+#[gpui::test]
 async fn the_strip_recounts_the_whole_prompt_as_the_draft_changes(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, 0);
@@ -5522,7 +5571,7 @@ async fn a_session_with_history_is_counted_before_typing_and_again_when_another_
 
     // The character estimate puts the 2600 characters of history above 700 tokens.
     wait_for_strip(&view, &mut visual, |strip| {
-        strip != "0 tokens" && !strip.contains('/')
+        strip_count(strip) > 0 && strip.ends_with(DEFAULT_LIMIT_SUFFIX)
     });
     let with_history = strip_count(&context_strip(&view, &visual));
     assert!(with_history > 700, "{with_history}");
@@ -5635,7 +5684,7 @@ async fn a_tokenizer_that_stops_answering_leaves_an_estimate_and_is_not_asked_ag
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
-    wait_for_strip_reading(&view, &mut visual, "5,000 tokens");
+    wait_for_strip_reading(&view, &mut visual, "5,000 / 131,072 tokens");
 
     answering.store(false, Ordering::SeqCst);
     type_message(&mut visual, "hello");
@@ -8924,7 +8973,7 @@ async fn the_prompt_is_counted_again_after_a_refused_passkey_change(cx: &mut Tes
     let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     new_blank_chat(&mut visual);
-    wait_for_strip(&view, &mut visual, |strip| strip != "0 tokens");
+    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) > 0);
     fill_passkey_dialog(
         &view,
         &mut visual,
@@ -8936,7 +8985,7 @@ async fn the_prompt_is_counted_again_after_a_refused_passkey_change(cx: &mut Tes
     submit_passkey_dialog(&view, &mut visual);
     click(&mut visual, CANCEL_PASSKEY_SELECTOR);
 
-    wait_for_strip(&view, &mut visual, |strip| strip != "0 tokens");
+    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) > 0);
 }
 
 #[gpui::test]

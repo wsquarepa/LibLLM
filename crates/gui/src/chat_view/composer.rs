@@ -78,12 +78,12 @@ fn thousands_separated(number: usize) -> String {
         .collect()
 }
 
-/// The token count the context strip shows: `tokens`, and the context size after a slash when
-/// the server reported one. Both numbers have their thousands separated by commas.
-fn context_strip_label(tokens: usize, context_size: Option<usize>) -> String {
+/// The token count the context strip shows: `tokens`, and `limit` after a slash when there is
+/// one. Both numbers have their thousands separated by commas.
+fn context_strip_label(tokens: usize, limit: Option<usize>) -> String {
     let tokens = thousands_separated(tokens);
-    match context_size {
-        Some(size) => format!("{tokens} / {} tokens", thousands_separated(size)),
+    match limit {
+        Some(limit) => format!("{tokens} / {} tokens", thousands_separated(limit)),
         None => format!("{tokens} tokens"),
     }
 }
@@ -109,10 +109,16 @@ fn writing_label(name: &str, seconds: u64) -> String {
 }
 
 impl ChatView {
-    /// The token count under the composer, as the context strip shows it. A prompt not yet
-    /// counted, and the chat with no session or connection, reads as none.
+    /// The token count under the composer, as the context strip shows it: the next prompt's
+    /// tokens against [`ChatContext::context_limit`], the limit that prompt is trimmed to,
+    /// which a server's report can only lower from the configured size. With no connection no
+    /// limit applies, so none is shown. A prompt not yet counted, and a chat with no session
+    /// or no connection, counts as none.
+    ///
+    /// [`ChatContext::context_limit`]: adamantine_app::chat::ChatContext::context_limit
     pub fn context_strip(&self) -> String {
-        context_strip_label(self.prompt_tokens.unwrap_or(0), self.context_size)
+        let limit = self.context.as_ref().map(|context| context.context_limit);
+        context_strip_label(self.prompt_tokens.unwrap_or(0), limit)
     }
 
     /// The hint under the composer that says which keys send.
@@ -403,8 +409,8 @@ mod tests {
     use super::context_strip_label;
 
     #[test]
-    fn the_context_strip_separates_thousands_and_names_the_context_size_only_when_reported() {
-        for (tokens, context_size, expected) in [
+    fn the_context_strip_separates_thousands_and_names_a_limit_only_when_there_is_one() {
+        for (tokens, limit, expected) in [
             (0, None, "0 tokens"),
             (999, None, "999 tokens"),
             (1000, None, "1,000 tokens"),
@@ -413,7 +419,7 @@ mod tests {
             (100_005, Some(131_072), "100,005 / 131,072 tokens"),
             (1_234_567, Some(2_000_000), "1,234,567 / 2,000,000 tokens"),
         ] {
-            assert_eq!(context_strip_label(tokens, context_size), expected);
+            assert_eq!(context_strip_label(tokens, limit), expected);
         }
     }
 }

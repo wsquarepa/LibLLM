@@ -526,8 +526,6 @@ pub struct ChatView {
     send_with_enter: bool,
     /// Held by the composer's round button, whether it reads Send or Stop.
     action_focus: FocusHandle,
-    /// The context size the server reported, if it did.
-    context_size: Option<usize>,
     chips: Entity<ComposerChips>,
     focus_handle: FocusHandle,
     message_focus: Vec<FocusHandle>,
@@ -606,7 +604,6 @@ impl ChatView {
             drawer: None,
             send_with_enter: true,
             action_focus: cx.focus_handle(),
-            context_size: None,
             chips: cx.new(ComposerChips::new),
             focus_handle: cx.focus_handle(),
             message_focus: Vec::new(),
@@ -858,12 +855,6 @@ impl ChatView {
     /// replaced.
     pub(crate) fn forget_tokenizer_failure(&mut self) {
         self.tokenizer = TokenizerState::default();
-    }
-
-    /// The context size the server reported, which the count under the composer is set against.
-    pub(crate) fn set_context_size(&mut self, context_size: Option<usize>, cx: &mut Context<Self>) {
-        self.context_size = context_size;
-        cx.notify();
     }
 
     /// Shows the open session, or none. Showing a different session than before ends a

@@ -1,20 +1,22 @@
 //! The chat pane: the open session's messages, the reply as it streams in, and the composer with
-//! the session's chips in its footer and the input token estimate under it.
+//! the session's chips in its footer and the next prompt's token count under it.
 //!
 //! The view owns what it shows and talks to the application crate's chat operations itself. It
 //! reports [`ChatViewEvent::Settled`] when a generation has ended so the owner can reload the
 //! stored session and hand it back through [`ChatView::show`].
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use adamantine_app::branches::{self, Direction, EditOutcome};
-use adamantine_app::chat::{self, ChatContext, ChatError, ChatEvent, Generation, StopHandle};
+use adamantine_app::chat::{
+    self, ChatContext, ChatError, ChatEvent, Generation, NextPrompt, StopHandle, TokenizerState,
+};
 use adamantine_app::display::{DisplaySettings, ShownMessage};
 use adamantine_app::message_header::{MessageAuthors, PortraitOf, sent_label};
 use adamantine_app::prompt::RoleNames;
-use adamantine_app::token_estimate::TokenEstimator;
 use adamantine_core::commands::{self, CommandInfo, Input};
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
 use gpui::{
@@ -26,6 +28,7 @@ use gpui::{
 use gpui_component::input::{Enter, Escape, InputEvent, Position, TextareaState};
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use tokio::sync::oneshot;
 
 use self::command_drawer::CommandDrawer;
 pub use self::command_drawer::{
@@ -40,7 +43,7 @@ use crate::markdown::holds_table;
 use crate::panes::CHAT_SELECTOR;
 use crate::row_menu::RowMenu;
 use crate::theme;
-use crate::tokio_bridge;
+use crate::tokio_bridge::{self, TokioBridgeError};
 
 mod command_drawer;
 mod composer;
@@ -176,9 +179,9 @@ pub fn branch_indicator_selector(index: usize) -> String {
 const DRAWER_TRIGGER: &str = "/";
 /// A message that starts with this is sent with one slash rather than read as a command.
 const ESCAPED_SLASH: &str = "//";
-/// Typing pauses this long before the token estimate is requested, so a burst of keystrokes costs
-/// one tokenize request.
-const ESTIMATE_DEBOUNCE: Duration = Duration::from_millis(300);
+/// Changes pause this long before the next prompt is counted, so a burst of keystrokes costs one
+/// count.
+const COUNT_DEBOUNCE: Duration = Duration::from_millis(300);
 /// How often the line over the composer counts another second of a reply.
 const STATUS_TICK: Duration = Duration::from_secs(1);
 /// What is docked under the messages is this far in from the pane's sides and its bottom.
@@ -358,6 +361,15 @@ fn thought_label(seconds: Option<u32>) -> String {
     }
 }
 
+/// The message that submitting `composed` would send, empty when it would send none because it
+/// is a command.
+fn message_text(composed: &str) -> &str {
+    match commands::parse_input(composed) {
+        Input::Message(body) => body,
+        Input::Command { .. } | Input::Unknown { .. } => "",
+    }
+}
+
 /// What the user is told when a request did not produce a reply.
 fn describe_failure(url: &str, status: Option<u16>, detail: &str) -> String {
     match (status, detail.trim()) {
@@ -521,9 +533,11 @@ pub struct ChatView {
     message_focus: Vec<FocusHandle>,
     scroll: ScrollHandle,
     follow: AutoFollow,
-    estimator: Option<TokenEstimator>,
-    token_estimate: Option<usize>,
-    estimate_task: Option<Task<()>>,
+    /// Whether the connection's tokenizer has failed to count since it was reported.
+    tokenizer: TokenizerState,
+    prompt_tokens: Option<usize>,
+    /// The count under way. Replacing it drops what it would still have shown.
+    count_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -598,9 +612,9 @@ impl ChatView {
             message_focus: Vec::new(),
             scroll: ScrollHandle::new(),
             follow: AutoFollow::new(),
-            estimator: None,
-            token_estimate: None,
-            estimate_task: None,
+            tokenizer: TokenizerState::default(),
+            prompt_tokens: None,
+            count_task: None,
             _subscriptions: vec![subscription],
         }
     }
@@ -677,8 +691,9 @@ impl ChatView {
         self.editing.is_some()
     }
 
-    pub fn token_estimate(&self) -> Option<usize> {
-        self.token_estimate
+    /// The tokens of the prompt that sending what is composed would build, once counted.
+    pub fn prompt_tokens(&self) -> Option<usize> {
+        self.prompt_tokens
     }
 
     /// What the last slash command told the user, as shown under the messages.
@@ -826,7 +841,7 @@ impl ChatView {
     pub fn connect(&mut self, context: Option<ChatContext>, cx: &mut Context<Self>) {
         self.context = context;
         self.unavailable = None;
-        self.estimator = None;
+        self.recount_prompt(cx);
         cx.notify();
     }
 
@@ -835,8 +850,14 @@ impl ChatView {
     pub fn disconnect(&mut self, reason: String, cx: &mut Context<Self>) {
         self.context = None;
         self.unavailable = Some(reason.into());
-        self.estimator = None;
+        self.recount_prompt(cx);
         cx.notify();
+    }
+
+    /// Lets the next count ask the tokenizer again, for when the connection's counter is
+    /// replaced.
+    pub(crate) fn forget_tokenizer_failure(&mut self) {
+        self.tokenizer = TokenizerState::default();
     }
 
     /// The context size the server reported, which the count under the composer is set against.
@@ -866,6 +887,7 @@ impl ChatView {
             self.hovered_row = None;
             self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
             self.follow.resume();
+            self.prompt_tokens = None;
         }
         self.shown = shown;
         let editing_is_shown = self.editing.as_ref().is_none_or(|editing| {
@@ -876,6 +898,7 @@ impl ChatView {
         if !editing_is_shown {
             self.editing = None;
         }
+        self.recount_prompt(cx);
         cx.notify();
     }
 
@@ -924,10 +947,9 @@ impl ChatView {
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
         self.composer_was_empty = true;
-        self.estimate_task = None;
-        self.token_estimate = None;
         self.suggestions = None;
         self.note = None;
+        self.recount_prompt(cx);
         cx.notify();
     }
 
@@ -1433,42 +1455,83 @@ impl ChatView {
         self.suggestions = Suggestions::for_text(&text);
         // Whether Send is enabled follows the text.
         cx.notify();
-        if text.trim().is_empty() {
-            self.estimate_task = None;
-            self.token_estimate = None;
+        self.recount_prompt(cx);
+    }
+
+    /// Counts the prompt that sending what is composed would build, once changes have paused for
+    /// [`COUNT_DEBOUNCE`]. The count shown stays until the new one is known.
+    ///
+    /// Each count reads the session again, so it cannot drift from what sending reads. It is not
+    /// told of Library edits to the session's card, persona or world books, which it picks up at
+    /// the next change of the draft, the session or the connection.
+    fn recount_prompt(&mut self, cx: &mut Context<Self>) {
+        if self.context.is_none() || self.shown.is_none() {
+            self.count_task = None;
+            self.prompt_tokens = None;
             return;
         }
-        let Some(context) = self.context.clone() else {
-            return;
-        };
-        let known = self.estimator.clone();
-        self.estimate_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(ESTIMATE_DEBOUNCE).await;
-            let counted = this.update(cx, |_, cx| {
-                tokio_bridge::spawn(cx, async move {
-                    let estimator = match known {
-                        Some(estimator) => estimator,
-                        None => TokenEstimator::new(context.client).await,
-                    };
-                    let tokens = estimator.estimate(&text).await;
-                    (estimator, tokens)
-                })
-            });
-            let Ok(counted) = counted else {
+        self.count_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COUNT_DEBOUNCE).await;
+            let Ok(Some(read)) = this.update(cx, |view, cx| view.read_next_prompt(cx)) else {
                 return;
             };
-            match counted.await {
-                Ok((estimator, tokens)) => {
+            let prompt = match read.await {
+                Ok(Ok(prompt)) => prompt,
+                Ok(Err(error)) => {
+                    tracing::warn!(error = %error, "chat_view.prompt_read");
                     this.update(cx, |view, cx| {
-                        view.estimator = Some(estimator);
-                        view.token_estimate = Some(tokens);
+                        view.prompt_tokens = None;
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+                Err(error) => {
+                    tracing::error!(error = %error, "chat_view.prompt_read");
+                    return;
+                }
+            };
+            // The sender is dropped with this task, which cancels a count a later change has
+            // replaced, along with any request it is waiting for.
+            let (_replaced_with_this_task, replaced) = oneshot::channel::<()>();
+            let Ok(counting) = this.update(cx, |view, cx| {
+                let tokenizer = view.tokenizer;
+                tokio_bridge::spawn(cx, async move {
+                    tokio::select! {
+                        _ = replaced => None,
+                        counted = prompt.token_count(tokenizer) => Some(counted),
+                    }
+                })
+            }) else {
+                return;
+            };
+            match counting.await {
+                Ok(Some(counted)) => {
+                    this.update(cx, |view, cx| {
+                        view.tokenizer = counted.tokenizer;
+                        view.prompt_tokens = Some(counted.count);
                         cx.notify();
                     })
                     .ok();
                 }
-                Err(error) => tracing::error!(error = %error, "chat_view.token_estimate"),
+                Ok(None) => {}
+                Err(error) => tracing::error!(error = %error, "chat_view.prompt_count"),
             }
         }));
+    }
+
+    /// Reads, off the foreground, what the next prompt would be built from.
+    fn read_next_prompt(
+        &self,
+        cx: &App,
+    ) -> Option<impl Future<Output = Result<Result<NextPrompt, ChatError>, TokioBridgeError>> + use<>>
+    {
+        let context = self.context.clone()?;
+        let session_id = self.shown.as_ref()?.id.clone();
+        let draft = message_text(&self.composer.read(cx).value()).to_owned();
+        Some(tokio_bridge::spawn_blocking(cx, move || {
+            chat::next_prompt(&context, &session_id, &draft)
+        }))
     }
 
     /// Moves the selected suggestion; keeps the key for the composer when none are shown.
@@ -1761,6 +1824,20 @@ impl Render for ChatView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_would_be_sent_as_a_message_is_counted_as_a_draft() {
+        for (composed, sent) in [
+            ("hello", "hello"),
+            ("  /not a command", "  /not a command"),
+            ("//escaped", "/escaped"),
+            ("/new", ""),
+            ("/no-such-command and more", ""),
+            ("", ""),
+        ] {
+            assert_eq!(message_text(composed), sent, "{composed:?}");
+        }
+    }
 
     #[test]
     fn a_new_list_follows() {

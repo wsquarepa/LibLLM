@@ -313,44 +313,37 @@ fn start_mock_backend(runtime: &Runtime) -> MockServer {
 async fn root_view_reflects_mocked_backend(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
-    let client = ApiClient::new(&format!("{}/v1", server.uri()), false, Auth::None);
     cx.executor().allow_parking();
-
     let _data_dir = isolated_data_dir();
-    let (_window, view) = open_app(cx, Config::default());
-    assert_eq!(
-        view.read_with(cx, |view, _| view.backend().clone()),
-        BackendState::default()
-    );
 
-    let probe = view.update(cx, |view, cx| view.probe_backend(client, cx));
-    probe.await;
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
 
-    let backend = view.read_with(cx, |view, _| view.backend().clone());
-    assert_eq!(backend.model, ModelStatus::Ready(MOCK_MODEL.to_owned()));
-    assert_eq!(backend.context_size, Some(MOCK_CONTEXT_SIZE));
+    wait_until(&mut visual, |visual| {
+        backend(&view, visual)
+            == BackendState {
+                model: ModelStatus::Ready(MOCK_MODEL.to_owned()),
+                context_size: Some(MOCK_CONTEXT_SIZE),
+            }
+    });
 }
 
 #[gpui::test]
 async fn root_view_reports_unreachable_backend(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = runtime.block_on(MockServer::start());
-    let client = ApiClient::new(&format!("{}/v1", server.uri()), false, Auth::None);
     cx.executor().allow_parking();
-
     let _data_dir = isolated_data_dir();
-    let (_window, view) = open_app(cx, Config::default());
 
-    view.update(cx, |view, cx| view.probe_backend(client, cx))
-        .await;
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
 
-    let backend = view.read_with(cx, |view, _| view.backend().clone());
-    assert!(
-        matches!(backend.model, ModelStatus::Failed(_)),
-        "unexpected model status: {:?}",
-        backend.model
-    );
-    assert_eq!(backend.context_size, None);
+    wait_until(&mut visual, |visual| {
+        matches!(backend(&view, visual).model, ModelStatus::Failed(_))
+    });
+    assert_eq!(backend(&view, &visual).context_size, None);
+}
+
+fn backend(view: &Entity<AppView>, visual: &VisualTestContext) -> BackendState {
+    view.read_with(visual, |view, _| view.backend().clone())
 }
 
 #[gpui::test]
@@ -2493,19 +2486,37 @@ impl ScriptedStream {
         }
     }
 
+    /// The connection that asks for a completion. Anything else, such as the app's probes, is
+    /// told there is no such endpoint.
+    async fn accept_completion(listener: &TcpListener) -> tokio::net::TcpStream {
+        loop {
+            let (mut socket, _) = listener.accept().await.expect("client connects");
+            let mut buffer = [0u8; 4096];
+            let mut request = Vec::new();
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = socket.read(&mut buffer).await.expect("request is read");
+                assert!(read > 0, "a request ended before its head did");
+                request.extend_from_slice(&buffer[..read]);
+            }
+            if request.starts_with(b"POST /v1/completions ") {
+                return socket;
+            }
+            socket
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .await
+                .expect("the refusal is written");
+        }
+    }
+
     async fn serve(
         listener: TcpListener,
         phases: Vec<Vec<String>>,
         next_phase: Arc<Notify>,
         client_left: Arc<AtomicBool>,
     ) {
-        let (mut socket, _) = listener.accept().await.expect("client connects");
-        let mut buffer = [0u8; 4096];
-        let mut request = Vec::new();
-        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-            let read = socket.read(&mut buffer).await.expect("request is read");
-            request.extend_from_slice(&buffer[..read]);
-        }
+        let mut socket = Self::accept_completion(&listener).await;
         let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
         socket
             .write_all(head.as_bytes())
@@ -5359,49 +5370,283 @@ async fn the_list_follows_new_text_only_while_it_is_at_the_bottom(cx: &mut TestA
     wait_for_idle_chat(&view, &mut visual);
 }
 
+/// The word the mock tokenizer counts, so that a count says which words a prompt held, however
+/// the instruct preset wraps them.
+const COUNTED_WORD: &str = "zebra";
+const PROBED_CONTEXT_SIZE: usize = 8192;
+const COUNT_PAUSE: Duration = Duration::from_millis(500);
+
+/// A server that reports a model, a context of `context_size` tokens, and a tokenizer that finds
+/// one token for each [`COUNTED_WORD`] plus `base_tokens`.
+fn probed_server(runtime: &Runtime, context_size: usize, base_tokens: usize) -> MockServer {
+    let server = runtime.block_on(MockServer::start());
+    mock_models(runtime, &server, models_response());
+    mock_props_and_tokenizer(runtime, &server, context_size, base_tokens);
+    server
+}
+
+fn mock_props_and_tokenizer(
+    runtime: &Runtime,
+    server: &MockServer,
+    context_size: usize,
+    base_tokens: usize,
+) {
+    runtime.block_on(async {
+        Mock::given(method("GET"))
+            .and(path("/props"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "default_generation_settings": { "n_ctx": context_size }
+            })))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(move |request: &wiremock::Request| counted_words(request, base_tokens))
+            .mount(server)
+            .await;
+    });
+}
+
+fn counted_words(request: &wiremock::Request, base_tokens: usize) -> ResponseTemplate {
+    let body: serde_json::Value = request.body_json().expect("tokenize request is JSON");
+    let words = body["content"]
+        .as_str()
+        .expect("tokenize request has content")
+        .matches(COUNTED_WORD)
+        .count();
+    ResponseTemplate::new(200).set_body_json(json!({ "tokens": vec![0; base_tokens + words] }))
+}
+
+fn requests_to(runtime: &Runtime, server: &MockServer, request_path: &str) -> usize {
+    runtime
+        .block_on(server.received_requests())
+        .expect("requests are recorded")
+        .iter()
+        .filter(|request| request.url.path() == request_path)
+        .count()
+}
+
+/// Lets the pause before a count pass until the context strip reads as `expected` accepts.
+fn wait_for_strip(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    expected: impl Fn(&str) -> bool,
+) {
+    let mut last = String::new();
+    for _ in 0..STRIP_WAIT_STEPS {
+        visual.executor().advance_clock(COUNT_PAUSE);
+        visual.run_until_parked();
+        last = context_strip(view, visual);
+        if expected(&last) {
+            return;
+        }
+        std::thread::sleep(WAIT_STEP);
+    }
+    panic!("the context strip still reads {last:?}");
+}
+
+const STRIP_WAIT_STEPS: u32 = 400;
+
+fn wait_for_strip_reading(view: &Entity<AppView>, visual: &mut VisualTestContext, expected: &str) {
+    wait_for_strip(view, visual, |strip| strip == expected);
+}
+
+/// The count a context strip shows, without the context size or the unit.
+fn strip_count(strip: &str) -> usize {
+    strip
+        .split(' ')
+        .next()
+        .expect("the strip starts with the count")
+        .replace(',', "")
+        .parse()
+        .expect("the count is a number")
+}
+
 #[gpui::test]
-async fn the_token_estimate_follows_what_is_typed(cx: &mut TestAppContext) {
+async fn a_server_probed_at_startup_gives_the_strip_its_context_size_and_tokenizer(
+    cx: &mut TestAppContext,
+) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = start_mock_backend(&runtime);
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, 1280);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+
+    let (view, mut visual, _) = open_chat(
+        cx,
+        &mock_backend_url(&server),
+        &[
+            (Role::User, "one zebra"),
+            (Role::Assistant, "zebra and zebra"),
+        ],
+    );
+
+    wait_for_strip_reading(&view, &mut visual, "1,283 / 8,192 tokens");
+    assert!(rendered(&mut visual, TOKEN_ESTIMATE_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn the_strip_recounts_the_whole_prompt_as_the_draft_changes(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, 0);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(
+        cx,
+        &mock_backend_url(&server),
+        &[(Role::User, "one zebra"), (Role::Assistant, "noted")],
+    );
+    wait_for_strip_reading(&view, &mut visual, "1 / 8,192 tokens");
+
+    type_message(&mut visual, "two zebra zebra");
+    wait_for_strip_reading(&view, &mut visual, "3 / 8,192 tokens");
+
+    visual.simulate_input(" zebra");
+    wait_for_strip_reading(&view, &mut visual, "4 / 8,192 tokens");
+
+    visual.simulate_keystrokes("ctrl-a backspace");
+    wait_for_strip_reading(&view, &mut visual, "1 / 8,192 tokens");
+}
+
+#[gpui::test]
+async fn a_session_with_history_is_counted_before_typing_and_again_when_another_opens(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let long_message = "a long story ".repeat(200);
+    let (view, mut visual, id) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, long_message.as_str())],
+    );
+    assert_eq!(composer_text(&view, &visual), "");
+
+    // The character estimate puts the 2600 characters of history above 700 tokens.
+    wait_for_strip(&view, &mut visual, |strip| {
+        strip != "0 tokens" && !strip.contains('/')
+    });
+    let with_history = strip_count(&context_strip(&view, &visual));
+    assert!(with_history > 700, "{with_history}");
+
+    submit(&mut visual, "/clear");
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| {
+            view.open_session_id().is_some_and(|open| open != id)
+        })
+    });
+    // The new chat holds no history, only what every prompt starts with.
+    wait_for_strip(&view, &mut visual, |strip| {
+        (1..700).contains(&strip_count(strip))
+    });
+}
+
+#[gpui::test]
+async fn changing_the_server_url_in_settings_probes_the_new_server(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let first = probed_server(&runtime, PROBED_CONTEXT_SIZE, 11);
+    let second = probed_server(&runtime, MOCK_CONTEXT_SIZE, 22);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&first), &[]);
+    wait_for_strip_reading(&view, &mut visual, "11 / 8,192 tokens");
+
+    open_settings_at(&mut visual, Section::Connection);
+    type_into(
+        &mut visual,
+        Field::ApiUrl.selector(),
+        &mock_backend_url(&second),
+    );
+    keys(&mut visual, "escape");
+
+    wait_for_strip_reading(&view, &mut visual, "22 / 4,096 tokens");
+}
+
+#[gpui::test]
+async fn a_probe_of_a_replaced_server_is_ignored(cx: &mut TestAppContext) {
+    const SLOW_ANSWER: Duration = Duration::from_millis(1500);
+    let runtime = Runtime::new().expect("test runtime starts");
+    let slow = runtime.block_on(MockServer::start());
+    mock_models(&runtime, &slow, models_response().set_delay(SLOW_ANSWER));
+    mock_props_and_tokenizer(&runtime, &slow, PROBED_CONTEXT_SIZE, 11);
+    let fast = probed_server(&runtime, MOCK_CONTEXT_SIZE, 22);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&slow), &[]);
+    open_settings_at(&mut visual, Section::Connection);
+    type_into(
+        &mut visual,
+        Field::ApiUrl.selector(),
+        &mock_backend_url(&fast),
+    );
+    keys(&mut visual, "escape");
+    wait_for_strip_reading(&view, &mut visual, "22 / 4,096 tokens");
+
+    // The slow server's probe goes on to its last request; nothing it reports may land.
+    wait_until(&mut visual, |_| requests_to(&runtime, &slow, "/props") > 0);
+    for _ in 0..20 {
+        visual.executor().advance_clock(COUNT_PAUSE);
+        visual.run_until_parked();
+        std::thread::sleep(WAIT_STEP);
+    }
+    assert_eq!(context_strip(&view, &visual), "22 / 4,096 tokens");
+    assert_eq!(
+        backend(&view, &visual).context_size,
+        Some(MOCK_CONTEXT_SIZE)
+    );
+}
+
+#[gpui::test]
+async fn a_setting_that_leaves_the_connection_alone_does_not_probe_again(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, 11);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
+    wait_for_strip_reading(&view, &mut visual, "11 / 8,192 tokens");
+
+    open_settings(&mut visual);
+    click(&mut visual, SEND_WITH_ENTER_SELECTOR);
+    keys(&mut visual, "escape");
+
+    wait_for_strip_reading(&view, &mut visual, "11 / 8,192 tokens");
+    assert_eq!(requests_to(&runtime, &server, "/v1/models"), 1);
+}
+
+#[gpui::test]
+async fn a_tokenizer_that_stops_answering_leaves_an_estimate_and_is_not_asked_again(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    mock_models(&runtime, &server, models_response());
+    let answering = Arc::new(AtomicBool::new(true));
+    let still_answering = answering.clone();
     runtime.block_on(
         Mock::given(method("POST"))
             .and(path("/tokenize"))
-            .respond_with(|request: &wiremock::Request| {
-                let body: serde_json::Value =
-                    request.body_json().expect("tokenize request is JSON");
-                let words = body["content"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .split_whitespace()
-                    .count();
-                ResponseTemplate::new(200).set_body_json(json!({ "tokens": vec![0; words] }))
+            .respond_with(move |request: &wiremock::Request| {
+                if still_answering.load(Ordering::SeqCst) {
+                    counted_words(request, 5000)
+                } else {
+                    ResponseTemplate::new(500)
+                }
             })
             .mount(&server),
     );
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
-    let estimate = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        chat_value(view, visual, |chat, _| chat.token_estimate())
-    };
-    assert_eq!(estimate(&view, &visual), None);
+    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
+    wait_for_strip_reading(&view, &mut visual, "5,000 tokens");
 
-    type_message(&mut visual, "one two three");
-    visual.executor().advance_clock(Duration::from_millis(500));
-    wait_until(&mut visual, |visual| estimate(&view, visual) == Some(3));
+    answering.store(false, Ordering::SeqCst);
+    type_message(&mut visual, "hello");
+    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) < 5000);
+    let asked = requests_to(&runtime, &server, "/tokenize");
+    let estimated = strip_count(&context_strip(&view, &visual));
 
-    visual.simulate_input(" four five");
-    visual.executor().advance_clock(Duration::from_millis(500));
-    wait_until(&mut visual, |visual| estimate(&view, visual) == Some(5));
-    assert!(rendered(&mut visual, TOKEN_ESTIMATE_SELECTOR).is_some());
+    visual.simulate_input(&" and more".repeat(40));
+    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) > estimated);
 
-    visual.simulate_keystrokes("ctrl-a backspace");
-    visual.run_until_parked();
-    assert_eq!(
-        estimate(&view, &visual),
-        None,
-        "an empty composer has no estimate"
-    );
+    assert_eq!(requests_to(&runtime, &server, "/tokenize"), asked);
 }
 
 const ADA_CARD: &str = r#"{
@@ -8671,6 +8916,27 @@ async fn a_wrong_current_passkey_or_mismatched_confirmation_is_refused_in_the_di
         adamantine_app::data_dir::unlock(&adamantine_config::data_dir(), passkey(PASSKEY)).is_ok(),
         "the old passkey still unlocks"
     );
+}
+
+#[gpui::test]
+async fn the_prompt_is_counted_again_after_a_refused_passkey_change(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    new_blank_chat(&mut visual);
+    wait_for_strip(&view, &mut visual, |strip| strip != "0 tokens");
+    fill_passkey_dialog(
+        &view,
+        &mut visual,
+        "not the passkey",
+        NEW_PASSKEY,
+        NEW_PASSKEY,
+    );
+
+    submit_passkey_dialog(&view, &mut visual);
+    click(&mut visual, CANCEL_PASSKEY_SELECTOR);
+
+    wait_for_strip(&view, &mut visual, |strip| strip != "0 tokens");
 }
 
 #[gpui::test]
@@ -14214,53 +14480,6 @@ async fn the_send_hint_reads_the_saved_setting_at_launch(cx: &mut TestAppContext
     let (view, visual, _) = open_chat_sending_with_shift_enter(cx, &server);
 
     assert_eq!(send_hint(&view, &visual), MODIFIER_ENTER_SENDS_HINT);
-}
-
-#[gpui::test]
-async fn the_context_strip_is_always_shown_and_names_the_reported_context_size(
-    cx: &mut TestAppContext,
-) {
-    const REPORTED_CONTEXT_SIZE: usize = 8192;
-    let runtime = Runtime::new().expect("test runtime starts");
-    let server = runtime.block_on(MockServer::start());
-    runtime.block_on(async {
-        Mock::given(method("GET"))
-            .and(path("/v1/models"))
-            .respond_with(models_response())
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/props"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "default_generation_settings": { "n_ctx": REPORTED_CONTEXT_SIZE }
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/tokenize"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "tokens": vec![0; 1284]
-            })))
-            .mount(&server)
-            .await;
-    });
-    cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
-    assert_eq!(context_strip(&view, &visual), "0 tokens");
-    assert!(rendered(&mut visual, TOKEN_ESTIMATE_SELECTOR).is_some());
-
-    let client = ApiClient::new(&mock_backend_url(&server), false, Auth::None);
-    view.update(&mut visual, |view, cx| view.probe_backend(client, cx))
-        .await;
-    visual.run_until_parked();
-    assert_eq!(context_strip(&view, &visual), "0 / 8,192 tokens");
-
-    type_message(&mut visual, "a long story");
-    visual.executor().advance_clock(Duration::from_millis(500));
-    wait_until(&mut visual, |visual| {
-        context_strip(&view, visual) == "1,284 / 8,192 tokens"
-    });
 }
 
 const COMPOSER_HINTS: &str = "   / commands  \u{b7}  @ mention";

@@ -124,6 +124,8 @@ impl AppView {
             });
             return;
         };
+        // Takes the chat's connection away while the database is gone.
+        self.connect_chat(cx);
         let store = credential_store(cx).filter(|_| self.remember_device);
         let work = tokio_bridge::spawn_blocking(cx, move || {
             let outcome = passkey_change::verify_current_passkey(&path, &keys, current_passkey)
@@ -194,6 +196,7 @@ impl AppView {
             }
             Err(error) => {
                 self.session.keys = Some(old_keys);
+                self.connect_chat(cx);
                 tracing::warn!(error = %error, "app_view.passkey_change");
                 self.fail_passkey_dialog(error.to_string(), window, cx);
             }

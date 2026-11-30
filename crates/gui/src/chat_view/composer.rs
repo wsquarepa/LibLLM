@@ -109,10 +109,10 @@ fn writing_label(name: &str, seconds: u64) -> String {
 }
 
 impl ChatView {
-    /// The token count under the composer, as the context strip shows it. A draft not yet
-    /// counted, the empty one included, reads as none.
+    /// The token count under the composer, as the context strip shows it. A prompt not yet
+    /// counted, and the chat with no session or connection, reads as none.
     pub fn context_strip(&self) -> String {
-        context_strip_label(self.token_estimate.unwrap_or(0), self.context_size)
+        context_strip_label(self.prompt_tokens.unwrap_or(0), self.context_size)
     }
 
     /// The hint under the composer that says which keys send.

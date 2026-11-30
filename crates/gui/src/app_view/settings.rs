@@ -62,7 +62,9 @@ impl AppView {
         match adamantine_config::load() {
             Ok(file) => {
                 let effective = settings::effective_settings(&file, &self.environment, &self.flags);
-                self.client = Some(effective.connection().build_client());
+                let client = effective.connection().build_client();
+                self.client = Some(client.clone());
+                self.probe_new_connection(effective.connection(), client, cx);
                 self.effective = Some(effective);
                 self.adopt_chat_settings(file, cx);
                 self.connect_chat(cx);

@@ -22,6 +22,7 @@ use std::sync::Arc;
 use adamantine_app::branches::{self, Direction};
 use adamantine_app::characters::{self, CharacterEntry, PersonaEntry};
 use adamantine_app::chat::{ChatContext, ServerReports};
+use adamantine_app::config::EffectiveConnectionConfig;
 use adamantine_app::data_dir::{Database, OpenedDataDir, RejectedPresetFile};
 use adamantine_app::display::{DisplaySettings, shown_branch};
 use adamantine_app::message_header::MessageAuthors;
@@ -268,6 +269,11 @@ pub struct AppView {
     client: Option<ApiClient>,
     /// The counter the server's tokenizer probe chose, once it has answered.
     token_counter: Option<TokenCounter>,
+    /// The connection the latest probe asked about.
+    probed_connection: Option<EffectiveConnectionConfig>,
+    /// Applies what the latest probe reports. Replacing it closes the replaced probe's
+    /// channels, so nothing a former server reports is applied.
+    probe: Option<Task<()>>,
     settings_modal: Option<Entity<SettingsModal>>,
     passkey_dialog: Option<Entity<PasskeyDialog>>,
     remembered_device_problem: Option<String>,
@@ -394,6 +400,8 @@ impl AppView {
             effective: None,
             client: None,
             token_counter: None,
+            probed_connection: None,
+            probe: None,
             settings_modal: None,
             passkey_dialog: None,
             remembered_device_problem: None,
@@ -460,10 +468,13 @@ impl AppView {
     }
 
     /// Gives the chat pane its current connection settings. The chat resolves sampling when the
-    /// request starts, and takes its prompt presets from the library read here.
+    /// request starts, and takes its prompt presets from the library read here. Without an open
+    /// database, as while a passkey change re-keys it and nothing else may use it, the chat has
+    /// no connection.
     fn connect_chat(&mut self, cx: &mut Context<Self>) {
+        let open_directory = self.session.database.as_ref();
         let context = match (
-            self.session.directory.as_ref(),
+            open_directory.and(self.session.directory.as_ref()),
             self.client.clone(),
             self.session.presets.as_ref(),
         ) {
@@ -1024,12 +1035,36 @@ impl AppView {
         self.settings.flush();
     }
 
-    /// Runs the application crate's startup probes against `client` on the tokio runtime and
-    /// folds each event into [`BackendState`] as it arrives. The task completes once the probes
-    /// have emitted everything and closed their channel.
-    pub fn probe_backend(&mut self, client: ApiClient, cx: &mut Context<Self>) -> Task<()> {
+    /// Probes the backend of `connection` through `client`, unless the latest probe already
+    /// asked about this connection. What an earlier probe learned is forgotten.
+    fn probe_new_connection(
+        &mut self,
+        connection: &EffectiveConnectionConfig,
+        client: ApiClient,
+        cx: &mut Context<Self>,
+    ) {
+        if self.probed_connection.as_ref() == Some(connection) {
+            return;
+        }
+        self.probed_connection = Some(connection.clone());
+        self.backend = BackendState::default();
+        self.set_token_counter(None, cx);
+        self.probe = Some(self.probe_backend(client, cx));
+        cx.notify();
+    }
+
+    fn set_token_counter(&mut self, counter: Option<TokenCounter>, cx: &mut Context<Self>) {
+        self.token_counter = counter;
+        self.chat
+            .update(cx, |chat, _| chat.forget_tokenizer_failure());
+    }
+
+    /// Runs the application crate's startup probes against `client` on the tokio runtime, folds
+    /// each event into the view as it arrives, and then keeps applying the counts the reported
+    /// token counter refreshes in the background. The task ends once that counter is dropped.
+    fn probe_backend(&mut self, client: ApiClient, cx: &mut Context<Self>) -> Task<()> {
         let (events_tx, mut events_rx) = mpsc::channel(PROBE_EVENT_CAPACITY);
-        let (tokenizer_tx, _tokenizer_rx) = mpsc::channel(TOKENIZER_UPDATE_CAPACITY);
+        let (tokenizer_tx, mut tokenizer_rx) = mpsc::channel(TOKENIZER_UPDATE_CAPACITY);
         // The probes call `tokio::spawn`, so they must be started from inside the runtime.
         // No template candidates are passed because the root view does not offer to switch presets.
         let launched = tokio_bridge::spawn(cx, async move {
@@ -1046,8 +1081,18 @@ impl AppView {
                 .ok();
                 return;
             }
-            while let Some(event) = events_rx.recv().await {
-                let applied = this.update(cx, |view, cx| view.apply_startup_event(event, cx));
+            loop {
+                let applied = tokio::select! {
+                    Some(event) = events_rx.recv() => {
+                        this.update(cx, |view, cx| view.apply_startup_event(event, cx))
+                    }
+                    Some(update) = tokenizer_rx.recv() => this.update(cx, |view, _| {
+                        if let Some(counter) = &view.token_counter {
+                            counter.apply_update(update);
+                        }
+                    }),
+                    else => return,
+                };
                 if applied.is_err() {
                     return;
                 }
@@ -1066,7 +1111,7 @@ impl AppView {
                 self.connect_chat(cx);
             }
             StartupEvent::TokenizerReloaded(counter) => {
-                self.token_counter = Some(counter);
+                self.set_token_counter(Some(counter), cx);
                 self.connect_chat(cx);
             }
             StartupEvent::TemplateMatch { .. } => {}

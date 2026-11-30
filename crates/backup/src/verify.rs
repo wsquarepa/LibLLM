@@ -45,8 +45,8 @@ pub fn check_point_file(
 
 /// Replays `chain`, base first as [`BackupIndex::chain_to`] returns it, under `kek` (`None` for
 /// an unencrypted chain) and compares the result with the content hash recorded for its last
-/// point, when one was recorded (see [`BackupEntry::recorded_plaintext_hash`]). Errors with
-/// what is wrong, as one line of a verification report.
+/// point, as [`crate::index::expected_plaintext_hash`] asks. Errors with what is wrong, as one
+/// line of a verification report.
 ///
 /// # Panics
 ///
@@ -60,7 +60,7 @@ pub fn check_point_replay(
     let plaintext = crate::restore::replay_chain(backups_dir, chain, kek)
         .map_err(|e| format!("chain replay failed for id {}: {e}", entry.id))?;
     let actual_hash = crate::hash::hash_bytes(&plaintext);
-    match entry.recorded_plaintext_hash() {
+    match crate::index::expected_plaintext_hash(chain[0], entry) {
         Some(expected) if actual_hash != expected => Err(format!(
             "plaintext hash mismatch after chain replay for id {}: expected {expected}, got {actual_hash}",
             entry.id
@@ -278,6 +278,46 @@ mod tests {
         assert!(
             !result.errors.is_empty(),
             "expected errors for missing file"
+        );
+    }
+}
+
+#[cfg(test)]
+mod hash_tests {
+    use super::check_point_replay;
+    use crate::BackupConfig;
+    use crate::index::{load_index, save_index};
+    use crate::snapshot::create_snapshot;
+
+    #[test]
+    fn a_point_of_a_known_chain_without_its_content_hash_fails_the_replay_check_and_restore() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let conn = rusqlite::Connection::open(tmp.path().join("data.db")).unwrap();
+        conn.execute_batch("CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('x');")
+            .unwrap();
+        drop(conn);
+        create_snapshot(tmp.path(), None, &BackupConfig::default()).unwrap();
+        let backups_dir = tmp.path().join("backups");
+        let index_path = backups_dir.join("index.json");
+        let mut index = load_index(&index_path).unwrap();
+        index.entries[0].plaintext_hash.clear();
+        save_index(&index_path, &index).unwrap();
+
+        let checked = check_point_replay(&backups_dir, &[&index.entries[0]], None);
+        let restored = crate::restore::replay_point(tmp.path(), &index.entries[0].id, None, None);
+
+        assert!(
+            checked
+                .as_ref()
+                .is_err_and(|problem| problem.contains("plaintext hash mismatch")),
+            "{checked:?}"
+        );
+        assert!(
+            matches!(
+                restored,
+                Err(crate::error::BackupError::RestoreHashMismatch { .. })
+            ),
+            "the end-to-end check still guards a chain whose key is known"
         );
     }
 }

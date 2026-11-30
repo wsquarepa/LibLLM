@@ -102,8 +102,9 @@ pub struct ReplayedPoint {
 }
 
 /// Loads the backup chain ending at `target_id`, replays diffs over the base and verifies the
-/// result against the stored plaintext hash, when one was recorded. Writes nothing, so the
-/// caller can inspect the database before [`ReplayedPoint::restore`] puts it in place.
+/// result against the stored plaintext hash (see [`crate::index::expected_plaintext_hash`]).
+/// Writes nothing, so the caller can inspect the database before [`ReplayedPoint::restore`]
+/// puts it in place.
 ///
 /// `keys` supplies the current backup key. Archived chains require `archived_keys`, derived using
 /// their originating salt. Returns an error for unavailable keys or invalid chain content.
@@ -165,7 +166,7 @@ pub fn replay_point(
 
     let target_entry = chain.last().expect("chain is non-empty");
     let actual_hash = crate::hash::hash_bytes(&plaintext);
-    if let Some(expected) = target_entry.recorded_plaintext_hash()
+    if let Some(expected) = crate::index::expected_plaintext_hash(root, target_entry)
         && actual_hash != expected
     {
         return Err(BackupError::RestoreHashMismatch {

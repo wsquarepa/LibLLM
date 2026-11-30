@@ -1545,8 +1545,8 @@ mod tests {
             "the archived passkey still unwraps it"
         );
         assert_eq!(diff.base_id.as_deref(), Some(base.id.as_str()));
-        assert_eq!(base.recorded_plaintext_hash(), None);
-        assert_eq!(diff.recorded_plaintext_hash(), None);
+        assert!(base.plaintext_hash.is_empty() && diff.plaintext_hash.is_empty());
+        assert_eq!(crate::index::expected_plaintext_hash(base, diff), None);
         assert!(
             crate::verify::check_point_file(&backups_dir, base).is_ok()
                 && crate::verify::check_point_file(&backups_dir, diff).is_ok()

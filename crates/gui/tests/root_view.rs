@@ -9896,7 +9896,7 @@ async fn a_message_puts_its_portrait_beside_the_name_time_and_text(cx: &mut Test
 }
 
 #[gpui::test]
-async fn a_users_message_is_the_mirror_image_down_to_its_text(cx: &mut TestAppContext) {
+async fn a_users_message_mirrors_the_row_and_hangs_its_text_at_the_right(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_view, mut visual) = open_framed_chat(cx);
     let chat = bounds_of(&mut visual, CHAT_SELECTOR);
@@ -10003,7 +10003,7 @@ async fn a_table_in_the_users_message_keeps_the_width_of_the_column(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn a_link_in_the_users_right_aligned_message_opens_where_it_is_drawn(
+async fn a_link_in_the_users_message_opens_where_its_block_hangs_at_the_right(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -10016,6 +10016,41 @@ async fn a_link_in_the_users_right_aligned_message_opens_where_it_is_drawn(
 
     visual.simulate_click(
         point(text.right() - px(4.), text.center().y),
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+
+    assert_eq!(
+        visual.opened_url().as_deref(),
+        Some("https://example.com/mine")
+    );
+}
+
+#[gpui::test]
+async fn a_link_on_a_shorter_line_of_the_users_message_opens_at_the_left_of_its_block(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(
+            Role::User,
+            "a first line that is much longer than the second\n[mine](https://example.com/mine)",
+        )],
+    );
+    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+    let [_, name, _] = header_bounds(&mut visual, 0);
+    let text = body_text_bounds(&mut visual, 0);
+    assert_near(text.right() - name.right(), 0., "the block ends the column");
+    assert!(
+        text.size.width < chat.size.width / 2.,
+        "the block takes no more than its longest line: {text:?} {chat:?}"
+    );
+    assert_near(text.size.height, 41., "two lines of 15 px text");
+
+    visual.simulate_click(
+        point(text.left() + px(4.), text.bottom() - text.size.height / 4.),
         Modifiers::none(),
     );
     visual.run_until_parked();

@@ -146,33 +146,27 @@ fn thought_toggle_face(index: usize, label: String, open: bool, cx: &App) -> Div
 /// Where a message's rendered text goes in its column.
 #[derive(Clone, Copy)]
 enum TextPlacement {
-    /// From the left, across the whole column.
+    /// Across the whole column.
     Start,
-    /// Against the right edge, taking only the width of its widest line.
+    /// A block as wide as its longest line, against the right edge. The lines in it stay
+    /// aligned left because GPUI looks up the character under the pointer without the text
+    /// alignment, so links and selection would miss any line that alignment had moved.
     End,
-    /// Aligned right across the whole column. A table has no width of its own to take and would
-    /// be squeezed to its narrowest columns.
-    EndFullWidth,
 }
 
 impl TextPlacement {
     fn of(message: &ChatMessage) -> Self {
-        match (message.role, message.has_table) {
-            (Role::User, false) => Self::End,
-            (Role::User, true) => Self::EndFullWidth,
-            (Role::Assistant | Role::System | Role::Summary, _) => Self::Start,
+        match message.role {
+            // A table has no width of its own to take and would be squeezed to its narrowest
+            // columns, so it keeps the whole column.
+            Role::User if !message.has_table => Self::End,
+            Role::User | Role::Assistant | Role::System | Role::Summary => Self::Start,
         }
     }
 }
 
 /// Sets a message's rendered text, pulled out by the focus outline the markdown reserves around
 /// itself so that the text lines up with the header.
-///
-/// GPUI finds the character under the pointer as though text started at the left. Text placed
-/// at the end therefore takes only the width of its widest line, which keeps links and
-/// selection exact on that line. On a line that is moved right, which is a shorter one or any in
-/// a message with a table, they are off by how far it moved. Only GPUI taking the alignment
-/// into account when it looks up a position removes that.
 fn message_text(placement: TextPlacement, markdown: impl IntoElement) -> Div {
     let text = div()
         .m(-theme::FOCUS_RING_WIDTH)
@@ -180,8 +174,7 @@ fn message_text(placement: TextPlacement, markdown: impl IntoElement) -> Div {
         .child(markdown);
     match placement {
         TextPlacement::Start => text,
-        TextPlacement::End => text.self_end().max_w_full().text_right(),
-        TextPlacement::EndFullWidth => text.text_right(),
+        TextPlacement::End => text.self_end().max_w_full(),
     }
 }
 
@@ -465,5 +458,21 @@ impl ChatView {
             cx,
         );
         self.with_message_keys(row, index, window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A headless click cannot show where a line was drawn, because GPUI looks positions up
+    /// without the alignment, so the alignment itself is what is checked.
+    #[test]
+    fn message_text_is_never_moved_from_where_gpui_looks_for_it() {
+        for placement in [TextPlacement::Start, TextPlacement::End] {
+            let mut text = message_text(placement, div());
+
+            assert_eq!(text.style().text.text_align, None);
+        }
     }
 }

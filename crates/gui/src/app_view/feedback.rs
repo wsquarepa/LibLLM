@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use adamantine_app::data_dir::RejectedPresetFile;
+use adamantine_core::preset::RejectedPresetFile;
 use adamantine_core::text::error_chain;
 use gpui::{
     Anchor, AnyWindowHandle, App, Context, Global, InteractiveElement as _, ParentElement as _,

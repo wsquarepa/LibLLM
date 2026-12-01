@@ -33,7 +33,7 @@ use adamantine_app::backup_points::IndexUnavailable;
 use adamantine_app::branches;
 use adamantine_app::characters::{self, CharacterEntry, PersonaEntry};
 use adamantine_app::chat::{ChatContext, Direction, ServerReports};
-use adamantine_app::data_dir::{Database, OpenedDataDir, RejectedPresetFile};
+use adamantine_app::data_dir::OpenedDataDir;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::display::{DisplaySettings, shown_branch};
 use adamantine_app::message_header::MessageAuthors;
@@ -46,10 +46,12 @@ use adamantine_app::update_check::{NewerRelease, UpdateCheck};
 use adamantine_core::commands::CommandInfo;
 use adamantine_core::config::{CliOverrides, Config};
 use adamantine_core::crypto::KeySet;
+use adamantine_core::preset::RejectedPresetFile;
 use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::tokenizer::TokenCounter;
+use adamantine_storage::db::Database;
 use gpui::{
     AnyElement, AnyWindowHandle, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle,
     Focusable as _, Image, IntoElement, Pixels, Render, Subscription, Task, Window, actions, div,

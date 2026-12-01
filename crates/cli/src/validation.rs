@@ -1,12 +1,10 @@
-//! Data-directory validation (shared with the desktop app, see
-//! [`adamantine_app::data_dir_validation`]) and key resolution.
+//! Passkey and key resolution. Data-directory validation is shared with the desktop app, see
+//! [`adamantine_app::data_dir_validation`].
 
 use std::path::Path;
 
 use adamantine_app::askpass::{self, ARCHIVED_PASSKEY_PROMPT, PASSKEY_PROMPT};
 use adamantine_app::data_dir::{DataDirState, classify, read_salt};
-pub(crate) use adamantine_app::data_dir_validation::validate_before_lock as validate_data_dir_before_lock;
-pub use adamantine_app::data_dir_validation::{is_adamantine_data_dir, validate_data_dir};
 use adamantine_app::passkey_sources::{key_sources, obtain_passkey};
 use adamantine_app::remembered_device::{self, CredentialStore};
 use adamantine_core::crypto;

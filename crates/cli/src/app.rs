@@ -4,7 +4,9 @@ use adamantine_app::askpass;
 use adamantine_app::chat::one_shot::{OneShotError, OneShotRequest, send_one_shot};
 use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
 use adamantine_app::data_dir_migration::{self, MigrationOutcome};
-use adamantine_app::data_dir_validation::DataDirContents;
+use adamantine_app::data_dir_validation::{
+    DataDirContents, validate_before_lock, validate_data_dir,
+};
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::settings::Environment;
@@ -142,7 +144,7 @@ pub async fn run() -> anyhow::Result<()> {
         None
     };
     if origin == DataDirOrigin::Explicit
-        && validation::validate_data_dir(&data_dir, args.no_encrypt)? == DataDirContents::Existing
+        && validate_data_dir(&data_dir, args.no_encrypt)? == DataDirContents::Existing
     {
         validate_directory_encryption(&data_dir, args.no_encrypt, passkey.as_ref())?;
     }
@@ -390,7 +392,7 @@ fn prepare_data_dir(data_dir: &Path, origin: DataDirOrigin) -> Result<()> {
 /// partial state. Explicit directories are checked before the lock can create entries in them.
 fn lock_data_dir(data_dir: &Path, origin: DataDirOrigin, no_encrypt: bool) -> Result<WriterLock> {
     if origin == DataDirOrigin::Explicit {
-        validation::validate_data_dir_before_lock(data_dir, no_encrypt)?;
+        validate_before_lock(data_dir, no_encrypt)?;
     }
     std::fs::create_dir_all(data_dir)
         .with_context(|| format!("failed to create data directory: {}", data_dir.display()))?;

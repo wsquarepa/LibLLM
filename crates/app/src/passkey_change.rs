@@ -51,10 +51,11 @@ use adamantine_backup::rekey::{finalize_rekey, prepare_rekey, rollback_rekey};
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::crypto::{CryptoError, KeySet};
 use adamantine_storage::DbError;
+use adamantine_storage::db::Database;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::data_dir::{self, DataDirError, DataDirState, Database};
+use crate::data_dir::{self, DataDirError, DataDirState};
 use crate::remembered_device::{self, CredentialStore, RememberedDeviceError};
 use adamantine_core::crypto::derive_key_set;
 
@@ -200,6 +201,7 @@ mod tests {
     use super::{CleanupFailure, PasskeyChangeError, change_passkey, verify_current_passkey};
     use crate::data_dir::{self, UnlockError, set_up_passkey, set_up_plaintext};
     use crate::remembered_device::{self, CredentialStore, InMemoryCredentialStore};
+    use adamantine_storage::db::Database;
 
     const OLD: &str = "correct horse battery staple";
     const NEW: &str = "a different passkey entirely";
@@ -216,7 +218,7 @@ mod tests {
         zeroize::Zeroizing::new(text.to_owned())
     }
 
-    fn encrypted_dir() -> (tempfile::TempDir, data_dir::Database, super::KeySet) {
+    fn encrypted_dir() -> (tempfile::TempDir, Database, super::KeySet) {
         let dir = tempfile::tempdir().unwrap();
         let (opened, keys) = set_up_passkey(dir.path(), passkey(OLD)).unwrap();
         (dir, opened.database, keys)

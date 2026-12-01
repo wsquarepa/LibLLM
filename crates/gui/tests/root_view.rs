@@ -16,7 +16,7 @@ use adamantine_app::backup_points::back_up_now;
 use adamantine_app::backup_rebuild::PRE_REBUILD_COPY;
 use adamantine_app::backup_verify::VerifyScope;
 use adamantine_app::data_dir::{
-    DEV_CHANNEL, DataDirState, Database, read_salt, set_up_passkey, set_up_plaintext,
+    DEV_CHANNEL, DataDirState, read_salt, set_up_passkey, set_up_plaintext,
 };
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::display::DisplaySettings;
@@ -144,6 +144,7 @@ use adamantine_gui::startup::{
     init, open_main_window, window_options,
 };
 use adamantine_protocol::client::ApiClient;
+use adamantine_storage::db::Database;
 use gpui::AppContext as _;
 use gpui::{
     Background, Bounds, ClipboardItem, Entity, ExternalPaths, FileDropEvent, Focusable as _,

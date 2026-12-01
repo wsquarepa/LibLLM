@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use adamantine_app::characters::{self, PictureError};
-use adamantine_app::data_dir::Database;
 use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::text::error_chain;
+use adamantine_storage::db::Database;
 use gpui::{Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;

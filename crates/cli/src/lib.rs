@@ -13,5 +13,5 @@ pub mod recover;
 mod sessionless;
 pub mod time;
 pub mod update;
-pub mod validation;
+mod validation;
 pub mod version;

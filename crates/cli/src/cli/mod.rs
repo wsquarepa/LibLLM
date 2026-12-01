@@ -6,6 +6,7 @@ pub mod search;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use adamantine_core::config::CliOverrides;
 use adamantine_core::sampling::SamplingOverrides;
 use anyhow::{Context, anyhow};
 use clap::{Parser, Subcommand};
@@ -189,8 +190,6 @@ pub enum Command {
         command: DbSubcommand,
     },
 }
-
-pub use adamantine_core::config::CliOverrides;
 
 /// Parses a `"slug=value,slug=value"` talkativeness override string into a map.
 ///

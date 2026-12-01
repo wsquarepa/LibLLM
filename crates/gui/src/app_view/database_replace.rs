@@ -72,16 +72,15 @@ impl AppView {
         });
         cx.spawn_in(window, async move |this, cx| {
             let chosen = match chosen.await {
-                Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.into_iter().next())),
-                Ok(Err(error)) => Err(format!("{error:#}")),
-                Err(error) => Err(error_chain(&error)),
+                Ok(chosen) => chosen.map(|paths| paths.and_then(|paths| paths.into_iter().next())),
+                Err(error) => Err(error.into()),
             };
             this.update_in(cx, |view, window, cx| match chosen {
                 Ok(Some(copy)) => view.check_replacement(copy, window, cx),
                 Ok(None) => {}
                 Err(error) => {
-                    tracing::error!(error = %error, "app_view.replace_database_dialog");
-                    let message = format!("The file dialog did not open: {error}");
+                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.replace_database_dialog");
+                    let message = format!("The file dialog did not open: {error:#}");
                     view.report_loan_problem(PROBLEM_TITLE, message, window, cx);
                 }
             })

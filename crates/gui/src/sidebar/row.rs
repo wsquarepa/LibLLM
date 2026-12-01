@@ -3,7 +3,7 @@
 
 use adamantine_app::sessions_store::SessionSummary;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement,
+    AnyElement, ClickEvent, Context, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
     KeyContext, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _,
     px,
@@ -32,12 +32,25 @@ const PORTRAIT_HEIGHT: Pixels = px(48.);
 const TITLE_PREVIEW_GAP: Pixels = px(1.);
 const PREVIEW_AGE_GAP: Pixels = px(6.);
 
-fn preview_line(summary: &SessionSummary, cx: &Context<Sidebar>) -> Div {
+/// The open row stands on `sidebar_accent`, so its text takes the accent's foreground.
+fn row_text_colors(is_open: bool, cx: &Context<Sidebar>) -> (Hsla, Hsla) {
+    let theme = cx.theme();
+    if is_open {
+        (
+            theme.sidebar_accent_foreground,
+            theme.sidebar_accent_foreground,
+        )
+    } else {
+        (theme.foreground, theme.muted_foreground)
+    }
+}
+
+fn preview_line(summary: &SessionSummary, color: Hsla) -> Div {
     h_flex()
         .gap(PREVIEW_AGE_GAP)
         .justify_end()
         .text_size(SECONDARY_SIZE)
-        .text_color(cx.theme().muted_foreground)
+        .text_color(color)
         .children(summary.preview.clone().map(|preview| {
             div()
                 .debug_selector(|| preview_selector(&summary.id))
@@ -143,6 +156,7 @@ impl Sidebar {
         let menu_click_target = id.clone();
         let click_target = id.clone();
         let element_id: ElementId = SharedString::from(format!("session-{id}")).into();
+        let (title_color, preview_color) = row_text_colors(is_open, cx);
 
         let heading = match &rename_input {
             Some(input) => div()
@@ -154,7 +168,7 @@ impl Sidebar {
                 .truncate()
                 .text_base()
                 .font_medium()
-                .text_color(cx.theme().foreground)
+                .text_color(title_color)
                 .child(summary.name.clone())
                 .into_any_element(),
         };
@@ -233,7 +247,7 @@ impl Sidebar {
                     .min_w_0()
                     .gap(TITLE_PREVIEW_GAP)
                     .child(heading)
-                    .child(preview_line(summary, cx)),
+                    .child(preview_line(summary, preview_color)),
             )
             .into_any_element()
     }

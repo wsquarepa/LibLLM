@@ -3,6 +3,7 @@
 use adamantine_app::chat::one_shot::{OneShotError, OneShotRequest, send_one_shot};
 use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
 use adamantine_app::data_dir_migration::{self, MigrationOutcome};
+use adamantine_app::data_dir_validation::DataDirContents;
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::settings::Environment;
@@ -357,10 +358,10 @@ fn prepare_data_dir(
     };
 
     if let Some(ref data_path) = args.data {
-        let is_existing_dir = validation::validate_data_dir(data_path, args.no_encrypt)?;
+        let contents = validation::validate_data_dir(data_path, args.no_encrypt)?;
         adamantine_config::set_data_dir(data_path.clone())?;
 
-        if is_existing_dir {
+        if contents == DataDirContents::Existing {
             let is_encrypted_dir = adamantine_config::salt_path().exists();
             if is_encrypted_dir && args.no_encrypt {
                 anyhow::bail!("Data directory is encrypted; --no-encrypt cannot be used with it.");

@@ -1,12 +1,9 @@
 //! The characters and personas a session can use, and choosing them for a stored session. Every
 //! operation is persisted before it returns.
 
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use adamantine_core::character::{
-    CharacterCard, CharacterError, build_system_prompt, import_card_with_picture, slugify,
-};
+use adamantine_core::character::{CharacterCard, build_system_prompt, slugify};
 use adamantine_core::config::Config;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::ContextPreset;
@@ -14,10 +11,10 @@ use adamantine_core::session::{Message, Role};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{CharacterBinding, Database};
-use image::{ImageFormat, ImageReader};
 
 pub use adamantine_storage::db::LibraryEntry;
 
+use crate::import::{ImportError, ImportItem, ImportKind, read_file};
 pub use crate::pictures::PictureError;
 use crate::pictures::encode_png;
 use crate::presets::PresetLibrary;
@@ -25,24 +22,31 @@ use crate::sessions_store::{SessionStoreError, open_session};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CharacterImportError {
-    #[error("failed to import character card {path}")]
-    Card {
-        path: PathBuf,
-        #[source]
-        source: CharacterError,
-    },
-    #[error("failed to decode picture in character card {path}")]
-    Picture {
-        path: PathBuf,
-        #[source]
-        source: image::ImageError,
-    },
+    #[error(transparent)]
+    File(#[from] ImportError),
     #[error("failed to store character card {path}")]
     Storage {
         path: PathBuf,
         #[source]
         source: DbError,
     },
+}
+
+/// Reads a JSON or PNG file as a character card, with the file's bytes as the picture of a PNG
+/// card. The checks are those of an import whose kind is chosen as Character card.
+///
+/// Errors as [`read_file`] does.
+pub(crate) fn read_character_card(
+    path: &Path,
+) -> Result<(CharacterCard, Option<Vec<u8>>), ImportError> {
+    let item = read_file(path, Some(ImportKind::CharacterCard))?
+        .into_items()
+        .into_iter()
+        .next();
+    let Some(ImportItem::CharacterCard { card, picture }) = item else {
+        unreachable!("a file read as a character card yields one");
+    };
+    Ok((*card, picture))
 }
 
 /// Imports a JSON or PNG character card, returning its slug and parsed card. A PNG
@@ -53,19 +57,7 @@ pub fn import_character(
     db: &Database,
     path: &Path,
 ) -> Result<(String, CharacterCard), CharacterImportError> {
-    let (card, picture) =
-        import_card_with_picture(path).map_err(|source| CharacterImportError::Card {
-            path: path.to_owned(),
-            source,
-        })?;
-    if let Some(png) = &picture {
-        ImageReader::with_format(Cursor::new(png), ImageFormat::Png)
-            .decode()
-            .map_err(|source| CharacterImportError::Picture {
-                path: path.to_owned(),
-                source,
-            })?;
-    }
+    let (card, picture) = read_character_card(path)?;
     let slug = slugify(&card.name);
     db.insert_character_with_picture(&slug, &card, picture.as_deref())
         .map_err(|source| CharacterImportError::Storage {
@@ -338,11 +330,14 @@ pub(crate) fn greeting(card: &CharacterCard) -> Option<Message> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::io::Cursor;
+
     use adamantine_core::character::slugify;
     use adamantine_core::group_chat::CharacterAttachment;
     use adamantine_core::preset::builtin_context_presets;
     use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
     use adamantine_core::session::Session;
+    use image::ImageFormat;
     use tempfile::TempDir;
 
     use super::*;

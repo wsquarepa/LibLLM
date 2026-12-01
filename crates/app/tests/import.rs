@@ -204,6 +204,23 @@ fn a_forced_kind_reports_the_parsers_reason_when_the_file_does_not_parse() {
 }
 
 #[test]
+fn a_forced_kind_reports_malformed_json_as_its_parsers_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken = write(&dir, "broken.json", b"{not json");
+
+    let book = read_file(&broken, Some(ImportKind::WorldBook)).unwrap_err();
+    let card = read_file(&broken, Some(ImportKind::CharacterCard)).unwrap_err();
+    let detected = read_file(&broken, None).unwrap_err();
+
+    assert!(matches!(book, ImportError::WorldBook { .. }), "{book:?}");
+    assert!(matches!(card, ImportError::Card { .. }), "{card:?}");
+    assert!(
+        matches!(detected, ImportError::InvalidJson { .. }),
+        "{detected:?}"
+    );
+}
+
+#[test]
 fn a_forced_kind_still_needs_an_extension_it_reads() {
     let dir = tempfile::tempdir().unwrap();
     let text = write(&dir, "ada.txt", b"Ada");

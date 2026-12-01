@@ -216,7 +216,8 @@ struct FileContent<'a> {
     path: &'a Path,
     extension: &'a str,
     bytes: &'a [u8],
-    /// The top-level object of a `.json` file, which signatures are checked against.
+    /// The top-level object of a `.json` file whose kind is to be detected, which signatures are
+    /// checked against.
     json_object: Option<Map<String, Value>>,
 }
 
@@ -383,16 +384,23 @@ fn kind_list(kinds: &[ImportKind]) -> String {
 ///
 /// The file is opened first, so a missing file or a folder says so whatever its name.
 /// Detection tries the kinds that read the file's extension in the fixed detection order and
-/// takes the first whose signature matches. A forced kind skips the signature check, so the
-/// parser's own reason is reported when the file is not of that kind. The file's length is
+/// takes the first whose signature matches. A forced kind skips the signature check and the
+/// engine's own reading of JSON, so the parser's reason is reported when the file is not of that
+/// kind. The file's length is
 /// checked before it is read against the largest cap among the kinds it may be, and once its
-/// kind is known, against that kind's cap.
+/// kind is known, against that kind's cap. The file's length and kind are recorded in the `bytes`
+/// and `kind` fields of the caller's tracing span, where it declares them.
 ///
 /// Errors when the file is missing or unreadable, its extension is unsupported or not read by
 /// the forced kind, it exceeds the cap, no signature matches, it does not parse, or an item's
 /// name is empty or not one its adapter can store.
 pub fn read_file(path: &Path, forced: Option<ImportKind>) -> Result<ParsedFile, ImportError> {
+    let span = tracing::Span::current();
+    if let Some(kind) = forced {
+        span.record("kind", tracing::field::display(kind));
+    }
     let opened = open_regular_file(path)?;
+    span.record("bytes", opened.length);
     let extension = lowercase_extension(path);
     let candidates = candidate_kinds(path, &extension, forced)?;
     let not_detected = || ImportError::KindNotDetected {
@@ -408,7 +416,7 @@ pub fn read_file(path: &Path, forced: Option<ImportKind>) -> Result<ParsedFile, 
         .max()
         .unwrap_or_default();
     let bytes = read_capped(path, opened, limit)?;
-    let json_object = if extension == "json" {
+    let json_object = if forced.is_none() && extension == "json" {
         json_object(path, &bytes)?
     } else {
         None
@@ -427,6 +435,7 @@ pub fn read_file(path: &Path, forced: Option<ImportKind>) -> Result<ParsedFile, 
             .find(|kind| kind.signature_matches(&file))
             .ok_or_else(not_detected)?,
     };
+    span.record("kind", tracing::field::display(kind));
     let cap = kind.size_cap(&extension);
     let length = bytes.len() as u64;
     if length > cap {
@@ -728,7 +737,9 @@ pub fn import_without_overwrite(
         tracing::Level::INFO,
         "import.file",
         path = path_field.as_str(),
-        forced = forced.is_some()
+        forced = forced.is_some(),
+        kind = tracing::field::Empty,
+        bytes = tracing::field::Empty
         ; { read_file(path, forced) }
     )?;
     Ok(parsed

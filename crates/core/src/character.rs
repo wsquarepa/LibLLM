@@ -1,12 +1,10 @@
 //! Character card types and SillyTavern-compatible import/export.
 
-use std::path::Path;
-
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 
-/// Errors from character card parsing, PNG extraction, and file import.
+/// Errors from character card parsing and PNG extraction.
 #[derive(Debug, thiserror::Error)]
 pub enum CharacterError {
     #[error("failed to parse character card JSON")]
@@ -29,26 +27,6 @@ pub enum CharacterError {
 
     #[error("PNG file does not contain a 'chara' tEXt chunk")]
     NoCharaChunk,
-
-    #[error("unsupported character card format: .{ext} (expected .json or .png)")]
-    UnsupportedFormat { ext: String },
-
-    #[error("character card exceeds {limit_mb} MB limit ({bytes} bytes)")]
-    FileTooLarge { limit_mb: u64, bytes: u64 },
-
-    #[error("failed to read file metadata: {path}")]
-    ReadMetadata {
-        path: std::path::PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("failed to read character card: {path}")]
-    ReadFile {
-        path: std::path::PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
 }
 
 /// A character card following the SillyTavern V2 spec, with optional V1 fallback fields.
@@ -238,70 +216,6 @@ pub fn extract_png_card(png_bytes: &[u8]) -> Result<String, CharacterError> {
     }
 
     Err(CharacterError::NoCharaChunk)
-}
-
-const MAX_JSON_CARD_BYTES: u64 = 10 * 1024 * 1024;
-const MAX_PNG_CARD_BYTES: u64 = 50 * 1024 * 1024;
-
-/// Imports a character card from a `.json` or `.png` file on disk.
-///
-/// Enforces size limits (10 MB for JSON, 50 MB for PNG) and delegates to
-/// `parse_card_json` or `extract_png_card` accordingly.
-pub fn import_card(source: &Path) -> Result<CharacterCard, CharacterError> {
-    import_card_with_picture(source).map(|(card, _)| card)
-}
-
-/// Loads a JSON or PNG card and returns the original file bytes as the picture for a PNG card.
-///
-/// Returns an error for unreadable, oversized or unsupported files, or malformed card metadata.
-pub fn import_card_with_picture(
-    source: &Path,
-) -> Result<(CharacterCard, Option<Vec<u8>>), CharacterError> {
-    let ext = source
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-
-    let file_size = source
-        .metadata()
-        .map_err(|e| CharacterError::ReadMetadata {
-            path: source.to_path_buf(),
-            source: e,
-        })?
-        .len();
-
-    match ext.as_str() {
-        "json" => {
-            if file_size > MAX_JSON_CARD_BYTES {
-                return Err(CharacterError::FileTooLarge {
-                    limit_mb: MAX_JSON_CARD_BYTES / (1024 * 1024),
-                    bytes: file_size,
-                });
-            }
-            let contents =
-                std::fs::read_to_string(source).map_err(|e| CharacterError::ReadFile {
-                    path: source.to_path_buf(),
-                    source: e,
-                })?;
-            Ok((parse_card_json(&contents)?, None))
-        }
-        "png" => {
-            if file_size > MAX_PNG_CARD_BYTES {
-                return Err(CharacterError::FileTooLarge {
-                    limit_mb: MAX_PNG_CARD_BYTES / (1024 * 1024),
-                    bytes: file_size,
-                });
-            }
-            let bytes = std::fs::read(source).map_err(|e| CharacterError::ReadFile {
-                path: source.to_path_buf(),
-                source: e,
-            })?;
-            let json = extract_png_card(&bytes)?;
-            Ok((parse_card_json(&json)?, Some(bytes)))
-        }
-        _ => Err(CharacterError::UnsupportedFormat { ext }),
-    }
 }
 
 /// Assembles a system prompt from a character card's fields, optionally rendered through a context template.

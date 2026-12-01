@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::Path;
 
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
-use adamantine_core::character::{self, CharacterCard, CharacterError};
+use adamantine_core::character::{self, CharacterCard};
 use adamantine_core::config::{CliOverrides, Config};
 use adamantine_core::context::ContextManager;
 use adamantine_core::files::{
@@ -25,7 +25,7 @@ use adamantine_storage::db::{Database, save_session_for_mode};
 use adamantine_storage::error::optional;
 use thiserror::Error;
 
-use crate::characters::{CharacterImportError, import_character};
+use crate::characters::{CharacterImportError, import_character, read_character_card};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
 use crate::prompt::TurnPrompt;
 use crate::sampling_presets;
@@ -64,8 +64,6 @@ pub enum OneShotError {
         #[source]
         source: std::io::Error,
     },
-    #[error(transparent)]
-    Card(#[from] CharacterError),
     #[error(transparent)]
     Import(#[from] CharacterImportError),
     #[error(transparent)]
@@ -280,7 +278,7 @@ fn resolve_character(
         return match db {
             Some(db) => Ok(import_character(db, path)?),
             None => {
-                let card = character::import_card(path)?;
+                let (card, _) = read_character_card(path).map_err(CharacterImportError::from)?;
                 Ok((card.name.clone(), card))
             }
         };

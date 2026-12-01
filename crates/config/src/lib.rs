@@ -255,13 +255,7 @@ fn load_from_paths(path: &Path, legacy_path: Option<&Path>) -> Result<Config, Co
                     let parse_elapsed_ms = parse_start.elapsed().as_secs_f64() * 1000.0;
                     tracing::warn!(phase = "parse", result = "error", path = %path.display(), elapsed_ms = parse_elapsed_ms, error = %e, "config.load");
                     let offset = e.span().map_or(0, |span| span.start);
-                    let (line, column) = contents
-                        .char_indices()
-                        .take_while(|(index, _)| *index < offset)
-                        .fold((1, 1), |(line, column), (_, ch)| match ch {
-                            '\n' => (line + 1, 1),
-                            _ => (line, column + 1),
-                        });
+                    let (line, column) = line_column(&contents, offset);
                     Err(ConfigError::Parse {
                         path: path.to_path_buf(),
                         line,
@@ -285,6 +279,17 @@ fn load_from_paths(path: &Path, legacy_path: Option<&Path>) -> Result<Config, Co
             })
         }
     }
+}
+
+/// Converts a byte offset to a one-based line and character column, clamping at EOF.
+fn line_column(contents: &str, offset: usize) -> (usize, usize) {
+    contents
+        .char_indices()
+        .take_while(|(index, _)| *index < offset)
+        .fold((1, 1), |(line, column), (_, ch)| match ch {
+            '\n' => (line + 1, 1),
+            _ => (line, column + 1),
+        })
 }
 
 /// Serializes and atomically writes the config to `config.toml` in the data directory.
@@ -372,6 +377,15 @@ pub fn replace_string(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_offsets_report_one_based_character_positions() {
+        assert_eq!(line_column("abc", 0), (1, 1));
+        assert_eq!(line_column("abc", 2), (1, 3));
+        assert_eq!(line_column("abc\ndef", 4), (2, 1));
+        assert_eq!(line_column("é界x", 5), (1, 3));
+        assert_eq!(line_column("a\né", 99), (2, 2));
+    }
 
     #[test]
     fn load_missing_file_returns_defaults() {

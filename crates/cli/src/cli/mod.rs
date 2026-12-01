@@ -431,29 +431,25 @@ impl Args {
                 .as_deref()
                 .map(adamantine_core::character::slugify),
             characters: self.character.clone(),
-            chat_mode: if self.character.len() >= 2 {
+            chat_mode: if !self.character.is_empty() {
                 Some(self.chat_mode.into())
             } else {
                 None
             },
             scenario: self.scenario.clone(),
-            talkativeness: self
-                .talkativeness
-                .as_deref()
-                .and_then(|s| parse_talkativeness(s).ok())
-                .unwrap_or_default(),
+            talkativeness: HashMap::new(),
             author_note: self.note.clone(),
             author_note_depth: self.note_depth,
             author_note_at_top: self.note_top.then_some(true),
             no_summarize: false,
             auth_type: self.auth_type.map(Into::into),
             auth_basic_username: self.auth_basic_username.clone(),
-            auth_basic_password: std::env::var("ADAMANTINE_AUTH_BASIC_PASSWORD").ok(),
-            auth_bearer_token: std::env::var("ADAMANTINE_AUTH_BEARER_TOKEN").ok(),
+            auth_basic_password: None,
+            auth_bearer_token: None,
             auth_header_name: self.auth_header_name.clone(),
-            auth_header_value: std::env::var("ADAMANTINE_AUTH_HEADER_VALUE").ok(),
+            auth_header_value: None,
             auth_query_name: self.auth_query_name.clone(),
-            auth_query_value: std::env::var("ADAMANTINE_AUTH_QUERY_VALUE").ok(),
+            auth_query_value: None,
         }
     }
 }

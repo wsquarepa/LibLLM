@@ -6,6 +6,8 @@
 //! ([`ChatEvent::Finished`], [`ChatEvent::Failed`], [`ChatEvent::Stopped`] or
 //! [`ChatEvent::StorageFailed`]) and then the channel closes.
 
+pub mod one_shot;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -338,7 +340,7 @@ pub fn next_prompt(
 fn turn_prompt(ctx: &ChatContext, db: &Database, session: &Session) -> Result<TurnPrompt, DbError> {
     TurnPrompt::load(
         session,
-        db,
+        Some(db),
         &ContextManager::new(ctx.context_limit),
         &ctx.worldbooks,
         &ctx.regex,
@@ -1788,7 +1790,7 @@ pub(crate) mod tests {
         ctx.context_limit = 300;
         let whole = TurnPrompt::load(
             &stored(&store),
-            &store.reader,
+            Some(&store.reader),
             &ContextManager::new(ctx.context_limit),
             &ctx.worldbooks,
             &ctx.regex,

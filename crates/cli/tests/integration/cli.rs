@@ -9,7 +9,7 @@ use adamantine_cli::cli::{Args, Command};
 use adamantine_core::sampling::{
     DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingParams,
 };
-use adamantine_core::session::Session;
+use adamantine_core::session::{Message, Role, Session};
 use adamantine_storage::db::Database;
 use clap::Parser;
 use wiremock::matchers::{method, path};
@@ -1297,4 +1297,109 @@ async fn importing_preset_files_rewrites_the_config_and_names_the_unreadable_one
         let value = line.split('"').nth(1).unwrap();
         uuid::Uuid::parse_str(value).unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_continued_one_shot_includes_world_book_entries_and_positions_the_authors_note() {
+    let data = tempfile::tempdir().unwrap();
+    let mut db = Database::open(&data.path().join("data.db"), None).unwrap();
+    db.insert_character(
+        "guide",
+        &adamantine_core::character::CharacterCard {
+            name: "Guide".to_owned(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    db.insert_worldbook(
+        "lore",
+        &adamantine_core::worldinfo::WorldBook {
+            name: "Lore".to_owned(),
+            entries: vec![adamantine_core::worldinfo::Entry {
+                keys: vec!["hello".to_owned()],
+                content: "The forest is enchanted.".to_owned(),
+                secondary_keys: Vec::new(),
+                selective: false,
+                constant: false,
+                enabled: true,
+                order: 0,
+                depth: 2,
+                case_sensitive: false,
+            }],
+        },
+    )
+    .unwrap();
+    let mut session = Session {
+        character: Some("guide".to_owned()),
+        worldbooks: vec!["lore".to_owned()],
+        author_note: Some(adamantine_core::author_note::AuthorNote {
+            text: "Write one sentence.".to_owned(),
+            depth: 1,
+            at_top: false,
+        }),
+        ..Session::default()
+    };
+    session
+        .tree
+        .push(None, Message::new(Role::Assistant, "Welcome.".to_owned()));
+    db.insert_session("existing", &session).unwrap();
+    drop(db);
+
+    let mut command = plaintext_run(data.path());
+    command.args(["--continue", "existing"]);
+    let (_, body) = send_one_message(command).await;
+    let prompt = body["prompt"].as_str().unwrap();
+
+    let lore = prompt.find("The forest is enchanted.").unwrap();
+    let greeting = prompt.find("Welcome.").unwrap();
+    let note = prompt.find("Write one sentence.").unwrap();
+    let user = prompt.find("hello").unwrap();
+    assert!(
+        lore < greeting && greeting < note && note < user,
+        "{prompt}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_one_shot_leaves_the_existing_branch_unchanged() {
+    let data = tempfile::tempdir().unwrap();
+    let db_path = data.path().join("data.db");
+    let mut db = Database::open(&db_path, None).unwrap();
+    let mut session = Session::default();
+    let head = session
+        .tree
+        .push(None, Message::new(Role::User, "Already here.".to_owned()));
+    db.insert_session("existing", &session).unwrap();
+    drop(db);
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/completions"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("model unavailable"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut command = plaintext_run(data.path());
+    command.args([
+        "--api-url",
+        &server.uri(),
+        "--continue",
+        "existing",
+        "-m",
+        "new message",
+    ]);
+    let output = tokio::task::spawn_blocking(move || command.output())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("model unavailable"), "{stderr}");
+    assert!(output.stdout.is_empty());
+    let db = Database::open_for_reading(&db_path, None).unwrap();
+    let stored = db.load_session("existing").unwrap();
+    assert_eq!(stored.tree.head(), Some(head));
+    assert_eq!(stored.tree.node_count(), 1);
+    assert_eq!(stored.tree.branch_path()[0].content, "Already here.");
 }

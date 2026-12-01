@@ -17,8 +17,9 @@ use adamantine_app::remembered_device::{self, CredentialStore, InMemoryCredentia
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self, NewChat, SessionSummary};
-use adamantine_app::settings::Environment;
+use adamantine_app::settings::{Environment, RetentionNumber};
 use adamantine_app::update_check::UpdateCheck;
+use adamantine_backup::index::BackupType;
 use adamantine_core::config::{AuthKind, BackupConfig, ComposerConfig, Config, ThemeMode};
 use adamantine_core::preset::DEEPSEEK_REASONING_PRESET_ID;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
@@ -51,7 +52,7 @@ use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::screens::REMEMBER_SELECTOR;
 use adamantine_gui::settings_modal::{
     AUTH_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, SETTINGS_SELECTOR, Section, SettingsEvent,
-    SettingsModal, auth_mode_selector, backup_point_selector, section_selector,
+    SettingsModal, auth_mode_selector, backup_point_selector, retention_selector, section_selector,
     settings_row_selector,
 };
 use adamantine_gui::sidebar::row_selector;
@@ -1001,23 +1002,80 @@ pub(crate) fn derived_keys(text: &str) -> adamantine_core::crypto::KeySet {
     adamantine_core::crypto::derive_key_set(passkey(text), &salt).expect("the keys derive")
 }
 
-/// Scrolls the rows of Settings until `selector` is inside the dialog, then clicks it.
+/// The height of Settings' header, which its rows scroll under.
+const SETTINGS_HEADER_HEIGHT: Pixels = px(56.);
+
+/// Scrolls the rows of Settings until `selector` is inside the dialog, then clicks it. Scrolling
+/// leaves the focus where it was.
 pub(crate) fn click_in_settings(visual: &mut VisualTestContext, selector: &'static str) {
     let dialog = rendered(visual, SETTINGS_SELECTOR).expect("Settings is open");
     let rows = point(dialog.right() - px(40.), dialog.center().y);
     for _ in 0..WAIT_STEPS {
         let control = rendered(visual, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
-        if control.bottom() <= dialog.bottom() {
+        let step = if control.bottom() > dialog.bottom() {
+            px(-40.)
+        } else if control.top() < dialog.top() + SETTINGS_HEADER_HEIGHT {
+            px(40.)
+        } else {
             return click(visual, selector);
-        }
+        };
         visual.simulate_event(ScrollEvent {
             position: rows,
-            delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+            delta: ScrollDelta::Pixels(point(px(0.), step)),
             ..ScrollEvent::default()
         });
         visual.run_until_parked();
     }
     panic!("{selector} cannot be scrolled into Settings");
+}
+
+/// Clicks the input named `selector` in Settings and replaces its text with `text`, leaving the
+/// field focused with the text not yet committed.
+///
+/// It first makes the window active, as a window being typed into is: an inactive test window
+/// sends no blur events, so a control that takes the focus would not commit the field.
+pub(crate) fn type_without_leaving(
+    visual: &mut VisualTestContext,
+    selector: &'static str,
+    text: &str,
+) {
+    activate_window(visual);
+    click_in_settings(visual, selector);
+    keys(visual, "ctrl-a");
+    type_text(visual, text);
+}
+
+/// The types of the points in the backup index, newest first.
+pub(crate) fn indexed_point_types_newest_first() -> Vec<BackupType> {
+    let index = adamantine_backup::index::load_index(
+        &adamantine_config::data_dir()
+            .join("backups")
+            .join("index.json"),
+    )
+    .expect("the backup index reads");
+    index
+        .entries
+        .into_iter()
+        .rev()
+        .map(|entry| entry.entry_type)
+        .collect()
+}
+
+/// With one backup point already taken and Data & security on screen, types a rebase ceiling of
+/// 0 without leaving the field. A point taken with that ceiling starts a new base, and one taken
+/// with the saved ceiling is a diff, so the type of the next point shows which one it used.
+pub(crate) fn type_a_rebase_ceiling_of_zero_without_leaving(visual: &mut VisualTestContext) {
+    assert_eq!(indexed_point_types_newest_first(), [BackupType::Base]);
+    type_without_leaving(
+        visual,
+        retention_selector(RetentionNumber::RebaseHardCeiling),
+        "0",
+    );
+    assert_eq!(
+        saved_config().backup.rebase_hard_ceiling,
+        BackupConfig::default().rebase_hard_ceiling,
+        "typing alone saves nothing"
+    );
 }
 
 pub(crate) fn backup_points_status(

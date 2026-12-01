@@ -12,7 +12,6 @@ use crate::error::{BackupError, Result};
 use crate::index::{
     BackupEntry, BackupIndex, BackupType, FingerprintField, WrappedDek, backup_filename,
     backup_id_time, generate_backup_id, is_safe_backup_filename, open_index, parse_backup_filename,
-    save_index,
 };
 
 /// Creates a new backup snapshot (base or diff) of the database at `data_dir/data.db`.
@@ -149,15 +148,7 @@ fn snapshot(
     };
 
     index.entries.push(entry);
-    let retention_result = crate::retention::run_retention(&mut index, config, &backups_dir);
-    save_index(&index_path, &index).or_else(|e| {
-        if retention_result.is_err() {
-            Ok(())
-        } else {
-            Err(e)
-        }
-    })?;
-    retention_result?;
+    crate::retention::run_retention(index, config, &index_path)?;
 
     Ok(Snapshot::Taken)
 }

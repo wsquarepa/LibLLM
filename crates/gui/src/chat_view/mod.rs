@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use adamantine_app::branches::{self, EditOutcome};
 use adamantine_app::chat::{
-    self, ChatContext, ChatError, ChatEvent, Direction, Generation, NextPrompt, StopHandle,
-    TokenizerState,
+    self, ChatConnection, ChatContext, ChatError, ChatEvent, Direction, Generation, NextPrompt,
+    StopHandle, TokenizerState,
 };
 use adamantine_app::display::{DisplaySettings, ShownMessage};
 use adamantine_app::message_header::{MessageAuthors, PortraitOf, sent_label};
@@ -515,7 +515,9 @@ pub struct ChatView {
     hovered_row: Option<usize>,
     row_menu: Entity<RowMenu>,
     shown: Option<ShownSession>,
-    context: Option<ChatContext>,
+    /// Where replies are requested from. Each turn and each count reads `config.toml` again
+    /// through it.
+    connection: Option<ChatConnection>,
     generation: Option<ActiveGeneration>,
     draft: Option<String>,
     /// Whether `draft` is a reply that arrived in full but could not be stored. It stays on
@@ -556,6 +558,8 @@ pub struct ChatView {
     /// Whether the connection's tokenizer has failed to count since it was reported.
     tokenizer: TokenizerState,
     prompt_tokens: Option<usize>,
+    /// The most tokens the counted prompt may take, under the config it was counted with.
+    context_limit: Option<usize>,
     /// The count under way. Replacing it drops what it would still have shown.
     count_task: Option<Task<()>>,
     /// Whether files dragged from the platform are over the composer, where a drop attaches
@@ -615,7 +619,7 @@ impl ChatView {
             hovered_row: None,
             row_menu: cx.new(|_| RowMenu::default()),
             shown: None,
-            context: None,
+            connection: None,
             generation: None,
             draft: None,
             draft_unsaved: false,
@@ -642,6 +646,7 @@ impl ChatView {
             follow: AutoFollow::new(),
             tokenizer: TokenizerState::default(),
             prompt_tokens: None,
+            context_limit: None,
             count_task: None,
             file_drag_over_composer: false,
             _subscriptions: vec![subscription],
@@ -868,8 +873,8 @@ impl ChatView {
     }
 
     /// Where replies are requested from. Without one nothing can be sent.
-    pub fn connect(&mut self, context: Option<ChatContext>, cx: &mut Context<Self>) {
-        self.context = context;
+    pub fn connect(&mut self, connection: Option<ChatConnection>, cx: &mut Context<Self>) {
+        self.connection = connection;
         self.unavailable = None;
         self.recount_prompt(cx);
         cx.notify();
@@ -878,7 +883,7 @@ impl ChatView {
     /// Takes the connection away and shows `reason` under the messages until the next
     /// [`ChatView::connect`].
     pub fn disconnect(&mut self, reason: String, cx: &mut Context<Self>) {
-        self.context = None;
+        self.connection = None;
         self.unavailable = Some(reason.into());
         self.recount_prompt(cx);
         cx.notify();
@@ -921,6 +926,7 @@ impl ChatView {
             self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
             self.follow.resume();
             self.prompt_tokens = None;
+            self.context_limit = None;
         }
         self.shown = shown;
         let editing_is_shown = self.editing.as_ref().is_none_or(|editing| {
@@ -994,7 +1000,7 @@ impl ChatView {
 
     /// Sends `text`, which is stored as given, when a reply can be asked for.
     fn send_message(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.generation.is_some() || self.shown.is_none() || self.context.is_none() {
+        if self.generation.is_some() || self.shown.is_none() || self.connection.is_none() {
             return;
         }
         self.clear_composer(window, cx);
@@ -1019,7 +1025,7 @@ impl ChatView {
                 return;
             }
         };
-        if self.context.is_none() {
+        if self.connection.is_none() {
             self.show_note("The chat is not connected, so nothing can be retried.", cx);
             return;
         }
@@ -1041,7 +1047,7 @@ impl ChatView {
             .is_some_and(|message| message.role == Role::Assistant)
         {
             self.show_note("There is no assistant reply to continue.", cx);
-        } else if self.context.is_none() {
+        } else if self.connection.is_none() {
             self.show_note(
                 "The chat is not connected, so the reply cannot be continued.",
                 cx,
@@ -1137,7 +1143,7 @@ impl ChatView {
     }
 
     fn start(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(shown), Some(context)) = (&self.shown, self.context.clone()) else {
+        let (Some(shown), Some(connection)) = (&self.shown, self.connection.clone()) else {
             return;
         };
         let session_id = shown.id.clone();
@@ -1158,6 +1164,7 @@ impl ChatView {
         let sent = request.clone();
         let blocking_stop = stop.clone();
         let started = tokio_bridge::spawn_blocking(cx, move || {
+            let context = connection.read_context()?;
             run_request(&context, &session_id, &sent, blocking_stop)
         });
         let refused = request.clone();
@@ -1577,13 +1584,15 @@ impl ChatView {
     /// Counts the prompt that sending what is composed would build, once changes have paused for
     /// [`COUNT_DEBOUNCE`]. The count shown stays until the new one is known.
     ///
-    /// Each count reads the session again, so it cannot drift from what sending reads. It is not
-    /// told of Library edits to the session's card, persona or world books, which it picks up at
-    /// the next change of the draft, the session or the connection.
+    /// Each count reads the session and `config.toml` again, so it cannot drift from what sending
+    /// reads. It is not told of Library edits to the session's card, persona or world books, nor
+    /// of edits to the file, which it picks up at the next change of the draft, the session or
+    /// the connection.
     fn recount_prompt(&mut self, cx: &mut Context<Self>) {
-        if self.context.is_none() || self.shown.is_none() {
+        if self.connection.is_none() || self.shown.is_none() {
             self.count_task = None;
             self.prompt_tokens = None;
+            self.context_limit = None;
             return;
         }
         self.count_task = Some(cx.spawn(async move |this, cx| {
@@ -1597,6 +1606,7 @@ impl ChatView {
                     tracing::warn!(error = %error, "chat_view.prompt_read");
                     this.update(cx, |view, cx| {
                         view.prompt_tokens = None;
+                        view.context_limit = None;
                         cx.notify();
                     })
                     .ok();
@@ -1607,6 +1617,7 @@ impl ChatView {
                     return;
                 }
             };
+            let context_limit = prompt.context_limit();
             // The sender is dropped with this task, which cancels a count a later change has
             // replaced, along with any request it is waiting for.
             let (_replaced_with_this_task, replaced) = oneshot::channel::<()>();
@@ -1626,6 +1637,7 @@ impl ChatView {
                     this.update(cx, |view, cx| {
                         view.tokenizer = counted.tokenizer;
                         view.prompt_tokens = Some(counted.count);
+                        view.context_limit = Some(context_limit);
                         cx.notify();
                     })
                     .ok();
@@ -1642,10 +1654,11 @@ impl ChatView {
         cx: &App,
     ) -> Option<impl Future<Output = Result<Result<NextPrompt, ChatError>, TokioBridgeError>> + use<>>
     {
-        let context = self.context.clone()?;
+        let connection = self.connection.clone()?;
         let session_id = self.shown.as_ref()?.id.clone();
         let draft = message_text(&self.composer.read(cx).value()).to_owned();
         Some(tokio_bridge::spawn_blocking(cx, move || {
+            let context = connection.read_context()?;
             chat::next_prompt(&context, &session_id, &draft)
         }))
     }

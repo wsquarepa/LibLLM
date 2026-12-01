@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use adamantine_config::ConfigError;
 use adamantine_core::config::Config;
 use adamantine_core::context::ContextManager;
 use adamantine_core::crypto::DerivedKey;
@@ -63,7 +64,7 @@ pub struct ChatContext {
 }
 
 /// What the startup probes have learned about the server so far.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ServerReports {
     /// The counter the tokenizer probe chose. Until it has answered, prompts are measured with
     /// the character-based estimate.
@@ -73,30 +74,50 @@ pub struct ServerReports {
     pub context_size: Option<usize>,
 }
 
-impl ChatContext {
-    /// Builds the context from the connection, per-run sampling overrides and the presets of
-    /// `presets` that `config` chooses.
-    pub fn from_config(
-        config: &Config,
-        presets: &PresetLibrary,
-        client: ApiClient,
-        sampling_overrides: SamplingOverrides,
-        database_path: PathBuf,
-        database_key: Option<DerivedKey>,
-        server: ServerReports,
-    ) -> Self {
-        Self {
-            database_path,
-            database_key,
-            client,
-            instruct_preset: presets.instruct(config).preset.clone(),
-            reasoning_preset: Some(presets.reasoning(config).preset.clone()),
-            sampling_overrides,
+/// Everything a [`ChatContext`] is built from but `config.toml`, which is read again for each
+/// turn, so a change to the presets it chooses, its world books, its regex rules or its context
+/// size applies from the next turn.
+#[derive(Clone)]
+pub struct ChatConnection {
+    /// The `config.toml` to read. It is resolved by the caller, because a test process pins
+    /// the data directory per thread and the read runs on another.
+    pub config_path: PathBuf,
+    pub presets: Arc<PresetLibrary>,
+    pub client: ApiClient,
+    pub sampling_overrides: SamplingOverrides,
+    pub database_path: PathBuf,
+    pub database_key: Option<DerivedKey>,
+    pub server: ServerReports,
+}
+
+impl ChatConnection {
+    /// Reads `config.toml` and builds the context of a turn from it. This blocks on the file, so
+    /// call it off the UI thread. Errors with [`ChatError::Config`] when the file cannot be read
+    /// or parsed.
+    pub fn read_context(&self) -> Result<ChatContext, ChatError> {
+        let config = adamantine_config::load_at(&self.config_path).map_err(ChatError::Config)?;
+        Ok(self.context(&config))
+    }
+
+    /// The context of a turn under `config`, with the presets of the library that it chooses.
+    fn context(&self, config: &Config) -> ChatContext {
+        ChatContext {
+            database_path: self.database_path.clone(),
+            database_key: self.database_key.clone(),
+            client: self.client.clone(),
+            instruct_preset: self.presets.instruct(config).preset.clone(),
+            reasoning_preset: Some(self.presets.reasoning(config).preset.clone()),
+            sampling_overrides: self.sampling_overrides.clone(),
             worldbooks: config.worldbooks.clone(),
             regex: config.regex.clone(),
-            context_limit: context_limit(config.summarization.context_size, server.context_size),
-            token_counter: server
+            context_limit: context_limit(
+                config.summarization.context_size,
+                self.server.context_size,
+            ),
+            token_counter: self
+                .server
                 .token_counter
+                .clone()
                 .unwrap_or_else(estimating_token_counter),
         }
     }
@@ -183,6 +204,8 @@ pub enum ChatError {
     },
     #[error("chat storage failed")]
     Storage(#[source] DbError),
+    #[error("the settings could not be read")]
+    Config(#[source] ConfigError),
 }
 
 impl From<DbError> for ChatError {
@@ -333,6 +356,11 @@ pub struct NextPrompt {
 }
 
 impl NextPrompt {
+    /// The most tokens the prompt may take, which sending it would trim it to.
+    pub fn context_limit(&self) -> usize {
+        self.context_limit
+    }
+
     /// The tokens of the prompt as sending it would fit it to the context, counted with the
     /// counter that would fit it.
     ///

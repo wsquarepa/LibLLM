@@ -3234,6 +3234,34 @@ async fn the_default_preset_selects_list_names_save_identities_and_shape_the_nex
 }
 
 #[gpui::test]
+async fn an_instruct_preset_chosen_in_the_saved_config_shapes_the_next_turn_without_a_restart(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, &mock_backend_url(&server), &[]);
+    send_message(&view, &mut visual, "first");
+    let chatml = builtin_instruct_presets()
+        .into_iter()
+        .find(|stored| stored.preset.name == "ChatML")
+        .expect("ChatML is built in")
+        .id;
+
+    adamantine_config::save(&Config {
+        instruct_preset: Some(chatml.to_string()),
+        ..saved_config()
+    })
+    .expect("config is saved");
+    send_message(&view, &mut visual, "second");
+
+    let prompts = completion_prompts(&runtime, &server);
+    assert!(!prompts[0].contains("<|im_start|>"), "{}", prompts[0]);
+    assert!(prompts[1].contains("<|im_start|>"), "{}", prompts[1]);
+}
+
+#[gpui::test]
 async fn the_send_with_enter_switch_starts_on_saves_and_changes_what_the_composer_does(
     cx: &mut TestAppContext,
 ) {

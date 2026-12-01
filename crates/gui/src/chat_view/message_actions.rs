@@ -147,7 +147,7 @@ impl ChatView {
                 _ => return Vec::new(),
             },
         };
-        offered_actions(row, self.generation.is_none(), self.context.is_some())
+        offered_actions(row, self.generation.is_none(), self.connection.is_some())
     }
 
     /// Runs `action` on row `index`, if the row offers it and it can run.

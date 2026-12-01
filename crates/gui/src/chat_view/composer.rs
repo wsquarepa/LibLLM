@@ -3,7 +3,7 @@
 
 use adamantine_core::session::Role;
 use gpui::{
-    AnyElement, App, BoxShadow, Context, Div, DragMoveEvent, ExternalPaths, FontWeight,
+    AnyElement, App, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
     Styled, Window, div, hsla, prelude::FluentBuilder as _, px,
 };
@@ -15,8 +15,9 @@ use gpui_component::{
 use gpui_kit_assets::IconName;
 
 use super::{
-    COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, ChatView, SEND_HINT_SELECTOR, SEND_SELECTOR,
-    STATUS_STOP_SELECTOR, STOP_SELECTOR, TOKEN_ESTIMATE_SELECTOR, WRITING_STATUS_SELECTOR,
+    COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, ChatView,
+    SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR,
+    WRITING_STATUS_SELECTOR,
 };
 use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, SECONDARY_SIZE};
 
@@ -53,7 +54,13 @@ const STRIP_LINE_HEIGHT: Pixels = px(15.);
 const COMPOSER_GAP: Pixels = px(6.);
 
 const STATUS_STOP_LABEL: &str = "Stop (Esc)";
+/// Stands in the context strip for a count not known yet.
+const UNCOUNTED: &str = "\u{2026}";
 const STATUS_SEPARATOR: &str = "\u{b7}";
+const NO_SESSION_REASON: &str = "Open or start a chat to send a message.";
+/// Why Send is disabled while the chat has no connection and nothing says why.
+const NOT_CONNECTED_REASON: &str = "The chat is not connected to a server.";
+const EMPTY_DRAFT_REASON: &str = "Type a message to send it.";
 /// What the placeholder says after naming the character.
 const PLACEHOLDER_HINTS: &str = "   / commands  \u{b7}  @ mention";
 const ENTER_SENDS_HINT: &str = "Enter to send \u{b7} Shift+Enter for a new line";
@@ -78,10 +85,11 @@ fn thousands_separated(number: usize) -> String {
         .collect()
 }
 
-/// The token count the context strip shows: `tokens`, and `limit` after a slash when there is
-/// one. Both numbers have their thousands separated by commas.
-fn context_strip_label(tokens: usize, limit: Option<usize>) -> String {
-    let tokens = thousands_separated(tokens);
+/// The token count the context strip shows: `tokens`, or an ellipsis while they are not
+/// counted, and `limit` after a slash when there is one. Both numbers have their thousands
+/// separated by commas.
+fn context_strip_label(tokens: Option<usize>, limit: Option<usize>) -> String {
+    let tokens = tokens.map_or_else(|| UNCOUNTED.to_owned(), thousands_separated);
     match limit {
         Some(limit) => format!("{tokens} / {} tokens", thousands_separated(limit)),
         None => format!("{tokens} tokens"),
@@ -112,11 +120,12 @@ impl ChatView {
     /// The token count under the composer, as the context strip shows it: the next prompt's
     /// tokens against [`NextPrompt::context_limit`], the limit that prompt is trimmed to,
     /// which a server's report can only lower from the configured size. A prompt not yet
-    /// counted, and a chat with no session or no connection, counts as none, against no limit.
+    /// counted, as in a chat with no session or no connection, shows an ellipsis for its count
+    /// and no limit.
     ///
     /// [`NextPrompt::context_limit`]: adamantine_app::chat::NextPrompt::context_limit
     pub fn context_strip(&self) -> String {
-        context_strip_label(self.prompt_tokens.unwrap_or(0), self.context_limit)
+        context_strip_label(self.prompt_tokens, self.context_limit)
     }
 
     /// The hint under the composer that says which keys send.
@@ -151,22 +160,46 @@ impl ChatView {
         self.action_focus.is_focused(window)
     }
 
-    /// Makes the composer's placeholder name the character of the session now shown.
-    pub(super) fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Makes the composer's placeholder name the character of the session now shown, once the
+    /// update under way has ended, because the text area takes a placeholder only with its
+    /// window.
+    pub(super) fn sync_placeholder(&self, cx: &mut Context<Self>) {
         let character = self.shown.as_ref().and_then(|shown| {
             let author = shown.authors.author(Role::Assistant, None);
             author.portrait.map(|_| author.name)
         });
         let placeholder = placeholder_for(character);
-        self.composer.update(cx, |composer, cx| {
-            if *composer.presentation().placeholder() != placeholder {
-                composer.set_placeholder(placeholder, window, cx);
-            }
+        if *self.composer.read(cx).presentation().placeholder() == placeholder {
+            return;
+        }
+        let (composer, window) = (self.composer.clone(), self.window);
+        cx.defer(move |cx| {
+            // A window that has closed has no composer left to update.
+            window
+                .update(cx, |_, window, cx| {
+                    composer.update(cx, |composer, cx| {
+                        composer.set_placeholder(placeholder, window, cx);
+                    });
+                })
+                .ok();
         });
     }
 
-    fn can_send(&self, cx: &App) -> bool {
-        self.unavailable.is_none() && !self.composer.read(cx).value().trim().is_empty()
+    /// Why Send is disabled, which is its accessible description, or `None` while it sends.
+    pub fn send_unavailable_reason(&self, cx: &App) -> Option<SharedString> {
+        if self.shown.is_none() {
+            Some(NO_SESSION_REASON.into())
+        } else if self.connection.is_none() {
+            Some(
+                self.unavailable
+                    .clone()
+                    .unwrap_or_else(|| NOT_CONNECTED_REASON.into()),
+            )
+        } else if self.composer.read(cx).value().trim().is_empty() {
+            Some(EMPTY_DRAFT_REASON.into())
+        } else {
+            None
+        }
     }
 
     /// The suggestions over the card, the card with its status line and what is docked on it,
@@ -288,7 +321,8 @@ impl ChatView {
     }
 
     fn send_button(&self, cx: &mut Context<Self>) -> Div {
-        let enabled = self.can_send(cx);
+        let unavailable = self.send_unavailable_reason(cx);
+        let enabled = unavailable.is_none();
         let theme = cx.theme();
         let arrow = if enabled {
             theme.primary_foreground
@@ -302,6 +336,8 @@ impl ChatView {
             .when(!enabled, |button| button.bg(disabled_fill))
             .disabled(!enabled)
             .accessibility_label("Send")
+            // The toolkit gives a button its tooltip as its accessible description.
+            .when_some(unavailable, |button, reason| button.tooltip(reason))
             .child(
                 Icon::new(IconName::ArrowUp)
                     .with_size(ACTION_ICON_SIZE)
@@ -334,7 +370,12 @@ impl ChatView {
                     .rounded(STOP_SQUARE_RADIUS)
                     .bg(square),
             )
-            .on_click(cx.listener(|view, _, _, cx| view.stop_generation(cx)));
+            .on_click(cx.listener(|view, click: &ClickEvent, _, cx| {
+                // Stop takes Send's place, so the rest of a double-click on Send lands here.
+                if click.click_count() <= 1 {
+                    view.stop_generation(cx);
+                }
+            }));
         div()
             .flex_shrink_0()
             .debug_selector(|| STOP_SELECTOR.to_owned())
@@ -397,7 +438,7 @@ impl ChatView {
             .text_color(cx.theme().muted_foreground)
             .child(
                 div()
-                    .debug_selector(|| TOKEN_ESTIMATE_SELECTOR.to_owned())
+                    .debug_selector(|| CONTEXT_STRIP_SELECTOR.to_owned())
                     .child(self.context_strip()),
             )
             // A narrow chat wraps the hint under the count, still against the right edge.
@@ -417,15 +458,24 @@ mod tests {
     #[test]
     fn the_context_strip_separates_thousands_and_names_a_limit_only_when_there_is_one() {
         for (tokens, limit, expected) in [
-            (0, None, "0 tokens"),
-            (999, None, "999 tokens"),
-            (1000, None, "1,000 tokens"),
-            (1284, Some(8192), "1,284 / 8,192 tokens"),
-            (7, Some(512), "7 / 512 tokens"),
-            (100_005, Some(131_072), "100,005 / 131,072 tokens"),
-            (1_234_567, Some(2_000_000), "1,234,567 / 2,000,000 tokens"),
+            (Some(0), None, "0 tokens"),
+            (Some(999), None, "999 tokens"),
+            (Some(1000), None, "1,000 tokens"),
+            (Some(1284), Some(8192), "1,284 / 8,192 tokens"),
+            (Some(7), Some(512), "7 / 512 tokens"),
+            (Some(100_005), Some(131_072), "100,005 / 131,072 tokens"),
+            (
+                Some(1_234_567),
+                Some(2_000_000),
+                "1,234,567 / 2,000,000 tokens",
+            ),
         ] {
             assert_eq!(context_strip_label(tokens, limit), expected);
         }
+    }
+
+    #[test]
+    fn an_uncounted_prompt_reads_as_an_ellipsis_not_as_none() {
+        assert_eq!(context_strip_label(None, None), "\u{2026} tokens");
     }
 }

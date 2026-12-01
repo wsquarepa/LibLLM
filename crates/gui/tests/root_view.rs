@@ -54,11 +54,11 @@ use adamantine_gui::chain_passkey_dialog::CHAIN_PASSKEY_CHECK_SELECTOR;
 use adamantine_gui::chat_view::{
     BANNER_DISMISS_SELECTOR, CHAT_ERROR_SELECTOR, COMMAND_DRAWER_HEADING_SELECTOR,
     COMMAND_DRAWER_SELECTOR, COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
-    ChatView, DOCKED_BANNER_SELECTOR, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
-    DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
-    MESSAGE_LIST_SELECTOR, MessageHeader, RETRY_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
-    SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR,
-    TOKEN_ESTIMATE_SELECTOR, UNAVAILABLE_SELECTOR, UNSAVED_DRAFT_SELECTOR, WRITING_STATUS_SELECTOR,
+    CONTEXT_STRIP_SELECTOR, ChatView, DOCKED_BANNER_SELECTOR, DRAFT_BODY_SELECTOR,
+    DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR,
+    EDIT_SAVE_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR, MessageHeader, RETRY_SELECTOR,
+    REVIEW_SESSION_ROLES_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR,
+    STOP_SELECTOR, UNAVAILABLE_SELECTOR, UNSAVED_DRAFT_SELECTOR, WRITING_STATUS_SELECTOR,
     author_selector, body_selector, branch_indicator_selector, copy_selector,
     drawer_category_selector, drawer_row_selector, edit_selector, fork_selector,
     header_portrait_selector, message_selector, next_selector, previous_selector, raw_selector,
@@ -1263,7 +1263,10 @@ fn click_row(visual: &mut VisualTestContext, id: &str) {
 }
 
 fn double_click_row(visual: &mut VisualTestContext, id: &str) {
-    let selector = leak(row_selector(id));
+    double_click(visual, leak(row_selector(id)));
+}
+
+fn double_click(visual: &mut VisualTestContext, selector: &'static str) {
     let position = rendered(visual, selector)
         .unwrap_or_else(|| panic!("{selector} is not rendered"))
         .center();
@@ -6521,6 +6524,24 @@ async fn stopping_mid_stream_keeps_the_partial_reply_as_a_branch(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn double_clicking_send_does_not_stop_the_reply_it_started(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Hello"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Say hello");
+
+    double_click(&mut visual, SEND_SELECTOR);
+    wait_for_draft(&view, &mut visual, "Hello");
+
+    assert!(is_generating(&view, &visual));
+    assert!(rendered(&mut visual, STOP_SELECTOR).is_some());
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
 async fn continuing_a_reply_streams_its_extension_and_keeps_the_original_branch(
     cx: &mut TestAppContext,
 ) {
@@ -6620,7 +6641,9 @@ async fn a_server_error_is_shown_under_the_messages_with_url_and_status(cx: &mut
 }
 
 #[gpui::test]
-async fn a_failed_send_shows_one_compact_line_and_a_standard_size_retry(cx: &mut TestAppContext) {
+async fn a_failed_send_wraps_its_whole_reason_beside_a_standard_size_retry(
+    cx: &mut TestAppContext,
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_completions(
@@ -6646,11 +6669,14 @@ async fn a_failed_send_shows_one_compact_line_and_a_standard_size_retry(cx: &mut
         20.,
         "the reason keeps the lane's padding",
     );
-    assert!(reason.size.height < px(24.), "one line: {reason:?}");
+    assert!(
+        reason.size.height > px(48.),
+        "the long reason wraps over several lines: {reason:?}"
+    );
     assert_near(
-        retry.center().y - reason.center().y,
+        retry.top() - reason.top(),
         0.,
-        "Retry is on that line",
+        "Retry is beside the reason's first line",
     );
     assert!(retry.left() >= reason.right(), "{retry:?} {reason:?}");
     assert!(
@@ -6695,6 +6721,53 @@ async fn a_failure_before_the_server_answers_names_the_url_and_offers_a_retry(
         [(Role::User, "Anyone home?".to_owned())]
     );
     assert!(rendered(&mut visual, RETRY_SELECTOR).is_some());
+}
+
+fn send_unavailable_reason(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    chat_value(view, visual, |chat, cx| {
+        chat.send_unavailable_reason(cx)
+            .map(|reason| reason.to_string())
+    })
+}
+
+#[gpui::test]
+async fn send_is_disabled_without_an_open_session_and_says_why(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+
+    type_message(&mut visual, "Anyone home?");
+
+    assert_eq!(chat_shows(&view, &visual), None);
+    assert_eq!(
+        send_unavailable_reason(&view, &visual).as_deref(),
+        Some("Open or start a chat to send a message.")
+    );
+}
+
+#[gpui::test]
+async fn send_is_disabled_without_a_connection_and_gives_the_reason(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Chat", 0)]);
+    std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
+        .expect("config.toml is writable");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    type_message(&mut visual, "Anyone home?");
+
+    let reason = send_unavailable_reason(&view, &visual).expect("Send is disabled");
+    assert_eq!(
+        Some(reason.as_str()),
+        chat_value(&view, &visual, |chat, _| chat
+            .unavailable()
+            .map(str::to_owned))
+        .as_deref()
+    );
+    assert!(reason.contains("config.toml"), "{reason}");
+    tab_past_the_chips(&view, &mut visual);
+    assert!(
+        !action_focused(&view, &mut visual),
+        "Send is not a Tab stop"
+    );
 }
 
 #[gpui::test]
@@ -7250,15 +7323,26 @@ fn wait_for_strip_reading(view: &Entity<AppView>, visual: &mut VisualTestContext
     wait_for_strip(view, visual, |strip| strip == expected);
 }
 
-/// The count a context strip shows, without the context size or the unit.
-fn strip_count(strip: &str) -> usize {
+/// The count a context strip shows, without the context size or the unit. `None` while the
+/// strip shows that the prompt is not counted yet.
+fn strip_count(strip: &str) -> Option<usize> {
     strip
         .split(' ')
         .next()
         .expect("the strip starts with the count")
         .replace(',', "")
         .parse()
-        .expect("the count is a number")
+        .ok()
+}
+
+#[gpui::test]
+async fn a_prompt_that_cannot_be_counted_shows_an_ellipsis_for_its_count(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+
+    type_message(&mut visual, "Anyone home?");
+
+    assert_eq!(context_strip(&view, &visual), "\u{2026} tokens");
 }
 
 #[gpui::test]
@@ -7280,7 +7364,7 @@ async fn a_server_probed_at_startup_gives_the_strip_its_context_size_and_tokeniz
     );
 
     wait_for_strip_reading(&view, &mut visual, "1,283 / 8,192 tokens");
-    assert!(rendered(&mut visual, TOKEN_ESTIMATE_SELECTOR).is_some());
+    assert!(rendered(&mut visual, CONTEXT_STRIP_SELECTOR).is_some());
 }
 
 #[gpui::test]
@@ -7346,9 +7430,9 @@ async fn a_session_with_history_is_counted_before_typing_and_again_when_another_
 
     // The character estimate puts the 2600 characters of history above 700 tokens.
     wait_for_strip(&view, &mut visual, |strip| {
-        strip_count(strip) > 0 && strip.ends_with(DEFAULT_LIMIT_SUFFIX)
+        strip_count(strip).is_some_and(|count| count > 0) && strip.ends_with(DEFAULT_LIMIT_SUFFIX)
     });
-    let with_history = strip_count(&context_strip(&view, &visual));
+    let with_history = strip_count(&context_strip(&view, &visual)).expect("the prompt is counted");
     assert!(with_history > 700, "{with_history}");
 
     submit(&mut visual, "/clear");
@@ -7359,7 +7443,7 @@ async fn a_session_with_history_is_counted_before_typing_and_again_when_another_
     });
     // The new chat holds no history, only what every prompt starts with.
     wait_for_strip(&view, &mut visual, |strip| {
-        (1..700).contains(&strip_count(strip))
+        strip_count(strip).is_some_and(|count| (1..700).contains(&count))
     });
 }
 
@@ -7463,12 +7547,16 @@ async fn a_tokenizer_that_stops_answering_leaves_an_estimate_and_is_not_asked_ag
 
     answering.store(false, Ordering::SeqCst);
     type_message(&mut visual, "hello");
-    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) < 5000);
+    wait_for_strip(&view, &mut visual, |strip| {
+        strip_count(strip).is_some_and(|count| count < 5000)
+    });
     let asked = requests_to(&runtime, &server, "/tokenize");
-    let estimated = strip_count(&context_strip(&view, &visual));
+    let estimated = strip_count(&context_strip(&view, &visual)).expect("the prompt is counted");
 
     visual.simulate_input(&" and more".repeat(40));
-    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) > estimated);
+    wait_for_strip(&view, &mut visual, |strip| {
+        strip_count(strip).is_some_and(|count| count > estimated)
+    });
 
     assert_eq!(requests_to(&runtime, &server, "/tokenize"), asked);
 }
@@ -9057,6 +9145,39 @@ async fn a_reply_is_rendered_as_markdown(cx: &mut TestAppContext) {
     );
 }
 
+/// A tag kept as written wraps like the same characters written as text, where the toolkit
+/// would shrink a kept tag to the width of a narrow column.
+#[gpui::test]
+async fn a_long_tag_kept_as_written_wraps_in_the_narrowest_chat(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let tag = r#"<custom-element data-attribute="a-rather-long-attribute-value">"#;
+    let tagged = format!("Before {tag} after");
+    let as_text = format!("Before {} after", tag.replace('<', "&lt;"));
+    let (view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[
+            (Role::Assistant, tagged.as_str()),
+            (Role::Assistant, as_text.as_str()),
+        ],
+    );
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+
+    let kept = body_text_bounds(&mut visual, 0);
+    let written = body_text_bounds(&mut visual, 1);
+
+    assert_eq!(
+        rendered_text(&view, &visual, 0),
+        rendered_text(&view, &visual, 1)
+    );
+    assert_near(
+        kept.size.height,
+        written.size.height.as_f32(),
+        "the tag wraps",
+    );
+}
+
 #[gpui::test]
 async fn a_user_message_is_rendered_as_markdown_too(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -9958,6 +10079,31 @@ async fn a_streaming_reply_has_the_names_filled_in_like_a_stored_one(cx: &mut Te
     );
 }
 
+#[gpui::test]
+async fn a_message_being_sent_is_shown_with_the_display_rules_applied(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Noted"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        regex: vec![display_rule("colour", "color", RuleTarget::User)],
+        ..Config::default()
+    };
+    let (view, mut visual, id) = open_chat_configured(cx, config, &stream.api_url, &[]);
+
+    type_message(&mut visual, "My colour is red");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Noted");
+
+    assert_eq!(shown_texts(&view, &visual), ["My color is red"]);
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(
+        stored_messages(&id)[0],
+        (Role::User, "My colour is red".to_owned())
+    );
+}
+
 fn chat_note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     chat_value(view, visual, |chat, _| chat.note().map(str::to_owned))
 }
@@ -10588,7 +10734,9 @@ async fn a_passkey_change_waits_for_a_count_that_is_still_reading(cx: &mut TestA
     visual.run_until_parked();
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     submit(&mut visual, "/clear");
-    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) > 0);
+    wait_for_strip(&view, &mut visual, |strip| {
+        strip_count(strip).is_some_and(|count| count > 0)
+    });
 
     // A count reads the config file before it opens the database. As a FIFO, the file holds that
     // read until the writing end, whose opening shows the read has started, is closed.
@@ -10934,7 +11082,9 @@ async fn the_prompt_is_counted_again_after_a_refused_passkey_change(cx: &mut Tes
     let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     new_blank_chat(&mut visual);
-    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) > 0);
+    wait_for_strip(&view, &mut visual, |strip| {
+        strip_count(strip).is_some_and(|count| count > 0)
+    });
     fill_passkey_dialog(
         &view,
         &mut visual,
@@ -10946,7 +11096,9 @@ async fn the_prompt_is_counted_again_after_a_refused_passkey_change(cx: &mut Tes
     submit_passkey_dialog(&view, &mut visual);
     click(&mut visual, CANCEL_PASSKEY_SELECTOR);
 
-    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) > 0);
+    wait_for_strip(&view, &mut visual, |strip| {
+        strip_count(strip).is_some_and(|count| count > 0)
+    });
 }
 
 #[gpui::test]
@@ -12510,7 +12662,9 @@ async fn a_table_in_the_users_message_keeps_the_width_of_the_column(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn a_long_paragraph_of_the_user_wraps_as_wide_as_a_reply(cx: &mut TestAppContext) {
+async fn a_long_paragraph_of_the_user_wraps_clear_of_the_replies_portraits(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let paragraph = "word ".repeat(80);
     let (_view, mut visual, _) = open_chat(
@@ -12523,7 +12677,12 @@ async fn a_long_paragraph_of_the_user_wraps_as_wide_as_a_reply(cx: &mut TestAppC
     let mine = body_text_bounds(&mut visual, 0);
     let reply = body_text_bounds(&mut visual, 1);
 
-    assert_eq!(mine.size, reply.size);
+    assert!(mine.size.height > px(40.), "the paragraph wraps: {mine:?}");
+    assert_near(
+        mine.left() - reply.left(),
+        0.,
+        "the text starts where the reply's does",
+    );
     assert_near(mine.right() - name.right(), 0., "the text ends the column");
 }
 
@@ -16851,7 +17010,7 @@ async fn the_empty_composer_has_the_designs_measurements(cx: &mut TestAppContext
 
     let chat = bounds(CHAT_SELECTOR);
     let card = bounds(COMPOSER_CARD_SELECTOR);
-    let strip = bounds(TOKEN_ESTIMATE_SELECTOR);
+    let strip = bounds(CONTEXT_STRIP_SELECTOR);
     assert_eq!(card.left() - chat.left(), px(16.));
     assert_eq!(chat.right() - card.right(), px(16.));
     // A 52 px body over a 40 px footer, inside a 1 px border.

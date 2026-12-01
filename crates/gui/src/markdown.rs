@@ -1,5 +1,6 @@
 //! Read-only Markdown shared by the chat, Library, and new-chat wizard.
 
+use std::ops::Range;
 use std::panic::catch_unwind;
 use std::sync::LazyLock;
 
@@ -10,6 +11,7 @@ use gpui_component::text::{
 };
 use markdown::{ParseOptions, to_mdast};
 
+use crate::line_breaks::keep_line_breaks;
 use crate::links::open_link;
 use crate::theme;
 
@@ -66,6 +68,10 @@ const NATIVE_HTML_BLOCK_ELEMENTS: &[&str] = &[
     "ul",
 ];
 
+/// The inline elements gpui-base 0.11 draws as formatting when their tags pair up.
+const TOOLKIT_INLINE_MARKS: &[&str] =
+    &["b", "del", "em", "i", "mark", "s", "strike", "strong", "u"];
+
 static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
     MarkdownExtensions::default()
         .plugin(LiteralInlineHtml)
@@ -83,6 +89,19 @@ pub(crate) fn read_only_markdown(
         cx,
     )
     .on_link_click(open_link)
+}
+
+/// Markdown that renders as `text` exactly, every ASCII punctuation character escaped so that
+/// none of it is read as markup.
+pub(crate) fn literal_markdown(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len() * 2);
+    for ch in text.chars() {
+        if ch.is_ascii_punctuation() {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
 }
 
 /// The syntax tree of `text`, read as GitHub's markdown with block math, which is what the
@@ -110,10 +129,82 @@ pub(crate) fn parse(text: &str, purpose: &'static str) -> Option<Node> {
     }
 }
 
-/// Whether `text` has a table anywhere in it, written as markdown or as HTML. `false` for text
-/// that cannot be parsed.
-pub(crate) fn holds_table(text: &str) -> bool {
-    parse(text, "table_detection").is_some_and(|root| contains_table(&root))
+/// A message's text as the markdown renderer is handed it.
+pub(crate) struct PreparedMarkdown {
+    /// The text with its single newlines kept as line breaks (see [`keep_line_breaks`]).
+    pub(crate) markdown: String,
+    /// Whether the text has a table anywhere in it, written as markdown or as HTML, which needs
+    /// the whole width of the message's column. `false` for text that cannot be parsed.
+    pub(crate) has_table: bool,
+}
+
+/// Prepares `text` for the renderer from one parse of it. An inline tag that is shown as
+/// written is escaped into ordinary text, which wraps in a narrow column where the toolkit would
+/// shrink a kept tag to fit.
+pub(crate) fn prepare(text: &str) -> PreparedMarkdown {
+    let root = parse(text, "message_preparation");
+    let mut literal = Vec::new();
+    if let Some(root) = &root {
+        collect_literal_inline_html(root, &mut literal);
+    }
+    PreparedMarkdown {
+        markdown: keep_line_breaks(text, root.as_ref(), &literal).into_owned(),
+        has_table: root.as_ref().is_some_and(contains_table),
+    }
+}
+
+/// Adds the spans of the inline tags under `node` that are shown as written, in order.
+fn collect_literal_inline_html(node: &Node, spans: &mut Vec<Range<usize>>) {
+    match node {
+        // An HTML block is the toolkit's, or drawn as written by `literal_html_block`.
+        Node::Html(_) => {}
+        Node::Paragraph(_) | Node::Heading(_) | Node::TableCell(_) => {
+            collect_inline_html(node, spans);
+        }
+        _ => {
+            for child in node.children().into_iter().flatten() {
+                collect_literal_inline_html(child, spans);
+            }
+        }
+    }
+}
+
+fn collect_inline_html(node: &Node, spans: &mut Vec<Range<usize>>) {
+    match node {
+        Node::Html(html) => {
+            if let Some(position) = &html.position
+                && is_inline_tag_drawn_as_written(&html.value)
+                && !is_toolkit_inline_mark(&html.value)
+            {
+                spans.push(position.start.offset..position.end.offset);
+            }
+        }
+        _ => {
+            for child in node.children().into_iter().flatten() {
+                collect_inline_html(child, spans);
+            }
+        }
+    }
+}
+
+/// Whether an inline `html` tag is shown as written. The toolkit draws a break or an image,
+/// and hides a comment, a processing instruction or a declaration.
+fn is_inline_tag_drawn_as_written(html: &str) -> bool {
+    element_name(html).is_some_and(|name| {
+        !(name.eq_ignore_ascii_case("br")
+            || (name.eq_ignore_ascii_case("img") && !html.starts_with("</")))
+    })
+}
+
+/// Whether `html` is a tag of a formatting element that the toolkit pairs with its closing tag
+/// and draws as formatting. Such a tag is left to it, and an unpaired one to
+/// [`LiteralInlineHtml`].
+fn is_toolkit_inline_mark(html: &str) -> bool {
+    element_name(html).is_some_and(|name| {
+        TOOLKIT_INLINE_MARKS
+            .iter()
+            .any(|mark| name.eq_ignore_ascii_case(mark))
+    })
 }
 
 fn contains_table(node: &Node) -> bool {
@@ -140,17 +231,11 @@ impl MarkdownPlugin for LiteralInlineHtml {
         let Node::Html(html) = node else {
             return None;
         };
-        let name = element_name(&html.value)?;
-
-        // The toolkit has already consumed paired formatting tags. Its standalone inline
-        // HTML renderer handles breaks and images. Comments, processing instructions and
-        // declarations are deliberately left to the toolkit, which hides them.
-        if name.eq_ignore_ascii_case("br")
-            || (name.eq_ignore_ascii_case("img") && !html.value.starts_with("</"))
-        {
-            return None;
-        }
-        Some(MarkdownNode::new(self.name(), ()).text(html.value.clone()))
+        // The toolkit has already consumed paired formatting tags. A chat message's other
+        // kept tags are escaped by `prepare` and arrive here as text; this keeps the rest, as
+        // in the Library, as one item that cannot wrap.
+        is_inline_tag_drawn_as_written(&html.value)
+            .then(|| MarkdownNode::new(self.name(), ()).text(html.value.clone()))
     }
 
     fn render_inline(
@@ -193,7 +278,8 @@ fn literal_html_block(node: &Node, _: &MarkdownParseContext<'_>) -> Option<Markd
         .then(|| MarkdownNode::new("literal-html-block", ()).text(html.value.clone()))
 }
 
-/// Whether `html` has the start tag of a `table` element outside comments and attribute values.
+/// Whether `html` has the start tag of a `table` element outside comments and attribute values,
+/// where comments are read as the toolkit's HTML parser reads them.
 ///
 /// Ceiling: this reads tags only, so a `<table>` inside the raw text of a nested `script`,
 /// `style` or `textarea` element counts as one. Reading the toolkit's parsed HTML tree, should
@@ -203,7 +289,13 @@ fn has_table_element(html: &str) -> bool {
     while let Some(start) = rest.find('<') {
         rest = &rest[start..];
         if let Some(comment) = rest.strip_prefix("<!--") {
-            rest = comment.split_once("-->").map_or("", |(_, after)| after);
+            rest = after_comment(comment);
+            continue;
+        }
+        // HTML reads a CDATA section, a processing instruction or a declaration outside SVG
+        // and MathML as a comment that ends at the first `>`.
+        if rest.starts_with("<!") || rest.starts_with("<?") {
+            rest = rest.split_once('>').map_or("", |(_, after)| after);
             continue;
         }
         let name = element_name(rest);
@@ -217,6 +309,16 @@ fn has_table_element(html: &str) -> bool {
         };
     }
     false
+}
+
+/// What follows the comment whose text, after its `<!--`, is `comment`. HTML ends `<!-->` and
+/// `<!--->` at their first `>`, and any other comment at the first `-->`. Empty when the comment
+/// never ends.
+fn after_comment(comment: &str) -> &str {
+    comment
+        .strip_prefix('>')
+        .or_else(|| comment.strip_prefix("->"))
+        .unwrap_or_else(|| comment.split_once("-->").map_or("", |(_, after)| after))
 }
 
 /// What follows the `>` that ends the tag `tag` starts with, where a `>` inside a quoted
@@ -247,7 +349,28 @@ fn after_tag(tag: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::holds_table;
+    use super::{literal_markdown, parse, prepare};
+
+    #[test]
+    fn a_tag_shown_as_written_is_escaped_into_text_and_formatting_is_left_alone() {
+        for (text, expected) in [
+            ("a <x-y z=\"*q*\"> b", "a \\<x\\-y z\\=\\\"\\*q\\*\\\"\\> b"),
+            ("a </span> b", "a \\<\\/span\\> b"),
+            (
+                "<b>bold</b> and <br> and <img src=x>",
+                "<b>bold</b> and <br> and <img src=x>",
+            ),
+            ("a <!-- note --> b", "a <!-- note --> b"),
+            ("> quoted <x\n> y=1> b", "> quoted \\<x  \n> y\\=1\\> b"),
+            ("<div>\n<x>\n</div>", "<div>\n<x>\n</div>"),
+        ] {
+            assert_eq!(prepare(text).markdown, expected, "{text:?}");
+        }
+    }
+
+    fn holds_table(text: &str) -> bool {
+        prepare(text).has_table
+    }
 
     #[test]
     fn a_delimiter_row_without_pipes_still_holds_a_table() {
@@ -291,8 +414,26 @@ mod tests {
             "<div>\n<!-- <table> -->\n</div>",
             "<div title=\"<table>\">text</div>",
             "<div>\n</table>\n</div>",
+            "<div>\n<![CDATA[<table>]]>\n</div>",
+            "<div>\n<?pi <table> ?>\n</div>",
         ] {
             assert!(!holds_table(text), "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_comment_closed_at_once_hides_nothing_after_it() {
+        for comment in ["<!-->", "<!--->"] {
+            let text = format!("<div>\n{comment}\n<table><tr><td>cell</td></tr></table>\n</div>");
+            assert!(holds_table(&text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn literal_markdown_renders_as_the_text_it_was_made_from() {
+        let text = "500. # Not *emphasis* <b>or</b> [a](link) `code` & so on\\";
+        let root = parse(&literal_markdown(text), "test").expect("escaped text parses");
+
+        assert_eq!(root.to_string(), text);
     }
 }

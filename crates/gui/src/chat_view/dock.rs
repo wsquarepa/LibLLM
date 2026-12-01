@@ -39,7 +39,7 @@ const TEXT_LINE_HEIGHT: Pixels = px(16.);
 
 const ROLE_BANNER_TITLE: &str = "Check this chat's roles";
 const REVIEW_ROLES_LABEL: &str = "Review roles";
-const DISMISS_LABEL: &str = "Dismiss";
+const DISMISS_LABEL: &str = "Dismiss banner";
 
 /// The shape of what is docked on the card, which the caller colours. It has no bottom border,
 /// because the card's top border closes it.

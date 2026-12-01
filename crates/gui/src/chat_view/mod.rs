@@ -6,7 +6,6 @@
 //! stored session and hand it back through [`ChatView::show`].
 
 use std::collections::HashMap;
-use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,10 +21,10 @@ use adamantine_core::commands::{self, CommandInfo, Input};
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
 use adamantine_core::text::error_chain;
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    Image, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, ScrollEvent,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, Image, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Enter, Escape, InputEvent, Position, TextareaState};
 use gpui_component::text::TextViewState;
@@ -40,8 +39,7 @@ pub(crate) use self::prompt_reads::PromptReads;
 use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
-use crate::line_breaks::keep_line_breaks;
-use crate::markdown::holds_table;
+use crate::markdown::prepare;
 use crate::panes::CHAT_SELECTOR;
 use crate::row_menu::RowMenu;
 use crate::theme;
@@ -67,7 +65,7 @@ pub const STOP_SELECTOR: &str = "chat-stop";
 pub const CHAT_ERROR_SELECTOR: &str = "chat-error";
 pub const UNAVAILABLE_SELECTOR: &str = "chat-unavailable";
 /// Names the token count of the context strip under the composer.
-pub const TOKEN_ESTIMATE_SELECTOR: &str = "chat-token-estimate";
+pub const CONTEXT_STRIP_SELECTOR: &str = "chat-context-strip";
 /// Names the hint of the context strip that says which keys send.
 pub const SEND_HINT_SELECTOR: &str = "chat-send-hint";
 /// Names the card that holds the composer's text and its footer.
@@ -204,10 +202,6 @@ pub struct ChatMessage {
     /// The text as shown and copied: the stored text with the display rules applied and the
     /// character and persona names filled in, without the thinking that is shown apart.
     pub text: String,
-    /// `text` as handed to the markdown renderer, with its single newlines kept as line breaks.
-    markdown: String,
-    /// Whether `text` has a table, which needs the whole width of the message's column.
-    has_table: bool,
     /// The model's thinking, shown above the text and collapsible.
     pub reasoning: Option<String>,
     /// How long the thinking took, when that was recorded.
@@ -221,17 +215,23 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
-    fn pending(role: Role, text: String) -> Self {
+    /// A message of `role` that is still being stored as `stored`, shown the way `display` and
+    /// `names` show it once it is stored.
+    fn pending(
+        role: Role,
+        stored: &str,
+        display: &DisplaySettings,
+        names: Option<&RoleNames>,
+    ) -> Self {
+        let shown = display.shown(role, stored, names);
         Self {
             node_id: None,
             role,
             speaker: None,
             sent_at: sent_label(&now_iso8601()),
-            stored_text: text.clone(),
-            markdown: keep_line_breaks(&text).into_owned(),
-            has_table: holds_table(&text),
-            text,
-            reasoning: None,
+            stored_text: stored.to_owned(),
+            text: shown.text,
+            reasoning: shown.reasoning,
             thought_seconds: None,
             sibling_index: 0,
             sibling_count: 1,
@@ -271,8 +271,6 @@ pub fn visible_messages(session: &Session, shown: Vec<ShownMessage>) -> Vec<Chat
                 role: node.message.role,
                 speaker: node.message.speaker.clone(),
                 sent_at: sent_label(&node.message.timestamp),
-                markdown: keep_line_breaks(&shown.text).into_owned(),
-                has_table: holds_table(&shown.text),
                 text: shown.text,
                 reasoning: shown.reasoning,
                 thought_seconds: node.message.thought_seconds,
@@ -494,13 +492,47 @@ struct Editing {
     _subscription: Subscription,
 }
 
+/// The rendered markdown of one row and what it was prepared from, so that a row whose text has
+/// not changed is not parsed again.
+struct RowBody {
+    /// The text the row was last prepared from.
+    text: String,
+    /// Whether that text has a table, which needs the whole width of the message's column.
+    has_table: bool,
+    state: Entity<TextViewState>,
+}
+
+impl RowBody {
+    fn new(cx: &mut App) -> Self {
+        Self {
+            text: String::new(),
+            has_table: false,
+            state: cx.new(|cx| TextViewState::markdown("", cx)),
+        }
+    }
+
+    /// Shows `text`, parsing it only when it differs from the text shown now.
+    fn show(&mut self, text: &str, cx: &mut App) {
+        if self.text == text {
+            return;
+        }
+        let prepared = prepare(text);
+        self.state
+            .update(cx, |state, cx| state.set_text(&prepared.markdown, cx));
+        text.clone_into(&mut self.text);
+        self.has_table = prepared.has_table;
+    }
+}
+
 pub struct ChatView {
+    /// The window the chat is in, through which the composer's placeholder is set.
+    window: AnyWindowHandle,
     display: Arc<DisplaySettings>,
-    /// The parsed markdown of each message row, by position, kept in step with the messages as
+    /// The rendered markdown of each message row, by position, kept in step with the messages as
     /// the view renders.
-    bodies: Vec<Entity<TextViewState>>,
-    /// The parsed markdown of the reply streaming in.
-    draft_body: Entity<TextViewState>,
+    bodies: Vec<RowBody>,
+    /// The rendered markdown of the reply streaming in.
+    draft_body: RowBody,
     /// The reply streaming in as it is shown, updated as the view renders.
     draft_shown: Option<ShownMessage>,
     /// The messages whose stored text is shown instead of the rendered message, each in a
@@ -612,8 +644,9 @@ impl ChatView {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => {}
             },
         );
-        let draft_body = cx.new(|cx| TextViewState::markdown("", cx));
+        let draft_body = RowBody::new(cx);
         Self {
+            window: window.window_handle(),
             display,
             bodies: Vec::new(),
             draft_body,
@@ -772,7 +805,7 @@ impl ChatView {
         }
         self.bodies
             .get(index)
-            .map(|body| body.read(cx).rendered_text().as_str().to_owned())
+            .map(|body| body.state.read(cx).rendered_text().as_str().to_owned())
     }
 
     /// The text of message row `index` as it is stored, while the row shows that instead of the
@@ -863,9 +896,14 @@ impl ChatView {
 
     /// [`ChatView::rendered_text`] of the reply streaming in, while there is one.
     pub fn rendered_draft_text(&self, cx: &gpui::App) -> Option<String> {
-        self.draft
-            .is_some()
-            .then(|| self.draft_body.read(cx).rendered_text().as_str().to_owned())
+        self.draft.is_some().then(|| {
+            self.draft_body
+                .state
+                .read(cx)
+                .rendered_text()
+                .as_str()
+                .to_owned()
+        })
     }
 
     /// Whether the list follows new text.
@@ -939,6 +977,7 @@ impl ChatView {
             self.context_limit = None;
         }
         self.shown = shown;
+        self.sync_placeholder(cx);
         let editing_is_shown = self.editing.as_ref().is_none_or(|editing| {
             self.messages()
                 .iter()
@@ -1107,11 +1146,12 @@ impl ChatView {
     }
 
     /// Shows what the request will leave on screen before it is stored: the messages it replaces
-    /// are gone, and a message that was edited is shown as typed.
+    /// are gone, and a message that was sent or edited is shown as it will be once stored.
     fn show_pending(&mut self, request: &Request) {
         let Some(shown) = self.shown.as_mut() else {
             return;
         };
+        let display = &self.display;
         let cut_before = |messages: &mut Vec<ChatMessage>, node_id: NodeId| {
             if let Some(position) = messages
                 .iter()
@@ -1132,9 +1172,8 @@ impl ChatView {
                 }
             }
             Request::Send(text) => {
-                shown
-                    .messages
-                    .push(ChatMessage::pending(Role::User, text.clone()));
+                let pending = ChatMessage::pending(Role::User, text, display, shown.names.as_ref());
+                shown.messages.push(pending);
             }
             Request::RetryReply(node_id) => cut_before(&mut shown.messages, *node_id),
             Request::Edit {
@@ -1144,9 +1183,8 @@ impl ChatView {
                 ..
             } => {
                 cut_before(&mut shown.messages, *node_id);
-                shown
-                    .messages
-                    .push(ChatMessage::pending(Role::User, text.clone()));
+                let pending = ChatMessage::pending(Role::User, text, display, shown.names.as_ref());
+                shown.messages.push(pending);
             }
             Request::Retry | Request::Edit { .. } => {}
         }
@@ -1786,8 +1824,9 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Makes the parsed markdown of every row, and of the reply streaming in, follow the text now
-    /// on screen. A row whose text only grew is appended to rather than parsed again.
+    /// Makes the rendered markdown of every row, and of the reply streaming in, follow the text
+    /// now on screen. A row whose text did not change is not parsed again, and the renderer
+    /// appends to a row whose text only grew.
     fn sync_markdown(&mut self, cx: &mut Context<Self>) {
         let Self {
             shown,
@@ -1803,10 +1842,10 @@ impl ChatView {
         let messages = shown.as_ref().map_or(&[][..], |shown| &shown.messages);
         bodies.truncate(messages.len());
         while bodies.len() < messages.len() {
-            bodies.push(cx.new(|cx| TextViewState::markdown("", cx)));
+            bodies.push(RowBody::new(cx));
         }
-        for (body, message) in bodies.iter().zip(messages) {
-            body.update(cx, |body, cx| body.set_text(&message.markdown, cx));
+        for (body, message) in bodies.iter_mut().zip(messages) {
+            body.show(&message.text, cx);
         }
         *draft_shown = draft.as_ref().map(|draft| {
             let names = shown.as_ref().and_then(|shown| shown.names.as_ref());
@@ -1825,8 +1864,7 @@ impl ChatView {
             } else {
                 &draft.text
             };
-            let markdown = keep_line_breaks(text);
-            draft_body.update(cx, |body, cx| body.set_text(&markdown, cx));
+            draft_body.show(text, cx);
         }
     }
 }
@@ -1840,7 +1878,6 @@ impl Render for ChatView {
             self.scroll.scroll_to_bottom();
         }
         self.sync_markdown(cx);
-        self.sync_placeholder(window, cx);
         let row_count = self.messages().len() + usize::from(self.draft.is_some());
         self.size_message_focus(row_count, window, cx);
         let rows: Vec<_> = self
@@ -1938,7 +1975,7 @@ mod tests {
     fn stored(node_id: NodeId, role: Role, text: &str) -> ChatMessage {
         ChatMessage {
             node_id: Some(node_id),
-            ..ChatMessage::pending(role, text.to_owned())
+            ..ChatMessage::pending(role, text, &DisplaySettings::new(&[], None), None)
         }
     }
 
@@ -2002,6 +2039,22 @@ mod tests {
         assert_eq!(editor_text(visual).as_deref(), Some("Question, edited"));
         chat.update_in(visual, |chat, window, cx| chat.cancel_edit(window, cx));
         assert_eq!(editor_text(visual), None);
+    }
+
+    #[gpui::test]
+    fn send_is_unavailable_with_a_draft_but_no_connection(cx: &mut TestAppContext) {
+        let (chat, visual) = chat_showing(Vec::new(), cx);
+
+        chat.update_in(visual, |chat, window, cx| {
+            chat.composer
+                .update(cx, |composer, cx| composer.set_value("hi", window, cx));
+        });
+
+        assert_eq!(
+            chat.read_with(visual, |chat, cx| chat.send_unavailable_reason(cx))
+                .as_deref(),
+            Some("The chat is not connected to a server.")
+        );
     }
 
     #[test]

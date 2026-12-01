@@ -2,13 +2,13 @@
 
 use adamantine_core::session::Role;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
     Styled, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
-use gpui_component::text::TextViewState;
+use gpui_component::text::TextView;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
@@ -16,12 +16,12 @@ use gpui_kit_assets::IconName;
 use super::{
     CHAT_ERROR_SELECTOR, ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
-    MessageHeader, RETRY_SELECTOR, UNSAVED_DRAFT_SELECTOR, author_selector, body_selector,
+    MessageHeader, RETRY_SELECTOR, RowBody, UNSAVED_DRAFT_SELECTOR, author_selector, body_selector,
     header_portrait_selector, message_selector, raw_selector, reasoning_body_selector,
     reasoning_toggle_selector, thought_brain_selector, thought_chevron_selector,
     timestamp_selector,
 };
-use crate::markdown::read_only_markdown;
+use crate::markdown::{literal_markdown, read_only_markdown};
 use crate::portrait::rounded_portrait;
 use crate::theme;
 use crate::theme::type_scale::{MESSAGE_BODY_SIZE, SECONDARY_SIZE, THOUGHT_SIZE};
@@ -156,11 +156,12 @@ enum TextPlacement {
 }
 
 impl TextPlacement {
-    fn of(message: &ChatMessage) -> Self {
-        match message.role {
+    /// Where the text of a message of `role` goes, by whether it `has_table`.
+    fn of(role: Role, has_table: bool) -> Self {
+        match role {
             // A table has no width of its own to take and would be squeezed to its narrowest
             // columns, so it keeps the whole column.
-            Role::User if !message.has_table => Self::End,
+            Role::User if !has_table => Self::End,
             Role::User | Role::Assistant | Role::System | Role::Summary => Self::Start,
         }
     }
@@ -254,6 +255,9 @@ impl ChatView {
                 v_flex()
                     .flex_1()
                     .min_w_0()
+                    // The user's text hangs from the right, so it stays clear of the column
+                    // where the replies' portraits stand.
+                    .when(mirrored, |column| column.pl(PORTRAIT_WIDTH + PORTRAIT_GAP))
                     .line_height(relative(NORMAL_LINE_HEIGHT))
                     .child(
                         v_flex()
@@ -278,7 +282,7 @@ impl ChatView {
         &self,
         index: usize,
         message: &ChatMessage,
-        body_state: &Entity<TextViewState>,
+        body: &RowBody,
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
@@ -287,7 +291,7 @@ impl ChatView {
             .editing
             .as_ref()
             .filter(|editing| message.node_id == Some(editing.node_id));
-        let body = match editing_here {
+        let shown = match editing_here {
             Some(editing) => text_field_area()
                 .flex()
                 .flex_col()
@@ -321,9 +325,9 @@ impl ChatView {
                     )
                     .into_any_element(),
                 None => message_text(
-                    TextPlacement::of(message),
+                    TextPlacement::of(message.role, body.has_table),
                     body_selector(index),
-                    read_only_markdown(body_state, window, cx),
+                    read_only_markdown(&body.state, window, cx),
                 )
                 .into_any_element(),
             },
@@ -345,7 +349,7 @@ impl ChatView {
                     cx,
                 )
             });
-        parts.push(body);
+        parts.push(shown);
         let row = self.row_frame(
             index,
             message.role,
@@ -398,14 +402,15 @@ impl ChatView {
         [toggle].into_iter().chain(thinking).collect()
     }
 
-    /// Why the last request failed, on one line under the messages, with a Retry beside it when
-    /// the reply can be asked for again. The whole reason is in the line's tooltip and in what a
-    /// screen reader announces.
+    /// Why the last request failed, under the messages and wrapped in full as text that can be
+    /// selected, with a Retry beside it when the reply can be asked for again. The reason is
+    /// also in the line's tooltip and in what a screen reader announces.
     pub(super) fn failure_line(&self, reason: SharedString, cx: &Context<Self>) -> Div {
-        let shown = one_line(&reason);
+        let shown = literal_markdown(&one_line(&reason));
         let full = reason.clone();
         h_flex()
             .flex_shrink_0()
+            .items_start()
             .gap(FAILURE_GAP)
             .px(ROW_PADDING_X + theme::FOCUS_RING_WIDTH)
             .py(row_padding_top() + theme::FOCUS_RING_WIDTH)
@@ -416,10 +421,10 @@ impl ChatView {
                     .role(gpui::Role::Alert)
                     .aria_label(reason)
                     .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    .flex_1()
                     .min_w_0()
-                    .truncate()
                     .text_color(cx.theme().danger)
-                    .child(shown),
+                    .child(TextView::markdown("chat-failure-reason-text", shown)),
             )
             .when(self.can_retry(), |line| {
                 line.child(
@@ -458,7 +463,7 @@ impl ChatView {
             message_text(
                 TextPlacement::Start,
                 DRAFT_BODY_SELECTOR.to_owned(),
-                read_only_markdown(&self.draft_body, window, cx),
+                read_only_markdown(&self.draft_body.state, window, cx),
             )
             .into_any_element(),
         );

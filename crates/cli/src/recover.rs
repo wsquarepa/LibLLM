@@ -162,6 +162,7 @@ fn interactive_restore(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
                     FingerprintStatus::ArchivedUnknown | FingerprintStatus::Unencrypted => {
                         "archived  fp:unknown".to_string()
                     }
+                    FingerprintStatus::BaseMissing => "base missing".to_string(),
                 }
             };
             if status_col.is_empty() {
@@ -185,6 +186,7 @@ fn interactive_restore(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
         FingerprintStatus::Archived(fp) => format!("archived, passkey fingerprint: {fp}"),
         FingerprintStatus::ArchivedUnknown => "archived, fingerprint unknown".to_string(),
         FingerprintStatus::Unencrypted => "unencrypted chain".to_string(),
+        FingerprintStatus::BaseMissing => "base missing, key unknown".to_string(),
     };
 
     println!();
@@ -295,6 +297,7 @@ fn cmd_list(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
             FingerprintStatus::Archived(fp) => format!("archived {fp}"),
             FingerprintStatus::ArchivedUnknown => "archived unknown".to_string(),
             FingerprintStatus::Unencrypted => "n/a".to_string(),
+            FingerprintStatus::BaseMissing => "base missing".to_string(),
         };
         println!(
             "{:<20} {:<6} {:<12} {:<12} {:<10} {:<26} {}",
@@ -384,6 +387,7 @@ fn cmd_restore(
         FingerprintStatus::Archived(fp) => format!("archived {fp}"),
         FingerprintStatus::ArchivedUnknown => "archived unknown".to_string(),
         FingerprintStatus::Unencrypted => "n/a".to_string(),
+        FingerprintStatus::BaseMissing => "base missing".to_string(),
     };
 
     println!("Restore target:");

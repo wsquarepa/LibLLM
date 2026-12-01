@@ -256,6 +256,9 @@ pub enum KeyStatus {
     ArchivedUnknown,
     /// The chain carries no fingerprint at all: it is not encrypted.
     Unencrypted,
+    /// The point is an encrypted diff whose base is not in the index, so which key the chain
+    /// was made with is unknown.
+    BaseMissing,
 }
 
 /// The base of `entry`'s chain in `index`: `entry` itself for a base, its base for a diff, and
@@ -269,8 +272,16 @@ pub fn chain_root<'a>(index: &'a BackupIndex, entry: &'a BackupEntry) -> &'a Bac
 
 /// Classifies the chain whose base is `root` (see [`chain_root`]) against
 /// `current_fingerprint`, the fingerprint of the current backup key, or `None` for a plaintext
-/// directory.
+/// directory. A diff as `root` is one whose base is missing: only its own `encrypted` flag is
+/// known, because a diff records no key fingerprint.
 pub fn key_status(root: &BackupEntry, current_fingerprint: Option<&str>) -> KeyStatus {
+    if root.entry_type == BackupType::Diff {
+        return if root.encrypted {
+            KeyStatus::BaseMissing
+        } else {
+            KeyStatus::Unencrypted
+        };
+    }
     match &root.kek_fingerprint {
         Some(FingerprintField::Known(fingerprint))
             if Some(fingerprint.as_str()) == current_fingerprint =>

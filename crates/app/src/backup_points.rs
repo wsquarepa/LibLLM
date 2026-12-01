@@ -68,8 +68,8 @@ impl BackupPoint {
         format_size(self.stored_size)
     }
 
-    /// The chain's key status: "Current", "Archived (key 1a2b3c4d)", "Archived (unknown key)"
-    /// or "Unencrypted".
+    /// The chain's key status: "Current", "Archived (key 1a2b3c4d)", "Archived (unknown key)",
+    /// "Unencrypted", or "Base missing" for an encrypted diff whose base is gone.
     pub fn key_status_label(&self) -> String {
         match &self.key_status {
             KeyStatus::Current => "Current".to_owned(),
@@ -81,6 +81,7 @@ impl BackupPoint {
             }
             KeyStatus::ArchivedUnknown => "Archived (unknown key)".to_owned(),
             KeyStatus::Unencrypted => "Unencrypted".to_owned(),
+            KeyStatus::BaseMissing => "Base missing".to_owned(),
         }
     }
 
@@ -367,6 +368,42 @@ mod tests {
                 ),
                 ("archived".to_owned(), "Archived (key 99887766)".to_owned()),
                 ("old".to_owned(), "Archived (unknown key)".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_diff_whose_base_is_missing_says_so_unless_it_is_unencrypted() {
+        let mut encrypted = entry(
+            "encrypted-diff",
+            BackupType::Diff,
+            Some("gone"),
+            "2026-11-21T10:00:00Z",
+            None,
+        );
+        encrypted.encrypted = true;
+        let plain = entry(
+            "plain-diff",
+            BackupType::Diff,
+            Some("gone"),
+            "2026-11-20T10:00:00Z",
+            None,
+        );
+        let index = BackupIndex {
+            version: 3,
+            entries: vec![plain, encrypted],
+        };
+
+        let shown: Vec<_> = backup_points(&index, Some("1a2b3c4d"))
+            .into_iter()
+            .map(|point| (point.id.clone(), point.key_status_label()))
+            .collect();
+
+        assert_eq!(
+            shown,
+            [
+                ("encrypted-diff".to_owned(), "Base missing".to_owned()),
+                ("plain-diff".to_owned(), "Unencrypted".to_owned()),
             ]
         );
     }

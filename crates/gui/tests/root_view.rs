@@ -3512,6 +3512,67 @@ async fn a_bearer_token_chosen_in_settings_is_sent_with_the_next_request(cx: &mu
     );
 }
 
+/// Presses "Test connection" and returns the report once it has arrived.
+fn test_the_connection(view: &Entity<AppView>, visual: &mut VisualTestContext) -> ConnectionTest {
+    let settings = settings_modal(view, visual);
+    click(visual, TEST_CONNECTION_SELECTOR);
+    wait_until(visual, |visual| {
+        matches!(
+            settings.read_with(visual, |s, _| s.connection_test().clone()),
+            ConnectionTest::Done(_)
+        )
+    });
+    settings.read_with(visual, |s, _| s.connection_test().clone())
+}
+
+fn reachable() -> ConnectionTest {
+    ConnectionTest::Done(ConnectionReport::Reachable {
+        model: MOCK_MODEL.to_owned(),
+    })
+}
+
+#[gpui::test]
+async fn a_field_left_by_pressing_test_connection_is_saved_before_the_test(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    runtime.block_on(
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .and(header(
+                "authorization",
+                format!("Bearer {BEARER_TOKEN}").as_str(),
+            ))
+            .respond_with(models_response())
+            .mount(&server),
+    );
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+    open_settings_at(&mut visual, Section::Connection);
+    choose_auth(&mut visual, AuthKind::Bearer);
+    click(&mut visual, Field::BearerToken.selector());
+    visual.simulate_input(BEARER_TOKEN);
+    visual.run_until_parked();
+    assert_ne!(
+        saved_config().auth,
+        Auth::Bearer {
+            token: BEARER_TOKEN.to_owned()
+        },
+        "typing alone saves nothing"
+    );
+
+    let report = test_the_connection(&view, &mut visual);
+
+    assert_eq!(report, reachable());
+    assert_eq!(
+        saved_config().auth,
+        Auth::Bearer {
+            token: BEARER_TOKEN.to_owned()
+        }
+    );
+}
+
 #[gpui::test]
 async fn every_auth_mode_shows_its_own_fields(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();

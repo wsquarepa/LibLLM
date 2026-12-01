@@ -472,6 +472,15 @@ impl Drop for ActiveGeneration {
     }
 }
 
+/// An edit that was refused while another message was open in the editor, which takes it back
+/// once that message is closed there.
+struct HeldEdit {
+    node_id: NodeId,
+    role: Role,
+    original: String,
+    text: String,
+}
+
 /// A message whose text is being edited in place.
 struct Editing {
     node_id: NodeId,
@@ -528,6 +537,7 @@ pub struct ChatView {
     branch_target: Option<usize>,
     branch_focus: FocusHandle,
     editing: Option<Editing>,
+    held_edit: Option<HeldEdit>,
     composer: Entity<TextareaState>,
     /// Whether Enter sends what is composed. Otherwise Shift+Enter does, and Enter adds a line.
     send_with_enter: bool,
@@ -615,6 +625,7 @@ impl ChatView {
             branch_target: None,
             branch_focus: cx.focus_handle(),
             editing: None,
+            held_edit: None,
             composer,
             send_with_enter: true,
             action_focus: cx.focus_handle(),
@@ -891,6 +902,7 @@ impl ChatView {
             self.branch_target = None;
             self.message_focus.clear();
             self.editing = None;
+            self.held_edit = None;
             self.raw.clear();
             self.reasoning_choices.clear();
             self.hovered_row = None;
@@ -906,6 +918,7 @@ impl ChatView {
         });
         if !editing_is_shown {
             self.editing = None;
+            self.held_edit = None;
         }
         self.recount_prompt(cx);
         cx.notify();
@@ -1197,7 +1210,8 @@ impl ChatView {
 
     /// The request never reached storage, so there is no stored message to retry. The messages
     /// are shown as they were before the request, a message that was not stored goes back to
-    /// the composer, and an edit back to the editor, instead of being lost.
+    /// the composer, and an edit back to the editor, instead of being lost. While another message
+    /// is open in the editor, the edit waits for that one to be closed.
     fn request_refused(
         &mut self,
         request: &Request,
@@ -1222,9 +1236,17 @@ impl ChatView {
             original,
             text,
         } = request
-            && self.editing.is_none()
         {
-            self.show_editor(*node_id, *role, original.clone(), text.clone(), window, cx);
+            if self.editing.is_none() {
+                self.show_editor(*node_id, *role, original.clone(), text.clone(), window, cx);
+            } else {
+                self.held_edit = Some(HeldEdit {
+                    node_id: *node_id,
+                    role: *role,
+                    original: original.clone(),
+                    text: text.clone(),
+                });
+            }
         }
         self.error = Some(message.into());
         self.finish_generation(window, cx);
@@ -1317,6 +1339,7 @@ impl ChatView {
         }
         if let Some(node_id) = self.message_node(index) {
             self.editing = None;
+            self.held_edit = None;
             cx.emit(ChatViewEvent::SwitchBranch { node_id, direction });
         }
     }
@@ -1458,10 +1481,31 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Closes the editor, which then takes back an edit held for it whose message is shown.
     fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.take().is_some() {
-            window.focus(&self.composer.read(cx).focus_handle(cx), cx);
-            cx.notify();
+        if self.editing.take().is_none() {
+            return;
+        }
+        let held = self.held_edit.take().filter(|held| {
+            self.messages()
+                .iter()
+                .any(|message| message.node_id == Some(held.node_id))
+        });
+        match held {
+            Some(held) => {
+                self.show_editor(
+                    held.node_id,
+                    held.role,
+                    held.original,
+                    held.text,
+                    window,
+                    cx,
+                );
+            }
+            None => {
+                window.focus(&self.composer.read(cx).focus_handle(cx), cx);
+                cx.notify();
+            }
         }
     }
 
@@ -1834,7 +1878,78 @@ impl Render for ChatView {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
     use super::*;
+
+    fn stored(node_id: NodeId, role: Role, text: &str) -> ChatMessage {
+        ChatMessage {
+            node_id: Some(node_id),
+            ..ChatMessage::pending(role, text.to_owned())
+        }
+    }
+
+    /// A chat window showing a stored session of `messages`.
+    fn chat_showing(
+        messages: Vec<ChatMessage>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<ChatView>, &mut VisualTestContext) {
+        cx.update(gpui_component::init);
+        let display = Arc::new(DisplaySettings::new(&[], None));
+        let (chat, visual) = cx.add_window_view(|window, cx| ChatView::new(display, window, cx));
+        chat.update(visual, |chat, cx| {
+            chat.show(
+                Some(ShownSession {
+                    id: "session".to_owned(),
+                    name: "Session".to_owned(),
+                    message_count: messages.len(),
+                    messages,
+                    names: None,
+                    authors: MessageAuthors::default(),
+                    role_problem: None,
+                }),
+                cx,
+            );
+        });
+        (chat, visual)
+    }
+
+    #[gpui::test]
+    fn an_edit_refused_while_another_message_is_in_the_editor_comes_back_once_it_closes(
+        cx: &mut TestAppContext,
+    ) {
+        let (chat, visual) = chat_showing(
+            vec![
+                stored(0, Role::User, "Question"),
+                stored(1, Role::Assistant, "Answer"),
+            ],
+            cx,
+        );
+        let refused = Request::Edit {
+            node_id: 0,
+            role: Role::User,
+            original: "Question".to_owned(),
+            text: "Question, edited".to_owned(),
+        };
+        let editor_text = |visual: &mut VisualTestContext| {
+            chat.read_with(visual, |chat, cx| chat.editor_text(cx))
+        };
+
+        chat.update_in(visual, |chat, window, cx| {
+            chat.open_editor(1, window, cx);
+            chat.request_refused(&refused, "refused".to_owned(), window, cx);
+        });
+
+        assert_eq!(
+            editor_text(visual).as_deref(),
+            Some("Answer"),
+            "the open editor keeps what it holds"
+        );
+        chat.update_in(visual, |chat, window, cx| chat.cancel_edit(window, cx));
+        assert_eq!(editor_text(visual).as_deref(), Some("Question, edited"));
+        chat.update_in(visual, |chat, window, cx| chat.cancel_edit(window, cx));
+        assert_eq!(editor_text(visual), None);
+    }
 
     #[test]
     fn only_what_would_be_sent_as_a_message_is_counted_as_a_draft() {

@@ -75,6 +75,8 @@ pub const WRITING_STATUS_SELECTOR: &str = "chat-writing-status";
 /// Names the "Stop (Esc)" text of that line.
 pub const STATUS_STOP_SELECTOR: &str = "chat-writing-status-stop";
 pub const DRAFT_BODY_SELECTOR: &str = "chat-draft-body";
+/// Names the mark on a reply that arrived but could not be stored.
+pub const UNSAVED_DRAFT_SELECTOR: &str = "chat-draft-unsaved";
 pub const DRAFT_REASONING_TOGGLE_SELECTOR: &str = "chat-draft-reasoning";
 pub const DRAFT_REASONING_BODY_SELECTOR: &str = "chat-draft-reasoning-body";
 pub const EDITOR_SELECTOR: &str = "chat-edit-editor";
@@ -516,6 +518,9 @@ pub struct ChatView {
     context: Option<ChatContext>,
     generation: Option<ActiveGeneration>,
     draft: Option<String>,
+    /// Whether `draft` is a reply that arrived in full but could not be stored. It stays on
+    /// screen, so the user keeps what they read, until the next request or session.
+    draft_unsaved: bool,
     reasoning: String,
     error: Option<SharedString>,
     /// Why nothing can be sent, while the settings the chat needs are not loaded.
@@ -613,6 +618,7 @@ impl ChatView {
             context: None,
             generation: None,
             draft: None,
+            draft_unsaved: false,
             reasoning: String::new(),
             error: None,
             unavailable: None,
@@ -673,9 +679,15 @@ impl ChatView {
         self.shown.as_ref().map_or(&[], |shown| &shown.messages)
     }
 
-    /// The reply as received so far, while one is streaming.
+    /// The reply as received so far, while one is streaming, or as it arrived when it could not
+    /// be stored.
     pub fn draft(&self) -> Option<&str> {
         self.draft.as_deref()
+    }
+
+    /// Whether the reply on screen arrived but could not be stored.
+    pub fn is_draft_unsaved(&self) -> bool {
+        self.draft_unsaved
     }
 
     /// The model's thinking received so far in the current reply, shown collapsed above it.
@@ -935,7 +947,12 @@ impl ChatView {
     fn abandon_generation(&mut self) {
         self.generation = None;
         self.queued = None;
+        self.forget_draft();
+    }
+
+    fn forget_draft(&mut self) {
         self.draft = None;
+        self.draft_unsaved = false;
         self.reasoning.clear();
         self.draft_reasoning = DraftReasoning::Thinking;
     }
@@ -1128,9 +1145,8 @@ impl ChatView {
         self.error = None;
         self.retry = None;
         self.note = None;
+        self.forget_draft();
         self.draft = request.generates().then(String::new);
-        self.reasoning.clear();
-        self.draft_reasoning = DraftReasoning::Thinking;
         self.draft_reasoning_choice = None;
         self.follow.resume();
         if self.focus_handle.contains_focused(window, cx) {
@@ -1285,6 +1301,7 @@ impl ChatView {
                 self.generation_failed("The model returned an empty reply", window, cx);
             }
             ChatEvent::StorageFailed { message } => {
+                self.draft_unsaved = self.draft.is_some();
                 self.generation_failed(
                     format!("The reply could not be saved: {message}"),
                     window,
@@ -1313,9 +1330,9 @@ impl ChatView {
 
     fn finish_generation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generation = None;
-        self.draft = None;
-        self.reasoning.clear();
-        self.draft_reasoning = DraftReasoning::Thinking;
+        if !self.draft_unsaved {
+            self.forget_draft();
+        }
         cx.emit(ChatViewEvent::Settled);
         if let Some(request) = self.queued.take() {
             // Deferred so the owner has reloaded the stored session before the request changes
@@ -1340,6 +1357,8 @@ impl ChatView {
         if let Some(node_id) = self.message_node(index) {
             self.editing = None;
             self.held_edit = None;
+            // A reply that could not be stored answers the branch on screen, not the next one.
+            self.forget_draft();
             cx.emit(ChatViewEvent::SwitchBranch { node_id, direction });
         }
     }

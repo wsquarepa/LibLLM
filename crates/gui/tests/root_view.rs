@@ -58,12 +58,12 @@ use adamantine_gui::chat_view::{
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
     MESSAGE_LIST_SELECTOR, MessageHeader, RETRY_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
     SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR,
-    TOKEN_ESTIMATE_SELECTOR, UNAVAILABLE_SELECTOR, WRITING_STATUS_SELECTOR, author_selector,
-    body_selector, branch_indicator_selector, copy_selector, drawer_category_selector,
-    drawer_row_selector, edit_selector, fork_selector, header_portrait_selector, message_selector,
-    next_selector, previous_selector, raw_selector, raw_toggle_selector, reasoning_body_selector,
-    reasoning_toggle_selector, retry_row_selector, shown_actions_selector, thought_brain_selector,
-    thought_chevron_selector, timestamp_selector,
+    TOKEN_ESTIMATE_SELECTOR, UNAVAILABLE_SELECTOR, UNSAVED_DRAFT_SELECTOR, WRITING_STATUS_SELECTOR,
+    author_selector, body_selector, branch_indicator_selector, copy_selector,
+    drawer_category_selector, drawer_row_selector, edit_selector, fork_selector,
+    header_portrait_selector, message_selector, next_selector, previous_selector, raw_selector,
+    raw_toggle_selector, reasoning_body_selector, reasoning_toggle_selector, retry_row_selector,
+    shown_actions_selector, thought_brain_selector, thought_chevron_selector, timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, CHIP_MENU_SELECTOR, ChipKind, Chosen,
@@ -12049,6 +12049,53 @@ async fn a_messages_action_row_and_menu_both_fork_it(cx: &mut TestAppContext) {
     choose_from_menu(&mut visual, 3);
     let from_menu = wait_for_fork(&view, &mut visual, &id);
     assert_eq!(stored_messages(&from_menu), owned(&FOUR_MESSAGES[..1]));
+}
+
+#[gpui::test]
+async fn a_reply_that_cannot_be_stored_stays_on_screen_marked_unsaved_with_retry(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(
+        &runtime,
+        &server,
+        &["Words already read", "A stored answer"],
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    db.execute_batch(
+        "CREATE TRIGGER refuse_replies BEFORE INSERT ON messages WHEN NEW.role = 'assistant'
+         BEGIN SELECT RAISE(ABORT, 'injected reply failure'); END;",
+    )
+    .expect("the trigger is created");
+
+    send_message(&view, &mut visual, "Hello");
+
+    let error = chat_error(&view, &visual).expect("the failure is shown");
+    assert!(error.contains("injected reply failure"), "{error}");
+    assert_eq!(draft(&view, &visual).as_deref(), Some("Words already read"));
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_draft_unsaved()));
+    assert!(rendered(&mut visual, UNSAVED_DRAFT_SELECTOR).is_some());
+    assert_eq!(stored_messages(&id), [(Role::User, "Hello".to_owned())]);
+
+    db.execute_batch("DROP TRIGGER refuse_replies;")
+        .expect("the trigger is dropped");
+    click(&mut visual, RETRY_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(draft(&view, &visual), None);
+    assert_eq!(rendered(&mut visual, UNSAVED_DRAFT_SELECTOR), None);
+    assert_eq!(
+        stored_messages(&id),
+        [
+            (Role::User, "Hello".to_owned()),
+            (Role::Assistant, "A stored answer".to_owned())
+        ]
+    );
 }
 
 #[gpui::test]

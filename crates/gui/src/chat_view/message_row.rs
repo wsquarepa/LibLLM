@@ -16,9 +16,10 @@ use gpui_kit_assets::IconName;
 use super::{
     CHAT_ERROR_SELECTOR, ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
-    MessageHeader, RETRY_SELECTOR, author_selector, body_selector, header_portrait_selector,
-    message_selector, raw_selector, reasoning_body_selector, reasoning_toggle_selector,
-    thought_brain_selector, thought_chevron_selector, timestamp_selector,
+    MessageHeader, RETRY_SELECTOR, UNSAVED_DRAFT_SELECTOR, author_selector, body_selector,
+    header_portrait_selector, message_selector, raw_selector, reasoning_body_selector,
+    reasoning_toggle_selector, thought_brain_selector, thought_chevron_selector,
+    timestamp_selector,
 };
 use crate::markdown::read_only_markdown;
 use crate::portrait::rounded_portrait;
@@ -432,6 +433,7 @@ impl ChatView {
             })
     }
 
+    /// The reply streaming in, or the one that arrived but could not be stored, marked so.
     pub(super) fn streaming_row(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let index = self.messages().len();
         let reasoning = self
@@ -460,6 +462,16 @@ impl ChatView {
             )
             .into_any_element(),
         );
+        if self.draft_unsaved {
+            parts.push(
+                div()
+                    .debug_selector(|| UNSAVED_DRAFT_SELECTOR.to_owned())
+                    .text_size(SECONDARY_SIZE)
+                    .text_color(cx.theme().danger)
+                    .child("Not saved")
+                    .into_any_element(),
+            );
+        }
         let row = self.row_frame(
             index,
             Role::Assistant,

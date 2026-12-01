@@ -322,27 +322,24 @@ mod tests {
 
     #[test]
     fn a_failed_rekey_leaves_the_old_passkey_opening_the_database_and_the_backups() {
-        let (dir, db, keys) = encrypted_dir();
+        let (dir, mut db, keys) = encrypted_dir();
         create_snapshot(dir.path(), Some(&keys), &BackupConfig::default()).unwrap();
-        let plaintext_dir = tempfile::tempdir().unwrap();
-        let mut plaintext_db = set_up_plaintext(plaintext_dir.path()).unwrap().database;
+        db.execute_batch("PRAGMA busy_timeout = 0").unwrap();
+        let writer =
+            Database::open_current(&dir.path().join("data.db"), Some(keys.db_key())).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
 
-        let error = change_passkey(
-            dir.path(),
-            &mut plaintext_db,
-            &keys,
-            passkey(NEW),
-            &BACKUP,
-            None,
-        )
-        .err()
-        .expect("a plaintext database cannot be re-keyed");
+        let error = change_passkey(dir.path(), &mut db, &keys, passkey(NEW), &BACKUP, None)
+            .err()
+            .expect("a database another connection is writing cannot be re-keyed");
 
         assert!(
             matches!(error, PasskeyChangeError::DatabaseRekey { .. }),
             "{error}"
         );
-        drop(plaintext_db);
+        drop(writer);
+        // The lent connection is still usable, and what it writes is under the old key.
+        db.execute_batch("CREATE TABLE written_after(x)").unwrap();
         drop(db);
         assert!(data_dir::unlock(dir.path(), passkey(OLD)).is_ok());
         assert!(matches!(

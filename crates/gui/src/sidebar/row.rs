@@ -3,41 +3,52 @@
 
 use adamantine_app::sessions_store::SessionSummary;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement,
-    KeyContext, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _,
-    px,
+    AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, KeyContext, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::Input;
 use gpui_component::menu::PopupMenuItem;
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
-use gpui_kit_assets::IconName as ExtraIcon;
+use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
 use super::{
-    ICON_SIZE, RENAME_INPUT_SELECTOR, Sidebar, age_selector, portrait_selector, preview_selector,
+    RENAME_INPUT_SELECTOR, Sidebar, age_selector, portrait_selector, preview_selector,
     row_selector, title_selector,
 };
 use crate::keyboard::{
     ActivateItem, DeleteSession, OpenContextMenu, ROW_MENU_CONTEXT, RenameSession,
     SESSION_ROW_CONTEXT,
 };
-use crate::portrait::rounded_portrait;
+use crate::portrait::{MonogramText, rounded_portrait};
 use crate::theme;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 const ROW_PADDING: Pixels = px(8.);
 const PORTRAIT_GAP: Pixels = px(10.);
 const PORTRAIT_WIDTH: Pixels = px(32.);
-const PORTRAIT_HEIGHT: Pixels = px(48.);
 const TITLE_PREVIEW_GAP: Pixels = px(1.);
 const PREVIEW_AGE_GAP: Pixels = px(6.);
 
-fn preview_line(summary: &SessionSummary, cx: &Context<Sidebar>) -> Div {
+/// The open row stands on `sidebar_accent`, so its text takes the accent's foreground.
+fn row_text_colors(is_open: bool, cx: &Context<Sidebar>) -> (Hsla, Hsla) {
+    let theme = cx.theme();
+    if is_open {
+        (
+            theme.sidebar_accent_foreground,
+            theme.sidebar_accent_foreground,
+        )
+    } else {
+        (theme.foreground, theme.muted_foreground)
+    }
+}
+
+fn preview_line(summary: &SessionSummary, color: Hsla) -> Div {
     h_flex()
         .gap(PREVIEW_AGE_GAP)
         .justify_end()
         .text_size(SECONDARY_SIZE)
-        .text_color(cx.theme().muted_foreground)
+        .text_color(color)
         .children(summary.preview.clone().map(|preview| {
             div()
                 .debug_selector(|| preview_selector(&summary.id))
@@ -57,29 +68,18 @@ fn preview_line(summary: &SessionSummary, cx: &Context<Sidebar>) -> Div {
 
 impl Sidebar {
     fn session_portrait(&self, summary: &SessionSummary, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
-        match &summary.character {
-            Some(name) => rounded_portrait(
-                name,
-                self.pictures.get(&summary.id).cloned(),
-                PORTRAIT_WIDTH,
-                theme.radius,
-            )
-            .text_size(SECONDARY_SIZE)
-            .font_semibold(),
-            None => h_flex()
-                .w(PORTRAIT_WIDTH)
-                .h(PORTRAIT_HEIGHT)
-                .flex_shrink_0()
-                .justify_center()
-                .rounded(theme.radius)
-                .bg(theme.muted)
-                .child(
-                    Icon::new(ExtraIcon::User)
-                        .with_size(ICON_SIZE)
-                        .text_color(theme.muted_foreground),
-                ),
-        }
+        // A session with no character has no picture, so its own name gives the monogram.
+        let name = summary.character.as_deref().unwrap_or(&summary.name);
+        rounded_portrait(
+            name,
+            self.pictures.get(&summary.id).cloned(),
+            PORTRAIT_WIDTH,
+            cx.theme().radius,
+            MonogramText {
+                size: SECONDARY_SIZE,
+                weight: FontWeight::SEMIBOLD,
+            },
+        )
         .debug_selector(|| portrait_selector(&summary.id))
     }
 
@@ -143,6 +143,7 @@ impl Sidebar {
         let menu_click_target = id.clone();
         let click_target = id.clone();
         let element_id: ElementId = SharedString::from(format!("session-{id}")).into();
+        let (title_color, preview_color) = row_text_colors(is_open, cx);
 
         let heading = match &rename_input {
             Some(input) => div()
@@ -154,7 +155,7 @@ impl Sidebar {
                 .truncate()
                 .text_base()
                 .font_medium()
-                .text_color(cx.theme().foreground)
+                .text_color(title_color)
                 .child(summary.name.clone())
                 .into_any_element(),
         };
@@ -233,7 +234,7 @@ impl Sidebar {
                     .min_w_0()
                     .gap(TITLE_PREVIEW_GAP)
                     .child(heading)
-                    .child(preview_line(summary, cx)),
+                    .child(preview_line(summary, preview_color)),
             )
             .into_any_element()
     }

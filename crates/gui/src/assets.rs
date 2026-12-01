@@ -28,7 +28,6 @@ gpui_kit_assets::icon_assets!(
         StickyNote,
         TextCursorInput,
         Trash,
-        User,
         UserRound,
         Users
     ]
@@ -134,7 +133,6 @@ mod tests {
             IconName::Plus,
             IconName::SlidersHorizontal,
             IconName::SquarePen,
-            IconName::User,
             IconName::UserRound,
             IconName::Users,
             IconName::ArrowUp,

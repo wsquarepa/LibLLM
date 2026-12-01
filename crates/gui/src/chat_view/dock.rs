@@ -37,7 +37,7 @@ const BUTTON_RADIUS: Pixels = px(8.);
 /// The line height of the banner's description and of its button's label.
 const TEXT_LINE_HEIGHT: Pixels = px(16.);
 
-const ROLE_BANNER_TITLE: &str = "Check this chat's roles";
+const ROLE_BANNER_TITLE: &str = "Check this session's roles";
 const REVIEW_ROLES_LABEL: &str = "Review roles";
 const DISMISS_LABEL: &str = "Dismiss banner";
 

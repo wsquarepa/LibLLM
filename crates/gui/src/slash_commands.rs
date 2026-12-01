@@ -64,7 +64,7 @@ pub fn action_for(command: &CommandInfo) -> Option<Action> {
     }
 }
 
-const CHAT: &str = "Chat";
+const SESSION: &str = "Session";
 const SETTINGS: &str = "Settings";
 const WINDOW: &str = "Window";
 
@@ -79,13 +79,13 @@ pub(crate) struct Listing {
 /// which no entry of `adamantine_core::commands::COMMANDS` is.
 pub(crate) fn listing_of(command: &CommandInfo) -> Option<Listing> {
     let (icon, category) = match command.name {
-        "/clear" => (IconName::SquarePen, CHAT),
-        "/new" => (IconName::Plus, CHAT),
-        "/retry" => (IconName::RotateCcw, CHAT),
-        "/continue" => (IconName::StepForward, CHAT),
-        "/branch" => (IconName::GitBranch, CHAT),
-        "/chat" => (IconName::MessageSquare, CHAT),
-        "/export" => (IconName::Download, CHAT),
+        "/clear" => (IconName::SquarePen, SESSION),
+        "/new" => (IconName::Plus, SESSION),
+        "/retry" => (IconName::RotateCcw, SESSION),
+        "/continue" => (IconName::StepForward, SESSION),
+        "/branch" => (IconName::GitBranch, SESSION),
+        "/chat" => (IconName::MessageSquare, SESSION),
+        "/export" => (IconName::Download, SESSION),
         "/character" => (IconName::UserRound, "Characters"),
         "/persona" => (IconName::Users, "Personas"),
         "/preset" => (IconName::SlidersHorizontal, "Sampling presets"),

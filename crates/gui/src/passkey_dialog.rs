@@ -150,7 +150,7 @@ impl Render for PasskeyDialog {
         v_flex()
             .debug_selector(|| PASSKEY_DIALOG_SELECTOR.to_owned())
             .gap_3()
-            .child("Changing the passkey re-encrypts your chats and backups. It cannot be recovered if you forget it.")
+            .child("Changing the passkey re-encrypts your sessions and backups. It cannot be recovered if you forget it.")
             .child(Input::new(&self.current).disabled(self.busy))
             .child(Input::new(&self.new).disabled(self.busy))
             .child(Input::new(&self.confirmation).disabled(self.busy))

@@ -53,7 +53,7 @@ pub use self::sampling_editor::{
 };
 use crate::app_view::CloseTarget;
 use crate::detail_panel;
-use crate::dialog_controls::close_button;
+use crate::dialog_controls::{DIALOG_BORDER, close_button, inner_corner, tab_stop_focus};
 use crate::import_view::file_drop_layer;
 use crate::keyboard::{LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT};
 use crate::portrait_card::CardState;
@@ -75,8 +75,6 @@ pub const IMPORT_SELECTOR: &str = "library-import";
 /// The modal's preferred width; the dialog shrinks it to fit the window.
 pub(crate) const DIALOG_WIDTH: Pixels = px(1000.);
 const DIALOG_MAX_HEIGHT: Pixels = px(640.);
-/// The dialog surface's border, on each side.
-const DIALOG_BORDER: Pixels = px(1.);
 /// A modal narrower than this shows the detail panel as a view of its own.
 const NARROW_BELOW: Pixels = px(820.);
 const PADDING: Pixels = px(16.);
@@ -209,8 +207,8 @@ pub fn rail_count_selector(kind: Kind) -> String {
 
 fn chat_count_label(count: u32) -> String {
     match count {
-        1 => "In 1 chat".to_owned(),
-        count => format!("In {count} chats"),
+        1 => "In 1 session".to_owned(),
+        count => format!("In {count} sessions"),
     }
 }
 
@@ -326,8 +324,7 @@ impl Library {
             changing_picture: false,
             picture_failure: None,
             focus: cx.focus_handle(),
-            // GPUI reads the Tab order from a tracked handle, not from the element.
-            rail_focus: cx.focus_handle().tab_stop(true),
+            rail_focus: tab_stop_focus(cx),
             detail_focus: cx.focus_handle(),
             back_focus: cx.focus_handle().tab_stop(true),
             presets: PresetList::new(cx),
@@ -569,8 +566,7 @@ impl Library {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        // The dialog does not clip its children to its rounded corners.
-        let corner = cx.theme().radius_lg - DIALOG_BORDER;
+        let corner = inner_corner(cx);
         if layout == Layout::Narrow && self.detail_view {
             return div()
                 .id("library-detail-view")
@@ -647,7 +643,7 @@ impl Library {
         };
         let panel = detail_panel::column(DETAIL_WIDTH, cx)
             .track_focus(&self.detail_focus)
-            .rounded_br(cx.theme().radius_lg - DIALOG_BORDER);
+            .rounded_br(inner_corner(cx));
         match parts {
             Some(parts) => panel
                 .debug_selector(|| DETAIL_SELECTOR.to_owned())

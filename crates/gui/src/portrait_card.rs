@@ -7,8 +7,8 @@ use std::sync::Arc;
 use gpui::{App, Div, Image, Pixels, SharedString, div, prelude::*, px};
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _};
 
-use crate::portrait::rounded_portrait;
-use crate::theme::type_scale::SUPPORTING_SIZE;
+use crate::portrait::{MonogramText, PORTRAIT_ASPECT, rounded_portrait};
+use crate::theme::type_scale::{SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE};
 
 /// Names the badge on a picked card so headless tests can find it.
 pub const PICKED_BADGE_SELECTOR: &str = "portrait-card-picked-badge";
@@ -17,7 +17,6 @@ const PICTURE_WIDTH: Pixels = px(72.);
 const PICTURE_RADIUS: Pixels = px(12.);
 const PADDING: Pixels = px(8.);
 const GAP: Pixels = px(6.);
-const NAME_LINE_HEIGHT: Pixels = px(18.);
 const MARKED_BORDER: Pixels = px(2.);
 const BADGE_SIZE: Pixels = px(20.);
 /// From the badge to the inside of the card's top and right borders.
@@ -25,7 +24,7 @@ const BADGE_INSET: Pixels = px(4.);
 const BADGE_ICON_SIZE: Pixels = px(12.);
 /// The height of a selected or picked card, the tallest, for layouts with rows of fixed height:
 /// both borders, both paddings, the picture, the gap and the name.
-pub(crate) const MAX_HEIGHT: Pixels = px(2. * 2. + 2. * 8. + 72. * 1.5 + 6. + 18.);
+pub(crate) const MAX_HEIGHT: Pixels = px(2. * 2. + 2. * 8. + 72. * PORTRAIT_ASPECT + 6. + 18.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CardState {
@@ -70,13 +69,14 @@ pub(crate) fn portrait_card(
             picture,
             PICTURE_WIDTH,
             PICTURE_RADIUS,
+            MonogramText::scaled(PICTURE_WIDTH),
         ))
         .child(
             div()
                 .w_full()
                 .text_center()
                 .text_size(SUPPORTING_SIZE)
-                .line_height(NAME_LINE_HEIGHT)
+                .line_height(SUPPORTING_LINE_HEIGHT)
                 .font_medium()
                 .truncate()
                 .child(name),

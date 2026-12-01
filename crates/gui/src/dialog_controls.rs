@@ -1,7 +1,7 @@
-//! The modal frame of the Library, Settings and the new-chat wizard, and the 32 px controls in
-//! their bars and panels.
+//! The modal frame of the Library, Settings and the new-chat wizard, the 32 px controls in their
+//! bars and panels, and what those controls need to know about the dialog surface they sit on.
 
-use gpui::{App, ElementId, Entity, Hsla, Pixels, Styled, div, prelude::*, px};
+use gpui::{App, ElementId, Entity, FocusHandle, Hsla, Pixels, Styled, div, prelude::*, px};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Dialog, DialogEntrance};
 use gpui_component::input::{Input, InputState};
@@ -13,6 +13,21 @@ pub(crate) const CONTROL_ICON_SIZE: Pixels = px(14.);
 const CLOSE_ICON_SIZE: Pixels = px(16.);
 const BUTTON_PADDING: Pixels = px(12.);
 const BUTTON_GAP: Pixels = px(6.);
+/// The dialog surface's border, on each side.
+pub(crate) const DIALOG_BORDER: Pixels = px(1.);
+
+/// The radius of a fill that meets a corner of the dialog surface. The dialog does not clip its
+/// children to its rounded corners, so such a fill rounds its own corner, inside the border.
+pub(crate) fn inner_corner(cx: &App) -> Pixels {
+    cx.theme().radius_lg - DIALOG_BORDER
+}
+
+/// A focus handle that Tab stops on, for an element such as a dialog's rail that is not itself a
+/// control. GPUI reads the Tab order from a tracked handle, not from the element, so the stop is
+/// set on the handle.
+pub(crate) fn tab_stop_focus(cx: &mut App) -> FocusHandle {
+    cx.focus_handle().tab_stop(true)
+}
 
 /// Makes `dialog` the frame of a modal view of its own, `content`: `width` wide, unpadded and
 /// centred, shown at once, with no close button of its own, never closed by a click outside it,

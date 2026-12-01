@@ -5,7 +5,7 @@ use adamantine_app::characters::LibraryEntry;
 use gpui::{
     AppContext as _, Context, Div, Entity, Role, SharedString, Window, div, prelude::*, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex};
 use gpui_kit_assets::IconName;
@@ -136,6 +136,14 @@ impl Library {
             .text_size(SECONDARY_SIZE)
             .text_color(cx.theme().muted_foreground)
             .child(chat_count_label(entry.chat_count));
+        let theme = cx.theme();
+        // The panel is filled with the secondary button's own colour in the dark theme, so the
+        // button takes the window's background, which stands apart from the panel in both.
+        let fill = ButtonCustomVariant::new(cx)
+            .color(theme.background)
+            .foreground(theme.foreground)
+            .hover(theme.secondary_hover)
+            .active(theme.secondary_active);
         let change_picture = h_flex().child(marked(
             CHANGE_PICTURE_SELECTOR,
             labelled_button(
@@ -144,7 +152,10 @@ impl Library {
                 "Change picture",
                 None,
             )
-            .secondary()
+            .custom(fill)
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.input)
             .disabled(self.changing_picture)
             .on_click(cx.listener(|library, _, _, cx| library.change_picture(cx))),
         ));

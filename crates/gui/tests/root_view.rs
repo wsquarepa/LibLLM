@@ -127,9 +127,9 @@ use adamantine_gui::settings_modal::{
     SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR,
     SHOW_THINKING_SELECTOR, SWITCH_AUTH_DIALOG_SELECTOR, Section, SettingsEvent, SettingsModal,
     TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, VERIFY_SELECTOR, auth_mode_selector,
-    backup_point_selector, check_with_passkey_selector, preset_option_selector,
-    preset_select_selector, restore_selector, retention_selector, section_selector,
-    settings_row_selector, theme_mode_selector,
+    backup_point_selector, check_with_passkey_selector, option_title_selector,
+    preset_option_selector, preset_select_selector, restore_selector, retention_selector,
+    section_selector, settings_row_selector, theme_mode_selector,
 };
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, COLLAPSE_SIDEBAR_SELECTOR, DISMISS_UPDATE_SELECTOR,
@@ -1553,6 +1553,27 @@ async fn a_row_shows_its_portrait_title_last_message_and_age(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn a_row_without_a_character_shows_a_monogram_of_its_name(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    let muted = visual.update(|_, cx| Theme::global(cx).muted);
+
+    let portrait = bounds_of(&mut visual, leak(portrait_selector(&ids[0])));
+    assert_eq!(portrait.size.width * 1.5, portrait.size.height);
+    let tile = visual.update(|window, _| {
+        let area = portrait.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| quad.bounds == area)
+            .map(|quad| quad.background)
+    });
+    let tile = tile.expect("the portrait paints a tile of its own");
+    assert_ne!(tile, Background::from(muted), "not the grey user-icon tile");
+}
+
+#[gpui::test]
 async fn a_rows_preview_follows_the_reply_that_arrives(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
@@ -1573,12 +1594,17 @@ async fn the_collapse_button_hides_the_sidebar_and_another_brings_it_back(cx: &m
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     assert_eq!(rendered(&mut visual, EXPAND_SIDEBAR_SELECTOR), None);
+    let collapse = bounds_of(&mut visual, COLLAPSE_SIDEBAR_SELECTOR);
 
     click(&mut visual, COLLAPSE_SIDEBAR_SELECTOR);
 
     assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
     assert!(saved_config().window.sidebar_collapsed);
     let expand = bounds_of(&mut visual, EXPAND_SIDEBAR_SELECTOR);
+    assert_eq!(
+        expand.size, collapse.size,
+        "both buttons are the same icon button"
+    );
     assert!(expand.right() <= bounds_of(&mut visual, CHAT_SELECTOR).left());
 
     activate_focused(&mut visual);
@@ -1657,7 +1683,7 @@ async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut Te
     visual.run_until_parked();
     assert!(
         wizard_is_offered(&view, &visual),
-        "the fifth stop is the list's New chat"
+        "the fifth stop is the list's New session"
     );
     wait_until(&mut visual, |visual| {
         wizard_value(&view, visual, |wizard| !wizard.card_labels().is_empty())
@@ -1710,7 +1736,10 @@ async fn the_search_field_filters_rows_by_name_under_the_chats_heading(cx: &mut 
     search_chats(&mut visual, "DRAGON");
 
     assert_eq!(shown_names(&view, &visual), ["A dragonfly", "Dragon plans"]);
-    assert_eq!(chats_heading(&view, &visual).as_deref(), Some("Chats (2)"));
+    assert_eq!(
+        chats_heading(&view, &visual).as_deref(),
+        Some("Sessions (2)")
+    );
     let heading = bounds_of(&mut visual, CHATS_HEADING_SELECTOR);
     assert!(heading.top() >= bounds_of(&mut visual, SEARCH_FIELD_SELECTOR).bottom());
     assert!(heading.bottom() <= bounds_of(&mut visual, leak(row_selector(&ids[2]))).top());
@@ -1723,7 +1752,10 @@ async fn the_search_field_filters_rows_by_name_under_the_chats_heading(cx: &mut 
     search_chats(&mut visual, "message");
 
     assert_eq!(shown_names(&view, &visual), Vec::<String>::new());
-    assert_eq!(chats_heading(&view, &visual).as_deref(), Some("Chats (0)"));
+    assert_eq!(
+        chats_heading(&view, &visual).as_deref(),
+        Some("Sessions (0)")
+    );
     assert!(rendered(&mut visual, CHATS_HEADING_SELECTOR).is_some());
     assert_eq!(
         rendered(&mut visual, EMPTY_NEW_CHAT_SELECTOR),
@@ -3002,7 +3034,7 @@ async fn settings_is_laid_out_as_its_design_frame(cx: &mut TestAppContext) {
     assert_eq!(close.right(), dialog.right() - px(1.) - px(20.));
     assert_eq!(shown(BREADCRUMB_SELECTOR).left(), nav.right() + px(20.));
 
-    let heading = shown("settings-heading-Chat");
+    let heading = shown("settings-heading-Sessions");
     assert_eq!(heading.top(), nav.top() + px(56.) + px(8.));
 
     let enter = shown("settings-row-send-with-enter");
@@ -3072,7 +3104,7 @@ async fn the_send_with_enter_description_says_what_the_keys_do_now(cx: &mut Test
 }
 
 const SECTION_HEADINGS: [(Section, &[&str]); 5] = [
-    (Section::General, &["settings-heading-Chat"]),
+    (Section::General, &["settings-heading-Sessions"]),
     (
         Section::Connection,
         &[
@@ -3113,7 +3145,7 @@ async fn each_settings_section_groups_its_rows_under_headings(cx: &mut TestAppCo
     }
 
     click(&mut visual, section_selector(Section::General));
-    let heading = rendered(&mut visual, "settings-heading-Chat").expect("heading is rendered");
+    let heading = rendered(&mut visual, "settings-heading-Sessions").expect("heading is rendered");
     let first = rendered(&mut visual, "settings-row-send-with-enter").expect("row is shown");
     assert!(heading.bottom() <= first.top());
 
@@ -3235,6 +3267,35 @@ async fn the_default_preset_selects_list_names_save_identities_and_shape_the_nex
     send_message(&view, &mut visual, "hi");
     let prompts = completion_prompts(&runtime, &server);
     assert!(prompts[0].contains("<|im_start|>"), "{}", prompts[0]);
+}
+
+#[gpui::test]
+async fn a_long_preset_name_stays_on_one_line_inside_its_option(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute(
+            "UPDATE instruct_presets SET name = 'A preset name far longer than the select ' || name",
+            [],
+        )
+        .expect("the names are lengthened");
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::Generation);
+
+    click(&mut visual, preset_select_selector(PresetKind::Instruct));
+
+    let option_selector = preset_option_selector(DEFAULT_INSTRUCT_PRESET_ID);
+    let option = bounds_of(&mut visual, leak(option_selector.clone()));
+    let title = bounds_of(&mut visual, leak(option_title_selector(&option_selector)));
+    assert!(
+        title.left() >= option.left() && title.right() <= option.right(),
+        "{title:?} {option:?}"
+    );
+    assert!(
+        title.top() >= option.top() && title.bottom() <= option.bottom(),
+        "{title:?} {option:?}"
+    );
 }
 
 #[gpui::test]
@@ -5534,7 +5595,15 @@ async fn closing_settings_leaves_verify_running_behind_a_gear_spinner_and_ends_i
 
     held.release();
     wait_until(&mut visual, |_| !shown.borrow().is_empty());
-    assert_toast_text(&shown, "Checked 2 backup points. No errors found.");
+    assert_toast_text(&shown, "The backup check finished");
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_report_text(
+        &shown,
+        "The backup check finished",
+        &["Checked 2 backup points. No errors found."],
+    );
+    keys(&mut visual, "escape");
     assert_eq!(rendered(&mut visual, SETTINGS_SPINNER_SELECTOR), None);
     assert_eq!(
         view.read_with(&visual, |view, _| view.data_operations().running()),
@@ -5579,7 +5648,7 @@ async fn closing_the_window_cancels_a_running_verify_and_takes_the_closing_backu
     );
     assert!(
         shown.borrow().contains(&FeedbackText::Toast(
-            "Cancelled after checking 2 of 3 backup points. No errors found.".into()
+            "The backup check was cancelled".into()
         )),
         "{:?}",
         shown.borrow()
@@ -6742,7 +6811,7 @@ async fn send_is_disabled_without_an_open_session_and_says_why(cx: &mut TestAppC
     assert_eq!(chat_shows(&view, &visual), None);
     assert_eq!(
         send_unavailable_reason(&view, &visual).as_deref(),
-        Some("Open or start a chat to send a message.")
+        Some("Open or start a session to send a message.")
     );
 }
 
@@ -13571,7 +13640,7 @@ async fn library_opens_on_its_filter_traps_tab_and_returns_focus_on_escape(
     assert!(rendered(&mut visual, LIBRARY_SELECTOR).is_some());
 
     type_text(&mut visual, "bob");
-    assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 chats"]);
+    assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 sessions"]);
 
     press_enter(&mut visual);
     visual.run_until_parked();
@@ -13629,7 +13698,7 @@ async fn library_rail_switches_kinds_with_arrows_and_shows_an_empty_kind(cx: &mu
     keys(&mut visual, "down");
     assert_eq!(preset_names(&view, &visual), ["Default"]);
     keys(&mut visual, "down up up");
-    assert_eq!(card_labels(&view, &visual), ["Card 000, In 0 chats"]);
+    assert_eq!(card_labels(&view, &visual), ["Card 000, In 0 sessions"]);
     assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_none());
 }
 
@@ -13817,6 +13886,64 @@ async fn a_library_filter_with_no_match_is_not_an_empty_kind(cx: &mut TestAppCon
     assert_eq!(rendered(&mut visual, EMPTY_NEW_SELECTOR), None);
 }
 
+/// The background of the quad painted exactly over `area` in the last frame.
+fn fill_of(visual: &mut VisualTestContext, area: Bounds<Pixels>) -> Option<Background> {
+    visual.update(|window, _| {
+        let area = area.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| quad.bounds == area)
+            .map(|quad| quad.background)
+    })
+}
+
+#[gpui::test]
+async fn the_change_picture_button_stands_out_from_the_detail_panel_in_both_themes(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        set_theme_mode(cx, window, &view, mode);
+        draw_again(&mut visual);
+        let panel = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
+        let button = bounds_of(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
+        let panel = fill_of(&mut visual, panel).expect("the panel is filled");
+        let button = fill_of(&mut visual, button).expect("the button is filled");
+        assert_ne!(button, panel, "{mode:?}");
+    }
+}
+
+#[gpui::test]
+async fn the_card_grids_focus_ring_has_the_inputs_rounded_corners(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    click(&mut visual, leak(card_selector(Kind::Character, ADA_SLUG)));
+
+    let card = bounds_of(&mut visual, leak(card_selector(Kind::Character, ADA_SLUG)));
+    let (ring, radius) = visual.update(|_, cx| (Theme::global(cx).ring, Theme::global(cx).radius));
+    let corners = visual.update(|window, _| {
+        let card = card.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.border_color == ring && quad.bounds.union(&card) == quad.bounds)
+            .map(|quad| quad.corner_radii.top_left)
+            .collect::<Vec<_>>()
+    });
+    let radius = visual.update(|window, _| radius.scale(window.scale_factor()));
+    assert!(!corners.is_empty(), "the focused grid draws its ring");
+    assert!(
+        corners.iter().all(|&corner| corner == radius),
+        "{corners:?}"
+    );
+}
+
 #[gpui::test]
 async fn library_details_offer_actions_only_for_sampling_presets(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -13870,7 +13997,7 @@ async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut Te
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     assert_eq!(
         card_labels(&view, &visual),
-        ["Ada Lovelace, In 2 chats", "Bob Builder, In 0 chats"]
+        ["Ada Lovelace, In 2 sessions", "Bob Builder, In 0 sessions"]
     );
 
     let detail = rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).expect("the detail panel shows");
@@ -13890,7 +14017,7 @@ async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut Te
     assert!(rendered(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR).is_none());
 
     click(&mut visual, leak(rail_selector(Kind::Persona)));
-    assert_eq!(card_labels(&view, &visual), ["Charles, In 1 chat"]);
+    assert_eq!(card_labels(&view, &visual), ["Charles, In 1 session"]);
     assert_eq!(
         library(&view, &visual).read_with(&visual, |library, _| library.about()),
         Some("An inventor of engines.".to_owned())
@@ -14022,7 +14149,7 @@ async fn library_filter_shortcut_works_from_the_grid_and_a_widened_detail_view(
     keys(&mut visual, "tab right");
     keys(&mut visual, filter_shortcut());
     type_text(&mut visual, "ada");
-    assert_eq!(card_labels(&view, &visual), ["Ada Lovelace, In 2 chats"]);
+    assert_eq!(card_labels(&view, &visual), ["Ada Lovelace, In 2 sessions"]);
 
     keys(&mut visual, "tab right");
     press_enter(&mut visual);
@@ -15789,7 +15916,7 @@ async fn slash_new_opens_the_wizard_on_its_filter_and_escape_returns_to_the_comp
     assert_eq!(announced(&view, &visual), "Step 1 of 3");
     assert_eq!(composer_text(&view, &visual), "");
     type_text(&mut visual, "bUiL");
-    assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 chats"]);
+    assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 sessions"]);
     for key in ["tab", "shift-tab"] {
         for press in 0..8 {
             keys(&mut visual, key);
@@ -15833,7 +15960,7 @@ async fn new_run_from_the_command_drawer_opens_the_wizard(cx: &mut TestAppContex
         wizard.read_with(visual, |wizard, _| wizard.is_loaded())
     });
     type_text(&mut visual, "bUiL");
-    assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 chats"]);
+    assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 sessions"]);
     assert_eq!(composer_text(&view, &visual), "");
 
     keys(&mut visual, "escape");
@@ -15905,7 +16032,7 @@ async fn the_wizard_is_finished_by_keyboard_alone(cx: &mut TestAppContext) {
     assert!(rendered(&mut visual, WIZARD_SUMMARY_SELECTOR).is_some());
     assert_eq!(
         wizard_summary(&view, &visual).as_deref(),
-        Some("Creating a chat with Ada Lovelace as Charles")
+        Some("Creating a session with Ada Lovelace as Charles")
     );
     assert_eq!(chosen_preset(&view, &visual), DEFAULT_SAMPLING_PRESET_ID);
     keys(&mut visual, "enter down enter");
@@ -15955,7 +16082,7 @@ async fn the_wizard_is_finished_by_mouse(cx: &mut TestAppContext) {
     );
     assert_eq!(
         wizard_summary(&view, &visual).as_deref(),
-        Some("Creating a chat with Ada Lovelace as Dana")
+        Some("Creating a session with Ada Lovelace as Dana")
     );
     click(&mut visual, WIZARD_NEXT_SELECTOR);
 
@@ -15991,7 +16118,7 @@ async fn the_wizard_opens_describing_the_first_character_with_the_filter_focused
 
     type_text(&mut visual, "bob");
 
-    assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 chats"]);
+    assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 sessions"]);
     assert_eq!(
         wizard_value(&view, &visual, NewChatWizard::about).as_deref(),
         Some("No description"),
@@ -16301,7 +16428,7 @@ async fn finalize_for_one_character_holds_the_sampling_preset_alone(cx: &mut Tes
     assert_eq!(footer.right() - create.right(), px(16.));
     assert_eq!(
         wizard_summary(&view, &visual).as_deref(),
-        Some("Creating a chat with Ada Lovelace as Charles")
+        Some("Creating a session with Ada Lovelace as Charles")
     );
 }
 
@@ -16383,7 +16510,10 @@ async fn advancing_needs_a_character_and_back_keeps_the_choices(cx: &mut TestApp
     keys(&mut visual, "tab");
     keys(&mut visual, filter_shortcut());
     type_text(&mut visual, "ada");
-    assert_eq!(wizard_cards(&view, &visual), ["Ada Lovelace, In 0 chats"]);
+    assert_eq!(
+        wizard_cards(&view, &visual),
+        ["Ada Lovelace, In 0 sessions"]
+    );
     keys(&mut visual, primary_enter());
     assert_eq!(
         announced(&view, &visual),
@@ -16413,7 +16543,7 @@ async fn without_a_default_persona_the_wizard_preselects_none(cx: &mut TestAppCo
     keys(&mut visual, primary_enter());
     assert_eq!(
         wizard_summary(&view, &visual).as_deref(),
-        Some("Creating a chat with Bob Builder without a persona")
+        Some("Creating a session with Bob Builder without a persona")
     );
     keys(&mut visual, primary_enter());
 
@@ -17264,7 +17394,7 @@ async fn files_dropped_on_the_library_open_the_import_view_in_place_of_the_list(
     assert!(!library_closed(&view, &visual), "Back returns to the list");
     assert_eq!(
         card_labels(&view, &visual),
-        ["Ada Lovelace, In 2 chats", "Bob Builder, In 0 chats"]
+        ["Ada Lovelace, In 2 sessions", "Bob Builder, In 0 sessions"]
     );
 }
 

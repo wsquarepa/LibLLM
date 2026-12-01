@@ -36,7 +36,7 @@ pub const REMEMBER_NOTE: &str = if cfg!(target_os = "linux") {
 
 pub const WRONG_PASSKEY_MESSAGE: &str = "Wrong passkey";
 pub const PLAINTEXT_WARNING: &str =
-    "Your chats are stored unencrypted; anyone with access to this device can read them.";
+    "Your sessions are stored unencrypted; anyone with access to this device can read them.";
 
 const FORM_WIDTH: gpui::Pixels = px(380.);
 
@@ -443,7 +443,7 @@ impl Render for FirstRunScreen {
                         .child("Welcome to Adamantine Chat"),
                 )
                 .child(
-                    "Set a passkey to encrypt your chats. It cannot be recovered if you forget it.",
+                    "Set a passkey to encrypt your sessions. It cannot be recovered if you forget it.",
                 )
                 .child(Input::new(&self.passkey))
                 .child(Input::new(&self.confirmation))

@@ -28,7 +28,7 @@ use crate::theme;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
 
 pub(super) const WITHOUT_LABEL: &str = "No persona";
-const WITHOUT_DESCRIPTION: &str = "The chat starts without a persona.";
+const WITHOUT_DESCRIPTION: &str = "The session starts without a persona.";
 const SEARCH_LABEL: &str = "Search personas";
 const GRID_LABEL: &str = "Personas";
 const NO_MATCHES: &str = "No matches";
@@ -387,6 +387,7 @@ impl NewChatWizard {
             .overflow_y_scroll()
             .track_scroll(&self.persona.scroll)
             .gap(GRID_CARD_GAP)
+            .rounded(cx.theme().radius)
             .map(|grid| theme::focus_ring(grid, false, cx))
             .focus(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(move |wizard, _: &CursorLeft, _, cx| {

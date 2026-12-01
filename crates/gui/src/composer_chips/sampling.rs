@@ -59,18 +59,44 @@ impl SamplingChoices {
     }
 }
 
+/// Min P lets every token through at this value.
+const MIN_P_OFF: f64 = 0.;
+/// Top P lets every token through at this value.
+const TOP_P_OFF: f64 = 1.;
+
 /// One line naming the temperature and the first of Min P, Top P and Top K that are on. A
 /// filter is off at the value that lets every token through.
+///
+/// Values show two decimals. A filter that is on but would show its off value in two decimals
+/// (Min P 0.004 as `0.00`, Top P 0.996 as `1.00`) shows three, and one that would still show
+/// its off value in three shows the nearest three-decimal value on its side of off (Min P 0.0001
+/// as `0.001`), so a filter that is on never reads as off.
 pub(crate) fn summary(params: &SamplingParams) -> String {
     let filters = [
-        (params.min_p > 0.).then(|| format!("min-p {:.2}", params.min_p)),
-        (params.top_p < 1.).then(|| format!("top-p {:.2}", params.top_p)),
+        (params.min_p > MIN_P_OFF)
+            .then(|| format!("min-p {}", filter_value(params.min_p, MIN_P_OFF))),
+        (params.top_p < TOP_P_OFF)
+            .then(|| format!("top-p {}", filter_value(params.top_p, TOP_P_OFF))),
         (params.top_k > 0).then(|| format!("top-k {}", params.top_k)),
     ];
     std::iter::once(format!("temp {:.2}", params.temperature))
         .chain(filters.into_iter().flatten().take(SUMMARY_FILTERS))
         .collect::<Vec<_>>()
         .join(" \u{b7} ")
+}
+
+/// `value`, a filter that is on, in the decimals [`summary`] gives it so it never reads as `off`.
+fn filter_value(value: f64, off: f64) -> String {
+    let two = format!("{value:.2}");
+    if two != format!("{off:.2}") {
+        return two;
+    }
+    let three = format!("{value:.3}");
+    if three != format!("{off:.3}") {
+        return three;
+    }
+    let step = if value > off { 0.001 } else { -0.001 };
+    format!("{:.3}", off + step)
 }
 
 pub(super) fn info(preset: &SamplingPreset) -> RowInfo {
@@ -289,6 +315,22 @@ mod tests {
             (params(0.3, 0.0, 0.9, 0), "temp 0.30 \u{b7} top-p 0.90"),
             (params(1.4, 0.1, 1.0, -1), "temp 1.40 \u{b7} min-p 0.10"),
             (params(0.0, 0.0, 1.0, 0), "temp 0.00"),
+        ] {
+            assert_eq!(summary(&params), expected);
+        }
+    }
+
+    #[test]
+    fn a_filter_that_is_on_never_shows_its_off_value() {
+        for (params, expected) in [
+            (params(0.8, 0.004, 1.0, 0), "temp 0.80 \u{b7} min-p 0.004"),
+            (params(0.8, 0.0001, 1.0, 0), "temp 0.80 \u{b7} min-p 0.001"),
+            (params(0.8, 0.0, 0.996, 0), "temp 0.80 \u{b7} top-p 0.996"),
+            (params(0.8, 0.0, 0.9999, 0), "temp 0.80 \u{b7} top-p 0.999"),
+            (
+                params(0.8, 0.006, 0.994, 0),
+                "temp 0.80 \u{b7} min-p 0.01 \u{b7} top-p 0.99",
+            ),
         ] {
             assert_eq!(summary(&params), expected);
         }

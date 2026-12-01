@@ -14,6 +14,12 @@ use gpui_component::select::{SelectEvent, SelectState};
 const OPTION_CONTENT_HEIGHT: Pixels = px(24.);
 const OPTION_CONTENT_INSET: Pixels = px(1.);
 
+/// Names the title inside the option that `option_selector` names, so headless tests can
+/// measure it.
+pub fn option_title_selector(option_selector: &str) -> String {
+    format!("{option_selector}-title")
+}
+
 /// One option of a select. Its row in the open list carries `selector` so headless tests can
 /// pick it.
 #[derive(Clone)]
@@ -61,6 +67,7 @@ impl<V: Clone + PartialEq + 'static> SearchableListItem for Choice<V> {
 
     fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let selector = self.selector.to_string();
+        let title_selector = option_title_selector(&selector);
         let danger = self.danger.then(|| cx.theme().danger);
         div()
             .flex()
@@ -71,7 +78,13 @@ impl<V: Clone + PartialEq + 'static> SearchableListItem for Choice<V> {
             .text_base()
             .debug_selector(move || selector)
             .when_some(danger, |option, color| option.text_color(color))
-            .child(self.title.clone())
+            .child(
+                div()
+                    .debug_selector(move || title_selector)
+                    .min_w_0()
+                    .truncate()
+                    .child(self.title.clone()),
+            )
     }
 }
 

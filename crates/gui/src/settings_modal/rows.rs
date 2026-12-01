@@ -14,7 +14,7 @@ use gpui_component::{
     ActiveTheme as _, Disableable as _, FocusableExt as _, StyledExt as _, h_flex, v_flex,
 };
 
-use super::catalog::SHIFT_ENTER_SENDS_DESCRIPTION;
+use super::catalog::SendKey;
 use super::{
     AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CONNECTION_RESULT_SELECTOR,
     ConnectionTest, FORGET_DEVICE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR,
@@ -22,7 +22,9 @@ use super::{
     SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
     preset_select_selector, retention_selector, settings_row_selector,
 };
-use crate::theme::type_scale::SECONDARY_SIZE;
+use crate::theme::type_scale::{
+    BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE,
+};
 
 const THEME_SELECT_WIDTH: Pixels = px(140.);
 /// Wide enough for the longest authentication mode and for typical preset names.
@@ -34,9 +36,6 @@ const ROW_GAP: Pixels = px(16.);
 const ROW_PADDING_Y: Pixels = px(10.);
 const ROW_DIVIDER: Pixels = px(1.);
 const ROW_TEXT_GAP: Pixels = px(2.);
-const DESCRIPTION_SIZE: Pixels = px(13.);
-pub(super) const TEXT_LINE_HEIGHT: Pixels = px(19.);
-const DESCRIPTION_LINE_HEIGHT: Pixels = px(18.);
 
 /// A title over its description and any notes, with the control at the right and a divider
 /// below.
@@ -62,15 +61,15 @@ fn line(
                     div()
                         .debug_selector(move || format!("settings-title-{title}"))
                         .text_base()
-                        .line_height(TEXT_LINE_HEIGHT)
+                        .line_height(BASE_LINE_HEIGHT)
                         .font_medium()
                         .child(title),
                 )
                 .child(
                     div()
                         .debug_selector(move || format!("settings-description-{description}"))
-                        .text_size(DESCRIPTION_SIZE)
-                        .line_height(DESCRIPTION_LINE_HEIGHT)
+                        .text_size(SUPPORTING_SIZE)
+                        .line_height(SUPPORTING_LINE_HEIGHT)
                         .text_color(cx.theme().muted_foreground)
                         .child(description),
                 )
@@ -130,10 +129,7 @@ impl SettingsModal {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let title = row.title();
-        let description = match row {
-            Row::SendWithEnter if !self.send_with_enter => SHIFT_ENTER_SENDS_DESCRIPTION,
-            _ => row.description(),
-        };
+        let description = row.description(SendKey::of(self.send_with_enter));
         let locked = self.locked_reason(row);
         let disabled = locked.is_some();
         let locked_note = locked.map(|reason| note(reason, cx));

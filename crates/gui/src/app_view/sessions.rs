@@ -35,7 +35,7 @@ fn load_open_session(
             (
                 None,
                 Some(format!(
-                    "The names in this chat could not be read: {}",
+                    "The names in this session could not be read: {}",
                     error_chain(&error)
                 )),
             )
@@ -48,7 +48,7 @@ fn load_open_session(
             (
                 MessageAuthors::default(),
                 Some(format!(
-                    "The names in this chat could not be read: {}",
+                    "The names in this session could not be read: {}",
                     error_chain(&error)
                 )),
             )

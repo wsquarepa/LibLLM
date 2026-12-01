@@ -224,8 +224,8 @@ impl AppView {
         }
     }
 
-    /// Shows how a check went: in the Verify row while Settings is open, and as a toast once it
-    /// has closed, with Details whenever the report holds more than its summary.
+    /// Shows how a check went: in the Verify row while Settings is open, and as a toast with
+    /// Details, which shows the report the row would have, once it has closed.
     fn finish_verify(
         &mut self,
         outcome: anyhow::Result<VerifyReport>,
@@ -254,15 +254,16 @@ impl AppView {
                 window,
                 cx,
             ),
-            Ok(report) if !report.not_replayed.is_empty() => feedback::success_with_details(
-                "The backup check finished",
-                report.details(),
-                window,
-                cx,
-            ),
-            Ok(report) => feedback::success(report.summary(), window, cx),
+            Ok(report) => {
+                let title = if report.cancelled {
+                    "The backup check was cancelled"
+                } else {
+                    "The backup check finished"
+                };
+                feedback::success_with_details(title, report.details(), window, cx);
+            }
             Err(error) => {
-                feedback::failure("The backup check failed", format!("{error:#}"), window, cx);
+                feedback::failure("The backup check failed", format!("{error:#}"), window, cx)
             }
         }
     }

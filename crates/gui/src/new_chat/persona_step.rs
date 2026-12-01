@@ -85,7 +85,7 @@ struct PersonaCard<'a> {
     default: bool,
 }
 
-impl PersonaCard<'_> {
+impl<'a> PersonaCard<'a> {
     fn label(&self) -> String {
         let mut label = self.name.to_owned();
         if self.default {
@@ -98,12 +98,20 @@ impl PersonaCard<'_> {
     }
 
     /// The choice picking the card makes, or why it cannot be made.
-    fn choice(&self) -> Result<PersonaPick, String> {
+    fn choice(&self) -> Result<PersonaPick, UnreadablePersona<'a>> {
         match self.problem {
-            Some(problem) => Err(format!("This persona cannot be read: {problem}")),
+            Some(problem) => Err(UnreadablePersona { problem }),
             None => Ok(self.pick.clone()),
         }
     }
+}
+
+/// Why a persona card cannot be picked: the persona cannot be read, for the reason the Library
+/// gave.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("This persona cannot be read: {problem}")]
+struct UnreadablePersona<'a> {
+    problem: &'a str,
 }
 
 /// "No persona" and then each stored persona.
@@ -301,17 +309,16 @@ impl NewChatWizard {
 
     /// Picks the card at `position` among the listed ones.
     fn pick_persona(&mut self, position: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(choice) = self
-            .listed_personas(cx)
-            .get(position)
-            .map(PersonaCard::choice)
-        else {
+        let Some(choice) = self.listed_personas(cx).get(position).map(|card| {
+            card.choice()
+                .map_err(|refusal| SharedString::from(refusal.to_string()))
+        }) else {
             return;
         };
         self.note = None;
         match choice {
             Ok(pick) => self.persona.choose(pick),
-            Err(refusal) => self.note = Some(refusal.into()),
+            Err(refusal) => self.note = Some(refusal),
         }
         window.focus(&self.persona.focus, cx);
         self.set_persona_cursor(Some(position), cx);
@@ -546,7 +553,9 @@ mod tests {
             choices,
             [
                 Ok(PersonaPick::Without),
-                Err("This persona cannot be read: bad text".to_owned()),
+                Err(super::UnreadablePersona {
+                    problem: "bad text"
+                }),
                 Ok(PersonaPick::Persona("bob".to_owned())),
             ]
         );

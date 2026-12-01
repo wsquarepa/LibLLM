@@ -1,6 +1,7 @@
 //! The editor that opens in place inside the Library, and every way of leaving it. A draft that
 //! changed is only left through the unsaved-changes guard.
 
+use adamantine_core::text::error_chain;
 use gpui::{
     App, AppContext as _, Context, Entity, Role, SharedString, Subscription, Window, div,
     prelude::*,
@@ -235,7 +236,8 @@ impl Library {
                 editor.after_save = Some(then);
                 cx.emit(LibraryEvent::SamplingPreset(PresetRequest::Save(draft)));
             }
-            Err(message) => {
+            Err(error) => {
+                let message = error_chain(&error);
                 editor.form.update(cx, |form, cx| form.fail(message, cx));
             }
         }

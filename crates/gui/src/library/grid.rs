@@ -17,7 +17,7 @@ use super::{
     CardKind, CursorDown, CursorLeft, CursorRight, CursorUp, EMPTY_SELECTOR, GAP, OpenCard,
     PictureRequest, PictureTarget, card_label,
 };
-use crate::keyboard::CARD_GRID_CONTEXT;
+use crate::keyboard::{CARD_GRID_CONTEXT, PickCard};
 use crate::portrait_card::{self, CardState, portrait_card};
 use crate::theme;
 
@@ -309,6 +309,13 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
         .on_action(cx.listener(move |host: &mut H, _: &OpenCard, window, cx| {
             let position = host.card_grid().cursor.unwrap_or(0);
             host.open_card(position, narrow, window, cx);
+        }))
+        .on_action(cx.listener(move |host: &mut H, _: &PickCard, window, cx| {
+            if let Some(position) = host.card_grid().cursor {
+                host.open_card(position, narrow, window, cx);
+            } else {
+                move_cursor(host, CardMove::Down, columns, cx);
+            }
         }));
 
     if let Some(status) = status(host, cards) {

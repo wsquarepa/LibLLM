@@ -15,12 +15,11 @@ use uuid::Uuid;
 
 use super::{NewChatWizard, WIZARD_PRESET_SELECTOR, new_chat_preset_selector};
 use crate::detail_panel::section_label;
-use crate::dialog_controls::CONTROL_SIZE;
+use crate::dialog_controls::{CONTROL_ICON_SIZE, CONTROL_SIZE};
 use crate::settings_modal::choices::{Choice, ChoiceSelect, choice_select, show_choice};
 
 const PRESET_LABEL: &str = "Sampling preset";
 const PADDING: Pixels = px(20.);
-const SELECT_ICON_SIZE: Pixels = px(14.);
 const LABEL_GAP: Pixels = px(8.);
 const SELECT_WIDTH: Pixels = px(240.);
 /// From the select's outer edge to its icon.
@@ -132,14 +131,14 @@ impl NewChatWizard {
             .accessibility_label(PRESET_LABEL)
             .text_base()
             // Room for the icon, which the select has no slot for.
-            .pl(SELECT_ICON_LEFT + SELECT_ICON_SIZE + SELECT_ICON_GAP - SELECT_BORDER);
+            .pl(SELECT_ICON_LEFT + CONTROL_ICON_SIZE + SELECT_ICON_GAP - SELECT_BORDER);
         let icon = div()
             .absolute()
-            .top((CONTROL_SIZE - SELECT_ICON_SIZE) / 2.)
+            .top((CONTROL_SIZE - CONTROL_ICON_SIZE) / 2.)
             .left(SELECT_ICON_LEFT)
             .child(
                 Icon::new(ExtraIcon::SlidersHorizontal)
-                    .with_size(SELECT_ICON_SIZE)
+                    .with_size(CONTROL_ICON_SIZE)
                     .text_color(cx.theme().muted_foreground),
             );
         v_flex()

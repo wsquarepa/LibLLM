@@ -4,11 +4,12 @@ use gpui::{Context, Pixels, Role, Window, div, prelude::*, px};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
 use super::{Kind, Library, rail_count_selector, rail_selector};
+use crate::detail_panel::section_label;
 use crate::keyboard::{
     CursorDirection, LIBRARY_RAIL_CONTEXT, NextItem, PreviousItem, cursor_index,
 };
 use crate::theme;
-use crate::theme::type_scale::{SECONDARY_SIZE, SECTION_LABEL_SIZE};
+use crate::theme::type_scale::SECONDARY_SIZE;
 
 pub(super) const WIDTH: Pixels = px(180.);
 const PADDING: Pixels = px(12.);
@@ -82,15 +83,11 @@ impl Library {
                     .iter()
                     .enumerate()
                     .flat_map(|(index, (group, kinds))| {
-                        let label = div()
+                        let label = section_label(group, cx)
                             .pl(ENTRY_PADDING_X)
                             .pb(GROUP_LABEL_PADDING_BOTTOM)
                             .when(index > 0, |label| label.pt(GROUP_SPACING))
-                            .text_size(SECTION_LABEL_SIZE)
                             .line_height(GROUP_LABEL_LINE_HEIGHT)
-                            .font_semibold()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(*group)
                             .into_any_element();
                         std::iter::once(label).chain(
                             kinds

@@ -21,6 +21,14 @@ pub mod line_breaks;
 pub mod links;
 mod markdown;
 pub mod new_chat;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "first used by v4-regex-rules, v4-world-books and v4-character-editor (CU-170)"
+    )
+)]
+pub(crate) mod ordered_list;
 pub mod panes;
 pub mod passkey_dialog;
 pub mod portrait;

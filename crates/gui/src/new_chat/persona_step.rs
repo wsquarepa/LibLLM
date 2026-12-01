@@ -18,7 +18,7 @@ use super::{
     new_chat_persona_selector, on_keyboard_focus, picker_grid_width, picker_note, side_panel,
 };
 use crate::detail_panel::{self, section_label};
-use crate::keyboard::CARD_GRID_CONTEXT;
+use crate::keyboard::{CARD_GRID_CONTEXT, PickCard};
 use crate::library::{
     CardMove, CursorDown, CursorLeft, CursorRight, CursorUp, DetailText, GRID_CARD_GAP, GRID_RING,
     NO_DESCRIPTION, OpenCard, column_count, moved, name_matches,
@@ -396,6 +396,13 @@ impl NewChatWizard {
             }))
             .on_action(cx.listener(|wizard, _: &OpenCard, window, cx| {
                 wizard.pick_persona(wizard.persona.cursor.unwrap_or(0), window, cx);
+            }))
+            .on_action(cx.listener(move |wizard, _: &PickCard, window, cx| {
+                if let Some(position) = wizard.persona.cursor {
+                    wizard.pick_persona(position, window, cx);
+                } else {
+                    wizard.move_persona(CardMove::Down, columns, cx);
+                }
             }))
             .when(count == 0, |grid| {
                 grid.child(

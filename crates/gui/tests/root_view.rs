@@ -15043,17 +15043,29 @@ async fn the_library_keeps_the_keyboard_after_the_detail_panel_deletes_a_preset(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    let (startup, _, creative) = startup_with_preset();
+    let db = stored_database();
+    let basic = sampling_presets::create(&db, "Basic", &SamplingParams::default())
+        .expect("the first preset is stored");
+    drop(db);
+    let (_, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_presets(&mut visual);
     click(&mut visual, preset_row(creative));
     click(&mut visual, PRESET_DELETE_SELECTOR);
 
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    press(&mut visual, "down");
 
+    assert_eq!(preset_names(&view, &visual), ["Basic", "Default"]);
     assert_eq!(
         selected_preset(&view, &visual),
         Some(DEFAULT_SAMPLING_PRESET_ID)
     );
+    press(&mut visual, "up");
+    assert_eq!(selected_preset(&view, &visual), Some(basic));
+    press(&mut visual, "down");
+    click(&mut visual, PRESET_EDIT_SELECTOR);
+    assert_eq!(editor_name(&view, &visual), "Default");
+    press(&mut visual, "escape");
     press(&mut visual, "escape");
     assert!(library_closed(&view, &visual));
 }
@@ -15641,6 +15653,35 @@ async fn the_persona_step_shows_cards_with_a_search_and_a_description(cx: &mut T
         wizard_summary(&view, &visual).as_deref(),
         Some("No persona")
     );
+}
+
+#[gpui::test]
+async fn space_places_the_persona_cursor_before_picking_a_card(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, Some(CHARLES_SLUG));
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card_selector(ADA_SLUG)));
+    keys(&mut visual, primary_enter());
+    let card = bounds_of(&mut visual, leak(new_chat_persona_selector(None)));
+    let below_the_cards = point(card.center().x, card.bottom() + px(60.));
+    visual.simulate_click(below_the_cards, Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(
+        wizard_value(&view, &visual, NewChatWizard::about).as_deref(),
+        Some("An inventor of engines.")
+    );
+
+    keys(&mut visual, "space");
+
+    assert_eq!(wizard_value(&view, &visual, NewChatWizard::about), None);
+    assert_eq!(
+        chosen_persona(&view, &visual),
+        PersonaPick::Persona(CHARLES_SLUG.to_owned())
+    );
+
+    keys(&mut visual, "space");
+
+    assert_eq!(chosen_persona(&view, &visual), PersonaPick::Without);
 }
 
 #[gpui::test]

@@ -29,6 +29,7 @@ pub(crate) const SESSION_ROW_CONTEXT: &str = "SessionRow";
 pub(crate) const LIBRARY_CONTEXT: &str = "Library";
 pub(crate) const LIBRARY_RAIL_CONTEXT: &str = "LibraryRail";
 pub(crate) const CARD_GRID_CONTEXT: &str = "CardGrid";
+pub(crate) const ORDERED_LIST_ROW_CONTEXT: &str = "OrderedListRow";
 pub(crate) const LIBRARY_DETAIL_VIEW_CONTEXT: &str = "LibraryDetailView";
 pub(crate) const LIBRARY_LIST_CONTEXT: &str = "LibraryList";
 pub(crate) const LIBRARY_EDITOR_CONTEXT: &str = "LibraryEditor";
@@ -89,6 +90,9 @@ actions!(
         PreviousItem,
         NextItem,
         ActivateItem,
+        PickCard,
+        MoveRowUp,
+        MoveRowDown,
         RenameSession,
         DeleteSession,
         PreviousBranch,
@@ -144,6 +148,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", CursorUp, Some(CARD_GRID_CONTEXT)),
         KeyBinding::new("down", CursorDown, Some(CARD_GRID_CONTEXT)),
         KeyBinding::new("enter", OpenCard, Some(CARD_GRID_CONTEXT)),
+        KeyBinding::new("alt-up", MoveRowUp, Some(ORDERED_LIST_ROW_CONTEXT)),
+        KeyBinding::new("alt-down", MoveRowDown, Some(ORDERED_LIST_ROW_CONTEXT)),
         KeyBinding::new("escape", CloseDetail, Some(LIBRARY_DETAIL_VIEW_CONTEXT)),
         KeyBinding::new(FILTER_KEYS, FocusSearch, Some(SETTINGS_CONTEXT)),
         // As in the Library, Enter belongs to the focused control and confirms nothing.
@@ -187,7 +193,7 @@ fn bind_new_chat_keys(cx: &mut App) {
     // A closed select takes Ctrl/Cmd+Enter to open itself, and only a binding at its own depth
     // outranks that one.
     let over_select = format!("{NEW_CHAT_CONTEXT} > Select");
-    // The wizard picks apart from the cursor, so Space picks the card at the cursor.
+    // The wizard picks apart from the cursor, so Space can pick the card at the cursor.
     let over_grid = format!("{NEW_CHAT_CONTEXT} > {CARD_GRID_CONTEXT}");
     cx.bind_keys([
         // As in the Library, Enter belongs to the focused control and confirms nothing.
@@ -195,7 +201,7 @@ fn bind_new_chat_keys(cx: &mut App) {
         KeyBinding::new(NEXT_STEP_KEYS, NextStep, Some(NEW_CHAT_CONTEXT)),
         KeyBinding::new(NEXT_STEP_KEYS, NextStep, Some(&over_select)),
         KeyBinding::new(FILTER_KEYS, FocusFilter, Some(NEW_CHAT_CONTEXT)),
-        KeyBinding::new("space", OpenCard, Some(&over_grid)),
+        KeyBinding::new("space", PickCard, Some(&over_grid)),
     ]);
 }
 

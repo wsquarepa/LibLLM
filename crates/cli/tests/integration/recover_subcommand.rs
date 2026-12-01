@@ -867,15 +867,12 @@ fn recover_verify_asks_askpass_for_the_current_and_the_archived_passkey() {
         "terminal was prompted: {stderr}"
     );
     let prompts = std::fs::read_to_string(prompt_log).expect("askpass ran");
-    assert!(
-        prompts
-            .lines()
-            .any(|line| line.contains("archived passkey")),
-        "{prompts}"
-    );
-    assert!(
-        prompts.lines().any(|line| !line.contains("archived")),
-        "{prompts}"
+    assert_eq!(
+        prompts.lines().collect::<Vec<_>>(),
+        [
+            "Adamantine Chat passkey",
+            "Adamantine Chat archived passkey"
+        ]
     );
 }
 

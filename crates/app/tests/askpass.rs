@@ -271,7 +271,7 @@ fn an_unavailable_credential_store_does_not_block_askpass() {
 }
 
 #[test]
-fn a_stale_entry_is_skipped_for_askpass() {
+fn a_re_salted_directory_stays_locked_and_reports_the_stale_entry_before_askpass() {
     let data = encrypted_dir();
     let tools = tempfile::tempdir().unwrap();
     let program = askpass_printing(tools.path(), &format!("echo '{PASSKEY}'"));
@@ -285,12 +285,27 @@ fn a_stale_entry_is_skipped_for_askpass() {
     };
 
     assert!(
-        failure
-            .to_string()
-            .starts_with("Remembered device not used: "),
-        "{failure}"
+        matches!(
+            failure.errors(),
+            [
+                AutomaticUnlockError::Remembered(_),
+                AutomaticUnlockError::WrongPasskey
+            ]
+        ),
+        "{:?}",
+        failure.errors()
+    );
+    let message = failure.to_string();
+    assert!(
+        message.starts_with("Remembered device not used: "),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("\nAskpass passkey was wrong"),
+        "{message}"
     );
 }
+
 #[test]
 fn a_stale_entry_is_reported_as_skipped_when_askpass_then_unlocks() {
     let data = encrypted_dir();

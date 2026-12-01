@@ -357,7 +357,9 @@ async fn root_view_reflects_mocked_backend(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn root_view_reports_unreachable_backend(cx: &mut TestAppContext) {
+async fn a_backend_that_answers_the_model_request_with_not_found_is_reported_as_failed(
+    cx: &mut TestAppContext,
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = runtime.block_on(MockServer::start());
     cx.executor().allow_parking();
@@ -368,7 +370,12 @@ async fn root_view_reports_unreachable_backend(cx: &mut TestAppContext) {
     wait_until(&mut visual, |visual| {
         matches!(backend(&view, visual).model, ModelStatus::Failed(_))
     });
-    assert_eq!(backend(&view, &visual).context_size, None);
+    let state = backend(&view, &visual);
+    let ModelStatus::Failed(reason) = &state.model else {
+        panic!("the model probe did not fail: {state:?}");
+    };
+    assert!(reason.contains("404"), "{reason}");
+    assert_eq!(state.context_size, None);
 }
 
 fn backend(view: &Entity<AppView>, visual: &VisualTestContext) -> BackendState {

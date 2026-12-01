@@ -564,16 +564,24 @@ mod tests {
     }
 
     #[test]
-    fn a_growing_reply_only_ever_extends_the_text_already_shown() {
-        let full = "one\ntwo\nthree";
-        let mut previous = String::new();
-        for end in 0..=full.len() {
-            let now = kept(&full[..end]);
-            assert!(
-                now.starts_with(&previous) || previous.ends_with('\n'),
-                "{previous:?} then {now:?}"
-            );
-            previous = now;
-        }
+    fn a_growing_paragraph_gains_each_hard_break_when_its_next_line_begins() {
+        let full = "one\ntwo\nsix";
+        let shown: Vec<String> = (1..=full.len()).map(|end| kept(&full[..end])).collect();
+        assert_eq!(
+            shown,
+            [
+                "o",
+                "on",
+                "one",
+                "one\n",
+                "one  \nt",
+                "one  \ntw",
+                "one  \ntwo",
+                "one  \ntwo\n",
+                "one  \ntwo  \ns",
+                "one  \ntwo  \nsi",
+                "one  \ntwo  \nsix",
+            ]
+        );
     }
 }

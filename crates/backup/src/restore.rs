@@ -404,10 +404,6 @@ mod tests {
     use crate::index::load_index;
     use crate::test_support::key_set;
 
-    fn test_keys(dir: &Path, passkey: Option<&str>) -> Option<KeySet> {
-        passkey.map(|pk| key_set(dir, pk))
-    }
-
     fn setup_test_db(
         dir: &Path,
         key: Option<&adamantine_core::crypto::DerivedKey>,
@@ -471,7 +467,7 @@ mod tests {
     fn restore_with_live_wal(passkey: Option<&str>) {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = dir.path().join("data.db");
-        let keys = test_keys(dir.path(), passkey);
+        let keys = passkey.map(|pk| key_set(dir.path(), pk));
         let key = keys.as_ref().map(KeySet::db_key);
         let conn = rusqlite::Connection::open(&db_path).unwrap();
         if let Some(key) = &key {
@@ -554,7 +550,7 @@ mod tests {
 
     fn restore_over_corrupt_live_database(passkey: Option<&str>) {
         let dir = tempfile::TempDir::new().unwrap();
-        let keys = test_keys(dir.path(), passkey);
+        let keys = passkey.map(|pk| key_set(dir.path(), pk));
         let key = keys.as_ref().map(KeySet::db_key);
         let db_path = setup_test_db(dir.path(), key);
         crate::snapshot::create_snapshot(
@@ -598,7 +594,7 @@ mod tests {
         for passkey in [None, Some("test-passkey")] {
             for suffix in ["-wal", "-shm"] {
                 let dir = tempfile::TempDir::new().unwrap();
-                let keys = test_keys(dir.path(), passkey);
+                let keys = passkey.map(|pk| key_set(dir.path(), pk));
                 let key = keys.as_ref().map(KeySet::db_key);
                 let db_path = setup_test_db(dir.path(), key);
                 crate::snapshot::create_snapshot(

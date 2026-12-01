@@ -121,7 +121,7 @@ pub(crate) fn parse(text: &str, purpose: &'static str) -> Option<Node> {
             None
         }
         // The payload is not logged: a slicing panic quotes the text being parsed, which is a
-        // private message body. The default panic hook has already printed it to stderr.
+        // private message body. `crate::panic_hook` printed only where it was raised.
         Err(_) => {
             tracing::warn!(purpose, failure = "parser_panic", "markdown.parse");
             None

@@ -316,7 +316,11 @@ Rules:
   process-global path state to the process-boundary crate (see RULES.md for
   its per-process test constraints); and the `OnceLock`-based subscriber and
   init state in `adamantine-diagnostics`, which confines tracing initialization to
-  the diagnostics crate. Core must hold no process-global state.
+  the diagnostics crate. The desktop app's `main` also replaces the process
+  panic hook once, through `adamantine_gui::panic_hook::install`, so that a
+  markdown parser panic's message, which can quote a private message, never
+  reaches stderr; that is std's own process state set at the process boundary,
+  not a global of ours. Core must hold no process-global state.
 - Keep pure domain functions free of I/O, time, randomness, logging, and
   process state. Data-loading functions in core take explicit `&Path` inputs.
 

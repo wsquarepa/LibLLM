@@ -12,6 +12,7 @@ use adamantine_app::update_check::UpdateCheck;
 use adamantine_core::text::error_chain;
 use adamantine_gui::assets::AppAssets;
 use adamantine_gui::launch::{self, Args, Startup};
+use adamantine_gui::panic_hook;
 use adamantine_gui::startup::{self, ProcessInputs};
 use clap::Parser as _;
 
@@ -21,6 +22,7 @@ fn main() -> ExitCode {
         eprintln!("adamantine: {}", error_chain(&error));
         return ExitCode::FAILURE;
     }
+    panic_hook::install();
     let launch = match launch::prepare_from_environment(&Args::parse()) {
         Ok(launch) => launch,
         Err(error) => {

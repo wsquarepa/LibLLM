@@ -30,6 +30,7 @@ pub mod new_chat;
 )]
 pub(crate) mod ordered_list;
 pub mod panes;
+pub mod panic_hook;
 pub mod passkey_dialog;
 pub mod portrait;
 pub mod portrait_card;

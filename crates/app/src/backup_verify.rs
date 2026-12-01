@@ -2,8 +2,8 @@
 //!
 //! Both open the backup index for writing, as listing the points does, and read every point
 //! they check, so the caller holds the writer lock and runs each as a data operation (see
-//! [`crate::data_operation`]). They run one point at a time and stop between points once
-//! cancelled, reporting through an [`OperationProgress`].
+//! [`crate::data_operation`]). They run one point at a time and stop before the next point
+//! once cancelled, reporting through an [`OperationProgress`].
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -229,8 +229,9 @@ fn open_backup_index(data_dir: &Path, kek: Option<&[u8; 32]>) -> Result<BackupIn
 
 /// Checks `points` of `index` in order: each file, then, when `replay` gives a key for the
 /// point (`Some(None)` for an unencrypted chain), its chain up to it. A chain with a point
-/// already found damaged is not replayed, because that point's error says why. Stops between
-/// points once `progress` is cancelled, so a point that has begun is always finished.
+/// already found damaged is not replayed, because that point's error says why. Stops before the
+/// next point once `progress` is cancelled, the first included, so a point that has begun is
+/// always finished.
 fn check_points<'k>(
     backups_dir: &Path,
     index: &BackupIndex,
@@ -248,8 +249,8 @@ fn check_points<'k>(
     };
     let mut damaged: HashSet<&str> = HashSet::new();
     progress.report(0, total);
-    for (position, entry) in points.iter().enumerate() {
-        if position > 0 && progress.is_cancelled() {
+    for entry in points {
+        if progress.is_cancelled() {
             report.cancelled = true;
             break;
         }
@@ -508,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_verify_finishes_the_point_it_began_and_says_so() {
+    fn a_verify_cancelled_before_it_begins_checks_no_point_and_says_so() {
         let dir = plaintext_points(3);
         let progress = OperationProgress::default();
         progress.cancel();
@@ -517,10 +518,11 @@ mod tests {
             verify_backups(dir.path(), None, VerifyScope::Full, &progress).expect("verified");
 
         assert!(report.cancelled);
-        assert_eq!((report.checked, report.total), (1, 3));
+        assert_eq!((report.checked, report.total), (0, 3));
+        assert_eq!(progress.progress(), Progress { done: 0, total: 3 });
         assert_eq!(
             report.summary(),
-            "Cancelled after checking 1 of 3 backup points. No errors found."
+            "Cancelled after checking 0 of 3 backup points. No errors found."
         );
     }
 }

@@ -346,6 +346,9 @@ pub struct PromptTokens {
     pub count: usize,
     /// What to pass to the next count made with the same counter.
     pub tokenizer: TokenizerState,
+    /// How many of the oldest messages were left out to count it. Passing it to the next count of
+    /// the same session saves tokenize requests.
+    pub dropped: usize,
 }
 
 /// The prompt [`send`] would build, read from the database and not yet counted.
@@ -366,11 +369,19 @@ impl NextPrompt {
     ///
     /// When the tokenizer cannot count, sending leaves nothing out, so the answer is the
     /// character estimate of the whole prompt. A [`TokenizerState::Failed`] tokenizer is not
-    /// asked, because each failed request is logged as an error.
-    pub async fn token_count(&self, tokenizer: TokenizerState) -> PromptTokens {
+    /// asked, because each failed request is logged as an error. `last_drop` is
+    /// [`PromptTokens::dropped`] of the session's previous count, or 0; it affects only how many
+    /// requests this one makes.
+    pub async fn token_count(&self, tokenizer: TokenizerState, last_drop: usize) -> PromptTokens {
         if tokenizer == TokenizerState::Answering {
-            match self.fitted_token_count().await {
-                Ok(count) => return PromptTokens { count, tokenizer },
+            match self.fitted_token_count(last_drop).await {
+                Ok((count, dropped)) => {
+                    return PromptTokens {
+                        count,
+                        tokenizer,
+                        dropped,
+                    };
+                }
                 Err(error) => {
                     tracing::warn!(result = "fallback_estimate", error = %error, "chat.prompt.count");
                 }
@@ -381,17 +392,21 @@ impl NextPrompt {
                 .token_counter
                 .heuristic_count(&self.prompt.render(0), 1),
             tokenizer: TokenizerState::Failed,
+            dropped: 0,
         }
     }
 
-    async fn fitted_token_count(&self) -> Result<usize, ApiError> {
+    /// The tokens of the fitted prompt, and how many messages fitting it leaves out.
+    async fn fitted_token_count(&self, last_drop: usize) -> Result<(usize, usize), ApiError> {
         let dropped = self
             .prompt
-            .drop_to_fit(&self.token_counter, self.context_limit)
+            .drop_to_fit(&self.token_counter, self.context_limit, last_drop)
             .await?;
-        self.token_counter
+        let count = self
+            .token_counter
             .count_authoritative(&self.prompt.render(dropped))
-            .await
+            .await?;
+        Ok((count, dropped))
     }
 }
 
@@ -1955,7 +1970,7 @@ pub(crate) mod tests {
     async fn tokens_of_next_prompt(ctx: &ChatContext, session_id: &str, draft: &str) -> usize {
         next_prompt(ctx, session_id, draft)
             .expect("the next prompt is read")
-            .token_count(TokenizerState::Answering)
+            .token_count(TokenizerState::Answering, 0)
             .await
             .count
     }
@@ -2049,12 +2064,13 @@ pub(crate) mod tests {
         .render(0);
 
         let prompt = next_prompt(&ctx, &store.session_id, "").expect("the next prompt is read");
-        let first = prompt.token_count(TokenizerState::Answering).await;
-        let second = prompt.token_count(first.tokenizer).await;
+        let first = prompt.token_count(TokenizerState::Answering, 0).await;
+        let second = prompt.token_count(first.tokenizer, first.dropped).await;
 
         let expected = PromptTokens {
             count: estimate(&whole),
             tokenizer: TokenizerState::Failed,
+            dropped: 0,
         };
         assert_eq!(first, expected);
         assert_eq!(second, expected);

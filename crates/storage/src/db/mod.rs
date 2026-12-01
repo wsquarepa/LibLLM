@@ -241,7 +241,7 @@ impl Database {
         let encrypted = key.is_some();
         let path_str = path.display().to_string();
         adamantine_core::timed_result!(
-            tracing::Level::INFO,
+            tracing::Level::DEBUG,
             "db.open_current",
             path = path_str.as_str(),
             encrypted = encrypted

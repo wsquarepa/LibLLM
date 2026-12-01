@@ -557,6 +557,9 @@ pub struct ChatView {
     follow: AutoFollow,
     /// Whether the connection's tokenizer has failed to count since it was reported.
     tokenizer: TokenizerState,
+    /// How many messages the shown session's last count left out, where the next one starts
+    /// looking.
+    last_drop: usize,
     prompt_tokens: Option<usize>,
     /// The most tokens the counted prompt may take, under the config it was counted with.
     context_limit: Option<usize>,
@@ -645,6 +648,7 @@ impl ChatView {
             scroll: ScrollHandle::new(),
             follow: AutoFollow::new(),
             tokenizer: TokenizerState::default(),
+            last_drop: 0,
             prompt_tokens: None,
             context_limit: None,
             count_task: None,
@@ -925,6 +929,7 @@ impl ChatView {
             self.hovered_row = None;
             self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
             self.follow.resume();
+            self.last_drop = 0;
             self.prompt_tokens = None;
             self.context_limit = None;
         }
@@ -1622,11 +1627,11 @@ impl ChatView {
             // replaced, along with any request it is waiting for.
             let (_replaced_with_this_task, replaced) = oneshot::channel::<()>();
             let Ok(counting) = this.update(cx, |view, cx| {
-                let tokenizer = view.tokenizer;
+                let (tokenizer, last_drop) = (view.tokenizer, view.last_drop);
                 tokio_bridge::spawn(cx, async move {
                     tokio::select! {
                         _ = replaced => None,
-                        counted = prompt.token_count(tokenizer) => Some(counted),
+                        counted = prompt.token_count(tokenizer, last_drop) => Some(counted),
                     }
                 })
             }) else {
@@ -1636,6 +1641,7 @@ impl ChatView {
                 Ok(Some(counted)) => {
                     this.update(cx, |view, cx| {
                         view.tokenizer = counted.tokenizer;
+                        view.last_drop = counted.dropped;
                         view.prompt_tokens = Some(counted.count);
                         view.context_limit = Some(context_limit);
                         cx.notify();

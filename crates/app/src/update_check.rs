@@ -4,6 +4,7 @@
 
 use std::time::Instant;
 
+use adamantine_core::text::error_chain;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -130,7 +131,7 @@ pub async fn fetch_release(client: &reqwest::Client, url: &str) -> Result<Releas
             url,
             result = "error",
             elapsed_ms,
-            error = %error,
+            error = %error_chain(&error),
             "update.fetch_release"
         ),
     }
@@ -290,7 +291,7 @@ pub async fn check_for_update(check: &UpdateCheck) -> Result<Option<NewerRelease
         tracing::warn!(
             api_base = %check.api_base,
             channel = %check.channel,
-            error = %error,
+            error = %error_chain(&error),
             "update.check_failed"
         );
     }

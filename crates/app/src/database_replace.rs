@@ -9,6 +9,7 @@ use adamantine_backup::BackupError;
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::crypto::{DerivedKey, KeySet};
+use adamantine_core::text::error_chain;
 use adamantine_storage::db::CURRENT_VERSION;
 use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
@@ -188,7 +189,7 @@ fn remove_if_present(path: &Path) -> Result<(), DatabaseReplaceError> {
 fn discard_replacement(replacement: &Path) {
     for path in database_files(replacement) {
         if let Err(error) = remove_if_present(&path) {
-            tracing::warn!(error = %error, "database_replace.discard_replacement");
+            tracing::warn!(error = %error_chain(&error), "database_replace.discard_replacement");
         }
     }
 }

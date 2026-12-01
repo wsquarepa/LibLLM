@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use adamantine_app::sessions_store::SessionStoreError;
+use adamantine_core::text::error_chain;
 use gpui::{
     Div, Image, ImageFormat, ObjectFit, ParentElement, Pixels, Rgba, Styled, StyledImage, div, img,
     rgb,
@@ -34,7 +35,7 @@ impl PortraitCache {
         let png = match load_png() {
             Ok(png) => png?,
             Err(error) => {
-                tracing::warn!(picture_key = key, error = %error, "portrait.picture_unreadable");
+                tracing::warn!(picture_key = key, error = %error_chain(&error), "portrait.picture_unreadable");
                 return None;
             }
         };

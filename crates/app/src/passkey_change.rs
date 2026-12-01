@@ -53,6 +53,7 @@ use adamantine_backup::BackupError;
 use adamantine_backup::rekey::{finalize_rekey, prepare_rekey, rollback_rekey};
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::crypto::{CryptoError, KeySet};
+use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use thiserror::Error;
@@ -190,7 +191,7 @@ pub fn change_passkey(
 /// the rollback from the journal.
 fn roll_back_backups(path: &Path) {
     if let Err(error) = rollback_rekey(path) {
-        tracing::error!(error = %error, path = %path.display(), "passkey_change.rollback");
+        tracing::error!(error = %error_chain(&error), path = %path.display(), "passkey_change.rollback");
     }
 }
 

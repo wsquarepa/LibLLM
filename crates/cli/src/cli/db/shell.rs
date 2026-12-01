@@ -11,6 +11,7 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use adamantine_core::text::error_chain;
 use adamantine_storage::db::{Database, QueryRows};
 use anyhow::{Context, Result};
 use rustyline::DefaultEditor;
@@ -66,7 +67,7 @@ pub fn run(ctx: &mut DbContext, write: bool, private: bool) -> Result<()> {
         && path.exists()
         && let Err(err) = editor.load_history(path)
     {
-        tracing::debug!(error = %err, path = %path.display(), "shell.history.load_failed");
+        tracing::debug!(error = %error_chain(&err), path = %path.display(), "shell.history.load_failed");
     }
 
     let mut buffer = String::new();
@@ -102,7 +103,7 @@ pub fn run(ctx: &mut DbContext, write: bool, private: bool) -> Result<()> {
                     if !buffer_first_line_starts_with_space
                         && let Err(err) = editor.add_history_entry(stmt.trim_end())
                     {
-                        tracing::debug!(error = %err, "shell.history.add_failed");
+                        tracing::debug!(error = %error_chain(&err), "shell.history.add_failed");
                     }
                     if let Err(err) = run_statement(&state, &stmt) {
                         eprintln!("{err:#}");

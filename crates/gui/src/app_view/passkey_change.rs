@@ -195,7 +195,7 @@ impl AppView {
         let (mut open, outcome) = match joined {
             Ok(returned) => returned,
             Err(error) => {
-                tracing::error!(error = %error, "app_view.passkey_change");
+                tracing::error!(error = %error_chain(&error), "app_view.passkey_change");
                 self.settings.disallow_writes();
                 self.hourly_backup = None;
                 self.focus_availability = None;
@@ -243,7 +243,7 @@ impl AppView {
             Err(error) => {
                 self.session.open = Some(open);
                 self.connect_chat(cx);
-                tracing::warn!(error = %error, "app_view.passkey_change");
+                tracing::warn!(error = %error_chain(&error), "app_view.passkey_change");
                 self.fail_passkey_dialog(error_chain(&error), window, cx);
             }
         }

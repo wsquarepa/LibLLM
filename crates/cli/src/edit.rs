@@ -47,7 +47,7 @@ pub fn handle_edit_command(kind: &str, name: &str, db: &mut Database) -> Result<
     tracing::debug!(phase = "write", result = "ok", path = %temp_path.display(), bytes = json_content.len(), "edit.temp_file");
 
     let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_owned());
-    let status = adamantine_core::timed_result!(
+    let status = adamantine_core::timed_result!(describe = crate::anyhow_chain;
         tracing::Level::INFO,
         "edit.editor",
         editor = editor.as_str() ;

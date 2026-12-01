@@ -144,7 +144,7 @@ fn load_open_session(
     let (names, names_error) = match RoleNames::of(&session, Some(db)) {
         Ok(names) => (names, None),
         Err(error) => {
-            tracing::error!(session_id = %id, error = %error, "app_view.session_names");
+            tracing::error!(session_id = %id, error = %error_chain(&error), "app_view.session_names");
             (
                 None,
                 Some(format!(
@@ -157,7 +157,7 @@ fn load_open_session(
     let (authors, authors_error) = match MessageAuthors::of(&session, Some(db)) {
         Ok(authors) => (authors, None),
         Err(error) => {
-            tracing::error!(session_id = %id, error = %error, "app_view.message_authors");
+            tracing::error!(session_id = %id, error = %error_chain(&error), "app_view.message_authors");
             (
                 MessageAuthors::default(),
                 Some(format!(
@@ -196,7 +196,7 @@ fn pictures_by_slug<'a>(
             let key = match key_of(slug) {
                 Ok(key) => key?,
                 Err(error) => {
-                    tracing::warn!(slug = %slug, error = %error, "app_view.role_picture");
+                    tracing::warn!(slug = %slug, error = %error_chain(&error), "app_view.role_picture");
                     return None;
                 }
             };
@@ -712,7 +712,7 @@ impl AppView {
         match branches::switch_branch(db, &id, node_id, direction) {
             Ok(_) => self.refresh_open_session(cx),
             Err(error) => {
-                tracing::error!(error = %error, "app_view.switch_branch");
+                tracing::error!(error = %error_chain(&error), "app_view.switch_branch");
                 let message = error_chain(&error);
                 self.chat
                     .update(cx, |chat, cx| chat.show_error(message, cx));
@@ -794,7 +794,7 @@ impl AppView {
         error: &SessionStoreError,
         cx: &mut Context<Self>,
     ) {
-        tracing::error!(operation, error = %error, "app_view.sessions");
+        tracing::error!(operation, error = %error_chain(&error), "app_view.sessions");
         let message = error_chain(error);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.fail(message, cx));
@@ -806,7 +806,7 @@ impl AppView {
         match adamantine_config::load() {
             Ok(saved) => Some(saved),
             Err(error) => {
-                tracing::error!(error = %error, "app_view.new_chat_config");
+                tracing::error!(error = %error_chain(&error), "app_view.new_chat_config");
                 let message = error_chain(&error);
                 self.sidebar
                     .update(cx, |sidebar, cx| sidebar.fail(message, cx));
@@ -872,7 +872,7 @@ impl AppView {
         let saved = match adamantine_config::load() {
             Ok(saved) => saved,
             Err(error) => {
-                tracing::error!(error = %error, "app_view.roles_config");
+                tracing::error!(error = %error_chain(&error), "app_view.roles_config");
                 return self.report_role_failure(error_chain(&error), cx);
             }
         };
@@ -890,7 +890,7 @@ impl AppView {
         match stored {
             Ok(()) => self.refresh_open_session(cx),
             Err(error) => {
-                tracing::error!(error = %error, "app_view.roles");
+                tracing::error!(error = %error_chain(&error), "app_view.roles");
                 self.report_role_failure(error_chain(&error), cx);
             }
         }
@@ -1052,7 +1052,7 @@ impl AppView {
         let (cards, personas) = match listed {
             Ok(listed) => listed,
             Err(error) => {
-                tracing::error!(error = %error, "app_view.list_roles");
+                tracing::error!(error = %error_chain(&error), "app_view.list_roles");
                 let message = format!(
                     "The characters and personas cannot be listed: {}",
                     error_chain(&error)
@@ -1177,7 +1177,7 @@ impl AppView {
         });
         cx.spawn(async move |this, cx| {
             if let Err(error) = launched.await {
-                tracing::error!(error = %error, "app_view.probe_launch");
+                tracing::error!(error = %error_chain(&error), "app_view.probe_launch");
                 let reason = error_chain(&error);
                 this.update(cx, |view, cx| {
                     view.backend.model = ModelStatus::Failed(reason);

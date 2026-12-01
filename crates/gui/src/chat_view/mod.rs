@@ -1613,7 +1613,7 @@ impl ChatView {
             let prompt = match read.await {
                 Ok(Ok(prompt)) => prompt,
                 Ok(Err(error)) => {
-                    tracing::warn!(error = %error, "chat_view.prompt_read");
+                    tracing::warn!(error = %error_chain(&error), "chat_view.prompt_read");
                     this.update(cx, |view, cx| {
                         view.prompt_tokens = None;
                         view.context_limit = None;
@@ -1623,7 +1623,7 @@ impl ChatView {
                     return;
                 }
                 Err(error) => {
-                    tracing::error!(error = %error, "chat_view.prompt_read");
+                    tracing::error!(error = %error_chain(&error), "chat_view.prompt_read");
                     return;
                 }
             };
@@ -1654,7 +1654,9 @@ impl ChatView {
                     .ok();
                 }
                 Ok(None) => {}
-                Err(error) => tracing::error!(error = %error, "chat_view.prompt_count"),
+                Err(error) => {
+                    tracing::error!(error = %error_chain(&error), "chat_view.prompt_count")
+                }
             }
         }));
     }

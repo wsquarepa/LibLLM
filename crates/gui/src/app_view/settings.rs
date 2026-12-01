@@ -73,7 +73,7 @@ impl AppView {
                 self.publish_settings(window, cx);
             }
             Err(error) => {
-                tracing::error!(error = %error, "app_view.settings_load");
+                tracing::error!(error = %error_chain(&error), "app_view.settings_load");
                 if self.client.is_none() {
                     self.chat
                         .update(cx, |chat, cx| chat.disconnect(error_chain(&error), cx));
@@ -168,7 +168,7 @@ impl AppView {
         }
         self.refresh_effective_settings(window, cx);
         if let Err(error) = outcome {
-            tracing::warn!(error = %error, "app_view.settings_write");
+            tracing::warn!(error = %error_chain(&error), "app_view.settings_write");
             self.show_settings_error(error_chain(&error), cx);
         }
     }

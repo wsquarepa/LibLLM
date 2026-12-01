@@ -18,6 +18,7 @@ use adamantine_core::files::{
     FileSummary, FileSummaryStatus, FileToSummarize, ReadyEvent, SessionScopedLookup,
 };
 use adamantine_core::sampling::SamplingParams;
+use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::error::ApiError;
 use adamantine_protocol::redact::redact_error_text;
@@ -63,6 +64,18 @@ pub enum FileSummaryError {
 }
 
 pub type Result<T> = std::result::Result<T, FileSummaryError>;
+
+/// `error` with its causes, for a log field. A non-2xx response is named by its status alone,
+/// because the server's body can echo the file it was sent.
+fn log_text(error: &FileSummaryError) -> String {
+    match error {
+        FileSummaryError::Request {
+            source: ApiError::HttpStatus { status, .. },
+            ..
+        } => format!("{error}: API returned {status}"),
+        _ => error_chain(error),
+    }
+}
 
 /// Orchestrates background LLM summarisation of attached file snapshots,
 /// writing results to the `file_summaries` SQLite table via a dedicated
@@ -123,7 +136,7 @@ impl FileSummarizer {
                         result = "error",
                         session_id = %session_id,
                         content_hash = %file.content_hash,
-                        error = %err,
+                        error = %error_chain(&err),
                         "files.summary.schedule.lock_poisoned"
                     );
                     return;
@@ -141,7 +154,7 @@ impl FileSummarizer {
                         result = "error",
                         session_id = %session_id,
                         content_hash = %file.content_hash,
-                        error = %err,
+                        error = %error_chain(&err),
                         "files.summary.schedule"
                     );
                     return;
@@ -192,7 +205,7 @@ impl FileSummarizer {
                     {
                         tracing::error!(
                             result = "error",
-                            error = %err,
+                            error = %error_chain(&err),
                             session_id = %session_id,
                             content_hash = %content_hash,
                             "files.summary.persist_done"
@@ -203,7 +216,7 @@ impl FileSummarizer {
                 Err(err) => {
                     tracing::warn!(
                         result = "failed",
-                        error = %err,
+                        error = %log_text(err),
                         session_id = %session_id,
                         content_hash = %content_hash,
                         "files.summary.api"
@@ -214,7 +227,7 @@ impl FileSummarizer {
                     {
                         tracing::error!(
                             result = "error",
-                            error = %set_err,
+                            error = %error_chain(&set_err),
                             session_id = %session_id,
                             content_hash = %content_hash,
                             "files.summary.persist_failed"
@@ -354,7 +367,7 @@ impl FileSummarizer {
                     result = "error",
                     session_id = %session_id,
                     content_hash = %content_hash,
-                    error = %err,
+                    error = %error_chain(&err),
                     "files.summary.lookup.lock_poisoned"
                 );
                 return None;
@@ -388,7 +401,7 @@ impl FileSummarizer {
                     result = "error",
                     session_id = %session_id,
                     content_hash = %content_hash,
-                    error = %err,
+                    error = %error_chain(&err),
                     "files.summary.lookup"
                 );
                 None
@@ -436,7 +449,7 @@ async fn run_summary_task(
         if attempt > SUMMARY_API_RETRIES {
             return Err(error);
         }
-        tracing::warn!(result = "retry", attempt, error = %error, "files.summary.api");
+        tracing::warn!(result = "retry", attempt, error = %log_text(&error), "files.summary.api");
         attempt += 1;
     }
 }
@@ -533,7 +546,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::{
-        ApiClient, ApiError, Duration, FileSummarizer, FileSummaryError, run_summary_task,
+        ApiClient, ApiError, Duration, FileSummarizer, FileSummaryError, log_text, run_summary_task,
     };
 
     fn summarizer_conn() -> Arc<Mutex<Connection>> {
@@ -571,6 +584,13 @@ mod tests {
             .await
             .unwrap_err();
 
+        assert_eq!(
+            log_text(&error),
+            format!(
+                "summary request to {}/completions failed on attempt 3: API returned 429",
+                server.uri()
+            )
+        );
         let FileSummaryError::Request {
             url,
             attempt: 3,

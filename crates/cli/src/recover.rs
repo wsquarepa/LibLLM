@@ -241,7 +241,7 @@ fn interactive_restore(
         _ => None,
     };
     let entry_type_str = entry.entry_type.to_string();
-    adamantine_core::timed_result!(
+    adamantine_core::timed_result!(describe = crate::anyhow_chain;
         tracing::Level::INFO,
         "recover.restore",
         id = entry.id.as_str(),
@@ -295,7 +295,7 @@ fn open_read_only_recover_index(data_dir: &Path) -> Result<BackupIndex> {
         Err(
             refusal @ (BackupError::IndexOutdated { .. } | BackupError::RekeyJournalPending { .. }),
         ) => {
-            tracing::warn!(error = %refusal, "recover.maintenance_refused");
+            tracing::warn!(error = %error_chain(&refusal), "recover.maintenance_refused");
             bail!(
                 "The backup index needs maintenance; unlock this data directory in Adamantine Chat, then run this again"
             )
@@ -474,7 +474,7 @@ fn cmd_restore(
         }
     };
     let entry_type_str = entry.entry_type.to_string();
-    adamantine_core::timed_result!(
+    adamantine_core::timed_result!(describe = crate::anyhow_chain;
         tracing::Level::INFO,
         "recover.restore",
         id = id,
@@ -489,7 +489,7 @@ fn cmd_restore(
 }
 
 fn cmd_rebuild_index(data_dir: &Path, keys: Option<&KeySet>, interactive: bool) -> Result<()> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "recover.rebuild_index", ; {
+    adamantine_core::timed_result!(describe = crate::anyhow_chain; tracing::Level::INFO, "recover.rebuild_index", ; {
         let backups_dir = data_dir.join("backups");
 
         if !backups_dir.exists() {

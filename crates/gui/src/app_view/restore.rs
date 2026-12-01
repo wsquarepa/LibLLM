@@ -209,12 +209,12 @@ impl AppView {
         let (operation, archived) = match outcome {
             Ok((operation, Ok(archived))) => (operation, archived),
             Ok((_, Err(error))) => {
-                tracing::info!(error = %error, "app_view.restore_passkey");
+                tracing::info!(error = %error_chain(&error), "app_view.restore_passkey");
                 form.update(cx, |form, cx| form.fail(error_chain(&error), window, cx));
                 return;
             }
             Err(error) => {
-                tracing::error!(error = %error, "app_view.restore_passkey");
+                tracing::error!(error = %error_chain(&error), "app_view.restore_passkey");
                 form.update(cx, |form, cx| form.fail(error_chain(&error), window, cx));
                 return;
             }
@@ -253,7 +253,7 @@ impl AppView {
             cx,
         );
         if let Err(nothing) = lent {
-            tracing::error!(error = %nothing, "app_view.restore");
+            tracing::error!(error = %error_chain(&nothing), "app_view.restore");
             self.report_restore_problem(format!("The restore failed: {nothing}"), window, cx);
         }
     }
@@ -272,7 +272,7 @@ impl AppView {
                 unreadable_rows(&labels, &error_chain(&source))
             }
             Err(error) => {
-                tracing::error!(point_id = %point_id, error = %error, "app_view.restore");
+                tracing::error!(point_id = %point_id, error = %error_chain(&error), "app_view.restore");
                 let message = format!("The restore failed: {}", error_chain(&error));
                 self.report_restore_problem(message, window, cx);
                 return;

@@ -18,6 +18,7 @@ use adamantine_core::preset::{
     PRESET_FOLDERS, PresetScan, PresetScanError, RejectedPresetFile, scan_preset_files,
 };
 use adamantine_core::sampling::SamplingParams;
+use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, MigrationInputs, PRESET_IMPORT_VERSION};
 use rusqlite::ErrorCode;
@@ -421,7 +422,7 @@ fn migrate_database(
     for rejected in import.iter().flat_map(|scan| &scan.rejected) {
         tracing::warn!(
             path = %rejected.path.display(),
-            reason = %rejected.reason,
+            reason = %error_chain(&rejected.reason),
             "preset_migration.file_not_imported"
         );
     }
@@ -465,7 +466,7 @@ fn finish_preset_migration(path: &Path, opening: Opening) -> MainDatabase {
 /// to retry. Settings loading reports an unreadable file on its own.
 fn rewrite_preset_config(path: &Path, database: &Database) {
     let library = PresetLibrary::load(database)
-        .inspect_err(|error| tracing::warn!(error = %error, "preset_migration.library_unreadable"))
+        .inspect_err(|error| tracing::warn!(error = %error_chain(&error), "preset_migration.library_unreadable"))
         .ok();
     let rewritten = adamantine_config::rewrite_config(&path.join("config.toml"), |document| {
         let mut changed = document.remove("sampling").is_some();
@@ -477,7 +478,7 @@ fn rewrite_preset_config(path: &Path, database: &Database) {
         changed
     });
     if let Err(error) = rewritten {
-        tracing::warn!(error = %error, "preset_migration.config_rewrite_failed");
+        tracing::warn!(error = %error_chain(&error), "preset_migration.config_rewrite_failed");
     }
 }
 
@@ -486,7 +487,7 @@ fn delete_imported_files(files: &[PathBuf]) {
         if let Err(error) = std::fs::remove_file(file) {
             tracing::warn!(
                 path = %file.display(),
-                error = %error,
+                error = %error_chain(&error),
                 "preset_migration.imported_file_not_deleted"
             );
         }
@@ -509,7 +510,7 @@ fn remove_empty_preset_folders(presets_dir: &Path) {
                 ) => {}
             Err(error) => tracing::warn!(
                 path = %folder.display(),
-                error = %error,
+                error = %error_chain(&error),
                 "preset_migration.empty_folder_not_removed"
             ),
         }
@@ -540,7 +541,7 @@ fn discard_partial_setup(path: &Path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
-                tracing::warn!(path = %file.display(), error = %error, "data_dir.discard_partial_setup");
+                tracing::warn!(path = %file.display(), error = %error_chain(&error), "data_dir.discard_partial_setup");
             }
         }
     }

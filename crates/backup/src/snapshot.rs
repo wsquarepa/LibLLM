@@ -360,7 +360,7 @@ pub fn rebuild_index_stepwise<B>(
                     "skipping {filename}: failed to read file: {}",
                     error_chain(&e)
                 );
-                tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.read_failed");
+                tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.read_failed");
                 warnings.push(msg);
                 continue;
             }
@@ -420,7 +420,7 @@ pub fn rebuild_index_stepwise<B>(
                                         "skipping {filename}: decryption failed: {}",
                                         error_chain(&e)
                                     );
-                                    tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.decrypt_failed");
+                                    tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.decrypt_failed");
                                     warnings.push(msg);
                                     continue;
                                 }
@@ -432,7 +432,7 @@ pub fn rebuild_index_stepwise<B>(
                                         "skipping {filename}: decompression failed: {}",
                                         error_chain(&e)
                                     );
-                                    tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.decompress_failed");
+                                    tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.decompress_failed");
                                     warnings.push(msg);
                                     continue;
                                 }
@@ -475,7 +475,7 @@ pub fn rebuild_index_stepwise<B>(
                                         "skipping {filename}: decompression failed: {}",
                                         error_chain(&e)
                                     );
-                                    tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.decompress_failed");
+                                    tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.decompress_failed");
                                     warnings.push(msg);
                                     continue;
                                 }
@@ -494,7 +494,7 @@ pub fn rebuild_index_stepwise<B>(
                                         "skipping {filename}: re-encryption failed: {}",
                                         error_chain(&e)
                                     );
-                                    tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.reencrypt_failed");
+                                    tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.reencrypt_failed");
                                     warnings.push(msg);
                                     continue;
                                 }
@@ -509,7 +509,7 @@ pub fn rebuild_index_stepwise<B>(
                                         "skipping {filename}: DEK wrap failed: {}",
                                         error_chain(&e)
                                     );
-                                    tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.wrap_dek_failed");
+                                    tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.wrap_dek_failed");
                                     warnings.push(msg);
                                     continue;
                                 }
@@ -523,7 +523,7 @@ pub fn rebuild_index_stepwise<B>(
                                         "skipping {filename}: failed to encode base header: {}",
                                         error_chain(&e)
                                     );
-                                    tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.encode_failed");
+                                    tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.encode_failed");
                                     warnings.push(msg);
                                     continue;
                                 }
@@ -535,7 +535,7 @@ pub fn rebuild_index_stepwise<B>(
                                     "skipping {filename}: failed to persist re-encrypted file: {}",
                                     error_chain(&e)
                                 );
-                                tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.write_failed");
+                                tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.write_failed");
                                 warnings.push(msg);
                                 continue;
                             }
@@ -559,7 +559,7 @@ pub fn rebuild_index_stepwise<B>(
                                     "skipping {filename}: decompression failed: {}",
                                     error_chain(&e)
                                 );
-                                tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.decompress_failed");
+                                tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.decompress_failed");
                                 warnings.push(msg);
                                 continue;
                             }
@@ -656,7 +656,7 @@ pub fn rebuild_index_stepwise<B>(
                                     "skipping {filename}: chain DEK unavailable for rekey: {}",
                                     error_chain(&e)
                                 );
-                                tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.chain_dek_unavailable");
+                                tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.chain_dek_unavailable");
                                 warnings.push(msg);
                                 continue;
                             }
@@ -676,7 +676,7 @@ pub fn rebuild_index_stepwise<B>(
                                             "skipping {filename}: decryption failed: {}",
                                             error_chain(&e)
                                         );
-                                        tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.decrypt_failed");
+                                        tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.decrypt_failed");
                                         warnings.push(msg);
                                         continue;
                                     }
@@ -691,7 +691,7 @@ pub fn rebuild_index_stepwise<B>(
                                             "skipping {filename}: re-encryption failed: {}",
                                             error_chain(&e)
                                         );
-                                        tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.reencrypt_failed");
+                                        tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.reencrypt_failed");
                                         warnings.push(msg);
                                         continue;
                                     }
@@ -703,7 +703,7 @@ pub fn rebuild_index_stepwise<B>(
                                         "skipping {filename}: failed to persist re-encrypted file: {}",
                                         error_chain(&e)
                                     );
-                                    tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.write_failed");
+                                    tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.write_failed");
                                     warnings.push(msg);
                                     continue;
                                 }
@@ -723,7 +723,7 @@ pub fn rebuild_index_stepwise<B>(
                                 "skipping {filename}: failed to build chain: {}",
                                 error_chain(&e)
                             );
-                            tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.chain_build_failed");
+                            tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.chain_build_failed");
                             warnings.push(msg);
                             continue;
                         }
@@ -741,7 +741,7 @@ pub fn rebuild_index_stepwise<B>(
                                 "skipping {filename}: chain replay failed: {}",
                                 error_chain(&e)
                             );
-                            tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.chain_replay_failed");
+                            tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.chain_replay_failed");
                             warnings.push(msg);
                             continue;
                         }
@@ -754,7 +754,7 @@ pub fn rebuild_index_stepwise<B>(
                                 "skipping {filename}: diff decompression failed: {}",
                                 error_chain(&e)
                             );
-                            tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.diff_decompress_failed");
+                            tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.diff_decompress_failed");
                             warnings.push(msg);
                             continue;
                         }
@@ -767,7 +767,7 @@ pub fn rebuild_index_stepwise<B>(
                                 "skipping {filename}: patch apply failed: {}",
                                 error_chain(&e)
                             );
-                            tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.patch_apply_failed");
+                            tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.patch_apply_failed");
                             warnings.push(msg);
                             continue;
                         }

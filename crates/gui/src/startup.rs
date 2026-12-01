@@ -10,6 +10,7 @@ use adamantine_app::remembered_device::CredentialStore;
 use adamantine_app::settings::Environment;
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_core::config::{Config, WindowConfig};
+use adamantine_core::text::error_chain;
 use gpui::{
     App, AppContext, Bounds, Pixels, Point, TitlebarOptions, WindowBounds, WindowHandle,
     WindowOptions, point, px, size,
@@ -123,7 +124,10 @@ pub fn answer_quit_signal(window: WindowHandle<Root>, cx: &mut App) -> ControlFl
     match routed {
         Ok(()) => ControlFlow::Continue(()),
         Err(error) => {
-            tracing::debug!(%error, "launch.signal_window_unavailable");
+            tracing::debug!(
+                error = format_args!("{error:#}"),
+                "launch.signal_window_unavailable"
+            );
             cx.quit();
             ControlFlow::Break(())
         }
@@ -142,7 +146,7 @@ pub fn watch_quit_signals(cx: &App, window: WindowHandle<Root>) -> io::Result<()
             }
         }
         if let Err(error) = waiter.await {
-            tracing::error!(%error, "launch.quit_signal");
+            tracing::error!(error = %error_chain(&error), "launch.quit_signal");
         }
     })
     .detach();

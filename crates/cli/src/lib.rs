@@ -15,3 +15,8 @@ pub mod time;
 pub mod update;
 mod validation;
 pub mod version;
+
+/// An `anyhow` error with its causes, for a log field.
+fn anyhow_chain(error: &anyhow::Error) -> String {
+    format!("{error:#}")
+}

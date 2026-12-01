@@ -197,7 +197,7 @@ pub fn list_characters(db: &Database) -> Result<Vec<CharacterEntry>, SessionStor
                 problem: None,
             },
             Err(error) => {
-                tracing::warn!(slug = %slug, error = %error, "characters.unreadable_card");
+                tracing::warn!(slug = %slug, error = %error_chain(&error), "characters.unreadable_card");
                 CharacterEntry {
                     name,
                     slug,
@@ -221,7 +221,7 @@ pub fn list_personas(db: &Database) -> Result<Vec<PersonaEntry>, SessionStoreErr
                 problem: None,
             },
             Err(error) => {
-                tracing::warn!(slug = %slug, error = %error, "characters.unreadable_persona");
+                tracing::warn!(slug = %slug, error = %error_chain(&error), "characters.unreadable_persona");
                 PersonaEntry {
                     name,
                     slug,

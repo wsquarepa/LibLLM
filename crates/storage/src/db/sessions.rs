@@ -8,6 +8,7 @@ use uuid::Uuid;
 use super::sampling_presets;
 use crate::error::{DbError, Result};
 use adamantine_core::session::{Message, MessageTree, Node, NodeId, Role, Session, now_iso8601};
+use adamantine_core::text::error_chain;
 
 type SessionRow = (
     Option<String>, // model
@@ -878,7 +879,7 @@ fn read_last_message(
             timestamp,
         }),
         Err(error) => {
-            tracing::warn!(session_id, role, error = %error, "db.session.list.invalid_role");
+            tracing::warn!(session_id, role, error = %error_chain(&error), "db.session.list.invalid_role");
             None
         }
     }
@@ -1118,7 +1119,7 @@ pub fn update_head(conn: &Connection, session_id: &str, head_id: Option<NodeId>)
         Err(err) => tracing::error!(
             session_id = session_id,
             result = "error",
-            error = %err,
+            error = %error_chain(&err),
             "db.session.head"
         ),
     }
@@ -1154,7 +1155,7 @@ pub fn update_preferred_child(
             parent_id = parent_id,
             child_id = child_id,
             result = "error",
-            error = %err,
+            error = %error_chain(&err),
             "db.session.preferred_child"
         ),
     }

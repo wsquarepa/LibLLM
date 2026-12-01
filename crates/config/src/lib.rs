@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use adamantine_core::config::Config;
+use adamantine_core::text::error_chain;
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
 /// Errors from process-boundary config operations.
@@ -49,11 +50,16 @@ pub enum ConfigError {
         keys: Vec<&'static str>,
     },
     /// The config could not be parsed as an editable TOML document.
-    #[error("failed to parse editable config at {path}")]
+    #[error(
+        "failed to parse editable config at {path}, line {line}, column {column}: {message}",
+        message = .parse_error.message()
+    )]
     RewriteParse {
         path: PathBuf,
-        #[source]
-        source: Box<toml_edit::TomlError>,
+        line: usize,
+        column: usize,
+        /// Not a [`std::error::Error::source`], for the reason [`ConfigError::Parse`] gives.
+        parse_error: Box<toml_edit::TomlError>,
     },
     /// The config could not be serialized to TOML.
     #[error("failed to serialize config")]
@@ -203,9 +209,11 @@ pub fn load_at(path: &Path) -> Result<Config, ConfigError> {
                 }
                 Err(e) => {
                     let parse_elapsed_ms = parse_start.elapsed().as_secs_f64() * 1000.0;
-                    tracing::warn!(phase = "parse", result = "error", path = %path.display(), elapsed_ms = parse_elapsed_ms, error = %e, "config.load");
                     let offset = e.span().map_or(0, |span| span.start);
                     let (line, column) = line_column(&contents, offset);
+                    // The error's `Display` quotes the line it stopped at, which can hold
+                    // credentials, so only its reason is logged.
+                    tracing::warn!(phase = "parse", result = "error", path = %path.display(), elapsed_ms = parse_elapsed_ms, line, column, error = e.message(), "config.load");
                     Err(ConfigError::Parse {
                         path: path.to_path_buf(),
                         line,
@@ -222,7 +230,7 @@ pub fn load_at(path: &Path) -> Result<Config, ConfigError> {
         }
         Err(err) => {
             let read_elapsed_ms = read_start.elapsed().as_secs_f64() * 1000.0;
-            tracing::error!(phase = "read", result = "error", path = %path.display(), elapsed_ms = read_elapsed_ms, error = %err, "config.load");
+            tracing::error!(phase = "read", result = "error", path = %path.display(), elapsed_ms = read_elapsed_ms, error = %error_chain(&err), "config.load");
             Err(ConfigError::Read {
                 path: path.to_path_buf(),
                 source: err,
@@ -302,12 +310,16 @@ fn save_at(path: &Path, cfg: &Config) -> Result<(), ConfigError> {
 }
 
 fn parse_document(path: &Path, contents: &str) -> Result<DocumentMut, ConfigError> {
-    contents
-        .parse()
-        .map_err(|source| ConfigError::RewriteParse {
+    contents.parse().map_err(|error: toml_edit::TomlError| {
+        let offset = error.span().map_or(0, |span| span.start);
+        let (line, column) = line_column(contents, offset);
+        ConfigError::RewriteParse {
             path: path.to_path_buf(),
-            source: Box::new(source),
-        })
+            line,
+            column,
+            parse_error: Box::new(error),
+        }
+    })
 }
 
 fn merge_config(
@@ -461,7 +473,11 @@ mod tests {
 
         let error = save_at(&path, &Config::default()).unwrap_err();
 
-        assert!(matches!(error, ConfigError::RewriteParse { .. }));
+        assert!(
+            matches!(error, ConfigError::RewriteParse { line: 2, .. }),
+            "{error:?}"
+        );
+        assert!(!error_chain(&error).contains("nope"), "{error:?}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 

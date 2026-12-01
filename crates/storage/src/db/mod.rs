@@ -12,6 +12,7 @@ use adamantine_core::crypto::DerivedKey;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::session::{Node, NodeId, SaveMode, Session};
 use adamantine_core::system_prompt::SystemPromptFile;
+use adamantine_core::text::error_chain;
 use adamantine_core::worldinfo::WorldBook;
 
 mod characters;
@@ -61,7 +62,7 @@ pub fn suppress_sqlcipher_log() {
             tracing::warn!(
                 phase = "suppress",
                 status = "error",
-                error = %err,
+                error = %error_chain(&err),
                 "sqlcipher.log",
             );
         }
@@ -779,7 +780,7 @@ impl Database {
                         tracing::warn!(
                             result = "error",
                             table = table_name,
-                            error = %rollback_err,
+                            error = %error_chain(&rollback_err),
                             "db.purge.rollback_failed"
                         );
                     }
@@ -795,7 +796,7 @@ impl Database {
                     tracing::warn!(
                         result = "error",
                         table = table_name,
-                        error = %rollback_err,
+                        error = %error_chain(&rollback_err),
                         "db.purge.rollback_failed"
                     );
                 }

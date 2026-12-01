@@ -383,7 +383,7 @@ impl NextPrompt {
                     };
                 }
                 Err(error) => {
-                    tracing::warn!(result = "fallback_estimate", error = %error, "chat.prompt.count");
+                    tracing::warn!(result = "fallback_estimate", error = %error_chain(&error), "chat.prompt.count");
                 }
             }
         }
@@ -713,7 +713,7 @@ async fn store_reply(storage: ReplyStorage, reply: &ReplyStream) -> Result<NodeI
 }
 
 fn storage_failed(error: &StoreError) -> ChatEvent {
-    tracing::error!(error = %error, "chat.store_reply");
+    tracing::error!(error = %error_chain(&error), "chat.store_reply");
     ChatEvent::StorageFailed {
         message: error_chain(error),
     }

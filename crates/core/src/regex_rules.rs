@@ -8,6 +8,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::session::Role;
+use crate::text::error_chain;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,7 +82,7 @@ pub fn compile_rules(rules: &[RegexRule]) -> Vec<CompiledRule> {
                 tracing::warn!(
                     rule = %rule.name,
                     pattern = %rule.pattern,
-                    error = %err,
+                    error = %error_chain(&err),
                     "regex.compile",
                 );
             }

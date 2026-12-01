@@ -7,6 +7,7 @@ use adamantine_core::character::CharacterCard;
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::preset::ContextPreset;
 use adamantine_core::session::{NodeId, Session, generate_session_id};
+use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, LastMessage};
 use chrono::{DateTime, FixedOffset, Local, TimeZone};
@@ -148,12 +149,12 @@ fn listed_card(db: &Database, slug: &str) -> ListedCard {
         Ok(card) => card.name,
         Err(DbError::CharacterNotFound { .. }) => return without_card(true),
         Err(error) => {
-            tracing::warn!(slug, error = %error, "sessions_store.character_unreadable");
+            tracing::warn!(slug, error = %error_chain(&error), "sessions_store.character_unreadable");
             return without_card(false);
         }
     };
     let picture_key = character_picture_key(db, slug).unwrap_or_else(|error| {
-        tracing::warn!(slug, error = %error, "sessions_store.character_picture_unreadable");
+        tracing::warn!(slug, error = %error_chain(&error), "sessions_store.character_picture_unreadable");
         None
     });
     ListedCard {
@@ -172,7 +173,7 @@ fn user_name(db: &Database, slug: Option<&str>) -> Option<String> {
     };
     persona_name(&session, Some(db))
         .inspect_err(|error| {
-            tracing::warn!(persona = slug, error = %error, "sessions_store.persona_unreadable");
+            tracing::warn!(persona = slug, error = %error_chain(&error), "sessions_store.persona_unreadable");
         })
         .ok()
 }
@@ -210,7 +211,7 @@ pub fn list_sessions(
                     tracing::warn!(
                         session_id = %entry.id,
                         timestamp,
-                        error = %error,
+                        error = %error_chain(&error),
                         "sessions_store.unparseable_timestamp"
                     );
                 })

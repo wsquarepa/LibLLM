@@ -46,7 +46,7 @@ fn read_persona_pictures(db: &Database, personas: &[PersonaEntry]) -> Vec<Person
             let key = match characters::persona_picture_key(db, &slug) {
                 Ok(key) => key?,
                 Err(error) => {
-                    tracing::warn!(slug = %slug, error = %error, "app_view.role_picture");
+                    tracing::warn!(slug = %slug, error = %error_chain(&error), "app_view.role_picture");
                     return None;
                 }
             };

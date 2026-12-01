@@ -221,7 +221,7 @@ impl ApiClient {
                 phase = "request",
                 result = "error",
                 elapsed_ms = elapsed_ms,
-                error = %err,
+                error = %error_chain(&err),
                 "client.models"
             ),
         }
@@ -315,7 +315,7 @@ impl ApiClient {
                     phase = "done",
                     result = "error",
                     elapsed_ms = elapsed_ms,
-                    error = %err,
+                    error = %error_chain(&err),
                     "client.stream"
                 );
                 return Err(err);
@@ -339,7 +339,7 @@ impl ApiClient {
                         elapsed_ms = elapsed_ms,
                         response_bytes = full_response.len(),
                         token_chunks = token_chunks,
-                        error = %err,
+                        error = %error_chain(&err),
                         "client.stream"
                     );
                     return Err(err);
@@ -431,7 +431,7 @@ impl ApiClient {
                     phase = "done",
                     result = "error",
                     elapsed_ms = elapsed_ms,
-                    error = %err,
+                    error = %error_chain(&err),
                     "client.complete"
                 );
                 return Err(err);
@@ -465,7 +465,7 @@ impl ApiClient {
                     phase = "done",
                     result = "error",
                     elapsed_ms = elapsed_ms,
-                    error = %err,
+                    error = %error_chain(&err),
                     "client.complete"
                 );
                 return Err(err);
@@ -499,7 +499,7 @@ impl ApiClient {
                     phase = "request",
                     result = "error",
                     elapsed_ms = elapsed_ms,
-                    error = %err,
+                    error = %error_chain(&err),
                     "{}", log_target
                 );
                 return None;
@@ -518,7 +518,7 @@ impl ApiClient {
                     phase = "request",
                     result = "error",
                     elapsed_ms = elapsed_ms,
-                    error = %err,
+                    error = %error_chain(&err),
                     "{}", log_target
                 );
                 return None;
@@ -548,7 +548,7 @@ impl ApiClient {
                     phase = "request",
                     result = "error",
                     elapsed_ms = elapsed_ms,
-                    error = %err,
+                    error = %error_chain(&err),
                     "{}", log_target
                 );
                 return None;
@@ -575,7 +575,7 @@ impl ApiClient {
                     phase = "request",
                     result = "error",
                     elapsed_ms = elapsed_ms,
-                    error = %err,
+                    error = %error_chain(&err),
                     "{}", log_target
                 );
                 None
@@ -657,14 +657,13 @@ impl ApiClient {
         let url = format!("{}{}", self.base_url.trim_end_matches("/v1"), endpoint);
         let start = Instant::now();
         let builder =
-            apply_auth(&self.auth, self.client.post(&url).json(&body)).map_err(|err| {
+            apply_auth(&self.auth, self.client.post(&url).json(&body)).inspect_err(|err| {
                 tracing::error!(
                     phase = "auth",
                     result = "error",
-                    error = %err,
+                    error = %error_chain(err),
                     "{}", log_target
                 );
-                err
             })?;
 
         let resp = builder.send().await.map_err(|err| {
@@ -674,7 +673,7 @@ impl ApiClient {
                 phase = "request",
                 result = "error",
                 elapsed_ms = elapsed_ms,
-                error = %err,
+                error = %error_chain(&err),
                 "{}", log_target
             );
             err
@@ -704,7 +703,7 @@ impl ApiClient {
                 phase = "request",
                 result = "error",
                 elapsed_ms = elapsed_ms,
-                error = %err,
+                error = %error_chain(&err),
                 "{}", log_target
             );
             err

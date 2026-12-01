@@ -27,6 +27,7 @@ mod v9;
 
 use adamantine_core::preset::PresetFiles;
 use adamantine_core::sampling::SamplingParams;
+use adamantine_core::text::error_chain;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::error::{DbError, Result};
@@ -256,7 +257,7 @@ fn set_foreign_keys(conn: &Connection, enabled: bool) -> Result<()> {
 fn after_restore(migrated: Result<()>, restored: Result<()>) -> Result<()> {
     match (migrated, restored) {
         (Err(error), Err(restore_error)) => {
-            tracing::error!(error = %restore_error, "db.migrate.foreign_keys_not_restored");
+            tracing::error!(error = %error_chain(&restore_error), "db.migrate.foreign_keys_not_restored");
             Err(error)
         }
         (migrated, restored) => migrated.and(restored),

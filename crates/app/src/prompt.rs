@@ -8,6 +8,7 @@ use adamantine_core::preset::{InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile_rules};
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::template::apply_template_vars;
+use adamantine_core::text::error_chain;
 use adamantine_core::worldinfo::{ActivatedEntry, RuntimeWorldBook};
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::DbError;
@@ -347,7 +348,7 @@ impl TurnPrompt {
         let dropped = match self.drop_to_fit(counter, token_limit, 0).await {
             Ok(dropped) => dropped,
             Err(error) => {
-                tracing::warn!(result = "fallback_untrimmed", error = %error, "chat.prompt.fit");
+                tracing::warn!(result = "fallback_untrimmed", error = %error_chain(&error), "chat.prompt.fit");
                 0
             }
         };

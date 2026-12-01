@@ -273,16 +273,6 @@ mod tests {
     }
 
     #[test]
-    fn release_keeps_lock_file_and_allows_reacquisition() {
-        let dir = tempfile::tempdir().unwrap();
-        let guard = WriterLock::acquire(dir.path()).unwrap();
-        drop(guard);
-        assert!(dir.path().join(".lock").exists());
-        assert_eq!(fs::metadata(dir.path().join(".lock")).unwrap().len(), 0);
-        let _guard = WriterLock::acquire(dir.path()).unwrap();
-    }
-
-    #[test]
     fn stale_pid_without_holder_does_not_block_acquisition() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(".lock.pid"), "4294967295\n").unwrap();

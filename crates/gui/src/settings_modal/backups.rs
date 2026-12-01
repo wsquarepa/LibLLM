@@ -278,16 +278,16 @@ impl SettingsModal {
         cx.notify();
     }
 
-    /// Where the context menu of the selected point opens from the keyboard: at its row.
+    /// Where the context menu of the selected point opens from the keyboard: at its row, or at
+    /// the top of the list while the row is scrolled out above it.
     fn point_menu_position(&self) -> Option<(usize, Point<Pixels>)> {
         let position = self.backups.cursor?;
-        // The scroll handle keeps its children's bounds as laid out, before they are scrolled.
-        let row =
-            self.backups.scroll.bounds_for_item(position)?.origin + self.backups.scroll.offset();
-        Some((
-            position,
-            point(row.x, row.y.max(self.backups.scroll.bounds().top())),
-        ))
+        // The virtual list lays its rows out itself, so the scroll handle has no bounds for them;
+        // every row is `POINT_ROW_HEIGHT` tall from the top of the list's viewport.
+        let viewport = self.backups.scroll.bounds();
+        let top =
+            viewport.top() + POINT_ROW_HEIGHT * position as f32 + self.backups.scroll.offset().y;
+        Some((position, point(viewport.left(), top.max(viewport.top()))))
     }
 
     /// The backup point list: a status line until there are points, then a virtualized list

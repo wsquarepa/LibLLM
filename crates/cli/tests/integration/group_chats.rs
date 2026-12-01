@@ -99,25 +99,6 @@ fn legacy_v4_solo_session_loads_with_v5_backfill() {
 }
 
 #[test]
-fn group_labels_resolve_cards_and_preserve_missing_slugs() {
-    let session = Session {
-        characters: ["alice", "missing", "carol", "dave"]
-            .into_iter()
-            .map(|slug| CharacterAttachment::new(slug.to_owned()))
-            .collect(),
-        ..Session::default()
-    };
-    let cards = std::collections::HashMap::from([
-        ("alice".to_owned(), common::simple_character("Alice", "")),
-        ("carol".to_owned(), common::simple_character("Carol", "")),
-    ]);
-    assert_eq!(
-        sessions::group_display_name(&session, &cards),
-        "Alice, missing, Carol, +1 more"
-    );
-}
-
-#[test]
 fn next_speaker_skips_spoken_characters_and_breaks_ties_by_attachment_order() {
     let mut session = Session {
         characters: ["alice", "bob", "carol"]

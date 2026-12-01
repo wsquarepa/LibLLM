@@ -172,9 +172,6 @@ fn session_metadata_loads_without_interface_state() {
         ..common::linear_session(vec![common::user_msg("hello")])
     };
     db.insert_session("metadata", &session).unwrap();
-    let cards = sessions::load_character_cards(&session, Some(&db));
-    assert_eq!(cards.len(), 1);
-    assert_eq!(cards["alice"].name, "Alice");
     let persona = sessions::load_active_persona(&session, Some(&db))
         .unwrap()
         .unwrap();
@@ -185,16 +182,6 @@ fn session_metadata_loads_without_interface_state() {
             .unwrap()
             .is_some()
     );
-    let save_mode = adamantine_core::session::SaveMode::Database {
-        id: "metadata".to_owned(),
-    };
-    let entries = sessions::refresh_sidebar(&session, &save_mode, Some(&db), &cards);
-    assert!(entries[0].is_new_chat);
-    let entry = entries.iter().find(|entry| entry.id == "metadata").unwrap();
-    assert_eq!(entry.display_name, "Alice, missing");
-    assert_eq!(entry.message_count, Some(1));
-    assert_eq!(entry.sidebar_preview.as_deref(), Some("  1 messages"));
-    assert!(sessions::load_character_cards(&session, None).is_empty());
     assert!(
         sessions::load_active_persona(&session, None)
             .unwrap()

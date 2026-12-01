@@ -10,11 +10,10 @@ use adamantine_config::ConfigError;
 use adamantine_core::config::{
     Auth, AuthKind, AuthOverrides, BackupConfig, CliOverrides, Config, resolve_auth,
 };
-use adamantine_protocol::client::validate_header_name;
+use adamantine_protocol::client::{ApiClient, validate_header_name};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::config::EffectiveConnectionConfig;
 use crate::presets::PresetKind;
 
 pub const API_URL_ENV: &str = "ADAMANTINE_API_URL";
@@ -89,6 +88,44 @@ pub struct AuthSettings {
     pub header_value: Sourced<String>,
     pub query_name: Sourced<String>,
     pub query_value: Sourced<String>,
+}
+
+/// The connection settings used to build the API client.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectiveConnectionConfig {
+    api_url: String,
+    tls_skip_verify: bool,
+    auth: Auth,
+}
+
+impl EffectiveConnectionConfig {
+    fn from_config(cfg: &Config, cli_overrides: &CliOverrides) -> Self {
+        Self {
+            api_url: cli_overrides
+                .api_url
+                .as_deref()
+                .unwrap_or(cfg.api_url())
+                .to_owned(),
+            tls_skip_verify: cli_overrides.tls_skip_verify || cfg.tls_skip_verify,
+            auth: resolve_auth(cfg, &cli_overrides.auth_overrides()),
+        }
+    }
+
+    pub fn api_url(&self) -> &str {
+        &self.api_url
+    }
+
+    pub fn tls_skip_verify(&self) -> bool {
+        self.tls_skip_verify
+    }
+
+    pub fn auth(&self) -> &Auth {
+        &self.auth
+    }
+
+    pub fn build_client(&self) -> ApiClient {
+        ApiClient::new(&self.api_url, self.tls_skip_verify, self.auth.clone())
+    }
 }
 
 /// Every connection setting the app sends requests with, and where it came from.
@@ -618,6 +655,7 @@ mod tests {
             tls_skip_verify: true,
             auth_type: Some(AuthKind::Header),
             auth_header_name: Some("X-Key".to_owned()),
+            auth_header_value: Some("flag-value".to_owned()),
             ..CliOverrides::default()
         };
 
@@ -639,6 +677,13 @@ mod tests {
         assert_eq!(
             settings.auth.header_name.source,
             Source::CommandLine("--auth-header-name")
+        );
+        assert_eq!(
+            settings.connection().auth(),
+            &Auth::Header {
+                name: "X-Key".to_owned(),
+                value: "flag-value".to_owned(),
+            }
         );
     }
 

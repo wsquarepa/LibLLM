@@ -115,20 +115,6 @@ pub fn spawn_startup_probes<E>(
     });
 }
 
-/// Emits the backend context size into the caller's bounded channel when available.
-pub fn spawn_context_probe<E>(client: ApiClient, bg_tx: mpsc::Sender<E>)
-where
-    E: From<StartupEvent> + Send + 'static,
-{
-    tokio::spawn(async move {
-        if let Some(server_ctx) = client.fetch_server_context_size().await {
-            let _ = bg_tx
-                .send(StartupEvent::ServerContextSize(server_ctx).into())
-                .await;
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use adamantine_core::config::Auth;

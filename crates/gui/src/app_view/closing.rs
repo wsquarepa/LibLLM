@@ -17,9 +17,16 @@ pub(super) enum CloseBackup {
     Attempted,
 }
 
+/// What a close the user asked for ends: the window alone, or the app with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloseTarget {
+    Window,
+    App,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum CloseRequest {
-    Interactive { quit: bool },
+    Interactive(CloseTarget),
     Signal,
 }
 
@@ -29,22 +36,23 @@ impl CloseRequest {
     fn joined(self, other: Self) -> Self {
         match (self, other) {
             (Self::Signal, _) | (_, Self::Signal) => Self::Signal,
-            (Self::Interactive { quit }, Self::Interactive { quit: also }) => {
-                Self::Interactive { quit: quit || also }
+            (Self::Interactive(CloseTarget::Window), Self::Interactive(CloseTarget::Window)) => {
+                Self::Interactive(CloseTarget::Window)
             }
+            (Self::Interactive(_), Self::Interactive(_)) => Self::Interactive(CloseTarget::App),
         }
     }
 
     fn finish(self, window: &mut Window, cx: &App) {
         window.remove_window();
-        if !matches!(self, Self::Interactive { quit: false }) {
+        if !matches!(self, Self::Interactive(CloseTarget::Window)) {
             cx.quit();
         }
     }
 }
 
 impl AppView {
-    /// Whether the window may close now; `quit` says the app quits with it. Once a data
+    /// Whether the window may close now, ending `target`. Once a data
     /// directory has been unlocked, the first request takes the end-of-session backup instead and
     /// closes when it is written. A backup that fails keeps the window open with a report, and
     /// the next request closes without one. A request while the backup is still being written
@@ -62,11 +70,11 @@ impl AppView {
     /// has to be asked for again afterwards.
     pub(super) fn close_requested(
         &mut self,
-        quit: bool,
+        target: CloseTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.request_close(CloseRequest::Interactive { quit }, window, cx)
+        self.request_close(CloseRequest::Interactive(target), window, cx)
     }
 
     fn request_close(
@@ -76,12 +84,12 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> bool {
         self.save_geometry_now(window);
-        if let CloseRequest::Interactive { quit } = request
+        if let CloseRequest::Interactive(target) = request
             && let Some(library) = self.library.clone()
             && library.read(cx).has_unsaved_draft(cx)
         {
             library.update(cx, |library, cx| {
-                library.request_leave(Leave::CloseWindow { quit }, window, cx);
+                library.request_leave(Leave::CloseWindow(target), window, cx);
             });
             return false;
         }
@@ -114,9 +122,15 @@ impl AppView {
         }
     }
 
-    /// Closes the window, and quits with it if `quit`, once nothing holds the close back.
-    pub(super) fn close_window(&mut self, quit: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.close(CloseRequest::Interactive { quit }, window, cx);
+    /// Closes the window, and quits with it when `target` is the app, once nothing holds the
+    /// close back.
+    pub(super) fn close_window(
+        &mut self,
+        target: CloseTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close(CloseRequest::Interactive(target), window, cx);
     }
 
     /// Quits after saving window geometry and attempting the close backup, without prompting.

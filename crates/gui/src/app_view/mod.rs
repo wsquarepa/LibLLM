@@ -64,6 +64,7 @@ use gpui_component::resizable::{
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 use tokio::sync::mpsc;
 
+pub(crate) use self::closing::CloseTarget;
 use self::closing::{CloseBackup, CloseRequest};
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
@@ -400,8 +401,10 @@ impl AppView {
         let panes = cx.new(|_| ResizableState::default());
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            this.update(cx, |view, cx| view.close_requested(false, window, cx))
-                .unwrap_or(true)
+            this.update(cx, |view, cx| {
+                view.close_requested(CloseTarget::Window, window, cx)
+            })
+            .unwrap_or(true)
         });
         let subscriptions = vec![
             cx.subscribe(&panes, |view, panes, _: &ResizablePanelEvent, cx| {
@@ -683,7 +686,7 @@ impl AppView {
             Some(Action::Sidebar) => self.toggle_sidebar(cx),
             Some(Action::Composer) => self.focus_pane(Pane::Composer, window, cx),
             Some(Action::Passkey) => self.open_passkey_dialog(window, cx),
-            Some(Action::Quit) => self.close_window(true, window, cx),
+            Some(Action::Quit) => self.close_window(CloseTarget::App, window, cx),
             None => {
                 let note = slash_commands::unavailable_note(command);
                 self.chat.update(cx, |chat, cx| chat.show_note(note, cx));

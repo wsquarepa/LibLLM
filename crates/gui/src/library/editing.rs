@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::sampling_editor::{EditorEvent, PresetDraft, SamplingEditor};
 use super::{Kind, Library, LibraryEvent, PresetRequest, SaveDraft};
+use crate::app_view::CloseTarget;
 use crate::confirm::{self, UnsavedChoice};
 use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
 use crate::settings_modal::Section;
@@ -23,9 +24,7 @@ pub const BREADCRUMB_SELECTOR: &str = "library-breadcrumb";
 pub(crate) enum Leave {
     ToList,
     CloseLibrary,
-    CloseWindow {
-        quit: bool,
-    },
+    CloseWindow(CloseTarget),
     /// Settings, which replaces every other dialog.
     OpenSettings(Section),
     /// The Import view, for files dropped on the Library or a finished commit's result.
@@ -257,9 +256,9 @@ impl Library {
                 window.focus(&self.presets.focus, cx);
             }
             Leave::CloseLibrary => cx.emit(LibraryEvent::Close),
-            Leave::CloseWindow { quit } => {
+            Leave::CloseWindow(target) => {
                 window.focus(&self.presets.focus, cx);
-                cx.emit(LibraryEvent::CloseWindow { quit });
+                cx.emit(LibraryEvent::CloseWindow(target));
             }
             Leave::OpenSettings(section) => {
                 window.focus(&self.presets.focus, cx);

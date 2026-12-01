@@ -181,7 +181,7 @@ impl AppView {
                     view.library_preset_request(library, request, window, cx);
                 }
                 LibraryEvent::Close => view.close_library(window, cx),
-                LibraryEvent::CloseWindow { quit } => view.close_window(*quit, window, cx),
+                LibraryEvent::CloseWindow(target) => view.close_window(*target, window, cx),
                 // Only the Settings button of a toast can ask while the Library is open.
                 LibraryEvent::OpenSettings(section) => {
                     view.open_settings(*section, ReturnFocus::Gear, window, cx);

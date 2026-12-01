@@ -51,6 +51,7 @@ pub use self::sampling_editor::{
     EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_RESET_SELECTOR,
     EDITOR_SAVE_SELECTOR, EDITOR_SELECTOR, SamplingEditor, parameter_selector, slider_selector,
 };
+use crate::app_view::CloseTarget;
 use crate::detail_panel;
 use crate::dialog_controls::close_button;
 use crate::import_view::file_drop_layer;
@@ -241,9 +242,7 @@ pub(crate) enum LibraryEvent {
     /// The user is done with what brought them into the Library.
     Close,
     /// A window close that was held back for a draft may go ahead.
-    CloseWindow {
-        quit: bool,
-    },
+    CloseWindow(CloseTarget),
     /// Settings that were held back for a draft may open.
     OpenSettings(Section),
     /// Import these dropped files into a new Import view, shown in place of the list.

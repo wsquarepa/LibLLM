@@ -25,7 +25,7 @@ use gpui::{
 pub use self::drop::IMPORT_DROP_OVERLAY_SELECTOR;
 pub(crate) use self::drop::{drop_overlay, file_drop_layer};
 use crate::settings_modal::choices::{Choice, ChoiceSelect, choice_select, show_choice};
-use crate::tokio_bridge;
+use crate::tokio_bridge::{self, TokioBridgeError};
 
 pub const IMPORT_VIEW_SELECTOR: &str = "import-view";
 pub const IMPORT_COMMIT_SELECTOR: &str = "import-commit";
@@ -459,11 +459,11 @@ impl ImportView {
     /// Shows the stored names the collision rules compare against, or why they are missing.
     pub(crate) fn show_stored_names(
         &mut self,
-        stored: Result<StoredNames, String>,
+        stored: anyhow::Result<StoredNames>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.stored = Some(stored.map(Arc::new));
+        self.stored = Some(stored.map(Arc::new).map_err(|error| format!("{error:#}")));
         self.sync_choices(window, cx);
         cx.notify();
     }
@@ -533,11 +533,7 @@ impl ImportView {
         let (path, forced) = (file.path.clone(), file.forced);
         let reading = tokio_bridge::spawn_blocking(cx, move || import::read_file(&path, forced));
         file.reading = Some(cx.spawn_in(window, async move |view, cx| {
-            let read = match reading.await {
-                Ok(Ok(parsed)) => Ok(parsed),
-                Ok(Err(error)) => Err(unreadable_reason(&error)),
-                Err(error) => Err(error_chain(&error)),
-            };
+            let read = reading.await;
             view.update_in(cx, |view, window, cx| {
                 view.show_read(index, read, window, cx)
             })
@@ -549,7 +545,7 @@ impl ImportView {
     fn show_read(
         &mut self,
         index: usize,
-        read: Result<ParsedFile, String>,
+        read: Result<Result<ParsedFile, ImportError>, TokioBridgeError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -557,6 +553,10 @@ impl ImportView {
             return;
         };
         let path = file.path.clone();
+        let read = match read {
+            Ok(read) => read.map_err(|error| unreadable_reason(&error)),
+            Err(error) => Err(error_chain(&error)),
+        };
         let content = match read {
             Ok(parsed) => {
                 let kind = parsed.kind();
@@ -768,21 +768,29 @@ impl ImportView {
     pub(crate) fn item_committed(
         &mut self,
         id: ItemId,
-        outcome: Result<(), String>,
+        outcome: Result<(), ImportError>,
         cx: &mut Context<Self>,
     ) {
         if let Some((_, shown)) = self.item_mut(id).and_then(|item| item.committed.as_mut()) {
             *shown = match outcome {
                 Ok(()) => Outcome::Imported,
-                Err(reason) => Outcome::Failed(reason),
+                Err(error) => Outcome::Failed(error_chain(&error)),
             };
             cx.notify();
         }
     }
 
-    /// Ends the commit. Rows it never reached fail with `unreached`, the reason it stopped.
-    pub(crate) fn finish_commit(&mut self, unreached: Option<String>, cx: &mut Context<Self>) {
-        let reason = unreached.unwrap_or_else(|| "The import stopped before this item.".to_owned());
+    /// Ends the commit. Rows it never reached fail with `unreached`, why its worker did not
+    /// return.
+    pub(crate) fn finish_commit(
+        &mut self,
+        unreached: Option<TokioBridgeError>,
+        cx: &mut Context<Self>,
+    ) {
+        let reason = unreached.map_or_else(
+            || "The import stopped before this item.".to_owned(),
+            |error| error_chain(&error),
+        );
         for file in &mut self.files {
             if let Content::Read(items) = &mut file.content {
                 for item in items {
@@ -797,7 +805,7 @@ impl ImportView {
     }
 
     /// Ends a commit that stopped before storing anything, saying why under the rows.
-    pub(crate) fn abort_commit(&mut self, reason: String, cx: &mut Context<Self>) {
+    pub(crate) fn abort_commit(&mut self, reason: &anyhow::Error, cx: &mut Context<Self>) {
         for file in &mut self.files {
             if let Content::Read(items) = &mut file.content {
                 for item in items {
@@ -807,7 +815,7 @@ impl ImportView {
                 }
             }
         }
-        self.refusal = Some(reason.into());
+        self.refusal = Some(format!("{reason:#}").into());
         self.phase = Phase::Finished;
         cx.notify();
     }

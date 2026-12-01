@@ -62,9 +62,10 @@ impl AppView {
             operation,
             move |progress, _operation| {
                 backup_verify::verify_backups(directory.path(), keys.as_ref(), scope, progress)
-                    .map_err(|error| error_chain(&error))
             },
-            |view, outcome, window, cx| view.finish_verify(outcome.and_then(|r| r), window, cx),
+            |view, outcome, window, cx| {
+                view.finish_verify(outcome.and_then(|checked| Ok(checked?)), window, cx);
+            },
             window,
             cx,
         );
@@ -208,9 +209,10 @@ impl AppView {
                     &archived,
                     progress,
                 )
-                .map_err(|error| error_chain(&error))
             },
-            |view, outcome, window, cx| view.finish_verify(outcome.and_then(|r| r), window, cx),
+            |view, outcome, window, cx| {
+                view.finish_verify(outcome.and_then(|checked| Ok(checked?)), window, cx);
+            },
             window,
             cx,
         );
@@ -226,7 +228,7 @@ impl AppView {
     /// has closed, with Details whenever the report holds more than its summary.
     fn finish_verify(
         &mut self,
-        outcome: Result<VerifyReport, String>,
+        outcome: anyhow::Result<VerifyReport>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -239,7 +241,7 @@ impl AppView {
                 cancelled = report.cancelled,
                 "app_view.verify"
             ),
-            Err(error) => tracing::error!(error = %error, "app_view.verify"),
+            Err(error) => tracing::error!(error = %error_chain(error.as_ref()), "app_view.verify"),
         }
         if let Some(modal) = &self.settings_modal {
             modal.update(cx, |modal, cx| modal.finish_verify(outcome, cx));
@@ -259,7 +261,9 @@ impl AppView {
                 cx,
             ),
             Ok(report) => feedback::success(report.summary(), window, cx),
-            Err(error) => feedback::failure("The backup check failed", error, window, cx),
+            Err(error) => {
+                feedback::failure("The backup check failed", format!("{error:#}"), window, cx);
+            }
         }
     }
 }

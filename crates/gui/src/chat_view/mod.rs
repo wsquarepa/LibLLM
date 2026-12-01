@@ -1218,9 +1218,8 @@ impl ChatView {
         let refused = request.clone();
         let events = cx.spawn_in(window, async move |this, cx| {
             let started = match started.await {
-                Ok(Ok(started)) => Ok(started),
-                Ok(Err(error)) => Err(error_chain(&error)),
-                Err(error) => Err(error_chain(&error)),
+                Ok(started) => started.map_err(anyhow::Error::from),
+                Err(error) => Err(anyhow::Error::from(error)),
             };
             let mut generation = match started {
                 Ok(Started::Generating(generation)) => generation,
@@ -1229,9 +1228,9 @@ impl ChatView {
                         .ok();
                     return;
                 }
-                Err(message) => {
+                Err(error) => {
                     this.update_in(cx, |view, window, cx| {
-                        view.request_refused(&refused, message, window, cx);
+                        view.request_refused(&refused, format!("{error:#}"), window, cx);
                     })
                     .ok();
                     return;

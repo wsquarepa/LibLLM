@@ -18,8 +18,8 @@ use super::{
 };
 use crate::detail_panel::{self, section_label};
 use crate::library::{
-    CardGrid, CardGridHost, CardKind, DetailText, GRID_RING, NO_DESCRIPTION, PictureRequest,
-    matching_positions, render_card_grid,
+    CardGrid, CardGridHost, CardKind, DetailText, GRID_RING, Layout, NO_DESCRIPTION,
+    PictureRequest, matching_positions, render_card_grid,
 };
 use crate::portrait_card::CardState;
 use crate::theme::type_scale::SUPPORTING_SIZE;
@@ -174,7 +174,7 @@ impl NewChatWizard {
                                 self,
                                 CardKind::Character,
                                 picker_grid_width(width),
-                                false,
+                                Layout::Wide,
                                 cx,
                             )),
                     )
@@ -260,7 +260,13 @@ impl CardGridHost for NewChatWizard {
         self.describe_character(cx);
     }
 
-    fn open_card(&mut self, position: usize, _: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_card(
+        &mut self,
+        position: usize,
+        _: Layout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(slug) = self
             .character
             .grid

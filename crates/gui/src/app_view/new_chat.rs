@@ -9,13 +9,13 @@ use adamantine_app::sessions_store::{self, NewChat, SessionStoreError};
 use adamantine_core::config::Config;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{Context, Entity, Image, Window, prelude::*, px};
+use gpui::{Context, Entity, Image, Window, prelude::*};
 use gpui_component::WindowExt as _;
-use gpui_component::dialog::DialogEntrance;
 
 use super::AppView;
+use super::worker::{read_database, run_blocking};
+use crate::dialog_controls::modal_frame;
 use crate::new_chat::{ChosenChat, DIALOG_WIDTH, NewChatOffer, NewChatWizard, WizardEvent};
-use crate::tokio_bridge;
 
 fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
     let library = characters::list_library(db)?;
@@ -81,16 +81,15 @@ impl AppView {
         if self.new_chat.is_some() {
             return;
         }
-        let Some((path, key)) = self.database_location() else {
+        let Some(location) = self.database_location() else {
             return;
         };
         let Some(saved) = self.new_chat_config(cx) else {
             return;
         };
-        let reading = tokio_bridge::spawn_blocking(cx, move || {
-            let db = Database::open_for_reading(&path, key.as_ref())?;
-            let offer = read_offer(&db)?;
-            let pictures = read_persona_pictures(&db, &offer.personas);
+        let reading = read_database(cx, location, |db| {
+            let offer = read_offer(db)?;
+            let pictures = read_persona_pictures(db, &offer.personas);
             Ok::<_, SessionStoreError>((offer, pictures))
         });
 
@@ -111,32 +110,18 @@ impl AppView {
         let content = wizard.clone();
         let this = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
-            let content = content.clone();
             let closed = this.clone();
-            dialog
-                .w(DIALOG_WIDTH)
-                .p(px(0.))
-                .centered()
-                .entrance(DialogEntrance::None)
-                .overlay_closable(false)
-                .close_button(false)
-                // Enter activates the focused control and never closes the wizard.
-                .on_ok(|_, _, _| false)
-                .content(move |body, _, _| body.child(content.clone()))
-                .on_close(move |_, _, cx| {
-                    closed.update(cx, |view, _| view.forget_new_chat()).ok();
-                })
+            modal_frame(dialog, DIALOG_WIDTH, content.clone()).on_close(move |_, _, cx| {
+                closed.update(cx, |view, _| view.forget_new_chat()).ok();
+            })
         });
         window.focus(&wizard.read(cx).step_focus(cx), cx);
         let loading = wizard.downgrade();
         self.new_chat = Some(wizard);
         cx.spawn_in(window, async move |this, cx| {
-            let read = match reading.await {
-                Ok(read) => read.map_err(|error| error_chain(&error)),
-                Err(error) => Err(error_chain(&error)),
-            };
+            let read = reading.await;
             if let Err(error) = &read {
-                tracing::error!(error = %error, "app_view.new_chat_offer");
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_offer");
             }
             this.update_in(cx, |view, window, cx| {
                 let (offer, pictures) = match read {
@@ -191,28 +176,26 @@ impl AppView {
         }
         let saved = match adamantine_config::load() {
             Ok(saved) => saved,
-            Err(error) => return fail_new_chat(wizard, error_chain(&error), cx),
+            Err(error) => return fail_new_chat(wizard, &error.into(), cx),
         };
         let Some((path, key)) = self.database_location() else {
-            return fail_new_chat(wizard, "The data directory is not open.".to_owned(), cx);
+            let closed = anyhow::Error::msg("The data directory is not open.");
+            return fail_new_chat(wizard, &closed, cx);
         };
         self.creating_chat = true;
         let chosen = chosen.clone();
-        let storing = tokio_bridge::spawn_blocking(cx, move || -> Result<_, SessionStoreError> {
+        let storing = run_blocking(cx, move || -> Result<_, SessionStoreError> {
             let mut db = Database::open_current(&path, key.as_ref())?;
             store_chat(&mut db, &saved, &chosen)
         });
         let wizard = wizard.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let stored = match storing.await {
-                Ok(stored) => stored.map_err(|error| error_chain(&error)),
-                Err(error) => Err(error_chain(&error)),
-            };
+            let stored = storing.await;
             this.update_in(cx, |view, window, cx| {
                 view.creating_chat = false;
                 match stored {
                     Ok(id) => view.open_new_chat_stored(&wizard, id, window, cx),
-                    Err(message) => fail_new_chat(&wizard, message, cx),
+                    Err(error) => fail_new_chat(&wizard, &error, cx),
                 }
             })
             .ok();
@@ -239,7 +222,7 @@ impl AppView {
     }
 }
 
-fn fail_new_chat(wizard: &Entity<NewChatWizard>, message: String, cx: &mut Context<AppView>) {
-    tracing::error!(error = %message, "app_view.new_chat");
-    wizard.update(cx, |wizard, cx| wizard.fail(message, cx));
+fn fail_new_chat(wizard: &Entity<NewChatWizard>, error: &anyhow::Error, cx: &mut Context<AppView>) {
+    tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat");
+    wizard.update(cx, |wizard, cx| wizard.fail(format!("{error:#}"), cx));
 }

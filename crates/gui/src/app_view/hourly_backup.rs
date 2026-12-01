@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use adamantine_app::backup_schedule::{self, HourlyBackupDecision, HourlyBackupState, Snapshot};
 use adamantine_app::data_operation::DataOperation;
+use adamantine_core::text::error_chain;
 use gpui::{Context, Task, Window};
 
 use super::{AppView, feedback};
@@ -91,7 +92,7 @@ impl AppView {
     /// Lists a new point in the open Settings, or shows a failure toast.
     fn finish_hourly_backup(
         &mut self,
-        outcome: Result<Snapshot, String>,
+        outcome: anyhow::Result<Snapshot>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -103,8 +104,8 @@ impl AppView {
                 }
             }
             Err(error) => {
-                tracing::error!(error = %error, "app_view.hourly_backup");
-                feedback::failure("The hourly backup failed", error, window, cx);
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.hourly_backup");
+                feedback::failure("The hourly backup failed", format!("{error:#}"), window, cx);
             }
         }
     }

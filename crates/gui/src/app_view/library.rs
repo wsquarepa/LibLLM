@@ -1,24 +1,24 @@
 //! Opening the Library, and the database work behind what it asks for.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use adamantine_app::characters::{self, PictureError};
 use adamantine_app::sessions_store::SessionStoreError;
-use adamantine_core::crypto::DerivedKey;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*, px};
+use anyhow::Context as _;
+use gpui::{Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*};
 use gpui_component::WindowExt as _;
-use gpui_component::dialog::DialogEntrance;
 
 use super::settings::ReturnFocus;
+use super::worker::{DatabaseLocation, read_database, run_blocking};
 use super::{AppView, feedback};
+use crate::dialog_controls::modal_frame;
 use crate::library::{
-    CardGridHost, CardKind, DIALOG_WIDTH, EditorStart, Library, LibraryEvent, PictureRequest,
-    PictureTarget,
+    Arrival, CardGridHost, CardKind, DIALOG_WIDTH, EditorStart, Library, LibraryEvent,
+    PictureRequest, PictureTarget,
 };
-use crate::tokio_bridge;
 
 fn show_loaded_picture<H: CardGridHost>(
     host: &mut H,
@@ -30,9 +30,6 @@ fn show_loaded_picture<H: CardGridHost>(
         cx.notify();
     }
 }
-
-/// Where a worker thread opens its own connection, with the key of an encrypted directory.
-type DatabaseLocation = (PathBuf, Option<DerivedKey>);
 
 /// A picture as stored after a change, with its new content key.
 struct StoredPicture {
@@ -68,46 +65,40 @@ fn read_stored(
     Ok(StoredPicture { key, png })
 }
 
-/// Stores the picture in `file` for `target` and reads it back. The error is the text the
-/// detail panel shows, which names the file.
+/// Stores the picture in `file` for `target` and reads it back. Every error names the file, as
+/// the detail panel shows it.
 fn replace_picture(
     (path, key): DatabaseLocation,
     target: &PictureTarget,
     file: &Path,
-) -> Result<StoredPicture, String> {
+) -> anyhow::Result<StoredPicture> {
     let name = file.file_name().map_or_else(
         || file.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let bytes = std::fs::read(file)
-        .map_err(|error| format!("Could not read {name}: {}", error_chain(&error)))?;
-    let failed = |reason: String| format!("Could not use {name}: {reason}");
-    let db = Database::open(&path, key.as_ref()).map_err(|error| failed(error_chain(&error)))?;
+    let bytes = std::fs::read(file).with_context(|| format!("Could not read {name}"))?;
+    let db =
+        Database::open(&path, key.as_ref()).with_context(|| format!("Could not use {name}"))?;
     let slug = &target.slug;
     match target.kind {
         CardKind::Character => characters::set_character_picture(&db, slug, &bytes),
         CardKind::Persona => characters::set_persona_picture(&db, slug, &bytes),
     }
     .map_err(|error| {
-        // The text shown leaves out the detected format and the decoder's own error.
+        // The text shown leaves out the detected format and the decoder's own error, so these
+        // two keep only the picture error's own message.
         tracing::warn!(slug = %slug, error = ?error, "app_view.picture_rejected");
         match error {
-            PictureError::UnsupportedFormat { .. } => format!("{}.", failed(error.to_string())),
-            PictureError::Decode { .. } => {
-                format!(
-                    "{}. Choose a PNG, JPEG, or WebP picture.",
-                    failed(error.to_string())
-                )
+            PictureError::UnsupportedFormat { .. } => {
+                anyhow::Error::msg(format!("Could not use {name}: {error}."))
             }
-            error => failed(error_chain(&error)),
+            PictureError::Decode { .. } => anyhow::Error::msg(format!(
+                "Could not use {name}: {error}. Choose a PNG, JPEG, or WebP picture."
+            )),
+            error => anyhow::Error::new(error).context(format!("Could not use {name}")),
         }
     })?;
-    read_stored(&db, target).map_err(|error| {
-        format!(
-            "{name} was stored but could not be shown: {}",
-            error_chain(&error)
-        )
-    })
+    read_stored(&db, target).with_context(|| format!("{name} was stored but could not be shown"))
 }
 
 impl AppView {
@@ -139,12 +130,6 @@ impl AppView {
             self._library_subscription = None;
             window.close_dialog(cx);
         }
-    }
-
-    pub(super) fn database_location(&self) -> Option<DatabaseLocation> {
-        let directory = self.session.directory()?;
-        let key = self.keys().map(|keys| keys.db_key().clone());
-        Some((directory.database_path(), key))
     }
 
     pub(super) fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -181,13 +166,13 @@ impl AppView {
                     view.library_preset_request(library, request, window, cx);
                 }
                 LibraryEvent::Close => view.close_library(window, cx),
-                LibraryEvent::CloseWindow { quit } => view.close_window(*quit, window, cx),
+                LibraryEvent::CloseWindow(target) => view.close_window(*target, window, cx),
                 // Only the Settings button of a toast can ask while the Library is open.
                 LibraryEvent::OpenSettings(section) => {
                     view.open_settings(*section, ReturnFocus::Gear, window, cx);
                 }
                 LibraryEvent::ImportFiles(paths) => {
-                    view.import_files(paths.clone(), None, false, window, cx);
+                    view.import_files(paths.clone(), None, Arrival::FromList, window, cx);
                 }
                 LibraryEvent::ChooseImportFiles(kind) => {
                     view.choose_import_files(*kind, window, cx);
@@ -198,24 +183,14 @@ impl AppView {
         let leaving = library.downgrade();
         let this = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
-            let content = content.clone();
             let closed = this.clone();
             let leaving = leaving.clone();
-            dialog
-                .w(DIALOG_WIDTH)
-                .p(px(0.))
-                .centered()
-                .entrance(DialogEntrance::None)
-                .overlay_closable(false)
-                .close_button(false)
-                // Enter activates the focused control and never closes the Library.
-                .on_ok(|_, _, _| false)
+            modal_frame(dialog, DIALOG_WIDTH, content.clone())
                 .on_cancel(move |_, window, cx| {
                     leaving
                         .update(cx, |library, cx| library.dismissed(window, cx))
                         .unwrap_or(true)
                 })
-                .content(move |body, _, _| body.child(content.clone()))
                 .on_close(move |_, _, cx| {
                     closed
                         .update(cx, |view, _| {
@@ -233,21 +208,15 @@ impl AppView {
 
     /// Reads the characters and personas the Library lists, off the foreground thread.
     pub(super) fn reload_library_entries(&self, library: &Entity<Library>, cx: &mut Context<Self>) {
-        let Some((path, key)) = self.database_location() else {
+        let Some(location) = self.database_location() else {
             return;
         };
-        let listing = tokio_bridge::spawn_blocking(cx, move || {
-            let db = Database::open_for_reading(&path, key.as_ref())?;
-            characters::list_library(&db)
-        });
+        let listing = read_database(cx, location, characters::list_library);
         let loading = library.downgrade();
         cx.spawn(async move |_, cx| {
-            let entries = match listing.await {
-                Ok(listed) => listed.map_err(|error| error_chain(&error)),
-                Err(error) => Err(error_chain(&error)),
-            };
+            let entries = listing.await;
             if let Err(error) = &entries {
-                tracing::error!(error = %error, "app_view.library_list");
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.library_list");
             }
             loading
                 .update(cx, |library, cx| library.load(entries, cx))
@@ -276,16 +245,15 @@ impl AppView {
         if unread.is_empty() {
             return Task::ready(());
         }
-        let Some((path, key)) = self.database_location() else {
+        let Some(location) = self.database_location() else {
             return Task::ready(());
         };
-        let reading = tokio_bridge::spawn_blocking(cx, move || {
-            let db = Database::open_for_reading(&path, key.as_ref())?;
+        let reading = read_database(cx, location, move |db| {
             Ok::<_, SessionStoreError>(
                 unread
                     .into_iter()
                     .map(|request| {
-                        let png = read_picture(&db, &request);
+                        let png = read_picture(db, &request);
                         (request, png)
                     })
                     .collect::<Vec<_>>(),
@@ -294,13 +262,9 @@ impl AppView {
         let host = host.downgrade();
         cx.spawn(async move |this, cx| {
             let read = match reading.await {
-                Ok(Ok(read)) => read,
-                Ok(Err(error)) => {
-                    tracing::warn!(error = %error_chain(&error), "app_view.library_pictures");
-                    return;
-                }
+                Ok(read) => read,
                 Err(error) => {
-                    tracing::warn!(error = %error_chain(&error), "app_view.library_pictures");
+                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.library_pictures");
                     return;
                 }
             };
@@ -333,8 +297,8 @@ impl AppView {
         });
         cx.spawn_in(window, async move |this, cx| {
             let chosen = match chosen.await {
-                Ok(chosen) => chosen.map_err(|error| format!("{error:#}")),
-                Err(error) => Err(error_chain(&error)),
+                Ok(chosen) => chosen,
+                Err(error) => Err(error.into()),
             };
             let outcome = match chosen {
                 Ok(paths) => match paths.and_then(|paths| paths.into_iter().next()) {
@@ -344,23 +308,19 @@ impl AppView {
                         let storing = this.update(cx, |view, cx| {
                             let location = view.database_location()?;
                             let target = target.clone();
-                            Some(tokio_bridge::spawn_blocking(cx, move || {
+                            Some(run_blocking(cx, move || {
                                 replace_picture(location, &target, &file)
                             }))
                         });
                         match storing {
-                            Ok(Some(storing)) => storing
-                                .await
-                                .map_err(|error| error_chain(&error))
-                                .and_then(|stored| stored)
-                                .map(Some),
-                            Ok(None) => Err("The data directory is not open.".to_owned()),
+                            Ok(Some(storing)) => storing.await.map(Some),
+                            Ok(None) => Err(anyhow::Error::msg("The data directory is not open.")),
                             Err(_) => return,
                         }
                     }
                     None => Ok(None),
                 },
-                Err(error) => Err(format!("The file dialog could not be opened: {error}")),
+                Err(error) => Err(error.context("The file dialog could not be opened")),
             };
             this.update_in(cx, |view, window, cx| {
                 view.finish_picture_change(target, outcome, window, cx)
@@ -374,7 +334,7 @@ impl AppView {
     fn finish_picture_change(
         &mut self,
         target: PictureTarget,
-        outcome: Result<Option<StoredPicture>, String>,
+        outcome: anyhow::Result<Option<StoredPicture>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -397,12 +357,13 @@ impl AppView {
                     library.update(cx, |library, cx| library.cancel_picture_change(cx));
                 }
             }
-            Err(message) => {
+            Err(error) => {
                 tracing::warn!(
                     slug = %target.slug,
-                    error = %message,
+                    error = %error_chain(error.as_ref()),
                     "app_view.change_picture"
                 );
+                let message = format!("{error:#}");
                 match library {
                     Some(library) => library.update(cx, |library, cx| {
                         library.fail_picture_change(target, message, cx);

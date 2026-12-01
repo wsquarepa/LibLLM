@@ -11,7 +11,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, h_flex};
 use gpui_kit_assets::IconName;
 
 use super::{
-    BACK_SELECTOR, CHANGE_PICTURE_SELECTOR, FIRST_MESSAGE_SELECTOR, Library,
+    BACK_SELECTOR, CHANGE_PICTURE_SELECTOR, FIRST_MESSAGE_SELECTOR, Layout, Library,
     PICTURE_ERROR_SELECTOR, chat_count_label,
 };
 use crate::detail_panel::{self, IdentityShape, section_label};
@@ -85,16 +85,16 @@ impl Library {
     }
 
     /// What the panel holds for the card at the cursor: its details. `None` without a card
-    /// there. As a view of its own the details start with Back.
+    /// there. In the narrow layout, a view of its own, the details start with Back.
     pub(super) fn card_detail(
         &self,
-        own_view: bool,
+        layout: Layout,
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
         let entry = self.selected()?;
         let mut contents = Vec::new();
-        if own_view {
+        if layout == Layout::Narrow {
             contents.push(self.detail_back(cx).into_any_element());
         }
         contents.push(self.card_identity(entry, cx).into_any_element());

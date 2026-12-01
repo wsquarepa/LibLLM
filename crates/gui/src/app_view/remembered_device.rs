@@ -7,6 +7,7 @@ use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Window};
 
+use super::worker::run_blocking;
 use super::{AppView, feedback};
 use crate::tokio_bridge::{self, TokioBridgeError};
 
@@ -93,13 +94,14 @@ fn unreachable_store_problem(message: String, recorded: Result<(), ConfigError>)
 
 /// The notice after remembered keys were stored but could not be switched on: whether they were
 /// taken out of the credential store again, and why switching on failed.
-fn take_back_report(recording_error: &str, deleted: Result<(), String>) -> String {
+fn take_back_report(recording_error: &dyn Error, deleted: anyhow::Result<()>) -> String {
+    let recording_error = error_chain(recording_error);
     match deleted {
         Ok(()) => format!(
             "The device could not be remembered: the setting could not be recorded, so the keys were removed from the credential store again. {recording_error}"
         ),
         Err(delete_error) => format!(
-            "The device could not be remembered and its keys are still in the credential store: the setting could not be recorded and the entry could not be removed. {recording_error} {delete_error}"
+            "The device could not be remembered and its keys are still in the credential store: the setting could not be recorded and the entry could not be removed. {recording_error} {delete_error:#}"
         ),
     }
 }
@@ -109,7 +111,7 @@ impl AppView {
     /// on, so nothing would ever use them: delete the entry and report both steps.
     pub(super) fn take_back_remembered_keys(
         &mut self,
-        recording_error: String,
+        recording_error: ConfigError,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -119,21 +121,15 @@ impl AppView {
         ) else {
             feedback::failure(
                 "Could not remember this device",
-                take_back_report(&recording_error, Err(NO_STORE.to_owned())),
+                take_back_report(&recording_error, Err(anyhow::Error::msg(NO_STORE))),
                 window,
                 cx,
             );
             return;
         };
-        let work = tokio_bridge::spawn_blocking(cx, move || {
-            remembered_device::forget(store.as_ref(), &path)
-        });
+        let work = run_blocking(cx, move || remembered_device::forget(store.as_ref(), &path));
         cx.spawn_in(window, async move |this, cx| {
-            let deleted = match work.await {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) => Err(error_chain(&error)),
-                Err(error) => Err(error_chain(&error)),
-            };
+            let deleted = work.await;
             this.update_in(cx, |_, window, cx| {
                 feedback::failure(
                     "Could not remember this device",
@@ -231,13 +227,15 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use super::take_back_report;
 
     #[test]
     fn a_failed_rollback_reports_that_the_keys_remain_and_names_both_errors() {
         let report = take_back_report(
-            "config.toml is read-only",
-            Err("keychain locked".to_owned()),
+            &io::Error::other("config.toml is read-only"),
+            Err(anyhow::Error::msg("keychain locked")),
         );
 
         assert!(report.contains("keys are still in the credential store"));

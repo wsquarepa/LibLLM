@@ -33,11 +33,11 @@ use uuid::Uuid;
 
 pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, written};
 use self::editing::OpenEditor;
+pub(crate) use self::editing::{Arrival, EditorStart, Leave};
 pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
-pub(crate) use self::editing::{EditorStart, Leave};
 pub(crate) use self::grid::{
-    CardGrid, CardGridHost, CardMove, RING as GRID_RING, column_count, matching_positions, moved,
-    name_matches, render_card_grid,
+    CardGrid, CardGridHost, CardMove, Layout, RING as GRID_RING, column_count, matching_positions,
+    moved, name_matches, render_card_grid,
 };
 pub use self::importing::IMPORT_BACK_SELECTOR;
 use self::importing::{HeldImport, OpenImport};
@@ -51,6 +51,7 @@ pub use self::sampling_editor::{
     EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_RESET_SELECTOR,
     EDITOR_SAVE_SELECTOR, EDITOR_SELECTOR, SamplingEditor, parameter_selector, slider_selector,
 };
+use crate::app_view::CloseTarget;
 use crate::detail_panel;
 use crate::dialog_controls::close_button;
 use crate::import_view::file_drop_layer;
@@ -241,9 +242,7 @@ pub(crate) enum LibraryEvent {
     /// The user is done with what brought them into the Library.
     Close,
     /// A window close that was held back for a draft may go ahead.
-    CloseWindow {
-        quit: bool,
-    },
+    CloseWindow(CloseTarget),
     /// Settings that were held back for a draft may open.
     OpenSettings(Section),
     /// Import these dropped files into a new Import view, shown in place of the list.
@@ -346,8 +345,8 @@ impl Library {
     }
 
     /// Shows the stored objects, or why they could not be read.
-    pub(crate) fn load(&mut self, entries: Result<LibraryEntries, String>, cx: &mut Context<Self>) {
-        self.entries = Some(entries);
+    pub(crate) fn load(&mut self, entries: anyhow::Result<LibraryEntries>, cx: &mut Context<Self>) {
+        self.entries = Some(entries.map_err(|error| format!("{error:#}")));
         // The presets do not wait for these, so a selection among them is left alone.
         match self.kind.cards() {
             Some(_) => self.refilter(cx),
@@ -520,8 +519,8 @@ impl Library {
     }
 
     /// Keeps the focused control on screen when the window's width changes the layout.
-    fn adapt_layout(&mut self, narrow: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if narrow {
+    fn adapt_layout(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
+        if layout == Layout::Narrow {
             if self.detail_focus.contains_focused(window, cx) {
                 self.detail_view = true;
             }
@@ -566,13 +565,13 @@ impl Library {
     fn browser(
         &self,
         width: Pixels,
-        narrow: bool,
+        layout: Layout,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         // The dialog does not clip its children to its rounded corners.
         let corner = cx.theme().radius_lg - DIALOG_BORDER;
-        if narrow && self.detail_view {
+        if layout == Layout::Narrow && self.detail_view {
             return div()
                 .id("library-detail-view")
                 .key_context(LIBRARY_DETAIL_VIEW_CONTEXT)
@@ -581,14 +580,17 @@ impl Library {
                 }))
                 .size_full()
                 .child(
-                    self.details(true, window, cx)
+                    self.details(Layout::Narrow, window, cx)
                         .w_full()
                         .border_l_0()
                         .rounded_bl(corner),
                 )
                 .into_any_element();
         }
-        let detail_width = if narrow { px(0.) } else { DETAIL_WIDTH };
+        let detail_width = match layout {
+            Layout::Wide => DETAIL_WIDTH,
+            Layout::Narrow => px(0.),
+        };
         let items_width =
             (width - DIALOG_BORDER * 2. - rail::WIDTH - PADDING * 2. - detail_width).max(px(0.));
         h_flex()
@@ -603,14 +605,16 @@ impl Library {
                     .p(PADDING)
                     .gap(GAP)
                     .child(self.toolbar(cx))
-                    .child(self.items(items_width, narrow, cx)),
+                    .child(self.items(items_width, layout, cx)),
             )
-            .when(!narrow, |body| body.child(self.details(false, window, cx)))
+            .when(layout == Layout::Wide, |body| {
+                body.child(self.details(Layout::Wide, window, cx))
+            })
             .into_any_element()
     }
 
     /// The cards or rows of the kind, in a column `width` wide.
-    fn items(&self, width: Pixels, narrow: bool, cx: &Context<Self>) -> AnyElement {
+    fn items(&self, width: Pixels, layout: Layout, cx: &Context<Self>) -> AnyElement {
         if self.stored_count(self.kind) == Some(0) {
             return self.empty_kind(cx).into_any_element();
         }
@@ -625,21 +629,21 @@ impl Library {
                     self,
                     cards,
                     width + GRID_RING * 2.,
-                    narrow,
+                    layout,
                     cx,
                 )),
-                None => items.child(self.preset_list(width, narrow, cx)),
+                None => items.child(self.preset_list(width, layout, cx)),
             })
             .into_any_element()
     }
 
-    /// The detail panel, empty without anything at the cursor.
-    fn details(&self, own_view: bool, window: &Window, cx: &Context<Self>) -> Div {
+    /// The detail panel in `layout`, empty without anything at the cursor.
+    fn details(&self, layout: Layout, window: &Window, cx: &Context<Self>) -> Div {
         let parts = match self.kind.cards() {
             Some(_) => self
-                .card_detail(own_view, window, cx)
+                .card_detail(layout, window, cx)
                 .map(|details| vec![details.into_any_element()]),
-            None => self.preset_detail(own_view, cx).map(Vec::from),
+            None => self.preset_detail(layout, cx).map(Vec::from),
         };
         let panel = detail_panel::column(DETAIL_WIDTH, cx)
             .track_focus(&self.detail_focus)
@@ -692,7 +696,7 @@ impl CardGridHost for Library {
     fn open_card(
         &mut self,
         position: usize,
-        narrow: bool,
+        layout: Layout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -700,11 +704,12 @@ impl CardGridHost for Library {
             return;
         }
         self.set_cursor(Some(position), cx);
-        if narrow {
-            self.detail_view = true;
-            window.focus(&self.back_focus, cx);
-        } else {
-            window.focus(self.grid.focus(), cx);
+        match layout {
+            Layout::Narrow => {
+                self.detail_view = true;
+                window.focus(&self.back_focus, cx);
+            }
+            Layout::Wide => window.focus(self.grid.focus(), cx),
         }
         cx.notify();
     }
@@ -717,8 +722,12 @@ impl CardGridHost for Library {
 impl Render for Library {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Size { width, height } = dialog_size(size(DIALOG_WIDTH, DIALOG_MAX_HEIGHT), window, cx);
-        let narrow = width < NARROW_BELOW;
-        self.adapt_layout(narrow, window, cx);
+        let layout = if width < NARROW_BELOW {
+            Layout::Narrow
+        } else {
+            Layout::Wide
+        };
+        self.adapt_layout(layout, window, cx);
         self.close_orphaned_menu(window, cx);
 
         let overlay = self.drop_overlay(window, cx);
@@ -740,7 +749,7 @@ impl Render for Library {
                     div()
                         .flex_1()
                         .min_h_0()
-                        .child(self.browser(width, narrow, window, cx)),
+                        .child(self.browser(width, layout, window, cx)),
                 )
                 .into_any_element(),
         };

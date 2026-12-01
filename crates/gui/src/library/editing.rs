@@ -1,6 +1,7 @@
 //! The editor that opens in place inside the Library, and every way of leaving it. A draft that
 //! changed is only left through the unsaved-changes guard.
 
+use adamantine_core::text::error_chain;
 use gpui::{
     App, AppContext as _, Context, Entity, Role, SharedString, Subscription, Window, div,
     prelude::*,
@@ -11,6 +12,7 @@ use uuid::Uuid;
 
 use super::sampling_editor::{EditorEvent, PresetDraft, SamplingEditor};
 use super::{Kind, Library, LibraryEvent, PresetRequest, SaveDraft};
+use crate::app_view::CloseTarget;
 use crate::confirm::{self, UnsavedChoice};
 use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
 use crate::settings_modal::Section;
@@ -23,13 +25,31 @@ pub const BREADCRUMB_SELECTOR: &str = "library-breadcrumb";
 pub(crate) enum Leave {
     ToList,
     CloseLibrary,
-    CloseWindow {
-        quit: bool,
-    },
+    CloseWindow(CloseTarget),
     /// Settings, which replaces every other dialog.
     OpenSettings(Section),
     /// The Import view, for files dropped on the Library or a finished commit's result.
     Import,
+}
+
+/// Where the user reached an editor or the Import view from, which decides where finishing it
+/// leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Arrival {
+    /// From the Library's list, which finishing returns to.
+    FromList,
+    /// From outside the Library, which finishing closes.
+    FromOutside,
+}
+
+impl Arrival {
+    /// Where Save, Cancel, Escape or Back lead.
+    pub(super) fn finished(self) -> Leave {
+        match self {
+            Self::FromList => Leave::ToList,
+            Self::FromOutside => Leave::CloseLibrary,
+        }
+    }
 }
 
 /// What an editor asked for from outside the Library starts on.
@@ -41,9 +61,7 @@ pub(crate) enum EditorStart {
 
 pub(super) struct OpenEditor {
     pub(super) form: Entity<SamplingEditor>,
-    /// Whether the editor was reached from outside the Library, so that finishing returns there
-    /// rather than to the list.
-    from_outside: bool,
+    arrival: Arrival,
     /// Where to go once the save in progress succeeds.
     after_save: Option<Leave>,
     /// Whether the unsaved-changes guard is open.
@@ -54,11 +72,7 @@ pub(super) struct OpenEditor {
 impl OpenEditor {
     /// Where Save, Cancel and Escape lead.
     fn finished(&self) -> Leave {
-        if self.from_outside {
-            Leave::CloseLibrary
-        } else {
-            Leave::ToList
-        }
+        self.arrival.finished()
     }
 }
 
@@ -79,12 +93,12 @@ impl Library {
     }
 
     pub(super) fn new_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_editor(PresetDraft::default(), false, window, cx);
+        self.open_editor(PresetDraft::default(), Arrival::FromList, window, cx);
     }
 
     pub(super) fn edit_preset(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(preset) = self.presets.get(id).cloned() {
-            self.open_editor(preset.into(), false, window, cx);
+            self.open_editor(preset.into(), Arrival::FromList, window, cx);
         }
     }
 
@@ -107,13 +121,13 @@ impl Library {
             }
             EditorStart::Unsaved(draft) => draft,
         };
-        self.open_editor(draft, true, window, cx);
+        self.open_editor(draft, Arrival::FromOutside, window, cx);
     }
 
     fn open_editor(
         &mut self,
         draft: PresetDraft,
-        from_outside: bool,
+        arrival: Arrival,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -138,7 +152,7 @@ impl Library {
         window.focus(&form.read(cx).name_focus(cx), cx);
         self.editor = Some(OpenEditor {
             form,
-            from_outside,
+            arrival,
             after_save: None,
             asking: false,
             _subscription: subscription,
@@ -222,7 +236,8 @@ impl Library {
                 editor.after_save = Some(then);
                 cx.emit(LibraryEvent::SamplingPreset(PresetRequest::Save(draft)));
             }
-            Err(message) => {
+            Err(error) => {
+                let message = error_chain(&error);
                 editor.form.update(cx, |form, cx| form.fail(message, cx));
             }
         }
@@ -257,9 +272,9 @@ impl Library {
                 window.focus(&self.presets.focus, cx);
             }
             Leave::CloseLibrary => cx.emit(LibraryEvent::Close),
-            Leave::CloseWindow { quit } => {
+            Leave::CloseWindow(target) => {
                 window.focus(&self.presets.focus, cx);
-                cx.emit(LibraryEvent::CloseWindow { quit });
+                cx.emit(LibraryEvent::CloseWindow(target));
             }
             Leave::OpenSettings(section) => {
                 window.focus(&self.presets.focus, cx);

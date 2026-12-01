@@ -7,7 +7,7 @@ use adamantine_storage::db::Database;
 use gpui::{Context, Focusable as _, Window};
 
 use super::AppView;
-use crate::tokio_bridge;
+use super::worker::run_blocking;
 
 impl AppView {
     /// Forks the open session at `node_id` off the foreground and opens the fork, or says in the
@@ -29,21 +29,19 @@ impl AppView {
             return;
         };
         self.forking = true;
-        let storing = tokio_bridge::spawn_blocking(cx, move || -> Result<_, SessionStoreError> {
+        let storing = run_blocking(cx, move || -> Result<_, SessionStoreError> {
             let mut db = Database::open_current(&path, key.as_ref())?;
             sessions_store::fork_session(&mut db, &id, node_id)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let stored = match storing.await {
-                Ok(stored) => stored.map_err(|error| error_chain(&error)),
-                Err(error) => Err(error_chain(&error)),
-            };
+            let stored = storing.await;
             this.update_in(cx, |view, window, cx| {
                 view.forking = false;
                 match stored {
                     Ok(fork) => view.open_fork(fork, window, cx),
-                    Err(message) => {
-                        tracing::error!(error = %message, "app_view.fork_session");
+                    Err(error) => {
+                        tracing::error!(error = %error_chain(error.as_ref()), "app_view.fork_session");
+                        let message = format!("{error:#}");
                         view.chat
                             .update(cx, |chat, cx| chat.show_error(message, cx));
                     }

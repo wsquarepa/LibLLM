@@ -17,6 +17,7 @@ adamantine-config.workspace = true
 adamantine-core.workspace = true
 adamantine-protocol.workspace = true
 adamantine-storage.workspace = true
+anyhow.workspace = true
 blake3.workspace = true
 clap.workspace = true
 gpui-component.workspace = true
@@ -44,7 +45,7 @@ gpui-pre-platform = { workspace = true, features = ["wayland", "x11"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util"] }
-adamantine-backup.workspace = true
+adamantine-backup = { workspace = true, features = ["test-support"] }
 adamantine-config = { workspace = true, features = ["test-support"] }
 adamantine-core = { workspace = true, features = ["test-support"] }
 rusqlite.workspace = true

@@ -48,10 +48,10 @@ impl SettingsModal {
     /// A check has ended, with its report or why it could not run.
     pub(crate) fn finish_verify(
         &mut self,
-        result: Result<VerifyReport, String>,
+        result: anyhow::Result<VerifyReport>,
         cx: &mut Context<Self>,
     ) {
-        self.verify.result = Some(result);
+        self.verify.result = Some(result.map_err(|error| format!("{error:#}")));
         cx.notify();
     }
 

@@ -13,10 +13,12 @@ use gpui::{
 };
 use gpui_component::WindowExt as _;
 
+use super::worker::read_database;
 use super::{AppView, Screen, feedback};
 use crate::confirm;
 use crate::import_view::{CommitItem, ImportView, ImportViewEvent, ItemId};
-use crate::tokio_bridge;
+use crate::library::Arrival;
+use crate::tokio_bridge::{self, TokioBridgeError};
 
 /// What the Replace confirmation says: the stored item and the sessions that use it.
 fn replace_consequence(kind: ImportKind, name: &str, sessions: usize) -> String {
@@ -37,9 +39,9 @@ enum CommitEnd {
     /// Every row was tried.
     Finished,
     /// Nothing was stored, for this reason.
-    Aborted(String),
-    /// The commit stopped partway, for this reason.
-    Stopped(String),
+    Aborted(anyhow::Error),
+    /// The commit stopped partway, because its worker did not return.
+    Stopped(TokioBridgeError),
 }
 
 impl AppView {
@@ -89,7 +91,13 @@ impl AppView {
             );
             return;
         }
-        self.import_files(paths.paths().to_vec(), None, true, window, cx);
+        self.import_files(
+            paths.paths().to_vec(),
+            None,
+            Arrival::FromOutside,
+            window,
+            cx,
+        );
     }
 
     /// Asks for files with the platform's dialog and imports them as `kind`, which is never
@@ -120,8 +128,11 @@ impl AppView {
                 }
             };
             this.update_in(cx, |view, window, cx| {
-                let from_outside = view.library.is_none();
-                view.import_files(paths, Some(kind), from_outside, window, cx);
+                let arrival = match view.library {
+                    Some(_) => Arrival::FromList,
+                    None => Arrival::FromOutside,
+                };
+                view.import_files(paths, Some(kind), arrival, window, cx);
             })
             .ok();
         })
@@ -134,7 +145,7 @@ impl AppView {
         &mut self,
         paths: Vec<PathBuf>,
         forced: Option<ImportKind>,
-        from_outside: bool,
+        arrival: Arrival,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -142,7 +153,7 @@ impl AppView {
             tracing::info!(running = %running, result = "ignored", "app_view.import");
             return;
         }
-        let Some((path, key)) = self.database_location() else {
+        let Some(location) = self.database_location() else {
             return;
         };
         if self.library.is_none() {
@@ -175,19 +186,15 @@ impl AppView {
                 }
             },
         ));
-        let reading = tokio_bridge::spawn_blocking(cx, move || {
-            let db = Database::open_for_reading(&path, key.as_ref())
-                .map_err(|error| error_chain(&error))?;
-            StoredNames::read(&db).map_err(|error| error_chain(&error))
+        // The open failure has no `ImportError` of its own, so it is shown as it is.
+        let reading = read_database(cx, location, |db| {
+            Ok::<_, anyhow::Error>(StoredNames::read(db)?)
         });
         let showing = import.downgrade();
         cx.spawn_in(window, async move |_, cx| {
-            let stored = reading
-                .await
-                .map_err(|error| error_chain(&error))
-                .and_then(|stored| stored);
+            let stored = reading.await;
             if let Err(error) = &stored {
-                tracing::error!(error = %error, "app_view.import_names");
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.import_names");
             }
             showing
                 .update_in(cx, |import, window, cx| {
@@ -197,7 +204,7 @@ impl AppView {
         })
         .detach();
         library.update(cx, |library, cx| {
-            library.show_import(import, from_outside, window, cx);
+            library.show_import(import, arrival, window, cx);
         });
     }
 
@@ -213,25 +220,17 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((path, key)) = self.database_location() else {
+        let Some(location) = self.database_location() else {
             return;
         };
-        let reading = tokio_bridge::spawn_blocking(cx, move || {
-            let db = Database::open_for_reading(&path, key.as_ref())
-                .map_err(|error| error_chain(&error))?;
-            let read = || -> Result<(String, usize), ImportError> {
-                let stored = import::find_by_name(&db, kind, &name)?
-                    .ok_or(ImportError::ReplacedItemGone { kind, name })?;
-                let sessions = import::session_count(&db, &stored)?;
-                Ok((stored.name().to_owned(), sessions))
-            };
-            read().map_err(|error| error_chain(&error))
+        let reading = read_database(cx, location, move |db| {
+            let stored = import::find_by_name(db, kind, &name)?
+                .ok_or(ImportError::ReplacedItemGone { kind, name })?;
+            let sessions = import::session_count(db, &stored)?;
+            Ok::<_, anyhow::Error>((stored.name().to_owned(), sessions))
         });
         cx.spawn_in(window, async move |_, cx| {
-            let read = reading
-                .await
-                .map_err(|error| error_chain(&error))
-                .and_then(|read| read);
+            let read = reading.await;
             cx.update(|window, cx| match read {
                 Ok((stored, sessions)) => {
                     tracing::info!(kind = %kind, sessions, "app_view.import_replace");
@@ -247,8 +246,8 @@ impl AppView {
                     );
                 }
                 Err(error) => {
-                    tracing::warn!(error = %error, "app_view.import_replace");
-                    feedback::failure("Could not choose Replace", error, window, cx);
+                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.import_replace");
+                    feedback::failure("Could not choose Replace", format!("{error:#}"), window, cx);
                 }
             })
             .ok();
@@ -292,10 +291,8 @@ impl AppView {
                 Ok(config) => config.backup,
                 Err(error) => {
                     drop(operation);
-                    let reason = format!(
-                        "The backup settings could not be read, so nothing was imported: {}",
-                        error_chain(&error)
-                    );
+                    let reason = anyhow::Error::new(error)
+                        .context("The backup settings could not be read, so nothing was imported");
                     self.finish_import_commit(import, CommitEnd::Aborted(reason), window, cx);
                     return;
                 }
@@ -319,16 +316,13 @@ impl AppView {
                     rows,
                     |position, stored| {
                         // The view may be gone; the remaining rows are stored all the same.
-                        sender
-                            .send((ids[position], stored.map_err(|error| error_chain(&error))))
-                            .ok();
+                        sender.send((ids[position], stored)).ok();
                     },
                 )
-                .map_err(|error| error_chain(&error)),
-                Err(error) => Err(format!(
-                    "The database could not be opened: {}",
-                    error_chain(&error)
-                )),
+                .map_err(anyhow::Error::from),
+                Err(error) => {
+                    Err(anyhow::Error::new(error).context("The database could not be opened"))
+                }
             };
             // The operation ends with the work, whether or not anything waits for its outcome.
             drop(operation);
@@ -341,7 +335,7 @@ impl AppView {
             let end = match work.await {
                 Ok(Ok(())) => CommitEnd::Finished,
                 Ok(Err(reason)) => CommitEnd::Aborted(reason),
-                Err(error) => CommitEnd::Stopped(error_chain(&error)),
+                Err(error) => CommitEnd::Stopped(error),
             };
             this.update_in(cx, |view, window, cx| {
                 view.finish_import_commit(import, end, window, cx);
@@ -362,18 +356,22 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let aborted = match &end {
-            CommitEnd::Aborted(reason) => Some(SharedString::from(reason.clone())),
+            CommitEnd::Aborted(reason) => Some(SharedString::from(format!("{reason:#}"))),
             CommitEnd::Finished | CommitEnd::Stopped(_) => None,
         };
         import.update(cx, |import, cx| match end {
             CommitEnd::Finished => import.finish_commit(None, cx),
             CommitEnd::Aborted(reason) => {
-                tracing::error!(error = %reason, result = "aborted", "app_view.import_commit");
-                import.abort_commit(reason, cx);
+                tracing::error!(
+                    error = %error_chain(reason.as_ref()),
+                    result = "aborted",
+                    "app_view.import_commit"
+                );
+                import.abort_commit(&reason, cx);
             }
-            CommitEnd::Stopped(reason) => {
-                tracing::error!(error = %reason, "app_view.import_commit");
-                import.finish_commit(Some(reason), cx);
+            CommitEnd::Stopped(error) => {
+                tracing::error!(error = %error_chain(&error), "app_view.import_commit");
+                import.finish_commit(Some(error), cx);
             }
         });
         let (imported, _, total) = import.read(cx).commit_counts();
@@ -411,7 +409,7 @@ impl AppView {
         }
         if let Some(library) = self.library.clone() {
             library.update(cx, |library, cx| {
-                library.show_import(import, true, window, cx)
+                library.show_import(import, Arrival::FromOutside, window, cx)
             });
         }
     }

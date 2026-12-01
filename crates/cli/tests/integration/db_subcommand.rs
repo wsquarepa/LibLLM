@@ -637,7 +637,7 @@ fn sql_emits_csv_format() {
     common::seed_persona_db(&db_path);
     {
         let db = Database::open(&db_path, None).expect("open db");
-        db.update_persona(
+        db.replace_persona(
             "alice",
             &PersonaFile {
                 name: "Alice Liddell".to_owned(),

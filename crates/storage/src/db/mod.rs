@@ -588,10 +588,6 @@ impl Database {
         personas::list_personas(&self.conn)
     }
 
-    pub fn update_persona(&self, slug: &str, persona: &PersonaFile) -> Result<()> {
-        personas::update_persona(&self.conn, slug, persona)
-    }
-
     /// Overwrites every field of the persona at `slug`, clearing its picture, since a persona
     /// file carries none.
     ///

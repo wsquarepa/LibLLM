@@ -107,26 +107,6 @@ pub fn list_personas(conn: &Connection) -> Result<Vec<(String, String)>> {
     })
 }
 
-pub fn update_persona(conn: &Connection, slug: &str, persona: &PersonaFile) -> Result<()> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.update", slug = slug ; {
-        let now = now_iso8601();
-        let affected = conn
-            .execute(
-                "UPDATE personas SET name = ?1, persona = ?2, updated_at = ?3 WHERE slug = ?4",
-                params![persona.name, persona.persona, now, slug],
-            )
-            .map_err(|source| DbError::Query {
-                context: "failed to update persona".to_owned(),
-                source,
-            })?;
-        tracing::debug!(slug = slug, affected = affected, "db.persona.update");
-        if affected == 0 {
-            return Err(DbError::PersonaNotFound { slug: slug.to_owned() });
-        }
-        Ok(())
-    })
-}
-
 /// Overwrites every field of the persona at `slug`, keeping its slug. A persona file carries no
 /// picture, so the stored picture is cleared.
 ///
@@ -258,8 +238,6 @@ mod tests {
             load_picture(&conn, "alice", None).unwrap(),
             Some(b"second".to_vec())
         );
-        update_persona(&conn, "alice", &persona).unwrap();
-        assert_eq!(load_picture_key(&conn, "alice").unwrap(), Some(second));
 
         assert_eq!(load_picture_key(&conn, "ghost").unwrap(), None);
         assert!(matches!(
@@ -269,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn update_and_delete_persona() {
+    fn replace_and_delete_persona() {
         let conn = setup_db();
         let persona = PersonaFile {
             name: "Alice".to_owned(),
@@ -281,7 +259,7 @@ mod tests {
             name: "Alice Updated".to_owned(),
             persona: "A seasoned adventurer.".to_owned(),
         };
-        update_persona(&conn, "alice", &updated).unwrap();
+        replace_persona(&conn, "alice", &updated).unwrap();
 
         let loaded = load_persona(&conn, "alice").unwrap();
         assert_eq!(loaded.name, "Alice Updated");

@@ -29,7 +29,7 @@ use crate::presets::PresetLibrary;
 use crate::writer_lock::{WriterLock, WriterLockError};
 
 pub(crate) const DATABASE_FILE: &str = "data.db";
-const SALT_FILE: &str = ".salt";
+pub(crate) const SALT_FILE: &str = ".salt";
 /// Where presets lived before the database held them. Only the import reads it.
 const PRESET_FILES_DIR: &str = "presets";
 const SQLITE_SIDECAR_SUFFIXES: [&str; 2] = ["-wal", "-shm"];

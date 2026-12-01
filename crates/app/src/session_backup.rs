@@ -8,6 +8,8 @@ use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::crypto::KeySet;
 
+use crate::data_dir::{DATABASE_FILE, SALT_FILE};
+
 /// What [`snapshot_session`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionBackup {
@@ -25,8 +27,8 @@ pub fn snapshot_session(
     keys: Option<&KeySet>,
     config: &BackupConfig,
 ) -> Result<SessionBackup, BackupError> {
-    let encrypted_without_keys = keys.is_none() && data_dir.join(".salt").exists();
-    if !config.enabled || !data_dir.join("data.db").exists() || encrypted_without_keys {
+    let encrypted_without_keys = keys.is_none() && data_dir.join(SALT_FILE).exists();
+    if !config.enabled || !data_dir.join(DATABASE_FILE).exists() || encrypted_without_keys {
         return Ok(SessionBackup::Skipped);
     }
     create_snapshot(data_dir, keys, config)?;

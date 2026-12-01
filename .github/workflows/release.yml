@@ -232,7 +232,7 @@ jobs:
         run: |
           git fetch --no-tags origin master
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
-            echo "::error::Tag commit $GITHUB_SHA is not reachable from origin/master — only commits merged to master may be tagged for stable release"
+            echo "::error::Tag commit $GITHUB_SHA is not reachable from origin/master; only commits merged to master may be tagged for stable release"
             exit 1
           fi
 

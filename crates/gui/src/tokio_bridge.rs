@@ -4,6 +4,10 @@
 //! timers) needs a tokio reactor. The GUI owns one multi-threaded runtime as a GPUI global and
 //! forwards futures onto it; the returned future is runtime-agnostic and is awaited from a
 //! `cx.spawn` task on the GPUI foreground.
+//!
+//! Run synchronous application calls that invoke `tokio::spawn` through [`spawn_blocking`]
+//! or [`spawn`]. Either GPUI executor lacks a tokio runtime context, so `tokio::spawn`
+//! panics there.
 
 use std::future::Future;
 use std::io;

@@ -94,6 +94,30 @@ impl KeySource {
         }
     }
 
+    /// Unlocks the encrypted directory `path` with this source, then tries `remaining` in order
+    /// if needed. Returns all source failures if none can unlock the directory. Blocks, so call
+    /// it off the UI thread.
+    pub fn unlock_with_fallbacks(
+        &self,
+        path: &Path,
+        remaining: &[Self],
+    ) -> Result<AutomaticUnlock, AutomaticUnlockFailure> {
+        let mut failures = Vec::new();
+        for source in std::iter::once(self).chain(remaining) {
+            match source.unlock(path) {
+                Ok((database, keys)) => {
+                    return Ok(AutomaticUnlock {
+                        database,
+                        keys,
+                        skipped: failures,
+                    });
+                }
+                Err(error) => failures.push(error),
+            }
+        }
+        Err(AutomaticUnlockFailure(failures))
+    }
+
     /// Tries to open `path` with this source.
     fn unlock(&self, path: &Path) -> Result<(MainDatabase, KeySet), AutomaticUnlockError> {
         match self {
@@ -143,21 +167,6 @@ pub fn unlock_automatically(
     path: &Path,
     sources: &[KeySource],
 ) -> Option<Result<AutomaticUnlock, AutomaticUnlockFailure>> {
-    if sources.is_empty() {
-        return None;
-    }
-    let mut failures = Vec::new();
-    for source in sources {
-        match source.unlock(path) {
-            Ok((database, keys)) => {
-                return Some(Ok(AutomaticUnlock {
-                    database,
-                    keys,
-                    skipped: failures,
-                }));
-            }
-            Err(error) => failures.push(error),
-        }
-    }
-    Some(Err(AutomaticUnlockFailure(failures)))
+    let (first, remaining) = sources.split_first()?;
+    Some(first.unlock_with_fallbacks(path, remaining))
 }

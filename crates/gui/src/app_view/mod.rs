@@ -42,7 +42,7 @@ use adamantine_app::presets::PresetLibrary;
 use adamantine_app::probes::{self, StartupEvent};
 use adamantine_app::prompt::RoleNames;
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
-use adamantine_app::settings::{EffectiveSettings, Environment};
+use adamantine_app::settings::EffectiveSettings;
 use adamantine_app::unlock::KeySet;
 use adamantine_app::update_check::{NewerRelease, UpdateCheck};
 use adamantine_core::commands::CommandInfo;
@@ -70,11 +70,9 @@ pub use self::feedback::{
 };
 use self::hourly_backup::HourlyBackupTimer;
 use self::rebuild_index::PendingRebuild;
-pub use self::remembered_device::set_credential_store;
 use self::restore::PendingDiscard;
 use self::row_operation::RunningRowOperation;
 use self::settings::ReturnFocus;
-pub use self::unlock::set_askpass_program;
 use crate::chain_passkey_dialog::ChainPasskeyDialog;
 use crate::chat_view::{ChatMessage, ChatView, ChatViewEvent, ShownSession, visible_messages};
 use crate::composer_chips::{ChipEvent, ChipKind, Chosen, ComposerChips, RolePictures};
@@ -91,6 +89,7 @@ use crate::settings::Settings;
 use crate::settings_modal::{Section, SettingsModal};
 use crate::sidebar::{self, Sidebar, SidebarEvent};
 use crate::slash_commands::{self, Action};
+use crate::startup::ProcessInputs;
 use crate::{theme, tokio_bridge};
 
 actions!(
@@ -282,7 +281,7 @@ pub struct AppView {
     settings: Settings,
     update_check: UpdateCheck,
     update_status: UpdateStatus,
-    environment: Environment,
+    process: ProcessInputs,
     /// The app takes no connection flags, so nothing on the command line overrides a setting.
     flags: CliOverrides,
     effective: Option<EffectiveSettings>,
@@ -366,11 +365,11 @@ pub struct AppView {
 }
 
 impl AppView {
-    pub fn new(
+    pub(crate) fn new(
         config: Config,
         startup: Startup,
         update_check: UpdateCheck,
-        environment: Environment,
+        process: ProcessInputs,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -443,7 +442,7 @@ impl AppView {
             settings: Settings::new(config),
             update_check,
             update_status: UpdateStatus::NotStarted,
-            environment,
+            process,
             flags: CliOverrides::default(),
             effective: None,
             client: None,

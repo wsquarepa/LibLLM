@@ -1,0 +1,205 @@
+//! Replacing the live database with a plaintext `SQLite` copy, as Export database or
+//! `admc db dump` writes it (ADR-0003, ADR-0024). `admc db import` and Replace database from
+//! file… in the desktop app both go through [`replace_database`].
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use adamantine_backup::BackupError;
+use adamantine_backup::snapshot::create_snapshot;
+use adamantine_core::config::BackupConfig;
+use adamantine_core::crypto::{DerivedKey, KeySet};
+use adamantine_storage::db::CURRENT_VERSION;
+use rusqlite::{Connection, OpenFlags};
+use thiserror::Error;
+
+const DATABASE_FILE: &str = "data.db";
+const REPLACEMENT_SUFFIX: &str = ".import.tmp";
+const SQLITE_SIDECAR_SUFFIXES: [&str; 2] = ["-wal", "-shm"];
+
+#[derive(Debug, Error)]
+pub enum DatabaseReplaceError {
+    #[error("failed to read the schema version of {}: {source}", .path.display())]
+    ReadCopyVersion {
+        path: PathBuf,
+        #[source]
+        source: rusqlite::Error,
+    },
+    #[error(
+        "the copy has schema version {found} and this version of the app uses {expected}, so it \
+         cannot replace the database"
+    )]
+    SchemaMismatch { found: i64, expected: i64 },
+    #[error("the mandatory backup failed: {0}")]
+    Backup(#[source] BackupError),
+    #[error("failed to remove the stale file {}: {source}", .path.display())]
+    RemoveStale {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error(
+        "the path {} is not valid UTF-8, which SQLCipher needs to attach it",
+        .0.display()
+    )]
+    NonUtf8Path(PathBuf),
+    #[error("failed to {action}: {source}")]
+    BuildReplacement {
+        action: &'static str,
+        #[source]
+        source: rusqlite::Error,
+    },
+    #[error("failed to move {} into place: {source}", .from.display())]
+    MoveIntoPlace {
+        from: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+}
+
+/// The copy is opened read-only, so a missing file is an error rather than a new empty database.
+fn copy_schema_version(copy: &Path) -> Result<i64, DatabaseReplaceError> {
+    let unreadable = |source| DatabaseReplaceError::ReadCopyVersion {
+        path: copy.to_path_buf(),
+        source,
+    };
+    let connection = Connection::open_with_flags(
+        copy,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(unreadable)?;
+    connection
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(unreadable)
+}
+
+/// Errors with [`DatabaseReplaceError::SchemaMismatch`] when the plaintext copy at `copy` was
+/// not written at this build's schema version. The version is the highest row of the copy's
+/// `schema_version` table, read without writing to the copy; a file that is missing, is not a
+/// plaintext `SQLite` database or has no such table errors with
+/// [`DatabaseReplaceError::ReadCopyVersion`].
+pub fn check_copy_version(copy: &Path) -> Result<(), DatabaseReplaceError> {
+    let found = copy_schema_version(copy)?;
+    if found == CURRENT_VERSION {
+        Ok(())
+    } else {
+        Err(DatabaseReplaceError::SchemaMismatch {
+            found,
+            expected: CURRENT_VERSION,
+        })
+    }
+}
+
+/// Replaces the database of `data_dir` with the plaintext copy at `copy`, stored under `keys`
+/// (`None` keeps a plaintext data directory plaintext). The caller holds the writer lock and has
+/// no connection to the database open.
+///
+/// In order: the copy's schema version is checked ([`check_copy_version`]); a backup of the live
+/// database is taken with `backup_config`, whatever its `enabled` says (ADR-0003); the copy is
+/// exported into a new file beside the live database; the live database's WAL and SHM files
+/// are removed; and the new file is renamed over the live one. An error at any step before the
+/// rename leaves the live database as it was, the WAL and SHM aside, which hold nothing the
+/// backup does not.
+pub fn replace_database(
+    data_dir: &Path,
+    keys: Option<&KeySet>,
+    copy: &Path,
+    backup_config: &BackupConfig,
+) -> Result<(), DatabaseReplaceError> {
+    check_copy_version(copy)?;
+    let live = data_dir.join(DATABASE_FILE);
+    if live.exists() {
+        create_snapshot(data_dir, keys, backup_config).map_err(DatabaseReplaceError::Backup)?;
+    }
+    let replacement = with_suffix(&live, REPLACEMENT_SUFFIX);
+    database_files(&replacement).try_for_each(|path| remove_if_present(&path))?;
+    let staged = build_replacement(&replacement, copy, keys.map(KeySet::db_key))
+        .and_then(|()| remove_sidecars(&live));
+    if let Err(error) = staged {
+        discard_replacement(&replacement);
+        return Err(error);
+    }
+    std::fs::rename(&replacement, &live).map_err(|source| DatabaseReplaceError::MoveIntoPlace {
+        from: replacement,
+        source,
+    })
+}
+
+/// Writes the plaintext copy at `copy` into a new database at `replacement`, encrypted with
+/// `key` when there is one.
+fn build_replacement(
+    replacement: &Path,
+    copy: &Path,
+    key: Option<&DerivedKey>,
+) -> Result<(), DatabaseReplaceError> {
+    let step = |action| move |source| DatabaseReplaceError::BuildReplacement { action, source };
+    let connection = Connection::open(replacement).map_err(step("create the new database"))?;
+    if let Some(key) = key {
+        connection
+            .execute_batch(&key.key_pragma())
+            .map_err(step("set the key of the new database"))?;
+    }
+    connection
+        .execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
+        .map_err(step("set up the new database"))?;
+    let copy_path = copy
+        .to_str()
+        .ok_or_else(|| DatabaseReplaceError::NonUtf8Path(copy.to_path_buf()))?;
+    let script = format!(
+        "ATTACH DATABASE '{}' AS plain KEY '';\n\
+         SELECT sqlcipher_export('main', 'plain');\n\
+         DETACH DATABASE plain;",
+        copy_path.replace('\'', "''")
+    );
+    connection
+        .execute_batch(&script)
+        .map_err(step("copy the plaintext copy into the new database"))
+}
+
+fn remove_sidecars(live: &Path) -> Result<(), DatabaseReplaceError> {
+    sidecars(live).try_for_each(|path| remove_if_present(&path))
+}
+
+/// The WAL and SHM files of the database at `path`.
+fn sidecars(path: &Path) -> impl Iterator<Item = PathBuf> + use<'_> {
+    SQLITE_SIDECAR_SUFFIXES
+        .iter()
+        .map(move |suffix| with_suffix(path, suffix))
+}
+
+/// The database at `path`, then its WAL and SHM files.
+fn database_files(path: &Path) -> impl Iterator<Item = PathBuf> + use<'_> {
+    std::iter::once(path.to_path_buf()).chain(sidecars(path))
+}
+
+fn remove_if_present(path: &Path) -> Result<(), DatabaseReplaceError> {
+    match std::fs::remove_file(path) {
+        Err(source) if source.kind() != io::ErrorKind::NotFound => {
+            Err(DatabaseReplaceError::RemoveStale {
+                path: path.to_path_buf(),
+                source,
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Removes a replacement that was not moved into place. One left behind is removed by the next
+/// replace before it builds its own, so a failure here is only logged.
+fn discard_replacement(replacement: &Path) {
+    for path in database_files(replacement) {
+        if let Err(error) = remove_if_present(&path) {
+            tracing::warn!(error = %error, "database_replace.discard_replacement");
+        }
+    }
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}

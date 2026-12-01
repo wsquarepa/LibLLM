@@ -17,6 +17,7 @@ pub mod data_dir;
 pub mod data_dir_migration;
 pub mod data_dir_validation;
 pub mod data_operation;
+pub mod database_replace;
 pub mod display;
 pub mod file_summarizer;
 pub mod import;

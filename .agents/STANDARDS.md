@@ -71,7 +71,6 @@ Actual layout:
 ├── .agents/
 │   ├── RULES.md        # agent operational guide (authoritative for build/test)
 │   └── STANDARDS.md    # this document
-├── assets/
 ├── docs/               # user docs (cli, configuration, install, troubleshooting, usage), releasing, adr/, agents/
 ├── crates/
 │   ├── core/           # adamantine-core

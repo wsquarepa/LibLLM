@@ -7,7 +7,9 @@ use adamantine_app::data_dir::Database;
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::import::{self, ImportError, ImportKind, StoredNames};
 use adamantine_core::config::BackupConfig;
-use gpui::{AppContext as _, Context, Entity, ExternalPaths, PathPromptOptions, Window};
+use gpui::{
+    App, AppContext as _, Context, Entity, ExternalPaths, PathPromptOptions, SharedString, Window,
+};
 use gpui_component::WindowExt as _;
 
 use super::{AppView, Screen, feedback};
@@ -344,7 +346,7 @@ impl AppView {
 
     /// Shows what the commit stored: the Library's lists and the composer's choices take the new
     /// items. When the Library no longer shows the Import view, because it was closed during the
-    /// commit, a toast reports the result and reopens it.
+    /// commit, a toast reports the result, or why the commit was aborted, and reopens it.
     fn finish_import_commit(
         &mut self,
         import: Entity<ImportView>,
@@ -352,6 +354,10 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let aborted = match &end {
+            CommitEnd::Aborted(reason) => Some(SharedString::from(reason.clone())),
+            CommitEnd::Finished | CommitEnd::Stopped(_) => None,
+        };
         import.update(cx, |import, cx| match end {
             CommitEnd::Finished => import.finish_commit(None, cx),
             CommitEnd::Aborted(reason) => {
@@ -372,20 +378,16 @@ impl AppView {
         }
         let shown = library.is_some_and(|library| library.read(cx).import_view() == Some(&import));
         if !shown {
-            {
-                let this = cx.weak_entity();
-                feedback::import_finished(
-                    imported,
-                    total,
-                    move |window, cx| {
-                        this.update(cx, |view, cx| {
-                            view.reopen_import(import.clone(), window, cx);
-                        })
-                        .ok();
-                    },
-                    window,
-                    cx,
-                );
+            let this = cx.weak_entity();
+            let reopen = move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |view, cx| {
+                    view.reopen_import(import.clone(), window, cx);
+                })
+                .ok();
+            };
+            match aborted {
+                Some(reason) => feedback::import_aborted(reason, reopen, window, cx),
+                None => feedback::import_finished(imported, total, reopen, window, cx),
             }
         }
     }

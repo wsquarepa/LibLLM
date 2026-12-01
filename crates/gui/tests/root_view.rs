@@ -16890,6 +16890,63 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
     assert!(rendered(&mut visual, IMPORT_VIEW_SELECTOR).is_some());
 }
 
+#[cfg(unix)]
+#[gpui::test]
+async fn a_replace_aborted_after_the_library_closed_is_a_toast_that_says_why(
+    cx: &mut TestAppContext,
+) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("ada.json", DROPPED_ADA)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    choose_replace(&mut visual, 0, 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    // A backups directory that cannot be written makes the backup fail once it has read the
+    // database, which waits on the write lock another connection holds until the Library is
+    // closed.
+    let backups = adamantine_config::data_dir().join("backups");
+    std::fs::create_dir_all(&backups).expect("the backups directory is made");
+    std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o555))
+        .expect("the backups directory is read-only");
+    let holder = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens");
+    holder
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the write lock is taken");
+
+    click(&mut visual, IMPORT_COMMIT_SELECTOR);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        Some(DataOperation::ImportCommit)
+    );
+    click(&mut visual, LIBRARY_CLOSE_SELECTOR);
+    assert!(library_closed(&view, &visual));
+    holder
+        .execute_batch("ROLLBACK")
+        .expect("the lock is released");
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    assert_toast_mentions(
+        &feedback,
+        &["The backup taken before replacing failed, so nothing was imported: "],
+    );
+    assert_eq!(stored_character_names(), ["Ada Lovelace", "Bob Builder"]);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    let status = import_status(&view, &visual).expect("the abort is reported");
+    assert!(
+        status.starts_with("The backup taken before replacing failed, so nothing was imported: "),
+        "{status}"
+    );
+}
+
 #[gpui::test]
 async fn an_import_is_chosen_and_committed_by_keyboard_alone(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();

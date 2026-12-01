@@ -114,6 +114,28 @@ pub(super) fn import_finished(
     } else {
         Notification::error(message)
     };
+    push_reopening(notification, details, window, cx);
+}
+
+/// The toast for a commit that was aborted after the Library closed, such as by a failed
+/// guarding backup: it says why, and its Details runs `details` to show the result again.
+pub(super) fn import_aborted(
+    reason: SharedString,
+    details: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    observe(cx, || FeedbackText::Toast(reason.clone()));
+    push_reopening(Notification::error(reason), details, window, cx);
+}
+
+/// Gives `notification` the Details button that runs `details`.
+fn push_reopening(
+    notification: Notification,
+    details: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let details = Rc::new(details);
     let notification = notification.action(move |_, _, _| {
         let details = details.clone();

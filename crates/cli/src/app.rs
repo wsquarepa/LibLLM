@@ -1,16 +1,14 @@
 //! Application entry point and startup orchestration for the Adamantine Chat client.
 
-use adamantine_app::characters::import_character;
+use adamantine_app::chat::one_shot::{OneShotError, OneShotRequest, send_one_shot};
 use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
 use adamantine_app::data_dir_migration::{self, MigrationOutcome};
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::remembered_device::OsCredentialStore;
-use adamantine_app::sampling_presets;
+use adamantine_app::settings::Environment;
 use adamantine_app::writer_lock::WriterLock;
-use adamantine_core::character;
 use adamantine_core::session;
 use adamantine_diagnostics as diagnostics;
-use adamantine_protocol::client::ApiClient;
 use adamantine_storage::db::Database;
 
 use crate::cli;
@@ -36,7 +34,7 @@ use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetFor
 use zeroize::Zeroizing;
 
 use cli::Args;
-use session::{Message, Role, SaveMode};
+use session::SaveMode;
 
 pub async fn run() -> anyhow::Result<()> {
     adamantine_protocol::crypto_provider::install_default_crypto_provider();
@@ -203,13 +201,10 @@ pub async fn run() -> anyhow::Result<()> {
         }
     };
 
-    let api_url = args.api_url.as_deref().unwrap_or_else(|| cfg.api_url());
-    let tls_skip_verify = if args.tls_skip_verify {
-        true
-    } else {
-        cfg.tls_skip_verify
+    let Some(message) = args.message.as_ref() else {
+        return Ok(());
     };
-    if tls_skip_verify {
+    if args.tls_skip_verify || cfg.tls_skip_verify {
         crossterm::execute!(
             io::stderr(),
             SetForegroundColor(Color::Yellow),
@@ -217,284 +212,29 @@ pub async fn run() -> anyhow::Result<()> {
             ResetColor,
         )?;
     }
-    let cli_overrides = args.cli_overrides();
-    let auth = adamantine_core::config::resolve_auth(&cfg, &cli_overrides.auth_overrides());
-    let client = ApiClient::new(api_url, tls_skip_verify, auth);
-
-    let (mut session, mut save_mode, mut db, keys) = adamantine_core::timed_result!(
+    let mut overrides = args.cli_overrides();
+    if !args.character.is_empty() {
+        overrides.talkativeness =
+            cli::parse_talkativeness(args.talkativeness.as_deref().unwrap_or(""))
+                .context("parsing --talkativeness")?;
+    }
+    let (save_mode, mut db, keys) = adamantine_core::timed_result!(
         tracing::Level::INFO,
         "startup.phase",
-        phase = "resolve_session" ;
-        { resolve_session(&args, passkey) }
+        phase = "open_turn_database" ;
+        { open_turn_database(&args, passkey) }
     )?;
-
-    let flags = args.sampling_overrides();
-    // A run with neither a database nor a message renders nothing, so it must not go looking for
-    // stored presets, which can start a passkey program.
-    let renders = db.is_some() || args.message.is_some();
-    // A run without a session reads its presets, sampling included, from one look at the default
-    // directory, so that a passkey program is asked at most once.
     let (presets, sessionless_sampling) = match db.as_ref() {
         Some(db) => (PresetLibrary::load(db)?, None),
-        None if !renders => (PresetLibrary::builtin(), None),
         None => {
-            // With --data, resolving the session has already tried every key source.
+            // With --data, opening the database has already tried every key source.
             let default_directory = args.data.is_none().then_some(data_dir.as_path());
             let sessionless = sessionless::resolve(&OsCredentialStore, default_directory, &cfg);
             (sessionless.presets, Some(sessionless.sampling))
         }
     };
-    let template_flag = args.template.as_deref().filter(|_| renders);
-    if renders {
-        warn_unresolved_presets(&presets, &cfg, template_flag.is_some());
-    }
-    let instruct_preset = match template_flag {
-        Some(name) => presets.instruct_named(name)?,
-        None => presets.instruct(&cfg),
-    };
-    let instruct_preset = &instruct_preset.preset;
-    let reasoning_preset = &presets.reasoning(&cfg).preset;
-    let context_preset = &presets.context(&cfg).preset;
-
-    session.template = Some(instruct_preset.name.clone());
-
-    {
-        if let Some(ref persona_name) = args.persona {
-            session.persona = Some(character::slugify(persona_name));
-        } else if session.persona.is_none() && session.tree.head().is_none() {
-            session.persona = cfg.default_persona.clone();
-        }
-
-        if let Some(ref sp) = args.system_prompt {
-            session.system_prompt = Some(sp.clone());
-        } else if session.system_prompt.is_none()
-            && let Some(ref db) = db
-        {
-            session.system_prompt = db
-                .load_prompt(adamantine_core::system_prompt::BUILTIN_ASSISTANT)
-                .ok()
-                .map(|p| p.content);
-        }
-
-        if let Some(ref text) = args.note {
-            if text.trim().is_empty() {
-                session.author_note = None;
-            } else {
-                session.author_note = Some(adamantine_core::author_note::AuthorNote {
-                    text: text.clone(),
-                    depth: args
-                        .note_depth
-                        .unwrap_or(adamantine_core::author_note::DEFAULT_DEPTH),
-                    at_top: args.note_top,
-                });
-            }
-        }
-
-        if !args.character.is_empty() {
-            let talkativeness_overrides =
-                cli::parse_talkativeness(args.talkativeness.as_deref().unwrap_or(""))
-                    .context("parsing --talkativeness")?;
-
-            let mut card_names_by_slug = std::collections::HashMap::new();
-            let mut loaded_cards: Vec<(String, character::CharacterCard)> = Vec::new();
-            for slug in &args.character {
-                let card = adamantine_core::timed_result!(
-                    tracing::Level::INFO,
-                    "startup.phase",
-                    phase = "resolve_character",
-                    character = slug.as_str() ;
-                    { resolve_character(slug, db.as_ref()) }
-                )?;
-                card_names_by_slug.insert(slug.clone(), card.name.clone());
-                loaded_cards.push((slug.clone(), card));
-            }
-
-            if let Err(e) = cli::validate_group_chat_args(
-                &args.character,
-                &talkativeness_overrides,
-                &card_names_by_slug,
-            ) {
-                eprintln!("error: {e}");
-                std::process::exit(2);
-            }
-
-            if args.character.len() == 1 {
-                let (_, card) = &loaded_cards[0];
-                session.system_prompt =
-                    Some(character::build_system_prompt(card, Some(context_preset)));
-                session.character = Some(card.name.clone());
-                if session.tree.head().is_none() && !card.first_mes.is_empty() {
-                    session
-                        .tree
-                        .push(None, Message::new(Role::Assistant, card.first_mes.clone()));
-                }
-            } else if session.tree.head().is_none() {
-                for (slug, card) in &loaded_cards {
-                    if card.first_mes.is_empty() {
-                        continue;
-                    }
-                    let parent = session.tree.head();
-                    let mut msg = Message::new(Role::Assistant, card.first_mes.clone());
-                    msg.speaker = Some(slug.clone());
-                    session.tree.push(parent, msg);
-                }
-            }
-
-            let mut characters = Vec::new();
-            for (slug, _) in &loaded_cards {
-                let mut attachment =
-                    adamantine_core::group_chat::CharacterAttachment::new(slug.clone());
-                if let Some(t) = talkativeness_overrides.get(slug.as_str()) {
-                    attachment.talkativeness = *t;
-                }
-                characters.push(attachment);
-            }
-            session.characters = characters;
-            session.chat_mode = args.chat_mode.into();
-        }
-
-        if let Some(ref text) = args.scenario {
-            session.scenario = Some(text.clone());
-        }
-    }
-
-    if !args.character.is_empty() {
-        let new_id = session::generate_session_id();
-        save_mode.set_id(new_id);
-    }
-
-    if let Some(ref message) = args.message {
-        let sampling = match sessionless_sampling {
-            Some(sampling) => sampling.with_overrides(&flags),
-            None => {
-                let db = db
-                    .as_ref()
-                    .context("a run with a session keeps its database open")?;
-                let continued = args
-                    .continue_session
-                    .as_deref()
-                    .filter(|id| save_mode.id() == Some(*id));
-                sampling_presets::resolve(db, continued, &flags)?
-            }
-        };
-        let (text, stdin_attachment) = if message == "-" {
-            let mut buf = String::new();
-            io::stdin().read_to_string(&mut buf)?;
-            (buf, None)
-        } else if !io::stdin().is_terminal() {
-            let mut bytes = Vec::new();
-            io::stdin().read_to_end(&mut bytes)?;
-            let attachment = if bytes.is_empty() {
-                None
-            } else {
-                match adamantine_core::files::stdin_attachment(bytes, &cfg.files) {
-                    Ok(rf) => Some(rf),
-                    Err(err) => {
-                        eprintln!("{err}");
-                        std::process::exit(1);
-                    }
-                }
-            };
-            let text = if attachment.is_some() {
-                format!("{message} @stdin")
-            } else {
-                message.clone()
-            };
-            (text, attachment)
-        } else {
-            (message.clone(), None)
-        };
-
-        let cwd = std::env::current_dir().context("read current working directory")?;
-        let prepended = stdin_attachment.into_iter().collect::<Vec<_>>();
-        let resolved_files = match adamantine_core::files::resolve_with_prepended_resolved(
-            prepended, &text, &cwd, &cfg.files,
-        ) {
-            Ok(v) => v,
-            Err(err) => {
-                eprintln!("{err}");
-                std::process::exit(1);
-            }
-        };
-
-        if cfg.summarization.enabled && !resolved_files.is_empty() {
-            let (refresh_tx, _refresh_rx) = tokio::sync::mpsc::channel(8);
-            let token_counter =
-                adamantine_protocol::tokenizer::TokenCounter::new(client.clone(), refresh_tx).await;
-            for file in &resolved_files {
-                if let Err(err) = adamantine_protocol::summarize::check_file_fits(
-                    &token_counter,
-                    file,
-                    &cfg.files.summary_prompt,
-                    cfg.summarization.context_size,
-                )
-                .await
-                {
-                    eprintln!("{err}");
-                    std::process::exit(1);
-                }
-            }
-        }
-
-        let system_messages =
-            match adamantine_core::files::assemble_snapshot_messages(resolved_files, &cfg.files) {
-                Ok(v) => v,
-                Err(err) => {
-                    eprintln!("{err}");
-                    std::process::exit(1);
-                }
-            };
-
-        let mut parent = session.tree.head();
-        for sys_msg in system_messages {
-            let id = session.tree.push(parent, sys_msg);
-            parent = Some(id);
-        }
-        let user_node = session.tree.push(parent, Message::new(Role::User, text));
-
-        let prompt_text = adamantine_app::prompt::assemble_completion_prompt(
-            &session,
-            db.as_ref(),
-            instruct_preset,
-            Some(reasoning_preset),
-        )?;
-        let stop_tokens = instruct_preset.stop_tokens();
-        let stop_refs: Vec<&str> = stop_tokens.iter().map(String::as_str).collect();
-        let mut stdout = io::stdout().lock();
-        let response = client
-            .stream_completion(&prompt_text, &stop_refs, &sampling, &mut stdout)
-            .await?;
-        writeln!(stdout)?;
-
-        session
-            .tree
-            .push(Some(user_node), Message::new(Role::Assistant, response));
-
-        adamantine_storage::db::save_session_for_mode(&save_mode, &session, db.as_mut())?;
-
-        if let Some(id) = save_mode.id() {
-            eprintln!("Session: {id}");
-        }
-
-        if writes_data {
-            try_backup(&adamantine_config::data_dir(), keys.as_ref(), &cfg.backup);
-        }
-
-        return Ok(());
-    }
-
-    Ok(())
-}
-
-/// Names on stderr each preset choice of `config` that this run replaces with a default.
-/// `template_given` says that `-t` chose the instruct preset, so the config's choice is not used.
-fn warn_unresolved_presets(
-    presets: &PresetLibrary,
-    config: &adamantine_core::config::Config,
-    template_given: bool,
-) {
-    for choice in presets.unresolved_choices(config) {
-        if template_given && choice.setting == "instruct_preset" {
+    for choice in presets.unresolved_choices(&cfg) {
+        if args.template.is_some() && choice.setting == "instruct_preset" {
             continue;
         }
         eprintln!(
@@ -503,6 +243,59 @@ fn warn_unresolved_presets(
             choice.value, choice.setting, choice.used
         );
     }
+
+    let (text, attachments) = read_message(message, &cfg.files)?;
+    let working_dir = std::env::current_dir().context("read current working directory")?;
+    let request = OneShotRequest {
+        text,
+        attachments,
+        working_dir: &working_dir,
+        config: &cfg,
+        environment: &Environment::from_process(),
+        overrides,
+        presets: &presets,
+        sessionless_sampling,
+        continue_session: args.continue_session.as_deref(),
+        save_mode,
+    };
+    let mut stdout = io::stdout().lock();
+    let save_mode = match send_one_shot(request, db.as_mut(), &mut stdout).await {
+        Ok(mode) => mode,
+        Err(OneShotError::Group(error)) => {
+            eprintln!("error: {error}");
+            std::process::exit(2);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    writeln!(stdout)?;
+
+    if let Some(id) = save_mode.id() {
+        eprintln!("Session: {id}");
+    }
+    if writes_data {
+        try_backup(&data_dir, keys.as_ref(), &cfg.backup);
+    }
+    Ok(())
+}
+
+fn read_message(
+    message: &str,
+    files: &adamantine_core::config::FilesConfig,
+) -> Result<(String, Vec<adamantine_core::files::ResolvedFile>)> {
+    if message == "-" {
+        let mut text = String::new();
+        io::stdin().read_to_string(&mut text)?;
+        return Ok((text, Vec::new()));
+    }
+    if !io::stdin().is_terminal() {
+        let mut bytes = Vec::new();
+        io::stdin().read_to_end(&mut bytes)?;
+        if !bytes.is_empty() {
+            let attachment = adamantine_core::files::stdin_attachment(bytes, files)?;
+            return Ok((format!("{message} @stdin"), vec![attachment]));
+        }
+    }
+    Ok((message.to_owned(), Vec::new()))
 }
 
 fn redact_cli_args(args: impl IntoIterator<Item = String>) -> String {
@@ -623,97 +416,35 @@ fn infer_run_mode(args: &Args) -> &'static str {
     }
 }
 
-type ResolvedSession = (session::Session, SaveMode, Option<Database>, Option<KeySet>);
+type TurnDatabase = (SaveMode, Option<Database>, Option<KeySet>);
 
-fn resolve_session(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<ResolvedSession> {
-    if args.message.is_some() && args.data.is_none() {
-        return Ok((session::Session::default(), SaveMode::None, None, None));
+fn open_turn_database(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<TurnDatabase> {
+    if args.data.is_none() {
+        return Ok((SaveMode::None, None, None));
     }
-
     let data_dir = adamantine_config::data_dir();
-
-    if args.no_encrypt {
-        let db = open_database(&data_dir, None)?;
-        db.ensure_builtin_prompts()?;
-        let id = session::generate_session_id();
-        if let Some(ref uuid) = args.continue_session {
-            let session = db.load_session(uuid)?;
-            return Ok((
-                session,
-                SaveMode::Database { id: uuid.clone() },
-                Some(db),
-                None,
-            ));
-        }
-        return Ok((
-            session::Session::default(),
-            SaveMode::Database { id },
-            Some(db),
-            None,
-        ));
-    }
-
-    let keys = match passkey {
-        Some(passkey) => Some(validation::resolve_derived_key(
+    let keys = if args.no_encrypt {
+        None
+    } else if let Some(passkey) = passkey {
+        Some(validation::resolve_derived_key(
             &OsCredentialStore,
             &data_dir,
             Some(passkey),
-        )?),
-        None if args.data.is_some() => validation::automatic_keys(&OsCredentialStore, &data_dir)?,
-        None => None,
+        )?)
+    } else {
+        validation::automatic_keys(&OsCredentialStore, &data_dir)?
     };
-    if let Some(keys) = keys {
-        let db = open_database(&data_dir, Some(keys.db_key()))?;
+    if args.no_encrypt || keys.is_some() {
+        let db = open_database(&data_dir, keys.as_ref().map(KeySet::db_key))?;
         db.ensure_builtin_prompts()?;
-        let id = session::generate_session_id();
-        if let Some(ref uuid) = args.continue_session {
-            let session = db.load_session(uuid)?;
-            return Ok((
-                session,
-                SaveMode::Database { id: uuid.clone() },
-                Some(db),
-                Some(keys),
-            ));
-        }
-        return Ok((
-            session::Session::default(),
-            SaveMode::Database { id },
-            Some(db),
-            Some(keys),
-        ));
-    }
-
-    if let Some(id) = &args.continue_session {
-        anyhow::bail!(
-            "cannot continue session {id} without opening its database; supply a passkey or use --no-encrypt for a plaintext directory"
-        );
+        let id = args
+            .continue_session
+            .clone()
+            .unwrap_or_else(session::generate_session_id);
+        return Ok((SaveMode::Database { id }, Some(db), keys));
     }
     let id = session::generate_session_id();
-    Ok((
-        session::Session::default(),
-        SaveMode::PendingPasskey { id },
-        None,
-        None,
-    ))
-}
-
-fn resolve_character(char_arg: &str, db: Option<&Database>) -> Result<character::CharacterCard> {
-    let path = std::path::Path::new(char_arg);
-    if path.exists() {
-        return match db {
-            Some(db) => Ok(import_character(db, path)?.1),
-            None => Ok(character::import_card(path)?),
-        };
-    }
-
-    let slug = character::slugify(char_arg);
-    if let Some(db) = db
-        && let Ok(card) = db.load_character(&slug)
-    {
-        return Ok(card);
-    }
-
-    anyhow::bail!("Character not found: {char_arg}");
+    Ok((SaveMode::PendingPasskey { id }, None, None))
 }
 
 /// Resolves recovery keys without creating a missing salt for an existing database.
@@ -811,8 +542,8 @@ mod tests {
     fn check_ephemeral_default_directory(test_name: &str, with_plaintext_database: bool) {
         if std::env::var_os("ADAMANTINE_TEST_EPHEMERAL_CHILD").is_some() {
             let args = Args::parse_from(["admc", "-m", "hi"]);
-            let (_, save_mode, db, keys) =
-                resolve_session(&args, Some(Zeroizing::new("unused-test-passkey".into())))
+            let (save_mode, db, keys) =
+                open_turn_database(&args, Some(Zeroizing::new("unused-test-passkey".into())))
                     .expect("ephemeral session must not attempt salt handling");
             assert!(matches!(save_mode, SaveMode::None));
             assert!(db.is_none());

@@ -3,8 +3,10 @@
 //!
 //! [`send`] stores the user message, then streams the reply on the caller's tokio runtime and
 //! reports it as [`ChatEvent`]s. Each generation ends with exactly one terminal event
-//! ([`ChatEvent::Finished`], [`ChatEvent::Failed`], [`ChatEvent::Stopped`] or
-//! [`ChatEvent::StorageFailed`]) and then the channel closes.
+//! ([`ChatEvent::Finished`], [`ChatEvent::Failed`], [`ChatEvent::EmptyReply`],
+//! [`ChatEvent::Stopped`] or [`ChatEvent::StorageFailed`]) and then the channel closes.
+
+pub mod one_shot;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -128,6 +130,8 @@ pub enum ChatEvent {
     ReasoningToken(String),
     /// The reply is complete and stored as this node.
     Finished { node_id: NodeId },
+    /// The request completed without reply text. No reply node exists.
+    EmptyReply,
     /// The request did not complete. The user message stays stored; no reply node exists.
     /// `status` is the HTTP status when the server answered, and `body_excerpt` its body, or
     /// the connection error text when it did not.
@@ -151,6 +155,10 @@ pub enum ChatError {
     SessionNotFound { id: String },
     #[error("nothing to retry: the session's last message is not from the user")]
     NothingToRetry,
+    #[error("There is no assistant reply to continue.")]
+    NothingToContinue,
+    #[error("/continue is not available yet for group chats")]
+    GroupContinuation,
     #[error("message {id} does not exist in the session")]
     NodeNotFound { id: NodeId },
     #[error("message {node_id} is not a reply to a user message, so it cannot be regenerated")]
@@ -188,11 +196,11 @@ impl StopHandle {
 }
 
 /// A started generation. It is stopped through the [`StopHandle`] its caller passed to [`send`] or
-/// [`retry`].
+/// [`retry`] or [`continue_reply`].
 pub struct Generation {
     pub events: mpsc::Receiver<ChatEvent>,
-    /// The stored node of the message that was sent.
-    pub user_node: NodeId,
+    /// The last stored message in the prompt that was sent.
+    pub prompt_head: NodeId,
 }
 
 /// Stores `user_text` as the next message of the session's visible branch and starts streaming
@@ -222,7 +230,14 @@ pub fn send(
         head,
         Message::new(Role::User, user_text.to_owned()),
     )?;
-    start_generation(ctx, db, session, session_id, user_node, stop)
+    start_generation(
+        ctx,
+        db,
+        session,
+        session_id,
+        ReplyTarget::Answer(user_node),
+        stop,
+    )
 }
 
 /// Generates a reply to the user message that ends the session's visible branch, without adding
@@ -247,7 +262,42 @@ pub fn retry(
                 .is_some_and(|node| node.message.role == Role::User)
         })
         .ok_or(ChatError::NothingToRetry)?;
-    start_generation(ctx, db, session, session_id, user_node, stop)
+    start_generation(
+        ctx,
+        db,
+        session,
+        session_id,
+        ReplyTarget::Answer(user_node),
+        stop,
+    )
+}
+
+/// Extends the head assistant reply and stores the combined text as a sibling. The original
+/// stays stored even if the generation is stopped or fails.
+///
+/// Errors for an unknown or unreadable session, a group chat, or a head that is not an assistant
+/// reply. The returned generation shares the storage and stop rules of [`retry`].
+pub fn continue_reply(
+    ctx: &ChatContext,
+    session_id: &str,
+    stop: StopHandle,
+) -> Result<Generation, ChatError> {
+    let (db, session) = open_session(ctx, session_id)?;
+    if session.is_group() {
+        return Err(ChatError::GroupContinuation);
+    }
+    let reply = session
+        .tree
+        .head()
+        .and_then(|head| session.tree.node(head))
+        .filter(|node| node.message.role == Role::Assistant)
+        .ok_or(ChatError::NothingToContinue)?;
+    let target = ReplyTarget::Continue {
+        head: reply.id,
+        parent: reply.parent,
+        original: reply.message.clone(),
+    };
+    start_generation(ctx, db, session, session_id, target, stop)
 }
 
 /// Whether the counter's tokenizer has answered every count asked of it so far.
@@ -338,7 +388,7 @@ pub fn next_prompt(
 fn turn_prompt(ctx: &ChatContext, db: &Database, session: &Session) -> Result<TurnPrompt, DbError> {
     TurnPrompt::load(
         session,
-        db,
+        Some(db),
         &ContextManager::new(ctx.context_limit),
         &ctx.worldbooks,
         &ctx.regex,
@@ -365,15 +415,32 @@ pub(crate) fn load_existing(db: &Database, session_id: &str) -> Result<Session, 
     Ok(db.load_session(session_id)?)
 }
 
+pub(crate) enum ReplyTarget {
+    Answer(NodeId),
+    Continue {
+        head: NodeId,
+        parent: Option<NodeId>,
+        original: Message,
+    },
+}
+
 pub(crate) fn start_generation(
     ctx: &ChatContext,
     db: Database,
     session: Session,
     session_id: &str,
-    user_node: NodeId,
+    target: ReplyTarget,
     stop: StopHandle,
 ) -> Result<Generation, ChatError> {
     let prompt = turn_prompt(ctx, &db, &session)?;
+    let (prompt_head, parent, original, prompt, reasoning) = match target {
+        ReplyTarget::Answer(head) => (head, Some(head), None, prompt, ctx.reasoning_preset.clone()),
+        ReplyTarget::Continue {
+            head,
+            parent,
+            original,
+        } => (head, parent, Some(original), prompt.continuing(), None),
+    };
 
     let sampling = sampling_presets::resolve(&db, Some(session_id), &ctx.sampling_overrides)?;
     let (events_tx, events) = mpsc::channel(EVENT_BUFFER);
@@ -382,7 +449,8 @@ pub(crate) fn start_generation(
             db,
             session,
             session_id: session_id.to_owned(),
-            user_node,
+            parent,
+            original,
         },
         prompt,
         token_counter: ctx.token_counter.clone(),
@@ -390,12 +458,15 @@ pub(crate) fn start_generation(
         client: ctx.client.clone(),
         instruct_preset: ctx.instruct_preset.clone(),
         sampling,
-        reply: ReplyStream::new(ctx.reasoning_preset.clone()),
+        reply: ReplyStream::new(reasoning),
         events: events_tx,
         stop,
     };
     tokio::spawn(task.run());
-    Ok(Generation { events, user_node })
+    Ok(Generation {
+        events,
+        prompt_head,
+    })
 }
 
 /// Pushes `message` under `parent` and stores the node, the branch choice at its parent, and the
@@ -429,7 +500,8 @@ struct ReplyStorage {
     db: Database,
     session: Session,
     session_id: String,
-    user_node: NodeId,
+    parent: Option<NodeId>,
+    original: Option<Message>,
 }
 
 impl ReplyStorage {
@@ -438,12 +510,22 @@ impl ReplyStorage {
         content: String,
         thought_seconds: Option<u32>,
     ) -> Result<NodeId, DbError> {
+        let message = match self.original {
+            Some(mut original) => {
+                original.content.push_str(&content);
+                Message {
+                    timestamp: adamantine_core::session::now_iso8601(),
+                    ..original
+                }
+            }
+            None => Message::new(Role::Assistant, content).with_thought_seconds(thought_seconds),
+        };
         append_message(
             &mut self.db,
             &self.session_id,
             &mut self.session,
-            Some(self.user_node),
-            Message::new(Role::Assistant, content).with_thought_seconds(thought_seconds),
+            self.parent,
+            message,
         )
     }
 }
@@ -465,6 +547,7 @@ impl GenerationTask {
     async fn run(mut self) {
         let outcome = self.stream().await;
         let terminal = match outcome {
+            Outcome::Completed if self.reply.raw().trim().is_empty() => ChatEvent::EmptyReply,
             Outcome::Completed => match store_reply(self.storage, &self.reply).await {
                 Ok(node_id) => ChatEvent::Finished { node_id },
                 Err(error) => storage_failed(&error),
@@ -883,7 +966,7 @@ pub(crate) mod tests {
         assert_eq!(session.tree.head(), Some(node_id));
         assert_eq!(
             session.tree.node(node_id).and_then(|n| n.parent),
-            Some(generation.user_node)
+            Some(generation.prompt_head)
         );
         assert_eq!(next_event(&mut generation).await, None);
     }
@@ -1284,7 +1367,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             session.tree.node(node_id).and_then(|n| n.parent),
-            Some(generation.user_node)
+            Some(generation.prompt_head)
         );
         assert_eq!(session.tree.head(), Some(node_id));
         assert_eq!(next_event(&mut generation).await, None);
@@ -1365,7 +1448,7 @@ pub(crate) mod tests {
         );
         let session = stored(&store);
         assert_eq!(contents(&session), [(Role::User, "Hello".to_owned())]);
-        assert_eq!(session.tree.head(), Some(generation.user_node));
+        assert_eq!(session.tree.head(), Some(generation.prompt_head));
     }
 
     #[tokio::test]
@@ -1407,7 +1490,7 @@ pub(crate) mod tests {
             matches!(events.last(), Some(ChatEvent::Finished { .. })),
             "{events:?}"
         );
-        assert_eq!(retried.user_node, failed.user_node);
+        assert_eq!(retried.prompt_head, failed.prompt_head);
         let session = stored(&store);
         assert_eq!(
             contents(&session),
@@ -1417,6 +1500,90 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(session.tree.head(), Some(1));
+    }
+
+    #[tokio::test]
+    async fn an_empty_completion_leaves_the_user_message_available_to_retry() {
+        let store = store();
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&[]))).await;
+        let ctx = context(&store, &api_url(&server));
+
+        let mut generation = send(&ctx, &store.session_id, "Hello", StopHandle::default()).unwrap();
+
+        assert_eq!(all_events(&mut generation).await, [ChatEvent::EmptyReply]);
+        let session = stored(&store);
+        assert_eq!(session.tree.head(), Some(generation.prompt_head));
+        assert_eq!(contents(&session), [(Role::User, "Hello".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn an_empty_continuation_leaves_the_original_reply_at_the_head() {
+        let mut store = store();
+        seed(
+            &mut store,
+            vec![Message::new(Role::Assistant, "Welcome.".to_owned())],
+        );
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&[]))).await;
+        let ctx = context(&store, &api_url(&server));
+
+        let mut generation =
+            continue_reply(&ctx, &store.session_id, StopHandle::default()).unwrap();
+
+        assert_eq!(all_events(&mut generation).await, [ChatEvent::EmptyReply]);
+        let session = stored(&store);
+        assert_eq!(session.tree.head(), Some(generation.prompt_head));
+        assert_eq!(
+            contents(&session),
+            [(Role::Assistant, "Welcome.".to_owned())]
+        );
+    }
+
+    #[tokio::test]
+    async fn continuing_a_reply_sends_an_open_assistant_turn_and_stores_a_sibling() {
+        let mut store = store();
+        seed(
+            &mut store,
+            vec![
+                Message::new(Role::User, "Tell a story".to_owned()),
+                Message::new(Role::Assistant, "Once upon".to_owned()),
+            ],
+        );
+        let before = stored(&store);
+        let original = before.tree.node(before.tree.head().unwrap()).unwrap();
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&[" a time"])))
+                .await;
+        let mut ctx = context(&store, &api_url(&server));
+        ctx.instruct_preset.output_suffix = "</reply>".to_owned();
+        ctx.reasoning_preset = Some(deepseek());
+
+        let mut generation =
+            continue_reply(&ctx, &store.session_id, StopHandle::default()).unwrap();
+        let events = all_events(&mut generation).await;
+
+        let [ChatEvent::Token(fragment), ChatEvent::Finished { node_id }] = events.as_slice()
+        else {
+            panic!("unexpected continuation events: {events:?}");
+        };
+        assert_eq!(fragment, " a time");
+        let after = stored(&store);
+        assert_eq!(
+            serde_json::to_value(&after.tree.node(original.id).unwrap().message).unwrap(),
+            serde_json::to_value(&original.message).unwrap()
+        );
+        let extended = after.tree.node(*node_id).unwrap();
+        assert_eq!(extended.parent, original.parent);
+        assert_eq!(extended.message.content, "Once upon a time");
+        assert_eq!(after.tree.siblings_of(*node_id), [original.id, *node_id]);
+        assert_eq!(after.tree.head(), Some(*node_id));
+
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let prompt = body["prompt"].as_str().unwrap();
+        assert!(prompt.ends_with("Once upon"), "{prompt}");
+        assert!(!prompt.ends_with("</reply>"), "{prompt}");
     }
 
     #[tokio::test]
@@ -1569,7 +1736,7 @@ pub(crate) mod tests {
             [(Role::User, "Hello".to_owned())],
             "no node is left behind by the failed write"
         );
-        assert_eq!(session.tree.head(), Some(generation.user_node));
+        assert_eq!(session.tree.head(), Some(generation.prompt_head));
         store
             .reader
             .execute_batch("DROP TRIGGER fail_head_updates;")
@@ -1788,7 +1955,7 @@ pub(crate) mod tests {
         ctx.context_limit = 300;
         let whole = TurnPrompt::load(
             &stored(&store),
-            &store.reader,
+            Some(&store.reader),
             &ContextManager::new(ctx.context_limit),
             &ctx.worldbooks,
             &ctx.regex,

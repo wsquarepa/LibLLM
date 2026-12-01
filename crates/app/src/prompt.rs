@@ -162,7 +162,11 @@ pub(crate) fn persona_name(session: &Session, db: Option<&Database>) -> Result<S
 /// character and persona. A session with no character is returned as stored. Used for the
 /// prompt; what the chat shows is built by [`crate::display::shown_branch`]. Errors as
 /// [`RoleNames::of`] does.
-pub fn rendered_branch(session: &Session, db: Option<&Database>) -> Result<Vec<Message>, DbError> {
+#[cfg(test)]
+pub(crate) fn rendered_branch(
+    session: &Session,
+    db: Option<&Database>,
+) -> Result<Vec<Message>, DbError> {
     let branch = session.tree.branch_path().into_iter().cloned();
     let Some(names) = RoleNames::of(session, db)? else {
         return Ok(branch.collect());
@@ -173,37 +177,6 @@ pub fn rendered_branch(session: &Session, db: Option<&Database>) -> Result<Vec<M
             ..message
         })
         .collect())
-}
-
-/// Renders the session's visible branch into the text sent to the completions endpoint.
-///
-/// Uses the effective system prompt of [`build_effective_system_prompt`], rewrites file
-/// references in user messages with `rewrite_user_message`, and ends with the reasoning preset's
-/// prefix when one is active so the model continues inside its thinking block. Errors when a
-/// card, persona or builtin prompt the prompt names exists but cannot be read.
-pub fn assemble_completion_prompt(
-    session: &Session,
-    db: Option<&Database>,
-    instruct_preset: &InstructPreset,
-    reasoning_preset: Option<&ReasoningPreset>,
-) -> Result<String, DbError> {
-    let effective_prompt = build_effective_system_prompt(session, db)?;
-    let branch: Vec<Message> = rendered_branch(session, db)?
-        .into_iter()
-        .map(|message| match message.role {
-            Role::User => Message {
-                content: rewrite_user_message(&message.content),
-                ..message
-            },
-            _ => message,
-        })
-        .collect();
-    let branch_refs: Vec<&Message> = branch.iter().collect();
-    let rendered = instruct_preset.render(&branch_refs, effective_prompt.as_deref());
-    Ok(match reasoning_preset {
-        Some(preset) => preset.apply_prefix(&rendered),
-        None => rendered,
-    })
 }
 
 /// The world books `configured` for every session followed by the session's own, each once.
@@ -290,6 +263,11 @@ pub fn inject_loaded_worldbook_entries(
     result
 }
 
+enum PromptEnd {
+    NewReply,
+    ContinueReply,
+}
+
 /// What the prompt of one chat turn is built from, read from the database once so it can be
 /// rendered again with fewer messages while it is fitted to the context.
 ///
@@ -312,6 +290,7 @@ pub struct TurnPrompt {
     rules: Vec<CompiledRule>,
     instruct_preset: InstructPreset,
     reasoning_preset: Option<ReasoningPreset>,
+    end: PromptEnd,
 }
 
 impl TurnPrompt {
@@ -321,7 +300,7 @@ impl TurnPrompt {
     /// cannot be read.
     pub fn load(
         session: &Session,
-        db: &Database,
+        db: Option<&Database>,
         context: &ContextManager,
         configured_worldbooks: &[String],
         regex: &[RegexRule],
@@ -329,7 +308,7 @@ impl TurnPrompt {
         reasoning_preset: Option<&ReasoningPreset>,
     ) -> Result<Self, DbError> {
         let branch = session.tree.branch_path();
-        let names = RoleNames::of(session, Some(db))?;
+        let names = RoleNames::of(session, db)?;
         let lore_character = match &names {
             Some(names) => Some(names.character.clone()),
             None => session.characters.first().map(|c| c.slug.clone()),
@@ -341,17 +320,23 @@ impl TurnPrompt {
                 .into_iter()
                 .cloned()
                 .collect(),
-            system_prompt: build_effective_system_prompt(session, Some(db))?,
+            system_prompt: build_effective_system_prompt(session, db)?,
             lore_character,
-            user_name: persona_name(session, Some(db))?,
+            user_name: persona_name(session, db)?,
             names,
-            worldbooks: load_runtime_worldbooks(&enabled, Some(db))?,
-            card_note: load_active_card_author_note(session, Some(db))?,
+            worldbooks: load_runtime_worldbooks(&enabled, db)?,
+            card_note: load_active_card_author_note(session, db)?,
             session_note: session.author_note.clone(),
             rules: compile_rules(regex),
             instruct_preset: instruct_preset.clone(),
             reasoning_preset: reasoning_preset.cloned(),
+            end: PromptEnd::NewReply,
         })
+    }
+
+    pub(crate) fn continuing(mut self) -> Self {
+        self.end = PromptEnd::ContinueReply;
+        self
     }
 
     /// The prompt with as few of the oldest messages left out as makes it fit in `token_limit`
@@ -421,13 +406,24 @@ impl TurnPrompt {
             .map(|message| self.outgoing(message))
             .collect();
         let outgoing_refs: Vec<&Message> = outgoing.iter().collect();
-        let rendered = self
-            .instruct_preset
-            .render(&outgoing_refs, self.system_prompt.as_deref());
-        match &self.reasoning_preset {
-            Some(preset) => preset.apply_prefix(&rendered),
-            None => rendered,
+        match self.end {
+            PromptEnd::NewReply => {
+                let rendered = self
+                    .instruct_preset
+                    .render(&outgoing_refs, self.system_prompt.as_deref());
+                match &self.reasoning_preset {
+                    Some(preset) => preset.apply_prefix(&rendered),
+                    None => rendered,
+                }
+            }
+            PromptEnd::ContinueReply => self
+                .instruct_preset
+                .render_continuation(&outgoing_refs, self.system_prompt.as_deref()),
         }
+    }
+
+    pub(crate) fn received_reply<'a>(&self, reply: &'a str) -> std::borrow::Cow<'a, str> {
+        regex_rules::apply(&self.rules, Scope::PromptRecv, Role::Assistant, reply)
     }
 
     /// `message` as it is sent: rewritten by the prompt-send rules and, for a user message, with
@@ -524,7 +520,6 @@ mod tests {
     use super::*;
     use adamantine_core::character::CharacterCard;
     use adamantine_core::config::Config;
-    use adamantine_core::preset::{InstructPreset, ReasoningPreset};
     use adamantine_storage::DbError;
 
     fn session_with_user_message(content: &str) -> Session {
@@ -541,8 +536,17 @@ mod tests {
         session.system_prompt = Some("Be brief.".to_owned());
         let instruct = InstructPreset::default();
 
-        let prompt =
-            assemble_completion_prompt(&session, None, &instruct, None).expect("prompt renders");
+        let prompt = TurnPrompt::load(
+            &session,
+            None,
+            &ContextManager::new(4096),
+            &[],
+            &[],
+            &instruct,
+            None,
+        )
+        .expect("prompt loads")
+        .render(0);
 
         let branch: Vec<&Message> = session.tree.branch_path();
         assert_eq!(prompt, instruct.render(&branch, Some("Be brief.")));
@@ -559,13 +563,17 @@ mod tests {
             separator: String::new(),
         };
 
-        let prompt = assemble_completion_prompt(
+        let prompt = TurnPrompt::load(
             &session,
             None,
+            &ContextManager::new(4096),
+            &[],
+            &[],
             &InstructPreset::default(),
             Some(&reasoning),
         )
-        .expect("prompt renders");
+        .expect("prompt loads")
+        .render(0);
 
         assert!(prompt.ends_with("<think>\n"));
     }

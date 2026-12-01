@@ -240,7 +240,7 @@ pub fn create_session(db: &mut Database) -> Result<String, SessionStoreError> {
 }
 
 /// Stores a session and returns its id. With a character it starts from the card's greeting
-/// (stored as written; see [`crate::prompt::rendered_branch`]), takes the card's system prompt through
+/// (stored as written; see [`crate::prompt::RoleNames`]), takes the card's system prompt through
 /// `template`, and is listed under the card's name. `character` and `persona` are slugs.
 ///
 /// Errors with [`SessionStoreError::CharacterNotFound`] or [`SessionStoreError::PersonaNotFound`]

@@ -53,8 +53,8 @@ In messages, use Up/Down to focus a message, then Tab to reach its thought toggl
 previous/next branch, Retry, Copy, Edit, Fork and Raw controls. Disabled actions are skipped, and
 Enter and Space activate the focused control. The controls under a message are visible while the
 pointer is over it or the keyboard focus is in it. Right-click, Shift+F10 or the Menu key opens a
-menu with the same actions. A reply that is still streaming offers Copy, which takes what has arrived. The
-message keys type as usual in the message editor and the raw text field.
+menu with the same actions. A reply that is still streaming offers Copy, which takes what has
+arrived. The message keys type as usual in the message editor and the raw text field.
 
 Fork creates a new session from the conversation up to and including that message, and opens it.
 The new session keeps the original's character, persona, presets and other chat settings, and is

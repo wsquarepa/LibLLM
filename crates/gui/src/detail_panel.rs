@@ -11,7 +11,7 @@ use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
 use crate::markdown::read_only_markdown;
-use crate::portrait::rounded_portrait;
+use crate::portrait::{MonogramText, rounded_portrait};
 use crate::theme;
 use crate::theme::type_scale::{HEADING_SIZE, SECTION_LABEL_SIZE, SUPPORTING_SIZE};
 
@@ -107,6 +107,7 @@ pub(crate) fn identity(
             picture,
             shape.picture_width,
             shape.picture_radius,
+            MonogramText::scaled(shape.picture_width),
         ))
         .child(
             v_flex()
@@ -164,6 +165,7 @@ pub(crate) fn first_message(
             picture,
             SMALL_PICTURE_WIDTH,
             SMALL_PICTURE_RADIUS,
+            MonogramText::scaled(SMALL_PICTURE_WIDTH),
         ))
         .child(
             div()

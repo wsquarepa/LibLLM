@@ -6,10 +6,14 @@ use std::sync::{Arc, Weak};
 use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::text::error_chain;
 use gpui::{
-    Div, Image, ImageFormat, ObjectFit, ParentElement, Pixels, Rgba, Styled, StyledImage, div, img,
-    rgb,
+    Div, FontWeight, Image, ImageFormat, ObjectFit, ParentElement, Pixels, Rgba, Styled,
+    StyledImage, div, img, rgb,
 };
-use gpui_component::StyledExt as _;
+
+/// A portrait's height over its width: every portrait is 2:3.
+pub(crate) const PORTRAIT_ASPECT: f32 = 1.5;
+/// The initials' size over the portrait's width, for portraits drawn larger than the type scale.
+const MONOGRAM_SCALE: f32 = 0.45;
 
 const MONOGRAM_COLORS: [u32; 8] = [
     0x5a345e, 0x214d4a, 0x794228, 0x32466d, 0x67354c, 0x4d5130, 0x4d3f70, 0x2d4b65,
@@ -54,25 +58,50 @@ impl PortraitCache {
     }
 }
 
+/// The type of the initials a pictureless portrait shows.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MonogramText {
+    pub(crate) size: Pixels,
+    pub(crate) weight: FontWeight,
+}
+
+impl MonogramText {
+    /// Initials in proportion to a portrait `width` wide.
+    pub(crate) fn scaled(width: Pixels) -> Self {
+        Self {
+            size: width * MONOGRAM_SCALE,
+            weight: FontWeight::MEDIUM,
+        }
+    }
+}
+
 /// Draws a 2:3 portrait at the requested width. Pictures use a centered cover crop, and missing
 /// pictures use initials and a background color derived from the display name.
 ///
 /// Construct the image once from the stored PNG bytes with [`Image::from_bytes`] and reuse its
 /// shared handle across renders so GPUI can reuse the decoded asset.
 pub fn portrait(name: &str, picture: Option<Arc<Image>>, width: Pixels) -> Div {
-    rounded_portrait(name, picture, width, Pixels::ZERO)
+    rounded_portrait(
+        name,
+        picture,
+        width,
+        Pixels::ZERO,
+        MonogramText::scaled(width),
+    )
 }
 
-/// Draws the 2:3 portrait and clips the picture itself to the requested corner radius.
+/// Draws the 2:3 portrait and clips the picture itself to the requested corner radius. Without a
+/// picture it shows the name's initials in `monogram`'s type.
 pub(crate) fn rounded_portrait(
     name: &str,
     picture: Option<Arc<Image>>,
     width: Pixels,
     radius: Pixels,
+    monogram: MonogramText,
 ) -> Div {
     let tile = div()
         .w(width)
-        .h(width * 1.5)
+        .h(width * PORTRAIT_ASPECT)
         .rounded(radius)
         .flex_shrink_0()
         .overflow_hidden();
@@ -89,13 +118,13 @@ pub(crate) fn rounded_portrait(
             .justify_center()
             .bg(monogram_color(name))
             .text_color(rgb(0xffffff))
-            .text_size(width * 0.45)
-            .font_medium()
-            .child(monogram(name)),
+            .text_size(monogram.size)
+            .font_weight(monogram.weight)
+            .child(initials(name)),
     }
 }
 
-fn monogram(name: &str) -> String {
+fn initials(name: &str) -> String {
     let initials: String = name
         .split_whitespace()
         .filter_map(|word| word.chars().find(|ch| ch.is_alphanumeric()))

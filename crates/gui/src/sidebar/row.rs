@@ -3,10 +3,10 @@
 
 use adamantine_app::sessions_store::SessionSummary;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    KeyContext, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _,
-    px,
+    AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, KeyContext, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::Input;
 use gpui_component::menu::PopupMenuItem;
@@ -20,7 +20,7 @@ use crate::keyboard::{
     ActivateItem, DeleteSession, OpenContextMenu, ROW_MENU_CONTEXT, RenameSession,
     SESSION_ROW_CONTEXT,
 };
-use crate::portrait::rounded_portrait;
+use crate::portrait::{MonogramText, rounded_portrait};
 use crate::theme;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
@@ -75,9 +75,11 @@ impl Sidebar {
             self.pictures.get(&summary.id).cloned(),
             PORTRAIT_WIDTH,
             cx.theme().radius,
+            MonogramText {
+                size: SECONDARY_SIZE,
+                weight: FontWeight::SEMIBOLD,
+            },
         )
-        .text_size(SECONDARY_SIZE)
-        .font_semibold()
         .debug_selector(|| portrait_selector(&summary.id))
     }
 

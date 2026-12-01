@@ -38,12 +38,8 @@ pub(crate) fn expand_button(
 ) -> impl IntoElement {
     named(
         EXPAND_SIDEBAR_SELECTOR,
-        Button::new("expand-sidebar")
-            .icon(IconName::PanelLeftOpen)
+        icon_button("expand-sidebar", IconName::PanelLeftOpen, "Expand sidebar")
             .ghost()
-            .small()
-            .accessibility_label("Expand sidebar")
-            .tooltip("Expand sidebar")
             .track_focus(focus)
             .on_click(on_click),
     )
@@ -63,6 +59,8 @@ impl Sidebar {
             .primary()
             .track_focus(&self.new_chat_focus)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewChat)));
+        // `Input::h` sizes only a multi-line editor's text area; the field's own box takes
+        // `Styled::h`.
         let search = Styled::h(
             Input::new(&self.search)
                 .py_0()

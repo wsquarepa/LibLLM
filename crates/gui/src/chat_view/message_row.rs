@@ -22,7 +22,7 @@ use super::{
     timestamp_selector,
 };
 use crate::markdown::{literal_markdown, read_only_markdown};
-use crate::portrait::rounded_portrait;
+use crate::portrait::{MonogramText, rounded_portrait};
 use crate::theme;
 use crate::theme::type_scale::{MESSAGE_BODY_SIZE, SECONDARY_SIZE, THOUGHT_SIZE};
 
@@ -89,6 +89,7 @@ fn portrait_tile(index: usize, header: &MessageHeader, cx: &App) -> Div {
             header.picture.clone(),
             PORTRAIT_WIDTH,
             cx.theme().radius_lg,
+            MonogramText::scaled(PORTRAIT_WIDTH),
         ))
 }
 

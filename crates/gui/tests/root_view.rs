@@ -1594,12 +1594,17 @@ async fn the_collapse_button_hides_the_sidebar_and_another_brings_it_back(cx: &m
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     assert_eq!(rendered(&mut visual, EXPAND_SIDEBAR_SELECTOR), None);
+    let collapse = bounds_of(&mut visual, COLLAPSE_SIDEBAR_SELECTOR);
 
     click(&mut visual, COLLAPSE_SIDEBAR_SELECTOR);
 
     assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
     assert!(saved_config().window.sidebar_collapsed);
     let expand = bounds_of(&mut visual, EXPAND_SIDEBAR_SELECTOR);
+    assert_eq!(
+        expand.size, collapse.size,
+        "both buttons are the same icon button"
+    );
     assert!(expand.right() <= bounds_of(&mut visual, CHAT_SELECTOR).left());
 
     activate_focused(&mut visual);

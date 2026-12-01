@@ -11,7 +11,7 @@ use time::format_description::well_known::Rfc3339;
 use zeroize::Zeroizing;
 
 use crate::cli::Args;
-use crate::validation;
+use crate::validation::{self, KeyUse};
 
 const HIGHLIGHT_OPEN: char = '\u{1}';
 const HIGHLIGHT_CLOSE: char = '\u{2}';
@@ -56,19 +56,21 @@ fn open_db(
     let db_path = data_dir.join("data.db");
     Database::require_existing(&db_path)?;
 
-    let key = if args.no_encrypt {
-        None
+    let db = if args.no_encrypt {
+        Database::open_for_reading(&db_path, None)?
     } else {
-        let key = validation::resolve_derived_key(
+        let resolved = validation::resolve_derived_key(
             &OsCredentialStore,
             &data_dir,
             passkey,
             askpass_program,
+            KeyUse::ReadDatabase,
         )?;
-        Some(key)
+        match resolved.database {
+            Some(database) => database,
+            None => Database::open_for_reading(&db_path, Some(resolved.keys.db_key()))?,
+        }
     };
-
-    let db = Database::open_for_reading(&db_path, key.as_ref().map(|keys| keys.db_key()))?;
     db.execute_batch("PRAGMA query_only = ON;")
         .context("failed to engage query_only mode")?;
     Ok(db)

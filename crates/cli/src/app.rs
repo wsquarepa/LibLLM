@@ -20,7 +20,7 @@ use crate::legacy_migration;
 use crate::recover;
 use crate::sessionless;
 use crate::update;
-use crate::validation;
+use crate::validation::{self, KeyUse, ResolvedKeys};
 
 use std::io::{self, IsTerminal, Read, Write};
 #[cfg(all(windows, debug_assertions))]
@@ -470,20 +470,29 @@ fn open_turn_database(
         return Ok((SaveMode::None, None, None));
     }
     let data_dir = adamantine_config::data_dir();
-    let keys = if args.no_encrypt {
+    let resolved = if args.no_encrypt {
         None
     } else if let Some(passkey) = passkey {
-        Some(validation::resolve_derived_key(
+        Some(ResolvedKeys {
+            keys: validation::derive_keys(&data_dir, passkey)?,
+            database: None,
+        })
+    } else {
+        validation::automatic_keys(
             &OsCredentialStore,
             &data_dir,
-            Some(passkey),
             askpass_program,
-        )?)
-    } else {
-        validation::automatic_keys(&OsCredentialStore, &data_dir, askpass_program)?
+            KeyUse::WriteDatabase,
+        )?
     };
-    if args.no_encrypt || keys.is_some() {
-        let db = open_database(&data_dir, keys.as_ref().map(KeySet::db_key))?;
+    if args.no_encrypt || resolved.is_some() {
+        let (keys, opened_database) = resolved.map_or((None, None), |resolved| {
+            (Some(resolved.keys), resolved.database)
+        });
+        let db = match opened_database {
+            Some(database) => database,
+            None => open_database(&data_dir, keys.as_ref().map(KeySet::db_key))?,
+        };
         db.ensure_builtin_prompts()?;
         let id = args
             .continue_session
@@ -507,12 +516,7 @@ fn resolve_recover_keys(
         return Ok(None);
     }
     if let Some(passkey) = passkey {
-        return Ok(Some(validation::resolve_derived_key(
-            &OsCredentialStore,
-            data_dir,
-            Some(passkey),
-            askpass_program,
-        )?));
+        return Ok(Some(validation::derive_keys(data_dir, passkey)?));
     }
     if !data_dir.join(".salt").exists() {
         if data_dir.join("data.db").exists() {
@@ -524,8 +528,13 @@ fn resolve_recover_keys(
         }
         return Ok(None);
     }
-    if let Some(keys) = validation::automatic_keys(&OsCredentialStore, data_dir, askpass_program)? {
-        return Ok(Some(keys));
+    if let Some(keys) = validation::automatic_keys(
+        &OsCredentialStore,
+        data_dir,
+        askpass_program,
+        KeyUse::KeysOnly,
+    )? {
+        return Ok(Some(keys.keys));
     }
     if !crate::interactive::is_interactive() {
         anyhow::bail!(
@@ -537,12 +546,7 @@ fn resolve_recover_keys(
     if entered.is_empty() {
         anyhow::bail!("no passkey provided");
     }
-    Ok(Some(validation::resolve_derived_key(
-        &OsCredentialStore,
-        data_dir,
-        Some(entered),
-        askpass_program,
-    )?))
+    Ok(Some(validation::derive_keys(data_dir, entered)?))
 }
 
 fn resolve_edit_db(
@@ -556,9 +560,17 @@ fn resolve_edit_db(
         return Ok(open_database(&data_dir, None)?);
     }
 
-    let keys =
-        validation::resolve_derived_key(&OsCredentialStore, &data_dir, passkey, askpass_program)?;
-    Ok(open_database(&data_dir, Some(keys.db_key()))?)
+    let resolved = validation::resolve_derived_key(
+        &OsCredentialStore,
+        &data_dir,
+        passkey,
+        askpass_program,
+        KeyUse::WriteDatabase,
+    )?;
+    match resolved.database {
+        Some(database) => Ok(database),
+        None => Ok(open_database(&data_dir, Some(resolved.keys.db_key()))?),
+    }
 }
 
 fn try_backup(

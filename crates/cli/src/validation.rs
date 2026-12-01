@@ -13,9 +13,28 @@ use adamantine_app::remembered_device::{self, CredentialStore};
 use adamantine_app::unlock::{KeySet, derive_key_set};
 use adamantine_core::crypto;
 use anyhow::{Context, Result};
+use clap::{CommandFactory, error::ErrorKind, parser::ValueSource};
 use zeroize::Zeroizing;
 
+use crate::cli::Args;
 use crate::data_dir::warn_rejected_presets;
+
+pub(crate) fn validate_passkey_argument(
+    args: &mut Args,
+    source: Option<ValueSource>,
+) -> Result<Option<Zeroizing<String>>, clap::Error> {
+    let passkey = args.passkey.take().map(Zeroizing::new);
+    if args.data.is_some() {
+        return Ok(passkey);
+    }
+    if source == Some(ValueSource::CommandLine) {
+        return Err(Args::command().error(
+            ErrorKind::MissingRequiredArgument,
+            "the following required arguments were not provided:\n  --data <DATA>",
+        ));
+    }
+    Ok(None)
+}
 
 static ASKPASS_PROGRAM: OnceLock<Option<PathBuf>> = OnceLock::new();
 

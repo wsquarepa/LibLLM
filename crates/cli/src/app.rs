@@ -28,7 +28,9 @@ use adamantine_app::unlock::KeySet;
 use anyhow::{Context, Result};
 #[cfg(debug_assertions)]
 use chrono::Utc;
-use clap::{CommandFactory, Parser};
+#[cfg(test)]
+use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use crossterm::execute;
 use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
 use zeroize::Zeroizing;
@@ -38,9 +40,12 @@ use session::SaveMode;
 
 pub async fn run() -> anyhow::Result<()> {
     adamantine_protocol::crypto_provider::install_default_crypto_provider();
-    let mut args = Args::parse();
+    let mut matches = Args::command().get_matches();
+    let passkey_source = matches.value_source("passkey");
+    let mut args = Args::from_arg_matches_mut(&mut matches).unwrap_or_else(|error| error.exit());
     validation::init_askpass_from_env();
-    let passkey = args.passkey.take().map(Zeroizing::new);
+    let passkey = validation::validate_passkey_argument(&mut args, passkey_source)
+        .unwrap_or_else(|error| error.exit());
     let archived_passkey = match args.command.as_mut() {
         Some(cli::Command::Recover {
             command:

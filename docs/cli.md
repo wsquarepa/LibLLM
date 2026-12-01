@@ -11,7 +11,7 @@ Run `admc --help` for the exact help text for your installed version.
 | `-V`, `--version` | Print version and exit |
 | `-d`, `--data <PATH>` | Use a specific data directory |
 | `--continue <SESSION_ID>` | Continue a saved session by ID; requires `-m` and `-d` |
-| `--passkey <PASSKEY>` | Passkey for encrypted data; also supports `ADAMANTINE_PASSKEY` |
+| `--passkey <PASSKEY>` | Passkey for encrypted data, requires `-d`. The `ADAMANTINE_PASSKEY` environment variable is ignored without `-d`. |
 | `--no-encrypt` | Use plaintext local data; requires `-d` |
 | `-m`, `--message <TEXT>` | Send one message and exit; use `-` to read stdin |
 | `-r`, `--system-prompt <TEXT>` | Override the system prompt |

@@ -164,9 +164,33 @@ fn parse_no_encrypt_without_data_errors() {
 }
 
 #[test]
-fn parse_passkey_without_data_errors() {
-    let result = Args::try_parse_from(["admc", "--passkey", "secret"]);
-    assert!(result.is_err(), "--passkey without -d should be rejected");
+fn explicit_passkey_without_data_is_rejected() {
+    let output = std::process::Command::new(common::client_bin())
+        .args(["--passkey", "secret", "-m", "hi"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("the following required arguments were not provided:\n  --data <DATA>"),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn environment_passkey_does_not_prevent_an_ephemeral_message() {
+    let home = common::temp_dir();
+    let mut command = default_directory_run(home.path());
+    command.env("ADAMANTINE_PASSKEY", "secret");
+
+    let (stderr, _) = send_one_message(command).await;
+
+    assert!(!stderr.contains("Session:"), "{stderr}");
+    let data_dir = home.path().join(adamantine_config::DATA_DIR_NAME);
+    assert!(!data_dir.join("data.db").exists());
+    assert!(!data_dir.join(".salt").exists());
 }
 
 #[test]

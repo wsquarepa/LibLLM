@@ -109,6 +109,12 @@ ADAMANTINE_AUTH_HEADER_VALUE=secret admc --auth-type header --auth-header-name X
 ADAMANTINE_AUTH_QUERY_VALUE=secret admc --auth-type query --auth-query-name api_key -m "hello"
 ```
 
+## Update Check
+
+The desktop app looks for a newer release through the GitHub API. `ADAMANTINE_UPDATE_API_BASE`
+points that check at another base URL, which is not sent `GITHUB_TOKEN` or `GH_TOKEN`. It does
+not change where `admc update` looks.
+
 ## Presets
 
 Instruct, context and reasoning presets live in the database. These `config.toml` settings choose

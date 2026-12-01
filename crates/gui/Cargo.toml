@@ -55,6 +55,7 @@ wiremock.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gpui-pre-wgpu.workspace = true
+rustix.workspace = true
 
 [lints]
 workspace = true

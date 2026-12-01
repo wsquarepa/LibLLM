@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-const DATABASE_FILE: &str = "data.db";
+use crate::data_dir::DATABASE_FILE;
+
 const SALT_FILE: &str = ".salt";
 
 /// The desktop app's single-instance socket. It is a socket, not a regular file, and like the

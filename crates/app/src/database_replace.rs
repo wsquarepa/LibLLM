@@ -13,9 +13,9 @@ use adamantine_storage::db::CURRENT_VERSION;
 use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
-const DATABASE_FILE: &str = "data.db";
+use crate::data_dir::{DATABASE_FILE, sidecar_paths, with_suffix};
+
 const REPLACEMENT_SUFFIX: &str = ".import.tmp";
-const SQLITE_SIDECAR_SUFFIXES: [&str; 2] = ["-wal", "-shm"];
 
 #[derive(Debug, Error)]
 pub enum DatabaseReplaceError {
@@ -161,19 +161,14 @@ fn build_replacement(
 }
 
 fn remove_sidecars(live: &Path) -> Result<(), DatabaseReplaceError> {
-    sidecars(live).try_for_each(|path| remove_if_present(&path))
-}
-
-/// The WAL and SHM files of the database at `path`.
-fn sidecars(path: &Path) -> impl Iterator<Item = PathBuf> + use<'_> {
-    SQLITE_SIDECAR_SUFFIXES
+    sidecar_paths(live)
         .iter()
-        .map(move |suffix| with_suffix(path, suffix))
+        .try_for_each(|path| remove_if_present(path))
 }
 
 /// The database at `path`, then its WAL and SHM files.
-fn database_files(path: &Path) -> impl Iterator<Item = PathBuf> + use<'_> {
-    std::iter::once(path.to_path_buf()).chain(sidecars(path))
+fn database_files(path: &Path) -> impl Iterator<Item = PathBuf> {
+    std::iter::once(path.to_path_buf()).chain(sidecar_paths(path))
 }
 
 fn remove_if_present(path: &Path) -> Result<(), DatabaseReplaceError> {
@@ -196,10 +191,4 @@ fn discard_replacement(replacement: &Path) {
             tracing::warn!(error = %error, "database_replace.discard_replacement");
         }
     }
-}
-
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    PathBuf::from(name)
 }

@@ -29,7 +29,7 @@ use crate::presets::PresetLibrary;
 use crate::unlock::derive_key_set;
 use crate::writer_lock::{WriterLock, WriterLockError};
 
-const DATABASE_FILE: &str = "data.db";
+pub(crate) const DATABASE_FILE: &str = "data.db";
 const SALT_FILE: &str = ".salt";
 /// Where presets lived before the database held them. Only the import reads it.
 const PRESET_FILES_DIR: &str = "presets";
@@ -472,16 +472,25 @@ fn remove_empty_preset_folders(presets_dir: &Path) {
     }
 }
 
+/// The WAL and SHM files of the `SQLite` database at `database`.
+pub(crate) fn sidecar_paths(database: &Path) -> [PathBuf; 2] {
+    SQLITE_SIDECAR_SUFFIXES.map(|suffix| with_suffix(database, suffix))
+}
+
+/// `path` with `suffix` appended to its last component verbatim: `data.db` and `-wal` make
+/// `data.db-wal`.
+pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
 /// Removes the salt and database files of a set-up that failed. Only called on a directory that
 /// was a first run, so nothing removed here was there before. A file that cannot be removed is
 /// logged; the directory then reports `SaltWithoutDatabase` or an existing database next launch.
 fn discard_partial_setup(path: &Path) {
     let database = path.join(DATABASE_FILE);
-    let sidecars = SQLITE_SIDECAR_SUFFIXES.map(|suffix| {
-        let mut name = database.clone().into_os_string();
-        name.push(suffix);
-        PathBuf::from(name)
-    });
+    let sidecars = sidecar_paths(&database);
     for file in [path.join(SALT_FILE), database].into_iter().chain(sidecars) {
         match std::fs::remove_file(&file) {
             Ok(()) => {}

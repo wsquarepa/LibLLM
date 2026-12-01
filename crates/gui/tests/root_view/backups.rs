@@ -910,3 +910,20 @@ async fn verify_keeps_a_retention_number_still_being_typed(cx: &mut TestAppConte
     assert!(!dialog_open(&mut visual));
     assert_eq!(saved_config().backup.rebase_hard_ceiling, 0);
 }
+
+#[gpui::test]
+async fn rebuild_index_keeps_a_retention_number_still_being_typed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = data_and_security_with_one_point(cx);
+    type_a_rebase_ceiling_of_zero_without_leaving(&mut visual);
+
+    click_in_settings(&mut visual, REBUILD_INDEX_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rebuild_result(&view, visual).is_some()
+    });
+    wait_for_restore(&view, &mut visual);
+    keys(&mut visual, "escape");
+
+    assert!(!dialog_open(&mut visual));
+    assert_eq!(saved_config().backup.rebase_hard_ceiling, 0);
+}

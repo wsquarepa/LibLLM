@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 use crate::backup_points::{BackupPoint, backup_point};
 use crate::data_dir::{DataDirError, read_salt};
 use crate::operation_progress::OperationProgress;
-use crate::unlock::{KeySet, derive_key_set};
+use adamantine_core::crypto::{KeySet, derive_key_set};
 
 /// What a Full check says of an archived chain it leaves out.
 const NOT_REPLAYED: &str = "Not replayed: needs the passkey it was made with";
@@ -294,7 +294,7 @@ mod tests {
     use crate::backup_points::back_up_now;
     use crate::data_dir::{read_salt, set_up_passkey, set_up_plaintext};
     use crate::operation_progress::{OperationProgress, Progress};
-    use crate::unlock::{KeySet, derive_key_set};
+    use adamantine_core::crypto::{KeySet, derive_key_set};
 
     const AUTOMATIC_BACKUPS_OFF: BackupConfig = BackupConfig {
         enabled: false,

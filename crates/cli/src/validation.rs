@@ -9,8 +9,8 @@ pub(crate) use adamantine_app::data_dir_validation::validate_before_lock as vali
 pub use adamantine_app::data_dir_validation::{is_adamantine_data_dir, validate_data_dir};
 use adamantine_app::passkey_sources::{key_sources, obtain_passkey};
 use adamantine_app::remembered_device::{self, CredentialStore};
-use adamantine_app::unlock::{KeySet, derive_key_set};
 use adamantine_core::crypto;
+use adamantine_core::crypto::{KeySet, derive_key_set};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;

@@ -15,7 +15,7 @@ use adamantine_app::remembered_device::{
     CredentialStore, CredentialStoreError, InMemoryCredentialStore, RememberedDeviceError, account,
     forget, recall, remember, set_enabled, unlock,
 };
-use adamantine_app::unlock::KeySet;
+use adamantine_core::crypto::KeySet;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use zeroize::Zeroizing;

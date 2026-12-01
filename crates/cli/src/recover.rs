@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use adamantine_app::backup_restore::{NewerDataLoss, RestoreError, restore_backup};
-use adamantine_app::unlock::KeySet;
+use adamantine_core::crypto::KeySet;
 use anyhow::{Context, Result, bail};
 use clap::CommandFactory;
 use zeroize::Zeroizing;

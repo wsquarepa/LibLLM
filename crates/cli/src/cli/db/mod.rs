@@ -12,7 +12,7 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use adamantine_app::remembered_device::OsCredentialStore;
-use adamantine_app::unlock::KeySet;
+use adamantine_core::crypto::KeySet;
 use adamantine_storage::db::Database;
 use anyhow::Result;
 use zeroize::Zeroizing;

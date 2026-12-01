@@ -512,6 +512,22 @@ mod tests {
     }
 
     #[test]
+    fn a_key_set_holds_separate_database_and_backup_keys() {
+        let salt = *b"0123456789abcdef";
+        let derive = |passkey: &str| {
+            derive_key_set(Zeroizing::new(passkey.to_owned()), &salt).expect("keys")
+        };
+
+        let keys = derive("test-passkey-12345");
+
+        let database_key = derive_key("test-passkey-12345", &salt).expect("database key");
+        assert_eq!(keys.db_key().as_bytes(), database_key.as_bytes());
+        assert_ne!(keys.backup_key(), keys.db_key().as_bytes());
+        assert_eq!(keys.backup_key(), derive("test-passkey-12345").backup_key());
+        assert_ne!(keys.backup_key(), derive("different-passkey").backup_key());
+    }
+
+    #[test]
     fn a_key_set_round_trips_through_its_bytes() {
         let salt = [7u8; SALT_LEN];
         let keys = derive_key_set(Zeroizing::new("passkey".to_owned()), &salt).expect("keys");

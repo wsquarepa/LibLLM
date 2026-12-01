@@ -2,8 +2,8 @@ use std::error::Error;
 use std::path::Path;
 
 use adamantine_app::remembered_device::{self, CredentialStore, RememberedDeviceError};
-use adamantine_app::unlock::KeySet;
 use adamantine_config::ConfigError;
+use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Window};
 

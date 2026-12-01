@@ -56,7 +56,7 @@ use zeroize::Zeroizing;
 
 use crate::data_dir::{self, DataDirError, DataDirState, Database};
 use crate::remembered_device::{self, CredentialStore, RememberedDeviceError};
-use crate::unlock::derive_key_set;
+use adamantine_core::crypto::derive_key_set;
 
 #[derive(Debug, Error)]
 pub enum PasskeyChangeError {

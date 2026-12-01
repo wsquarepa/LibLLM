@@ -10,7 +10,7 @@ use adamantine_app::backup_verify::{
     self, ChainPasskeyError, VerifyReport, VerifyScope, archived_chain_keys,
 };
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
-use adamantine_app::unlock::KeySet;
+use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;

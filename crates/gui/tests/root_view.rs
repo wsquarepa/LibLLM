@@ -4869,9 +4869,9 @@ fn unresolvable_passkey_change_startup() -> Startup {
 }
 
 /// The keys `text` derives with the isolated data directory's salt.
-fn derived_keys(text: &str) -> adamantine_app::unlock::KeySet {
+fn derived_keys(text: &str) -> adamantine_core::crypto::KeySet {
     let salt = read_salt(&adamantine_config::data_dir()).expect("the salt reads");
-    adamantine_app::unlock::derive_key_set(passkey(text), &salt).expect("the keys derive")
+    adamantine_core::crypto::derive_key_set(passkey(text), &salt).expect("the keys derive")
 }
 
 #[gpui::test]
@@ -5182,7 +5182,7 @@ fn open_with_an_archived_chain(
 
     let earlier = tempfile::tempdir().expect("temp dir");
     let salt = read_salt(&dir).expect("the salt reads");
-    let archived = adamantine_app::unlock::derive_key_set(passkey(ARCHIVED_PASSKEY), &salt)
+    let archived = adamantine_core::crypto::derive_key_set(passkey(ARCHIVED_PASSKEY), &salt)
         .expect("the archived keys derive");
     let connection =
         rusqlite::Connection::open(earlier.path().join("data.db")).expect("database opens");
@@ -17876,7 +17876,7 @@ fn open_with_an_archived_session_chain(
 
     let earlier = tempfile::tempdir().expect("temp dir");
     let salt = read_salt(&dir).expect("the salt reads");
-    let archived = adamantine_app::unlock::derive_key_set(passkey(ARCHIVED_PASSKEY), &salt)
+    let archived = adamantine_core::crypto::derive_key_set(passkey(ARCHIVED_PASSKEY), &salt)
         .expect("the archived keys derive");
     let mut old = Database::open(&earlier.path().join("data.db"), Some(archived.db_key()))
         .expect("the old database is created");
@@ -17985,7 +17985,7 @@ async fn restoring_an_archived_point_asks_for_its_passkey_and_keeps_the_current_
     assert_eq!(open_session_names(&view, &visual), ["From the old passkey"]);
     assert_eq!(safety_copies(), 1);
     let dir = adamantine_config::data_dir();
-    let current = adamantine_app::unlock::derive_key_set(
+    let current = adamantine_core::crypto::derive_key_set(
         passkey(PASSKEY),
         &read_salt(&dir).expect("the salt reads"),
     )

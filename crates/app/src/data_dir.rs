@@ -13,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use adamantine_config::ConfigError;
-use adamantine_core::crypto::{self, CryptoError, DerivedKey, KeySet, SALT_LEN};
+use adamantine_core::crypto::{self, CryptoError, DerivedKey, KeySet, SALT_LEN, derive_key_set};
 pub use adamantine_core::preset::RejectedPresetFile;
 use adamantine_core::preset::{PRESET_FOLDERS, PresetScan, PresetScanError, scan_preset_files};
 use adamantine_core::sampling::SamplingParams;
@@ -26,7 +26,6 @@ use zeroize::Zeroizing;
 
 use crate::data_dir_validation::has_legacy_data;
 use crate::presets::PresetLibrary;
-use crate::unlock::derive_key_set;
 use crate::writer_lock::{WriterLock, WriterLockError};
 
 pub(crate) const DATABASE_FILE: &str = "data.db";

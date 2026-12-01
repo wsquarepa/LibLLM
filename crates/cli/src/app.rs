@@ -29,7 +29,7 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::os::windows::fs::FileTypeExt;
 use std::path::Path;
 
-use adamantine_app::unlock::KeySet;
+use adamantine_core::crypto::KeySet;
 use anyhow::{Context, Result};
 #[cfg(debug_assertions)]
 use chrono::Utc;
@@ -720,7 +720,7 @@ mod tests {
     fn default_data_directory_rebuilds_index_when_database_is_lost() {
         let dir = tempfile::tempdir().unwrap();
         let salt = adamantine_core::crypto::load_or_create_salt(&dir.path().join(".salt")).unwrap();
-        let keys = adamantine_app::unlock::derive_key_set(
+        let keys = adamantine_core::crypto::derive_key_set(
             Zeroizing::new("test-passkey".to_owned()),
             &salt,
         )

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use adamantine_app::backup_points::{self, BackupPoint, ListBackupPointsError};
 use adamantine_app::data_dir::OpenedDataDir;
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard, DataOperations};
-use adamantine_app::unlock::KeySet;
 use adamantine_core::config::BackupConfig;
+use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Task, Window};
 

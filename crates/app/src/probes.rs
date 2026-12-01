@@ -4,7 +4,7 @@ use adamantine_core::preset::{InstructPreset, Stored};
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::error::ApiError;
-use adamantine_protocol::tokenizer::{TokenCountUpdate, TokenCounter};
+use adamantine_protocol::tokenizer::TokenCounter;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -28,7 +28,6 @@ pub struct TemplateCandidates {
 
 async fn emit_startup_probe_events<E>(
     client: ApiClient,
-    tokenizer_tx: mpsc::Sender<TokenCountUpdate>,
     bg_tx: mpsc::Sender<E>,
     template_candidates: Option<TemplateCandidates>,
 ) where
@@ -42,7 +41,7 @@ async fn emit_startup_probe_events<E>(
         return;
     }
 
-    let token_counter = TokenCounter::new(client.clone(), tokenizer_tx).await;
+    let token_counter = TokenCounter::new(client.clone()).await;
     let _ = bg_tx
         .send(StartupEvent::TokenizerReloaded(token_counter).into())
         .await;
@@ -106,14 +105,13 @@ pub async fn test_connection(client: &ApiClient) -> ConnectionReport {
 /// Without `template_candidates` the server's chat template is not asked for.
 pub fn spawn_startup_probes<E>(
     client: ApiClient,
-    tokenizer_tx: mpsc::Sender<TokenCountUpdate>,
     bg_tx: mpsc::Sender<E>,
     template_candidates: Option<TemplateCandidates>,
 ) where
     E: From<StartupEvent> + Send + 'static,
 {
     tokio::spawn(async move {
-        emit_startup_probe_events(client, tokenizer_tx, bg_tx, template_candidates).await;
+        emit_startup_probe_events(client, bg_tx, template_candidates).await;
     });
 }
 
@@ -213,12 +211,10 @@ mod tests {
             .await;
         let presets = builtin_instruct_presets();
         let expected = find_by_name(&presets, "ChatML").unwrap().id;
-        let (tokenizer_tx, _tokenizer_rx) = mpsc::channel(8);
         let (events_tx, mut events) = mpsc::channel::<StartupEvent>(8);
 
         spawn_startup_probes(
             client(&server, Auth::None),
-            tokenizer_tx,
             events_tx,
             Some(TemplateCandidates {
                 presets,

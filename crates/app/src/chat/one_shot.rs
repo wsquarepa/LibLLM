@@ -144,8 +144,7 @@ pub async fn send_one_shot(
     let files = resolve_with_prepended_resolved(attachments, &text, working_dir, &config.files)?;
     let context_limit = config.summarization.context_size;
     let counter = if config.summarization.enabled && !files.is_empty() {
-        let (refresh, _unread) = tokio::sync::mpsc::channel(1);
-        let counter = TokenCounter::new(client.clone(), refresh).await;
+        let counter = TokenCounter::new(client.clone()).await;
         for file in &files {
             check_file_fits(&counter, file, &config.files.summary_prompt, context_limit).await?;
         }

@@ -15,8 +15,6 @@ use crate::tokio_bridge;
 
 const PROBE_EVENT_CAPACITY: usize = 16;
 
-const TOKENIZER_UPDATE_CAPACITY: usize = 1;
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ModelStatus {
     #[default]
@@ -96,16 +94,14 @@ impl AppView {
             .update(cx, |chat, _| chat.forget_tokenizer_failure());
     }
 
-    /// Runs the application crate's startup probes against `client` on the tokio runtime, folds
-    /// each event into the view as it arrives, and then keeps applying the counts the reported
-    /// token counter refreshes in the background. The task ends once that counter is dropped.
+    /// Runs the application crate's startup probes against `client` on the tokio runtime and
+    /// folds each event into the view as it arrives. The task ends once the probes finish.
     fn probe_backend(&mut self, client: ApiClient, cx: &mut Context<Self>) -> Task<()> {
         let (events_tx, mut events_rx) = mpsc::channel(PROBE_EVENT_CAPACITY);
-        let (tokenizer_tx, mut tokenizer_rx) = mpsc::channel(TOKENIZER_UPDATE_CAPACITY);
         // The probes call `tokio::spawn`, so they must be started from inside the runtime.
         // No template candidates are passed because the root view does not offer to switch presets.
         let launched = tokio_bridge::spawn(cx, async move {
-            probes::spawn_startup_probes(client, tokenizer_tx, events_tx, None);
+            probes::spawn_startup_probes(client, events_tx, None);
         });
         cx.spawn(async move |this, cx| {
             if let Err(error) = launched.await {
@@ -118,19 +114,11 @@ impl AppView {
                 .ok();
                 return;
             }
-            loop {
-                let applied = tokio::select! {
-                    Some(event) = events_rx.recv() => {
-                        this.update(cx, |view, cx| view.apply_startup_event(event, cx))
-                    }
-                    Some(update) = tokenizer_rx.recv() => this.update(cx, |view, _| {
-                        if let Some(counter) = &view.token_counter {
-                            counter.apply_update(update);
-                        }
-                    }),
-                    else => return,
-                };
-                if applied.is_err() {
+            while let Some(event) = events_rx.recv().await {
+                if this
+                    .update(cx, |view, cx| view.apply_startup_event(event, cx))
+                    .is_err()
+                {
                     return;
                 }
             }

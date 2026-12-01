@@ -134,12 +134,7 @@ fn context_limit(configured: usize, server: Option<usize>) -> usize {
 /// A counter that estimates from the character count, for use until the server's tokenizer has
 /// been probed.
 pub(crate) fn estimating_token_counter() -> TokenCounter {
-    // Only background refreshes post to this channel, and nothing here asks for one.
-    let (refresh, _unread) = mpsc::channel(1);
-    TokenCounter::new_with_backend(
-        TokenizerBackend::Heuristic(HeuristicTokenizer::standard()),
-        refresh,
-    )
+    TokenCounter::new_with_backend(TokenizerBackend::Heuristic(HeuristicTokenizer::standard()))
 }
 
 /// What a generation reports, in order.
@@ -2041,14 +2036,9 @@ pub(crate) mod tests {
             .mount(&server)
             .await;
         let mut ctx = context(&store, &api_url(&server));
-        let (refresh, _unread) = mpsc::channel(1);
-        ctx.token_counter = TokenCounter::new_with_backend(
-            TokenizerBackend::Server(ServerTokenizer::new(
-                ctx.client.clone(),
-                ServerTokenizeFlavor::LlamaCpp,
-            )),
-            refresh,
-        );
+        ctx.token_counter = TokenCounter::new_with_backend(TokenizerBackend::Server(
+            ServerTokenizer::new(ctx.client.clone(), ServerTokenizeFlavor::LlamaCpp),
+        ));
         // Sending trims nothing when the prompt cannot be counted.
         ctx.context_limit = 300;
         let whole = TurnPrompt::load(

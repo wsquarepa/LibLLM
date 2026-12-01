@@ -247,6 +247,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
+ "gpui-pre-wgpu",
  "interprocess",
  "markdown",
  "rusqlite",

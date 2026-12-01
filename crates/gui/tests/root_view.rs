@@ -392,6 +392,48 @@ fn window_declares_title_and_app_id(cx: &mut TestAppContext) {
     assert_eq!(WINDOW_TITLE, "Adamantine Chat");
 }
 
+/// GPUI's test platform shapes no text, so this builds its context on the text system the Linux
+/// app draws with. It holds no system fonts, so only a bundled face can answer.
+#[cfg(target_os = "linux")]
+#[test]
+fn text_at_weights_400_500_600_and_700_is_shaped_by_four_different_bundled_faces() {
+    let platform_text = gpui_wgpu::CosmicTextSystem::new_without_system_fonts("Noto Sans");
+    let mut cx = gpui::HeadlessAppContext::new(Arc::new(platform_text));
+    cx.update(|cx| init(cx).expect("GUI initialises"));
+    let text_system = gpui::WindowTextSystem::new(Arc::clone(cx.text_system()));
+
+    let shaped = [
+        gpui::FontWeight::NORMAL,
+        gpui::FontWeight::MEDIUM,
+        gpui::FontWeight::SEMIBOLD,
+        gpui::FontWeight::BOLD,
+    ]
+    .map(|weight| {
+        let text = gpui::SharedString::from("Medium and SemiBold differ");
+        let run = gpui::TextRun {
+            len: text.len(),
+            font: gpui::Font {
+                weight,
+                ..gpui::font("Noto Sans")
+            },
+            ..Default::default()
+        };
+        let line = text_system.shape_line(text, px(16.), &[run], None);
+        let [face] = line.runs.as_slice() else {
+            panic!("one face shapes the line at {weight:?}: {:?}", line.runs);
+        };
+        (face.font_id, line.width)
+    });
+
+    let faces: std::collections::HashSet<_> = shaped.iter().map(|(face, _)| *face).collect();
+    assert_eq!(faces.len(), shaped.len(), "{shaped:?}");
+    // Each heavier face of Noto Sans is wider, so no weight was given another's face.
+    assert!(
+        shaped.windows(2).all(|pair| pair[0].1 < pair[1].1),
+        "{shaped:?}"
+    );
+}
+
 fn saved_config() -> Config {
     adamantine_config::load().expect("saved config loads")
 }

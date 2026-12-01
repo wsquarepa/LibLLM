@@ -7,7 +7,7 @@ use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_fle
 use gpui_kit_assets::IconName;
 
 pub(crate) const CONTROL_SIZE: Pixels = px(32.);
-const CONTROL_ICON_SIZE: Pixels = px(14.);
+pub(crate) const CONTROL_ICON_SIZE: Pixels = px(14.);
 const CLOSE_ICON_SIZE: Pixels = px(16.);
 const BUTTON_PADDING: Pixels = px(12.);
 const BUTTON_GAP: Pixels = px(6.);

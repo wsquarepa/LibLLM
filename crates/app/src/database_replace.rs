@@ -202,3 +202,79 @@ fn discard_replacement(replacement: &Path) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use adamantine_core::persona::PersonaFile;
+    use adamantine_storage::db::Database;
+
+    use super::*;
+
+    /// A plaintext copy at this build's schema version holding one persona, `slug`.
+    fn plaintext_copy(dir: &Path, slug: &str) -> PathBuf {
+        let path = dir.join("copy.db");
+        let database = Database::open(&path, None).expect("the copy is created");
+        database
+            .insert_persona(
+                slug,
+                &PersonaFile {
+                    name: slug.to_owned(),
+                    persona: "from the copy".to_owned(),
+                },
+            )
+            .expect("a persona is stored");
+        path
+    }
+
+    fn replacement_files(data_dir: &Path) -> Vec<PathBuf> {
+        let replacement = with_suffix(&data_dir.join(DATABASE_FILE), REPLACEMENT_SUFFIX);
+        database_files(&replacement).collect()
+    }
+
+    #[test]
+    fn files_a_stopped_replace_left_behind_do_not_get_into_the_next_one() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = tempfile::tempdir().expect("temp dir");
+        let copy = plaintext_copy(source.path(), "from-the-copy");
+        drop(Database::open(&dir.path().join(DATABASE_FILE), None).expect("a live database"));
+        for stale in replacement_files(dir.path()) {
+            std::fs::write(stale, b"left by a replace that stopped").expect("a stale file");
+        }
+
+        replace_database(dir.path(), None, &copy, &BackupConfig::default())
+            .expect("the database is replaced");
+
+        for stale in replacement_files(dir.path()) {
+            assert!(!stale.exists(), "{}", stale.display());
+        }
+        let replaced = Database::open(&dir.path().join(DATABASE_FILE), None).expect("it opens");
+        let personas = replaced.list_personas().expect("personas are listed");
+        assert_eq!(personas.len(), 1, "{personas:?}");
+    }
+
+    #[test]
+    fn a_wal_or_shm_that_cannot_be_removed_stops_the_replace_and_discards_the_new_file() {
+        let source = tempfile::tempdir().expect("temp dir");
+        let copy = plaintext_copy(source.path(), "from-the-copy");
+        for sidecar in 0..2 {
+            // Without a live database no backup is taken, which could not read past a
+            // sidecar that is a folder.
+            let dir = tempfile::tempdir().expect("temp dir");
+            let live = dir.path().join(DATABASE_FILE);
+            let blocked = sidecar_paths(&live)[sidecar].clone();
+            std::fs::create_dir(&blocked).expect("a folder blocks the sidecar");
+
+            let error = replace_database(dir.path(), None, &copy, &BackupConfig::default())
+                .expect_err("the sidecar cannot be removed");
+
+            assert!(
+                matches!(&error, DatabaseReplaceError::RemoveStale { path, .. } if *path == blocked),
+                "{error:?}"
+            );
+            assert!(!live.exists(), "nothing is moved into place");
+            for left in replacement_files(dir.path()) {
+                assert!(!left.exists(), "{}", left.display());
+            }
+        }
+    }
+}

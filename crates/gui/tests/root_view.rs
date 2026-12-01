@@ -51,7 +51,7 @@ use adamantine_gui::app_view::{
     OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS, REMEMBERED_DEVICE_SETTINGS_SELECTOR, Screen,
     TOGGLE_SIDEBAR_KEYS, ToggleSidebar, UpdateStatus, observe_feedback_text,
 };
-use adamantine_gui::chain_passkey_dialog::CHAIN_PASSKEY_CHECK_SELECTOR;
+use adamantine_gui::chain_passkey_dialog::{CHAIN_PASSKEY_CHECK_SELECTOR, ChainPasskeyEvent};
 use adamantine_gui::chat_view::{
     BANNER_DISMISS_SELECTOR, CHAT_ERROR_SELECTOR, COMMAND_DRAWER_HEADING_SELECTOR,
     COMMAND_DRAWER_SELECTOR, COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
@@ -5160,6 +5160,72 @@ async fn back_up_now_waits_while_another_data_operation_runs(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn back_up_now_is_switched_off_while_another_data_operation_runs(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    // The search leaves the Back up now row alone.
+    let stops_around_back_up_now = |visual: &mut VisualTestContext| {
+        open_settings(visual);
+        type_text(visual, "back up now");
+        let stops = tab_stop_count(visual);
+        keys(visual, "escape");
+        stops
+    };
+    let idle = stops_around_back_up_now(&mut visual);
+    let rebuilding = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::RebuildIndex)
+        })
+        .expect("nothing else runs");
+
+    // A switched-off button is not a Tab stop.
+    assert_eq!(stops_around_back_up_now(&mut visual), idle - 1);
+    drop(rebuilding);
+}
+
+/// Starts Back up now without running the executor, which leaves the backup waiting on the
+/// background queue until something does.
+fn start_back_up_now(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    let modal = settings_modal(view, visual);
+    visual.update(|_, cx| modal.update(cx, |_, cx| cx.emit(SettingsEvent::BackUpNow)));
+}
+
+#[gpui::test]
+async fn back_up_now_says_it_is_taking_a_backup_while_it_runs(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    start_back_up_now(&view, &mut visual);
+
+    assert_eq!(
+        backup_note(&view, &visual).as_deref(),
+        Some("Taking a backup\u{2026}")
+    );
+    visual.run_until_parked();
+    assert_eq!(backup_note(&view, &visual), None);
+    assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+#[gpui::test]
+async fn a_back_up_now_that_ends_after_settings_closed_is_a_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::DataSecurity);
+    assert_eq!(*shown.borrow(), []);
+
+    start_back_up_now(&view, &mut visual);
+    // Escape reaches Settings before the executor takes the backup.
+    keys(&mut visual, "escape");
+
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
+    assert_toast_text(&shown, "A backup point was taken.");
+    assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+#[gpui::test]
 async fn closing_while_a_data_operation_runs_waits_for_it_and_then_takes_the_backup(
     cx: &mut TestAppContext,
 ) {
@@ -5286,7 +5352,10 @@ async fn a_due_hourly_backup_waits_out_a_data_operation_and_runs_on_the_next_tic
     );
 
     drop(rebuilding);
-    advance_clock(&mut visual, Duration::from_secs(60));
+    // 61 minutes have passed, so the next tick is a whole minute away.
+    advance_clock(&mut visual, Duration::from_secs(59));
+    assert!(!backups.exists(), "no tick comes sooner than a minute");
+    advance_clock(&mut visual, Duration::from_secs(1));
     assert_eq!(indexed_points_newest_first().len(), 1);
 }
 
@@ -5384,6 +5453,39 @@ async fn an_interrupted_passkey_change_is_resolved_right_after_unlock(cx: &mut T
         view.read_with(&visual, |view, _| view.data_operations().running()),
         None
     );
+}
+
+#[gpui::test]
+async fn a_passkey_change_interrupted_after_the_rekey_is_finished_right_after_unlock(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let dir = adamantine_config::data_dir();
+    let (database, keys) =
+        set_up_passkey(&dir, passkey(PASSKEY)).expect("encrypted database is created");
+    let mut database = database.database;
+    back_up_now(&dir, Some(&keys), &BackupConfig::default()).expect("a point is taken");
+    let new_keys = derived_keys(NEW_PASSKEY);
+    adamantine_backup::rekey::prepare_rekey(&dir, &keys, &new_keys).expect("the change begins");
+    database
+        .rekey(keys.db_key(), new_keys.db_key())
+        .expect("the database is rekeyed");
+    drop(database);
+    let after_the_change = backup_index_bytes();
+    let startup = launch::acquire(&Target::explicit(&dir));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    unlock_with_typed_passkey(&view, &mut visual, NEW_PASSKEY);
+    wait_until(&mut visual, |_| !rekey_journal_path().exists());
+
+    assert!(!pre_rekey_sidecar_path().exists());
+    assert_eq!(
+        backup_index_bytes(),
+        after_the_change,
+        "the index keeps the new passkey"
+    );
+    assert_eq!(*feedback.borrow(), []);
 }
 
 const BACKUP_INDEX_UNAVAILABLE_TOAST: &str = "Backups are paused: an interrupted passkey change \
@@ -5747,20 +5849,33 @@ fn point_file(position: usize) -> PathBuf {
     backups.join(&index.entries[position].filename)
 }
 
-/// A file swapped for a FIFO, so a check that reads it waits until [`HeldFile::release`]
-/// writes the file's own bytes into it from another thread, and the check goes on to find the
-/// file intact. A hold still in place when it drops is released then, so a failing test does
-/// not leave the reader blocked. The FIFO can be read once: a test holds a file nothing else
-/// reads.
+/// How long a held read waits for [`HeldFile::release`] before it is let go regardless, long
+/// enough for a loaded machine to reach the release.
+#[cfg(unix)]
+const HOLD_LIMIT: Duration = Duration::from_secs(60);
+
+/// A file swapped for a FIFO, so what reads it waits until [`HeldFile::release`] writes the
+/// file's own bytes into it from another thread, and the reader goes on to find the file
+/// intact. A read held longer than its limit, as one on the test's own thread would be, since
+/// nothing could then release it, is let go and the test fails as the hold drops. A hold still
+/// in place when it drops is released then, so a failing test does not leave the reader
+/// blocked. The FIFO can be read once: a test holds a file nothing else reads.
 #[cfg(unix)]
 struct HeldFile {
     path: PathBuf,
-    contents: Option<Vec<u8>>,
+    limit: Duration,
+    release: std::sync::mpsc::Sender<()>,
+    reader_arrived: Arc<AtomicBool>,
+    expired: Arc<AtomicBool>,
 }
 
 #[cfg(unix)]
 impl HeldFile {
     fn new(path: PathBuf) -> Self {
+        Self::with_limit(path, HOLD_LIMIT)
+    }
+
+    fn with_limit(path: PathBuf, limit: Duration) -> Self {
         let contents = std::fs::read(&path).expect("the file reads");
         std::fs::remove_file(&path).expect("the file is removed");
         let made = std::process::Command::new("mkfifo")
@@ -5768,25 +5883,40 @@ impl HeldFile {
             .output()
             .expect("mkfifo runs");
         assert!(made.status.success(), "{made:?}");
+        let (release, released) = std::sync::mpsc::channel();
+        let reader_arrived = Arc::new(AtomicBool::new(false));
+        let expired = Arc::new(AtomicBool::new(false));
+        let (arrived, overran, fifo_path) = (reader_arrived.clone(), expired.clone(), path.clone());
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            // Opening the writing end waits for a reader.
+            let mut fifo = std::fs::OpenOptions::new()
+                .write(true)
+                .open(fifo_path)
+                .expect("the FIFO opens");
+            arrived.store(true, Ordering::SeqCst);
+            if released.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                overran.store(true, Ordering::SeqCst);
+            }
+            fifo.write_all(&contents).expect("the bytes are written");
+        });
         Self {
             path,
-            contents: Some(contents),
+            limit,
+            release,
+            reader_arrived,
+            expired,
         }
     }
 
+    /// Whether something has begun to read the file.
+    fn has_reader(&self) -> bool {
+        self.reader_arrived.load(Ordering::SeqCst)
+    }
+
     fn release(&mut self) {
-        let Some(contents) = self.contents.take() else {
-            return;
-        };
-        let path = self.path.clone();
-        std::thread::spawn(move || {
-            use std::io::Write as _;
-            let mut fifo = std::fs::OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .expect("the FIFO opens");
-            fifo.write_all(&contents).expect("the bytes are written");
-        });
+        // The writing thread is gone once it has written, so there is nobody left to tell.
+        self.release.send(()).ok();
     }
 }
 
@@ -5794,7 +5924,27 @@ impl HeldFile {
 impl Drop for HeldFile {
     fn drop(&mut self) {
         self.release();
+        if self.expired.load(Ordering::SeqCst) && !std::thread::panicking() {
+            panic!(
+                "the held file {} was not released within {:?}",
+                self.path.display(),
+                self.limit
+            );
+        }
     }
+}
+
+#[cfg(unix)]
+#[test]
+#[should_panic(expected = "was not released within")]
+fn a_held_file_read_by_the_thread_that_would_release_it_is_let_go_and_fails() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("held");
+    std::fs::write(&path, b"contents").expect("the file is written");
+    let held = HeldFile::with_limit(path.clone(), Duration::from_millis(50));
+
+    assert_eq!(std::fs::read(&path).expect("the read ends"), b"contents");
+    drop(held);
 }
 
 const ARCHIVED_PASSKEY: &str = "the passkey before this one";
@@ -6143,6 +6293,119 @@ async fn closing_the_window_cancels_a_running_verify_and_takes_the_closing_backu
     );
 }
 
+/// Starts a check and closes Settings before its outcome can reach the foreground.
+fn verify_after_settings_close(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    scope: VerifyScope,
+) {
+    let modal = settings_modal(view, visual);
+    visual.update(|_, cx| modal.update(cx, |_, cx| cx.emit(SettingsEvent::Verify(scope))));
+    keys(visual, "escape");
+    assert!(view.read_with(visual, |view, _| view.settings_modal().is_none()));
+}
+
+#[gpui::test]
+async fn a_check_that_finds_errors_after_settings_closed_is_a_failure_toast(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let startup = plaintext_startup();
+    take_points(2);
+    let damaged = indexed_points_newest_first()[0].clone();
+    std::fs::write(point_file(1), b"damaged").expect("the file is damaged");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    verify_after_settings_close(&view, &mut visual, VerifyScope::Files);
+
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
+    assert_toast_text(&shown, "The backup check found errors");
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_report_text(&shown, "The backup check found errors", &[&damaged]);
+}
+
+#[gpui::test]
+async fn a_check_that_cannot_run_after_settings_closed_is_a_failure_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let startup = plaintext_startup();
+    take_points(1);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 1);
+    std::fs::write(backup_index_path(), "not an index").expect("the index is damaged");
+
+    verify_after_settings_close(&view, &mut visual, VerifyScope::Files);
+
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
+    assert_toast_text(&shown, "The backup check failed");
+}
+
+#[gpui::test]
+async fn a_full_check_that_ends_after_settings_closed_tells_what_it_did_not_replay(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual, _) = open_with_an_archived_chain(cx);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 3);
+
+    verify_after_settings_close(&view, &mut visual, VerifyScope::Full);
+
+    wait_until(&mut visual, |_| {
+        shown
+            .borrow()
+            .contains(&FeedbackText::Toast("The backup check finished".into()))
+    });
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_report_text(
+        &shown,
+        "The backup check finished",
+        &["Not replayed: needs the passkey it was made with"],
+    );
+}
+
+#[gpui::test]
+async fn closing_while_a_chains_passkey_is_checked_leaves_the_chain_unchecked(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual, [_, diff, _]) = open_with_an_archived_chain(cx);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 3);
+    click(&mut visual, leak(check_with_passkey_selector(&diff)));
+    let form = view.read_with(&visual, |view, _| {
+        view.chain_passkey_dialog()
+            .cloned()
+            .expect("the passkey is asked for")
+    });
+    type_into_focus(&mut visual, ARCHIVED_PASSKEY);
+
+    // The window is asked to close before the derived keys can reach the foreground.
+    visual.update(|_, cx| form.update(cx, |_, cx| cx.emit(ChainPasskeyEvent::Submit)));
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(
+        form.read_with(&visual, |form, _| form.error().map(str::to_owned)),
+        Some("The window is closing, so the chain was not checked.".to_owned())
+    );
+    assert!(
+        !shown.borrow().iter().any(|text| matches!(
+            text,
+            FeedbackText::Toast(toast) if toast.starts_with("The backup check")
+        )),
+        "{:?}",
+        shown.borrow()
+    );
+}
+
 /// What the Rebuild index row shows of its last result, once there is one.
 fn rebuild_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     settings_modal(view, visual).read_with(visual, |settings, _| settings.rebuild_result())
@@ -6329,6 +6592,35 @@ async fn a_smaller_rebuild_asks_first_and_cancel_keeps_the_old_index(cx: &mut Te
     wait_until(&mut visual, |visual| {
         listed_point_count(&view, visual) == Some(3)
     });
+}
+
+#[gpui::test]
+async fn escape_on_a_smaller_rebuilds_question_keeps_the_old_index(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(3);
+    std::fs::remove_file(point_file(2)).expect("a point's file is removed");
+    let old = backup_index_bytes();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click(&mut visual, REBUILD_INDEX_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+
+    keys(&mut visual, "escape");
+
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
+    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
+    assert_eq!(
+        wait_for_rebuild_result(&view, &mut visual),
+        "Kept the old index of 3 backup points; the rebuild found 2."
+    );
+    assert_eq!(backup_index_bytes(), old);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
 }
 
 #[gpui::test]
@@ -11488,30 +11780,17 @@ async fn a_passkey_change_waits_for_a_count_that_is_still_reading_and_the_chat_s
         strip_count(strip).is_some_and(|count| count > 0)
     });
 
-    // A count reads the config file before it opens the database. As a FIFO, the file holds that
-    // read until the writing end, whose opening shows the read has started, is closed.
+    // A count reads the config file before it opens the database, so holding that read holds
+    // the count.
     let config_path = adamantine_config::config_path();
     adamantine_config::save(&Config::default()).expect("the config is written");
     let config = std::fs::read(&config_path).expect("the config reads");
-    std::fs::remove_file(&config_path).expect("the config is removed");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&config_path)
-        .output()
-        .expect("mkfifo runs");
-    assert!(made.status.success(), "{made:?}");
-    let fifo = config_path.clone();
-    let reader_arrived = std::thread::spawn(move || {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(fifo)
-            .expect("the FIFO opens")
-    });
+    let mut held_read = HeldFile::new(config_path.clone());
     type_message(&mut visual, "hello");
     wait_until(&mut visual, |visual| {
         visual.executor().advance_clock(COUNT_PAUSE);
-        reader_arrived.is_finished()
+        held_read.has_reader()
     });
-    let mut held_read = reader_arrived.join().expect("the count is reading");
     // Whatever reads the config from here on gets a file; the count keeps the FIFO.
     let replacement = data_dir.path().join("config.toml.next");
     std::fs::write(&replacement, &config).expect("the config is rewritten");
@@ -11537,8 +11816,7 @@ async fn a_passkey_change_waits_for_a_count_that_is_still_reading_and_the_chat_s
     });
     assert_eq!(changing.as_deref(), Some("The passkey is being changed."));
 
-    std::io::Write::write_all(&mut held_read, &config).expect("the count gets its config");
-    drop(held_read);
+    held_read.release();
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, _| view.passkey_dialog().is_none())
     });
@@ -18730,6 +19008,71 @@ async fn a_drop_on_a_changed_draft_asks_first_and_cancel_drops_the_import(cx: &m
     );
 }
 
+#[gpui::test]
+async fn files_dropped_over_a_question_are_ignored(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    show_presets(&mut visual);
+    click(&mut visual, preset_row(creative));
+    press(&mut visual, "delete");
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+    let position = in_the_library(&mut visual);
+
+    drag_files_over(&mut visual, position, &paths);
+    assert_eq!(rendered(&mut visual, IMPORT_DROP_OVERLAY_SELECTOR), None);
+    visual.simulate_event(FileDropEvent::Submit { position });
+    settle_stored_work(&mut visual);
+
+    assert!(import_view(&view, &visual).is_none());
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn a_toasts_details_ask_about_a_changed_draft_before_they_show_the_import(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    let holder = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens");
+    holder
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the write lock is taken");
+    click(&mut visual, IMPORT_COMMIT_SELECTOR);
+    keys(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+    holder
+        .execute_batch("ROLLBACK")
+        .expect("the lock is released");
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+    submit(&mut visual, "/library");
+    wait_until(&mut visual, |visual| {
+        library(&view, visual).read_with(visual, |library, _| library.is_loaded())
+    });
+    show_presets(&mut visual);
+    press(&mut visual, NEW_ITEM_KEYS);
+    type_into_focus(&mut visual, "Terse");
+
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+
+    assert!(guard_open(&mut visual));
+    assert!(import_view(&view, &visual).is_none());
+    click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 1 of 1")
+    );
+}
+
 /// Clicks Import… and answers the file dialog with `paths`.
 fn import_through_the_dialog(visual: &mut VisualTestContext, paths: &[PathBuf]) {
     click(visual, LIBRARY_IMPORT_SELECTOR);
@@ -19649,6 +19992,32 @@ fn tab_to_backup_points(view: &Entity<AppView>, visual: &mut VisualTestContext) 
 }
 
 #[gpui::test]
+async fn up_and_down_pick_a_backup_point_whose_menu_outlasts_a_new_read_of_the_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(3);
+    let points = indexed_points_newest_first();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 3);
+    tab_to_backup_points(&view, &mut visual);
+
+    keys(&mut visual, "down down down up");
+    keys(&mut visual, "shift-f10");
+    // A backup ends, and the list is read again with the new point on top.
+    start_back_up_now(&view, &mut visual);
+    show_listed_points(&view, &mut visual, 4);
+    choose_from_menu(&mut visual, 1);
+
+    assert_eq!(
+        restore_form(&view, &visual).read_with(&visual, |form, _| form.point_id().to_owned()),
+        points[1]
+    );
+}
+
+#[gpui::test]
 async fn a_restore_by_keyboard_brings_the_point_back_and_keeps_the_open_session_and_the_draft(
     cx: &mut TestAppContext,
 ) {
@@ -19771,10 +20140,9 @@ async fn the_window_takes_no_input_while_a_restore_runs_and_a_close_waits_for_it
     );
     let collapsed = view.read_with(&visual, |view, _| view.sidebar_collapsed());
     for selector in [SEARCH_SELECTOR, leak(row_selector(&ids[0]))] {
-        if let Some(control) = rendered(&mut visual, selector) {
-            visual.simulate_click(control.center(), Modifiers::none());
-            visual.run_until_parked();
-        }
+        let control = bounds_of(&mut visual, selector);
+        visual.simulate_click(control.center(), Modifiers::none());
+        visual.run_until_parked();
         type_text(&mut visual, "typed during");
     }
     keys(&mut visual, TOGGLE_SIDEBAR_KEYS);
@@ -19815,6 +20183,15 @@ async fn the_window_takes_no_input_while_a_restore_runs_and_a_close_waits_for_it
 fn open_with_an_archived_session_chain(
     cx: &mut TestAppContext,
 ) -> (Entity<AppView>, VisualTestContext, String) {
+    let (startup, archived) = archived_session_chain();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    (view, visual, archived)
+}
+
+/// The directory [`open_with_an_archived_session_chain`] opens, still locked, and the archived
+/// base's id.
+fn archived_session_chain() -> (Startup, String) {
     let dir = adamantine_config::data_dir();
     let (database, keys) =
         set_up_passkey(&dir, passkey(PASSKEY)).expect("encrypted database is created");
@@ -19853,9 +20230,7 @@ fn open_with_an_archived_session_chain(
     adamantine_backup::index::save_index(&backups.join("index.json"), &index).expect("index saved");
 
     let startup = launch::acquire(&Target::explicit(&dir));
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-    (view, visual, earlier_index.entries[0].id.clone())
+    (startup, earlier_index.entries[0].id.clone())
 }
 
 fn open_session_names(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
@@ -20167,6 +20542,258 @@ async fn every_close_during_a_restore_waits_for_it_then_the_closing_backup_close
         3,
         "the closing backup is taken after the restore"
     );
+}
+
+#[gpui::test]
+async fn a_restore_over_data_that_cannot_be_counted_asks_and_then_goes_through(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let startup = plaintext_startup();
+    let current = schema_version();
+    rewind_to_before_the_preset_import();
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    drop(
+        Database::open(&adamantine_config::data_dir().join("data.db"), None)
+            .expect("the database is upgraded again"),
+    );
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    // A table the schema version promises is gone, so its rows cannot be counted.
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("database opens")
+        .execute_batch("DROP TABLE reasoning_presets")
+        .expect("the table is dropped");
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 1);
+
+    click(&mut visual, leak(restore_selector(&point)));
+    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+
+    let (title, body) = last_question(&shown);
+    assert_eq!(title, DISCARD_QUESTION);
+    assert!(body.contains("could not be read to count them"), "{body}");
+    assert_eq!(safety_copies(), 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    assert_eq!(safety_copies(), 1);
+    assert_eq!(schema_version(), current);
+    assert!(view.read_with(&visual, |view, _| view.database().is_some()));
+    assert_toast_text(&shown, RESTORED_TOAST);
+}
+
+#[gpui::test]
+async fn a_restore_confirmed_after_another_operation_began_is_refused_both_times(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    rewind_to_before_the_preset_import();
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    drop(
+        Database::open(&adamantine_config::data_dir().join("data.db"), None)
+            .expect("the database is upgraded again"),
+    );
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("database opens")
+        .execute(
+            "INSERT INTO context_presets (id, name, story_string, example_separator, chat_start)
+             VALUES (?1, 'Mine', 'story', '***', 'start')",
+            [Uuid::new_v4().to_string()],
+        )
+        .expect("a context preset of the user's is stored");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 1);
+    let begin_rebuild = |visual: &VisualTestContext| {
+        view.read_with(visual, |view, _| {
+            view.data_operations().begin(DataOperation::RebuildIndex)
+        })
+        .expect("nothing else runs")
+    };
+    let refused = "Wait for the index rebuild to finish before starting another data operation.";
+
+    click(&mut visual, leak(restore_selector(&point)));
+    let rebuilding = begin_rebuild(&visual);
+    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    assert_eq!(
+        restore_form(&view, &visual).read_with(&visual, |form, _| form.error().map(str::to_owned)),
+        Some(refused.to_owned())
+    );
+    drop(rebuilding);
+
+    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+    let rebuilding = begin_rebuild(&visual);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    assert_eq!(settings_error(&view, &visual).as_deref(), Some(refused));
+
+    assert_eq!(safety_copies(), 0);
+    assert_eq!(context_presets_named("Mine"), 1);
+    drop(rebuilding);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_close_held_by_a_restore_after_a_failed_closing_backup_closes_without_another(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(2);
+    let diff = indexed_points_newest_first().remove(0);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let config = adamantine_config::config_path();
+    let readable = std::fs::read(&config).ok();
+    std::fs::write(&config, "[backup\n").expect("config is damaged");
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_until(&mut visual, |visual| {
+        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
+    });
+    match readable {
+        Some(readable) => std::fs::write(&config, readable).expect("config is restored"),
+        None => std::fs::remove_file(&config).expect("config is removed"),
+    }
+    keys(&mut visual, "escape");
+    let mut held = HeldFile::new(point_file(1));
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 2);
+    click(&mut visual, leak(restore_selector(&diff)));
+    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        input_blocked(&view, visual) && held.has_reader()
+    });
+
+    assert!(!visual.simulate_close(), "the window waits for the restore");
+    held.release();
+
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(safety_copies(), 1, "the restore ran");
+    assert_eq!(
+        indexed_points_newest_first().len(),
+        2,
+        "no second closing backup is tried"
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_close_waiting_on_a_restore_that_loses_the_database_closes_without_a_backup(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(2);
+    let diff = indexed_points_newest_first().remove(0);
+    let mut held = HeldFile::new(point_file(1));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 2);
+    click(&mut visual, leak(restore_selector(&diff)));
+    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        input_blocked(&view, visual) && held.has_reader()
+    });
+    // The restore cannot keep its safety copy, so it stops, and the database it leaves in
+    // place no longer opens.
+    let dir = adamantine_config::data_dir();
+    std::fs::write(dir.join("pre_restore"), b"not a folder").expect("the folder is blocked");
+    for sidecar in ["data.db-wal", "data.db-shm"] {
+        std::fs::remove_file(dir.join(sidecar)).ok();
+    }
+    std::fs::write(dir.join("data.db"), b"not a database").expect("the database is damaged");
+
+    assert!(!visual.simulate_close(), "the window waits for the restore");
+    held.release();
+
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(
+        indexed_points_newest_first().len(),
+        2,
+        "nothing is backed up"
+    );
+}
+
+#[gpui::test]
+async fn the_database_and_the_passkey_are_left_alone_while_a_reply_streams(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_chatting(cx, &stream.api_url, encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    new_blank_chat(&mut visual);
+    type_message(&mut visual, "Tell me a story");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Once");
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    click(&mut visual, REPLACE_DATABASE_SELECTOR);
+    assert!(!visual.did_prompt_for_paths(), "no file is asked for");
+    assert_eq!(
+        settings_error(&view, &visual).as_deref(),
+        Some("Wait for the reply to finish before replacing the database.")
+    );
+
+    click_in_settings(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
+    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert_eq!(
+        settings_error(&view, &visual).as_deref(),
+        Some("Wait for the reply to finish before changing the passkey.")
+    );
+
+    assert!(is_generating(&view, &visual));
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn an_archived_chains_passkey_never_reaches_the_credential_store(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let (startup, archived) = archived_session_chain();
+    let (_window, view, mut visual) = open_with_store(cx, startup, &store, None);
+    unlock_remembering(&view, &mut visual);
+    let remembered = store
+        .get(&remembered_account())
+        .expect("the store answers")
+        .expect("the current keys are remembered");
+    let unchanged = |step: &str| {
+        let now = store.get(&remembered_account()).expect("the store answers");
+        assert!(
+            now.as_deref() == Some(&*remembered),
+            "{step} leaves the entry alone"
+        );
+    };
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 2);
+
+    click(&mut visual, leak(check_with_passkey_selector(&archived)));
+    type_into_focus(&mut visual, ARCHIVED_PASSKEY);
+    click(&mut visual, CHAIN_PASSKEY_CHECK_SELECTOR);
+    wait_for_verify_result(&view, &mut visual);
+    unchanged("checking the chain");
+
+    keys(&mut visual, "escape");
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 2);
+    click_in_settings(&mut visual, leak(restore_selector(&archived)));
+    click(&mut visual, RESTORE_PASSKEY_SELECTOR);
+    type_into_focus(&mut visual, ARCHIVED_PASSKEY);
+    submit_restore_form(&view, &mut visual);
+    wait_for_restore(&view, &mut visual);
+    assert_eq!(open_session_names(&view, &visual), ["From the old passkey"]);
+    unchanged("restoring the chain");
 }
 
 // Replace database from file… in Settings › Data & security.

@@ -1,0 +1,418 @@
+//! The window itself: title, bundled fonts, backend status, pane layout, theme,
+//! config saving and closing on a quit signal.
+
+use std::ops::ControlFlow;
+use std::sync::Arc;
+
+use adamantine_app::settings::Environment;
+use adamantine_core::config::{Config, ThemeMode};
+use adamantine_gui::app_view::{
+    AppView, BackendState, ModelStatus, TOGGLE_SIDEBAR_KEYS, ToggleSidebar,
+};
+use adamantine_gui::chat_view::SEND_SELECTOR;
+use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
+use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
+use adamantine_gui::startup::{
+    APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_TITLE, answer_quit_signal, init,
+    window_options,
+};
+use gpui::{
+    Entity, Focusable as _, Modifiers, MouseButton, TestAppContext, VisualTestContext,
+    WindowHandle, point, px, size,
+};
+use gpui_component::{Root, Theme, ThemeMode as ToolkitThemeMode};
+use tokio::runtime::Runtime;
+use wiremock::MockServer;
+
+use crate::support::*;
+
+#[gpui::test]
+async fn root_view_reflects_mocked_backend(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+
+    wait_until(&mut visual, |visual| {
+        backend(&view, visual)
+            == BackendState {
+                model: ModelStatus::Ready(MOCK_MODEL.to_owned()),
+                context_size: Some(MOCK_CONTEXT_SIZE),
+            }
+    });
+}
+
+#[gpui::test]
+async fn a_backend_that_answers_the_model_request_with_not_found_is_reported_as_failed(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+
+    wait_until(&mut visual, |visual| {
+        matches!(backend(&view, visual).model, ModelStatus::Failed(_))
+    });
+    let state = backend(&view, &visual);
+    let ModelStatus::Failed(reason) = &state.model else {
+        panic!("the model probe did not fail: {state:?}");
+    };
+    assert!(reason.contains("404"), "{reason}");
+    assert_eq!(state.context_size, None);
+}
+
+#[gpui::test]
+fn window_declares_title_and_app_id(cx: &mut TestAppContext) {
+    let options = cx.update(|cx| window_options(&Config::default().window, cx));
+    assert_eq!(options.app_id.as_deref(), Some(APP_ID));
+    assert_eq!(APP_ID, "dev.wsquarepa.Adamantine");
+    let title = options.titlebar.and_then(|titlebar| titlebar.title);
+    assert_eq!(title.as_deref(), Some(WINDOW_TITLE));
+    assert_eq!(WINDOW_TITLE, "Adamantine Chat");
+}
+
+/// GPUI's test platform shapes no text, so this builds its context on the text system the Linux
+/// app draws with. It holds no system fonts, so only a bundled face can answer.
+#[cfg(target_os = "linux")]
+#[test]
+fn text_at_weights_400_500_600_and_700_is_shaped_by_four_different_bundled_faces() {
+    let platform_text = gpui_wgpu::CosmicTextSystem::new_without_system_fonts("Noto Sans");
+    let mut cx = gpui::HeadlessAppContext::new(Arc::new(platform_text));
+    cx.update(|cx| init(cx).expect("GUI initialises"));
+    let text_system = gpui::WindowTextSystem::new(Arc::clone(cx.text_system()));
+
+    let shaped = [
+        gpui::FontWeight::NORMAL,
+        gpui::FontWeight::MEDIUM,
+        gpui::FontWeight::SEMIBOLD,
+        gpui::FontWeight::BOLD,
+    ]
+    .map(|weight| {
+        let text = gpui::SharedString::from("Medium and SemiBold differ");
+        let run = gpui::TextRun {
+            len: text.len(),
+            font: gpui::Font {
+                weight,
+                ..gpui::font("Noto Sans")
+            },
+            ..Default::default()
+        };
+        let line = text_system.shape_line(text, px(16.), &[run], None);
+        let [face] = line.runs.as_slice() else {
+            panic!("one face shapes the line at {weight:?}: {:?}", line.runs);
+        };
+        (face.font_id, line.width)
+    });
+
+    let faces: std::collections::HashSet<_> = shaped.iter().map(|(face, _)| *face).collect();
+    assert_eq!(faces.len(), shaped.len(), "{shaped:?}");
+    // Each heavier face of Noto Sans is wider, so no weight was given another's face.
+    assert!(
+        shaped.windows(2).all(|pair| pair[0].1 < pair[1].1),
+        "{shaped:?}"
+    );
+}
+
+fn open_visual_app(
+    cx: &mut TestAppContext,
+    config: Config,
+) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
+    let (window, view) = open_app(cx, config);
+    let visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    (window, view, visual)
+}
+
+#[gpui::test]
+async fn the_sidebar_and_chat_fill_the_window_left_to_right(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_window, _view, mut visual) = open_visual_app(cx, Config::default());
+
+    let sidebar = rendered(&mut visual, SIDEBAR_SELECTOR).expect("the sidebar renders");
+    let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
+    let window = visual.update(|window, _| window.viewport_size());
+
+    assert!(sidebar.origin.x < chat.origin.x);
+    assert_eq!(sidebar.size.width, px(260.));
+    assert_eq!(chat.right(), window.width);
+}
+
+#[gpui::test]
+async fn the_narrowest_window_keeps_the_chat_and_send_on_screen(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_window, _view, mut visual) = open_visual_app(cx, Config::default());
+
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+
+    let window = visual.update(|window, _| window.viewport_size());
+    let sidebar = rendered(&mut visual, SIDEBAR_SELECTOR).expect("the sidebar renders");
+    let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
+    let send = rendered(&mut visual, SEND_SELECTOR).expect("Send renders");
+    assert_eq!(chat.right(), window.width);
+    assert!(
+        chat.size.width >= px(320.),
+        "the chat keeps its minimum width"
+    );
+    assert!(send.right() <= window.width, "Send is on screen");
+    assert!(sidebar.size.width < px(260.));
+
+    visual.simulate_resize(size(px(1000.), px(700.)));
+    visual.run_until_parked();
+
+    let sidebar = rendered(&mut visual, SIDEBAR_SELECTOR).expect("the sidebar renders");
+    assert_eq!(sidebar.size.width, px(260.), "the saved width comes back");
+}
+
+#[gpui::test]
+async fn collapsing_the_sidebar_hides_it_and_is_saved(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_window, view, mut visual) = open_visual_app(cx, Config::default());
+    let chat_before = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
+
+    visual.dispatch_action(ToggleSidebar);
+    visual.run_until_parked();
+
+    assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
+    let chat_after = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
+    assert!(chat_after.size.width > chat_before.size.width);
+    assert!(saved_config().window.sidebar_collapsed);
+
+    visual.dispatch_action(ToggleSidebar);
+    visual.run_until_parked();
+
+    assert!(!view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
+    assert!(!saved_config().window.sidebar_collapsed);
+}
+
+#[gpui::test]
+async fn the_sidebar_toggle_is_bound_to_a_key(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, view) = open_app(cx, Config::default());
+
+    cx.simulate_keystrokes(window.into(), TOGGLE_SIDEBAR_KEYS);
+    assert!(view.read_with(cx, |view, _| view.sidebar_collapsed()));
+}
+
+#[gpui::test]
+async fn a_saved_collapsed_sidebar_is_restored_on_launch(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.window.sidebar_collapsed = true;
+
+    let (_window, view, mut visual) = open_visual_app(cx, config);
+
+    assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
+    assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn resizing_the_window_saves_the_geometry_once_it_settles(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, _view) = open_app(cx, Config::default());
+
+    cx.simulate_window_resize(window.into(), size(px(1000.), px(700.)));
+    cx.simulate_window_resize(window.into(), size(px(1100.), px(720.)));
+    assert!(
+        !adamantine_config::config_path().exists(),
+        "geometry is written after the debounce, not on every resize"
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+
+    let saved = saved_config().window;
+    assert_eq!((saved.width, saved.height), (1100.0, 720.0));
+}
+
+#[gpui::test]
+async fn dragging_a_divider_saves_the_pane_width(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, _view) = open_app(cx, Config::default());
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    let divider = point(px(260.), px(300.));
+
+    cx.simulate_mouse_down(divider, MouseButton::Left, Modifiers::none());
+    for x in [270., 300., 330.] {
+        cx.simulate_mouse_move(point(px(x), px(300.)), MouseButton::Left, Modifiers::none());
+    }
+    cx.simulate_mouse_up(
+        point(px(330.), px(300.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+
+    assert_eq!(saved_config().window.sidebar_width, 330.0);
+}
+
+fn active_theme(cx: &mut TestAppContext) -> ToolkitThemeMode {
+    cx.update(|cx| Theme::global(cx).mode)
+}
+
+#[gpui::test]
+async fn switching_the_theme_mode_switches_the_active_theme_and_is_saved(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, view) = open_app(cx, Config::default());
+
+    set_theme_mode(cx, window, &view, ThemeMode::Dark);
+    assert_eq!(active_theme(cx), ToolkitThemeMode::Dark);
+    assert_eq!(saved_config().appearance.theme_mode, ThemeMode::Dark);
+
+    set_theme_mode(cx, window, &view, ThemeMode::Light);
+    assert_eq!(active_theme(cx), ToolkitThemeMode::Light);
+    assert_eq!(saved_config().appearance.theme_mode, ThemeMode::Light);
+}
+
+#[gpui::test]
+async fn saved_theme_mode_is_applied_on_launch(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.theme_mode = ThemeMode::Dark;
+
+    let (_window, _view) = open_app(cx, config);
+
+    assert_eq!(active_theme(cx), ToolkitThemeMode::Dark);
+}
+
+#[gpui::test]
+async fn system_mode_adopts_the_window_appearance(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, view) = open_app(cx, Config::default());
+    set_theme_mode(cx, window, &view, ThemeMode::Dark);
+
+    set_theme_mode(cx, window, &view, ThemeMode::System);
+
+    // The headless platform's windows report a light appearance.
+    assert_eq!(active_theme(cx), ToolkitThemeMode::Light);
+    assert_eq!(saved_config().appearance.theme_mode, ThemeMode::System);
+}
+
+const HAND_EDITED_API_URL: &str = "http://hand-edited.test/v1";
+
+fn hand_edit_api_url() {
+    std::fs::write(
+        adamantine_config::config_path(),
+        format!("api_url = \"{HAND_EDITED_API_URL}\"\n"),
+    )
+    .expect("config.toml is writable");
+}
+
+#[gpui::test]
+async fn saving_a_pane_toggle_keeps_edits_made_to_other_sections_while_running(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (window, _view) = open_app(cx, Config::default());
+    hand_edit_api_url();
+
+    cx.dispatch_action(window.into(), ToggleSidebar);
+
+    let saved = saved_config();
+    assert!(saved.window.sidebar_collapsed);
+    assert_eq!(saved.api_url.as_deref(), Some(HAND_EDITED_API_URL));
+}
+
+#[gpui::test]
+async fn saving_geometry_keeps_edits_made_to_other_sections_while_running(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, _view) = open_app(cx, Config::default());
+    hand_edit_api_url();
+
+    cx.simulate_window_resize(window.into(), size(px(1000.), px(700.)));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+
+    let saved = saved_config();
+    assert_eq!(saved.window.width, 1000.0);
+    assert_eq!(saved.api_url.as_deref(), Some(HAND_EDITED_API_URL));
+}
+
+#[gpui::test]
+async fn a_config_file_broken_while_running_is_not_overwritten(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, view) = open_app(cx, Config::default());
+    let broken = "tls_skip_verify = nope\n";
+    std::fs::write(adamantine_config::config_path(), broken).expect("config.toml is writable");
+
+    cx.dispatch_action(window.into(), ToggleSidebar);
+
+    assert!(view.read_with(cx, |view, _| view.sidebar_collapsed()));
+    assert_eq!(
+        std::fs::read_to_string(adamantine_config::config_path()).expect("config.toml is readable"),
+        broken
+    );
+}
+
+#[gpui::test]
+async fn a_quit_signal_closes_through_the_app_view_without_asking_about_a_draft(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_presets(&mut visual);
+    edit_from_list(&mut visual, creative);
+    type_into_focus(&mut visual, "!");
+    view.update(&mut visual, |view, cx| view.toggle_sidebar(cx));
+
+    let answered = cx.update(|cx| answer_quit_signal(window, cx));
+
+    assert_eq!(answered, ControlFlow::Continue(()));
+    // The window closes once the backup taken on closing is written, on the tokio runtime. The
+    // test platform's quit does nothing, so only the app view's own way out closes it.
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    assert!(saved_config().window.sidebar_collapsed);
+    assert_eq!(stored_preset(creative).name, "Creative");
+}
+
+#[gpui::test]
+async fn a_quit_signal_for_a_window_that_is_gone_ends_the_watch(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, view, visual) = open_visual_app(cx, Config::default());
+    close_app(window, view, visual, cx);
+
+    let answered = cx.update(|cx| answer_quit_signal(window, cx));
+
+    assert_eq!(answered, ControlFlow::Break(()));
+}
+
+#[gpui::test]
+async fn pane_shortcuts_move_focus_and_expand_collapsed_panes(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.window.sidebar_collapsed = true;
+    let (view, mut visual) = open_visual_app_with_config(cx, config, plaintext_startup());
+    for (index, key) in PANE_FOCUS_KEYS.into_iter().enumerate() {
+        let before = visual.update(|window, cx| window.focused(cx));
+        visual.simulate_keystrokes(key);
+        visual.run_until_parked();
+        let after = visual.update(|window, cx| window.focused(cx));
+        assert_ne!(before, after, "{key} must move focus to its pane");
+        visual.update(|window, cx| {
+            let view = view.read(cx);
+            let focus = match index {
+                0 => view.sidebar().read(cx).focus_handle(cx),
+                1 => view.chat().read(cx).focus_handle(cx),
+                2 => view.chat().read(cx).composer_focus(cx),
+                _ => unreachable!(),
+            };
+            assert!(
+                focus.is_focused(window),
+                "{key} must focus the requested pane"
+            );
+        });
+    }
+    assert!(!view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
+}

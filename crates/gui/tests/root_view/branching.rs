@@ -1,0 +1,513 @@
+//! Retry, edit, branch switching, copy and display rules.
+
+use adamantine_app::sessions_store::{self};
+use adamantine_core::config::Config;
+use adamantine_core::regex_rules::Target as RuleTarget;
+use adamantine_core::session::Role;
+use adamantine_gui::chat_view::{
+    EDIT_SAVE_SELECTOR, RETRY_SELECTOR, branch_indicator_selector, copy_selector, edit_selector,
+    next_selector, previous_selector, retry_row_selector,
+};
+use adamantine_gui::composer_chips::{PERSONA_CHIP_SELECTOR, persona_option_selector};
+use adamantine_storage::db::Database;
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use tokio::runtime::Runtime;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, ResponseTemplate};
+
+use crate::support::*;
+
+/// Opens the editor of message `index` and appends `addition` to its text.
+fn open_editor_and_append(visual: &mut VisualTestContext, index: usize, addition: &str) {
+    click(visual, leak(edit_selector(index)));
+    visual.simulate_input(addition);
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+async fn retrying_a_reply_adds_a_second_one_shown_as_2_of_2_and_previous_shows_the_first(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["first answer", "second answer"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Hello");
+    assert_eq!(branch_labels(&view, &visual), [None, None]);
+    assert_eq!(
+        rendered(&mut visual, leak(branch_indicator_selector(1))),
+        None
+    );
+
+    click(&mut visual, leak(retry_row_selector(1)));
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        shown_messages(&view, &visual),
+        [
+            (Role::User, "Hello".to_owned()),
+            (Role::Assistant, "second answer".to_owned())
+        ]
+    );
+    assert_eq!(
+        branch_labels(&view, &visual),
+        [None, Some("2/2".to_owned())]
+    );
+    assert!(rendered(&mut visual, leak(branch_indicator_selector(1))).is_some());
+    assert_eq!(stored_messages(&id).len(), 3, "the first reply is kept");
+
+    click(&mut visual, leak(previous_selector(1)));
+
+    assert_eq!(shown_texts(&view, &visual), ["Hello", "first answer"]);
+    assert_eq!(
+        branch_labels(&view, &visual),
+        [None, Some("1/2".to_owned())]
+    );
+    click(&mut visual, leak(next_selector(1)));
+    assert_eq!(shown_texts(&view, &visual), ["Hello", "second answer"]);
+}
+
+#[gpui::test]
+async fn editing_a_user_message_branches_and_answers_it_and_the_old_branch_stays_reachable(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha", "beta"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Tell me");
+
+    open_editor_and_append(&mut visual, 0, " a story");
+    press_enter(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(shown_texts(&view, &visual), ["Tell me a story", "beta"]);
+    assert_eq!(
+        branch_labels(&view, &visual),
+        [Some("2/2".to_owned()), None]
+    );
+    assert_eq!(stored_messages(&id).len(), 4);
+    let prompts = completion_prompts(&runtime, &server);
+    assert!(prompts[1].contains("Tell me a story"), "{}", prompts[1]);
+    assert!(!prompts[1].contains("alpha"), "{}", prompts[1]);
+
+    click(&mut visual, leak(previous_selector(0)));
+
+    assert_eq!(shown_texts(&view, &visual), ["Tell me", "alpha"]);
+    assert_eq!(
+        branch_labels(&view, &visual),
+        [Some("1/2".to_owned()), None]
+    );
+}
+
+#[gpui::test]
+async fn the_save_button_commits_an_edit_and_escape_cancels_it(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha", "beta"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Tell me");
+
+    open_editor_and_append(&mut visual, 0, " nothing");
+    visual.simulate_keystrokes("escape");
+
+    assert!(!chat_value(&view, &visual, |chat, _| chat.is_editing()));
+    assert_eq!(rendered(&mut visual, EDIT_SAVE_SELECTOR), None);
+    assert_eq!(stored_messages(&id).len(), 2, "cancelling stores nothing");
+    assert_eq!(completion_prompts(&runtime, &server).len(), 1);
+
+    open_editor_and_append(&mut visual, 0, " a story");
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_editing()));
+    click(&mut visual, EDIT_SAVE_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(shown_texts(&view, &visual), ["Tell me a story", "beta"]);
+    assert!(!chat_value(&view, &visual, |chat, _| chat.is_editing()));
+}
+
+#[gpui::test]
+async fn saving_an_edit_that_changed_nothing_stores_nothing(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Tell me");
+
+    click(&mut visual, leak(edit_selector(0)));
+    click(&mut visual, EDIT_SAVE_SELECTOR);
+    visual.run_until_parked();
+
+    assert_eq!(stored_messages(&id).len(), 2);
+    assert!(!chat_value(&view, &visual, |chat, _| chat.is_editing()));
+    assert_eq!(completion_prompts(&runtime, &server).len(), 1);
+}
+
+#[gpui::test]
+async fn editing_an_assistant_message_branches_without_sending_a_request(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Hello");
+
+    open_editor_and_append(&mut visual, 1, " and more");
+    press_enter(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+    visual.run_until_parked();
+
+    assert_eq!(shown_texts(&view, &visual), ["Hello", "alpha and more"]);
+    assert_eq!(
+        branch_labels(&view, &visual),
+        [None, Some("2/2".to_owned())]
+    );
+    assert_eq!(stored_messages(&id).len(), 3);
+    assert_eq!(
+        completion_prompts(&runtime, &server).len(),
+        1,
+        "only the original message was ever sent to the model"
+    );
+    click(&mut visual, leak(previous_selector(1)));
+    assert_eq!(shown_texts(&view, &visual), ["Hello", "alpha"]);
+}
+
+#[gpui::test]
+async fn after_switching_to_branch_1_of_2_the_next_message_sends_exactly_that_branch(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha", "beta", "gamma"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Opening question");
+    click(&mut visual, leak(retry_row_selector(1)));
+    wait_for_idle_chat(&view, &mut visual);
+    click(&mut visual, leak(previous_selector(1)));
+    assert_eq!(branch_labels(&view, &visual)[1], Some("1/2".to_owned()));
+
+    send_message(&view, &mut visual, "Next question");
+
+    let prompts = completion_prompts(&runtime, &server);
+    let last = &prompts[2];
+    let positions: Vec<usize> = ["Opening question", "alpha", "Next question"]
+        .iter()
+        .map(|text| {
+            last.find(text)
+                .unwrap_or_else(|| panic!("{text} missing: {last}"))
+        })
+        .collect();
+    assert!(positions.is_sorted(), "{last}");
+    assert!(!last.contains("beta"), "{last}");
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Opening question", "alpha", "Next question", "gamma"]
+    );
+}
+
+#[gpui::test]
+async fn a_branch_switch_waits_for_the_write_lock_without_blocking_the_window(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha", "beta"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Opening question");
+    click(&mut visual, leak(retry_row_selector(1)));
+    wait_for_idle_chat(&view, &mut visual);
+    let (release, holder) = hold_write_lock();
+
+    // `click` would wait for the write, so the click is dispatched without it.
+    let previous = bounds_of(&mut visual, leak(previous_selector(1)));
+    visual.simulate_click(previous.center(), Modifiers::none());
+
+    assert!(view.read_with(&visual, |view, _| view.sessions_busy()));
+    assert_eq!(branch_labels(&view, &visual)[1], Some("2/2".to_owned()));
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(&mut visual, |visual| {
+        branch_labels(&view, visual)[1] == Some("1/2".to_owned())
+    });
+    assert_eq!(chat_error(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_branch_switch_that_cannot_be_stored_says_why_in_the_chat(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha", "beta"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Opening question");
+    click(&mut visual, leak(retry_row_selector(1)));
+    wait_for_idle_chat(&view, &mut visual);
+    {
+        let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+            .expect("the database opens");
+        sessions_store::delete_session(&db, &id).expect("session is deleted");
+    }
+
+    click(&mut visual, leak(previous_selector(1)));
+
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+    let error = chat_error(&view, &visual).expect("the chat says why");
+    assert!(error.contains(&id), "{error}");
+    assert_eq!(branch_labels(&view, &visual)[1], Some("2/2".to_owned()));
+}
+
+#[gpui::test]
+async fn copying_a_message_puts_its_stored_text_on_the_clipboard(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let text = "  exact text\n\twith   spacing \n";
+    let (_view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, "Question"), (Role::Assistant, text)],
+    );
+
+    click(&mut visual, leak(copy_selector(1)));
+
+    let copied = visual.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(text));
+    click(&mut visual, leak(copy_selector(0)));
+    let copied = visual.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("Question"));
+}
+
+#[gpui::test]
+async fn editing_while_a_reply_streams_stops_it_and_keeps_the_partial_as_a_branch(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(
+        cx,
+        &stream.api_url,
+        &[(Role::User, "Question"), (Role::Assistant, "Old answer")],
+    );
+    click(&mut visual, leak(retry_row_selector(1)));
+    wait_for_draft(&view, &mut visual, "Half of an answer");
+
+    open_editor_and_append(&mut visual, 0, " again");
+    press_enter(&mut visual);
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 4);
+
+    let stored = stored_messages(&id);
+    assert_eq!(
+        stored[..3],
+        [
+            (Role::User, "Question".to_owned()),
+            (Role::Assistant, "Old answer".to_owned()),
+            (Role::Assistant, "Half of an answer".to_owned()),
+        ],
+        "the partial reply is kept as a sibling of the old one"
+    );
+    assert_eq!(stored[3], (Role::User, "Question again".to_owned()));
+    wait_until(&mut visual, |_| stream.client_left());
+    wait_until(&mut visual, |_| stream.following_prompt().is_some());
+    let prompt = stream.following_prompt().expect("the edit is asked for");
+    assert!(prompt.contains("Question again"), "{prompt}");
+    for replaced in ["Old answer", "Half of an answer"] {
+        assert!(!prompt.contains(replaced), "{replaced}: {prompt}");
+    }
+}
+
+#[gpui::test]
+async fn retrying_an_earlier_reply_while_another_streams_stops_it_and_asks_for_the_earlier_one(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &stream.api_url, &FOUR_MESSAGES);
+    click(&mut visual, leak(retry_row_selector(3)));
+    wait_for_draft(&view, &mut visual, "Half of an answer");
+
+    click(&mut visual, leak(retry_row_selector(1)));
+
+    wait_until(&mut visual, |_| stream.following_prompt().is_some());
+    let prompt = stream.following_prompt().expect("the retry is asked for");
+    assert!(prompt.contains("Question"), "{prompt}");
+    for later in ["Answer", "More", "Even more", "Half of an answer"] {
+        assert!(!prompt.contains(later), "{later}: {prompt}");
+    }
+    assert!(stream.client_left(), "the first request was dropped");
+    assert!(is_generating(&view, &visual));
+    assert_eq!(
+        stored_messages(&id).last(),
+        Some(&(Role::Assistant, "Half of an answer".to_owned())),
+        "the stopped reply is kept"
+    );
+}
+
+#[gpui::test]
+async fn a_failed_retry_of_a_reply_offers_retry_that_asks_for_a_sibling_again(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("warming up"))
+            .up_to_n_times(1)
+            .mount(&server),
+    );
+    mount_replies(&runtime, &server, &["new answer"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(
+        cx,
+        &format!("{}/v1", server.uri()),
+        &[(Role::User, "Question"), (Role::Assistant, "Old answer")],
+    );
+
+    click(&mut visual, leak(retry_row_selector(1)));
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Question", "Old answer"],
+        "the old reply is still shown after the failure"
+    );
+    assert_eq!(stored_messages(&id).len(), 2);
+    assert!(chat_value(&view, &visual, |chat, _| chat.can_retry()));
+
+    click(&mut visual, RETRY_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(shown_texts(&view, &visual), ["Question", "new answer"]);
+    assert_eq!(
+        branch_labels(&view, &visual),
+        [None, Some("2/2".to_owned())]
+    );
+    assert_eq!(chat_error(&view, &visual), None);
+    assert_eq!(stored_messages(&id).len(), 3);
+}
+
+#[gpui::test]
+async fn a_refused_edit_leaves_the_typed_text_in_the_editor(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Tell me");
+    open_editor_and_append(&mut visual, 0, " a story");
+    // Another process turns the message into one that cannot be edited, so the edit is refused.
+    Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens")
+        .execute_batch("UPDATE messages SET role = 'summary' WHERE id = 0")
+        .expect("the role is changed");
+
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_editing()));
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.editor_text(cx)),
+        Some("Tell me a story".to_owned())
+    );
+    assert_eq!(stored_messages(&id).len(), 2, "nothing was stored");
+    assert_eq!(completion_prompts(&runtime, &server).len(), 1);
+}
+
+#[gpui::test]
+async fn copy_takes_the_text_as_shown_while_edit_starts_from_the_stored_text(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    save_chat_config(&server, None);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    new_chat_with(&view, &mut visual, ADA_SLUG);
+    pick(
+        &mut visual,
+        PERSONA_CHIP_SELECTOR,
+        persona_option_selector(Some("charles")),
+    );
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Good day, Charles. Shall we compute?"]
+    );
+
+    click(&mut visual, leak(copy_selector(0)));
+    let copied = visual.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(
+        copied.as_deref(),
+        Some("Good day, Charles. Shall we compute?")
+    );
+
+    click(&mut visual, leak(edit_selector(0)));
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.editor_text(cx)),
+        Some("Good day, {{user}}. Shall we compute?".to_owned()),
+        "the editor holds what is stored, macros included"
+    );
+    visual.simulate_keystrokes("escape");
+
+    send_message(&view, &mut visual, "Splendid");
+    click(&mut visual, leak(retry_row_selector(2)));
+    wait_for_idle_chat(&view, &mut visual);
+    let prompts = completion_prompts(&runtime, &server);
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[1].contains("Good day, Charles. Shall we compute?"),
+        "{}",
+        prompts[1]
+    );
+    assert!(!prompts[1].contains("{{user}}"), "{}", prompts[1]);
+}
+
+#[gpui::test]
+async fn a_display_rule_changes_the_shown_text_but_not_the_stored_text_or_the_next_prompt(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        regex: vec![display_rule("colour", "color", RuleTarget::Assistant)],
+        ..Config::default()
+    };
+    let (view, mut visual, id) = open_chat_showing(
+        cx,
+        &server,
+        config,
+        &[(Role::User, "Hi"), (Role::Assistant, "The colour is red")],
+    );
+
+    assert_eq!(shown_texts(&view, &visual), ["Hi", "The color is red"]);
+    send_message(&view, &mut visual, "Again");
+
+    assert_eq!(
+        stored_messages(&id)[1],
+        (Role::Assistant, "The colour is red".to_owned())
+    );
+    let prompts = completion_prompts(&runtime, &server);
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("The colour is red"), "{}", prompts[0]);
+    assert!(!prompts[0].contains("The color is red"), "{}", prompts[0]);
+}

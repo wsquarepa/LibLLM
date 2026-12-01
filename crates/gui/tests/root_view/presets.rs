@@ -1,0 +1,1120 @@
+//! Sampling presets in the Library: the list, the editor, the unsaved draft guard and the
+//! ways in from the sampling chip.
+
+use std::time::Duration;
+
+use adamantine_app::sampling_parameters::Parameter;
+use adamantine_app::sampling_presets;
+use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
+use adamantine_gui::app_view::{
+    AppView, FeedbackText, OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS,
+    REMEMBERED_DEVICE_SETTINGS_SELECTOR,
+};
+use adamantine_gui::composer_chips::{
+    ChipKind, SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR, sampling_duplicate_selector,
+    sampling_edit_selector, sampling_option_selector,
+};
+use adamantine_gui::confirm::{
+    CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR, UNSAVED_CANCEL_SELECTOR,
+    UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
+};
+use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
+use adamantine_gui::library::{
+    BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
+    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR,
+    EDITOR_RESET_SELECTOR, EDITOR_SAVE_SELECTOR, Kind, NEW_SELECTOR as LIBRARY_NEW_SELECTOR,
+    PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
+    PRESET_RENAME_ERROR_SELECTOR, rail_selector, slider_selector,
+};
+use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
+use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use tokio::runtime::Runtime;
+use uuid::Uuid;
+
+use crate::support::*;
+
+fn editor_value(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+    parameter: Parameter,
+) -> String {
+    library(view, visual).read_with(visual, |library, cx| {
+        let editor = library.sampling_editor().expect("the editor is open");
+        editor.read(cx).value(parameter, cx)
+    })
+}
+
+fn editor_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    library(view, visual).read_with(visual, |library, cx| {
+        let editor = library.sampling_editor().expect("the editor is open");
+        editor.read(cx).error().map(str::to_owned)
+    })
+}
+
+/// The Library on its Sampling presets, with Default and "Creative" stored and one session.
+fn open_preset_library(
+    cx: &mut TestAppContext,
+    width: f32,
+) -> (Entity<AppView>, VisualTestContext, String, Uuid) {
+    let (startup, id, creative) = startup_with_preset();
+    let (_window, view, mut visual) = open_library(cx, startup, width);
+    show_presets(&mut visual);
+    (view, visual, id, creative)
+}
+
+#[gpui::test]
+async fn the_preset_list_is_in_name_order_filtered_and_driven_by_the_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let beta = store_preset(&stored_database(), "beta", 0.5);
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_presets(&mut visual);
+    assert_eq!(
+        preset_names(&view, &visual),
+        ["beta", "Creative", "Default"]
+    );
+
+    press(&mut visual, filter_shortcut());
+    type_into_focus(&mut visual, "EAT");
+    assert_eq!(preset_names(&view, &visual), ["Creative"]);
+    press(&mut visual, "ctrl-a backspace");
+
+    click(&mut visual, preset_row(beta));
+    assert_eq!(selected_preset(&view, &visual), Some(beta));
+    assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_some());
+    press(&mut visual, "down");
+    assert_eq!(selected_preset(&view, &visual), Some(creative));
+    press(&mut visual, "down down");
+    assert_eq!(
+        selected_preset(&view, &visual),
+        Some(DEFAULT_SAMPLING_PRESET_ID)
+    );
+    press(&mut visual, "up");
+
+    activate_focused(&mut visual);
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / Creative")
+    );
+    assert_eq!(editor_name(&view, &visual), "Creative");
+    assert_eq!(editor_value(&view, &visual, Parameter::Temperature), "1.3");
+    assert!(rendered(&mut visual, EDITOR_BACK_SELECTOR).is_some());
+    assert_eq!(
+        rendered(&mut visual, leak(rail_selector(Kind::SamplingPreset))),
+        None,
+        "the editor takes the whole modal"
+    );
+}
+
+#[gpui::test]
+async fn leaving_an_unchanged_draft_asks_nothing(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+
+    for route in [EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR] {
+        edit_from_list(&mut visual, creative);
+        click(&mut visual, route);
+        assert_eq!(editor_breadcrumb(&view, &visual), None, "{route}");
+        assert!(!guard_open(&mut visual), "{route}");
+    }
+    edit_from_list(&mut visual, creative);
+    set_parameter(&mut visual, Parameter::Temperature, "1.30");
+    press(&mut visual, "escape");
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert!(!library_closed(&view, &visual));
+    press(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+}
+
+#[gpui::test]
+async fn an_edit_saved_in_the_library_is_used_by_the_next_request(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    pick(
+        &mut visual,
+        SAMPLING_CHIP_SELECTOR,
+        sampling_option_selector(creative),
+    );
+    submit(&mut visual, "/library");
+    show_presets(&mut visual);
+    click(&mut visual, preset_row(creative));
+    click(&mut visual, PRESET_EDIT_SELECTOR);
+
+    set_parameter(&mut visual, Parameter::Temperature, "0.3");
+    click(&mut visual, EDITOR_SAVE_SELECTOR);
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(selected_preset(&view, &visual), Some(creative));
+    assert_eq!(stored_preset(creative).params.temperature, 0.3);
+    press(&mut visual, "escape");
+    send_message(&view, &mut visual, "hi");
+    assert_eq!(completion_temperatures(&runtime, &server), [0.3]);
+}
+
+#[gpui::test]
+async fn reset_to_defaults_restores_the_parameters_and_keeps_the_name(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    edit_from_list(&mut visual, creative);
+
+    click(&mut visual, EDITOR_RESET_SELECTOR);
+
+    assert_eq!(editor_name(&view, &visual), "Creative");
+    assert_eq!(editor_value(&view, &visual, Parameter::Temperature), "0.8");
+    assert_eq!(
+        stored_preset(creative).params.temperature,
+        1.3,
+        "nothing is stored until the draft is saved"
+    );
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(stored_preset(creative).params, SamplingParams::default());
+}
+
+#[gpui::test]
+async fn a_slider_moves_its_number(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    edit_from_list(&mut visual, creative);
+
+    click(&mut visual, leak(slider_selector(Parameter::Temperature)));
+
+    assert_eq!(editor_value(&view, &visual, Parameter::Temperature), "1");
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(stored_preset(creative).params.temperature, 1.0);
+}
+
+#[gpui::test]
+async fn a_draft_that_cannot_be_saved_stays_open_and_says_why(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    click(&mut visual, LIBRARY_NEW_SELECTOR);
+
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(
+        editor_error(&view, &visual).as_deref(),
+        Some("a sampling preset needs a name")
+    );
+
+    type_into_focus(&mut visual, "Creative");
+    assert_eq!(editor_error(&view, &visual), None);
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(
+        editor_error(&view, &visual).as_deref(),
+        Some("a sampling preset named \"Creative\" already exists")
+    );
+
+    set_parameter(&mut visual, Parameter::TopP, "lots");
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(
+        editor_error(&view, &visual).as_deref(),
+        Some("Top P: \"lots\" is not a number")
+    );
+    set_parameter(&mut visual, Parameter::TopP, "4");
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(
+        editor_error(&view, &visual).as_deref(),
+        Some("Top P: 4 is outside 0 to 1")
+    );
+    assert_eq!(editor_value(&view, &visual, Parameter::TopP), "4");
+    assert_eq!(stored_preset_names(), ["Creative", "Default"]);
+    assert_eq!(stored_preset(creative).params.temperature, 1.3);
+}
+
+#[gpui::test]
+async fn renaming_a_preset_to_a_taken_name_is_refused_in_its_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id, creative) = open_preset_library(cx, WIDE_WINDOW);
+    sampling_presets::set_for_session(&stored_database(), &id, creative)
+        .expect("the session is linked");
+    click(&mut visual, preset_row(creative));
+
+    press(&mut visual, "f2");
+    press(&mut visual, "ctrl-a");
+    type_into_focus(&mut visual, "Default");
+    activate_focused(&mut visual);
+
+    assert!(rendered(&mut visual, PRESET_RENAME_ERROR_SELECTOR).is_some());
+    let refusal = library(&view, &visual).read_with(&visual, |library, _| {
+        library.rename_error().map(str::to_owned)
+    });
+    assert_eq!(
+        refusal.as_deref(),
+        Some("a sampling preset named \"Default\" already exists")
+    );
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(stored_preset(creative).name, "Creative");
+
+    press(&mut visual, "escape");
+    assert_eq!(rendered(&mut visual, PRESET_RENAME_ERROR_SELECTOR), None);
+    assert!(!library_closed(&view, &visual));
+
+    press(&mut visual, "f2");
+    press(&mut visual, "ctrl-a");
+    type_into_focus(&mut visual, "Warm");
+    activate_focused(&mut visual);
+
+    assert_eq!(stored_preset(creative).name, "Warm");
+    assert_eq!(preset_names(&view, &visual), ["Default", "Warm"]);
+    assert_eq!(selected_preset(&view, &visual), Some(creative));
+    assert_eq!(chip_label(&view, &visual, ChipKind::Sampling), "Warm");
+    press(&mut visual, "up");
+    assert_eq!(
+        selected_preset(&view, &visual),
+        Some(DEFAULT_SAMPLING_PRESET_ID),
+        "the list has the keyboard again"
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Route {
+    Back,
+    Cancel,
+    Escape,
+    CloseButton,
+}
+
+fn take_route(visual: &mut VisualTestContext, route: Route) {
+    match route {
+        Route::Back => click(visual, EDITOR_BACK_SELECTOR),
+        Route::Cancel => click(visual, EDITOR_CANCEL_SELECTOR),
+        Route::Escape => press(visual, "escape"),
+        Route::CloseButton => click(visual, LIBRARY_CLOSE_SELECTOR),
+    }
+}
+
+#[gpui::test]
+async fn every_way_out_of_a_changed_draft_asks_first(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+
+    for route in [
+        Route::Back,
+        Route::Cancel,
+        Route::Escape,
+        Route::CloseButton,
+    ] {
+        edit_from_list(&mut visual, creative);
+        set_parameter(&mut visual, Parameter::Temperature, "0.1");
+
+        take_route(&mut visual, route);
+        assert!(guard_open(&mut visual), "{route:?}");
+
+        activate_focused(&mut visual);
+        assert!(!guard_open(&mut visual), "Cancel has the focus: {route:?}");
+        assert_eq!(
+            editor_value(&view, &visual, Parameter::Temperature),
+            "0.1",
+            "{route:?}"
+        );
+
+        take_route(&mut visual, route);
+        press(&mut visual, "escape");
+        assert!(!guard_open(&mut visual), "{route:?}");
+        assert_eq!(
+            editor_value(&view, &visual, Parameter::Temperature),
+            "0.1",
+            "{route:?}"
+        );
+
+        take_route(&mut visual, route);
+        click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+        assert_eq!(stored_preset(creative).params.temperature, 1.3);
+        if matches!(route, Route::CloseButton) {
+            assert!(library_closed(&view, &visual));
+            assert!(!dialog_open(&mut visual));
+        } else {
+            assert_eq!(editor_breadcrumb(&view, &visual), None, "{route:?}");
+        }
+    }
+}
+
+#[gpui::test]
+async fn app_shortcuts_do_not_lead_out_of_a_changed_draft(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    edit_from_list(&mut visual, creative);
+    set_parameter(&mut visual, Parameter::Temperature, "0.1");
+
+    for keys in [OPEN_SETTINGS_KEYS, OPEN_COMMAND_DRAWER_KEYS] {
+        press(&mut visual, keys);
+
+        assert!(!guard_open(&mut visual), "{keys}");
+        assert!(
+            view.read_with(&visual, |view, _| view.settings_modal().is_none()),
+            "{keys}"
+        );
+        assert!(!drawer_open(&view, &visual), "{keys}");
+        assert_eq!(
+            editor_value(&view, &visual, Parameter::Temperature),
+            "0.1",
+            "{keys}"
+        );
+    }
+}
+
+/// Takes a changed preset draft by the remembered-device toast, which is drawn over the Library
+/// and opens Settings in place of every other dialog: cancels the guard once, then gives it
+/// `answer`, and returns the names of the presets stored afterwards. A test goes this way once,
+/// because after Settings has closed the headless toast no longer takes clicks over a Library.
+fn leave_a_draft_by_the_toast(cx: &mut TestAppContext, answer: &'static str) -> Vec<String> {
+    let (view, mut visual) =
+        open_visual_app_with_config(cx, remembering_config(), encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    submit(&mut visual, "/library");
+    show_presets(&mut visual);
+    press(&mut visual, NEW_ITEM_KEYS);
+    type_into_focus(&mut visual, "Terse");
+
+    click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+
+    assert!(guard_open(&mut visual));
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
+    click(&mut visual, UNSAVED_CANCEL_SELECTOR);
+    assert_eq!(editor_name(&view, &visual), "Terse");
+
+    click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+    click(&mut visual, answer);
+
+    assert!(library_closed(&view, &visual));
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
+    keys(&mut visual, "escape");
+    assert!(!dialog_open(&mut visual));
+    submit(&mut visual, "/library");
+    show_presets(&mut visual);
+    preset_names(&view, &visual)
+}
+
+#[gpui::test]
+async fn a_toast_way_to_settings_asks_about_a_changed_draft_and_can_discard_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+
+    let stored = leave_a_draft_by_the_toast(cx, UNSAVED_DISCARD_SELECTOR);
+
+    assert_eq!(stored, ["Default"]);
+}
+
+#[gpui::test]
+async fn a_toast_way_to_settings_asks_about_a_changed_draft_and_can_save_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+
+    let stored = leave_a_draft_by_the_toast(cx, UNSAVED_SAVE_SELECTOR);
+
+    assert_eq!(stored, ["Default", "Terse"]);
+}
+
+#[gpui::test]
+async fn saving_from_the_guard_stores_the_draft_and_goes_on(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    edit_from_list(&mut visual, creative);
+    set_parameter(&mut visual, Parameter::Temperature, "0.1");
+
+    click(&mut visual, LIBRARY_CLOSE_SELECTOR);
+    click(&mut visual, UNSAVED_SAVE_SELECTOR);
+
+    assert_eq!(stored_preset(creative).params.temperature, 0.1);
+    assert!(library_closed(&view, &visual));
+    assert!(!dialog_open(&mut visual));
+}
+
+#[gpui::test]
+async fn a_save_from_the_guard_that_is_refused_keeps_the_editor(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_preset_library(cx, WIDE_WINDOW);
+    click(&mut visual, LIBRARY_NEW_SELECTOR);
+    type_into_focus(&mut visual, "Default");
+
+    click(&mut visual, EDITOR_BACK_SELECTOR);
+    click(&mut visual, UNSAVED_SAVE_SELECTOR);
+
+    assert!(!guard_open(&mut visual));
+    assert!(editor_error(&view, &visual).is_some_and(|error| error.contains("already exists")),);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / New preset")
+    );
+}
+
+#[gpui::test]
+async fn closing_the_window_over_a_changed_draft_asks_before_it_closes(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    edit_from_list(&mut visual, creative);
+    set_parameter(&mut visual, Parameter::Temperature, "0.1");
+
+    assert!(!visual.simulate_close());
+    visual.run_until_parked();
+    assert!(guard_open(&mut visual));
+    assert!(
+        !visual.simulate_close(),
+        "a second request asks nothing new"
+    );
+    visual.run_until_parked();
+    click(&mut visual, UNSAVED_CANCEL_SELECTOR);
+    assert!(!guard_open(&mut visual));
+    assert_eq!(editor_value(&view, &visual, Parameter::Temperature), "0.1");
+
+    assert!(!visual.simulate_close());
+    visual.run_until_parked();
+    let backups = adamantine_config::data_dir()
+        .join("backups")
+        .join("index.json");
+    assert!(!backups.exists(), "nothing has closed yet");
+    click(&mut visual, UNSAVED_SAVE_SELECTOR);
+
+    assert_eq!(stored_preset(creative).params.temperature, 0.1);
+    wait_until(&mut visual, |_| backups.exists());
+}
+
+#[gpui::test]
+async fn deleting_a_preset_in_use_names_the_sessions_that_move_to_default(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (startup, first, creative) = startup_with_preset();
+    let (_window, view, mut visual) = {
+        let mut db = stored_database();
+        let second = adamantine_core::session::generate_session_id();
+        db.insert_session(&second, &adamantine_core::session::Session::default())
+            .expect("session is stored");
+        for session in [&first, &second] {
+            sampling_presets::set_for_session(&db, session, creative)
+                .expect("the session is linked");
+        }
+        drop(db);
+        open_library(cx, startup, WIDE_WINDOW)
+    };
+    show_presets(&mut visual);
+    click(&mut visual, preset_row(creative));
+
+    press(&mut visual, "delete");
+
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+    assert_eq!(
+        shown.borrow().last(),
+        Some(&FeedbackText::Question {
+            title: "Delete preset",
+            body: "Delete the sampling preset \"Creative\"? Used by 2 sessions; they move to \
+                   Default. This cannot be undone."
+                .into(),
+        })
+    );
+    activate_focused(&mut visual);
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
+    assert_eq!(
+        stored_preset(creative).name,
+        "Creative",
+        "Cancel has the focus"
+    );
+
+    click(&mut visual, PRESET_DELETE_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    assert_eq!(stored_preset_names(), ["Default"]);
+    assert_eq!(linked_preset(&first), DEFAULT_SAMPLING_PRESET_ID);
+    assert_eq!(preset_names(&view, &visual), ["Default"]);
+    assert_eq!(chip_label(&view, &visual, ChipKind::Sampling), "Default");
+    assert!(!library_closed(&view, &visual));
+}
+
+#[gpui::test]
+async fn the_preset_details_icon_buttons_have_tooltips(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+
+    for (preset, button, tooltip) in [
+        (creative, PRESET_DUPLICATE_SELECTOR, "Duplicate"),
+        (creative, PRESET_DELETE_SELECTOR, "Delete"),
+        (
+            DEFAULT_SAMPLING_PRESET_ID,
+            PRESET_DELETE_SELECTOR,
+            "The Default preset cannot be deleted",
+        ),
+    ] {
+        click(&mut visual, preset_row(preset));
+        assert_eq!(rendered(&mut visual, tooltip), None, "{tooltip}");
+
+        hover(&mut visual, button);
+        visual.executor().advance_clock(Duration::from_secs(1));
+        visual.run_until_parked();
+
+        assert!(rendered(&mut visual, tooltip).is_some(), "{tooltip}");
+    }
+}
+
+#[gpui::test]
+async fn the_default_preset_cannot_be_deleted(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_preset_library(cx, WIDE_WINDOW);
+    click(&mut visual, preset_row(DEFAULT_SAMPLING_PRESET_ID));
+
+    press(&mut visual, "delete");
+
+    let note = library(&view, &visual).read_with(&visual, |library, _| {
+        library.preset_note().map(str::to_owned)
+    });
+    assert_eq!(
+        note.as_deref(),
+        Some("The Default preset cannot be deleted")
+    );
+    assert_eq!(rendered(&mut visual, CONFIRM_CANCEL_SELECTOR), None);
+    click(&mut visual, PRESET_DELETE_SELECTOR);
+    assert_eq!(rendered(&mut visual, CONFIRM_CANCEL_SELECTOR), None);
+    assert_eq!(stored_preset_names(), ["Creative", "Default"]);
+}
+
+#[gpui::test]
+async fn each_preset_row_has_a_context_menu_by_pointer_and_by_keyboard(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+
+    right_click(&mut visual, preset_row(creative));
+    assert_eq!(preset_menu(&view, &visual), Some(creative));
+    assert_eq!(selected_preset(&view, &visual), Some(creative));
+    press(&mut visual, "escape");
+    assert_eq!(preset_menu(&view, &visual), None);
+    assert!(!library_closed(&view, &visual));
+
+    press(&mut visual, "shift-f10");
+    assert_eq!(preset_menu(&view, &visual), Some(creative));
+    press(&mut visual, "down down down");
+    activate_focused(&mut visual);
+    assert_eq!(preset_menu(&view, &visual), None);
+    assert_eq!(
+        stored_preset_names(),
+        ["Creative", "Creative copy", "Default"]
+    );
+
+    right_click(&mut visual, preset_row(creative));
+    press(&mut visual, "down down");
+    activate_focused(&mut visual);
+    press(&mut visual, "ctrl-a");
+    type_into_focus(&mut visual, "Renamed");
+    activate_focused(&mut visual);
+    assert_eq!(stored_preset(creative).name, "Renamed");
+
+    right_click(&mut visual, preset_row(creative));
+    press(&mut visual, "down");
+    activate_focused(&mut visual);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / Renamed")
+    );
+    press(&mut visual, "escape");
+
+    right_click(&mut visual, preset_row(creative));
+    press(&mut visual, "up");
+    activate_focused(&mut visual);
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn a_preset_menu_opened_by_key_sits_at_its_row_and_closes_when_the_focus_leaves(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    activate_window(&mut visual);
+    click(&mut visual, preset_row(creative));
+
+    press(&mut visual, "shift-f10");
+
+    let row = rendered(&mut visual, preset_row(creative)).expect("the row is drawn");
+    let menu = rendered(&mut visual, ROW_MENU_SELECTOR).expect("the shared row menu is open");
+    assert!(
+        (menu.top() - row.top()).abs() < px(2.) && (menu.left() - row.left()).abs() < px(2.),
+        "menu {menu:?}, row {row:?}"
+    );
+
+    press(&mut visual, filter_shortcut());
+
+    assert_eq!(preset_menu(&view, &visual), None);
+    assert!(!menu_is_open(&mut visual));
+}
+
+#[gpui::test]
+async fn the_new_and_duplicate_keys_work_from_the_filter(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    click(&mut visual, preset_row(creative));
+    press(&mut visual, filter_shortcut());
+
+    press(&mut visual, DUPLICATE_ITEM_KEYS);
+
+    assert_eq!(
+        preset_names(&view, &visual),
+        ["Creative", "Creative copy", "Default"]
+    );
+    let copy = selected_preset(&view, &visual).expect("the copy is selected");
+    assert_eq!(stored_preset(copy).params.temperature, 1.3);
+
+    press(&mut visual, NEW_ITEM_KEYS);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / New preset")
+    );
+}
+
+#[gpui::test]
+async fn a_duplicate_asked_for_again_before_it_is_stored_makes_one_copy(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    click(&mut visual, preset_row(creative));
+
+    press(
+        &mut visual,
+        &format!("{DUPLICATE_ITEM_KEYS} {DUPLICATE_ITEM_KEYS}"),
+    );
+
+    assert_eq!(
+        preset_names(&view, &visual),
+        ["Creative", "Creative copy", "Default"]
+    );
+}
+
+const PRESET_WORK_BUSY: &str =
+    "Another change to the sampling presets is under way. Try again once it ends.";
+
+/// Presses `keystrokes` without waiting for the preset work they start.
+fn press_unsettled(visual: &mut VisualTestContext, keystrokes: &str) {
+    visual.simulate_keystrokes(keystrokes);
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_rename_or_save_asked_for_while_a_duplicate_is_stored_says_it_must_wait(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    click(&mut visual, preset_row(creative));
+    let (release, holder) = hold_write_lock();
+    press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
+    assert!(view.read_with(&visual, |view, _| view.sampling_presets_busy()));
+
+    press_unsettled(&mut visual, "f2 ctrl-a");
+    type_into_focus(&mut visual, "Warm");
+    press_unsettled(&mut visual, "enter");
+    let refusal = library(&view, &visual).read_with(&visual, |library, _| {
+        library.rename_error().map(str::to_owned)
+    });
+    assert_eq!(refusal.as_deref(), Some(PRESET_WORK_BUSY));
+    press_unsettled(&mut visual, "escape enter");
+    assert_eq!(editor_name(&view, &visual), "Creative");
+    press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(
+        editor_error(&view, &visual).as_deref(),
+        Some(PRESET_WORK_BUSY)
+    );
+
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+    assert_eq!(
+        stored_preset_names(),
+        ["Creative", "Creative copy", "Default"]
+    );
+    assert_eq!(
+        editor_name(&view, &visual),
+        "Creative",
+        "the editor stays open"
+    );
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual),
+        None,
+        "a save once it ends goes through"
+    );
+}
+
+#[gpui::test]
+async fn a_narrow_library_shows_a_presets_details_before_its_editor(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, NARROW_WINDOW);
+    assert_eq!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR), None);
+
+    click(&mut visual, preset_row(creative));
+    assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_some());
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    click(&mut visual, PRESET_EDIT_SELECTOR);
+
+    assert_eq!(editor_name(&view, &visual), "Creative");
+}
+
+#[gpui::test]
+async fn going_back_from_a_presets_details_returns_the_focus_to_the_preset_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, NARROW_WINDOW);
+
+    for way in ["enter", "click", "escape"] {
+        click(&mut visual, preset_row(creative));
+        assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_some());
+        match way {
+            "enter" => activate_focused(&mut visual),
+            "click" => click(&mut visual, LIBRARY_BACK_SELECTOR),
+            _ => press(&mut visual, "escape"),
+        }
+        assert_eq!(
+            rendered(&mut visual, LIBRARY_DETAIL_SELECTOR),
+            None,
+            "{way}"
+        );
+
+        press(&mut visual, "down");
+
+        assert_eq!(
+            selected_preset(&view, &visual),
+            Some(DEFAULT_SAMPLING_PRESET_ID),
+            "after {way} the arrows move through the presets"
+        );
+    }
+}
+
+#[gpui::test]
+async fn widening_a_presets_details_with_back_focused_returns_the_focus_to_the_preset_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (window, view, mut visual) = open_library(cx, startup, NARROW_WINDOW);
+    show_presets(&mut visual);
+    click(&mut visual, preset_row(creative));
+
+    visual.simulate_window_resize(window.into(), size(px(WIDE_WINDOW), px(720.)));
+    visual.run_until_parked();
+    press(&mut visual, "down");
+
+    assert_eq!(
+        selected_preset(&view, &visual),
+        Some(DEFAULT_SAMPLING_PRESET_ID)
+    );
+}
+
+/// Opens the Sampling preset chip's menu and clicks `selector` in it.
+fn from_sampling_menu(visual: &mut VisualTestContext, selector: String) {
+    allow_library_reads(visual);
+    click(visual, SAMPLING_CHIP_SELECTOR);
+    click(visual, leak(selector));
+}
+
+fn back_in_the_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
+    library_closed(view, visual)
+        && !dialog_open(visual)
+        && chip_focused(view, visual, ChipKind::Sampling)
+}
+
+#[gpui::test]
+async fn editing_from_the_chip_opens_the_editor_and_save_or_cancel_returns_to_the_chat(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, creative) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    from_sampling_menu(&mut visual, format!("sampling-edit-{creative}"));
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / Creative")
+    );
+    assert_eq!(open_menu(&view, &visual), None);
+    assert_eq!(
+        linked_preset(&id),
+        DEFAULT_SAMPLING_PRESET_ID,
+        "editing a preset does not choose it"
+    );
+    set_parameter(&mut visual, Parameter::Temperature, "0.4");
+    click(&mut visual, EDITOR_SAVE_SELECTOR);
+    assert!(back_in_the_chat(&view, &mut visual));
+    assert_eq!(stored_preset(creative).params.temperature, 0.4);
+
+    from_sampling_menu(&mut visual, format!("sampling-edit-{creative}"));
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
+    assert!(back_in_the_chat(&view, &mut visual));
+}
+
+#[gpui::test]
+async fn a_changed_draft_opened_from_the_chip_is_guarded_on_the_way_back(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    for answer in [UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR] {
+        from_sampling_menu(&mut visual, format!("sampling-edit-{creative}"));
+        set_parameter(&mut visual, Parameter::Temperature, "0.2");
+        press(&mut visual, "escape");
+        assert!(guard_open(&mut visual));
+
+        click(&mut visual, answer);
+
+        assert!(library_closed(&view, &visual), "{answer}");
+        assert!(!dialog_open(&mut visual), "{answer}");
+    }
+    assert_eq!(stored_preset(creative).params.temperature, 0.2);
+}
+
+#[gpui::test]
+async fn back_from_an_editor_opened_from_the_chip_shows_the_list(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    from_sampling_menu(&mut visual, format!("sampling-edit-{creative}"));
+    let library = library(&view, &visual);
+    wait_until(&mut visual, |visual| {
+        library.read_with(visual, |library, _| library.is_loaded())
+    });
+
+    click(&mut visual, EDITOR_BACK_SELECTOR);
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(preset_names(&view, &visual), ["Creative", "Default"]);
+    assert_eq!(selected_preset(&view, &visual), Some(creative));
+}
+
+#[gpui::test]
+async fn duplicating_from_the_chip_stores_nothing_until_the_copy_is_saved(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, creative) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    from_sampling_menu(&mut visual, format!("sampling-duplicate-{creative}"));
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / Creative copy")
+    );
+    assert_eq!(editor_name(&view, &visual), "Creative copy");
+    assert_eq!(editor_value(&view, &visual, Parameter::Temperature), "1.3");
+    assert_eq!(stored_preset_names(), ["Creative", "Default"]);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
+    assert!(back_in_the_chat(&view, &mut visual));
+    assert_eq!(stored_preset_names(), ["Creative", "Default"]);
+
+    from_sampling_menu(&mut visual, format!("sampling-duplicate-{creative}"));
+    click(&mut visual, EDITOR_SAVE_SELECTOR);
+
+    assert!(back_in_the_chat(&view, &mut visual));
+    let stored = sampling_presets::list(&stored_database()).expect("presets are listed");
+    let copy = stored
+        .iter()
+        .find(|preset| preset.name == "Creative copy")
+        .expect("the copy is stored");
+    assert_eq!(copy.params, stored_preset(creative).params);
+    assert_eq!(stored.len(), 3);
+    assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
+}
+
+#[gpui::test]
+async fn a_new_preset_from_the_chip_returns_to_the_chat_when_saved(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    from_sampling_menu(&mut visual, "sampling-new".to_owned());
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / New preset")
+    );
+    type_into_focus(&mut visual, "Terse");
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert!(back_in_the_chat(&view, &mut visual));
+    assert_eq!(stored_preset_names(), ["Creative", "Default", "Terse"]);
+    assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+    let offered = chips_value(&view, &visual, |chips| {
+        chips.sampling().expect("presets are listed").presets.len()
+    });
+    assert_eq!(offered, 3);
+}
+
+#[gpui::test]
+async fn the_sampling_menu_edits_duplicates_and_creates_by_keyboard(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+
+    for (keystrokes, title) in [
+        ("f2", "Creative"),
+        (DUPLICATE_ITEM_KEYS, "Creative copy"),
+        (NEW_ITEM_KEYS, "New preset"),
+    ] {
+        click(&mut visual, SAMPLING_CHIP_SELECTOR);
+        press(&mut visual, "down");
+
+        press(&mut visual, keystrokes);
+
+        assert_eq!(
+            editor_breadcrumb(&view, &visual),
+            Some(format!("Library / Sampling presets / {title}")),
+            "{keystrokes}"
+        );
+        press(&mut visual, "escape");
+        assert!(back_in_the_chat(&view, &mut visual), "{keystrokes}");
+    }
+    assert_eq!(stored_preset_names(), ["Creative", "Default"]);
+    assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
+}
+
+#[gpui::test]
+async fn enter_on_a_row_action_reached_by_tab_runs_it_without_choosing_a_preset(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+    press(&mut visual, "down tab");
+
+    activate_focused(&mut visual);
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / Creative")
+    );
+    assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
+}
+
+#[gpui::test]
+async fn enter_on_new_preset_reached_by_tab_opens_the_editor_without_choosing_a_preset(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+    // Past Edit and Duplicate of both presets.
+    press(&mut visual, "down tab tab tab tab tab");
+
+    activate_focused(&mut visual);
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / New preset")
+    );
+    assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
+}
+
+#[gpui::test]
+async fn the_row_actions_of_the_sampling_menu_have_tooltips(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+
+    for (action, tooltip) in [
+        (sampling_edit_selector(creative), "Edit"),
+        (sampling_duplicate_selector(creative), "Duplicate"),
+    ] {
+        let action = leak(action);
+        let button = rendered(&mut visual, action).expect("the action renders");
+        assert_eq!(button.size, size(px(26.), px(26.)), "{action}");
+
+        hover(&mut visual, action);
+        visual.executor().advance_clock(Duration::from_secs(1));
+        visual.run_until_parked();
+
+        assert!(rendered(&mut visual, tooltip).is_some(), "{tooltip}");
+    }
+}
+
+#[gpui::test]
+async fn a_long_sampling_menu_scrolls_inside_and_keeps_new_preset_in_the_smallest_window(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, _) = startup_with_preset();
+    let stored: Vec<Uuid> = (0..12)
+        .map(|number| store_preset(&stored_database(), &format!("Preset {number:02}"), 0.5))
+        .collect();
+    let last = *stored.last().expect("presets are stored");
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+
+    let heading = rendered(&mut visual, "SAMPLING PRESET").expect("the heading renders");
+    let footer = rendered(&mut visual, SAMPLING_NEW_SELECTOR).expect("the footer renders");
+    assert!(heading.top() >= px(0.), "{heading:?}");
+    assert!(footer.bottom() <= px(MIN_WINDOW_HEIGHT), "{footer:?}");
+    assert_eq!(footer.size.height, px(35.));
+    let hidden = rendered(&mut visual, sampling_option(last)).expect("the row is laid out");
+    assert!(hidden.top() >= footer.top(), "{hidden:?} {footer:?}");
+
+    press(&mut visual, "up");
+
+    let shown = rendered(&mut visual, sampling_option(last)).expect("the row is laid out");
+    assert!(
+        shown.top() >= heading.bottom() && shown.bottom() <= footer.top(),
+        "the highlighted row scrolls into view: {shown:?}"
+    );
+    assert_eq!(
+        rendered(&mut visual, SAMPLING_NEW_SELECTOR),
+        Some(footer),
+        "only the rows scroll"
+    );
+}
+
+#[gpui::test]
+async fn the_filter_shortcut_leaves_an_open_editor_alone(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    edit_from_list(&mut visual, creative);
+
+    press(&mut visual, filter_shortcut());
+    type_into_focus(&mut visual, "!");
+    assert_eq!(editor_name(&view, &visual), "Creative!");
+    press(&mut visual, "escape");
+
+    assert!(guard_open(&mut visual));
+}
+
+#[gpui::test]
+async fn the_library_keeps_the_keyboard_after_the_detail_panel_deletes_a_preset(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let db = stored_database();
+    let basic = sampling_presets::create(&db, "Basic", &SamplingParams::default())
+        .expect("the first preset is stored");
+    drop(db);
+    let (_, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_presets(&mut visual);
+    click(&mut visual, preset_row(creative));
+    click(&mut visual, PRESET_DELETE_SELECTOR);
+
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    assert_eq!(preset_names(&view, &visual), ["Basic", "Default"]);
+    assert_eq!(
+        selected_preset(&view, &visual),
+        Some(DEFAULT_SAMPLING_PRESET_ID)
+    );
+    press(&mut visual, "up");
+    assert_eq!(selected_preset(&view, &visual), Some(basic));
+    press(&mut visual, "down");
+    click(&mut visual, PRESET_EDIT_SELECTOR);
+    assert_eq!(editor_name(&view, &visual), "Default");
+    press(&mut visual, "escape");
+    press(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+}

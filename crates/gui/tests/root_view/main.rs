@@ -1,0 +1,32 @@
+//! Seam 3: the GUI root view under GPUI's headless test context, against a mocked completions
+//! server. Proves a tokio-based future from the application crate runs under the GUI's runtime
+//! integration and that the view state reflects its result.
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers: a failed setup step should panic at its call site"
+)]
+
+mod backups;
+mod branching;
+mod chat;
+mod command_drawer;
+mod composer;
+mod composer_chips;
+mod import;
+mod library;
+mod messages;
+mod new_chat;
+mod passkey;
+mod presets;
+mod rebuild;
+mod remembered_device;
+mod rendering;
+mod restore;
+mod settings;
+mod sidebar;
+mod slash_commands;
+mod startup;
+mod support;
+mod update_notice;
+mod verify;
+mod window;

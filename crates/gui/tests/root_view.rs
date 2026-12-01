@@ -2651,12 +2651,14 @@ struct ScriptedStream {
     api_url: String,
     next_phase: Arc<Notify>,
     client_left: Arc<AtomicBool>,
+    following_prompt: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl ScriptedStream {
     fn start(runtime: &Runtime, phases: Vec<Vec<String>>) -> Self {
         let next_phase = Arc::new(Notify::new());
         let client_left = Arc::new(AtomicBool::new(false));
+        let following_prompt = Arc::new(std::sync::Mutex::new(None));
         let listener = runtime
             .block_on(TcpListener::bind("127.0.0.1:0"))
             .expect("port is bound");
@@ -2669,17 +2671,19 @@ impl ScriptedStream {
             phases,
             next_phase.clone(),
             client_left.clone(),
+            following_prompt.clone(),
         ));
         Self {
             api_url,
             next_phase,
             client_left,
+            following_prompt,
         }
     }
 
     /// The connection that asks for a completion. Anything else, such as the app's probes, is
     /// told there is no such endpoint.
-    async fn accept_completion(listener: &TcpListener) -> tokio::net::TcpStream {
+    async fn accept_completion(listener: &TcpListener) -> (tokio::net::TcpStream, Vec<u8>) {
         loop {
             let (mut socket, _) = listener.accept().await.expect("client connects");
             let mut buffer = [0u8; 4096];
@@ -2690,7 +2694,7 @@ impl ScriptedStream {
                 request.extend_from_slice(&buffer[..read]);
             }
             if request.starts_with(b"POST /v1/completions ") {
-                return socket;
+                return (socket, request);
             }
             socket
                 .write_all(
@@ -2706,8 +2710,9 @@ impl ScriptedStream {
         phases: Vec<Vec<String>>,
         next_phase: Arc<Notify>,
         client_left: Arc<AtomicBool>,
+        following_prompt: Arc<std::sync::Mutex<Option<String>>>,
     ) {
-        let mut socket = Self::accept_completion(&listener).await;
+        let (mut socket, _) = Self::accept_completion(&listener).await;
         let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
         socket
             .write_all(head.as_bytes())
@@ -2745,6 +2750,39 @@ impl ScriptedStream {
             () = disconnected => client_left.store(true, Ordering::SeqCst),
             () = writing => {}
         }
+        // The request that takes over from a stopped one is recorded and left unanswered.
+        let (mut socket, mut request) = Self::accept_completion(&listener).await;
+        let prompt = Self::read_prompt(&mut socket, &mut request).await;
+        *following_prompt.lock().expect("the prompt is not poisoned") = Some(prompt);
+        std::future::pending::<()>().await;
+    }
+
+    /// Reads the rest of `request`, whose head is complete, and returns the prompt in its body.
+    async fn read_prompt(socket: &mut tokio::net::TcpStream, request: &mut Vec<u8>) -> String {
+        loop {
+            let head = request
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .expect("the head is complete");
+            if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&request[head + 4..]) {
+                return body["prompt"]
+                    .as_str()
+                    .expect("the prompt is text")
+                    .to_owned();
+            }
+            let mut buffer = [0u8; 4096];
+            let read = socket.read(&mut buffer).await.expect("the body is read");
+            assert!(read > 0, "a request ended before its body did");
+            request.extend_from_slice(&buffer[..read]);
+        }
+    }
+
+    /// The prompt of the request that followed the one the client left, once it has arrived.
+    fn following_prompt(&self) -> Option<String> {
+        self.following_prompt
+            .lock()
+            .expect("the prompt is not poisoned")
+            .clone()
     }
 
     /// Lets the server write its next phase, or end the body once every phase is written.
@@ -9397,6 +9435,41 @@ async fn editing_while_a_reply_streams_stops_it_and_keeps_the_partial_as_a_branc
     );
     assert_eq!(stored[3], (Role::User, "Question again".to_owned()));
     wait_until(&mut visual, |_| stream.client_left());
+    wait_until(&mut visual, |_| stream.following_prompt().is_some());
+    let prompt = stream.following_prompt().expect("the edit is asked for");
+    assert!(prompt.contains("Question again"), "{prompt}");
+    for replaced in ["Old answer", "Half of an answer"] {
+        assert!(!prompt.contains(replaced), "{replaced}: {prompt}");
+    }
+}
+
+#[gpui::test]
+async fn retrying_an_earlier_reply_while_another_streams_stops_it_and_asks_for_the_earlier_one(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &stream.api_url, &FOUR_MESSAGES);
+    click(&mut visual, leak(retry_row_selector(3)));
+    wait_for_draft(&view, &mut visual, "Half of an answer");
+
+    click(&mut visual, leak(retry_row_selector(1)));
+
+    wait_until(&mut visual, |_| stream.following_prompt().is_some());
+    let prompt = stream.following_prompt().expect("the retry is asked for");
+    assert!(prompt.contains("Question"), "{prompt}");
+    for later in ["Answer", "More", "Even more", "Half of an answer"] {
+        assert!(!prompt.contains(later), "{later}: {prompt}");
+    }
+    assert!(stream.client_left(), "the first request was dropped");
+    assert!(is_generating(&view, &visual));
+    assert_eq!(
+        stored_messages(&id).last(),
+        Some(&(Role::Assistant, "Half of an answer".to_owned())),
+        "the stopped reply is kept"
+    );
 }
 
 #[gpui::test]
@@ -12430,6 +12503,24 @@ async fn slash_preset_from_the_drawer_opens_the_sampling_chip_menu(cx: &mut Test
     visual.run_until_parked();
     assert_eq!(open_menu(&view, &visual), None);
     assert!(chip_focused(&view, &mut visual, ChipKind::Sampling));
+}
+
+#[gpui::test]
+async fn slash_character_from_the_drawer_puts_the_focus_in_the_character_menu(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    run_from_drawer(&view, &mut visual, "character");
+
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+    type_into_focus(&mut visual, "bob");
+    activate_focused(&mut visual);
+    assert_eq!(stored_roles(&id).0.as_deref(), Some("bob-builder"));
+    assert!(chip_focused(&view, &mut visual, ChipKind::Character));
+    assert_eq!(composer_text(&view, &visual), "");
 }
 
 #[gpui::test]

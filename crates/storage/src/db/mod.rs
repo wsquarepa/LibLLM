@@ -111,8 +111,7 @@ fn apply_key(conn: &Connection, key: &DerivedKey) -> Result<()> {
         })
 }
 
-fn require_current_schema(conn: &Connection, path: &Path) -> Result<()> {
-    let found = migrations::schema_version(conn)?;
+fn require_current_schema(found: i64, path: &Path) -> Result<()> {
     if found < CURRENT_VERSION {
         return Err(DbError::SchemaOutdated {
             path: path.to_path_buf(),
@@ -169,13 +168,17 @@ fn connect(path: &Path, key: Option<&DerivedKey>) -> Result<Connection> {
         })?;
     }
 
+    enable_foreign_keys(&conn)?;
+
+    Ok(conn)
+}
+
+fn enable_foreign_keys(conn: &Connection) -> Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")
         .map_err(|source| DbError::Query {
             context: "failed to enable foreign keys".to_owned(),
             source,
-        })?;
-
-    Ok(conn)
+        })
 }
 
 /// Result set returned by `Database::execute_query`.
@@ -222,11 +225,11 @@ impl Database {
         )
     }
 
-    /// Opens the database at `path` for a command that holds no writer lock, which must not
-    /// migrate: the schema is never changed. Errors with [`DbError::SchemaOutdated`] when the
-    /// schema is older than [`CURRENT_VERSION`], plus the errors of [`Database::open`].
+    /// Opens an existing database read-only and requires the current schema.
+    /// Returns [`DbError::Missing`] for a missing file or [`DbError::SchemaOutdated`] for an
+    /// older schema. Other errors include failed reads and incorrect keys.
     pub fn open_for_reading(path: &Path, key: Option<&DerivedKey>) -> Result<Self> {
-        Self::open_current(path, key)
+        Self::open_read_only(path, key)
     }
 
     /// Opens a connection without running migrations. The caller must hold the writer lock
@@ -238,12 +241,12 @@ impl Database {
         let path_str = path.display().to_string();
         adamantine_core::timed_result!(
             tracing::Level::INFO,
-            "db.open_for_reading",
+            "db.open_current",
             path = path_str.as_str(),
             encrypted = encrypted
             ; {
                 let conn = connect(path, key)?;
-                require_current_schema(&conn, path)?;
+                require_current_schema(migrations::schema_version(&conn)?, path)?;
                 Ok(Self { conn })
             }
         )
@@ -255,8 +258,8 @@ impl Database {
     /// the schema error of [`Self::open_for_reading`], plus the errors of reading the database,
     /// which include a key that does not open it.
     pub fn open_read_only(path: &Path, key: Option<&DerivedKey>) -> Result<Self> {
-        let (database, _version) = Self::open_read_only_at_any_version(path, key)?;
-        require_current_schema(&database.conn, path)?;
+        let (database, version) = Self::open_read_only_at_any_version(path, key)?;
+        require_current_schema(version, path)?;
         Ok(database)
     }
 
@@ -275,6 +278,7 @@ impl Database {
             path = path_str.as_str(),
             encrypted = encrypted
             ; {
+                Self::require_existing(path)?;
                 let conn = Connection::open_with_flags(
                     path,
                     OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -286,10 +290,25 @@ impl Database {
                 if let Some(key) = key {
                     apply_key(&conn, key)?;
                 }
+                enable_foreign_keys(&conn)?;
                 let version = migrations::schema_version(&conn)?;
                 Ok((Self { conn }, version))
             }
         )
+    }
+
+    /// Checks whether a database file exists before obtaining its key.
+    /// Returns [`DbError::Missing`] when absent or [`DbError::Io`] when it cannot be inspected.
+    pub fn require_existing(path: &Path) -> Result<()> {
+        if !path.try_exists().map_err(|source| DbError::Io {
+            context: format!("failed to inspect database: {}", path.display()),
+            source,
+        })? {
+            return Err(DbError::Missing {
+                path: path.to_path_buf(),
+            });
+        }
+        Ok(())
     }
 
     #[cfg(test)]

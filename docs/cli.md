@@ -183,6 +183,8 @@ admc db import --yes edited.db
 
 `sql` and `shell` are read-only unless you pass `--write`. `dump` writes a decrypted SQLite copy. `import` replaces the live database from a plaintext SQLite file and creates a backup first, with your `[backup]` settings.
 
+Read-only database commands and `search` exit with code `1` on a missing database. Run a writing command or open the desktop app to create it first. An older schema exits with code `5`.
+
 `db shell` supports dot-commands such as `.help`, `.tables`, `.schema`, and `.read`.
 
 Commands that write to the data directory hold an exclusive writer lock at `<data_dir>/.lock` before opening the database and through any automatic backup. These include saved `-m` prompts, `--continue`, `import`, `edit`, `recover restore`, `recover rebuild-index`, `db import`, and `db sql` / `db shell` with `--write`. The interactive recovery menu also takes the lock because it can restore or rebuild.

@@ -48,6 +48,7 @@ fn open_db(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Database> 
         .clone()
         .unwrap_or_else(adamantine_config::data_dir);
     let db_path = data_dir.join("data.db");
+    Database::require_existing(&db_path)?;
 
     let key = if args.no_encrypt {
         None

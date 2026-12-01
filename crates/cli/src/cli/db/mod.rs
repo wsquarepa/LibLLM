@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::unlock::KeySet;
+use adamantine_storage::db::Database;
 use anyhow::Result;
 use zeroize::Zeroizing;
 
@@ -32,7 +33,7 @@ pub fn dispatch(
     command: &DbSubcommand,
 ) -> Result<()> {
     adamantine_storage::db::suppress_sqlcipher_log();
-    let ctx = resolve_context(args, passkey)?;
+    let ctx = resolve_context(args, passkey, command)?;
     match command {
         DbSubcommand::Sql {
             write,
@@ -45,12 +46,29 @@ pub fn dispatch(
     }
 }
 
-fn resolve_context(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<DbContext> {
+pub(crate) fn is_read_only(command: &DbSubcommand) -> bool {
+    matches!(
+        command,
+        DbSubcommand::Sql { write: false, .. }
+            | DbSubcommand::Shell { write: false, .. }
+            | DbSubcommand::Dump { .. }
+    )
+}
+
+fn resolve_context(
+    args: &Args,
+    passkey: Option<Zeroizing<String>>,
+    command: &DbSubcommand,
+) -> Result<DbContext> {
     let data_dir = args
         .data
         .clone()
         .unwrap_or_else(adamantine_config::data_dir);
     let db_path = data_dir.join("data.db");
+
+    if is_read_only(command) {
+        Database::require_existing(&db_path)?;
+    }
 
     if args.no_encrypt {
         return Ok(DbContext {

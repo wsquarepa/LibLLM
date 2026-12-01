@@ -91,6 +91,49 @@ fn schema_version(db_path: &std::path::Path) -> i64 {
 }
 
 #[test]
+fn read_only_commands_do_not_create_a_database() {
+    let dir = common::temp_dir();
+    let dump = common::temp_dir();
+    let dump_path = dump.path().join("copy.db");
+    let commands: &[&[&str]] = &[
+        &["db", "sql", "SELECT 1;"],
+        &["db", "dump", dump_path.to_str().unwrap()],
+        &["db", "shell"],
+        &["search", "alice"],
+    ];
+
+    let missing_dir = dir.path().join("not-yet-created");
+    for data_dir in [dir.path(), missing_dir.as_path()] {
+        for encryption_flag in [None, Some("--no-encrypt")] {
+            for command in commands {
+                let output = Command::new(client_bin())
+                    .arg("-d")
+                    .arg(data_dir)
+                    .args(encryption_flag)
+                    .args(*command)
+                    .env_remove("ADAMANTINE_PASSKEY")
+                    .env_remove("ADAMANTINE_ASKPASS")
+                    .output()
+                    .expect("spawn client");
+
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.code(), Some(1), "{command:?}: {stderr}");
+                assert!(
+                    stderr.contains(&format!(
+                        "no database yet at {}; run a writing command first",
+                        data_dir.join("data.db").display()
+                    )),
+                    "{command:?}: {stderr}"
+                );
+                assert!(output.stdout.is_empty(), "{command:?}: {:?}", output.stdout);
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+                assert!(!dump_path.exists());
+            }
+        }
+    }
+}
+
+#[test]
 fn read_only_commands_refuse_an_older_schema_and_leave_it_unmigrated() {
     let dir = common::temp_dir();
     let data_dir = dir.path();

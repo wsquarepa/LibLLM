@@ -161,9 +161,15 @@ pub(super) fn run_migrations_with_inputs(
 
 /// The schema version stamped in `conn`, 0 for a database no migration has run on. Reads only.
 pub fn schema_version(conn: &Connection) -> Result<i64> {
+    schema_version_in(conn, "main")
+}
+
+/// Reads the application schema version of the named SQLite schema, or zero when unstamped.
+pub fn schema_version_in(conn: &Connection, schema: &str) -> Result<i64> {
+    let quoted_schema = schema.replace('"', "\"\"");
     let has_table: bool = conn
         .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version')",
+            &format!("SELECT EXISTS (SELECT 1 FROM \"{quoted_schema}\".sqlite_master WHERE type = 'table' AND name = 'schema_version')"),
             [],
             |row| row.get(0),
         )
@@ -175,7 +181,7 @@ pub fn schema_version(conn: &Connection) -> Result<i64> {
         return Ok(0);
     }
     conn.query_row(
-        "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+        &format!("SELECT COALESCE(MAX(version), 0) FROM \"{quoted_schema}\".schema_version"),
         [],
         |row| row.get(0),
     )

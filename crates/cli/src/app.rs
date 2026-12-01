@@ -113,6 +113,18 @@ pub async fn run() -> anyhow::Result<()> {
         .data
         .clone()
         .unwrap_or_else(adamantine_config::data_dir);
+    let inspects_database = match &args.command {
+        Some(cli::Command::Db { command }) => cli::db::is_read_only(command),
+        Some(cli::Command::Search { .. }) => true,
+        _ => false,
+    };
+    if inspects_database
+        && !data_dir
+            .try_exists()
+            .with_context(|| format!("failed to inspect {}", data_dir.display()))?
+    {
+        Database::require_existing(&data_dir.join("data.db"))?;
+    }
     let _writer_lock = prepare_data_dir(&args, passkey.is_some(), &data_dir, writes_data)?;
 
     let cli_args_joined = redact_cli_args(std::env::args().skip(1));

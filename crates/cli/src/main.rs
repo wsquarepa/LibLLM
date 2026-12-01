@@ -16,6 +16,11 @@ async fn main() -> anyhow::Result<()> {
             Some(DbError::SchemaOutdated { .. })
         ) {
             Some(exit::SCHEMA_OUTDATED)
+        } else if matches!(
+            error.downcast_ref::<DbError>(),
+            Some(DbError::Missing { .. })
+        ) {
+            Some(exit::FAILURE)
         } else {
             None
         };

@@ -87,6 +87,10 @@ pub enum DbError {
     #[error("system time before Unix epoch")]
     SystemTimeBeforeEpoch,
 
+    /// The requested database file does not exist.
+    #[error("no database yet at {}; run a writing command first", path.display())]
+    Missing { path: PathBuf },
+
     /// A database opened for reading has an older schema than this build, and only a writer, which
     /// holds the data directory's lock, may migrate it.
     #[error(

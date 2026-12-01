@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use adamantine_app::branches::{self, EditOutcome};
 use adamantine_app::chat::{
     self, ChatConnection, ChatContext, ChatError, ChatEvent, Direction, Generation, NextPrompt,
-    StopHandle, TokenizerState,
+    StopHandle, TokenizerState, UnsavedReply,
 };
 use adamantine_app::display::{DisplaySettings, ShownMessage};
 use adamantine_app::message_header::{MessageAuthors, PortraitOf, sent_label};
@@ -77,6 +77,7 @@ pub const STATUS_STOP_SELECTOR: &str = "chat-writing-status-stop";
 pub const DRAFT_BODY_SELECTOR: &str = "chat-draft-body";
 /// Names the mark on a reply that arrived but could not be stored.
 pub const UNSAVED_DRAFT_SELECTOR: &str = "chat-draft-unsaved";
+pub const SAVE_UNSAVED_SELECTOR: &str = "chat-draft-save";
 pub const DRAFT_REASONING_TOGGLE_SELECTOR: &str = "chat-draft-reasoning";
 pub const DRAFT_REASONING_BODY_SELECTOR: &str = "chat-draft-reasoning-body";
 pub const EDITOR_SELECTOR: &str = "chat-edit-editor";
@@ -561,9 +562,11 @@ pub struct ChatView {
     connection: Option<ChatConnection>,
     generation: Option<ActiveGeneration>,
     draft: Option<String>,
-    /// Whether `draft` is a reply that arrived in full but could not be stored. It stays on
-    /// screen, so the user keeps what they read, until the next request or session.
-    draft_unsaved: bool,
+    /// The reply `draft` shows when it arrived but could not be stored. It stays on screen, so
+    /// the user keeps what they read, until it is saved, or the next request or session.
+    unsaved_reply: Option<UnsavedReply>,
+    /// Saving `unsaved_reply`, while that runs.
+    reply_save: Option<Task<()>>,
     reasoning: String,
     error: Option<SharedString>,
     /// Why nothing can be sent, while the settings the chat needs are not loaded.
@@ -669,7 +672,8 @@ impl ChatView {
             connection: None,
             generation: None,
             draft: None,
-            draft_unsaved: false,
+            unsaved_reply: None,
+            reply_save: None,
             reasoning: String::new(),
             error: None,
             unavailable: None,
@@ -752,7 +756,60 @@ impl ChatView {
 
     /// Whether the reply on screen arrived but could not be stored.
     pub fn is_draft_unsaved(&self) -> bool {
-        self.draft_unsaved
+        self.unsaved_reply.is_some()
+    }
+
+    /// Stores the reply that arrived but could not be stored, as it arrived, off the foreground.
+    /// Once it is stored the owner shows it with the session; a reply that still cannot be
+    /// stored stays on screen and says why.
+    pub fn save_unsaved_reply(&mut self, cx: &mut Context<Self>) {
+        let (Some(reply), Some(connection), None) = (
+            self.unsaved_reply.clone(),
+            self.connection.clone(),
+            self.reply_save.as_ref(),
+        ) else {
+            return;
+        };
+        let saving = reply.clone();
+        let saved = tokio_bridge::spawn_blocking(cx, move || {
+            let context = connection.read_context()?;
+            chat::store_unsaved_reply(&context, &saving)
+        });
+        self.reply_save = Some(cx.spawn(async move |this, cx| {
+            let saved = match saved.await {
+                Ok(saved) => saved.map_err(anyhow::Error::from),
+                Err(error) => Err(anyhow::Error::from(error)),
+            };
+            this.update(cx, |view, cx| view.finish_reply_save(&reply, saved, cx))
+                .ok();
+        }));
+        cx.notify();
+    }
+
+    fn finish_reply_save(
+        &mut self,
+        reply: &UnsavedReply,
+        saved: anyhow::Result<NodeId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reply_save = None;
+        let still_shown = self.unsaved_reply.as_ref() == Some(reply);
+        match saved {
+            Ok(_) if still_shown => {
+                self.forget_draft();
+                self.error = None;
+                self.retry = None;
+                cx.emit(ChatViewEvent::Settled);
+            }
+            Ok(_) => cx.emit(ChatViewEvent::Settled),
+            Err(error) => {
+                tracing::error!(error = %error_chain(error.as_ref()), "chat_view.save_unsaved_reply");
+                if still_shown {
+                    self.error = Some(format!("The reply could not be saved: {error:#}").into());
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// The model's thinking received so far in the current reply, shown collapsed above it.
@@ -1031,7 +1088,7 @@ impl ChatView {
 
     fn forget_draft(&mut self) {
         self.draft = None;
-        self.draft_unsaved = false;
+        self.unsaved_reply = None;
         self.reasoning.clear();
         self.draft_reasoning = DraftReasoning::Thinking;
     }
@@ -1385,8 +1442,8 @@ impl ChatView {
             ChatEvent::EmptyReply => {
                 self.generation_failed("The model returned an empty reply", window, cx);
             }
-            ChatEvent::StorageFailed { message } => {
-                self.draft_unsaved = self.draft.is_some();
+            ChatEvent::StorageFailed { message, reply } => {
+                self.unsaved_reply = self.draft.is_some().then_some(reply);
                 self.generation_failed(
                     format!("The reply could not be saved: {message}"),
                     window,
@@ -1415,7 +1472,7 @@ impl ChatView {
 
     fn finish_generation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generation = None;
-        if !self.draft_unsaved {
+        if self.unsaved_reply.is_none() {
             self.forget_draft();
         }
         cx.emit(ChatViewEvent::Settled);

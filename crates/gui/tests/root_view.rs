@@ -57,10 +57,10 @@ use adamantine_gui::chat_view::{
     CONTEXT_STRIP_SELECTOR, ChatView, DOCKED_BANNER_SELECTOR, DRAFT_BODY_SELECTOR,
     DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR,
     EDIT_SAVE_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR, MessageHeader, RETRY_SELECTOR,
-    REVIEW_SESSION_ROLES_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR,
-    STOP_SELECTOR, UNAVAILABLE_SELECTOR, UNSAVED_DRAFT_SELECTOR, WRITING_STATUS_SELECTOR,
-    author_selector, body_selector, branch_indicator_selector, copy_selector,
-    drawer_category_selector, drawer_row_selector, edit_selector, fork_selector,
+    REVIEW_SESSION_ROLES_SELECTOR, SAVE_UNSAVED_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR,
+    STATUS_STOP_SELECTOR, STOP_SELECTOR, UNAVAILABLE_SELECTOR, UNSAVED_DRAFT_SELECTOR,
+    WRITING_STATUS_SELECTOR, author_selector, body_selector, branch_indicator_selector,
+    copy_selector, drawer_category_selector, drawer_row_selector, edit_selector, fork_selector,
     header_portrait_selector, message_selector, next_selector, previous_selector, raw_selector,
     raw_toggle_selector, reasoning_body_selector, reasoning_toggle_selector, retry_row_selector,
     shown_actions_selector, thought_brain_selector, thought_chevron_selector, timestamp_selector,
@@ -12679,6 +12679,59 @@ async fn a_reply_that_cannot_be_stored_stays_on_screen_marked_unsaved_with_retry
             (Role::Assistant, "A stored answer".to_owned())
         ]
     );
+}
+
+#[gpui::test]
+async fn a_reply_that_cannot_be_stored_is_saved_as_it_was_read_with_save(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["Words already read"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    db.execute_batch(
+        "CREATE TRIGGER refuse_replies BEFORE INSERT ON messages WHEN NEW.role = 'assistant'
+         BEGIN SELECT RAISE(ABORT, 'injected reply failure'); END;",
+    )
+    .expect("the trigger is created");
+    send_message(&view, &mut visual, "Hello");
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_draft_unsaved()));
+
+    let first_error = chat_error(&view, &visual);
+    click(&mut visual, SAVE_UNSAVED_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        chat_error(&view, visual) != first_error
+    });
+    let error = chat_error(&view, &visual).expect("the failed save is shown");
+    assert!(error.starts_with("The reply could not be saved"), "{error}");
+    assert!(error.contains("injected reply failure"), "{error}");
+    assert_eq!(draft(&view, &visual).as_deref(), Some("Words already read"));
+    assert!(rendered(&mut visual, SAVE_UNSAVED_SELECTOR).is_some());
+
+    db.execute_batch("DROP TRIGGER refuse_replies;")
+        .expect("the trigger is dropped");
+    click(&mut visual, SAVE_UNSAVED_SELECTOR);
+    wait_until(&mut visual, |visual| draft(&view, visual).is_none());
+
+    let stored = [
+        (Role::User, "Hello".to_owned()),
+        (Role::Assistant, "Words already read".to_owned()),
+    ];
+    assert_eq!(stored_messages(&id), stored);
+    wait_until(&mut visual, |visual| {
+        shown_messages(&view, visual) == stored
+    });
+    assert_eq!(chat_error(&view, &visual), None);
+    assert_eq!(rendered(&mut visual, UNSAVED_DRAFT_SELECTOR), None);
+    let completions = runtime
+        .block_on(server.received_requests())
+        .expect("requests are recorded")
+        .iter()
+        .filter(|request| request.url.path() == "/v1/completions")
+        .count();
+    assert_eq!(completions, 1, "the model is not asked again");
 }
 
 #[gpui::test]

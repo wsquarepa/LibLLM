@@ -161,8 +161,21 @@ pub enum ChatEvent {
     /// Generation was stopped. The partial reply is stored as this node, or `None` when nothing
     /// had arrived yet so there is nothing to keep.
     Stopped { node_id: Option<NodeId> },
-    /// A reply could not be stored. What had streamed so far is not saved.
-    StorageFailed { message: String },
+    /// A reply could not be stored. What had streamed so far is not saved, and `reply` can store
+    /// it later (see [`store_unsaved_reply`]).
+    StorageFailed {
+        message: String,
+        reply: UnsavedReply,
+    },
+}
+
+/// A reply that arrived but could not be stored: the message as it would have been stored and
+/// where in its session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsavedReply {
+    session_id: String,
+    parent: Option<NodeId>,
+    message: Message,
 }
 
 /// Which neighbour of a message to move to.
@@ -542,6 +555,28 @@ enum Outcome {
     Failed(ApiError),
 }
 
+/// Stores `reply` where it would have been stored, as the next message under the one it
+/// answers, and makes it the session's head. Blocks on the database, so call it off the UI thread.
+///
+/// Errors with [`ChatError::SessionNotFound`] when its session is gone,
+/// [`ChatError::NodeNotFound`] when the message it answers is gone, and [`ChatError::Storage`]
+/// when the database cannot be read or written.
+pub fn store_unsaved_reply(ctx: &ChatContext, reply: &UnsavedReply) -> Result<NodeId, ChatError> {
+    let (mut db, mut session) = open_session(ctx, &reply.session_id)?;
+    if let Some(parent) = reply.parent
+        && session.tree.node(parent).is_none()
+    {
+        return Err(ChatError::NodeNotFound { id: parent });
+    }
+    Ok(append_message(
+        &mut db,
+        &reply.session_id,
+        &mut session,
+        reply.parent,
+        reply.message.clone(),
+    )?)
+}
+
 /// What storing a reply needs. SQLite calls block, so this moves to the blocking pool to store.
 struct ReplyStorage {
     db: Database,
@@ -552,21 +587,31 @@ struct ReplyStorage {
 }
 
 impl ReplyStorage {
-    fn append_reply(
-        mut self,
-        content: String,
-        thought_seconds: Option<u32>,
-    ) -> Result<NodeId, DbError> {
-        let message = match self.original {
-            Some(mut original) => {
-                original.content.push_str(&content);
-                Message {
-                    timestamp: adamantine_core::session::now_iso8601(),
-                    ..original
-                }
+    /// The message `reply` is stored as: a new reply, or the continued one with what arrived
+    /// added to it.
+    fn reply_message(&self, reply: &ReplyStream) -> Message {
+        let content = reply.stored_content();
+        match &self.original {
+            Some(original) => Message {
+                content: format!("{}{content}", original.content),
+                timestamp: adamantine_core::session::now_iso8601(),
+                ..original.clone()
+            },
+            None => {
+                Message::new(Role::Assistant, content).with_thought_seconds(reply.thought_seconds())
             }
-            None => Message::new(Role::Assistant, content).with_thought_seconds(thought_seconds),
-        };
+        }
+    }
+
+    fn unsaved(&self, message: Message) -> UnsavedReply {
+        UnsavedReply {
+            session_id: self.session_id.clone(),
+            parent: self.parent,
+            message,
+        }
+    }
+
+    fn append_reply(mut self, message: Message) -> Result<NodeId, DbError> {
         append_message(
             &mut self.db,
             &self.session_id,
@@ -597,7 +642,7 @@ impl GenerationTask {
             Outcome::Completed if self.reply.raw().trim().is_empty() => ChatEvent::EmptyReply,
             Outcome::Completed => match store_reply(self.storage, &self.reply).await {
                 Ok(node_id) => ChatEvent::Finished { node_id },
-                Err(error) => storage_failed(&error),
+                Err((error, reply)) => storage_failed(&error, reply),
             },
             Outcome::Stopped => {
                 if self.reply.raw().is_empty() {
@@ -607,7 +652,7 @@ impl GenerationTask {
                         Ok(node_id) => ChatEvent::Stopped {
                             node_id: Some(node_id),
                         },
-                        Err(error) => storage_failed(&error),
+                        Err((error, reply)) => storage_failed(&error, reply),
                     }
                 }
             }
@@ -696,21 +741,26 @@ enum StoreError {
     Interrupted(#[source] tokio::task::JoinError),
 }
 
-/// Stores the reply on the blocking pool, where SQLite may wait on the disk.
-async fn store_reply(storage: ReplyStorage, reply: &ReplyStream) -> Result<NodeId, StoreError> {
-    let content = reply.stored_content();
-    let thought_seconds = reply.thought_seconds();
-    let stored =
-        tokio::task::spawn_blocking(move || storage.append_reply(content, thought_seconds))
-            .await
-            .map_err(StoreError::Interrupted)?;
-    Ok(stored?)
+/// Stores the reply on the blocking pool, where SQLite may wait on the disk. A reply that could
+/// not be stored comes back with the error.
+async fn store_reply(
+    storage: ReplyStorage,
+    reply: &ReplyStream,
+) -> Result<NodeId, (StoreError, UnsavedReply)> {
+    let message = storage.reply_message(reply);
+    let unsaved = storage.unsaved(message.clone());
+    match tokio::task::spawn_blocking(move || storage.append_reply(message)).await {
+        Ok(Ok(node_id)) => Ok(node_id),
+        Ok(Err(error)) => Err((StoreError::Database(error), unsaved)),
+        Err(error) => Err((StoreError::Interrupted(error), unsaved)),
+    }
 }
 
-fn storage_failed(error: &StoreError) -> ChatEvent {
+fn storage_failed(error: &StoreError, reply: UnsavedReply) -> ChatEvent {
     tracing::error!(error = %error_chain(&error), "chat.store_reply");
     ChatEvent::StorageFailed {
         message: error_chain(error),
+        reply,
     }
 }
 
@@ -1829,6 +1879,48 @@ pub(crate) mod tests {
                 (Role::User, "Hello".to_owned()),
                 (Role::Assistant, "Done".to_owned())
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_could_not_be_stored_is_stored_as_it_arrived_once_storage_works() {
+        let store = store();
+        let (stalled_url, _closed) = stalled_stream(&["partial"]).await;
+        let stop = StopHandle::default();
+        let ctx = context(&store, &stalled_url);
+        let mut generation =
+            send(&ctx, &store.session_id, "Hello", stop.clone()).expect("send starts");
+        assert_eq!(
+            next_event(&mut generation).await,
+            Some(ChatEvent::Token("partial".to_owned()))
+        );
+        store
+            .reader
+            .execute_batch(FAIL_HEAD_UPDATES)
+            .expect("the failure is injected");
+        stop.stop();
+        let Some(ChatEvent::StorageFailed { reply, .. }) = next_event(&mut generation).await else {
+            panic!("the reply is not stored");
+        };
+        store
+            .reader
+            .execute_batch("DROP TRIGGER fail_head_updates;")
+            .expect("the failure is removed");
+
+        let node_id = store_unsaved_reply(&ctx, &reply).expect("the reply is stored");
+
+        let session = stored(&store);
+        assert_eq!(
+            contents(&session),
+            [
+                (Role::User, "Hello".to_owned()),
+                (Role::Assistant, "partial".to_owned())
+            ]
+        );
+        assert_eq!(session.tree.head(), Some(node_id));
+        assert_eq!(
+            session.tree.node(node_id).and_then(|node| node.parent),
+            Some(generation.prompt_head)
         );
     }
 

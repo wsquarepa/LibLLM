@@ -16,10 +16,10 @@ use gpui_kit_assets::IconName;
 use super::{
     CHAT_ERROR_SELECTOR, ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
-    MessageHeader, RETRY_SELECTOR, RowBody, UNSAVED_DRAFT_SELECTOR, author_selector, body_selector,
-    header_portrait_selector, message_selector, raw_selector, reasoning_body_selector,
-    reasoning_toggle_selector, thought_brain_selector, thought_chevron_selector,
-    timestamp_selector,
+    MessageHeader, RETRY_SELECTOR, RowBody, SAVE_UNSAVED_SELECTOR, UNSAVED_DRAFT_SELECTOR,
+    author_selector, body_selector, header_portrait_selector, message_selector, raw_selector,
+    reasoning_body_selector, reasoning_toggle_selector, thought_brain_selector,
+    thought_chevron_selector, timestamp_selector,
 };
 use crate::markdown::{literal_markdown, read_only_markdown};
 use crate::portrait::{MonogramText, rounded_portrait};
@@ -468,13 +468,30 @@ impl ChatView {
             )
             .into_any_element(),
         );
-        if self.draft_unsaved {
+        if self.is_draft_unsaved() {
             parts.push(
-                div()
-                    .debug_selector(|| UNSAVED_DRAFT_SELECTOR.to_owned())
-                    .text_size(SECONDARY_SIZE)
-                    .text_color(cx.theme().danger)
-                    .child("Not saved")
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .debug_selector(|| UNSAVED_DRAFT_SELECTOR.to_owned())
+                            .text_size(SECONDARY_SIZE)
+                            .text_color(cx.theme().danger)
+                            .child("Not saved"),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| SAVE_UNSAVED_SELECTOR.to_owned())
+                            .child(
+                                Button::new("chat-draft-save")
+                                    .label("Save")
+                                    .xsmall()
+                                    .loading(self.reply_save.is_some())
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.save_unsaved_reply(cx);
+                                    })),
+                            ),
+                    )
                     .into_any_element(),
             );
         }

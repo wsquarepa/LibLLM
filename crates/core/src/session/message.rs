@@ -47,7 +47,7 @@ impl std::str::FromStr for Role {
 }
 
 /// A single chat message with role, content text, and ISO-8601 timestamp.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
     pub content: String,

@@ -6,27 +6,16 @@ use adamantine_app::data_dir::{self, DataDirError, DataDirState, MainDatabase, U
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
 use adamantine_app::remembered_device;
 use adamantine_app::unlock::KeySet;
-use gpui::{App, AppContext as _, Context, Entity, Global, Window};
+use gpui::{App, AppContext as _, Context, Entity, Window};
 use tokio::sync::mpsc;
 
-use super::remembered_device::{NO_STORE, Remembering, credential_store, remember_if_asked};
+use super::remembered_device::{NO_STORE, Remembering, remember_if_asked};
 use super::{AppView, Screen, StoredLibrary, feedback, read_library};
 use crate::launch::{self, Failure, Opened, Startup};
 use crate::screens::{
     ErrorScreen, FirstRunScreen, ScreenEvent, UnlockScreen, WRONG_PASSKEY_MESSAGE,
 };
 use crate::tokio_bridge;
-
-/// The program named by `ADAMANTINE_ASKPASS`, read once at start-up. A GPUI global so the views
-/// need no extra constructor argument and tests can set it per app.
-struct AskpassProgram(Option<PathBuf>);
-
-impl Global for AskpassProgram {}
-
-/// Records the askpass program to try before the unlock screen. Call before opening the window.
-pub fn set_askpass_program(cx: &mut App, program: Option<PathBuf>) {
-    cx.set_global(AskpassProgram(program));
-}
 
 /// The directory's keys and database once a source unlocked it, and what to tell the user about
 /// remembering them.
@@ -88,7 +77,7 @@ impl AppView {
         }
         match state {
             DataDirState::FirstRun => {
-                let can_remember = credential_store(cx).is_some();
+                let can_remember = self.process.credential_store.is_some();
                 let screen = cx.new(|cx| FirstRunScreen::new(can_remember, window, cx));
                 self._screen_subscription = Some(cx.subscribe_in(
                     &screen,
@@ -100,16 +89,13 @@ impl AppView {
                 self.screen = Screen::FirstRun(screen);
             }
             DataDirState::Encrypted => {
-                let askpass = cx
-                    .try_global::<AskpassProgram>()
-                    .and_then(|program| program.0.clone());
-                let store = credential_store(cx);
+                let store = &self.process.credential_store;
                 self.remembered_device_problem =
                     (self.remember_device && store.is_none()).then(|| NO_STORE.to_owned());
                 let sources = passkey_sources::key_sources(
                     store.clone(),
                     self.remember_device,
-                    askpass.as_deref(),
+                    self.process.askpass.as_deref(),
                 );
                 let screen = cx.new(|cx| UnlockScreen::new(store.is_some(), window, cx));
                 self._screen_subscription = Some(cx.subscribe_in(
@@ -221,7 +207,12 @@ impl AppView {
         if screen.read(cx).is_busy() {
             return;
         }
-        let store = credential_store(cx).filter(|_| screen.read(cx).remember());
+        let store = self
+            .process
+            .credential_store
+            .as_ref()
+            .filter(|_| screen.read(cx).remember())
+            .cloned();
         let passkey = screen.update(cx, |screen, cx| screen.take_passkey(window, cx));
         let work = tokio_bridge::spawn_blocking(cx, move || {
             data_dir::unlock(&path, passkey).map(|(opened, keys)| {
@@ -395,7 +386,12 @@ impl AppView {
         let Some(path) = self.data_dir().map(Path::to_path_buf) else {
             return;
         };
-        let store = credential_store(cx).filter(|_| screen.read(cx).remember());
+        let store = self
+            .process
+            .credential_store
+            .as_ref()
+            .filter(|_| screen.read(cx).remember())
+            .cloned();
         let Some(passkey) = screen.update(cx, |screen, cx| screen.take_new_passkey(window, cx))
         else {
             return;

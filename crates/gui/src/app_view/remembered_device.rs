@@ -1,31 +1,13 @@
 use std::fmt::Display;
 use std::path::Path;
-use std::sync::Arc;
 
 use adamantine_app::remembered_device::{self, CredentialStore, RememberedDeviceError};
 use adamantine_app::unlock::KeySet;
 use adamantine_config::ConfigError;
-use gpui::{App, Context, Global, Window};
+use gpui::{Context, Window};
 
 use super::{AppView, feedback};
 use crate::tokio_bridge::{self, TokioBridgeError};
-
-/// The credential store that holds the remembered device. A GPUI global for the same reasons as
-/// the askpass program; `main` installs the operating system's, tests an in-memory one.
-struct InstalledCredentialStore(Arc<dyn CredentialStore>);
-
-impl Global for InstalledCredentialStore {}
-
-/// Installs the store the remembered device lives in. Without one the app offers no "Remember on
-/// this device". Call before opening the window.
-pub fn set_credential_store(cx: &mut App, store: Arc<dyn CredentialStore>) {
-    cx.set_global(InstalledCredentialStore(store));
-}
-
-pub(super) fn credential_store(cx: &App) -> Option<Arc<dyn CredentialStore>> {
-    cx.try_global::<InstalledCredentialStore>()
-        .map(|installed| Arc::clone(&installed.0))
-}
 
 /// What happened to the remembered device while unlocking.
 pub(super) enum Remembering {
@@ -126,9 +108,10 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(store), Some(path)) =
-            (credential_store(cx), self.data_dir().map(Path::to_path_buf))
-        else {
+        let (Some(store), Some(path)) = (
+            self.process.credential_store.clone(),
+            self.data_dir().map(Path::to_path_buf),
+        ) else {
             feedback::failure(
                 "Could not remember this device",
                 take_back_report(&recording_error, Err(NO_STORE.to_owned())),
@@ -167,7 +150,7 @@ impl AppView {
             feedback::failure("Nothing to forget", NO_STORE, window, cx);
             return;
         };
-        let Some(store) = credential_store(cx) else {
+        let Some(store) = self.process.credential_store.clone() else {
             self.forget_without_store(window, cx);
             return;
         };

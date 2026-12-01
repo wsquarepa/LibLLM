@@ -8,7 +8,6 @@ use adamantine_app::unlock::KeySet;
 use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 
-use super::remembered_device::credential_store;
 use super::{AppView, feedback};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
 use crate::settings_modal::INDEX_UNAVAILABLE_NOTE;
@@ -149,7 +148,12 @@ impl AppView {
         };
         // Takes the chat's connection away while the database is gone.
         self.connect_chat(cx);
-        let store = credential_store(cx).filter(|_| self.remember_device);
+        let store = self
+            .process
+            .credential_store
+            .as_ref()
+            .filter(|_| self.remember_device)
+            .cloned();
         let work = tokio_bridge::spawn_blocking(cx, move || {
             let outcome = passkey_change::verify_current_passkey(&path, &keys, current_passkey)
                 .and_then(|()| {

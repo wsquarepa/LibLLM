@@ -48,8 +48,7 @@ use adamantine_gui::app_view::{
     AppView, BACKUP_INDEX_SETTINGS_SELECTOR, BackendState, FEEDBACK_DETAILS_SELECTOR,
     FEEDBACK_REPORT_SELECTOR, FeedbackText, ForgetThisDevice, LOAN_PROGRESS_SELECTOR, ModelStatus,
     OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS, REMEMBERED_DEVICE_SETTINGS_SELECTOR, Screen,
-    TOGGLE_SIDEBAR_KEYS, ToggleSidebar, UpdateStatus, observe_feedback_text, set_askpass_program,
-    set_credential_store,
+    TOGGLE_SIDEBAR_KEYS, ToggleSidebar, UpdateStatus, observe_feedback_text,
 };
 use adamantine_gui::chain_passkey_dialog::CHAIN_PASSKEY_CHECK_SELECTOR;
 use adamantine_gui::chat_view::{
@@ -141,8 +140,8 @@ use adamantine_gui::sidebar::{
     row_selector, title_selector,
 };
 use adamantine_gui::startup::{
-    APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_TITLE, answer_quit_signal, init,
-    open_main_window, window_options,
+    APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, ProcessInputs, WINDOW_TITLE, answer_quit_signal,
+    init, open_main_window, window_options,
 };
 use adamantine_protocol::client::ApiClient;
 use gpui::AppContext as _;
@@ -283,17 +282,18 @@ fn open_app_configured(
             init(cx).expect("GUI initialises");
             cx.set_global(GuiInitialised);
         }
-        set_askpass_program(cx, askpass);
-        if let Some(store) = store {
-            set_credential_store(cx, store);
-        }
     });
     // Opening a session reads the Sampling preset chip's choices on the GUI's tokio runtime,
     // and a read can finish before the test first waits for it. The test executor accepts that
     // wake only if parking was already allowed.
     cx.executor().allow_parking();
+    let inputs = ProcessInputs {
+        environment,
+        askpass,
+        credential_store: store,
+    };
     let window = cx
-        .update(|cx| open_main_window(cx, config, startup, update_check, environment))
+        .update(|cx| open_main_window(cx, config, startup, update_check, inputs))
         .expect("main window opens");
     let view = window
         .read_with(cx, |root: &Root, _| {

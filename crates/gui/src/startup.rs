@@ -3,7 +3,10 @@
 #[cfg(unix)]
 use std::io;
 use std::ops::ControlFlow;
+use std::path::PathBuf;
+use std::sync::Arc;
 
+use adamantine_app::remembered_device::CredentialStore;
 use adamantine_app::settings::Environment;
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_core::config::{Config, WindowConfig};
@@ -80,21 +83,27 @@ pub fn init(cx: &mut App) -> gpui::Result<()> {
     Ok(tokio_bridge::init(cx)?)
 }
 
+/// Process inputs supplied by the binary and replaceable by headless tests.
+pub struct ProcessInputs {
+    pub environment: Environment,
+    pub askpass: Option<PathBuf>,
+    pub credential_store: Option<Arc<dyn CredentialStore>>,
+}
+
 /// Opens the main window for `config`, showing the screen `startup` calls for. `update_check`
-/// says which build to look for a newer release of, and where. `environment` holds the
-/// variables that override settings; the binary passes the process's own. The toolkit
-/// requires its `Root` as the window's root view; the app's own view is the `Root`'s content.
+/// says which build to look for a newer release of, and where. `inputs` supplies settings
+/// overrides and automatic unlock inputs. Returns an error if the toolkit cannot open the
+/// window. The toolkit's `Root` hosts the app view.
 pub fn open_main_window(
     cx: &mut App,
     config: Config,
     startup: Startup,
     update_check: UpdateCheck,
-    environment: Environment,
+    inputs: ProcessInputs,
 ) -> gpui::Result<WindowHandle<Root>> {
     let options = window_options(&config.window, cx);
     cx.open_window(options, |window, cx| {
-        let view =
-            cx.new(|cx| AppView::new(config, startup, update_check, environment, window, cx));
+        let view = cx.new(|cx| AppView::new(config, startup, update_check, inputs, window, cx));
         cx.new(|cx| Root::new(view, window, cx))
     })
 }

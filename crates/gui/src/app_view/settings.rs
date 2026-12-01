@@ -61,7 +61,8 @@ impl AppView {
     ) {
         match adamantine_config::load() {
             Ok(file) => {
-                let effective = settings::effective_settings(&file, &self.environment, &self.flags);
+                let effective =
+                    settings::effective_settings(&file, &self.process.environment, &self.flags);
                 let client = effective.connection().build_client();
                 self.client = Some(client.clone());
                 self.probe_new_connection(effective.connection(), client, cx);
@@ -164,7 +165,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let outcome = settings::write_settings(&self.environment, &self.flags, &[change]);
+        let outcome = settings::write_settings(&self.process.environment, &self.flags, &[change]);
         if let Some(modal) = &self.settings_modal {
             modal.update(cx, |modal, cx| modal.clear_error(cx));
         }

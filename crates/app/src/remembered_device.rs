@@ -22,6 +22,7 @@
 
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
+use std::num::TryFromIntError;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -32,7 +33,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::data_dir::{self, MainDatabase, UnlockError};
+use crate::data_dir::{self, DataDirError, MainDatabase, UnlockError};
 
 /// The service name every entry is stored under.
 pub const SERVICE: &str = "dev.wsquarepa.Adamantine";
@@ -77,8 +78,19 @@ pub enum RememberedDeviceError {
         #[source]
         source: std::io::Error,
     },
-    #[error(transparent)]
-    Unlock(UnlockError),
+    /// Opening the database with the remembered keys failed for a reason other than the keys.
+    #[error("Remembered device not used: the data directory could not be unlocked with it")]
+    Unlock(#[source] UnlockError),
+    #[error("cannot read the salt that binds the remembered device to the data directory")]
+    Salt(#[source] Box<DataDirError>),
+    #[error(
+        "cannot remember this device: the data directory path is {length} bytes, more than an entry can record"
+    )]
+    PathTooLong {
+        length: usize,
+        #[source]
+        source: TryFromIntError,
+    },
 }
 
 fn unavailable(error: CredentialStoreError) -> RememberedDeviceError {
@@ -130,18 +142,29 @@ pub fn account(data_dir: &Path) -> Result<String, RememberedDeviceError> {
     Ok(Binding::of(data_dir)?.account)
 }
 
-fn encode(binding: &Binding, salt: &[u8; SALT_LEN], keys: &KeySet) -> Zeroizing<Vec<u8>> {
+/// The path-length field of an entry. Errors with [`RememberedDeviceError::PathTooLong`] when
+/// `length` does not fit it.
+fn path_length_field(length: usize) -> Result<[u8; PATH_LENGTH_BYTES], RememberedDeviceError> {
+    u32::try_from(length)
+        .map(u32::to_be_bytes)
+        .map_err(|source| RememberedDeviceError::PathTooLong { length, source })
+}
+
+fn encode(
+    binding: &Binding,
+    salt: &[u8; SALT_LEN],
+    keys: &KeySet,
+) -> Result<Zeroizing<Vec<u8>>, RememberedDeviceError> {
     let path = binding.path.as_bytes();
     let mut bytes = Zeroizing::new(Vec::with_capacity(
         HEADER_BYTES + path.len() + HASH_BYTES + KEY_SET_BYTES,
     ));
     bytes.push(FORMAT_VERSION);
-    // A path longer than u32::MAX bytes cannot exist on any supported platform.
-    bytes.extend_from_slice(&u32::try_from(path.len()).unwrap_or(u32::MAX).to_be_bytes());
+    bytes.extend_from_slice(&path_length_field(path.len())?);
     bytes.extend_from_slice(path);
     bytes.extend_from_slice(&Sha256::digest(salt));
     bytes.extend_from_slice(&*keys.to_bytes());
-    bytes
+    Ok(bytes)
 }
 
 fn decode(
@@ -184,6 +207,10 @@ fn decode(
 }
 
 /// Stores `keys` for `data_dir`, whose salt is `salt`, replacing any entry already there.
+///
+/// Errors with [`RememberedDeviceError::DataDir`] or [`RememberedDeviceError::PathTooLong`] for
+/// a directory an entry cannot be bound to, and with [`RememberedDeviceError::Unavailable`] when
+/// the store cannot be written.
 pub fn remember(
     store: &dyn CredentialStore,
     data_dir: &Path,
@@ -191,9 +218,8 @@ pub fn remember(
     keys: &KeySet,
 ) -> Result<(), RememberedDeviceError> {
     let binding = Binding::of(data_dir)?;
-    store
-        .set(&binding.account, &encode(&binding, salt, keys))
-        .map_err(unavailable)
+    let entry = encode(&binding, salt, keys)?;
+    store.set(&binding.account, &entry).map_err(unavailable)
 }
 
 /// Deletes the entry for `data_dir`. Succeeds when there is none.
@@ -222,8 +248,7 @@ pub fn recall(
 }
 
 fn salt_of(path: &Path) -> Result<[u8; SALT_LEN], RememberedDeviceError> {
-    data_dir::read_salt(path)
-        .map_err(|error| RememberedDeviceError::Unlock(UnlockError::Directory(error)))
+    data_dir::read_salt(path).map_err(|error| RememberedDeviceError::Salt(Box::new(error)))
 }
 
 /// [`remember`] for the unlocked encrypted directory `path`, whose salt it reads itself.
@@ -241,7 +266,9 @@ pub fn remember_directory(
 /// UI thread.
 ///
 /// Errors with [`RememberedDeviceError::Stale`] for a missing entry, one bound to another path
-/// or salt, and keys that decode but do not open the database.
+/// or salt, and keys that decode but do not open the database; with
+/// [`RememberedDeviceError::Salt`] when the directory's salt cannot be read; and with
+/// [`RememberedDeviceError::Unlock`] when opening the database fails for any other reason.
 pub fn unlock(
     store: &dyn CredentialStore,
     path: &Path,
@@ -361,5 +388,21 @@ impl CredentialStore for InMemoryCredentialStore {
     fn delete(&self, account: &str) -> Result<(), CredentialStoreError> {
         self.entries()?.remove(account);
         Ok(())
+    }
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use super::{RememberedDeviceError, path_length_field};
+
+    #[test]
+    fn a_path_length_the_entry_cannot_record_is_refused_with_its_size() {
+        let longest = u32::MAX as usize;
+        assert_eq!(path_length_field(longest).unwrap(), u32::MAX.to_be_bytes());
+
+        assert!(matches!(
+            path_length_field(longest + 1),
+            Err(RememberedDeviceError::PathTooLong { length, .. }) if length == longest + 1
+        ));
     }
 }

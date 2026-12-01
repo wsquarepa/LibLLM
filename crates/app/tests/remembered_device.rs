@@ -9,13 +9,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use adamantine_app::data_dir::{read_salt, set_up_passkey};
+use adamantine_app::data_dir::{DataDirError, UnlockError, read_salt, set_up_passkey};
 use adamantine_app::passkey_sources::{AutomaticUnlockError, key_sources, unlock_automatically};
 use adamantine_app::remembered_device::{
     CredentialStore, CredentialStoreError, InMemoryCredentialStore, RememberedDeviceError, account,
     forget, recall, remember, set_enabled, unlock,
 };
 use adamantine_core::crypto::KeySet;
+use adamantine_core::text::error_chain;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use zeroize::Zeroizing;
@@ -318,6 +319,32 @@ fn keys_that_decode_but_do_not_open_the_database_are_stale() {
     let reason = stale_reason(unlock_error(&store, &directory));
 
     assert!(reason.contains("do not open"), "{reason}");
+}
+
+#[test]
+fn a_directory_that_cannot_be_opened_is_reported_as_the_remembered_devices_failure() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    remembered(&store, &directory);
+    // A database no migration has run on makes opening read config.toml, which does not parse.
+    fs::write(directory.path().join("data.db"), b"").unwrap();
+    fs::write(directory.path().join("config.toml"), "api_url = [broken").unwrap();
+
+    let error = unlock_error(&store, &directory);
+
+    assert!(
+        matches!(
+            error,
+            RememberedDeviceError::Unlock(UnlockError::Directory(DataDirError::Config(_)))
+        ),
+        "{error:?}"
+    );
+    let message = error_chain(&error);
+    assert!(
+        message.starts_with("Remembered device not used: "),
+        "{message}"
+    );
+    assert_eq!(message.matches("config.toml").count(), 1, "{message}");
 }
 
 #[test]

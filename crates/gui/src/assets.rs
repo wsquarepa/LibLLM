@@ -142,6 +142,21 @@ mod tests {
             IconName::Image,
             IconName::Trash,
             IconName::TriangleAlert,
+            IconName::ArrowRight,
+            IconName::BookOpen,
+            IconName::Bug,
+            IconName::Download,
+            IconName::GitBranch,
+            IconName::KeyRound,
+            IconName::LogOut,
+            IconName::MessageSquare,
+            IconName::Regex,
+            IconName::RotateCcw,
+            IconName::SkipForward,
+            IconName::SquareTerminal,
+            IconName::StepForward,
+            IconName::StickyNote,
+            IconName::TextCursorInput,
         ] {
             let path = icon.path();
             let loaded = AppAssets.load(&path).expect("the icon is bundled");

@@ -57,6 +57,7 @@ impl AppView {
                         token_counter: self.token_counter.clone(),
                         context_size: self.backend.context_size,
                     },
+                    clock: self.process.clock.clone(),
                 })
             }),
             _ => Ok(None),

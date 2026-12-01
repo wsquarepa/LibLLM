@@ -10,11 +10,12 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adamantine_app::backup_points::back_up_now;
 use adamantine_app::backup_rebuild::PRE_REBUILD_COPY;
 use adamantine_app::backup_verify::VerifyScope;
+use adamantine_app::chat::{Clock, system_clock};
 use adamantine_app::data_dir::{
     DEV_CHANNEL, DataDirState, read_salt, set_up_passkey, set_up_plaintext,
 };
@@ -155,7 +156,7 @@ use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, MouseDownEvent, MouseUpEvent};
 use gpui_component::{Root, Theme, ThemeMode as ToolkitThemeMode, WindowExt as _};
 use serde_json::json;
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -270,6 +271,11 @@ struct GuiInitialised;
 
 impl Global for GuiInitialised {}
 
+/// A clock that the apps a test opens after installing it time replies by.
+struct TestClock(Clock);
+
+impl Global for TestClock {}
+
 fn open_app_configured(
     cx: &mut TestAppContext,
     config: Config,
@@ -289,10 +295,15 @@ fn open_app_configured(
     // and a read can finish before the test first waits for it. The test executor accepts that
     // wake only if parking was already allowed.
     cx.executor().allow_parking();
+    let clock = cx.update(|cx| {
+        cx.try_global::<TestClock>()
+            .map_or_else(system_clock, |clock| clock.0.clone())
+    });
     let inputs = ProcessInputs {
         environment,
         askpass,
         credential_store: store,
+        clock,
     };
     let window = cx
         .update(|cx| open_main_window(cx, config, startup, update_check, inputs))
@@ -10246,6 +10257,14 @@ async fn a_reply_that_thought_in_this_run_says_for_how_long(cx: &mut TestAppCont
     };
     adamantine_config::save(&config).expect("config is saved");
     let (startup, id) = startup_with_roles(&[]);
+    let started = Instant::now();
+    let elapsed_seconds = Arc::new(AtomicU64::new(0));
+    let read_elapsed = elapsed_seconds.clone();
+    cx.update(|cx| {
+        cx.set_global(TestClock(Arc::new(move || {
+            started + Duration::from_secs(read_elapsed.load(Ordering::SeqCst))
+        })));
+    });
     let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
 
     type_message(&mut visual, "Why?");
@@ -10260,33 +10279,28 @@ async fn a_reply_that_thought_in_this_run_says_for_how_long(cx: &mut TestAppCont
         "the reasoning block is still open"
     );
 
-    // The duration is measured on the wall clock and whole seconds are recorded.
-    std::thread::sleep(Duration::from_millis(1100));
+    elapsed_seconds.store(7, Ordering::SeqCst);
     stream.release();
     wait_until(&mut visual, |visual| {
         draft(&view, visual).is_some_and(|text| text.trim() == "Done.")
     });
     visual.run_until_parked();
-    let streamed_label = reasoning_label(&view, &visual, 1).expect("the draft has reasoning");
-    assert!(
-        streamed_label.starts_with("Thought for "),
-        "{streamed_label}"
+    assert_eq!(
+        reasoning_label(&view, &visual, 1).as_deref(),
+        Some("Thought for 7s")
     );
+    // Later fragments do not lengthen the thinking.
+    elapsed_seconds.store(90, Ordering::SeqCst);
     stream.release();
     wait_for_idle_chat(&view, &mut visual);
     wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
     visual.run_until_parked();
 
-    // A loaded machine can pass the second mark before the reply finishes, so only a
-    // whole-second duration of at least one is required.
-    let label = reasoning_label(&view, &visual, 1).expect("the reply has reasoning");
-    assert_eq!(label, streamed_label);
-    let seconds: u64 = label
-        .strip_prefix("Thought for ")
-        .and_then(|rest| rest.strip_suffix('s'))
-        .and_then(|n| n.parse().ok())
-        .unwrap_or_else(|| panic!("unexpected reasoning label {label:?}"));
-    assert!(seconds >= 1, "thought for {seconds}s, expected at least 1s");
+    assert_eq!(
+        reasoning_label(&view, &visual, 1).as_deref(),
+        Some("Thought for 7s"),
+        "the stored reply keeps the duration"
+    );
     assert_eq!(reasoning_label(&view, &visual, 0), None);
 }
 
@@ -12642,6 +12656,8 @@ async fn slash_composer_from_the_drawer_focuses_the_composer(cx: &mut TestAppCon
     run_from_drawer(&view, &mut visual, "composer");
 
     assert!(composer_focused(&view, &mut visual));
+    // Only closing the drawer would keep the focus too, but would leave the typed command.
+    assert_eq!(composer_text(&view, &visual), "", "the command ran");
     assert_eq!(chat_note(&view, &visual), None);
 }
 
@@ -12973,12 +12989,18 @@ async fn a_focused_message_takes_the_branch_retry_copy_and_edit_keys(cx: &mut Te
         Some("second answer")
     );
     keys(&mut visual, "left");
-    type_text(&mut visual, "rec");
+    type_text(&mut visual, "recf");
     assert_eq!(
         chat_value(&view, &visual, |chat, cx| chat.editor_text(cx)).as_deref(),
-        Some("second answerecr"),
+        Some("second answerecfr"),
         "in the editor those keys move the caret and type"
     );
+    assert_eq!(
+        open_id(&view, &visual).as_ref(),
+        Some(&id),
+        "nothing forked"
+    );
+    assert_eq!(stored_sessions().len(), 1);
     assert_eq!(completion_prompts(&runtime, &server).len(), 2);
     assert_eq!(stored_messages(&id).len(), 3);
 }
@@ -14153,6 +14175,23 @@ async fn an_open_message_menu_gives_way_to_the_command_drawer_and_to_a_chip_menu
     keys(&mut visual, "escape");
     assert_eq!(open_menu(&view, &visual), None);
     assert!(!menu_is_open(&mut visual));
+}
+
+#[gpui::test]
+async fn an_open_chip_menu_gives_way_to_the_command_drawer(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+
+    open_drawer_with_keys(&view, &mut visual);
+
+    assert_eq!(open_menu(&view, &visual), None);
+    assert!(chevron_rendered(&mut visual, ChipKind::Character, false));
+    assert!(rendered(&mut visual, leak(character_option_selector(None))).is_none());
+    type_into_focus(&mut visual, "lib");
+    assert_eq!(drawer_commands(&view, &visual), ["/library"]);
 }
 
 #[gpui::test]
@@ -17445,6 +17484,85 @@ async fn advancing_needs_a_character_and_back_keeps_the_choices(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn the_wizard_goes_back_by_keyboard(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, Some(CHARLES_SLUG));
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card_selector(BOB_SLUG)));
+    keys(&mut visual, primary_enter());
+    keys(&mut visual, primary_enter());
+    assert_eq!(announced(&view, &visual), "Step 3 of 3");
+
+    // From the preset select, the next stop is Back.
+    keys(&mut visual, "tab");
+    activate_focused(&mut visual);
+
+    assert_eq!(announced(&view, &visual), "Step 2 of 3");
+    // From the persona filter: the grid, then Back.
+    keys(&mut visual, "tab tab");
+    activate_focused(&mut visual);
+
+    assert_eq!(announced(&view, &visual), "Step 1 of 3");
+    assert_eq!(chosen_character(&view, &visual).as_deref(), Some(BOB_SLUG));
+    type_text(&mut visual, "ada");
+    assert_eq!(
+        wizard_cards(&view, &visual),
+        ["Ada Lovelace, In 0 sessions"],
+        "the step starts on its filter again"
+    );
+}
+
+#[gpui::test]
+async fn the_next_step_key_in_the_open_preset_list_picks_the_preset_and_creates_nothing(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, warm) = open_wizard_app(cx, Some(CHARLES_SLUG));
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card_selector(ADA_SLUG)));
+    keys(&mut visual, primary_enter());
+    keys(&mut visual, primary_enter());
+    keys(&mut visual, "enter down");
+    let option = leak(new_chat_preset_selector(warm));
+    assert!(rendered(&mut visual, option).is_some(), "the list is open");
+    assert_eq!(chosen_preset(&view, &visual), DEFAULT_SAMPLING_PRESET_ID);
+
+    keys(&mut visual, primary_enter());
+
+    assert_eq!(rendered(&mut visual, option), None);
+    assert_eq!(chosen_preset(&view, &visual), warm);
+    assert!(wizard_is_open(&view, &visual));
+    assert_eq!(stored_sessions().len(), 1);
+
+    keys(&mut visual, primary_enter());
+
+    assert!(!wizard_is_open(&view, &visual));
+    assert_eq!(stored_sessions().len(), 2);
+}
+
+#[gpui::test]
+async fn settings_opened_over_the_wizard_forgets_the_wizard(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) =
+        open_visual_app_with_config(cx, remembering_config(), encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    submit(&mut visual, "/new");
+    assert!(wizard_is_open(&view, &visual));
+
+    // The toast about the remembered device stays clickable above the wizard.
+    click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+
+    assert_eq!(rendered(&mut visual, NEW_CHAT_WIZARD_SELECTOR), None);
+    assert!(!wizard_is_open(&view, &visual));
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
+    keys(&mut visual, "escape");
+    assert!(!dialog_open(&mut visual));
+    submit(&mut visual, "/new");
+    assert_eq!(announced(&view, &visual), "Step 1 of 3");
+}
+
+#[gpui::test]
 async fn without_a_default_persona_the_wizard_preselects_none(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) = open_wizard_app(cx, None);
@@ -17688,6 +17806,7 @@ async fn plaintext_startup_shows_busy_until_the_database_opens(cx: &mut TestAppC
                 environment: Environment::default(),
                 askpass: None,
                 credential_store: None,
+                clock: system_clock(),
             },
         )
         .expect("main window opens");

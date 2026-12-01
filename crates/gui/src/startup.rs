@@ -6,6 +6,7 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use adamantine_app::chat::Clock;
 use adamantine_app::remembered_device::CredentialStore;
 use adamantine_app::settings::Environment;
 use adamantine_app::update_check::UpdateCheck;
@@ -110,6 +111,8 @@ pub struct ProcessInputs {
     pub environment: Environment,
     pub askpass: Option<PathBuf>,
     pub credential_store: Option<Arc<dyn CredentialStore>>,
+    /// What replies' thinking is timed by.
+    pub clock: Clock,
 }
 
 /// Opens the main window for `config`, showing the screen `startup` calls for. `update_check`

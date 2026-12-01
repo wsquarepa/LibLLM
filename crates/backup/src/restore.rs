@@ -289,10 +289,11 @@ fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
 const SAFETY_COPY_PREFIX: &str = "pre-restore-";
 
 /// Copies the database at `db_path`, with any WAL, into `pre_restore_dir` as the one safety copy,
-/// then removes every earlier safety file there, a stray `.tmp` from a failed copy included.
+/// then removes every earlier safety file there, a stray `.tmp` from a failed copy included. An
+/// entry named like a safety file that is not a regular file, such as a folder, is left alone.
 fn replace_safety_copy(pre_restore_dir: &Path, db_path: &Path) -> Result<()> {
     std::fs::create_dir_all(pre_restore_dir).map_err(BackupError::CreatePreRestoreDir)?;
-    let earlier = safety_files(pre_restore_dir)?;
+    let earlier = safety_entries(pre_restore_dir)?;
     let timestamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     let safety_path = pre_restore_dir.join(format!("{}.db", unused_stem(&timestamp, &earlier)));
 
@@ -309,39 +310,53 @@ fn replace_safety_copy(pre_restore_dir: &Path, db_path: &Path) -> Result<()> {
     }
     std::fs::rename(&staged_db, &safety_path).map_err(BackupError::CommitPreRestoreBackup)?;
 
-    for path in earlier {
+    for SafetyEntry { path, is_file } in earlier {
+        if !is_file {
+            tracing::warn!(path = %path.display(), "backup.restore.safety_entry_not_a_file");
+            continue;
+        }
         std::fs::remove_file(&path)
             .map_err(|source| BackupError::RemoveEarlierSafetyCopy { path, source })?;
     }
     Ok(())
 }
 
-/// The safety files in `pre_restore_dir`: every entry whose name starts with
-/// [`SAFETY_COPY_PREFIX`].
-fn safety_files(pre_restore_dir: &Path) -> Result<Vec<PathBuf>> {
+/// An entry of the pre-restore directory named like a safety file.
+struct SafetyEntry {
+    path: PathBuf,
+    /// Whether it is a regular file, which a safety file always is.
+    is_file: bool,
+}
+
+/// Every entry of `pre_restore_dir` whose name starts with [`SAFETY_COPY_PREFIX`].
+fn safety_entries(pre_restore_dir: &Path) -> Result<Vec<SafetyEntry>> {
     let list_error = |source| BackupError::ListPreRestoreDir {
         path: pre_restore_dir.to_path_buf(),
         source,
     };
-    let mut files = Vec::new();
+    let mut entries = Vec::new();
     for entry in std::fs::read_dir(pre_restore_dir).map_err(list_error)? {
-        let path = entry.map_err(list_error)?.path();
-        if path
+        let entry = entry.map_err(list_error)?;
+        if entry
             .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with(SAFETY_COPY_PREFIX))
+            .to_string_lossy()
+            .starts_with(SAFETY_COPY_PREFIX)
         {
-            files.push(path);
+            entries.push(SafetyEntry {
+                path: entry.path(),
+                is_file: entry.file_type().map_err(list_error)?.is_file(),
+            });
         }
     }
-    Ok(files)
+    Ok(entries)
 }
 
 /// `pre-restore-<timestamp>`, or `pre-restore-<timestamp>-<n>` for the smallest `n` from 2 that
-/// no file of `taken` is named after, so a new safety file never lands on an earlier one.
-fn unused_stem(timestamp: &str, taken: &[PathBuf]) -> String {
+/// no entry of `taken` is named after, so a new safety file never lands on an earlier one.
+fn unused_stem(timestamp: &str, taken: &[SafetyEntry]) -> String {
     let is_taken = |stem: &str| {
         let prefix = format!("{stem}.");
-        taken.iter().any(|path| {
+        taken.iter().any(|SafetyEntry { path, .. }| {
             path.file_name()
                 .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
         })
@@ -699,6 +714,22 @@ mod tests {
             pre_restore_exists,
             "expected a pre-restore-* file in pre_restore dir"
         );
+    }
+
+    #[test]
+    fn a_folder_named_like_a_safety_copy_is_left_alone_and_the_restore_succeeds() {
+        let dir = tempfile::TempDir::new().unwrap();
+        setup_test_db(dir.path(), None);
+        crate::snapshot::create_snapshot(dir.path(), None, &crate::BackupConfig::default())
+            .unwrap();
+        let index = load_index(&dir.path().join("backups").join("index.json")).unwrap();
+        let folder = dir.path().join("pre_restore").join("pre-restore-folder");
+        std::fs::create_dir_all(&folder).unwrap();
+
+        let restored = restore_to_point(dir.path(), &index.entries[0].id, None, None);
+
+        assert!(restored.is_ok(), "{restored:?}");
+        assert!(folder.is_dir(), "the folder is not a safety file");
     }
 
     #[test]

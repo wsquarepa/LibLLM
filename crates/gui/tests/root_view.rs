@@ -10,11 +10,12 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adamantine_app::backup_points::back_up_now;
 use adamantine_app::backup_rebuild::PRE_REBUILD_COPY;
 use adamantine_app::backup_verify::VerifyScope;
+use adamantine_app::chat::{Clock, system_clock};
 use adamantine_app::data_dir::{
     DEV_CHANNEL, DataDirState, read_salt, set_up_passkey, set_up_plaintext,
 };
@@ -50,7 +51,7 @@ use adamantine_gui::app_view::{
     OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS, REMEMBERED_DEVICE_SETTINGS_SELECTOR, Screen,
     TOGGLE_SIDEBAR_KEYS, ToggleSidebar, UpdateStatus, observe_feedback_text,
 };
-use adamantine_gui::chain_passkey_dialog::CHAIN_PASSKEY_CHECK_SELECTOR;
+use adamantine_gui::chain_passkey_dialog::{CHAIN_PASSKEY_CHECK_SELECTOR, ChainPasskeyEvent};
 use adamantine_gui::chat_view::{
     BANNER_DISMISS_SELECTOR, CHAT_ERROR_SELECTOR, COMMAND_DRAWER_HEADING_SELECTOR,
     COMMAND_DRAWER_SELECTOR, COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
@@ -90,6 +91,7 @@ use adamantine_gui::library::{
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
     EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR, EDITOR_RESET_SELECTOR, EDITOR_SAVE_SELECTOR,
     EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
+    FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR, IMPORT_BACK_SELECTOR,
     IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR, Library,
     NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR,
@@ -156,15 +158,15 @@ use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, MouseDownEvent, MouseUpEvent};
 use gpui_component::{Root, Theme, ThemeMode as ToolkitThemeMode, WindowExt as _};
 use serde_json::json;
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
 use uuid::Uuid;
-use wiremock::matchers::{header, method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::matchers::{basic_auth, header, method, path, query_param};
+use wiremock::{Match, Mock, MockServer, ResponseTemplate};
 use zeroize::Zeroizing;
 
 /// Points the config crate at a fresh data directory for this test's thread, so the view writes
@@ -271,6 +273,11 @@ struct GuiInitialised;
 
 impl Global for GuiInitialised {}
 
+/// A clock that the apps a test opens after installing it time replies by.
+struct TestClock(Clock);
+
+impl Global for TestClock {}
+
 fn open_app_configured(
     cx: &mut TestAppContext,
     config: Config,
@@ -290,10 +297,15 @@ fn open_app_configured(
     // and a read can finish before the test first waits for it. The test executor accepts that
     // wake only if parking was already allowed.
     cx.executor().allow_parking();
+    let clock = cx.update(|cx| {
+        cx.try_global::<TestClock>()
+            .map_or_else(system_clock, |clock| clock.0.clone())
+    });
     let inputs = ProcessInputs {
         environment,
         askpass,
         credential_store: store,
+        clock,
     };
     let window = cx
         .update(|cx| open_main_window(cx, config, startup, update_check, inputs))
@@ -1634,6 +1646,8 @@ async fn a_row_shows_its_portrait_title_last_message_and_age(cx: &mut TestAppCon
     assert_eq!(row.right() - age.right(), px(8.));
     assert_eq!(rendered(&mut visual, leak(preview_selector(&ids[1]))), None);
     assert!(rendered(&mut visual, leak(portrait_selector(&ids[1]))).is_some());
+    let age_alone = bounds_of(&mut visual, leak(age_selector(&ids[1])));
+    assert_eq!(previous_row.right() - age_alone.right(), px(8.));
     let shown = view.read_with(&visual, |view, cx| {
         let rows = view.sidebar().read(cx).sessions();
         rows.iter()
@@ -2621,6 +2635,96 @@ async fn the_update_popover_opens_the_release_page_and_dismisses_only_that_relea
     assert!(rendered(&mut visual, UPDATE_BUTTON_SELECTOR).is_some());
 }
 
+/// A prerelease CI publishes under a channel tag, built from the commit starting with `commit`.
+fn channel_release(tag: &str, commit: &str) -> serde_json::Value {
+    json!({
+        "tag_name": tag,
+        "html_url": channel_url(tag),
+        "target_commitish": format!("{commit}{}", "0".repeat(40 - commit.len())),
+        "body": "",
+        "assets": [],
+        "prerelease": true,
+    })
+}
+
+fn channel_url(tag: &str) -> String {
+    format!("https://github.com/{REPO}/releases/tag/{tag}")
+}
+
+/// Runs the update check of a build from commit `abc1234` on `channel` against releases of both
+/// channels and a stable one, and checks that the offer is the release of `channel`.
+fn a_channel_build_is_offered_its_own_channel(
+    cx: &mut TestAppContext,
+    channel: &str,
+    offered: &str,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = mock_releases(
+        &runtime,
+        200,
+        json!([
+            stable_release("9.9.9"),
+            channel_release("preview", "1111111"),
+            channel_release("feat/foo", "2222222"),
+        ]),
+    );
+    let _data_dir = isolated_data_dir();
+    set_up_plaintext(adamantine_config::data_dir().as_path())
+        .expect("plaintext database is created");
+    let check = UpdateCheck {
+        channel: channel.to_owned(),
+        ..stable_check(&server, "4.0.0")
+    };
+
+    let (_, view, mut visual) = open_checking_view(cx, check);
+
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.update_status().clone()),
+        UpdateStatus::Newer(NewerRelease {
+            version: offered.to_owned(),
+            html_url: channel_url(channel),
+        })
+    );
+    click(&mut visual, UPDATE_BUTTON_SELECTOR);
+    click(&mut visual, OPEN_RELEASE_PAGE_SELECTOR);
+    assert_eq!(visual.opened_url(), Some(channel_url(channel)));
+    assert_eq!(request_count(&runtime, &server), 1);
+}
+
+#[gpui::test]
+async fn a_preview_build_is_offered_the_newer_preview(cx: &mut TestAppContext) {
+    a_channel_build_is_offered_its_own_channel(cx, "preview", "preview (1111111)");
+}
+
+#[gpui::test]
+async fn a_branch_build_is_offered_the_newer_release_of_its_branch(cx: &mut TestAppContext) {
+    a_channel_build_is_offered_its_own_channel(cx, "feat/foo", "feat/foo (2222222)");
+}
+
+#[gpui::test]
+async fn a_preview_build_from_the_released_commit_is_offered_nothing(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = mock_releases(
+        &runtime,
+        200,
+        json!([channel_release("preview", "abc1234")]),
+    );
+    let _data_dir = isolated_data_dir();
+    set_up_plaintext(adamantine_config::data_dir().as_path()).unwrap();
+    let check = UpdateCheck {
+        channel: "preview".to_owned(),
+        ..stable_check(&server, "4.0.0")
+    };
+
+    let (_, view, mut visual) = open_checking_view(cx, check);
+
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.update_status().clone()),
+        UpdateStatus::UpToDate
+    );
+    assert_eq!(rendered(&mut visual, UPDATE_BUTTON_SELECTOR), None);
+}
+
 #[gpui::test]
 async fn an_equal_or_older_release_shows_nothing(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -2721,12 +2825,14 @@ struct ScriptedStream {
     api_url: String,
     next_phase: Arc<Notify>,
     client_left: Arc<AtomicBool>,
+    following_prompt: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl ScriptedStream {
     fn start(runtime: &Runtime, phases: Vec<Vec<String>>) -> Self {
         let next_phase = Arc::new(Notify::new());
         let client_left = Arc::new(AtomicBool::new(false));
+        let following_prompt = Arc::new(std::sync::Mutex::new(None));
         let listener = runtime
             .block_on(TcpListener::bind("127.0.0.1:0"))
             .expect("port is bound");
@@ -2739,17 +2845,19 @@ impl ScriptedStream {
             phases,
             next_phase.clone(),
             client_left.clone(),
+            following_prompt.clone(),
         ));
         Self {
             api_url,
             next_phase,
             client_left,
+            following_prompt,
         }
     }
 
     /// The connection that asks for a completion. Anything else, such as the app's probes, is
     /// told there is no such endpoint.
-    async fn accept_completion(listener: &TcpListener) -> tokio::net::TcpStream {
+    async fn accept_completion(listener: &TcpListener) -> (tokio::net::TcpStream, Vec<u8>) {
         loop {
             let (mut socket, _) = listener.accept().await.expect("client connects");
             let mut buffer = [0u8; 4096];
@@ -2760,7 +2868,7 @@ impl ScriptedStream {
                 request.extend_from_slice(&buffer[..read]);
             }
             if request.starts_with(b"POST /v1/completions ") {
-                return socket;
+                return (socket, request);
             }
             socket
                 .write_all(
@@ -2776,8 +2884,9 @@ impl ScriptedStream {
         phases: Vec<Vec<String>>,
         next_phase: Arc<Notify>,
         client_left: Arc<AtomicBool>,
+        following_prompt: Arc<std::sync::Mutex<Option<String>>>,
     ) {
-        let mut socket = Self::accept_completion(&listener).await;
+        let (mut socket, _) = Self::accept_completion(&listener).await;
         let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
         socket
             .write_all(head.as_bytes())
@@ -2815,6 +2924,39 @@ impl ScriptedStream {
             () = disconnected => client_left.store(true, Ordering::SeqCst),
             () = writing => {}
         }
+        // The request that takes over from a stopped one is recorded and left unanswered.
+        let (mut socket, mut request) = Self::accept_completion(&listener).await;
+        let prompt = Self::read_prompt(&mut socket, &mut request).await;
+        *following_prompt.lock().expect("the prompt is not poisoned") = Some(prompt);
+        std::future::pending::<()>().await;
+    }
+
+    /// Reads the rest of `request`, whose head is complete, and returns the prompt in its body.
+    async fn read_prompt(socket: &mut tokio::net::TcpStream, request: &mut Vec<u8>) -> String {
+        loop {
+            let head = request
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .expect("the head is complete");
+            if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&request[head + 4..]) {
+                return body["prompt"]
+                    .as_str()
+                    .expect("the prompt is text")
+                    .to_owned();
+            }
+            let mut buffer = [0u8; 4096];
+            let read = socket.read(&mut buffer).await.expect("the body is read");
+            assert!(read > 0, "a request ended before its body did");
+            request.extend_from_slice(&buffer[..read]);
+        }
+    }
+
+    /// The prompt of the request that followed the one the client left, once it has arrived.
+    fn following_prompt(&self) -> Option<String> {
+        self.following_prompt
+            .lock()
+            .expect("the prompt is not poisoned")
+            .clone()
     }
 
     /// Lets the server write its next phase, or end the body once every phase is written.
@@ -3579,6 +3721,153 @@ async fn a_bearer_token_chosen_in_settings_is_sent_with_the_next_request(cx: &mu
             .block_on(rebuilt.fetch_model_name())
             .expect("the rebuilt client carries the token"),
         MOCK_MODEL
+    );
+}
+
+/// Presses "Test connection" and returns the report once it has arrived.
+fn test_the_connection(view: &Entity<AppView>, visual: &mut VisualTestContext) -> ConnectionTest {
+    let settings = settings_modal(view, visual);
+    click(visual, TEST_CONNECTION_SELECTOR);
+    wait_until(visual, |visual| {
+        matches!(
+            settings.read_with(visual, |s, _| s.connection_test().clone()),
+            ConnectionTest::Done(_)
+        )
+    });
+    settings.read_with(visual, |s, _| s.connection_test().clone())
+}
+
+fn reachable() -> ConnectionTest {
+    ConnectionTest::Done(ConnectionReport::Reachable {
+        model: MOCK_MODEL.to_owned(),
+    })
+}
+
+/// Serves the model list only to requests that satisfy `credential`, then chooses `kind` in
+/// Settings, types `fields` and checks that the connection test and the saved config carry them.
+fn auth_typed_in_settings_is_sent_with_requests(
+    cx: &mut TestAppContext,
+    credential: impl Match + 'static,
+    kind: AuthKind,
+    fields: &[(Field, &str)],
+    saved: Auth,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    runtime.block_on(
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .and(credential)
+            .respond_with(models_response())
+            .mount(&server),
+    );
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+    open_settings_at(&mut visual, Section::Connection);
+    assert!(
+        test_the_connection(&view, &mut visual) != reachable(),
+        "the mock only answers requests carrying the credential"
+    );
+
+    choose_auth(&mut visual, kind);
+    for (field, text) in fields {
+        type_into(&mut visual, field.selector(), text);
+    }
+
+    assert_eq!(saved_config().auth, saved);
+    assert_eq!(test_the_connection(&view, &mut visual), reachable());
+}
+
+#[gpui::test]
+async fn basic_auth_typed_in_settings_is_sent_with_requests(cx: &mut TestAppContext) {
+    auth_typed_in_settings_is_sent_with_requests(
+        cx,
+        basic_auth("alice", BEARER_TOKEN),
+        AuthKind::Basic,
+        &[
+            (Field::BasicUsername, "alice"),
+            (Field::BasicPassword, BEARER_TOKEN),
+        ],
+        Auth::Basic {
+            username: "alice".to_owned(),
+            password: BEARER_TOKEN.to_owned(),
+        },
+    );
+}
+
+#[gpui::test]
+async fn a_custom_header_typed_in_settings_is_sent_with_requests(cx: &mut TestAppContext) {
+    auth_typed_in_settings_is_sent_with_requests(
+        cx,
+        header("x-api-key", BEARER_TOKEN),
+        AuthKind::Header,
+        &[
+            (Field::HeaderName, "x-api-key"),
+            (Field::HeaderValue, BEARER_TOKEN),
+        ],
+        Auth::Header {
+            name: "x-api-key".to_owned(),
+            value: BEARER_TOKEN.to_owned(),
+        },
+    );
+}
+
+#[gpui::test]
+async fn a_query_parameter_typed_in_settings_is_sent_with_requests(cx: &mut TestAppContext) {
+    auth_typed_in_settings_is_sent_with_requests(
+        cx,
+        query_param("api_key", BEARER_TOKEN),
+        AuthKind::Query,
+        &[
+            (Field::QueryName, "api_key"),
+            (Field::QueryValue, BEARER_TOKEN),
+        ],
+        Auth::Query {
+            name: "api_key".to_owned(),
+            value: BEARER_TOKEN.to_owned(),
+        },
+    );
+}
+
+#[gpui::test]
+async fn a_field_left_by_pressing_test_connection_is_saved_before_the_test(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    runtime.block_on(
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .and(header(
+                "authorization",
+                format!("Bearer {BEARER_TOKEN}").as_str(),
+            ))
+            .respond_with(models_response())
+            .mount(&server),
+    );
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+    open_settings_at(&mut visual, Section::Connection);
+    choose_auth(&mut visual, AuthKind::Bearer);
+    click(&mut visual, Field::BearerToken.selector());
+    visual.simulate_input(BEARER_TOKEN);
+    visual.run_until_parked();
+    assert_ne!(
+        saved_config().auth,
+        Auth::Bearer {
+            token: BEARER_TOKEN.to_owned()
+        },
+        "typing alone saves nothing"
+    );
+
+    let report = test_the_connection(&view, &mut visual);
+
+    assert_eq!(report, reachable());
+    assert_eq!(
+        saved_config().auth,
+        Auth::Bearer {
+            token: BEARER_TOKEN.to_owned()
+        }
     );
 }
 
@@ -4941,6 +5230,72 @@ async fn back_up_now_waits_while_another_data_operation_runs(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn back_up_now_is_switched_off_while_another_data_operation_runs(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    // The search leaves the Back up now row alone.
+    let stops_around_back_up_now = |visual: &mut VisualTestContext| {
+        open_settings(visual);
+        type_text(visual, "back up now");
+        let stops = tab_stop_count(visual);
+        keys(visual, "escape");
+        stops
+    };
+    let idle = stops_around_back_up_now(&mut visual);
+    let rebuilding = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::RebuildIndex)
+        })
+        .expect("nothing else runs");
+
+    // A switched-off button is not a Tab stop.
+    assert_eq!(stops_around_back_up_now(&mut visual), idle - 1);
+    drop(rebuilding);
+}
+
+/// Starts Back up now without running the executor, which leaves the backup waiting on the
+/// background queue until something does.
+fn start_back_up_now(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    let modal = settings_modal(view, visual);
+    visual.update(|_, cx| modal.update(cx, |_, cx| cx.emit(SettingsEvent::BackUpNow)));
+}
+
+#[gpui::test]
+async fn back_up_now_says_it_is_taking_a_backup_while_it_runs(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    start_back_up_now(&view, &mut visual);
+
+    assert_eq!(
+        backup_note(&view, &visual).as_deref(),
+        Some("Taking a backup\u{2026}")
+    );
+    visual.run_until_parked();
+    assert_eq!(backup_note(&view, &visual), None);
+    assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+#[gpui::test]
+async fn a_back_up_now_that_ends_after_settings_closed_is_a_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::DataSecurity);
+    assert_eq!(*shown.borrow(), []);
+
+    start_back_up_now(&view, &mut visual);
+    // Escape reaches Settings before the executor takes the backup.
+    keys(&mut visual, "escape");
+
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
+    assert_toast_text(&shown, "A backup point was taken.");
+    assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+#[gpui::test]
 async fn closing_while_a_data_operation_runs_waits_for_it_and_then_takes_the_backup(
     cx: &mut TestAppContext,
 ) {
@@ -5067,7 +5422,10 @@ async fn a_due_hourly_backup_waits_out_a_data_operation_and_runs_on_the_next_tic
     );
 
     drop(rebuilding);
-    advance_clock(&mut visual, Duration::from_secs(60));
+    // 61 minutes have passed, so the next tick is a whole minute away.
+    advance_clock(&mut visual, Duration::from_secs(59));
+    assert!(!backups.exists(), "no tick comes sooner than a minute");
+    advance_clock(&mut visual, Duration::from_secs(1));
     assert_eq!(indexed_points_newest_first().len(), 1);
 }
 
@@ -5165,6 +5523,39 @@ async fn an_interrupted_passkey_change_is_resolved_right_after_unlock(cx: &mut T
         view.read_with(&visual, |view, _| view.data_operations().running()),
         None
     );
+}
+
+#[gpui::test]
+async fn a_passkey_change_interrupted_after_the_rekey_is_finished_right_after_unlock(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let dir = adamantine_config::data_dir();
+    let (database, keys) =
+        set_up_passkey(&dir, passkey(PASSKEY)).expect("encrypted database is created");
+    let mut database = database.database;
+    back_up_now(&dir, Some(&keys), &BackupConfig::default()).expect("a point is taken");
+    let new_keys = derived_keys(NEW_PASSKEY);
+    adamantine_backup::rekey::prepare_rekey(&dir, &keys, &new_keys).expect("the change begins");
+    database
+        .rekey(keys.db_key(), new_keys.db_key())
+        .expect("the database is rekeyed");
+    drop(database);
+    let after_the_change = backup_index_bytes();
+    let startup = launch::acquire(&Target::explicit(&dir));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    unlock_with_typed_passkey(&view, &mut visual, NEW_PASSKEY);
+    wait_until(&mut visual, |_| !rekey_journal_path().exists());
+
+    assert!(!pre_rekey_sidecar_path().exists());
+    assert_eq!(
+        backup_index_bytes(),
+        after_the_change,
+        "the index keeps the new passkey"
+    );
+    assert_eq!(*feedback.borrow(), []);
 }
 
 const BACKUP_INDEX_UNAVAILABLE_TOAST: &str = "Backups are paused: an interrupted passkey change \
@@ -5528,20 +5919,33 @@ fn point_file(position: usize) -> PathBuf {
     backups.join(&index.entries[position].filename)
 }
 
-/// A file swapped for a FIFO, so a check that reads it waits until [`HeldFile::release`]
-/// writes the file's own bytes into it from another thread, and the check goes on to find the
-/// file intact. A hold still in place when it drops is released then, so a failing test does
-/// not leave the reader blocked. The FIFO can be read once: a test holds a file nothing else
-/// reads.
+/// How long a held read waits for [`HeldFile::release`] before it is let go regardless, long
+/// enough for a loaded machine to reach the release.
+#[cfg(unix)]
+const HOLD_LIMIT: Duration = Duration::from_secs(60);
+
+/// A file swapped for a FIFO, so what reads it waits until [`HeldFile::release`] writes the
+/// file's own bytes into it from another thread, and the reader goes on to find the file
+/// intact. A read held longer than its limit, as one on the test's own thread would be, since
+/// nothing could then release it, is let go and the test fails as the hold drops. A hold still
+/// in place when it drops is released then, so a failing test does not leave the reader
+/// blocked. The FIFO can be read once: a test holds a file nothing else reads.
 #[cfg(unix)]
 struct HeldFile {
     path: PathBuf,
-    contents: Option<Vec<u8>>,
+    limit: Duration,
+    release: std::sync::mpsc::Sender<()>,
+    reader_arrived: Arc<AtomicBool>,
+    expired: Arc<AtomicBool>,
 }
 
 #[cfg(unix)]
 impl HeldFile {
     fn new(path: PathBuf) -> Self {
+        Self::with_limit(path, HOLD_LIMIT)
+    }
+
+    fn with_limit(path: PathBuf, limit: Duration) -> Self {
         let contents = std::fs::read(&path).expect("the file reads");
         std::fs::remove_file(&path).expect("the file is removed");
         let made = std::process::Command::new("mkfifo")
@@ -5549,25 +5953,40 @@ impl HeldFile {
             .output()
             .expect("mkfifo runs");
         assert!(made.status.success(), "{made:?}");
+        let (release, released) = std::sync::mpsc::channel();
+        let reader_arrived = Arc::new(AtomicBool::new(false));
+        let expired = Arc::new(AtomicBool::new(false));
+        let (arrived, overran, fifo_path) = (reader_arrived.clone(), expired.clone(), path.clone());
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            // Opening the writing end waits for a reader.
+            let mut fifo = std::fs::OpenOptions::new()
+                .write(true)
+                .open(fifo_path)
+                .expect("the FIFO opens");
+            arrived.store(true, Ordering::SeqCst);
+            if released.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                overran.store(true, Ordering::SeqCst);
+            }
+            fifo.write_all(&contents).expect("the bytes are written");
+        });
         Self {
             path,
-            contents: Some(contents),
+            limit,
+            release,
+            reader_arrived,
+            expired,
         }
     }
 
+    /// Whether something has begun to read the file.
+    fn has_reader(&self) -> bool {
+        self.reader_arrived.load(Ordering::SeqCst)
+    }
+
     fn release(&mut self) {
-        let Some(contents) = self.contents.take() else {
-            return;
-        };
-        let path = self.path.clone();
-        std::thread::spawn(move || {
-            use std::io::Write as _;
-            let mut fifo = std::fs::OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .expect("the FIFO opens");
-            fifo.write_all(&contents).expect("the bytes are written");
-        });
+        // The writing thread is gone once it has written, so there is nobody left to tell.
+        self.release.send(()).ok();
     }
 }
 
@@ -5575,7 +5994,27 @@ impl HeldFile {
 impl Drop for HeldFile {
     fn drop(&mut self) {
         self.release();
+        if self.expired.load(Ordering::SeqCst) && !std::thread::panicking() {
+            panic!(
+                "the held file {} was not released within {:?}",
+                self.path.display(),
+                self.limit
+            );
+        }
     }
+}
+
+#[cfg(unix)]
+#[test]
+#[should_panic(expected = "was not released within")]
+fn a_held_file_read_by_the_thread_that_would_release_it_is_let_go_and_fails() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("held");
+    std::fs::write(&path, b"contents").expect("the file is written");
+    let held = HeldFile::with_limit(path.clone(), Duration::from_millis(50));
+
+    assert_eq!(std::fs::read(&path).expect("the read ends"), b"contents");
+    drop(held);
 }
 
 const ARCHIVED_PASSKEY: &str = "the passkey before this one";
@@ -5924,6 +6363,119 @@ async fn closing_the_window_cancels_a_running_verify_and_takes_the_closing_backu
     );
 }
 
+/// Starts a check and closes Settings before its outcome can reach the foreground.
+fn verify_after_settings_close(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    scope: VerifyScope,
+) {
+    let modal = settings_modal(view, visual);
+    visual.update(|_, cx| modal.update(cx, |_, cx| cx.emit(SettingsEvent::Verify(scope))));
+    keys(visual, "escape");
+    assert!(view.read_with(visual, |view, _| view.settings_modal().is_none()));
+}
+
+#[gpui::test]
+async fn a_check_that_finds_errors_after_settings_closed_is_a_failure_toast(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let startup = plaintext_startup();
+    take_points(2);
+    let damaged = indexed_points_newest_first()[0].clone();
+    std::fs::write(point_file(1), b"damaged").expect("the file is damaged");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    verify_after_settings_close(&view, &mut visual, VerifyScope::Files);
+
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
+    assert_toast_text(&shown, "The backup check found errors");
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_report_text(&shown, "The backup check found errors", &[&damaged]);
+}
+
+#[gpui::test]
+async fn a_check_that_cannot_run_after_settings_closed_is_a_failure_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let startup = plaintext_startup();
+    take_points(1);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 1);
+    std::fs::write(backup_index_path(), "not an index").expect("the index is damaged");
+
+    verify_after_settings_close(&view, &mut visual, VerifyScope::Files);
+
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
+    assert_toast_text(&shown, "The backup check failed");
+}
+
+#[gpui::test]
+async fn a_full_check_that_ends_after_settings_closed_tells_what_it_did_not_replay(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual, _) = open_with_an_archived_chain(cx);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 3);
+
+    verify_after_settings_close(&view, &mut visual, VerifyScope::Full);
+
+    wait_until(&mut visual, |_| {
+        shown
+            .borrow()
+            .contains(&FeedbackText::Toast("The backup check finished".into()))
+    });
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_report_text(
+        &shown,
+        "The backup check finished",
+        &["Not replayed: needs the passkey it was made with"],
+    );
+}
+
+#[gpui::test]
+async fn closing_while_a_chains_passkey_is_checked_leaves_the_chain_unchecked(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual, [_, diff, _]) = open_with_an_archived_chain(cx);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 3);
+    click(&mut visual, leak(check_with_passkey_selector(&diff)));
+    let form = view.read_with(&visual, |view, _| {
+        view.chain_passkey_dialog()
+            .cloned()
+            .expect("the passkey is asked for")
+    });
+    type_into_focus(&mut visual, ARCHIVED_PASSKEY);
+
+    // The window is asked to close before the derived keys can reach the foreground.
+    visual.update(|_, cx| form.update(cx, |_, cx| cx.emit(ChainPasskeyEvent::Submit)));
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(
+        form.read_with(&visual, |form, _| form.error().map(str::to_owned)),
+        Some("The window is closing, so the chain was not checked.".to_owned())
+    );
+    assert!(
+        !shown.borrow().iter().any(|text| matches!(
+            text,
+            FeedbackText::Toast(toast) if toast.starts_with("The backup check")
+        )),
+        "{:?}",
+        shown.borrow()
+    );
+}
+
 /// What the Rebuild index row shows of its last result, once there is one.
 fn rebuild_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     settings_modal(view, visual).read_with(visual, |settings, _| settings.rebuild_result())
@@ -6110,6 +6662,35 @@ async fn a_smaller_rebuild_asks_first_and_cancel_keeps_the_old_index(cx: &mut Te
     wait_until(&mut visual, |visual| {
         listed_point_count(&view, visual) == Some(3)
     });
+}
+
+#[gpui::test]
+async fn escape_on_a_smaller_rebuilds_question_keeps_the_old_index(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(3);
+    std::fs::remove_file(point_file(2)).expect("a point's file is removed");
+    let old = backup_index_bytes();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click(&mut visual, REBUILD_INDEX_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+
+    keys(&mut visual, "escape");
+
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
+    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
+    assert_eq!(
+        wait_for_rebuild_result(&view, &mut visual),
+        "Kept the old index of 3 backup points; the rebuild found 2."
+    );
+    assert_eq!(backup_index_bytes(), old);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
 }
 
 #[gpui::test]
@@ -6537,8 +7118,8 @@ fn hung_askpass(after: &str) -> (PathBuf, PathBuf, TempDir) {
 
 #[cfg(unix)]
 async fn type_instead_of_a_hung_askpass(late_result: &str, cx: &mut TestAppContext) {
-    // The askpass program finishes on the tokio runtime while the test sleeps, so the executor
-    // must expect a wake from another thread before it happens.
+    // The askpass program finishes on the tokio runtime, so the executor must expect a wake from
+    // another thread before it happens.
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (program, release, _tools) = hung_askpass(late_result);
@@ -6561,8 +7142,10 @@ async fn type_instead_of_a_hung_askpass(late_result: &str, cx: &mut TestAppConte
     assert!(visual.update(|window, _| focus.is_focused(window)));
 
     std::fs::write(&release, "").expect("the askpass program is released");
-    std::thread::sleep(Duration::from_millis(300));
-    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.dropped_unlock_results()) == 1
+    });
+    assert!(is_idle(&view, &mut visual));
     assert_eq!(
         unlock_error(&view, &visual),
         None,
@@ -9361,6 +9944,41 @@ async fn editing_while_a_reply_streams_stops_it_and_keeps_the_partial_as_a_branc
     );
     assert_eq!(stored[3], (Role::User, "Question again".to_owned()));
     wait_until(&mut visual, |_| stream.client_left());
+    wait_until(&mut visual, |_| stream.following_prompt().is_some());
+    let prompt = stream.following_prompt().expect("the edit is asked for");
+    assert!(prompt.contains("Question again"), "{prompt}");
+    for replaced in ["Old answer", "Half of an answer"] {
+        assert!(!prompt.contains(replaced), "{replaced}: {prompt}");
+    }
+}
+
+#[gpui::test]
+async fn retrying_an_earlier_reply_while_another_streams_stops_it_and_asks_for_the_earlier_one(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &stream.api_url, &FOUR_MESSAGES);
+    click(&mut visual, leak(retry_row_selector(3)));
+    wait_for_draft(&view, &mut visual, "Half of an answer");
+
+    click(&mut visual, leak(retry_row_selector(1)));
+
+    wait_until(&mut visual, |_| stream.following_prompt().is_some());
+    let prompt = stream.following_prompt().expect("the retry is asked for");
+    assert!(prompt.contains("Question"), "{prompt}");
+    for later in ["Answer", "More", "Even more", "Half of an answer"] {
+        assert!(!prompt.contains(later), "{later}: {prompt}");
+    }
+    assert!(stream.client_left(), "the first request was dropped");
+    assert!(is_generating(&view, &visual));
+    assert_eq!(
+        stored_messages(&id).last(),
+        Some(&(Role::Assistant, "Half of an answer".to_owned())),
+        "the stopped reply is kept"
+    );
 }
 
 #[gpui::test]
@@ -10047,6 +10665,14 @@ async fn a_reply_that_thought_in_this_run_says_for_how_long(cx: &mut TestAppCont
     };
     adamantine_config::save(&config).expect("config is saved");
     let (startup, id) = startup_with_roles(&[]);
+    let started = Instant::now();
+    let elapsed_seconds = Arc::new(AtomicU64::new(0));
+    let read_elapsed = elapsed_seconds.clone();
+    cx.update(|cx| {
+        cx.set_global(TestClock(Arc::new(move || {
+            started + Duration::from_secs(read_elapsed.load(Ordering::SeqCst))
+        })));
+    });
     let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
 
     type_message(&mut visual, "Why?");
@@ -10061,33 +10687,28 @@ async fn a_reply_that_thought_in_this_run_says_for_how_long(cx: &mut TestAppCont
         "the reasoning block is still open"
     );
 
-    // The duration is measured on the wall clock and whole seconds are recorded.
-    std::thread::sleep(Duration::from_millis(1100));
+    elapsed_seconds.store(7, Ordering::SeqCst);
     stream.release();
     wait_until(&mut visual, |visual| {
         draft(&view, visual).is_some_and(|text| text.trim() == "Done.")
     });
     visual.run_until_parked();
-    let streamed_label = reasoning_label(&view, &visual, 1).expect("the draft has reasoning");
-    assert!(
-        streamed_label.starts_with("Thought for "),
-        "{streamed_label}"
+    assert_eq!(
+        reasoning_label(&view, &visual, 1).as_deref(),
+        Some("Thought for 7s")
     );
+    // Later fragments do not lengthen the thinking.
+    elapsed_seconds.store(90, Ordering::SeqCst);
     stream.release();
     wait_for_idle_chat(&view, &mut visual);
     wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
     visual.run_until_parked();
 
-    // A loaded machine can pass the second mark before the reply finishes, so only a
-    // whole-second duration of at least one is required.
-    let label = reasoning_label(&view, &visual, 1).expect("the reply has reasoning");
-    assert_eq!(label, streamed_label);
-    let seconds: u64 = label
-        .strip_prefix("Thought for ")
-        .and_then(|rest| rest.strip_suffix('s'))
-        .and_then(|n| n.parse().ok())
-        .unwrap_or_else(|| panic!("unexpected reasoning label {label:?}"));
-    assert!(seconds >= 1, "thought for {seconds}s, expected at least 1s");
+    assert_eq!(
+        reasoning_label(&view, &visual, 1).as_deref(),
+        Some("Thought for 7s"),
+        "the stored reply keeps the duration"
+    );
     assert_eq!(reasoning_label(&view, &visual, 0), None);
 }
 
@@ -11272,30 +11893,17 @@ async fn a_passkey_change_waits_for_a_count_that_is_still_reading_and_the_chat_s
         strip_count(strip).is_some_and(|count| count > 0)
     });
 
-    // A count reads the config file before it opens the database. As a FIFO, the file holds that
-    // read until the writing end, whose opening shows the read has started, is closed.
+    // A count reads the config file before it opens the database, so holding that read holds
+    // the count.
     let config_path = adamantine_config::config_path();
     adamantine_config::save(&Config::default()).expect("the config is written");
     let config = std::fs::read(&config_path).expect("the config reads");
-    std::fs::remove_file(&config_path).expect("the config is removed");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&config_path)
-        .output()
-        .expect("mkfifo runs");
-    assert!(made.status.success(), "{made:?}");
-    let fifo = config_path.clone();
-    let reader_arrived = std::thread::spawn(move || {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(fifo)
-            .expect("the FIFO opens")
-    });
+    let mut held_read = HeldFile::new(config_path.clone());
     type_message(&mut visual, "hello");
     wait_until(&mut visual, |visual| {
         visual.executor().advance_clock(COUNT_PAUSE);
-        reader_arrived.is_finished()
+        held_read.has_reader()
     });
-    let mut held_read = reader_arrived.join().expect("the count is reading");
     // Whatever reads the config from here on gets a file; the count keeps the FIFO.
     let replacement = data_dir.path().join("config.toml.next");
     std::fs::write(&replacement, &config).expect("the config is rewritten");
@@ -11321,8 +11929,7 @@ async fn a_passkey_change_waits_for_a_count_that_is_still_reading_and_the_chat_s
     });
     assert_eq!(changing.as_deref(), Some("The passkey is being changed."));
 
-    std::io::Write::write_all(&mut held_read, &config).expect("the count gets its config");
-    drop(held_read);
+    held_read.release();
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, _| view.passkey_dialog().is_none())
     });
@@ -11804,6 +12411,26 @@ async fn the_drawer_shortcut_does_nothing_while_settings_or_the_library_is_open(
 }
 
 #[gpui::test]
+async fn the_drawer_shortcut_does_nothing_when_the_focus_has_left_an_open_dialog(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    open_settings(&mut visual);
+    let composer = chat_value(&view, &visual, |chat, cx| chat.composer_focus(cx));
+    visual.update(|window, cx| window.focus(&composer, cx));
+    visual.run_until_parked();
+    assert!(dialog_open(&mut visual));
+    assert!(
+        composer_focused(&view, &mut visual),
+        "the focus is outside the dialog"
+    );
+
+    assert_drawer_stays_closed(&view, &mut visual);
+    assert_eq!(composer_text(&view, &visual), "");
+}
+
+#[gpui::test]
 async fn the_drawer_shortcut_does_nothing_while_a_confirmation_is_open(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
@@ -12213,6 +12840,46 @@ async fn a_closed_banner_stays_closed_until_the_chat_is_opened_again(cx: &mut Te
 }
 
 #[gpui::test]
+async fn a_closed_banner_returns_when_the_problem_changes_inside_the_chat(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, first, _second) = open_chat_with_unreadable_character(cx);
+    click(&mut visual, BANNER_DISMISS_SELECTOR);
+
+    // Choosing a persona reads the session again.
+    pick(
+        &mut visual,
+        PERSONA_CHIP_SELECTOR,
+        persona_option_selector(Some("charles")),
+    );
+    assert_eq!(open_id(&view, &visual), Some(first.clone()));
+    assert_eq!(
+        chosen_roles(&view, &visual).and_then(|chosen| chosen.persona),
+        Some("charles".to_owned())
+    );
+    assert_eq!(
+        rendered(&mut visual, DOCKED_BANNER_SELECTOR),
+        None,
+        "the problem is the one that was closed"
+    );
+
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute(
+            "UPDATE characters SET alternate_greetings = '[1]' WHERE slug = 'ada-lovelace'",
+            [],
+        )
+        .expect("the card is corrupted differently");
+    pick(
+        &mut visual,
+        PERSONA_CHIP_SELECTOR,
+        persona_option_selector(None),
+    );
+
+    assert_eq!(open_id(&view, &visual), Some(first));
+    assert!(rendered(&mut visual, DOCKED_BANNER_SELECTOR).is_some());
+}
+
+#[gpui::test]
 async fn the_open_drawer_takes_the_banners_place_on_the_card(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _first, _second) = open_chat_with_unreadable_character(cx);
@@ -12397,6 +13064,24 @@ async fn slash_preset_from_the_drawer_opens_the_sampling_chip_menu(cx: &mut Test
 }
 
 #[gpui::test]
+async fn slash_character_from_the_drawer_puts_the_focus_in_the_character_menu(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    run_from_drawer(&view, &mut visual, "character");
+
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+    type_into_focus(&mut visual, "bob");
+    activate_focused(&mut visual);
+    assert_eq!(stored_roles(&id).0.as_deref(), Some("bob-builder"));
+    assert!(chip_focused(&view, &mut visual, ChipKind::Character));
+    assert_eq!(composer_text(&view, &visual), "");
+}
+
+#[gpui::test]
 async fn slash_composer_from_the_drawer_focuses_the_composer(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
@@ -12405,6 +13090,8 @@ async fn slash_composer_from_the_drawer_focuses_the_composer(cx: &mut TestAppCon
     run_from_drawer(&view, &mut visual, "composer");
 
     assert!(composer_focused(&view, &mut visual));
+    // Only closing the drawer would keep the focus too, but would leave the typed command.
+    assert_eq!(composer_text(&view, &visual), "", "the command ran");
     assert_eq!(chat_note(&view, &visual), None);
 }
 
@@ -12736,12 +13423,18 @@ async fn a_focused_message_takes_the_branch_retry_copy_and_edit_keys(cx: &mut Te
         Some("second answer")
     );
     keys(&mut visual, "left");
-    type_text(&mut visual, "rec");
+    type_text(&mut visual, "recf");
     assert_eq!(
         chat_value(&view, &visual, |chat, cx| chat.editor_text(cx)).as_deref(),
-        Some("second answerecr"),
+        Some("second answerecfr"),
         "in the editor those keys move the caret and type"
     );
+    assert_eq!(
+        open_id(&view, &visual).as_ref(),
+        Some(&id),
+        "nothing forked"
+    );
+    assert_eq!(stored_sessions().len(), 1);
     assert_eq!(completion_prompts(&runtime, &server).len(), 2);
     assert_eq!(stored_messages(&id).len(), 3);
 }
@@ -13919,6 +14612,23 @@ async fn an_open_message_menu_gives_way_to_the_command_drawer_and_to_a_chip_menu
 }
 
 #[gpui::test]
+async fn an_open_chip_menu_gives_way_to_the_command_drawer(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+
+    open_drawer_with_keys(&view, &mut visual);
+
+    assert_eq!(open_menu(&view, &visual), None);
+    assert!(chevron_rendered(&mut visual, ChipKind::Character, false));
+    assert!(rendered(&mut visual, leak(character_option_selector(None))).is_none());
+    type_into_focus(&mut visual, "lib");
+    assert_eq!(drawer_commands(&view, &visual), ["/library"]);
+}
+
+#[gpui::test]
 async fn a_right_clicked_message_takes_over_from_the_command_drawer_and_a_chip_menu(
     cx: &mut TestAppContext,
 ) {
@@ -14309,20 +15019,27 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
     show_presets(&mut visual);
     click(&mut visual, PRESET_DUPLICATE_SELECTOR);
     assert_eq!(rail_labels(&view, &visual)[2], "Sampling presets, 2");
+
+    // The cursor is on the copy.
+    click(&mut visual, PRESET_DELETE_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    assert_eq!(rail_labels(&view, &visual)[2], "Sampling presets, 1");
 }
 
-/// The controls the Library leaves out because nothing is behind them: an empty kind offers no
-/// import of its own beside the toolbar's, and a card cannot be edited, duplicated or deleted.
-const ABSENT_IMPORTS: [&str; 1] = ["library-empty-import"];
-const ABSENT_CARD_ACTIONS: [&str; 3] = [
-    "library-card-edit",
-    "library-card-duplicate",
-    "library-card-delete",
-];
-
-fn assert_not_drawn(visual: &mut VisualTestContext, selectors: &[&'static str], kind: Kind) {
-    for selector in selectors {
-        assert_eq!(rendered(visual, selector), None, "{selector} for {kind:?}");
+/// How many different places Tab visits before it comes round again. A control that can be
+/// used, added anywhere, is one more of them; a switched-off one is not counted.
+fn tab_stop_count(visual: &mut VisualTestContext) -> usize {
+    let mut visited = Vec::new();
+    loop {
+        keys(visual, "tab");
+        let focused = visual
+            .update(|window, cx| window.focused(cx))
+            .expect("Tab focuses something");
+        if visited.contains(&focused) {
+            return visited.len();
+        }
+        visited.push(focused);
+        assert!(visited.len() < 40, "Tab never came round");
     }
 }
 
@@ -14354,7 +15071,6 @@ async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_
             !creates,
             "{kind:?}"
         );
-        assert_not_drawn(&mut visual, &ABSENT_IMPORTS, kind);
     }
 }
 
@@ -14366,13 +15082,13 @@ async fn an_empty_library_kind_without_new_shows_only_its_message(cx: &mut TestA
     click(&mut visual, leak(rail_selector(Kind::Persona)));
 
     assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_some());
-    assert_not_drawn(
-        &mut visual,
-        &[LIBRARY_NEW_SELECTOR, EMPTY_NEW_SELECTOR],
-        Kind::Persona,
-    );
-    assert_not_drawn(&mut visual, &ABSENT_IMPORTS, Kind::Persona);
+    for selector in [LIBRARY_NEW_SELECTOR, EMPTY_NEW_SELECTOR] {
+        assert_eq!(rendered(&mut visual, selector), None, "{selector}");
+    }
     assert_eq!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR), None);
+    // The filter, the toolbar's Import, the rail and Close: the empty space offers no import of
+    // its own.
+    assert_eq!(tab_stop_count(&mut visual), 4);
 }
 
 #[gpui::test]
@@ -14396,7 +15112,8 @@ async fn an_empty_library_kind_with_new_offers_it_in_place_of_the_list(cx: &mut 
     let empty = bounds_of(&mut visual, LIBRARY_EMPTY_SELECTOR);
     let create = bounds_of(&mut visual, EMPTY_NEW_SELECTOR);
     assert!(empty.contains(&create.center()));
-    assert_not_drawn(&mut visual, &ABSENT_IMPORTS, Kind::SamplingPreset);
+    // The filter, the toolbar's New, the empty space's New, the rail and Close.
+    assert_eq!(tab_stop_count(&mut visual), 5);
     click(&mut visual, EMPTY_NEW_SELECTOR);
     assert!(editor_breadcrumb(&view, &visual).is_some());
 }
@@ -14486,8 +15203,16 @@ async fn library_details_offer_actions_only_for_sampling_presets(cx: &mut TestAp
         let detail = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
         let change_picture = bounds_of(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
         assert!(detail.contains(&change_picture.center()), "{kind:?}");
-        assert_not_drawn(&mut visual, &ABSENT_CARD_ACTIONS, kind);
-        assert_not_drawn(&mut visual, &preset_actions, kind);
+        for selector in preset_actions {
+            assert_eq!(
+                rendered(&mut visual, selector),
+                None,
+                "{selector} for {kind:?}"
+            );
+        }
+        // The filter, Import, the rail, Close, the grid and Change picture: a card cannot be
+        // edited, duplicated or deleted from its details.
+        assert_eq!(tab_stop_count(&mut visual), 6, "{kind:?}");
     }
 
     show_presets(&mut visual);
@@ -14728,6 +15453,62 @@ async fn library_filter_shortcut_works_from_the_grid_and_a_widened_detail_view(
     keys(&mut visual, filter_shortcut());
     type_text(&mut visual, "x");
     assert!(card_labels(&view, &visual).is_empty());
+}
+
+#[gpui::test]
+async fn a_library_card_has_no_menu_and_ignores_the_keys_that_change_presets(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let cards = card_labels(&view, &visual);
+
+    right_click(&mut visual, character_card(ADA_SLUG));
+    assert_eq!(preset_menu(&view, &visual), None);
+    click(&mut visual, character_card(ADA_SLUG));
+    for key in ["shift-f10", "f2", "delete", DUPLICATE_ITEM_KEYS] {
+        press(&mut visual, key);
+        settle_stored_work(&mut visual);
+
+        assert_eq!(preset_menu(&view, &visual), None, "{key}");
+        assert_eq!(
+            rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR),
+            None,
+            "{key}"
+        );
+        assert_eq!(card_labels(&view, &visual), cards, "{key}");
+        assert_eq!(stored_preset_names(), ["Default"], "{key}");
+    }
+}
+
+#[gpui::test]
+async fn the_library_filter_keeps_its_room_in_the_smallest_window(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+
+    for (kind, beside) in [
+        (Kind::Character, LIBRARY_IMPORT_SELECTOR),
+        (Kind::Persona, LIBRARY_IMPORT_SELECTOR),
+        (Kind::SamplingPreset, LIBRARY_NEW_SELECTOR),
+    ] {
+        click(&mut visual, leak(rail_selector(kind)));
+        let modal = bounds_of(&mut visual, LIBRARY_SELECTOR);
+        let filter = bounds_of(&mut visual, LIBRARY_FILTER_SELECTOR);
+        let button = bounds_of(&mut visual, beside);
+        assert!(filter.size.width >= px(160.), "{kind:?}: {filter:?}");
+        assert_eq!(button.left() - filter.right(), px(8.), "{kind:?}");
+        assert!(modal.contains(&filter.origin), "{kind:?}");
+        assert!(modal.contains(&button.bottom_right()), "{kind:?}");
+    }
+
+    click(&mut visual, leak(rail_selector(Kind::Character)));
+    click(&mut visual, LIBRARY_FILTER_SELECTOR);
+    type_text(&mut visual, "bob");
+    assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 sessions"]);
 }
 
 /// Clicks Change picture and answers the native file dialog with `choice`.
@@ -15945,6 +16726,31 @@ async fn deleting_a_preset_in_use_names_the_sessions_that_move_to_default(cx: &m
 }
 
 #[gpui::test]
+async fn the_preset_details_icon_buttons_have_tooltips(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+
+    for (preset, button, tooltip) in [
+        (creative, PRESET_DUPLICATE_SELECTOR, "Duplicate"),
+        (creative, PRESET_DELETE_SELECTOR, "Delete"),
+        (
+            DEFAULT_SAMPLING_PRESET_ID,
+            PRESET_DELETE_SELECTOR,
+            "The Default preset cannot be deleted",
+        ),
+    ] {
+        click(&mut visual, preset_row(preset));
+        assert_eq!(rendered(&mut visual, tooltip), None, "{tooltip}");
+
+        hover(&mut visual, button);
+        visual.executor().advance_clock(Duration::from_secs(1));
+        visual.run_until_parked();
+
+        assert!(rendered(&mut visual, tooltip).is_some(), "{tooltip}");
+    }
+}
+
+#[gpui::test]
 async fn the_default_preset_cannot_be_deleted(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) = open_preset_library(cx, WIDE_WINDOW);
@@ -16154,6 +16960,57 @@ async fn a_narrow_library_shows_a_presets_details_before_its_editor(cx: &mut Tes
     click(&mut visual, PRESET_EDIT_SELECTOR);
 
     assert_eq!(editor_name(&view, &visual), "Creative");
+}
+
+#[gpui::test]
+async fn going_back_from_a_presets_details_returns_the_focus_to_the_preset_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, NARROW_WINDOW);
+
+    for way in ["enter", "click", "escape"] {
+        click(&mut visual, preset_row(creative));
+        assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_some());
+        match way {
+            "enter" => activate_focused(&mut visual),
+            "click" => click(&mut visual, LIBRARY_BACK_SELECTOR),
+            _ => press(&mut visual, "escape"),
+        }
+        assert_eq!(
+            rendered(&mut visual, LIBRARY_DETAIL_SELECTOR),
+            None,
+            "{way}"
+        );
+
+        press(&mut visual, "down");
+
+        assert_eq!(
+            selected_preset(&view, &visual),
+            Some(DEFAULT_SAMPLING_PRESET_ID),
+            "after {way} the arrows move through the presets"
+        );
+    }
+}
+
+#[gpui::test]
+async fn widening_a_presets_details_with_back_focused_returns_the_focus_to_the_preset_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (window, view, mut visual) = open_library(cx, startup, NARROW_WINDOW);
+    show_presets(&mut visual);
+    click(&mut visual, preset_row(creative));
+
+    visual.simulate_window_resize(window.into(), size(px(WIDE_WINDOW), px(720.)));
+    visual.run_until_parked();
+    press(&mut visual, "down");
+
+    assert_eq!(
+        selected_preset(&view, &visual),
+        Some(DEFAULT_SAMPLING_PRESET_ID)
+    );
 }
 
 /// Opens the Sampling preset chip's menu and clicks `selector` in it.
@@ -17147,6 +18004,11 @@ async fn finalize_for_one_character_holds_the_sampling_preset_alone(cx: &mut Tes
     let preset = bounds_of(&mut visual, WIZARD_PRESET_SELECTOR);
     assert_eq!(preset.size, size(px(240.), px(32.)));
     assert_eq!(preset.left() - dialog.left(), px(20.));
+    // The select's own box, which is the only thing painted over exactly its wrapper's area.
+    assert!(
+        fill_of(&mut visual, preset).is_some(),
+        "the select fills its wrapper"
+    );
     assert_eq!(rendered(&mut visual, WIZARD_DETAIL_SELECTOR), None);
     assert_eq!(rendered(&mut visual, WIZARD_FILTER_SELECTOR), None);
     let footer = bounds_of(&mut visual, WIZARD_FOOTER_SELECTOR);
@@ -17254,6 +18116,85 @@ async fn advancing_needs_a_character_and_back_keeps_the_choices(cx: &mut TestApp
     assert!(!dialog_open(&mut visual));
     assert!(!wizard_is_open(&view, &visual));
     assert_eq!(stored_sessions().len(), 1);
+}
+
+#[gpui::test]
+async fn the_wizard_goes_back_by_keyboard(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, Some(CHARLES_SLUG));
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card_selector(BOB_SLUG)));
+    keys(&mut visual, primary_enter());
+    keys(&mut visual, primary_enter());
+    assert_eq!(announced(&view, &visual), "Step 3 of 3");
+
+    // From the preset select, the next stop is Back.
+    keys(&mut visual, "tab");
+    activate_focused(&mut visual);
+
+    assert_eq!(announced(&view, &visual), "Step 2 of 3");
+    // From the persona filter: the grid, then Back.
+    keys(&mut visual, "tab tab");
+    activate_focused(&mut visual);
+
+    assert_eq!(announced(&view, &visual), "Step 1 of 3");
+    assert_eq!(chosen_character(&view, &visual).as_deref(), Some(BOB_SLUG));
+    type_text(&mut visual, "ada");
+    assert_eq!(
+        wizard_cards(&view, &visual),
+        ["Ada Lovelace, In 0 sessions"],
+        "the step starts on its filter again"
+    );
+}
+
+#[gpui::test]
+async fn the_next_step_key_in_the_open_preset_list_picks_the_preset_and_creates_nothing(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, warm) = open_wizard_app(cx, Some(CHARLES_SLUG));
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card_selector(ADA_SLUG)));
+    keys(&mut visual, primary_enter());
+    keys(&mut visual, primary_enter());
+    keys(&mut visual, "enter down");
+    let option = leak(new_chat_preset_selector(warm));
+    assert!(rendered(&mut visual, option).is_some(), "the list is open");
+    assert_eq!(chosen_preset(&view, &visual), DEFAULT_SAMPLING_PRESET_ID);
+
+    keys(&mut visual, primary_enter());
+
+    assert_eq!(rendered(&mut visual, option), None);
+    assert_eq!(chosen_preset(&view, &visual), warm);
+    assert!(wizard_is_open(&view, &visual));
+    assert_eq!(stored_sessions().len(), 1);
+
+    keys(&mut visual, primary_enter());
+
+    assert!(!wizard_is_open(&view, &visual));
+    assert_eq!(stored_sessions().len(), 2);
+}
+
+#[gpui::test]
+async fn settings_opened_over_the_wizard_forgets_the_wizard(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) =
+        open_visual_app_with_config(cx, remembering_config(), encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    submit(&mut visual, "/new");
+    assert!(wizard_is_open(&view, &visual));
+
+    // The toast about the remembered device stays clickable above the wizard.
+    click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+
+    assert_eq!(rendered(&mut visual, NEW_CHAT_WIZARD_SELECTOR), None);
+    assert!(!wizard_is_open(&view, &visual));
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
+    keys(&mut visual, "escape");
+    assert!(!dialog_open(&mut visual));
+    submit(&mut visual, "/new");
+    assert_eq!(announced(&view, &visual), "Step 1 of 3");
 }
 
 #[gpui::test]
@@ -17500,6 +18441,7 @@ async fn plaintext_startup_shows_busy_until_the_database_opens(cx: &mut TestAppC
                 environment: Environment::default(),
                 askpass: None,
                 credential_store: None,
+                clock: system_clock(),
             },
         )
         .expect("main window opens");
@@ -17550,6 +18492,12 @@ fn writing_status(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<
     chat_value(view, visual, |chat, cx| chat.writing_status(cx))
 }
 
+fn drawn_writing_status(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    chat_value(view, visual, |chat, _| {
+        chat.drawn_writing_status().map(str::to_owned)
+    })
+}
+
 fn action_focused(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
     let chat = view.read_with(visual, |view, _| view.chat().clone());
     visual.update(|window, cx| chat.read(cx).action_focused(window))
@@ -17584,6 +18532,22 @@ async fn send_is_disabled_while_the_draft_is_empty_or_only_whitespace(cx: &mut T
     tab_past_the_chips(&view, &mut visual);
     assert!(!action_focused(&view, &mut visual), "a blank draft");
     click(&mut visual, SEND_SELECTOR);
+    assert_eq!(stored_messages(&id), Vec::new());
+    focus_composer(&mut visual);
+    for key in ["enter", primary_enter()] {
+        press(&mut visual, key);
+        assert!(
+            !chat_value(&view, &visual, |chat, _| chat.is_generating()),
+            "{key} sends no blank draft"
+        );
+        // A request the app refused would have ended by now and said why.
+        assert_eq!(
+            chat_value(&view, &visual, |chat, _| chat.error().map(str::to_owned)),
+            None,
+            "{key}"
+        );
+        assert_eq!(composer_text(&view, &visual).trim(), "", "{key}");
+    }
     assert_eq!(stored_messages(&id), Vec::new());
 
     focus_composer(&mut visual);
@@ -17708,14 +18672,38 @@ async fn the_status_line_counts_the_seconds_a_reply_has_been_writing_and_escape_
     visual.executor().advance_clock(Duration::from_secs(12));
     visual.run_until_parked();
     assert_eq!(
-        writing_status(&view, &visual).as_deref(),
+        drawn_writing_status(&view, &visual).as_deref(),
         Some("Ada Lovelace is writing\u{2026} 12s")
+    );
+    // The reply is silent, so only the timer asks for the redraw each second.
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    let redraws = Rc::new(Cell::new(0));
+    let counted = redraws.clone();
+    let _redraws_counted =
+        visual.update(|_, cx| cx.observe(&chat, move |_, _| counted.set(counted.get() + 1)));
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert_eq!(redraws.get(), 1);
+    assert_eq!(
+        drawn_writing_status(&view, &visual).as_deref(),
+        Some("Ada Lovelace is writing\u{2026} 13s")
     );
 
     visual.simulate_keystrokes("escape");
     wait_for_idle_chat(&view, &mut visual);
-    assert_eq!(writing_status(&view, &visual), None);
+    assert_eq!(drawn_writing_status(&view, &visual), None);
     assert_eq!(rendered(&mut visual, WRITING_STATUS_SELECTOR), None);
+
+    // Work the end of the reply started redraws a few more times. A timer that outlived the
+    // reply would never leave three quiet seconds, and the wait would time out.
+    wait_until(&mut visual, |visual| {
+        redraws.set(0);
+        for _ in 0..3 {
+            visual.executor().advance_clock(Duration::from_secs(1));
+            visual.run_until_parked();
+        }
+        redraws.get() == 0
+    });
 }
 
 #[gpui::test]
@@ -17831,6 +18819,18 @@ async fn every_chip_menu_opens_inside_the_window_above_its_chip(cx: &mut TestApp
                 menu.top() >= px(0.) && menu.bottom() <= trigger.top(),
                 "{chip} in {window:?} covers its chip: {menu:?} {trigger:?}"
             );
+            // A shortened menu shortens its rows, not just its own box: what follows them,
+            // the sampling menu's New preset row, stays inside it.
+            let mut inside = vec![heading_bounds];
+            if chip == SAMPLING_CHIP_SELECTOR {
+                inside.push(bounds_of(&mut visual, SAMPLING_NEW_SELECTOR));
+            }
+            for part in inside {
+                assert!(
+                    part.top() >= menu.top() && part.bottom() <= menu.bottom(),
+                    "{chip} in {window:?}: {part:?} leaves {menu:?}"
+                );
+            }
             if window.width == px(1200.) {
                 // The heading ends one border and one padding inside the menu.
                 // Layout snaps the popover to whole pixels and not the chip under it.
@@ -18167,6 +19167,71 @@ async fn a_drop_on_a_changed_draft_asks_first_and_cancel_drops_the_import(cx: &m
     assert!(
         library(&view, &visual)
             .read_with(&visual, |library, _| library.sampling_editor().is_none())
+    );
+}
+
+#[gpui::test]
+async fn files_dropped_over_a_question_are_ignored(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    show_presets(&mut visual);
+    click(&mut visual, preset_row(creative));
+    press(&mut visual, "delete");
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+    let position = in_the_library(&mut visual);
+
+    drag_files_over(&mut visual, position, &paths);
+    assert_eq!(rendered(&mut visual, IMPORT_DROP_OVERLAY_SELECTOR), None);
+    visual.simulate_event(FileDropEvent::Submit { position });
+    settle_stored_work(&mut visual);
+
+    assert!(import_view(&view, &visual).is_none());
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn a_toasts_details_ask_about_a_changed_draft_before_they_show_the_import(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    let holder = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens");
+    holder
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the write lock is taken");
+    click(&mut visual, IMPORT_COMMIT_SELECTOR);
+    keys(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+    holder
+        .execute_batch("ROLLBACK")
+        .expect("the lock is released");
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+    submit(&mut visual, "/library");
+    wait_until(&mut visual, |visual| {
+        library(&view, visual).read_with(visual, |library, _| library.is_loaded())
+    });
+    show_presets(&mut visual);
+    press(&mut visual, NEW_ITEM_KEYS);
+    type_into_focus(&mut visual, "Terse");
+
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+
+    assert!(guard_open(&mut visual));
+    assert!(import_view(&view, &visual).is_none());
+    click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 1 of 1")
     );
 }
 
@@ -19089,6 +20154,32 @@ fn tab_to_backup_points(view: &Entity<AppView>, visual: &mut VisualTestContext) 
 }
 
 #[gpui::test]
+async fn up_and_down_pick_a_backup_point_whose_menu_outlasts_a_new_read_of_the_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(3);
+    let points = indexed_points_newest_first();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 3);
+    tab_to_backup_points(&view, &mut visual);
+
+    keys(&mut visual, "down down down up");
+    keys(&mut visual, "shift-f10");
+    // A backup ends, and the list is read again with the new point on top.
+    start_back_up_now(&view, &mut visual);
+    show_listed_points(&view, &mut visual, 4);
+    choose_from_menu(&mut visual, 1);
+
+    assert_eq!(
+        restore_form(&view, &visual).read_with(&visual, |form, _| form.point_id().to_owned()),
+        points[1]
+    );
+}
+
+#[gpui::test]
 async fn a_restore_by_keyboard_brings_the_point_back_and_keeps_the_open_session_and_the_draft(
     cx: &mut TestAppContext,
 ) {
@@ -19211,10 +20302,9 @@ async fn the_window_takes_no_input_while_a_restore_runs_and_a_close_waits_for_it
     );
     let collapsed = view.read_with(&visual, |view, _| view.sidebar_collapsed());
     for selector in [SEARCH_SELECTOR, leak(row_selector(&ids[0]))] {
-        if let Some(control) = rendered(&mut visual, selector) {
-            visual.simulate_click(control.center(), Modifiers::none());
-            visual.run_until_parked();
-        }
+        let control = bounds_of(&mut visual, selector);
+        visual.simulate_click(control.center(), Modifiers::none());
+        visual.run_until_parked();
         type_text(&mut visual, "typed during");
     }
     keys(&mut visual, TOGGLE_SIDEBAR_KEYS);
@@ -19255,6 +20345,15 @@ async fn the_window_takes_no_input_while_a_restore_runs_and_a_close_waits_for_it
 fn open_with_an_archived_session_chain(
     cx: &mut TestAppContext,
 ) -> (Entity<AppView>, VisualTestContext, String) {
+    let (startup, archived) = archived_session_chain();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    (view, visual, archived)
+}
+
+/// The directory [`open_with_an_archived_session_chain`] opens, still locked, and the archived
+/// base's id.
+fn archived_session_chain() -> (Startup, String) {
     let dir = adamantine_config::data_dir();
     let (database, keys) =
         set_up_passkey(&dir, passkey(PASSKEY)).expect("encrypted database is created");
@@ -19293,9 +20392,7 @@ fn open_with_an_archived_session_chain(
     adamantine_backup::index::save_index(&backups.join("index.json"), &index).expect("index saved");
 
     let startup = launch::acquire(&Target::explicit(&dir));
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-    (view, visual, earlier_index.entries[0].id.clone())
+    (startup, earlier_index.entries[0].id.clone())
 }
 
 fn open_session_names(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
@@ -19607,6 +20704,258 @@ async fn every_close_during_a_restore_waits_for_it_then_the_closing_backup_close
         3,
         "the closing backup is taken after the restore"
     );
+}
+
+#[gpui::test]
+async fn a_restore_over_data_that_cannot_be_counted_asks_and_then_goes_through(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let startup = plaintext_startup();
+    let current = schema_version();
+    rewind_to_before_the_preset_import();
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    drop(
+        Database::open(&adamantine_config::data_dir().join("data.db"), None)
+            .expect("the database is upgraded again"),
+    );
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    // A table the schema version promises is gone, so its rows cannot be counted.
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("database opens")
+        .execute_batch("DROP TABLE reasoning_presets")
+        .expect("the table is dropped");
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 1);
+
+    click(&mut visual, leak(restore_selector(&point)));
+    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+
+    let (title, body) = last_question(&shown);
+    assert_eq!(title, DISCARD_QUESTION);
+    assert!(body.contains("could not be read to count them"), "{body}");
+    assert_eq!(safety_copies(), 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    assert_eq!(safety_copies(), 1);
+    assert_eq!(schema_version(), current);
+    assert!(view.read_with(&visual, |view, _| view.database().is_some()));
+    assert_toast_text(&shown, RESTORED_TOAST);
+}
+
+#[gpui::test]
+async fn a_restore_confirmed_after_another_operation_began_is_refused_both_times(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    rewind_to_before_the_preset_import();
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    drop(
+        Database::open(&adamantine_config::data_dir().join("data.db"), None)
+            .expect("the database is upgraded again"),
+    );
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("database opens")
+        .execute(
+            "INSERT INTO context_presets (id, name, story_string, example_separator, chat_start)
+             VALUES (?1, 'Mine', 'story', '***', 'start')",
+            [Uuid::new_v4().to_string()],
+        )
+        .expect("a context preset of the user's is stored");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 1);
+    let begin_rebuild = |visual: &VisualTestContext| {
+        view.read_with(visual, |view, _| {
+            view.data_operations().begin(DataOperation::RebuildIndex)
+        })
+        .expect("nothing else runs")
+    };
+    let refused = "Wait for the index rebuild to finish before starting another data operation.";
+
+    click(&mut visual, leak(restore_selector(&point)));
+    let rebuilding = begin_rebuild(&visual);
+    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    assert_eq!(
+        restore_form(&view, &visual).read_with(&visual, |form, _| form.error().map(str::to_owned)),
+        Some(refused.to_owned())
+    );
+    drop(rebuilding);
+
+    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+    let rebuilding = begin_rebuild(&visual);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    assert_eq!(settings_error(&view, &visual).as_deref(), Some(refused));
+
+    assert_eq!(safety_copies(), 0);
+    assert_eq!(context_presets_named("Mine"), 1);
+    drop(rebuilding);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_close_held_by_a_restore_after_a_failed_closing_backup_closes_without_another(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(2);
+    let diff = indexed_points_newest_first().remove(0);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let config = adamantine_config::config_path();
+    let readable = std::fs::read(&config).ok();
+    std::fs::write(&config, "[backup\n").expect("config is damaged");
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_until(&mut visual, |visual| {
+        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
+    });
+    match readable {
+        Some(readable) => std::fs::write(&config, readable).expect("config is restored"),
+        None => std::fs::remove_file(&config).expect("config is removed"),
+    }
+    keys(&mut visual, "escape");
+    let mut held = HeldFile::new(point_file(1));
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 2);
+    click(&mut visual, leak(restore_selector(&diff)));
+    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        input_blocked(&view, visual) && held.has_reader()
+    });
+
+    assert!(!visual.simulate_close(), "the window waits for the restore");
+    held.release();
+
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(safety_copies(), 1, "the restore ran");
+    assert_eq!(
+        indexed_points_newest_first().len(),
+        2,
+        "no second closing backup is tried"
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_close_waiting_on_a_restore_that_loses_the_database_closes_without_a_backup(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(2);
+    let diff = indexed_points_newest_first().remove(0);
+    let mut held = HeldFile::new(point_file(1));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 2);
+    click(&mut visual, leak(restore_selector(&diff)));
+    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        input_blocked(&view, visual) && held.has_reader()
+    });
+    // The restore cannot keep its safety copy, so it stops, and the database it leaves in
+    // place no longer opens.
+    let dir = adamantine_config::data_dir();
+    std::fs::write(dir.join("pre_restore"), b"not a folder").expect("the folder is blocked");
+    for sidecar in ["data.db-wal", "data.db-shm"] {
+        std::fs::remove_file(dir.join(sidecar)).ok();
+    }
+    std::fs::write(dir.join("data.db"), b"not a database").expect("the database is damaged");
+
+    assert!(!visual.simulate_close(), "the window waits for the restore");
+    held.release();
+
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(
+        indexed_points_newest_first().len(),
+        2,
+        "nothing is backed up"
+    );
+}
+
+#[gpui::test]
+async fn the_database_and_the_passkey_are_left_alone_while_a_reply_streams(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_chatting(cx, &stream.api_url, encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    new_blank_chat(&mut visual);
+    type_message(&mut visual, "Tell me a story");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Once");
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    click(&mut visual, REPLACE_DATABASE_SELECTOR);
+    assert!(!visual.did_prompt_for_paths(), "no file is asked for");
+    assert_eq!(
+        settings_error(&view, &visual).as_deref(),
+        Some("Wait for the reply to finish before replacing the database.")
+    );
+
+    click_in_settings(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
+    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert_eq!(
+        settings_error(&view, &visual).as_deref(),
+        Some("Wait for the reply to finish before changing the passkey.")
+    );
+
+    assert!(is_generating(&view, &visual));
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn an_archived_chains_passkey_never_reaches_the_credential_store(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let (startup, archived) = archived_session_chain();
+    let (_window, view, mut visual) = open_with_store(cx, startup, &store, None);
+    unlock_remembering(&view, &mut visual);
+    let remembered = store
+        .get(&remembered_account())
+        .expect("the store answers")
+        .expect("the current keys are remembered");
+    let unchanged = |step: &str| {
+        let now = store.get(&remembered_account()).expect("the store answers");
+        assert!(
+            now.as_deref() == Some(&*remembered),
+            "{step} leaves the entry alone"
+        );
+    };
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 2);
+
+    click(&mut visual, leak(check_with_passkey_selector(&archived)));
+    type_into_focus(&mut visual, ARCHIVED_PASSKEY);
+    click(&mut visual, CHAIN_PASSKEY_CHECK_SELECTOR);
+    wait_for_verify_result(&view, &mut visual);
+    unchanged("checking the chain");
+
+    keys(&mut visual, "escape");
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 2);
+    click_in_settings(&mut visual, leak(restore_selector(&archived)));
+    click(&mut visual, RESTORE_PASSKEY_SELECTOR);
+    type_into_focus(&mut visual, ARCHIVED_PASSKEY);
+    submit_restore_form(&view, &mut visual);
+    wait_for_restore(&view, &mut visual);
+    assert_eq!(open_session_names(&view, &visual), ["From the old passkey"]);
+    unchanged("restoring the chain");
 }
 
 // Replace database from file… in Settings › Data & security.

@@ -156,21 +156,25 @@ impl AppView {
         }
     }
 
+    /// Writes `change` and takes up the settings that result. Returns whether it was written; a
+    /// refusal is shown in Settings.
     fn apply_setting(
         &mut self,
         change: SettingChange,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let outcome = settings::write_settings(&self.process.environment, &self.flags, &[change]);
         if let Some(modal) = &self.settings_modal {
             modal.update(cx, |modal, cx| modal.clear_error(cx));
         }
         self.refresh_effective_settings(window, cx);
-        if let Err(error) = outcome {
-            tracing::warn!(error = %error_chain(&error), "app_view.settings_write");
-            self.show_settings_error(error_chain(&error), cx);
-        }
+        let Err(error) = outcome else {
+            return true;
+        };
+        tracing::warn!(error = %error_chain(&error), "app_view.settings_write");
+        self.show_settings_error(error_chain(&error), cx);
+        false
     }
 
     /// Opens Settings at `section` over the main screen, replacing any other dialog. While it
@@ -297,10 +301,21 @@ impl AppView {
         }
     }
 
-    /// Probes the backend with the saved settings on the tokio runtime and shows the report in
-    /// Settings.
+    /// Saves what the connection fields hold, probes the backend with the saved settings on the
+    /// tokio runtime and shows the report in Settings. A field that cannot be saved is reported
+    /// instead, and nothing is probed.
     fn test_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(client), Some(modal)) = (self.client.clone(), self.settings_modal.clone()) else {
+        let Some(modal) = self.settings_modal.clone() else {
+            return;
+        };
+        // A press on a button does not move the focus, so the field being typed in has not
+        // committed its text by being left.
+        for change in modal.read(cx).uncommitted_fields(cx) {
+            if !self.apply_setting(change, window, cx) {
+                return;
+            }
+        }
+        let Some(client) = self.client.clone() else {
             return;
         };
         modal.update(cx, |modal, cx| modal.begin_connection_test(cx));

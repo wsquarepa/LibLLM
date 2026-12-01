@@ -656,6 +656,8 @@ mod tests {
             RestoreError::StageBackup(io_error()),
             RestoreError::BackupVersion(unreadable()),
             RestoreError::FindLiveDatabase(io_error()),
+            RestoreError::StageFreshDatabase(io_error()),
+            RestoreError::FreshDatabase(unreadable()),
         ] {
             let expected = failure.to_string();
 

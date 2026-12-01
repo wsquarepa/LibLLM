@@ -168,6 +168,7 @@ impl NewChatWizard {
         let select = Select::new(&self.finalize.select)
             .accessibility_label(PRESET_LABEL)
             .text_base()
+            .h(CONTROL_SIZE)
             // Room for the icon, which the select has no slot for.
             .pl(SELECT_ICON_LEFT + CONTROL_ICON_SIZE + SELECT_ICON_GAP - SELECT_BORDER);
         let icon = div()

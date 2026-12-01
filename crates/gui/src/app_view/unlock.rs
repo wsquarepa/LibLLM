@@ -356,6 +356,7 @@ impl AppView {
             let (outcome, remembered_problem) = outcome.await;
             this.update_in(cx, |view, window, cx| {
                 if view.unlock_attempt != attempt {
+                    view.dropped_unlock_results += 1;
                     // An attempt the user gave up on may still have been the one to run the
                     // import, and no later open reports its files again.
                     if let Ok(unlocked) = outcome {
@@ -499,6 +500,11 @@ impl AppView {
                 screen.fail(error_chain(&error), window, cx);
             }),
         }
+    }
+
+    /// How many unlock results arrived after the user gave up on their attempt and were ignored.
+    pub fn dropped_unlock_results(&self) -> u64 {
+        self.dropped_unlock_results
     }
 
     /// Whether a passkey is being derived or a database created.

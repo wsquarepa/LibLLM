@@ -42,6 +42,15 @@ const BODY_EXCERPT_CHARS: usize = 500;
 /// A server context size below this is taken for a misreport and ignored, as 3.x did.
 const MIN_SERVER_CONTEXT_SIZE: usize = 1024;
 
+/// Where a generation reads the time at which each fragment of a reply arrives, which is what
+/// the model's thinking is measured by.
+pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+/// The clock of the running process.
+pub fn system_clock() -> Clock {
+    Arc::new(Instant::now)
+}
+
 /// Everything a generation needs that outlives one message: where the data is and how to talk to
 /// the model. Cloning is cheap enough to do per message.
 #[derive(Clone)]
@@ -61,6 +70,7 @@ pub struct ChatContext {
     /// The most tokens a prompt may take. The oldest messages are left out until it fits.
     pub context_limit: usize,
     pub token_counter: TokenCounter,
+    pub clock: Clock,
 }
 
 /// What the startup probes have learned about the server so far.
@@ -88,6 +98,7 @@ pub struct ChatConnection {
     pub database_path: PathBuf,
     pub database_key: Option<DerivedKey>,
     pub server: ServerReports,
+    pub clock: Clock,
 }
 
 impl ChatConnection {
@@ -119,6 +130,7 @@ impl ChatConnection {
                 .token_counter
                 .clone()
                 .unwrap_or_else(estimating_token_counter),
+            clock: self.clock.clone(),
         }
     }
 }
@@ -523,6 +535,7 @@ pub(crate) fn start_generation(
         instruct_preset: ctx.instruct_preset.clone(),
         sampling,
         reply: ReplyStream::new(reasoning),
+        clock: ctx.clock.clone(),
         events: events_tx,
         stop,
     };
@@ -635,6 +648,7 @@ struct GenerationTask {
     instruct_preset: InstructPreset,
     sampling: SamplingParams,
     reply: ReplyStream,
+    clock: Clock,
     events: mpsc::Sender<ChatEvent>,
     stop: StopHandle,
 }
@@ -706,7 +720,7 @@ impl GenerationTask {
                     self.emit_fragments(&text).await;
                 }
                 Outcome::Stopped => {
-                    self.reply.push(&text, Instant::now());
+                    self.reply.push(&text, (self.clock)());
                 }
                 Outcome::Failed(_) => {}
             }
@@ -716,7 +730,7 @@ impl GenerationTask {
 
     /// Returns whether the receiver is still there.
     async fn emit_fragments(&mut self, text: &str) -> bool {
-        for event in self.reply.push(text, Instant::now()) {
+        for event in self.reply.push(text, (self.clock)()) {
             if self.events.send(event).await.is_err() {
                 return false;
             }
@@ -935,6 +949,7 @@ pub(crate) mod tests {
             regex: Vec::new(),
             context_limit: 8192,
             token_counter: estimating_token_counter(),
+            clock: system_clock(),
         }
     }
 

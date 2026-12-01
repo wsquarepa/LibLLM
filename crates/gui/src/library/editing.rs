@@ -226,7 +226,8 @@ impl Library {
     }
 
     /// Asks for the draft to be stored, and goes to `then` once it is. A draft that cannot be
-    /// saved stays open and says why.
+    /// saved stays open and says why, and the import it held back is dropped, as Cancel drops
+    /// it.
     fn save_draft(&mut self, then: Leave, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.as_mut() else {
             return;
@@ -239,6 +240,7 @@ impl Library {
             Err(error) => {
                 let message = error_chain(&error);
                 editor.form.update(cx, |form, cx| form.fail(message, cx));
+                self.forget_held_import();
             }
         }
     }
@@ -261,6 +263,7 @@ impl Library {
             editor.after_save = None;
             editor.form.update(cx, |form, cx| form.fail(message, cx));
         }
+        self.forget_held_import();
     }
 
     /// Drops the editor and its draft.

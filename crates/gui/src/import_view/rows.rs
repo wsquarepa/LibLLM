@@ -26,7 +26,6 @@ fn state_text(state: &RowState) -> Option<String> {
         RowState::Skipped => Some("Skipped".to_owned()),
         RowState::Importing => Some("Importing…".to_owned()),
         RowState::Imported => Some("Imported".to_owned()),
-        RowState::NotImported => Some("Not imported".to_owned()),
     }
 }
 
@@ -76,15 +75,17 @@ impl ImportView {
         row: &ImportRow,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let select = match &self.files[index].content {
-            Content::Read(items) => items.get(item).map(|item| &item.choice_select),
+        let item_at = match &self.files[index].content {
+            Content::Read(items) => items.get(item),
             Content::Reading | Content::Unreadable(_) => None,
         };
-        match (row.collision, select, self.phase == super::Phase::Choosing) {
-            (Some(_), Some(select), true) => select_box(
+        match (row.collision, item_at, self.phase == super::Phase::Choosing) {
+            // The label names the item's own name, the one that is taken, not the name a
+            // Rename would store it under.
+            (Some(_), Some(item_at), true) => select_box(
                 collision_select_selector(index, item),
-                Select::new(select)
-                    .accessibility_label(format!("{} is taken", row.name))
+                Select::new(&item_at.choice_select)
+                    .accessibility_label(format!("{} is taken", item_at.name))
                     .h(CONTROL_SIZE)
                     .py_0()
                     .text_base(),

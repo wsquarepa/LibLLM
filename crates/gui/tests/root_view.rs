@@ -17436,7 +17436,14 @@ async fn a_drop_on_a_changed_draft_asks_first_and_cancel_drops_the_import(cx: &m
     type_into_focus(&mut visual, "Terse");
     let position = in_the_library(&mut visual);
 
-    drop_files(&mut visual, position, &paths);
+    drag_files_over(&mut visual, position, &paths);
+    assert_eq!(
+        rendered(&mut visual, IMPORT_DROP_OVERLAY_SELECTOR),
+        None,
+        "a changed draft is asked about before anything is imported"
+    );
+    visual.simulate_event(FileDropEvent::Submit { position });
+    settle_stored_work(&mut visual);
     assert!(guard_open(&mut visual));
     assert!(import_view(&view, &visual).is_none());
     drag_files_over(&mut visual, position, &paths);
@@ -17783,6 +17790,60 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
     assert!(rendered(&mut visual, IMPORT_VIEW_SELECTOR).is_some());
 }
 
+#[gpui::test]
+async fn a_toasts_details_leave_an_import_that_is_still_committing_in_place(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    let holder = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens");
+    holder
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the write lock is taken");
+    click(&mut visual, IMPORT_COMMIT_SELECTOR);
+    keys(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+    holder
+        .execute_batch("ROLLBACK")
+        .expect("the lock is released");
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+    let (_others, others) =
+        files_to_import(&[("dana.json", r#"{"name": "Dana", "description": "d"}"#)]);
+    drop_files(&mut visual, position, &others);
+    import_rows(&view, &mut visual);
+    let committing = import_view(&view, &visual).expect("the second Import view is open");
+    holder
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the write lock is taken again");
+    click(&mut visual, IMPORT_COMMIT_SELECTOR);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        Some(DataOperation::ImportCommit)
+    );
+
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+
+    assert_eq!(import_view(&view, &visual), Some(committing.clone()));
+    holder
+        .execute_batch("ROLLBACK")
+        .expect("the lock is released");
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.data_operations().running().is_none())
+    });
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 1 of 1")
+    );
+}
+
 #[cfg(unix)]
 #[gpui::test]
 async fn a_replace_aborted_after_the_library_closed_is_a_toast_that_says_why(
@@ -18056,7 +18117,9 @@ async fn a_confirmed_replace_backs_up_then_overwrites_the_stored_item_in_place(
 }
 
 #[gpui::test]
-async fn a_failed_backup_before_a_replace_stores_nothing_and_says_why(cx: &mut TestAppContext) {
+async fn a_failed_backup_before_a_replace_stores_nothing_says_why_and_can_be_retried(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
@@ -18082,7 +18145,7 @@ async fn a_failed_backup_before_a_replace_stores_nothing_and_says_why(cx: &mut T
         .into_iter()
         .map(|row| row.state)
         .collect();
-    assert_eq!(states, [RowState::NotImported, RowState::NotImported]);
+    assert_eq!(states, [RowState::Ready, RowState::Ready]);
     assert_eq!(stored_character_names(), ["Ada Lovelace", "Bob Builder"]);
     assert_eq!(
         stored_database()
@@ -18090,6 +18153,27 @@ async fn a_failed_backup_before_a_replace_stores_nothing_and_says_why(cx: &mut T
             .expect("Ada is stored")
             .description,
         "The model-facing definition."
+    );
+
+    std::fs::remove_file(adamantine_config::data_dir().join("backups"))
+        .expect("the file is removed");
+    commit_import(&view, &mut visual);
+
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 2 of 2"),
+        "the same rows are tried again"
+    );
+    assert_eq!(
+        stored_character_names(),
+        ["Ada Lovelace", "Bob Builder", "Grace Hopper"]
+    );
+    assert_eq!(
+        stored_database()
+            .load_character(ADA_SLUG)
+            .expect("Ada is stored")
+            .description,
+        "Another Ada."
     );
 }
 

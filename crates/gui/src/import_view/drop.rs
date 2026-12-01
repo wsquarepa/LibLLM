@@ -14,7 +14,9 @@ use crate::theme::type_scale::HEADING_SIZE;
 pub const IMPORT_DROP_OVERLAY_SELECTOR: &str = "import-drop-overlay";
 
 /// A layer over its positioned parent, under the parent's other children, that calls `dropped`
-/// when a drag ends over it with nothing blocking the pointer in front.
+/// when a drag ends over it with nothing in front of it, within its own dialog, blocking the
+/// pointer. GPUI's hit test does not see a dialog stacked over the dialog the layer is in, so a
+/// caller inside a dialog decides itself whether such a drop counts.
 ///
 /// GPUI's own `on_drop` fires only on a hovered element, and a file drop leaves the input
 /// modality as it was, so after a key press no element counts as hovered and the drop would be

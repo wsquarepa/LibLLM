@@ -115,15 +115,25 @@ impl AppView {
             prompt: Some("Import".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let paths = match chosen.await {
-                Ok(Ok(Some(paths))) => paths,
+            let answer = match chosen.await {
+                Ok(Ok(Some(paths))) => Ok(paths),
                 Ok(Ok(None)) => return,
-                Ok(Err(error)) => {
-                    tracing::error!(error = format_args!("{error:#}"), "app_view.import_dialog");
-                    return;
-                }
+                Ok(Err(error)) => Err(error),
+                Err(error) => Err(anyhow::Error::new(error)),
+            };
+            let paths = match answer {
+                Ok(paths) => paths,
                 Err(error) => {
-                    tracing::error!(error = %error_chain(&error), "app_view.import_dialog");
+                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.import_dialog");
+                    this.update_in(cx, |_, window, cx| {
+                        feedback::failure(
+                            "Could not open the file dialog",
+                            format!("{error:#}"),
+                            window,
+                            cx,
+                        );
+                    })
+                    .ok();
                     return;
                 }
             };
@@ -140,7 +150,7 @@ impl AppView {
     }
 
     /// Opens the Library at a new Import view of `paths`, read as `forced` when it is set.
-    /// Nothing happens while a data operation runs.
+    /// Nothing happens while a data operation runs or the Library shows a commit still running.
     pub(super) fn import_files(
         &mut self,
         paths: Vec<PathBuf>,
@@ -162,6 +172,10 @@ impl AppView {
         let Some(library) = self.library.clone() else {
             return;
         };
+        if library.read(cx).import_committing(cx) {
+            tracing::info!(result = "ignored", "app_view.import");
+            return;
+        }
         tracing::info!(
             files = paths.len(),
             forced = forced.is_some(),

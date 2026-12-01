@@ -6,7 +6,7 @@ pub const BUILTIN_ASSISTANT: &str = "assistant";
 pub const BUILTIN_ROLEPLAY: &str = "roleplay";
 
 /// A named system prompt with its content text, used for both builtins and user-created prompts.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SystemPromptFile {
     pub name: String,
     pub content: String,

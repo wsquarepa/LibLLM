@@ -16467,7 +16467,7 @@ async fn files_dropped_on_the_window_show_the_overlay_then_one_row_per_item(
             (
                 Some(ImportKind::CharacterCard),
                 "Grace Hopper",
-                "An admiral.",
+                "1 greeting",
                 &RowState::Ready
             ),
             (
@@ -16584,7 +16584,7 @@ async fn files_dropped_on_the_library_open_the_import_view_in_place_of_the_list(
         [(
             Some(ImportKind::CharacterCard),
             "Grace Hopper",
-            "An admiral.",
+            "1 greeting",
             &RowState::Ready
         )]
     );
@@ -16660,7 +16660,7 @@ async fn import_in_characters_reads_every_file_as_a_character_card(cx: &mut Test
         [(
             Some(ImportKind::CharacterCard),
             "Lore",
-            "",
+            "0 greetings",
             &RowState::Ready
         )],
         "the World book signature is not looked at"

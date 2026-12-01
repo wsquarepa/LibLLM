@@ -10,11 +10,10 @@ use gpui::{
 };
 use gpui_component::input::Input;
 use gpui_component::menu::PopupMenuItem;
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
-use gpui_kit_assets::IconName as ExtraIcon;
+use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
 use super::{
-    ICON_SIZE, RENAME_INPUT_SELECTOR, Sidebar, age_selector, portrait_selector, preview_selector,
+    RENAME_INPUT_SELECTOR, Sidebar, age_selector, portrait_selector, preview_selector,
     row_selector, title_selector,
 };
 use crate::keyboard::{
@@ -28,7 +27,6 @@ use crate::theme::type_scale::SECONDARY_SIZE;
 const ROW_PADDING: Pixels = px(8.);
 const PORTRAIT_GAP: Pixels = px(10.);
 const PORTRAIT_WIDTH: Pixels = px(32.);
-const PORTRAIT_HEIGHT: Pixels = px(48.);
 const TITLE_PREVIEW_GAP: Pixels = px(1.);
 const PREVIEW_AGE_GAP: Pixels = px(6.);
 
@@ -70,29 +68,16 @@ fn preview_line(summary: &SessionSummary, color: Hsla) -> Div {
 
 impl Sidebar {
     fn session_portrait(&self, summary: &SessionSummary, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
-        match &summary.character {
-            Some(name) => rounded_portrait(
-                name,
-                self.pictures.get(&summary.id).cloned(),
-                PORTRAIT_WIDTH,
-                theme.radius,
-            )
-            .text_size(SECONDARY_SIZE)
-            .font_semibold(),
-            None => h_flex()
-                .w(PORTRAIT_WIDTH)
-                .h(PORTRAIT_HEIGHT)
-                .flex_shrink_0()
-                .justify_center()
-                .rounded(theme.radius)
-                .bg(theme.muted)
-                .child(
-                    Icon::new(ExtraIcon::User)
-                        .with_size(ICON_SIZE)
-                        .text_color(theme.muted_foreground),
-                ),
-        }
+        // A session with no character has no picture, so its own name gives the monogram.
+        let name = summary.character.as_deref().unwrap_or(&summary.name);
+        rounded_portrait(
+            name,
+            self.pictures.get(&summary.id).cloned(),
+            PORTRAIT_WIDTH,
+            cx.theme().radius,
+        )
+        .text_size(SECONDARY_SIZE)
+        .font_semibold()
         .debug_selector(|| portrait_selector(&summary.id))
     }
 

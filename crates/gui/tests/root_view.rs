@@ -1553,6 +1553,27 @@ async fn a_row_shows_its_portrait_title_last_message_and_age(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn a_row_without_a_character_shows_a_monogram_of_its_name(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    let muted = visual.update(|_, cx| Theme::global(cx).muted);
+
+    let portrait = bounds_of(&mut visual, leak(portrait_selector(&ids[0])));
+    assert_eq!(portrait.size.width * 1.5, portrait.size.height);
+    let tile = visual.update(|window, _| {
+        let area = portrait.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| quad.bounds == area)
+            .map(|quad| quad.background)
+    });
+    let tile = tile.expect("the portrait paints a tile of its own");
+    assert_ne!(tile, Background::from(muted), "not the grey user-icon tile");
+}
+
+#[gpui::test]
 async fn a_rows_preview_follows_the_reply_that_arrives(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);

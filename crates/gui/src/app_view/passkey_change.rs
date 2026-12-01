@@ -135,7 +135,7 @@ impl AppView {
             });
             return;
         };
-        let Some(open) = self.session.open.take() else {
+        let Some(mut open) = self.session.open.take() else {
             return;
         };
         let Some((current_passkey, new_passkey)) =
@@ -159,7 +159,7 @@ impl AppView {
                 .and_then(|()| {
                     passkey_change::change_passkey(
                         path,
-                        &open.database,
+                        &mut open.database,
                         &keys,
                         new_passkey,
                         &backup,

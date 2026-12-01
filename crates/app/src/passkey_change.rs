@@ -23,7 +23,9 @@
 //!    resumes from either state.
 //! 4. Re-key the database (`PRAGMA rekey`, one SQLCipher write transaction). It either commits
 //!    or leaves the old key in place, so the old passkey opens the directory until it commits.
-//!    If it fails the backup chain is rolled back and the error is returned.
+//!    If it fails the backup chain is rolled back and the error is returned. SQLCipher does not
+//!    report every failure itself; `Database::rekey` confirms the new key and, when it cannot,
+//!    reopens the lent connection with the old one.
 //! 5. Once step 4 has committed only the new passkey opens the database. A crash before the
 //!    journal is removed leaves the journal behind; the next backup operation with the new key
 //!    set sees its new fingerprint and deletes it.
@@ -143,7 +145,7 @@ fn derive_for_directory(
 /// directory.
 pub fn change_passkey(
     path: &Path,
-    db: &Database,
+    db: &mut Database,
     current: &KeySet,
     new_passkey: Zeroizing<String>,
     backup: &BackupConfig,
@@ -162,7 +164,7 @@ pub fn change_passkey(
         roll_back_backups(path);
         return Err(PasskeyChangeError::BackupRewrap(source));
     }
-    if let Err(source) = db.rekey(new_keys.db_key()) {
+    if let Err(source) = db.rekey(current.db_key(), new_keys.db_key()) {
         roll_back_backups(path);
         return Err(PasskeyChangeError::DatabaseRekey { source });
     }
@@ -226,9 +228,10 @@ mod tests {
 
     #[test]
     fn the_new_passkey_unlocks_the_directory_and_the_old_one_does_not() {
-        let (dir, db, keys) = encrypted_dir();
+        let (dir, mut db, keys) = encrypted_dir();
 
-        let changed = change_passkey(dir.path(), &db, &keys, passkey(NEW), &BACKUP, None).unwrap();
+        let changed =
+            change_passkey(dir.path(), &mut db, &keys, passkey(NEW), &BACKUP, None).unwrap();
         drop(db);
 
         assert!(changed.cleanup_failures.is_empty());
@@ -242,10 +245,11 @@ mod tests {
 
     #[test]
     fn existing_backups_open_with_the_new_keys_and_no_longer_with_the_old() {
-        let (dir, db, keys) = encrypted_dir();
+        let (dir, mut db, keys) = encrypted_dir();
         create_snapshot(dir.path(), Some(&keys), &BackupConfig::default()).unwrap();
 
-        let changed = change_passkey(dir.path(), &db, &keys, passkey(NEW), &BACKUP, None).unwrap();
+        let changed =
+            change_passkey(dir.path(), &mut db, &keys, passkey(NEW), &BACKUP, None).unwrap();
 
         let with_new = verify_chain(dir.path(), Some(&changed.keys), None, true).unwrap();
         // The earlier point and the one taken before the change.
@@ -257,14 +261,21 @@ mod tests {
 
     #[test]
     fn the_remembered_entry_is_deleted() {
-        let (dir, db, keys) = encrypted_dir();
+        let (dir, mut db, keys) = encrypted_dir();
         let store = InMemoryCredentialStore::new();
         remembered_device::remember_directory(&store, dir.path(), &keys).unwrap();
         let account = remembered_device::account(dir.path()).unwrap();
         assert!(store.get(&account).unwrap().is_some());
 
-        let changed =
-            change_passkey(dir.path(), &db, &keys, passkey(NEW), &BACKUP, Some(&store)).unwrap();
+        let changed = change_passkey(
+            dir.path(),
+            &mut db,
+            &keys,
+            passkey(NEW),
+            &BACKUP,
+            Some(&store),
+        )
+        .unwrap();
 
         assert!(changed.cleanup_failures.is_empty());
         assert!(store.get(&account).unwrap().is_none());
@@ -272,11 +283,18 @@ mod tests {
 
     #[test]
     fn an_unreachable_credential_store_is_reported_beside_the_new_keys() {
-        let (dir, db, keys) = encrypted_dir();
+        let (dir, mut db, keys) = encrypted_dir();
         let store = InMemoryCredentialStore::unavailable("locked");
 
-        let changed =
-            change_passkey(dir.path(), &db, &keys, passkey(NEW), &BACKUP, Some(&store)).unwrap();
+        let changed = change_passkey(
+            dir.path(),
+            &mut db,
+            &keys,
+            passkey(NEW),
+            &BACKUP,
+            Some(&store),
+        )
+        .unwrap();
 
         assert!(matches!(
             changed.cleanup_failures.as_slice(),
@@ -288,14 +306,14 @@ mod tests {
 
     #[test]
     fn an_empty_or_unchanged_new_passkey_is_refused_and_the_old_one_still_works() {
-        let (dir, db, keys) = encrypted_dir();
+        let (dir, mut db, keys) = encrypted_dir();
 
         assert!(matches!(
-            change_passkey(dir.path(), &db, &keys, passkey(""), &BACKUP, None),
+            change_passkey(dir.path(), &mut db, &keys, passkey(""), &BACKUP, None),
             Err(PasskeyChangeError::EmptyNewPasskey)
         ));
         assert!(matches!(
-            change_passkey(dir.path(), &db, &keys, passkey(OLD), &BACKUP, None),
+            change_passkey(dir.path(), &mut db, &keys, passkey(OLD), &BACKUP, None),
             Err(PasskeyChangeError::UnchangedPasskey)
         ));
         drop(db);
@@ -307,11 +325,11 @@ mod tests {
         let (dir, db, keys) = encrypted_dir();
         create_snapshot(dir.path(), Some(&keys), &BackupConfig::default()).unwrap();
         let plaintext_dir = tempfile::tempdir().unwrap();
-        let plaintext_db = set_up_plaintext(plaintext_dir.path()).unwrap().database;
+        let mut plaintext_db = set_up_plaintext(plaintext_dir.path()).unwrap().database;
 
         let error = change_passkey(
             dir.path(),
-            &plaintext_db,
+            &mut plaintext_db,
             &keys,
             passkey(NEW),
             &BACKUP,
@@ -339,9 +357,10 @@ mod tests {
 
     #[test]
     fn a_backup_point_of_the_old_database_is_taken_before_the_change() {
-        let (dir, db, keys) = encrypted_dir();
+        let (dir, mut db, keys) = encrypted_dir();
 
-        let changed = change_passkey(dir.path(), &db, &keys, passkey(NEW), &BACKUP, None).unwrap();
+        let changed =
+            change_passkey(dir.path(), &mut db, &keys, passkey(NEW), &BACKUP, None).unwrap();
 
         let backups = verify_chain(dir.path(), Some(&changed.keys), None, true).unwrap();
         assert_eq!(backups.checked_count, 1);
@@ -350,11 +369,11 @@ mod tests {
 
     #[test]
     fn a_failed_backup_aborts_the_change_and_the_old_passkey_still_applies() {
-        let (dir, db, keys) = encrypted_dir();
+        let (dir, mut db, keys) = encrypted_dir();
         // A file where the backups directory belongs cannot hold backup points.
         std::fs::write(dir.path().join("backups"), "").unwrap();
 
-        let error = change_passkey(dir.path(), &db, &keys, passkey(NEW), &BACKUP, None)
+        let error = change_passkey(dir.path(), &mut db, &keys, passkey(NEW), &BACKUP, None)
             .err()
             .expect("the change is aborted");
 
@@ -384,10 +403,10 @@ mod tests {
     #[test]
     fn a_plaintext_directory_has_no_passkey_to_change() {
         let dir = tempfile::tempdir().unwrap();
-        let db = set_up_plaintext(dir.path()).unwrap().database;
+        let mut db = set_up_plaintext(dir.path()).unwrap().database;
         let (_other, _db, keys) = encrypted_dir();
 
-        let error = change_passkey(dir.path(), &db, &keys, passkey(NEW), &BACKUP, None)
+        let error = change_passkey(dir.path(), &mut db, &keys, passkey(NEW), &BACKUP, None)
             .err()
             .expect("a plaintext directory refuses");
 

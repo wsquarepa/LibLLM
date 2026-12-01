@@ -10,6 +10,7 @@ use adamantine_app::data_operation::DataOperation;
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::remembered_device::CredentialStore;
 use adamantine_app::sessions_store::{self};
+use adamantine_app::settings::RetentionNumber;
 use adamantine_core::config::{BackupConfig, Config};
 use adamantine_gui::app_view::{
     AppView, FEEDBACK_REPORT_SELECTOR, FeedbackText, LOAN_PROGRESS_SELECTOR, TOGGLE_SIDEBAR_KEYS,
@@ -22,7 +23,7 @@ use adamantine_gui::restore_dialog::{
 };
 use adamantine_gui::settings_modal::{
     OPEN_PASSKEY_DIALOG_SELECTOR, REPLACE_DATABASE_SELECTOR, SEARCH_SELECTOR, Section,
-    backup_point_selector, check_with_passkey_selector, restore_selector,
+    backup_point_selector, check_with_passkey_selector, restore_selector, retention_selector,
 };
 use adamantine_gui::sidebar::row_selector;
 use adamantine_gui::startup::answer_quit_signal;
@@ -1120,4 +1121,27 @@ async fn a_failed_backup_leaves_the_database_untouched_and_says_why_inline(
     let names: Vec<String> = stored_sessions().into_iter().map(|s| s.name).collect();
     assert_eq!(names, ["kept"]);
     assert_eq!(open_session_names(&view, &visual), ["kept"]);
+}
+
+#[gpui::test]
+async fn asking_to_restore_saves_a_retention_number_still_being_typed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _ids) = seeded_startup(&[("only", 1)]);
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        listed_points(&view, visual).len() == 1
+    });
+    type_without_leaving(
+        &mut visual,
+        retention_selector(RetentionNumber::KeepAllDays),
+        "3",
+    );
+
+    click_in_settings(&mut visual, leak(restore_selector(&point)));
+
+    assert!(restore_dialog_open(&view, &visual));
+    assert_eq!(saved_config().backup.keep_all_days, 3);
 }

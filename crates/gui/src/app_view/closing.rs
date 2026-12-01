@@ -2,6 +2,7 @@ use std::path::Path;
 
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::session_backup::{self, SessionBackup};
+use adamantine_core::text::error_chain;
 use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
 use gpui_component::ActiveTheme as _;
 
@@ -249,7 +250,7 @@ impl AppView {
         &mut self,
         request: CloseRequest,
         data_dir: &Path,
-        outcome: Result<SessionBackup, String>,
+        outcome: anyhow::Result<SessionBackup>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -259,14 +260,18 @@ impl AppView {
                 tracing::info!(data_dir = %data_dir.display(), outcome = ?backup, "app_view.close_backup");
             }
             Err(error) => {
-                tracing::error!(data_dir = %data_dir.display(), error = %error, "app_view.close_backup");
+                tracing::error!(
+                    data_dir = %data_dir.display(),
+                    error = %error_chain(error.as_ref()),
+                    "app_view.close_backup"
+                );
                 if matches!(request, CloseRequest::Interactive { .. }) {
                     if let Some(availability) = &self.focus_availability {
                         availability.resume();
                     }
                     feedback::show_report(
                         "The backup taken on closing failed",
-                        format!("{error}\n\nClose the window again to quit without a backup.")
+                        format!("{error:#}\n\nClose the window again to quit without a backup.")
                             .into(),
                         window,
                         cx,

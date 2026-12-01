@@ -18,10 +18,10 @@ use gpui::{Context, Window};
 use gpui_component::WindowExt as _;
 
 use super::closing::CloseBackup;
+use super::worker::run_blocking;
 use super::{AppView, feedback};
 use crate::confirm;
 use crate::settings_modal::Row;
-use crate::tokio_bridge;
 
 const REBUILD_PROGRESS: &str = "Rebuilding the index";
 const SMALLER_TITLE: &str = "Replace the backup index";
@@ -30,7 +30,7 @@ const SMALLER_VERB: &str = "Replace index";
 /// What the rebuild's worker hands back.
 enum Rebuilt {
     /// The rebuild ended: saved, cancelled, or failed. The operation has ended with it.
-    Ended(Result<RebuildReport, String>),
+    Ended(anyhow::Result<RebuildReport>),
     /// The rebuild found fewer points than the index lists, so saving it waits for an answer,
     /// under the operation it still holds.
     Smaller(RebuiltIndex, DataOperationGuard),
@@ -130,16 +130,13 @@ impl AppView {
         let Some(PendingRebuild { rebuilt, operation }) = self.pending_rebuild.take() else {
             return;
         };
-        let work = tokio_bridge::spawn_blocking(cx, move || {
-            let saved = rebuilt.save().map_err(|error| error_chain(&error));
+        let work = run_blocking(cx, move || {
+            let saved = rebuilt.save();
             drop(operation);
             saved
         });
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = work
-                .await
-                .map_err(|error| error_chain(&error))
-                .and_then(|saved| saved);
+            let outcome = work.await;
             this.update_in(cx, |view, window, cx| {
                 view.load_backup_points(cx);
                 view.finish_rebuild(outcome, window, cx);
@@ -174,7 +171,7 @@ impl AppView {
     /// toast once it has closed, with Details whenever the report holds more than its summary.
     fn finish_rebuild(
         &mut self,
-        outcome: Result<RebuildReport, String>,
+        outcome: anyhow::Result<RebuildReport>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -185,7 +182,9 @@ impl AppView {
                 copied_aside = report.copy.is_some(),
                 "app_view.rebuild_index"
             ),
-            Err(error) => tracing::error!(error = %error, "app_view.rebuild_index"),
+            Err(error) => {
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.rebuild_index");
+            }
         }
         if let Some(modal) = &self.settings_modal {
             modal.update(cx, |modal, cx| modal.finish_rebuild(outcome, cx));
@@ -200,7 +199,9 @@ impl AppView {
                     feedback::success_with_details(toast_title(&report.end), details, window, cx);
                 }
             }
-            Err(error) => feedback::failure("Rebuild index failed", error, window, cx),
+            Err(error) => {
+                feedback::failure("Rebuild index failed", format!("{error:#}"), window, cx);
+            }
         }
     }
 }
@@ -226,9 +227,9 @@ fn rebuild(
         Ok(Rebuild::Ready(rebuilt)) if rebuilt.shrinks() => {
             return Rebuilt::Smaller(rebuilt, operation);
         }
-        Ok(Rebuild::Ready(rebuilt)) => rebuilt.save().map_err(|error| error_chain(&error)),
+        Ok(Rebuild::Ready(rebuilt)) => rebuilt.save().map_err(anyhow::Error::from),
         Ok(Rebuild::Cancelled(report)) => Ok(report),
-        Err(error) => Err(error_chain(&error)),
+        Err(error) => Err(error.into()),
     };
     drop(operation);
     Rebuilt::Ended(saved)

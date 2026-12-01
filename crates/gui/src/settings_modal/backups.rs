@@ -9,8 +9,11 @@
 
 use std::rc::Rc;
 
-use adamantine_app::backup_points::{BackupPoint, IndexUnavailable, KeyStatus};
+use adamantine_app::backup_points::{
+    BackupPoint, IndexUnavailable, KeyStatus, ListBackupPointsError,
+};
 use adamantine_app::data_operation::{DataOperation, DataOperations};
+use adamantine_core::text::error_chain;
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, KeyContext, MouseButton, MouseDownEvent, Pixels,
     Point, Role, ScrollStrategy, SharedString, Window, div, point, prelude::*, px, size,
@@ -255,18 +258,18 @@ impl SettingsModal {
     }
 
     /// Back up now has ended, with the reason when it failed.
-    pub(crate) fn finish_backup(&mut self, outcome: Result<(), String>, cx: &mut Context<Self>) {
-        self.backups.failure = outcome.err();
+    pub(crate) fn finish_backup(&mut self, outcome: anyhow::Result<()>, cx: &mut Context<Self>) {
+        self.backups.failure = outcome.err().map(|error| format!("{error:#}"));
         cx.notify();
     }
 
     /// Shows the backup points as read, newest first, keeping the selected row in range.
     pub(crate) fn show_backup_points(
         &mut self,
-        points: Result<Vec<BackupPoint>, String>,
+        points: Result<Vec<BackupPoint>, ListBackupPointsError>,
         cx: &mut Context<Self>,
     ) {
-        self.backups.points = Some(points);
+        self.backups.points = Some(points.map_err(|error| error_chain(&error)));
         let count = self.backups.listed().len();
         self.backups.cursor = self
             .backups

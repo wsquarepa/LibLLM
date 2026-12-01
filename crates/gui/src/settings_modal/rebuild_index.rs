@@ -45,10 +45,10 @@ impl SettingsModal {
     /// A rebuild has ended, with its report or why it could not run.
     pub(crate) fn finish_rebuild(
         &mut self,
-        result: Result<RebuildReport, String>,
+        result: anyhow::Result<RebuildReport>,
         cx: &mut Context<Self>,
     ) {
-        self.rebuild.result = Some(result);
+        self.rebuild.result = Some(result.map_err(|error| format!("{error:#}")));
         cx.notify();
     }
 

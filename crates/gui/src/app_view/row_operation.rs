@@ -5,7 +5,6 @@
 
 use adamantine_app::data_operation::DataOperationGuard;
 use adamantine_app::operation_progress::OperationProgress;
-use adamantine_core::text::error_chain;
 use gpui::{Context, Task, Window};
 
 use super::AppView;
@@ -40,7 +39,7 @@ impl AppView {
         label: &'static str,
         operation: DataOperationGuard,
         work: impl FnOnce(&OperationProgress, DataOperationGuard) -> T + Send + 'static,
-        finished: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<Self>) + 'static,
+        finished: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -68,7 +67,7 @@ impl AppView {
         });
         self.show_row_operation(cx);
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = work.await.map_err(|error| error_chain(&error));
+            let outcome = work.await.map_err(anyhow::Error::from);
             this.update_in(cx, |view, window, cx| {
                 // The work may have ended its operation well before this runs, and another row
                 // operation may have begun since; that one stays shown.

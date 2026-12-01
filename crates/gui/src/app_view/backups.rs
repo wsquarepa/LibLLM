@@ -1,7 +1,6 @@
 //! Taking a backup off the foreground thread, Back up now, and the backup point list of
 //! Settings › Data & security.
 
-use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -73,24 +72,16 @@ impl AppView {
     /// Takes in a read of the backup points: whether the backup index can open follows it, and
     /// the open Settings lists the points or says why they could not be read.
     pub(super) fn finish_backup_points_read(&mut self, points: PointsRead, cx: &mut Context<Self>) {
-        let shown = match points {
-            Ok(points) => {
-                self.set_backup_index_unavailable(None, cx);
-                Ok(points)
-            }
+        match &points {
+            Ok(_) => self.set_backup_index_unavailable(None, cx),
             Err(ListBackupPointsError::IndexUnavailable(unavailable)) => {
-                tracing::warn!(error = %error_chain(&unavailable), "app_view.backup_points");
-                let reason = unavailable.to_string();
-                self.set_backup_index_unavailable(Some(unavailable), cx);
-                Err(reason)
+                tracing::warn!(error = %error_chain(unavailable), "app_view.backup_points");
+                self.set_backup_index_unavailable(Some(unavailable.clone()), cx);
             }
-            Err(error) => {
-                tracing::error!(error = %error_chain(&error), "app_view.backup_points");
-                Err(error_chain(&error))
-            }
-        };
+            Err(error) => tracing::error!(error = %error_chain(error), "app_view.backup_points"),
+        }
         if let Some(modal) = &self.settings_modal {
-            modal.update(cx, |modal, cx| modal.show_backup_points(shown, cx));
+            modal.update(cx, |modal, cx| modal.show_backup_points(points, cx));
         }
     }
 
@@ -127,7 +118,7 @@ impl AppView {
     /// or not anything still waits for the outcome, so work that must hold the operation
     /// (the operation a guarding backup guards) belongs inside `backup`. `finish` gets the
     /// outcome on the foreground, or why `config.toml` could not be read, in which case `backup`
-    /// never ran; both as text to show.
+    /// never ran.
     ///
     /// Only for backups whose `finish` restores no session state. An operation that lends the
     /// session's database and keys to its worker (a restore, a database replace) must keep its
@@ -142,25 +133,25 @@ impl AppView {
         (directory, keys): (Arc<OpenedDataDir>, Option<KeySet>),
         operation: DataOperationGuard,
         backup: impl FnOnce(&Path, Option<&KeySet>, &BackupConfig) -> Result<T, E> + Send + 'static,
-        finish: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<Self>) + 'static,
+        finish: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) where
         T: Send + 'static,
-        E: Error,
+        E: Into<anyhow::Error>,
     {
         let settings = match adamantine_config::load() {
             Ok(config) => config.backup,
             Err(error) => {
                 drop(operation);
-                finish(self, Err(error_chain(&error)), window, cx);
+                finish(self, Err(error.into()), window, cx);
                 return;
             }
         };
         let work = cx.background_executor().spawn(async move {
             let outcome = backup(directory.path(), keys.as_ref(), &settings);
             drop(operation);
-            outcome.map_err(|error| error_chain(&error))
+            outcome.map_err(Into::into)
         });
         cx.spawn_in(window, async move |this, cx| {
             let outcome = work.await;
@@ -174,13 +165,15 @@ impl AppView {
     /// point, and as a toast once Settings has closed.
     fn finish_back_up_now(
         &mut self,
-        outcome: Result<(), String>,
+        outcome: anyhow::Result<()>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match &outcome {
             Ok(()) => tracing::info!(result = "ok", "app_view.back_up_now"),
-            Err(error) => tracing::error!(error = %error, "app_view.back_up_now"),
+            Err(error) => {
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.back_up_now");
+            }
         }
         match self.settings_modal.clone() {
             Some(modal) => {
@@ -189,7 +182,9 @@ impl AppView {
             }
             None => match outcome {
                 Ok(()) => feedback::success("A backup point was taken.", window, cx),
-                Err(error) => feedback::failure("Back up now failed", error, window, cx),
+                Err(error) => {
+                    feedback::failure("Back up now failed", format!("{error:#}"), window, cx);
+                }
             },
         }
     }

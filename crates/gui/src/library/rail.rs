@@ -9,7 +9,7 @@ use crate::keyboard::{
     CursorDirection, LIBRARY_RAIL_CONTEXT, NextItem, PreviousItem, cursor_index,
 };
 use crate::theme;
-use crate::theme::type_scale::SECONDARY_SIZE;
+use crate::theme::type_scale::{BASE_LINE_HEIGHT, SECONDARY_SIZE};
 
 pub(super) const WIDTH: Pixels = px(180.);
 const PADDING: Pixels = px(12.);
@@ -20,7 +20,6 @@ const GROUP_LABEL_PADDING_BOTTOM: Pixels = px(4.);
 const GROUP_LABEL_LINE_HEIGHT: Pixels = px(15.);
 const ENTRY_PADDING_X: Pixels = px(10.);
 const ENTRY_PADDING_Y: Pixels = px(7.);
-const ENTRY_LINE_HEIGHT: Pixels = px(19.);
 
 /// The rail's groups and their kinds, top to bottom.
 const GROUPS: [(&str, &[Kind]); 2] = [
@@ -133,7 +132,7 @@ impl Library {
             .child(
                 div()
                     .text_base()
-                    .line_height(ENTRY_LINE_HEIGHT)
+                    .line_height(BASE_LINE_HEIGHT)
                     .child(kind.label()),
             )
             .children(self.stored_count(kind).map(|count| {

@@ -16,13 +16,18 @@ pub(crate) mod type_scale {
     pub(crate) const MESSAGE_BODY_SIZE: Pixels = px(15.);
     pub(crate) const THOUGHT_SIZE: Pixels = px(13.);
     pub(crate) const SECONDARY_SIZE: Pixels = px(12.);
-    /// Card names, the explanatory text of the wizard and its detail panel and a docked
-    /// banner's title.
+    /// Card names, the explanatory text of the wizard and its detail panel, a Settings row's
+    /// description and a docked banner's title.
     pub(crate) const SUPPORTING_SIZE: Pixels = px(13.);
+    /// The line height of [`SUPPORTING_SIZE`] text set in fixed lines.
+    pub(crate) const SUPPORTING_LINE_HEIGHT: Pixels = px(18.);
+    /// The line height of `text_base` text set in fixed lines, such as a Settings row's title.
+    pub(crate) const BASE_LINE_HEIGHT: Pixels = px(19.);
     /// Small labels that head a section: the uppercase ones of a dialog, and the one over the
     /// command drawer's list.
     pub(crate) const SECTION_LABEL_SIZE: Pixels = px(11.);
-    /// A dialog's title and the name at the top of a detail panel.
+    /// A dialog's title, Settings' breadcrumb among them, and the name at the top of a detail
+    /// panel.
     pub(crate) const HEADING_SIZE: Pixels = px(16.);
     pub(crate) const CONTEXT_STRIP_SIZE: Pixels = px(11.);
     /// The text of a small filled tag, like the category on a command drawer row.

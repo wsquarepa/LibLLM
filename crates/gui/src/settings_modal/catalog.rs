@@ -6,8 +6,22 @@ use adamantine_core::config::AuthKind;
 
 use super::field::Field;
 
-pub(super) const SHIFT_ENTER_SENDS_DESCRIPTION: &str =
-    "Shift+Enter sends, and Enter inserts a new line";
+/// The key that sends a message from the composer, as the "Send with Enter" switch sets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SendKey {
+    Enter,
+    ShiftEnter,
+}
+
+impl SendKey {
+    pub(super) fn of(send_with_enter: bool) -> Self {
+        if send_with_enter {
+            SendKey::Enter
+        } else {
+            SendKey::ShiftEnter
+        }
+    }
+}
 
 /// A section of Settings, listed in the rail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,11 +141,14 @@ impl Row {
         }
     }
 
-    /// The line under the title that says what the setting does. "Send with Enter" has a second
-    /// wording, [`SHIFT_ENTER_SENDS_DESCRIPTION`], while it is off.
-    pub(super) fn description(self) -> &'static str {
+    /// The line under the title that says what the setting does. "Send with Enter" says what
+    /// the keys do with `send_key`, the key its switch sets.
+    pub(super) fn description(self, send_key: SendKey) -> &'static str {
         match self {
-            Row::SendWithEnter => "Shift+Enter inserts a new line",
+            Row::SendWithEnter => match send_key {
+                SendKey::Enter => "Shift+Enter inserts a new line",
+                SendKey::ShiftEnter => "Shift+Enter sends, and Enter inserts a new line",
+            },
             Row::ShowThinking => r#"Expand "Thought for Ns" blocks when they arrive"#,
             Row::Theme => "Follows the OS unless set",
             Row::ApiUrl => Field::ApiUrl.description(),

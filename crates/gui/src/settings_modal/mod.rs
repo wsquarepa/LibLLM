@@ -53,7 +53,7 @@ pub use self::rebuild_index::REBUILD_INDEX_SELECTOR;
 use self::rebuild_index::RebuildRow;
 pub use self::row_operation::CANCEL_OPERATION_SELECTOR;
 pub(crate) use self::row_operation::RowOperation;
-use self::rows::{CONTROL_HEIGHT, TEXT_LINE_HEIGHT};
+use self::rows::CONTROL_HEIGHT;
 use self::verify::VerifyRow;
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
 use crate::dialog_controls::close_button;
@@ -63,7 +63,10 @@ use crate::keyboard::{
     SETTINGS_RAIL_CONTEXT, cursor_index,
 };
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
-use crate::theme::{self, type_scale::SECONDARY_SIZE};
+use crate::theme::{
+    self,
+    type_scale::{BASE_LINE_HEIGHT, HEADING_SIZE, SECONDARY_SIZE},
+};
 
 pub const SETTINGS_SELECTOR: &str = "settings";
 pub const CLOSE_SELECTOR: &str = "settings-close";
@@ -100,7 +103,6 @@ const NAV_ITEM_PADDING_X: Pixels = px(10.);
 const NAV_ITEM_PADDING_Y: Pixels = px(7.);
 const HEADER_HEIGHT: Pixels = px(56.);
 const HEADER_GAP: Pixels = px(8.);
-const BREADCRUMB_SIZE: Pixels = px(16.);
 const PAGE_PADDING_X: Pixels = px(20.);
 const BODY_PADDING_Y: Pixels = px(8.);
 /// Between a heading and its rows, and between rows.
@@ -844,7 +846,7 @@ impl SettingsModal {
                     .px(NAV_ITEM_PADDING_X)
                     .py(NAV_ITEM_PADDING_Y)
                     .text_base()
-                    .line_height(TEXT_LINE_HEIGHT)
+                    .line_height(BASE_LINE_HEIGHT)
                     .rounded(cx.theme().radius)
                     .cursor_pointer()
                     .map(|entry| {
@@ -944,7 +946,7 @@ impl SettingsModal {
                 h_flex().gap(HEADER_GAP).children(back).child(
                     div()
                         .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
-                        .text_size(BREADCRUMB_SIZE)
+                        .text_size(HEADING_SIZE)
                         .child(StyledText::new(trail).with_highlights(highlights)),
                 ),
             )
@@ -975,7 +977,7 @@ impl SettingsModal {
                 div()
                     .debug_selector(move || format!("settings-heading-{heading}"))
                     .text_base()
-                    .line_height(TEXT_LINE_HEIGHT)
+                    .line_height(BASE_LINE_HEIGHT)
                     .font_semibold()
                     .child(heading),
             )

@@ -870,3 +870,28 @@ async fn back_up_now_takes_no_point_when_the_number_being_typed_is_refused(
     assert!(error.contains("backup.rebase_hard_ceiling"), "{error}");
     assert_eq!(indexed_point_types_newest_first(), [BackupType::Base]);
 }
+
+#[gpui::test]
+async fn replacing_the_database_backs_up_with_the_retention_number_still_being_typed(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = data_and_security_with_one_point(cx);
+    let id = adamantine_core::session::generate_session_id();
+    let (_copy_dir, copy) = plaintext_copy_with_session(&id, "From the file");
+    type_a_rebase_ceiling_of_zero_without_leaving(&mut visual);
+
+    click_in_settings(&mut visual, REPLACE_DATABASE_SELECTOR);
+    visual.simulate_path_prompt_response(|_| Some(vec![copy.clone()]));
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    assert_eq!(saved_config().backup.rebase_hard_ceiling, 0);
+    assert_eq!(
+        indexed_point_types_newest_first(),
+        [BackupType::Base, BackupType::Base]
+    );
+}

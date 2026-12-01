@@ -1,6 +1,7 @@
 //! Everything between process start and the first window: the data directory choice, the
 //! developer-build gate, the 3.x migration, the config, and the writer lock.
 
+use std::error::Error as _;
 use std::path::{Path, PathBuf};
 
 use adamantine_app::build_info;
@@ -122,7 +123,7 @@ pub fn acquire(target: &Target) -> Startup {
                 match single_instance::request_focus(&target.dir) {
                     Ok(()) => return Startup::FocusedRunningInstance,
                     Err(refusal) => {
-                        tracing::info!(error = %refusal, "launch.focus_unavailable");
+                        tracing::info!(error = %refusal, source = ?refusal.source(), "launch.focus_unavailable");
                     }
                 }
             }
@@ -138,7 +139,7 @@ pub fn acquire(target: &Target) -> Startup {
 /// Not being able to listen costs only the focus convenience, so it is logged and the app carries on.
 fn listen_for_focus_requests(data_dir: &Path) -> Option<mpsc::UnboundedReceiver<()>> {
     single_instance::listen(data_dir)
-        .inspect_err(|error| tracing::warn!(error = %error, "launch.single_instance"))
+        .inspect_err(|error| tracing::warn!(error = %error, source = ?error.source(), "launch.single_instance"))
         .ok()
 }
 

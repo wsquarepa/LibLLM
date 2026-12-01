@@ -35,6 +35,9 @@ tracing-subscriber = { workspace = true, features = ["fmt"] }
 [target.'cfg(unix)'.dependencies]
 tokio = { workspace = true, features = ["signal"] }
 
+[target.'cfg(windows)'.dependencies]
+widestring.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-pre-platform = { workspace = true, features = ["wayland", "x11"] }
 

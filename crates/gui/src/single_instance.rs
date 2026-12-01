@@ -10,19 +10,31 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::tokio::{Listener as TokioListener, prelude::*};
+use interprocess::local_socket::traits::Stream as _;
 use interprocess::local_socket::{ListenerOptions, Name, Stream};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
 use tokio::sync::mpsc;
 
 #[cfg(unix)]
+use std::os::unix::{fs::PermissionsExt as _, net::SocketAddr};
+
+#[cfg(unix)]
 use interprocess::local_socket::GenericFilePath;
 #[cfg(windows)]
 use interprocess::local_socket::GenericNamespaced;
+#[cfg(target_os = "linux")]
+use interprocess::os::unix::local_socket::ListenerOptionsExt as _;
+#[cfg(windows)]
+use interprocess::os::windows::local_socket::ListenerOptionsExt as _;
+#[cfg(windows)]
+use interprocess::os::windows::security_descriptor::SecurityDescriptor;
 
 pub const SOCKET_FILE: &str = ".gui.sock";
+
+#[cfg(unix)]
+const SOCKET_MODE: u32 = 0o600;
 
 const FOCUS_REQUEST: &str = "focus\n";
 
@@ -37,13 +49,20 @@ const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Error)]
 pub enum FocusError {
-    #[error("cannot name the single-instance socket for {}: {source}", .data_dir.display())]
+    #[error("cannot name the single-instance socket for {}", .data_dir.display())]
     Name {
         data_dir: PathBuf,
         #[source]
         source: io::Error,
     },
-    #[error("cannot listen for a second launch on {}: {source}", .data_dir.display())]
+    #[cfg(unix)]
+    #[error("single-instance socket path {} is too long for a Unix socket", .path.display())]
+    SocketPathTooLong {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("cannot listen for a second launch on {}", .data_dir.display())]
     Listen {
         data_dir: PathBuf,
         #[source]
@@ -51,15 +70,15 @@ pub enum FocusError {
     },
     #[error("cannot start the single-instance listener runtime")]
     Runtime(#[source] io::Error),
-    #[error("cannot start the single-instance listener thread: {0}")]
+    #[error("cannot start the single-instance listener thread")]
     Thread(#[source] io::Error),
-    #[error("no running instance answers for {}: {source}", .data_dir.display())]
+    #[error("no running instance answers for {}", .data_dir.display())]
     Connect {
         data_dir: PathBuf,
         #[source]
         source: io::Error,
     },
-    #[error("failed to send the focus request to {}: {source}", .data_dir.display())]
+    #[error("failed to send the focus request to {}", .data_dir.display())]
     Send {
         data_dir: PathBuf,
         #[source]
@@ -68,17 +87,64 @@ pub enum FocusError {
 }
 
 #[cfg(unix)]
-fn socket_name(data_dir: &Path) -> io::Result<Name<'static>> {
-    data_dir.join(SOCKET_FILE).to_fs_name::<GenericFilePath>()
+fn socket_name(data_dir: &Path) -> Result<Name<'static>, FocusError> {
+    let path = data_dir.join(SOCKET_FILE);
+    if let Err(source) = SocketAddr::from_pathname(&path) {
+        return Err(if path.as_os_str().as_encoded_bytes().contains(&0) {
+            FocusError::Name {
+                data_dir: data_dir.to_path_buf(),
+                source,
+            }
+        } else {
+            FocusError::SocketPathTooLong { path, source }
+        });
+    }
+    path.to_fs_name::<GenericFilePath>()
+        .map_err(|source| FocusError::Name {
+            data_dir: data_dir.to_path_buf(),
+            source,
+        })
 }
 
 /// Named pipes live in a flat namespace, so the name is derived from the canonical data
 /// directory path: two launches on the same directory agree on it however they spelled the path.
 #[cfg(windows)]
-fn socket_name(data_dir: &Path) -> io::Result<Name<'static>> {
-    let canonical = data_dir.canonicalize()?;
-    let digest = blake3::hash(canonical.as_os_str().as_encoded_bytes());
-    format!("adamantine-gui-{}", digest.to_hex()).to_ns_name::<GenericNamespaced>()
+fn socket_name(data_dir: &Path) -> Result<Name<'static>, FocusError> {
+    data_dir
+        .canonicalize()
+        .and_then(|canonical| {
+            let digest = blake3::hash(canonical.as_os_str().as_encoded_bytes());
+            format!("adamantine-gui-{}", digest.to_hex()).to_ns_name::<GenericNamespaced>()
+        })
+        .map_err(|source| FocusError::Name {
+            data_dir: data_dir.to_path_buf(),
+            source,
+        })
+}
+
+#[cfg(unix)]
+fn bind_listener(data_dir: &Path, name: Name<'_>) -> io::Result<TokioListener> {
+    let options = ListenerOptions::new().name(name).try_overwrite(true);
+    #[cfg(target_os = "linux")]
+    let options = options.mode(SOCKET_MODE);
+    let listener = options.create_tokio()?;
+    // The bound mode can be narrowed by umask. macOS also needs permissions set after bind.
+    std::fs::set_permissions(
+        data_dir.join(SOCKET_FILE),
+        std::fs::Permissions::from_mode(SOCKET_MODE),
+    )?;
+    Ok(listener)
+}
+
+#[cfg(windows)]
+fn bind_listener(_data_dir: &Path, name: Name<'_>) -> io::Result<TokioListener> {
+    // OW grants access to the pipe's owner. Interprocess binds the first pipe instance with
+    // FILE_FLAG_FIRST_PIPE_INSTANCE and rejects remote clients.
+    let descriptor = SecurityDescriptor::deserialize(widestring::u16cstr!("D:P(A;;GA;;;OW)"))?;
+    ListenerOptions::new()
+        .name(name)
+        .security_descriptor(descriptor)
+        .create_tokio()
 }
 
 /// Starts listening for second launches on `data_dir` and returns a channel that yields one
@@ -86,24 +152,17 @@ fn socket_name(data_dir: &Path) -> io::Result<Name<'static>> {
 /// removing a leftover socket from a previous run safe. The listener thread runs until the
 /// process exits or the receiver is dropped.
 pub fn listen(data_dir: &Path) -> Result<mpsc::UnboundedReceiver<()>, FocusError> {
-    let name = socket_name(data_dir).map_err(|source| FocusError::Name {
-        data_dir: data_dir.to_path_buf(),
-        source,
-    })?;
+    let name = socket_name(data_dir)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(FocusError::Runtime)?;
     let listener = {
         let _entered = runtime.enter();
-        ListenerOptions::new()
-            .name(name)
-            .try_overwrite(true)
-            .create_tokio()
-            .map_err(|source| FocusError::Listen {
-                data_dir: data_dir.to_path_buf(),
-                source,
-            })?
+        bind_listener(data_dir, name).map_err(|source| FocusError::Listen {
+            data_dir: data_dir.to_path_buf(),
+            source,
+        })?
     };
     let (requests, receiver) = mpsc::unbounded_channel();
     thread::Builder::new()
@@ -160,10 +219,7 @@ async fn is_focus_request(connection: impl AsyncRead + Unpin) -> bool {
 /// Errors with [`FocusError::Connect`] when nothing listens, which means the lock holder is not
 /// the desktop app or its socket is stale.
 pub fn request_focus(data_dir: &Path) -> Result<(), FocusError> {
-    let name = socket_name(data_dir).map_err(|source| FocusError::Name {
-        data_dir: data_dir.to_path_buf(),
-        source,
-    })?;
+    let name = socket_name(data_dir)?;
     let mut stream = Stream::connect(name).map_err(|source| FocusError::Connect {
         data_dir: data_dir.to_path_buf(),
         source,
@@ -247,6 +303,36 @@ mod tests {
 
         request_focus(dir.path()).unwrap();
         assert_eq!(next_request(&mut requests), Some(()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_focus_socket_has_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let _requests = listen(dir.path()).unwrap();
+        let mode = std::fs::metadata(dir.path().join(super::SOCKET_FILE))
+            .unwrap()
+            .permissions()
+            .mode();
+
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_overlong_path_is_named_in_the_focus_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x".repeat(200));
+
+        let error = listen(&path).unwrap_err();
+        assert!(matches!(error, FocusError::SocketPathTooLong { .. }));
+        assert!(error.to_string().contains(&*path.to_string_lossy()));
+        assert!(matches!(
+            request_focus(&path),
+            Err(FocusError::SocketPathTooLong { .. })
+        ));
     }
 
     #[test]

@@ -106,7 +106,8 @@ impl AppView {
     /// Checks the typed current passkey, takes a backup point and changes the passkey to the new
     /// one on the worker thread, all as one passkey change data operation, so nothing starts
     /// between the backup and the re-key. A failed backup aborts the change and the form reports
-    /// it. The database and the keys travel with the work and come back with its result, because
+    /// it. The re-key starts only once the counts' database reads have ended. The database and
+    /// the keys travel with the work and come back with its result, because
     /// the database is re-keyed in place and nothing else may use it meanwhile.
     fn submit_passkey_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.passkey_dialog.clone() else {
@@ -146,6 +147,8 @@ impl AppView {
         };
         // Takes the chat's connection away while the database is gone.
         self.connect_chat(cx);
+        // A count already reading the database still has it open under the old key.
+        let reads = self.chat.update(cx, |chat, _| chat.take_prompt_reads());
         let store = self
             .process
             .credential_store
@@ -154,6 +157,7 @@ impl AppView {
             .cloned();
         let directory_lock = open.directory.clone();
         let work = tokio_bridge::spawn_blocking(cx, move || {
+            reads.wait();
             let path = open.directory.path();
             let outcome = passkey_change::verify_current_passkey(path, &keys, current_passkey)
                 .and_then(|()| {

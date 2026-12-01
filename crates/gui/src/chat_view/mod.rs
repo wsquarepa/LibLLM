@@ -36,6 +36,7 @@ pub use self::command_drawer::{
     COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, drawer_category_selector,
     drawer_row_selector,
 };
+pub(crate) use self::prompt_reads::PromptReads;
 use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
@@ -51,6 +52,7 @@ mod composer;
 mod dock;
 mod message_actions;
 mod message_row;
+mod prompt_reads;
 
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
 pub const DRAFT_SELECTOR: &str = "chat-draft";
@@ -565,6 +567,8 @@ pub struct ChatView {
     context_limit: Option<usize>,
     /// The count under way. Replacing it drops what it would still have shown.
     count_task: Option<Task<()>>,
+    /// The database reads of counts, which go on after their task is dropped.
+    prompt_reads: PromptReads,
     /// Whether files dragged from the platform are over the composer, where a drop attaches
     /// rather than imports.
     file_drag_over_composer: bool,
@@ -652,6 +656,7 @@ impl ChatView {
             prompt_tokens: None,
             context_limit: None,
             count_task: None,
+            prompt_reads: PromptReads::new(),
             file_drag_over_composer: false,
             _subscriptions: vec![subscription],
         }
@@ -1654,6 +1659,12 @@ impl ChatView {
         }));
     }
 
+    /// Hands over the prompt reads begun so far, to be waited for. Disconnect first, so that no
+    /// further read opens the database.
+    pub(crate) fn take_prompt_reads(&mut self) -> PromptReads {
+        std::mem::replace(&mut self.prompt_reads, PromptReads::new())
+    }
+
     /// Reads, off the foreground, what the next prompt would be built from.
     fn read_next_prompt(
         &self,
@@ -1663,7 +1674,9 @@ impl ChatView {
         let connection = self.connection.clone()?;
         let session_id = self.shown.as_ref()?.id.clone();
         let draft = message_text(&self.composer.read(cx).value()).to_owned();
+        let reading = self.prompt_reads.guard();
         Some(tokio_bridge::spawn_blocking(cx, move || {
+            let _reading = reading;
             let context = connection.read_context()?;
             chat::next_prompt(&context, &session_id, &draft)
         }))

@@ -70,11 +70,12 @@ check_default_home_install() {
         fail "second install (idempotence) failed"
     [ -z "$(sort "$home/.local/share/adamantine-chat/install-manifest" | uniq -d)" ] ||
         fail "reinstall duplicated manifest entries"
-    env -i HOME="$home" PATH="/usr/bin:/bin" "$PKG/install.sh" --uninstall >/dev/null 2>&1 ||
-        fail "uninstall failed"
+    env -i HOME="$home" PATH="/usr/bin:/bin" "$PKG/install.sh" --uninstall >"$WORK/uninstall.log" 2>&1 ||
+        fail "uninstall failed: $(cat "$WORK/uninstall.log")"
+    grep -q "Noto Sans license" "$WORK/uninstall.log" || fail "uninstall did not mention the license"
     for f in "$home/.local/bin/admc" "$home/.local/bin/adamantine" \
         "$home/.local/share/applications/$APP_ID.desktop" \
-        "$home/.local/share/licenses/adamantine-chat/NotoSans-OFL.txt" \
+        "$home/.local/share/licenses/adamantine-chat" \
         "$home/.local/share/icons/hicolor/scalable/apps/$APP_ID.svg" \
         "$home/.local/share/icons/hicolor/256x256/apps/$APP_ID.png" \
         "$home/.local/share/icons/hicolor/512x512/apps/$APP_ID.png" \

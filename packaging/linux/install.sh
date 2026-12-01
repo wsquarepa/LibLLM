@@ -151,8 +151,9 @@ uninstall_all() {
     done <"$MANIFEST"
     rm -f "$MANIFEST"
     rmdir_if_empty "$(dirname "$MANIFEST")"
+    rmdir_if_empty "$(dirname "$FONT_LICENSE")"
     refresh_caches
-    echo "Removed admc, adamantine, the desktop entry and the icons"
+    echo "Removed admc, adamantine, the desktop entry, the icons and the Noto Sans license"
 }
 
 resolve_dirs

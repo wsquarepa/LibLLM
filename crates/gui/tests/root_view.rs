@@ -127,9 +127,9 @@ use adamantine_gui::settings_modal::{
     SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR,
     SHOW_THINKING_SELECTOR, SWITCH_AUTH_DIALOG_SELECTOR, Section, SettingsEvent, SettingsModal,
     TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, VERIFY_SELECTOR, auth_mode_selector,
-    backup_point_selector, check_with_passkey_selector, preset_option_selector,
-    preset_select_selector, restore_selector, retention_selector, section_selector,
-    settings_row_selector, theme_mode_selector,
+    backup_point_selector, check_with_passkey_selector, option_title_selector,
+    preset_option_selector, preset_select_selector, restore_selector, retention_selector,
+    section_selector, settings_row_selector, theme_mode_selector,
 };
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, COLLAPSE_SIDEBAR_SELECTOR, DISMISS_UPDATE_SELECTOR,
@@ -3267,6 +3267,35 @@ async fn the_default_preset_selects_list_names_save_identities_and_shape_the_nex
     send_message(&view, &mut visual, "hi");
     let prompts = completion_prompts(&runtime, &server);
     assert!(prompts[0].contains("<|im_start|>"), "{}", prompts[0]);
+}
+
+#[gpui::test]
+async fn a_long_preset_name_stays_on_one_line_inside_its_option(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute(
+            "UPDATE instruct_presets SET name = 'A preset name far longer than the select ' || name",
+            [],
+        )
+        .expect("the names are lengthened");
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::Generation);
+
+    click(&mut visual, preset_select_selector(PresetKind::Instruct));
+
+    let option_selector = preset_option_selector(DEFAULT_INSTRUCT_PRESET_ID);
+    let option = bounds_of(&mut visual, leak(option_selector.clone()));
+    let title = bounds_of(&mut visual, leak(option_title_selector(&option_selector)));
+    assert!(
+        title.left() >= option.left() && title.right() <= option.right(),
+        "{title:?} {option:?}"
+    );
+    assert!(
+        title.top() >= option.top() && title.bottom() <= option.bottom(),
+        "{title:?} {option:?}"
+    );
 }
 
 #[gpui::test]

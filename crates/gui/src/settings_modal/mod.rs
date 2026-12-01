@@ -44,6 +44,7 @@ pub use self::backups::{
 };
 use self::catalog::{Conditions, matching_rows, section_rows, selection_for};
 pub use self::catalog::{Row, Section};
+pub use self::choices::option_title_selector;
 use self::choices::{Choice, ChoiceSelect, choice_select, show_choice};
 use self::field::Inputs;
 pub use self::field::{Field, FieldView};

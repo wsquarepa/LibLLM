@@ -371,7 +371,7 @@ mod tests {
     use crate::markdown::parse;
 
     fn kept(text: &str) -> String {
-        keep_line_breaks(text, parse(text, "test").as_ref(), &[]).into_owned()
+        keep_line_breaks(text, parse(text).as_ref(), &[]).into_owned()
     }
 
     #[test]

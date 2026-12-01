@@ -105,9 +105,8 @@ pub(crate) fn literal_markdown(text: &str) -> String {
 }
 
 /// The syntax tree of `text`, read as GitHub's markdown with block math, which is what the
-/// toolkit renders. `None` when the parser refuses the text or panics on it, which is logged
-/// with `purpose`, what the tree was wanted for.
-pub(crate) fn parse(text: &str, purpose: &'static str) -> Option<Node> {
+/// toolkit renders. `None` when the parser refuses the text or panics on it, which is logged.
+pub(crate) fn parse(text: &str) -> Option<Node> {
     // Like the toolkit, contain markdown-rs panics on model and user input.
     let parsed = catch_unwind(|| {
         let mut options = ParseOptions::gfm();
@@ -117,13 +116,13 @@ pub(crate) fn parse(text: &str, purpose: &'static str) -> Option<Node> {
     match parsed {
         Ok(Ok(root)) => Some(root),
         Ok(Err(error)) => {
-            tracing::warn!(purpose, failure = "parse_error", rule_id = %error.rule_id, "markdown.parse");
+            tracing::warn!(failure = "parse_error", rule_id = %error.rule_id, "markdown.parse");
             None
         }
         // The payload is not logged: a slicing panic quotes the text being parsed, which is a
         // private message body. `crate::panic_hook` printed only where it was raised.
         Err(_) => {
-            tracing::warn!(purpose, failure = "parser_panic", "markdown.parse");
+            tracing::warn!(failure = "parser_panic", "markdown.parse");
             None
         }
     }
@@ -142,7 +141,7 @@ pub(crate) struct PreparedMarkdown {
 /// written is escaped into ordinary text, which wraps in a narrow column where the toolkit would
 /// shrink a kept tag to fit.
 pub(crate) fn prepare(text: &str) -> PreparedMarkdown {
-    let root = parse(text, "message_preparation");
+    let root = parse(text);
     let mut literal = Vec::new();
     if let Some(root) = &root {
         collect_literal_inline_html(root, &mut literal);
@@ -432,7 +431,7 @@ mod tests {
     #[test]
     fn literal_markdown_renders_as_the_text_it_was_made_from() {
         let text = "500. # Not *emphasis* <b>or</b> [a](link) `code` & so on\\";
-        let root = parse(&literal_markdown(text), "test").expect("escaped text parses");
+        let root = parse(&literal_markdown(text)).expect("escaped text parses");
 
         assert_eq!(root.to_string(), text);
     }

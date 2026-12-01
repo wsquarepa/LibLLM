@@ -590,7 +590,7 @@ pub struct ChatView {
     scroll: ScrollHandle,
     follow: AutoFollow,
     /// Whether the connection's tokenizer has failed to count since it was reported.
-    tokenizer: TokenizerState,
+    tokenizer_state: TokenizerState,
     /// How many messages the shown session's last count left out, where the next one starts
     /// looking.
     last_drop: usize,
@@ -684,7 +684,7 @@ impl ChatView {
             message_focus: Vec::new(),
             scroll: ScrollHandle::new(),
             follow: AutoFollow::new(),
-            tokenizer: TokenizerState::default(),
+            tokenizer_state: TokenizerState::default(),
             last_drop: 0,
             prompt_tokens: None,
             context_limit: None,
@@ -939,7 +939,7 @@ impl ChatView {
     /// Lets the next count ask the tokenizer again, for when the connection's counter is
     /// replaced.
     pub(crate) fn forget_tokenizer_failure(&mut self) {
-        self.tokenizer = TokenizerState::default();
+        self.tokenizer_state = TokenizerState::default();
     }
 
     /// Shows the open session, or none. Showing a different session than before ends a
@@ -1667,9 +1667,9 @@ impl ChatView {
             let context_limit = prompt.context_limit();
             // The sender is dropped with this task, which cancels a count a later change has
             // replaced, along with any request it is waiting for.
-            let (_replaced_with_this_task, replaced) = oneshot::channel::<()>();
+            let (_superseded_by_next_count, replaced) = oneshot::channel::<()>();
             let Ok(counting) = this.update(cx, |view, cx| {
-                let (tokenizer, last_drop) = (view.tokenizer, view.last_drop);
+                let (tokenizer, last_drop) = (view.tokenizer_state, view.last_drop);
                 tokio_bridge::spawn(cx, async move {
                     tokio::select! {
                         _ = replaced => None,
@@ -1682,7 +1682,7 @@ impl ChatView {
             match counting.await {
                 Ok(Some(counted)) => {
                     this.update(cx, |view, cx| {
-                        view.tokenizer = counted.tokenizer;
+                        view.tokenizer_state = counted.state;
                         view.last_drop = counted.dropped;
                         view.prompt_tokens = Some(counted.count);
                         view.context_limit = Some(context_limit);

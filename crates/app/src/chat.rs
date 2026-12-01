@@ -345,7 +345,7 @@ pub enum TokenizerState {
 pub struct PromptTokens {
     pub count: usize,
     /// What to pass to the next count made with the same counter.
-    pub tokenizer: TokenizerState,
+    pub state: TokenizerState,
     /// How many of the oldest messages were left out to count it. Passing it to the next count of
     /// the same session saves tokenize requests.
     pub dropped: usize,
@@ -372,13 +372,13 @@ impl NextPrompt {
     /// asked, because each failed request is logged as an error. `last_drop` is
     /// [`PromptTokens::dropped`] of the session's previous count, or 0; it affects only how many
     /// requests this one makes.
-    pub async fn token_count(&self, tokenizer: TokenizerState, last_drop: usize) -> PromptTokens {
-        if tokenizer == TokenizerState::Answering {
+    pub async fn token_count(&self, state: TokenizerState, last_drop: usize) -> PromptTokens {
+        if state == TokenizerState::Answering {
             match self.fitted_token_count(last_drop).await {
                 Ok((count, dropped)) => {
                     return PromptTokens {
                         count,
-                        tokenizer,
+                        state,
                         dropped,
                     };
                 }
@@ -391,7 +391,7 @@ impl NextPrompt {
             count: self
                 .token_counter
                 .heuristic_count(&self.prompt.render(0), 1),
-            tokenizer: TokenizerState::Failed,
+            state: TokenizerState::Failed,
             dropped: 0,
         }
     }
@@ -430,14 +430,18 @@ pub fn next_prompt(
             .push(head, Message::new(Role::User, draft.to_owned()));
     }
     Ok(NextPrompt {
-        prompt: turn_prompt(ctx, &db, &session)?,
+        prompt: load_turn_prompt(ctx, &db, &session)?,
         token_counter: ctx.token_counter.clone(),
         context_limit: ctx.context_limit,
     })
 }
 
 /// The one way a turn's prompt is read, for sending it and for counting it.
-fn turn_prompt(ctx: &ChatContext, db: &Database, session: &Session) -> Result<TurnPrompt, DbError> {
+fn load_turn_prompt(
+    ctx: &ChatContext,
+    db: &Database,
+    session: &Session,
+) -> Result<TurnPrompt, DbError> {
     TurnPrompt::load(
         session,
         Some(db),
@@ -484,7 +488,7 @@ pub(crate) fn start_generation(
     target: ReplyTarget,
     stop: StopHandle,
 ) -> Result<Generation, ChatError> {
-    let prompt = turn_prompt(ctx, &db, &session)?;
+    let prompt = load_turn_prompt(ctx, &db, &session)?;
     let (prompt_head, parent, original, prompt, reasoning) = match target {
         ReplyTarget::Answer(head) => (head, Some(head), None, prompt, ctx.reasoning_preset.clone()),
         ReplyTarget::Continue {
@@ -2051,25 +2055,17 @@ pub(crate) mod tests {
         );
         // Sending trims nothing when the prompt cannot be counted.
         ctx.context_limit = 300;
-        let whole = TurnPrompt::load(
-            &stored(&store),
-            Some(&store.reader),
-            &ContextManager::new(ctx.context_limit),
-            &ctx.worldbooks,
-            &ctx.regex,
-            &ctx.instruct_preset,
-            None,
-        )
-        .expect("the prompt loads")
-        .render(0);
+        let whole = load_turn_prompt(&ctx, &store.reader, &stored(&store))
+            .expect("the prompt loads")
+            .render(0);
 
         let prompt = next_prompt(&ctx, &store.session_id, "").expect("the next prompt is read");
         let first = prompt.token_count(TokenizerState::Answering, 0).await;
-        let second = prompt.token_count(first.tokenizer, first.dropped).await;
+        let second = prompt.token_count(first.state, first.dropped).await;
 
         let expected = PromptTokens {
             count: estimate(&whole),
-            tokenizer: TokenizerState::Failed,
+            state: TokenizerState::Failed,
             dropped: 0,
         };
         assert_eq!(first, expected);

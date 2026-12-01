@@ -46,7 +46,7 @@ pub const CHECKED_CHOICE_SELECTOR: &str = "chip-menu-checked-choice";
 
 const NO_CHOICE: &str = "None";
 const CHOOSE_CHARACTER_FIRST: &str = "Choose a character first";
-const NO_OPEN_CHAT: &str = "No chat is open";
+const NO_OPEN_CHAT: &str = "No session is open";
 const CHOICES_UNLISTED: &str = "The characters and personas cannot be listed";
 const PRESETS_UNLISTED: &str = "The sampling presets cannot be listed";
 /// The gap between a chip and the menu that opens above it.

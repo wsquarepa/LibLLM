@@ -57,9 +57,9 @@ const STATUS_STOP_LABEL: &str = "Stop (Esc)";
 /// Stands in the context strip for a count not known yet.
 const UNCOUNTED: &str = "\u{2026}";
 const STATUS_SEPARATOR: &str = "\u{b7}";
-const NO_SESSION_REASON: &str = "Open or start a chat to send a message.";
+const NO_SESSION_REASON: &str = "Open or start a session to send a message.";
 /// Why Send is disabled while the chat has no connection and nothing says why.
-const NOT_CONNECTED_REASON: &str = "The chat is not connected to a server.";
+const NOT_CONNECTED_REASON: &str = "The app is not connected to a server.";
 const EMPTY_DRAFT_REASON: &str = "Type a message to send it.";
 /// What the placeholder says after naming the character.
 const PLACEHOLDER_HINTS: &str = "   / commands  \u{b7}  @ mention";

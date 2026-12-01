@@ -1,5 +1,5 @@
 //! The top of the sidebar: the collapse button and the wordmark, then the search field with the
-//! Library and New chat buttons.
+//! Library and New session buttons.
 
 use gpui::{
     Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Styled,
@@ -59,7 +59,7 @@ impl Sidebar {
             .secondary()
             .border_1()
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::OpenLibrary)));
-        let new_chat = icon_button("new-chat", IconName::Plus, "New chat")
+        let new_chat = icon_button("new-chat", IconName::Plus, "New session")
             .primary()
             .track_focus(&self.new_chat_focus)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewChat)));
@@ -67,7 +67,7 @@ impl Sidebar {
             Input::new(&self.search)
                 .py_0()
                 .text_base()
-                .aria_label("Search chats")
+                .aria_label("Search sessions")
                 .prefix(
                     Icon::new(IconName::Search)
                         .with_size(SEARCH_ICON_SIZE)

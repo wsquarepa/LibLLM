@@ -28,7 +28,7 @@ use crate::theme;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
 
 pub(super) const WITHOUT_LABEL: &str = "No persona";
-const WITHOUT_DESCRIPTION: &str = "The chat starts without a persona.";
+const WITHOUT_DESCRIPTION: &str = "The session starts without a persona.";
 const SEARCH_LABEL: &str = "Search personas";
 const GRID_LABEL: &str = "Personas";
 const NO_MATCHES: &str = "No matches";

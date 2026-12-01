@@ -39,7 +39,7 @@ enum Emphasis {
 /// The footer's account of the chat, for the character and persona named, in runs.
 fn summary_runs<'a>(character: &'a str, persona: Option<&'a str>) -> Vec<(&'a str, Emphasis)> {
     let mut runs = vec![
-        ("Creating a chat with ", Emphasis::Plain),
+        ("Creating a session with ", Emphasis::Plain),
         (character, Emphasis::Character),
     ];
     match persona {
@@ -168,7 +168,7 @@ mod tests {
         assert_eq!(
             summary_runs("Mira", Some("Wanderer")),
             [
-                ("Creating a chat with ", Emphasis::Plain),
+                ("Creating a session with ", Emphasis::Plain),
                 ("Mira", Emphasis::Character),
                 (" as ", Emphasis::Plain),
                 ("Wanderer", Emphasis::Persona),
@@ -177,7 +177,7 @@ mod tests {
         assert_eq!(
             summary_runs("Mira", None),
             [
-                ("Creating a chat with ", Emphasis::Plain),
+                ("Creating a session with ", Emphasis::Plain),
                 ("Mira", Emphasis::Character),
                 (" without a persona", Emphasis::Plain),
             ]

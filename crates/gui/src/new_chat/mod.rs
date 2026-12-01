@@ -441,7 +441,7 @@ impl NewChatWizard {
                 )
         });
         let (leading, label, trailing) = match self.step {
-            Step::Finalize => (Some(IconName::Check), "Create chat", None),
+            Step::Finalize => (Some(IconName::Check), "Create session", None),
             Step::Character | Step::Persona => (None, "Next", Some(IconName::ArrowRight)),
         };
         let next = div()
@@ -546,7 +546,7 @@ impl Render for NewChatWizard {
             .id("new-chat-wizard")
             .debug_selector(|| NEW_CHAT_WIZARD_SELECTOR.to_owned())
             .role(Role::Group)
-            .aria_label("New chat")
+            .aria_label("New session")
             .key_context(NEW_CHAT_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|wizard, _: &NextStep, window, cx| {

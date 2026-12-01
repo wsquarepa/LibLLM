@@ -1075,7 +1075,7 @@ impl ChatView {
             }
         };
         if self.connection.is_none() {
-            self.show_note("The chat is not connected, so nothing can be retried.", cx);
+            self.show_note("The app is not connected, so nothing can be retried.", cx);
             return;
         }
         self.begin(request, window, cx);
@@ -1098,7 +1098,7 @@ impl ChatView {
             self.show_note("There is no assistant reply to continue.", cx);
         } else if self.connection.is_none() {
             self.show_note(
-                "The chat is not connected, so the reply cannot be continued.",
+                "The app is not connected, so the reply cannot be continued.",
                 cx,
             );
         } else {
@@ -2053,7 +2053,7 @@ mod tests {
         assert_eq!(
             chat.read_with(visual, |chat, cx| chat.send_unavailable_reason(cx))
                 .as_deref(),
-            Some("The chat is not connected to a server.")
+            Some("The app is not connected to a server.")
         );
     }
 

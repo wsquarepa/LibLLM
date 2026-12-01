@@ -13,7 +13,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/clear",
         aliases: &[],
-        description: "Start a new, empty chat",
+        description: "Start a new, empty session",
     },
     CommandInfo {
         name: "/system",
@@ -63,7 +63,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/new",
         aliases: &[],
-        description: "Start a new chat",
+        description: "Start a new session",
     },
     CommandInfo {
         name: "/note",
@@ -123,7 +123,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/quit",
         aliases: &["/exit"],
-        description: "Exit the chat",
+        description: "Quit Adamantine Chat",
     },
 ];
 
@@ -226,7 +226,7 @@ mod tests {
     #[test]
     fn new_is_a_command_of_its_own_and_no_alias_of_clear() {
         let new = find("/new").expect("/new is a command");
-        assert_eq!((new.name, new.description), ("/new", "Start a new chat"));
+        assert_eq!((new.name, new.description), ("/new", "Start a new session"));
         assert_eq!(find("/clear").map(|c| c.aliases), Some(&[][..]));
     }
 
@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn a_bare_query_also_matches_descriptions_ignoring_case() {
-        assert_eq!(matched_names("EMPTY chat"), ["/clear"]);
+        assert_eq!(matched_names("EMPTY session"), ["/clear"]);
     }
 
     #[test]

@@ -46,7 +46,7 @@ pub const WORDMARK_SELECTOR: &str = "sidebar-wordmark";
 pub const SEARCH_FIELD_SELECTOR: &str = "sidebar-search";
 pub const LIBRARY_BUTTON_SELECTOR: &str = "library-button";
 pub const NEW_CHAT_SELECTOR: &str = "new-chat-button";
-/// The New chat that a list with no sessions offers.
+/// The New session button that a list with no sessions offers.
 pub const EMPTY_NEW_CHAT_SELECTOR: &str = "empty-new-chat-button";
 pub const CHATS_HEADING_SELECTOR: &str = "chats-heading";
 pub const SETTINGS_BUTTON_SELECTOR: &str = "settings-button";
@@ -216,7 +216,7 @@ impl Sidebar {
 
     /// The heading over the search results, or `None` when the query is empty.
     pub fn chats_heading(&self) -> Option<String> {
-        (!self.query.is_empty()).then(|| format!("Chats ({})", self.shown_sessions().count()))
+        (!self.query.is_empty()).then(|| format!("Sessions ({})", self.shown_sessions().count()))
     }
 
     /// Shows the sessions whose name has `query`. A rename of a row that goes out of sight is
@@ -458,7 +458,7 @@ impl Sidebar {
         );
     }
 
-    /// The session rows, with a count during search and a New chat button for an empty store.
+    /// The session rows, with a count during search and a New session button for an empty store.
     fn chat_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let rows: Vec<_> = self
             .shown_sessions()
@@ -501,7 +501,7 @@ impl Sidebar {
                 Button::new("empty-new-chat")
                     .primary()
                     .w_full()
-                    .label("New chat")
+                    .label("New session")
                     .on_click(cx.listener(|sidebar, _, window, cx| {
                         window.focus(&sidebar.new_chat_focus, cx);
                         cx.emit(SidebarEvent::NewChat);

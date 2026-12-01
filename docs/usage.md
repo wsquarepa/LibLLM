@@ -10,13 +10,13 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Action | Linux / Windows | macOS |
 |---|---|---|
 | Focus sidebar | Ctrl+1 | Cmd+1 |
-| Focus chat messages | Ctrl+2 | Cmd+2 |
+| Focus messages | Ctrl+2 | Cmd+2 |
 | Focus composer | Ctrl+3 | Cmd+3 |
 | Toggle sidebar | Ctrl+B | Cmd+B |
 | Open settings | Ctrl+, | Cmd+, |
-| Go to the sidebar's search field; in Settings, the Library or the new-chat wizard, to that dialog's search or filter field | Ctrl+F | Cmd+F |
-| Go to the next step of the new-chat wizard, or create the chat on the last one | Ctrl+Enter | Cmd+Enter |
-| Pick the card at the cursor in the new-chat wizard (a picked character is dropped) | Space / Enter | Space / Enter |
+| Go to the sidebar's search field; in Settings, the Library or the new-session wizard, to that dialog's search or filter field | Ctrl+F | Cmd+F |
+| Go to the next step of the new-session wizard, or create the session on the last one | Ctrl+Enter | Cmd+Enter |
+| Pick the card at the cursor in the new-session wizard (a picked character is dropped) | Space / Enter | Space / Enter |
 | Open the command drawer (not while a dialog is open) | Ctrl+K | Cmd+K |
 | Move between controls | Tab / Shift+Tab | Tab / Shift+Tab |
 | Activate a button, picker, toggle or message action | Enter / Space | Enter / Space |
@@ -25,7 +25,7 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Retry (replies only), copy, edit or fork the focused message | R / C / E / F | R / C / E / F |
 | Open the focused message's menu | Shift+F10 or Menu | Shift+F10 (Shift+Fn+F10 when required) |
 | Open the selected session | Enter / Space | Enter / Space |
-| Open the new-chat wizard, from the sidebar | Ctrl+N | Cmd+N |
+| Open the new-session wizard, from the sidebar | Ctrl+N | Cmd+N |
 | Rename the focused session | F2 | F2 (Fn+F2 when required) |
 | Ask to delete the focused session | Delete | Forward Delete (Fn+Delete) |
 | Open the focused session's menu | Shift+F10 / Menu | Shift+F10 |
@@ -71,7 +71,7 @@ shortcuts apply to session rows, so typing in the rename field keeps its normal 
 The command drawer lists the slash commands above the composer. Open it with the shortcut above,
 or by typing `/` into an empty composer. Type to filter by name, alias or description, then
 press Enter or click a command; the draft is left as it is. For example, type `new` and press
-Enter to open the new-chat wizard. Escape closes the drawer and returns to the composer, and so
+Enter to open the new-session wizard. Escape closes the drawer and returns to the composer, and so
 does choosing a command. Window actions are commands too: `/sidebar`, `/composer`, `/config`
 (alias `/settings`) and `/library`.
 
@@ -90,9 +90,9 @@ character's picture (a monogram where there is none), the session's name, the fi
 last message as the message list shows it, and how long ago that message was sent: `now`, `5m`,
 `2h` or `3d`. A session with no messages shows how long ago it last changed.
 
-The search field filters the rows by name as you type, ignoring case, under a **Chats (N)**
+The search field filters the rows by name as you type, ignoring case, under a **Sessions (N)**
 heading that counts the rows shown. It does not search the text of messages. Beside it are the
-**Library** and **New chat** buttons. The button next to the **ADMC** wordmark collapses the
+**Library** and **New session** buttons. The button next to the **ADMC** wordmark collapses the
 sidebar, and the button that takes its place brings it back. The gear at the bottom opens
 Settings.
 
@@ -100,28 +100,28 @@ Right-click a row, or press Shift+F10 or the Menu key on it, for **Rename** and 
 Deleting asks first, with the focus on **Cancel**, so Enter does not delete unless you move to
 **Delete session**.
 
-## New Chats
+## New Sessions
 
-`/new` and the sidebar's **New chat** button open the new-chat wizard, which starts a chat with
+`/new` and the sidebar's **New session** button open the new-session wizard, which starts a session with
 one character in three steps. First choose a character from the grid of cards, which has a
 search field; beside it are the About text (labelled **Description**) and first message of the
 card at the cursor. Group chats cannot be started here yet. Then choose a persona from a grid of
 the same kind. The `default_persona` of the config is preselected and marked as the default in
 its details, and without one the wizard starts on **No persona**. Last, choose the sampling
-preset, which starts on Default. **Create chat** opens the new chat, starting from the
+preset, which starts on Default. **Create session** opens the new session, starting from the
 character's greeting. Tab moves from the search field into the grid, where the arrows move
 between cards and Space or Enter picks one. Ctrl/Cmd+Enter moves on a step, **Back** returns to
 the one before, and Escape or the close button closes the wizard without creating anything.
 
-`/clear` starts an empty chat.
+`/clear` starts an empty session.
 
 ## Sampling Presets
 
-A sampling preset is a named set of sampling parameters. Each chat uses one, chosen with the
+A sampling preset is a named set of sampling parameters. Each session uses one, chosen with the
 Sampling preset chip under the composer or with `/preset`. A change applies from the next
-message, and new chats start on the built-in Default unless the wizard is given another. The
+message, and new sessions start on the built-in Default unless the wizard is given another. The
 chip's menu also has **Edit** and **Duplicate** on each preset and **+ New preset…** below them.
-These open the preset's editor in the Library, and Save or Cancel brings you back to the chat.
+These open the preset's editor in the Library, and Save or Cancel brings you back to the session.
 Duplicating from the chip opens an unsaved copy, which Save creates and Cancel discards, while
 **Duplicate** in the Library stores the copy at once.
 
@@ -129,7 +129,7 @@ Manage presets in the Library under **Sampling presets** (`/library`). Names are
 no two presets share one. The editor has a slider and a number box for each parameter, and
 **Reset to defaults** puts the built-in values back without saving them. Leaving an editor with
 changes that are not saved asks whether to save, discard or keep editing, including when you
-close the window. Deleting a preset moves the chats that use it to Default, after a
+close the window. Deleting a preset moves the sessions that use it to Default, after a
 confirmation that says how many there are. Default cannot be deleted.
 
 ## Importing

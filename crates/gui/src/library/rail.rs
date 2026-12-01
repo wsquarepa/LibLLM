@@ -24,7 +24,7 @@ const ENTRY_LINE_HEIGHT: Pixels = px(19.);
 
 /// The rail's groups and their kinds, top to bottom.
 const GROUPS: [(&str, &[Kind]); 2] = [
-    ("CHAT CONTENT", &[Kind::Character, Kind::Persona]),
+    ("SESSION CONTENT", &[Kind::Character, Kind::Persona]),
     ("GENERATION", &[Kind::SamplingPreset]),
 ];
 

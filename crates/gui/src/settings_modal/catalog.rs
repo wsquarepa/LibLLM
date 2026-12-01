@@ -111,7 +111,7 @@ impl Row {
     /// in their section.
     pub(super) fn heading(self) -> &'static str {
         match self {
-            Row::SendWithEnter | Row::ShowThinking | Row::Theme => "Chat",
+            Row::SendWithEnter | Row::ShowThinking | Row::Theme => "Sessions",
             Row::ApiUrl => "Server",
             Row::Authentication | Row::AuthField(_) => "Authentication",
             Row::TlsSkipVerify | Row::TestConnection => "Verification",

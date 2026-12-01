@@ -1657,7 +1657,7 @@ async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut Te
     visual.run_until_parked();
     assert!(
         wizard_is_offered(&view, &visual),
-        "the fifth stop is the list's New chat"
+        "the fifth stop is the list's New session"
     );
     wait_until(&mut visual, |visual| {
         wizard_value(&view, visual, |wizard| !wizard.card_labels().is_empty())
@@ -1710,7 +1710,10 @@ async fn the_search_field_filters_rows_by_name_under_the_chats_heading(cx: &mut 
     search_chats(&mut visual, "DRAGON");
 
     assert_eq!(shown_names(&view, &visual), ["A dragonfly", "Dragon plans"]);
-    assert_eq!(chats_heading(&view, &visual).as_deref(), Some("Chats (2)"));
+    assert_eq!(
+        chats_heading(&view, &visual).as_deref(),
+        Some("Sessions (2)")
+    );
     let heading = bounds_of(&mut visual, CHATS_HEADING_SELECTOR);
     assert!(heading.top() >= bounds_of(&mut visual, SEARCH_FIELD_SELECTOR).bottom());
     assert!(heading.bottom() <= bounds_of(&mut visual, leak(row_selector(&ids[2]))).top());
@@ -1723,7 +1726,10 @@ async fn the_search_field_filters_rows_by_name_under_the_chats_heading(cx: &mut 
     search_chats(&mut visual, "message");
 
     assert_eq!(shown_names(&view, &visual), Vec::<String>::new());
-    assert_eq!(chats_heading(&view, &visual).as_deref(), Some("Chats (0)"));
+    assert_eq!(
+        chats_heading(&view, &visual).as_deref(),
+        Some("Sessions (0)")
+    );
     assert!(rendered(&mut visual, CHATS_HEADING_SELECTOR).is_some());
     assert_eq!(
         rendered(&mut visual, EMPTY_NEW_CHAT_SELECTOR),
@@ -3002,7 +3008,7 @@ async fn settings_is_laid_out_as_its_design_frame(cx: &mut TestAppContext) {
     assert_eq!(close.right(), dialog.right() - px(1.) - px(20.));
     assert_eq!(shown(BREADCRUMB_SELECTOR).left(), nav.right() + px(20.));
 
-    let heading = shown("settings-heading-Chat");
+    let heading = shown("settings-heading-Sessions");
     assert_eq!(heading.top(), nav.top() + px(56.) + px(8.));
 
     let enter = shown("settings-row-send-with-enter");
@@ -3072,7 +3078,7 @@ async fn the_send_with_enter_description_says_what_the_keys_do_now(cx: &mut Test
 }
 
 const SECTION_HEADINGS: [(Section, &[&str]); 5] = [
-    (Section::General, &["settings-heading-Chat"]),
+    (Section::General, &["settings-heading-Sessions"]),
     (
         Section::Connection,
         &[
@@ -3113,7 +3119,7 @@ async fn each_settings_section_groups_its_rows_under_headings(cx: &mut TestAppCo
     }
 
     click(&mut visual, section_selector(Section::General));
-    let heading = rendered(&mut visual, "settings-heading-Chat").expect("heading is rendered");
+    let heading = rendered(&mut visual, "settings-heading-Sessions").expect("heading is rendered");
     let first = rendered(&mut visual, "settings-row-send-with-enter").expect("row is shown");
     assert!(heading.bottom() <= first.top());
 
@@ -6740,7 +6746,7 @@ async fn send_is_disabled_without_an_open_session_and_says_why(cx: &mut TestAppC
     assert_eq!(chat_shows(&view, &visual), None);
     assert_eq!(
         send_unavailable_reason(&view, &visual).as_deref(),
-        Some("Open or start a chat to send a message.")
+        Some("Open or start a session to send a message.")
     );
 }
 
@@ -13569,7 +13575,7 @@ async fn library_opens_on_its_filter_traps_tab_and_returns_focus_on_escape(
     assert!(rendered(&mut visual, LIBRARY_SELECTOR).is_some());
 
     type_text(&mut visual, "bob");
-    assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 chats"]);
+    assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 sessions"]);
 
     press_enter(&mut visual);
     visual.run_until_parked();
@@ -13627,7 +13633,7 @@ async fn library_rail_switches_kinds_with_arrows_and_shows_an_empty_kind(cx: &mu
     keys(&mut visual, "down");
     assert_eq!(preset_names(&view, &visual), ["Default"]);
     keys(&mut visual, "down up up");
-    assert_eq!(card_labels(&view, &visual), ["Card 000, In 0 chats"]);
+    assert_eq!(card_labels(&view, &visual), ["Card 000, In 0 sessions"]);
     assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_none());
 }
 
@@ -13868,7 +13874,7 @@ async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut Te
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     assert_eq!(
         card_labels(&view, &visual),
-        ["Ada Lovelace, In 2 chats", "Bob Builder, In 0 chats"]
+        ["Ada Lovelace, In 2 sessions", "Bob Builder, In 0 sessions"]
     );
 
     let detail = rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).expect("the detail panel shows");
@@ -13888,7 +13894,7 @@ async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut Te
     assert!(rendered(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR).is_none());
 
     click(&mut visual, leak(rail_selector(Kind::Persona)));
-    assert_eq!(card_labels(&view, &visual), ["Charles, In 1 chat"]);
+    assert_eq!(card_labels(&view, &visual), ["Charles, In 1 session"]);
     assert_eq!(
         library(&view, &visual).read_with(&visual, |library, _| library.about()),
         Some("An inventor of engines.".to_owned())
@@ -14020,7 +14026,7 @@ async fn library_filter_shortcut_works_from_the_grid_and_a_widened_detail_view(
     keys(&mut visual, "tab right");
     keys(&mut visual, filter_shortcut());
     type_text(&mut visual, "ada");
-    assert_eq!(card_labels(&view, &visual), ["Ada Lovelace, In 2 chats"]);
+    assert_eq!(card_labels(&view, &visual), ["Ada Lovelace, In 2 sessions"]);
 
     keys(&mut visual, "tab right");
     press_enter(&mut visual);
@@ -15787,7 +15793,7 @@ async fn slash_new_opens_the_wizard_on_its_filter_and_escape_returns_to_the_comp
     assert_eq!(announced(&view, &visual), "Step 1 of 3");
     assert_eq!(composer_text(&view, &visual), "");
     type_text(&mut visual, "bUiL");
-    assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 chats"]);
+    assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 sessions"]);
     for key in ["tab", "shift-tab"] {
         for press in 0..8 {
             keys(&mut visual, key);
@@ -15831,7 +15837,7 @@ async fn new_run_from_the_command_drawer_opens_the_wizard(cx: &mut TestAppContex
         wizard.read_with(visual, |wizard, _| wizard.is_loaded())
     });
     type_text(&mut visual, "bUiL");
-    assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 chats"]);
+    assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 sessions"]);
     assert_eq!(composer_text(&view, &visual), "");
 
     keys(&mut visual, "escape");
@@ -15903,7 +15909,7 @@ async fn the_wizard_is_finished_by_keyboard_alone(cx: &mut TestAppContext) {
     assert!(rendered(&mut visual, WIZARD_SUMMARY_SELECTOR).is_some());
     assert_eq!(
         wizard_summary(&view, &visual).as_deref(),
-        Some("Creating a chat with Ada Lovelace as Charles")
+        Some("Creating a session with Ada Lovelace as Charles")
     );
     assert_eq!(chosen_preset(&view, &visual), DEFAULT_SAMPLING_PRESET_ID);
     keys(&mut visual, "enter down enter");
@@ -15953,7 +15959,7 @@ async fn the_wizard_is_finished_by_mouse(cx: &mut TestAppContext) {
     );
     assert_eq!(
         wizard_summary(&view, &visual).as_deref(),
-        Some("Creating a chat with Ada Lovelace as Dana")
+        Some("Creating a session with Ada Lovelace as Dana")
     );
     click(&mut visual, WIZARD_NEXT_SELECTOR);
 
@@ -15989,7 +15995,7 @@ async fn the_wizard_opens_describing_the_first_character_with_the_filter_focused
 
     type_text(&mut visual, "bob");
 
-    assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 chats"]);
+    assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 sessions"]);
     assert_eq!(
         wizard_value(&view, &visual, NewChatWizard::about).as_deref(),
         Some("No description"),
@@ -16299,7 +16305,7 @@ async fn finalize_for_one_character_holds_the_sampling_preset_alone(cx: &mut Tes
     assert_eq!(footer.right() - create.right(), px(16.));
     assert_eq!(
         wizard_summary(&view, &visual).as_deref(),
-        Some("Creating a chat with Ada Lovelace as Charles")
+        Some("Creating a session with Ada Lovelace as Charles")
     );
 }
 
@@ -16381,7 +16387,10 @@ async fn advancing_needs_a_character_and_back_keeps_the_choices(cx: &mut TestApp
     keys(&mut visual, "tab");
     keys(&mut visual, filter_shortcut());
     type_text(&mut visual, "ada");
-    assert_eq!(wizard_cards(&view, &visual), ["Ada Lovelace, In 0 chats"]);
+    assert_eq!(
+        wizard_cards(&view, &visual),
+        ["Ada Lovelace, In 0 sessions"]
+    );
     keys(&mut visual, primary_enter());
     assert_eq!(
         announced(&view, &visual),
@@ -16411,7 +16420,7 @@ async fn without_a_default_persona_the_wizard_preselects_none(cx: &mut TestAppCo
     keys(&mut visual, primary_enter());
     assert_eq!(
         wizard_summary(&view, &visual).as_deref(),
-        Some("Creating a chat with Bob Builder without a persona")
+        Some("Creating a session with Bob Builder without a persona")
     );
     keys(&mut visual, primary_enter());
 
@@ -17262,7 +17271,7 @@ async fn files_dropped_on_the_library_open_the_import_view_in_place_of_the_list(
     assert!(!library_closed(&view, &visual), "Back returns to the list");
     assert_eq!(
         card_labels(&view, &visual),
-        ["Ada Lovelace, In 2 chats", "Bob Builder, In 0 chats"]
+        ["Ada Lovelace, In 2 sessions", "Bob Builder, In 0 sessions"]
     );
 }
 

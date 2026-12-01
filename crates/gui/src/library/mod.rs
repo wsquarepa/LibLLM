@@ -208,8 +208,8 @@ pub fn rail_count_selector(kind: Kind) -> String {
 
 fn chat_count_label(count: u32) -> String {
     match count {
-        1 => "In 1 chat".to_owned(),
-        count => format!("In {count} chats"),
+        1 => "In 1 session".to_owned(),
+        count => format!("In {count} sessions"),
     }
 }
 

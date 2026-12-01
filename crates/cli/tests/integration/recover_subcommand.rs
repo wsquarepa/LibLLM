@@ -431,8 +431,13 @@ fn recover_refuses_legacy_dir_with_data_db_and_no_salt() {
     );
 }
 
-#[test]
-fn recover_list_labels_archived_chain() {
+/// A data directory under passkey `pw-b` whose backups hold a chain taken under another
+/// directory's passkey, with the temporary directory of that other one.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixture directories, keys and backups must be creatable"
+)]
+fn foreign_chain_dir() -> (tempfile::TempDir, tempfile::TempDir) {
     let dir_a = common::temp_dir();
     let data_dir_a = dir_a.path();
     let salt_a = adamantine_core::crypto::load_or_create_salt(&data_dir_a.join(".salt"))
@@ -472,6 +477,14 @@ fn recover_list_labels_archived_chain() {
         let dst = backups_b.join(src.file_name().expect("src file name"));
         std::fs::copy(&src, &dst).expect("copy backup file");
     }
+
+    (dir_a, dir_b)
+}
+
+#[test]
+fn recover_list_labels_archived_chain() {
+    let (_dir_a, dir_b) = foreign_chain_dir();
+    let data_dir_b = dir_b.path();
 
     let output = Command::new(client_bin())
         .args([
@@ -1045,4 +1058,41 @@ fn restore_help_names_discard_newer_data_and_hides_its_old_name() {
     assert!(output.status.success(), "stdout: {stdout}");
     assert!(stdout.contains("--discard-newer-data"), "stdout: {stdout}");
     assert!(!stdout.contains("--discard-presets"), "stdout: {stdout}");
+}
+
+#[test]
+fn recover_list_says_the_size_of_a_point_rebuild_index_could_not_read_is_unknown() {
+    let (_dir_a, dir_b) = foreign_chain_dir();
+    let data_dir_b = dir_b.path();
+    std::fs::remove_file(data_dir_b.join("backups").join("index.json")).expect("remove index");
+    let recover = |command: &str| {
+        let output = Command::new(client_bin())
+            .args([
+                "-d",
+                data_dir_b.to_str().unwrap(),
+                "--passkey",
+                "pw-b",
+                "recover",
+                command,
+            ])
+            .output()
+            .expect("spawn client");
+        assert!(
+            output.status.success(),
+            "recover {command} stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    recover("rebuild-index");
+
+    let listed = recover("list");
+    let row = listed
+        .lines()
+        .find(|line| line.contains("archived unknown"))
+        .unwrap_or_else(|| panic!("expected a point of an unknown key, got: {listed}"));
+    assert!(
+        row.matches("unknown").count() == 2,
+        "expected an unknown plain size beside the unknown key, got: {row}"
+    );
 }

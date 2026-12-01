@@ -136,6 +136,12 @@ pub fn expected_plaintext_hash<'a>(root: &BackupEntry, entry: &'a BackupEntry) -
     (!unread).then_some(entry.plaintext_hash.as_str())
 }
 
+/// The size of the database `entry`, in the chain whose base is `root`, restores to, or `None`
+/// for a point Rebuild index could not read, which records no size.
+pub fn known_plaintext_size(root: &BackupEntry, entry: &BackupEntry) -> Option<u64> {
+    expected_plaintext_hash(root, entry).map(|_| entry.plaintext_size)
+}
+
 /// The persistent backup index: a versioned list of all backup entries in chronological order.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BackupIndex {

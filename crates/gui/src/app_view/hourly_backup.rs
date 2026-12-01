@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use adamantine_app::backup_schedule::{self, HourlyBackupDecision, HourlyBackupState, Snapshot};
+use adamantine_app::backup_schedule::{
+    self, HourlyBackupBlocker, HourlyBackupDecision, HourlyBackupState, Snapshot,
+};
 use adamantine_app::data_operation::DataOperation;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Task, Window};
@@ -54,9 +56,7 @@ impl AppView {
         };
         match backup_schedule::decide_hourly_backup(&state) {
             HourlyBackupDecision::Off | HourlyBackupDecision::NotDue => {}
-            HourlyBackupDecision::Blocked(blocker) => {
-                tracing::debug!(blocker = ?blocker, result = "deferred", "app_view.hourly_backup");
-            }
+            HourlyBackupDecision::Blocked(blocker) => defer_hourly_backup(blocker),
             HourlyBackupDecision::Due => self.take_hourly_backup(now, window, cx),
         }
     }
@@ -74,7 +74,7 @@ impl AppView {
         let operation = match self.data_operations.begin(DataOperation::Backup) {
             Ok(operation) => operation,
             Err(busy) => {
-                tracing::debug!(running = %busy.running, result = "deferred", "app_view.hourly_backup");
+                defer_hourly_backup(HourlyBackupBlocker::DataOperation(busy.running));
                 return;
             }
         };
@@ -109,4 +109,9 @@ impl AppView {
             }
         }
     }
+}
+
+/// Records that a due hourly backup waits for the next tick because of `blocker`.
+fn defer_hourly_backup(blocker: HourlyBackupBlocker) {
+    tracing::debug!(blocker = ?blocker, result = "deferred", "app_view.hourly_backup");
 }

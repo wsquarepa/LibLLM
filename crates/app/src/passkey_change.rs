@@ -48,10 +48,10 @@
 
 use std::path::Path;
 
-use adamantine_backup::BackupConfig;
 use adamantine_backup::BackupError;
 use adamantine_backup::rekey::{finalize_rekey, prepare_rekey, rollback_rekey};
 use adamantine_backup::snapshot::create_snapshot;
+use adamantine_core::config::BackupConfig;
 use adamantine_core::crypto::{CryptoError, KeySet};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
@@ -197,9 +197,9 @@ fn roll_back_backups(path: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use adamantine_backup::BackupConfig;
     use adamantine_backup::snapshot::create_snapshot;
     use adamantine_backup::verify::verify_chain;
+    use adamantine_core::config::BackupConfig;
     use adamantine_core::text::error_chain;
 
     use super::{CleanupFailure, PasskeyChangeError, change_passkey, verify_current_passkey};

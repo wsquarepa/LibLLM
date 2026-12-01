@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use adamantine_core::config::Config;
-use toml_edit::{DocumentMut, Item, Value};
+use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
 /// Errors from process-boundary config operations.
 #[derive(Debug, thiserror::Error)]
@@ -45,7 +45,7 @@ pub enum ConfigError {
         keys: Vec<&'static str>,
     },
     /// The config could not be parsed as an editable TOML document.
-    #[error("failed to parse config for migration at {path}: {source}")]
+    #[error("failed to parse editable config at {path}")]
     RewriteParse {
         path: PathBuf,
         #[source]
@@ -294,9 +294,40 @@ fn line_column(contents: &str, offset: usize) -> (usize, usize) {
 
 /// Serializes and atomically writes the config to `config.toml` in the data directory.
 pub fn save(cfg: &Config) -> Result<(), ConfigError> {
-    let path = config_path();
+    save_at(&config_path(), cfg)
+}
+
+fn save_at(path: &Path, cfg: &Config) -> Result<(), ConfigError> {
     let serialize_start = Instant::now();
-    let toml_str = toml::to_string_pretty(cfg).map_err(ConfigError::Serialize)?;
+    let serialized = toml::to_string_pretty(cfg).map_err(ConfigError::Serialize)?;
+    let toml_str = match std::fs::read_to_string(path) {
+        Ok(contents) => {
+            let mut document = parse_document(path, &contents)?;
+            let previous: Config =
+                toml::from_str(&contents).map_err(|source: toml::de::Error| {
+                    let (line, column) =
+                        line_column(&contents, source.span().map_or(0, |span| span.start));
+                    ConfigError::Parse {
+                        path: path.to_path_buf(),
+                        line,
+                        column,
+                        source: Box::new(source),
+                    }
+                })?;
+            let old = toml::Table::try_from(previous).map_err(ConfigError::Serialize)?;
+            let new = toml::Table::try_from(cfg).map_err(ConfigError::Serialize)?;
+            let formatted = parse_document(path, &serialized)?;
+            merge_config(document.as_table_mut(), &old, &new, formatted.as_table());
+            document.to_string()
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serialized,
+        Err(source) => {
+            return Err(ConfigError::Read {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
     let serialize_elapsed_ms = serialize_start.elapsed().as_secs_f64() * 1000.0;
     let path_str = path.display().to_string();
     tracing::info!(
@@ -314,10 +345,72 @@ pub fn save(cfg: &Config) -> Result<(), ConfigError> {
         path = path_str.as_str(),
         bytes = toml_str.len()
         ; {
-            adamantine_core::crypto::write_atomic(&path, toml_str.as_bytes())
-                .map_err(|source| ConfigError::Write { path: path.clone(), source })
+            adamantine_core::crypto::write_atomic(path, toml_str.as_bytes())
+                .map_err(|source| ConfigError::Write { path: path.to_path_buf(), source })
         }
     )
+}
+
+fn parse_document(path: &Path, contents: &str) -> Result<DocumentMut, ConfigError> {
+    contents
+        .parse()
+        .map_err(|source| ConfigError::RewriteParse {
+            path: path.to_path_buf(),
+            source: Box::new(source),
+        })
+}
+
+fn merge_config(
+    document: &mut dyn TableLike,
+    old: &toml::Table,
+    new: &toml::Table,
+    formatted: &dyn TableLike,
+) {
+    for (key, previous) in old {
+        if !new.contains_key(key) {
+            if let (Some(previous), Some(current)) = (
+                previous.as_table(),
+                document.get_mut(key).and_then(Item::as_table_like_mut),
+            ) {
+                merge_config(current, previous, &toml::Table::new(), &Table::new());
+                if !current.is_empty() {
+                    continue;
+                }
+            }
+            document.remove(key);
+        }
+    }
+    for (key, formatted_item) in formatted.iter() {
+        let previous = old.get(key);
+        let next = new.get(key);
+        if previous == next {
+            continue;
+        }
+        if let (Some(previous), Some(next), Some(formatted_table)) = (
+            previous.and_then(toml::Value::as_table),
+            next.and_then(toml::Value::as_table),
+            formatted_item.as_table_like(),
+        ) {
+            if document.get(key).is_none() {
+                document.insert(key, Item::Table(Table::new()));
+            }
+            if let Some(current) = document.get_mut(key).and_then(Item::as_table_like_mut) {
+                merge_config(current, previous, next, formatted_table);
+                continue;
+            }
+        }
+        let mut replacement = formatted_item.clone();
+        if let Some(current) = document.get_mut(key) {
+            if let (Some(current_value), Some(replacement_value)) =
+                (current.as_value(), replacement.as_value_mut())
+            {
+                *replacement_value.decor_mut() = current_value.decor().clone();
+            }
+            *current = replacement;
+        } else {
+            document.insert(key, replacement);
+        }
+    }
 }
 
 /// Edits an existing config document and atomically replaces it if `edit` returns true.
@@ -336,13 +429,7 @@ pub fn rewrite_config(
             });
         }
     };
-    let mut document =
-        contents
-            .parse::<DocumentMut>()
-            .map_err(|source| ConfigError::RewriteParse {
-                path: path.to_path_buf(),
-                source: Box::new(source),
-            })?;
+    let mut document = parse_document(path, &contents)?;
     if edit(&mut document) {
         adamantine_core::crypto::write_atomic(path, document.to_string().as_bytes()).map_err(
             |source| ConfigError::Write {
@@ -379,12 +466,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn save_keeps_comments_order_and_unchanged_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = "# server\napi_url  =  'http://localhost:5001/v1' # endpoint\n\
+                        tls_skip_verify = false # local server\n\
+                        future_key = 'keep'\n\
+                        default_persona = 'ada'\n\
+                        \n# backup policy\n[backup]\nkeep_all_days  =  +5 # days\n";
+        std::fs::write(&path, original).unwrap();
+        let mut config = load_at(&path).unwrap();
+        config.tls_skip_verify = true;
+        config.default_persona = None;
+        config.backup.keep_all_days = 9;
+
+        save_at(&path, &config).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            original
+                .replace("= false", "= true")
+                .replace("default_persona = 'ada'\n", "")
+                .replace("+5", "9")
+        );
+    }
+
+    #[test]
     fn byte_offsets_report_one_based_character_positions() {
         assert_eq!(line_column("abc", 0), (1, 1));
         assert_eq!(line_column("abc", 2), (1, 3));
         assert_eq!(line_column("abc\ndef", 4), (2, 1));
         assert_eq!(line_column("é界x", 5), (1, 3));
         assert_eq!(line_column("a\né", 99), (2, 2));
+    }
+
+    #[test]
+    fn save_leaves_unreadable_toml_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = "# user settings\ntls_skip_verify = nope\n";
+        std::fs::write(&path, original).unwrap();
+
+        let error = save_at(&path, &Config::default()).unwrap_err();
+
+        assert!(matches!(error, ConfigError::RewriteParse { .. }));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 
     #[test]

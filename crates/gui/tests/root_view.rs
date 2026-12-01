@@ -6555,11 +6555,11 @@ async fn a_chat_without_loaded_settings_says_why_it_cannot_send_and_keeps_the_te
         "nothing was sent"
     );
 
-    adamantine_config::save(&Config {
-        api_url: Some(mock_backend_url(&server)),
-        ..Config::default()
-    })
-    .expect("config is saved");
+    std::fs::write(
+        adamantine_config::config_path(),
+        format!("api_url = {:?}\n", mock_backend_url(&server)),
+    )
+    .expect("the malformed config is repaired on disk");
     open_settings(&mut visual);
     click(&mut visual, CLOSE_SELECTOR);
 

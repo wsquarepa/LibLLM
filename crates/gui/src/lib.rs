@@ -25,6 +25,7 @@ pub mod panes;
 pub mod passkey_dialog;
 pub mod portrait;
 pub mod portrait_card;
+pub mod restore_dialog;
 pub mod row_menu;
 pub mod screens;
 pub mod settings;

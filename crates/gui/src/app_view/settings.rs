@@ -119,7 +119,7 @@ impl AppView {
         self.publish_security(cx);
     }
 
-    fn publish_presets(
+    pub(super) fn publish_presets(
         &self,
         modal: &Entity<SettingsModal>,
         window: &mut Window,
@@ -301,6 +301,7 @@ impl AppView {
             SettingsEvent::BackUpNow => self.back_up_now(window, cx),
             SettingsEvent::Verify(scope) => self.verify_backups(scope, window, cx),
             SettingsEvent::RebuildIndex => self.rebuild_index(window, cx),
+            SettingsEvent::Restore(point) => self.open_restore_dialog(point, window, cx),
             SettingsEvent::CheckWithPasskey(point_id) => {
                 self.open_chain_passkey_dialog(point_id, window, cx);
             }

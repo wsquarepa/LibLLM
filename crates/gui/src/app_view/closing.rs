@@ -72,8 +72,8 @@ impl AppView {
             });
             return false;
         }
-        // A passkey change has the database on loan, so a running operation also means the
-        // directory is unlocked.
+        // A passkey change or a restore has the database on loan, so a running operation also
+        // means the directory is unlocked.
         let unlocked = self.session.database.is_some() || self.data_operations.running().is_some();
         match self.close_backup {
             CloseBackup::NotStarted if self.session.directory.is_some() && unlocked => {

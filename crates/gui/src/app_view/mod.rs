@@ -3,6 +3,7 @@
 
 mod backups;
 mod closing;
+mod database_loan;
 pub(crate) mod feedback;
 mod fork;
 mod hourly_backup;
@@ -12,6 +13,7 @@ mod new_chat;
 mod passkey_change;
 mod rebuild_index;
 mod remembered_device;
+mod restore;
 mod row_operation;
 mod sampling_presets;
 mod settings;
@@ -57,6 +59,7 @@ use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 use tokio::sync::mpsc;
 
 use self::closing::CloseBackup;
+pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
     FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
     REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text,
@@ -64,6 +67,7 @@ pub use self::feedback::{
 use self::hourly_backup::HourlyBackupTimer;
 use self::rebuild_index::PendingRebuild;
 pub use self::remembered_device::set_credential_store;
+use self::restore::PendingDiscard;
 use self::row_operation::RunningRowOperation;
 use self::settings::ReturnFocus;
 pub use self::unlock::set_askpass_program;
@@ -77,6 +81,7 @@ use crate::new_chat::{NewChatWizard, missing_default_persona};
 use crate::panes::{CHAT_MIN_WIDTH, SIDEBAR_MIN_WIDTH};
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
+use crate::restore_dialog::RestoreDialog;
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::Settings;
 use crate::settings_modal::{Section, SettingsModal};
@@ -334,6 +339,12 @@ pub struct AppView {
     pending_rebuild: Option<PendingRebuild>,
     chain_passkey_dialog: Option<Entity<ChainPasskeyDialog>>,
     _chain_passkey_subscription: Option<Subscription>,
+    restore_dialog: Option<Entity<RestoreDialog>>,
+    _restore_subscription: Option<Subscription>,
+    /// A restore the lost data guard refused, while the question about discarding is open.
+    pending_discard: Option<PendingDiscard>,
+    /// What the window shows while the database is lent to a worker and it takes no input.
+    loan_progress: Option<&'static str>,
     /// The files dragged from the platform, while they are over the window.
     file_drag: Option<ExternalPaths>,
     _import_subscription: Option<Subscription>,
@@ -460,6 +471,10 @@ impl AppView {
             pending_rebuild: None,
             chain_passkey_dialog: None,
             _chain_passkey_subscription: None,
+            restore_dialog: None,
+            _restore_subscription: None,
+            pending_discard: None,
+            loan_progress: None,
             file_drag: None,
             _import_subscription: None,
             _subscriptions: subscriptions,
@@ -505,8 +520,8 @@ impl AppView {
 
     /// Gives the chat pane its current connection settings. The chat resolves sampling when the
     /// request starts, and takes its prompt presets from the library read here. Without an open
-    /// database, as while a passkey change re-keys it and nothing else may use it, the chat has
-    /// no connection.
+    /// database, as while a passkey change re-keys it or a restore replaces it and nothing else
+    /// may use it, the chat has no connection.
     fn connect_chat(&mut self, cx: &mut Context<Self>) {
         let open_directory = self.session.database.as_ref();
         let context = match (
@@ -577,6 +592,8 @@ impl AppView {
         self._new_chat_subscription = None;
         self.forget_passkey_form();
         self.forget_chain_passkey_form();
+        self.forget_restore_form();
+        self.pending_discard = None;
     }
 
     /// Runs a slash command, whether it was typed in the composer or picked in the command

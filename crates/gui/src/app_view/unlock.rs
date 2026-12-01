@@ -138,7 +138,12 @@ impl AppView {
         cx.notify();
     }
 
-    fn show_failure(&mut self, failure: Failure, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_failure(
+        &mut self,
+        failure: Failure,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let can_retry = failure.retry.is_some();
         self.retry = failure.retry;
         let screen = cx.new(|_| ErrorScreen::new(failure.message, can_retry));
@@ -188,7 +193,7 @@ impl AppView {
     }
 
     /// Says which preset files the import left on disk, once each.
-    fn report_rejected_presets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn report_rejected_presets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rejected = std::mem::take(&mut self.rejected_presets);
         if !rejected.is_empty() {
             feedback::presets_not_imported(&rejected, window, cx);

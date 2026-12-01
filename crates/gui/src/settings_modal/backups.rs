@@ -48,6 +48,11 @@ pub fn backup_point_selector(id: &str) -> String {
     format!("settings-backup-point-{id}")
 }
 
+/// Names the Restore… button of a backup point's row.
+pub fn restore_selector(id: &str) -> String {
+    format!("settings-restore-{id}")
+}
+
 /// Names the "Check with its passkey…" button of an archived backup point's row.
 pub fn check_with_passkey_selector(id: &str) -> String {
     format!("settings-check-with-passkey-{id}")
@@ -56,33 +61,38 @@ pub fn check_with_passkey_selector(id: &str) -> String {
 /// What can be done to a backup point, from its row and from its context menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PointAction {
+    Restore,
     CheckWithPasskey,
 }
 
 impl PointAction {
     /// Every action, in the order rows and menus show them.
-    const ALL: [PointAction; 1] = [PointAction::CheckWithPasskey];
+    const ALL: [PointAction; 2] = [PointAction::Restore, PointAction::CheckWithPasskey];
 
     fn label(self) -> &'static str {
         match self {
+            PointAction::Restore => "Restore…",
             PointAction::CheckWithPasskey => "Check with its passkey…",
         }
     }
 
     fn icon(self) -> IconName {
         match self {
+            PointAction::Restore => IconName::RotateCcw,
             PointAction::CheckWithPasskey => IconName::KeyRound,
         }
     }
 
     fn selector(self, id: &str) -> String {
         match self {
+            PointAction::Restore => restore_selector(id),
             PointAction::CheckWithPasskey => check_with_passkey_selector(id),
         }
     }
 
     fn offered_for(self, point: &BackupPoint) -> bool {
         match self {
+            PointAction::Restore => true,
             PointAction::CheckWithPasskey => matches!(
                 point.key_status,
                 KeyStatus::Archived(_) | KeyStatus::ArchivedUnknown
@@ -90,9 +100,10 @@ impl PointAction {
         }
     }
 
-    fn event(self, id: &str) -> SettingsEvent {
+    fn event(self, point: &BackupPoint) -> SettingsEvent {
         match self {
-            PointAction::CheckWithPasskey => SettingsEvent::CheckWithPasskey(id.to_owned()),
+            PointAction::Restore => SettingsEvent::Restore(point.clone()),
+            PointAction::CheckWithPasskey => SettingsEvent::CheckWithPasskey(point.id.clone()),
         }
     }
 }
@@ -183,6 +194,11 @@ impl SettingsModal {
         self.backups.points.as_ref()
     }
 
+    /// The focus of the backup point list, which the arrow keys move through.
+    pub fn backup_points_focus(&self) -> &FocusHandle {
+        &self.backups.focus
+    }
+
     /// What the Back up now row says under its title, if anything.
     pub fn backup_note(&self) -> Option<String> {
         self.backups.note()
@@ -260,10 +276,10 @@ impl SettingsModal {
         let items: Vec<PopupMenuItem> = point_actions(point)
             .map(|action| {
                 let modal = modal.clone();
-                let id = point.id.clone();
+                let point = point.clone();
                 PopupMenuItem::new(action.label()).on_click(move |_, _, cx| {
                     // A Settings that is gone has no point left to act on.
-                    modal.update(cx, |_, cx| cx.emit(action.event(&id))).ok();
+                    modal.update(cx, |_, cx| cx.emit(action.event(&point))).ok();
                 })
             })
             .collect();
@@ -400,7 +416,7 @@ impl SettingsModal {
         let busy = self.backups.busy();
         let buttons = point_actions(point).map(|action| {
             let selector = action.selector(&point.id);
-            let id = point.id.clone();
+            let event = action.event(point);
             div()
                 .debug_selector({
                     let selector = selector.clone();
@@ -415,7 +431,7 @@ impl SettingsModal {
                         .accessibility_label(action.label())
                         .tooltip(action.label())
                         .disabled(busy)
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(action.event(&id)))),
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone()))),
                 )
         });
         h_flex()

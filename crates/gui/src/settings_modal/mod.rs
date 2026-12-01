@@ -19,6 +19,7 @@ mod row_operation;
 mod rows;
 mod verify;
 
+use adamantine_app::backup_points::BackupPoint;
 use adamantine_app::backup_verify::VerifyScope;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::presets::{PresetKind, PresetLibrary};
@@ -39,7 +40,9 @@ use gpui_component::{
 use uuid::Uuid;
 
 use self::backups::Backups;
-pub use self::backups::{BACK_UP_NOW_SELECTOR, backup_point_selector, check_with_passkey_selector};
+pub use self::backups::{
+    BACK_UP_NOW_SELECTOR, backup_point_selector, check_with_passkey_selector, restore_selector,
+};
 use self::catalog::{Conditions, matching_rows, section_rows, selection_for};
 pub use self::catalog::{Row, Section};
 use self::choices::{Choice, ChoiceSelect, choice_select, show_choice};
@@ -236,6 +239,8 @@ pub enum SettingsEvent {
     BackUpNow,
     Verify(VerifyScope),
     RebuildIndex,
+    /// Restore… on this backup point.
+    Restore(BackupPoint),
     /// "Check with its passkey…" on the backup point with this id.
     CheckWithPasskey(String),
 }

@@ -17,10 +17,10 @@ use gpui_component::{
 use super::catalog::SHIFT_ENTER_SENDS_DESCRIPTION;
 use super::{
     AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CONNECTION_RESULT_SELECTOR,
-    ConnectionTest, FORGET_DEVICE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR, Row,
-    SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR, SettingsEvent, SettingsModal,
-    TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, preset_select_selector,
-    retention_selector, settings_row_selector,
+    ConnectionTest, FORGET_DEVICE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR,
+    REPLACE_DATABASE_SELECTOR, Row, SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR,
+    SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
+    preset_select_selector, retention_selector, settings_row_selector,
 };
 use crate::theme::type_scale::SECONDARY_SIZE;
 
@@ -282,6 +282,20 @@ impl SettingsModal {
             ),
             Row::Verify => (self.verify_note(cx), self.verify_control(cx)),
             Row::RebuildIndex => (self.rebuild_note(cx), self.rebuild_control(cx)),
+            Row::ReplaceDatabase => (
+                None,
+                button(
+                    REPLACE_DATABASE_SELECTOR,
+                    Button::new("settings-replace-database")
+                        .label("Replace…")
+                        .accessibility_label(title)
+                        .disabled(self.backups.busy())
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(SettingsEvent::ReplaceDatabase);
+                        })),
+                )
+                .into_any_element(),
+            ),
             // Drawn by `backup_point_list` above.
             Row::BackupPoints => (None, div().into_any_element()),
             Row::BackupsEnabled => (

@@ -7,7 +7,7 @@
 )]
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -123,12 +123,12 @@ use adamantine_gui::settings_modal::{
     AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR,
     CANCEL_OPERATION_SELECTOR, CLOSE_SELECTOR, ConnectionTest, EMPTY_SEARCH_SELECTOR,
     FORGET_DEVICE_SELECTOR, FULL_CHECK_SELECTOR, Field, NAV_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR,
-    REBUILD_INDEX_SELECTOR, Row, SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_BACK_SELECTOR,
-    SETTINGS_SELECTOR, SHOW_THINKING_SELECTOR, SWITCH_AUTH_DIALOG_SELECTOR, Section, SettingsEvent,
-    SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, VERIFY_SELECTOR,
-    auth_mode_selector, backup_point_selector, check_with_passkey_selector, preset_option_selector,
-    preset_select_selector, restore_selector, retention_selector, section_selector,
-    settings_row_selector, theme_mode_selector,
+    REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, SEARCH_SELECTOR,
+    SEND_WITH_ENTER_SELECTOR, SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR, SHOW_THINKING_SELECTOR,
+    SWITCH_AUTH_DIALOG_SELECTOR, Section, SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR,
+    THEME_SELECTOR, TLS_SELECTOR, VERIFY_SELECTOR, auth_mode_selector, backup_point_selector,
+    check_with_passkey_selector, preset_option_selector, preset_select_selector, restore_selector,
+    retention_selector, section_selector, settings_row_selector, theme_mode_selector,
 };
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, COLLAPSE_SIDEBAR_SELECTOR, DISMISS_UPDATE_SELECTOR,
@@ -17015,6 +17015,44 @@ fn directory_with_a_session_after_its_backup() -> (Startup, String, String, Stri
     (startup, point, ids[0].clone(), later)
 }
 
+/// Room left under a row scrolled into view, clear of Settings' bottom padding.
+const SETTINGS_BOTTOM_MARGIN: f32 = 24.;
+
+/// Waits until the open Settings lists `count` backup points, then scrolls Settings until the
+/// last of them is in view, so a click reaches every row.
+fn show_listed_points(view: &Entity<AppView>, visual: &mut VisualTestContext, count: usize) {
+    wait_until(visual, |visual| {
+        listed_point_count(view, visual) == Some(count)
+    });
+    let last = settings_modal(view, visual).read_with(visual, |settings, _| {
+        let points = settings
+            .backup_points()
+            .cloned()
+            .expect("read")
+            .expect("listed");
+        points.last().expect("a point is listed").id.clone()
+    });
+    let row = leak(backup_point_selector(&last));
+    for _ in 0..5 {
+        let shown = rendered(visual, SETTINGS_SELECTOR).expect("Settings is open");
+        let bounds = rendered(visual, row).expect("the row is drawn");
+        let overflow = bounds.bottom() - (shown.bottom() - px(SETTINGS_BOTTOM_MARGIN));
+        if overflow <= px(0.) {
+            return;
+        }
+        let over = rendered(visual, leak(settings_row_selector(Row::Verify)))
+            .unwrap_or(shown)
+            .center();
+        visual.simulate_event(ScrollEvent {
+            position: over,
+            delta: ScrollDelta::Pixels(point(px(0.), -overflow)),
+            ..ScrollEvent::default()
+        });
+        visual.run_until_parked();
+    }
+    panic!("Settings never scrolled the backup points into view");
+}
+
 /// Presses Tab until the backup point list of the open Settings has the focus.
 fn tab_to_backup_points(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     let settings = settings_modal(view, visual);
@@ -17108,9 +17146,7 @@ async fn after_a_restore_that_removes_the_open_session_no_session_is_shown(
     let (view, mut visual) = open_visual_app_with(cx, startup);
     click_row(&mut visual, &later);
     open_settings_at(&mut visual, Section::DataSecurity);
-    wait_until(&mut visual, |visual| {
-        listed_point_count(&view, visual) == Some(1)
-    });
+    show_listed_points(&view, &mut visual, 1);
 
     click(&mut visual, leak(restore_selector(&point)));
     click(&mut visual, RESTORE_CONFIRM_SELECTOR);
@@ -17137,9 +17173,7 @@ async fn the_window_takes_no_input_while_a_restore_runs_and_a_close_waits_for_it
     let (view, mut visual) = open_visual_app_with(cx, startup);
     type_message(&mut visual, "typed before");
     open_settings_at(&mut visual, Section::DataSecurity);
-    wait_until(&mut visual, |visual| {
-        listed_point_count(&view, visual) == Some(2)
-    });
+    show_listed_points(&view, &mut visual, 2);
 
     click(&mut visual, leak(restore_selector(&diff)));
     click(&mut visual, RESTORE_CONFIRM_SELECTOR);
@@ -17393,9 +17427,7 @@ async fn a_restore_that_would_discard_newer_data_asks_again_and_upgrades_the_old
         .expect("a context preset of the user's is stored");
     let (view, mut visual) = open_visual_app_with(cx, startup);
     open_settings_at(&mut visual, Section::DataSecurity);
-    wait_until(&mut visual, |visual| {
-        listed_point_count(&view, visual) == Some(1)
-    });
+    show_listed_points(&view, &mut visual, 1);
 
     click(&mut visual, leak(restore_selector(&point)));
     click(&mut visual, RESTORE_CONFIRM_SELECTOR);
@@ -17456,9 +17488,7 @@ async fn restore_is_refused_inline_while_another_data_operation_runs(cx: &mut Te
     let point = indexed_points_newest_first().remove(0);
     let (view, mut visual) = open_visual_app_with(cx, startup);
     open_settings_at(&mut visual, Section::DataSecurity);
-    wait_until(&mut visual, |visual| {
-        listed_point_count(&view, visual) == Some(1)
-    });
+    show_listed_points(&view, &mut visual, 1);
     let rebuilding = view
         .read_with(&visual, |view, _| {
             view.data_operations().begin(DataOperation::RebuildIndex)
@@ -17491,9 +17521,7 @@ async fn restore_is_refused_inline_while_a_reply_streams(cx: &mut TestAppContext
     press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "Once");
     open_settings_at(&mut visual, Section::DataSecurity);
-    wait_until(&mut visual, |visual| {
-        listed_point_count(&view, visual) == Some(1)
-    });
+    show_listed_points(&view, &mut visual, 1);
 
     click(&mut visual, leak(restore_selector(&point)));
 
@@ -17523,9 +17551,7 @@ async fn every_close_during_a_restore_waits_for_it_then_the_closing_backup_close
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     settle_stored_work(&mut visual);
     open_settings_at(&mut visual, Section::DataSecurity);
-    wait_until(&mut visual, |visual| {
-        listed_point_count(&view, visual) == Some(2)
-    });
+    show_listed_points(&view, &mut visual, 2);
     click(&mut visual, leak(restore_selector(&diff)));
     click(&mut visual, RESTORE_CONFIRM_SELECTOR);
     wait_until(&mut visual, |visual| input_blocked(&view, visual));
@@ -17559,4 +17585,204 @@ async fn every_close_during_a_restore_waits_for_it_then_the_closing_backup_close
         3,
         "the closing backup is taken after the restore"
     );
+}
+
+// Replace database from file… in Settings › Data & security.
+
+const REPLACE_QUESTION: &str = "Replace database";
+const REPLACED_TOAST: &str =
+    "The database is replaced. A backup point of the data it replaced was taken first.";
+
+/// Writes a plaintext database copy, as Export database or `admc db dump` writes it, holding
+/// one session with `id` named `name`. Returns the directory that holds it and its path.
+fn plaintext_copy_with_session(id: &str, name: &str) -> (TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("copy.db");
+    let mut copy = Database::open(&path, None).expect("the copy is created");
+    copy.insert_session(id, &adamantine_core::session::Session::default())
+        .expect("session is stored");
+    sessions_store::rename_session(&copy, id, name).expect("session is renamed");
+    (dir, path)
+}
+
+/// Clicks Replace database from file… and answers the file dialog with `path`.
+fn choose_replacement_file(visual: &mut VisualTestContext, path: &Path) {
+    click(visual, REPLACE_DATABASE_SELECTOR);
+    assert!(visual.did_prompt_for_paths(), "the file dialog opens");
+    let path = path.to_path_buf();
+    visual.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        Some(vec![path])
+    });
+    settle_stored_work(visual);
+}
+
+/// Chooses `path` and waits for the confirmation that follows its version check.
+fn ask_to_replace_with(visual: &mut VisualTestContext, path: &Path) {
+    choose_replacement_file(visual, path);
+    wait_until(visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+}
+
+/// The names of the sessions in the plaintext database `bytes` holds.
+fn session_names_in(bytes: &[u8]) -> Vec<String> {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("point.db");
+    std::fs::write(&path, bytes).expect("the point is written");
+    let db = Database::open(&path, None).expect("the point opens");
+    sessions_store::list_sessions(&db, &DisplaySettings::new(&[], None))
+        .expect("sessions list")
+        .into_iter()
+        .map(|session| session.name)
+        .collect()
+}
+
+fn backup_index_exists() -> bool {
+    backup_index_path().exists()
+}
+
+#[gpui::test]
+async fn replacing_the_database_from_a_file_backs_up_first_and_reloads_under_the_current_passkey(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let dir = adamantine_config::data_dir();
+    let (database, keys) =
+        set_up_passkey(&dir, passkey(PASSKEY)).expect("encrypted database is created");
+    let mut database = database.database;
+    let id = adamantine_core::session::generate_session_id();
+    database
+        .insert_session(&id, &adamantine_core::session::Session::default())
+        .expect("session is stored");
+    sessions_store::rename_session(&database, &id, "Before").expect("session is renamed");
+    drop(database);
+    let (_copy_dir, copy) = plaintext_copy_with_session(&id, "From the file");
+    let startup = launch::acquire(&Target::explicit(&dir));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    click_row(&mut visual, &id);
+    type_message(&mut visual, "an unsent thought");
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    ask_to_replace_with(&mut visual, &copy);
+    let (title, body) = last_question(&shown);
+    assert_eq!(title, REPLACE_QUESTION);
+    for named in [copy.display().to_string(), "replaced".to_owned()] {
+        assert!(body.contains(&named), "{named:?} is not named in {body:?}");
+    }
+    activate_focused(&mut visual);
+    assert_eq!(
+        rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR),
+        None,
+        "Cancel has the focus"
+    );
+    assert_eq!(open_session_names(&view, &visual), ["Before"]);
+    assert!(!backup_index_exists(), "nothing is backed up on Cancel");
+
+    ask_to_replace_with(&mut visual, &copy);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    assert_eq!(open_session_names(&view, &visual), ["From the file"]);
+    assert_eq!(
+        sidebar_session_ids(&view, &visual),
+        std::slice::from_ref(&id)
+    );
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.open_session_id().map(str::to_owned)),
+        Some(id)
+    );
+    assert_eq!(composer_text(&view, &visual), "an unsent thought");
+    let replaced = Database::open(&dir.join("data.db"), Some(keys.db_key()))
+        .expect("the replaced database opens under the current passkey");
+    drop(replaced);
+    let points = indexed_points_newest_first();
+    assert_eq!(points.len(), 1, "one backup point is taken first");
+    let point = adamantine_backup::restore::replay_point(&dir, &points[0], Some(&keys), None)
+        .expect("the point replays");
+    assert_eq!(session_names_in(point.plaintext()), ["Before"]);
+    assert_toast_text(&shown, REPLACED_TOAST);
+}
+
+#[gpui::test]
+async fn replacing_a_plaintext_directory_keeps_it_plaintext(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("kept", 1)]);
+    let (_copy_dir, copy) = plaintext_copy_with_session(&ids[0], "From the file");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    ask_to_replace_with(&mut visual, &copy);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    let names: Vec<String> = stored_sessions().into_iter().map(|s| s.name).collect();
+    assert_eq!(names, ["From the file"], "it opens without a key");
+    assert_eq!(open_session_names(&view, &visual), ["From the file"]);
+    assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+#[gpui::test]
+async fn a_copy_of_another_schema_version_is_refused_inline_before_anything_happens(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (startup, _) = seeded_startup(&[("kept", 1)]);
+    let copy_dir = tempfile::tempdir().expect("temp dir");
+    let copy = copy_dir.path().join("newer.db");
+    rusqlite::Connection::open(&copy)
+        .expect("the copy is created")
+        .execute_batch(
+            "CREATE TABLE schema_version (version INTEGER NOT NULL);
+             INSERT INTO schema_version (version) VALUES (999);",
+        )
+        .expect("the copy is written");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    choose_replacement_file(&mut visual, &copy);
+    wait_until(&mut visual, |visual| {
+        settings_error(&view, visual).is_some()
+    });
+
+    let error = settings_error(&view, &visual).expect("the refusal is shown");
+    assert!(error.contains("schema version 999"), "{error}");
+    assert_eq!(questions_asked(&shown, REPLACE_QUESTION), 0);
+    assert!(!backup_index_exists(), "no backup is taken");
+    let names: Vec<String> = stored_sessions().into_iter().map(|s| s.name).collect();
+    assert_eq!(names, ["kept"]);
+    assert!(view.read_with(&visual, |view, _| view.database().is_some()));
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+}
+
+#[gpui::test]
+async fn a_failed_backup_leaves_the_database_untouched_and_says_why_inline(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("kept", 1)]);
+    let (_copy_dir, copy) = plaintext_copy_with_session(&ids[0], "From the file");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    ask_to_replace_with(&mut visual, &copy);
+    // A file where the backups directory belongs makes the backup fail.
+    std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("the file is written");
+
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    let error = settings_error(&view, &visual).expect("the failure is shown");
+    assert!(
+        error.starts_with("The database was not replaced: the mandatory backup failed: "),
+        "{error}"
+    );
+    let names: Vec<String> = stored_sessions().into_iter().map(|s| s.name).collect();
+    assert_eq!(names, ["kept"]);
+    assert_eq!(open_session_names(&view, &visual), ["kept"]);
 }

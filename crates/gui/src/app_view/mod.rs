@@ -4,6 +4,7 @@
 mod backups;
 mod closing;
 mod database_loan;
+mod database_replace;
 pub(crate) mod feedback;
 mod fork;
 mod hourly_backup;

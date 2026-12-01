@@ -12,13 +12,13 @@
 use std::path::Path;
 
 use adamantine_app::data_dir::{self, DataDirError, MainDatabase};
-use adamantine_app::data_operation::DataOperationGuard;
+use adamantine_app::data_operation::{DataOperationBusy, DataOperationGuard};
 use adamantine_app::unlock::KeySet;
 use gpui::{Context, Role, Window, div, prelude::*, px};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
 
-use super::{AppView, StoredLibrary, read_library};
+use super::{AppView, StoredLibrary, feedback, read_library};
 use crate::launch::Failure;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
@@ -38,6 +38,32 @@ impl AppView {
     /// Whether the window takes no input because the database is lent to a worker.
     pub fn input_blocked(&self) -> bool {
         self.loan_progress.is_some()
+    }
+
+    /// Why the database cannot be lent now: a reply streams, which `streaming` asks to wait
+    /// for, or another data operation runs.
+    pub(super) fn loan_refusal(&self, streaming: &str, cx: &Context<Self>) -> Option<String> {
+        if self.chat.read(cx).is_generating() {
+            return Some(streaming.to_owned());
+        }
+        self.data_operations
+            .running()
+            .map(|running| DataOperationBusy { running }.to_string())
+    }
+
+    /// Says why an operation that lends the database did not start or failed: in Settings
+    /// while it is open, else as a failure toast titled `title`.
+    pub(super) fn report_loan_problem(
+        &self,
+        title: &'static str,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &self.settings_modal {
+            Some(modal) => modal.update(cx, |modal, cx| modal.fail(message, cx)),
+            None => feedback::failure(title, message, window, cx),
+        }
     }
 
     /// Lends the open database and keys to `work` on a worker thread, as the data operation

@@ -41,7 +41,8 @@ use uuid::Uuid;
 
 use self::backups::Backups;
 pub use self::backups::{
-    BACK_UP_NOW_SELECTOR, backup_point_selector, check_with_passkey_selector, restore_selector,
+    BACK_UP_NOW_SELECTOR, REPLACE_DATABASE_SELECTOR, backup_point_selector,
+    check_with_passkey_selector, restore_selector,
 };
 use self::catalog::{Conditions, matching_rows, section_rows, selection_for};
 pub use self::catalog::{Row, Section};
@@ -239,6 +240,8 @@ pub enum SettingsEvent {
     BackUpNow,
     Verify(VerifyScope),
     RebuildIndex,
+    /// Replace database from file…, before its file is chosen.
+    ReplaceDatabase,
     /// Restore… on this backup point.
     Restore(BackupPoint),
     /// "Check with its passkey…" on the backup point with this id.

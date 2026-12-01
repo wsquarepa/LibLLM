@@ -1,5 +1,5 @@
-//! The Backups group of Data & security: Back up now with its progress or failure, and the
-//! backup point list with each point's actions.
+//! The Backups group of Data & security: Back up now with its progress or failure, Replace
+//! database from file…, and the backup point list with each point's actions.
 //!
 //! [`AppView`](crate::app_view::AppView) takes the backups and reads the list; this module shows
 //! what it hands over. Whether Back up now can run, and the progress it shows, come from the
@@ -30,6 +30,7 @@ use crate::row_menu::RowMenu;
 use crate::theme::{self, type_scale::SECONDARY_SIZE};
 
 pub const BACK_UP_NOW_SELECTOR: &str = "settings-back-up-now";
+pub const REPLACE_DATABASE_SELECTOR: &str = "settings-replace-database";
 const BACKUP_NOTE_ID: &str = "settings-back-up-now-note";
 
 const POINT_ROW_HEIGHT: Pixels = px(32.);

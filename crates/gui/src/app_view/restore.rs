@@ -10,7 +10,7 @@
 use adamantine_app::backup_points::BackupPoint;
 use adamantine_app::backup_restore::{NewerDataLoss, PredatedRows, RestoreError, restore_backup};
 use adamantine_app::backup_verify::{ChainPasskeyError, archived_chain_keys};
-use adamantine_app::data_operation::{DataOperation, DataOperationBusy, DataOperationGuard};
+use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::unlock::KeySet;
 use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
@@ -76,21 +76,13 @@ impl AppView {
 
     /// Why a restore cannot start now: a reply streams or another data operation runs.
     fn restore_refusal(&self, cx: &Context<Self>) -> Option<String> {
-        if self.chat.read(cx).is_generating() {
-            return Some(STREAMING_NOTE.to_owned());
-        }
-        self.data_operations
-            .running()
-            .map(|running| DataOperationBusy { running }.to_string())
+        self.loan_refusal(STREAMING_NOTE, cx)
     }
 
     /// Says why a restore did not start or failed: in Settings while it is open, else as a
     /// failure toast.
     fn report_restore_problem(&self, message: String, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.settings_modal {
-            Some(modal) => modal.update(cx, |modal, cx| modal.fail(message, cx)),
-            None => feedback::failure("The restore did not run", message, window, cx),
-        }
+        self.report_loan_problem("The restore did not run", message, window, cx);
     }
 
     /// Asks whether to restore `point`, in a dialog over Settings, or says inline why it

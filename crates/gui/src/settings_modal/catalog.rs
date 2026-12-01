@@ -67,6 +67,7 @@ pub enum Row {
     BackUpNow,
     Verify,
     RebuildIndex,
+    ReplaceDatabase,
     BackupPoints,
     BackupsEnabled,
     Retention(RetentionNumber),
@@ -93,6 +94,7 @@ impl Row {
             Row::BackUpNow => "Back up now",
             Row::Verify => "Verify",
             Row::RebuildIndex => "Rebuild index",
+            Row::ReplaceDatabase => "Replace database from file…",
             Row::BackupPoints => "Backup points",
             Row::BackupsEnabled => "Enabled",
             Row::Retention(RetentionNumber::KeepAllDays) => "Keep all (days)",
@@ -115,7 +117,11 @@ impl Row {
             Row::TlsSkipVerify | Row::TestConnection => "Verification",
             Row::DefaultPreset(_) => "Default presets",
             Row::Passkey | Row::RememberedDevice => "Encryption",
-            Row::BackUpNow | Row::Verify | Row::RebuildIndex | Row::BackupPoints => "Backups",
+            Row::BackUpNow
+            | Row::Verify
+            | Row::RebuildIndex
+            | Row::ReplaceDatabase
+            | Row::BackupPoints => "Backups",
             Row::BackupsEnabled | Row::Retention(_) => "Retention",
             Row::Version | Row::UpdateChannel => "This build",
         }
@@ -146,6 +152,9 @@ impl Row {
             }
             Row::RebuildIndex => {
                 "Reconstructs the backup index from the backup files, after copying it aside"
+            }
+            Row::ReplaceDatabase => {
+                "Loads a copy made by Export database or admc db dump, after taking a backup"
             }
             Row::BackupPoints => "Newest first",
             Row::BackupsEnabled => "Back up automatically on closing and while the app runs",
@@ -199,6 +208,7 @@ impl Row {
             Row::BackUpNow => "back-up-now",
             Row::Verify => "verify",
             Row::RebuildIndex => "rebuild-index",
+            Row::ReplaceDatabase => "replace-database",
             Row::BackupPoints => "backup-points",
             Row::BackupsEnabled => "backups-enabled",
             Row::Retention(RetentionNumber::KeepAllDays) => "keep-all-days",
@@ -253,10 +263,12 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
                     .device_remembered
                     .then_some(Row::RememberedDevice),
             )
+            // Export database… (v4-exports) goes directly after Replace database from file….
             .chain([
                 Row::BackUpNow,
                 Row::Verify,
                 Row::RebuildIndex,
+                Row::ReplaceDatabase,
                 Row::BackupPoints,
                 Row::BackupsEnabled,
             ])
@@ -336,6 +348,18 @@ mod tests {
             section_rows(Section::DataSecurity, remembered)[..3],
             [Row::Passkey, Row::RememberedDevice, Row::BackUpNow]
         );
+    }
+
+    #[test]
+    fn replace_database_from_file_follows_rebuild_index_in_the_backups_group() {
+        let rows = section_rows(Section::DataSecurity, NOTHING);
+
+        let at = rows
+            .iter()
+            .position(|&row| row == Row::ReplaceDatabase)
+            .expect("the row is listed");
+        assert_eq!(rows[at - 1], Row::RebuildIndex);
+        assert_eq!(Row::ReplaceDatabase.heading(), "Backups");
     }
 
     #[test]

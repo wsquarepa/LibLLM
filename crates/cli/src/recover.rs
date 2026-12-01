@@ -599,6 +599,9 @@ fn resolve_archived_keys(
         }
         None => return Ok(None),
     };
+    if passkey.is_empty() {
+        bail!("no passkey provided");
+    }
     Ok(Some(validation::derive_keys(data_dir, passkey)?))
 }
 

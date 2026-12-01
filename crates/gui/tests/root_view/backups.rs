@@ -1,0 +1,824 @@
+//! Backup points in Settings, Back up now, the hourly and closing backups, the backup settings
+//! and an unavailable backup index.
+
+use std::time::Duration;
+
+use adamantine_app::backup_points::back_up_now;
+use adamantine_app::data_operation::DataOperation;
+use adamantine_app::settings::RetentionNumber;
+use adamantine_core::config::BackupConfig;
+use adamantine_gui::app_view::{
+    AppView, BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR,
+    FeedbackText,
+};
+use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::launch::{self, Startup, Target};
+use adamantine_gui::settings_modal::{
+    BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, INDEX_UNAVAILABLE_NOTE, REBUILD_INDEX_SELECTOR,
+    REPLACE_DATABASE_SELECTOR, Row, Section, VERIFY_SELECTOR, backup_point_selector,
+    retention_selector,
+};
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui_component::WindowExt as _;
+use tokio::runtime::Runtime;
+
+use crate::support::*;
+
+#[gpui::test]
+async fn data_and_security_lists_a_plaintext_directorys_points_newest_first_as_unencrypted(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    let dir = adamantine_config::data_dir();
+    for _ in 0..2 {
+        back_up_now(&dir, None, &BackupConfig::default()).expect("a point is taken");
+    }
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    let expected: Vec<(String, String)> = indexed_points_newest_first()
+        .into_iter()
+        .map(|id| (id, "Unencrypted".to_owned()))
+        .collect();
+    assert_eq!(expected.len(), 2);
+    assert_eq!(listed_points(&view, &visual), expected);
+    assert!(rendered(&mut visual, "settings-heading-Backups").is_some());
+    assert!(rendered(&mut visual, leak(backup_point_selector(&expected[0].0))).is_some());
+}
+
+#[gpui::test]
+async fn back_up_now_takes_a_point_with_automatic_backups_off_and_lists_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    adamantine_config::save(&automatic_backups_off()).expect("config is saved");
+    let (view, mut visual) = open_visual_app_with_config(cx, saved_config(), plaintext_startup());
+    open_settings_at(&mut visual, Section::DataSecurity);
+    assert_eq!(listed_points(&view, &visual), []);
+
+    click(&mut visual, BACK_UP_NOW_SELECTOR);
+
+    let on_disk = indexed_points_newest_first();
+    assert_eq!(on_disk.len(), 1);
+    assert_eq!(
+        listed_points(&view, &visual),
+        [(on_disk[0].clone(), "Unencrypted".to_owned())]
+    );
+    assert_eq!(backup_note(&view, &visual), None);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+}
+
+#[gpui::test]
+async fn a_failed_back_up_now_is_reported_in_its_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    // A file where the backups directory belongs cannot hold backup points.
+    std::fs::write(
+        adamantine_config::data_dir().join("backups"),
+        b"not a directory",
+    )
+    .expect("the blocking file is written");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    click(&mut visual, BACK_UP_NOW_SELECTOR);
+
+    let note = backup_note(&view, &visual).expect("the failure is shown");
+    assert!(note.starts_with("The backup failed: "), "{note}");
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+}
+
+#[gpui::test]
+async fn back_up_now_with_an_unreadable_config_reports_it_and_ends_the_operation(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::DataSecurity);
+    std::fs::write(adamantine_config::config_path(), "[backup\n").expect("config is written");
+
+    click(&mut visual, BACK_UP_NOW_SELECTOR);
+
+    let note = backup_note(&view, &visual).expect("the failure is shown");
+    assert!(note.contains("config.toml"), "{note}");
+    assert!(!adamantine_config::data_dir().join("backups").exists());
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+}
+
+#[gpui::test]
+async fn back_up_now_waits_while_another_data_operation_runs(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let rebuilding = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::RebuildIndex)
+        })
+        .expect("nothing else runs");
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    click(&mut visual, BACK_UP_NOW_SELECTOR);
+
+    assert_eq!(
+        backup_note(&view, &visual).as_deref(),
+        Some("Wait for the index rebuild to finish.")
+    );
+    assert!(!adamantine_config::data_dir().join("backups").exists());
+    let read =
+        settings_modal(&view, &visual).read_with(&visual, |s, _| s.backup_points().is_some());
+    assert!(
+        !read,
+        "the index is not opened while another data operation runs"
+    );
+    drop(rebuilding);
+}
+
+#[gpui::test]
+async fn back_up_now_is_switched_off_while_another_data_operation_runs(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    // The search leaves the Back up now row alone.
+    let stops_around_back_up_now = |visual: &mut VisualTestContext| {
+        open_settings(visual);
+        type_text(visual, "back up now");
+        let stops = tab_stop_count(visual);
+        keys(visual, "escape");
+        stops
+    };
+    let idle = stops_around_back_up_now(&mut visual);
+    let rebuilding = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::RebuildIndex)
+        })
+        .expect("nothing else runs");
+
+    // A switched-off button is not a Tab stop.
+    assert_eq!(stops_around_back_up_now(&mut visual), idle - 1);
+    drop(rebuilding);
+}
+
+#[gpui::test]
+async fn back_up_now_says_it_is_taking_a_backup_while_it_runs(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    start_back_up_now(&view, &mut visual);
+
+    assert_eq!(
+        backup_note(&view, &visual).as_deref(),
+        Some("Taking a backup\u{2026}")
+    );
+    visual.run_until_parked();
+    assert_eq!(backup_note(&view, &visual), None);
+    assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+#[gpui::test]
+async fn a_back_up_now_that_ends_after_settings_closed_is_a_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::DataSecurity);
+    assert_eq!(*shown.borrow(), []);
+
+    start_back_up_now(&view, &mut visual);
+    // Escape reaches Settings before the executor takes the backup.
+    keys(&mut visual, "escape");
+
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
+    assert_toast_text(&shown, "A backup point was taken.");
+    assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+#[gpui::test]
+async fn closing_while_a_data_operation_runs_waits_for_it_and_then_takes_the_backup(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let index = adamantine_config::data_dir()
+        .join("backups")
+        .join("index.json");
+    let rebuilding = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::RebuildIndex)
+        })
+        .expect("nothing else runs");
+
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    visual.run_until_parked();
+    assert!(!index.exists(), "no backup while the other operation runs");
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        Some(DataOperation::RebuildIndex)
+    );
+
+    drop(rebuilding);
+    wait_until(&mut visual, |_| index.exists());
+    assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+#[gpui::test]
+async fn a_second_launch_while_close_waits_for_a_backup_is_offered_retry(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let running = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::Backup)
+        })
+        .expect("the backup slot is free");
+
+    assert!(
+        !visual.simulate_close(),
+        "close waits for the data operation"
+    );
+    let target = Target::explicit(data_dir.path());
+    assert!(matches!(
+        adamantine_gui::single_instance::request_focus(data_dir.path()),
+        Err(adamantine_gui::single_instance::FocusError::Refused { .. })
+    ));
+    let Startup::Failed(failure) = launch::acquire(&target) else {
+        panic!("the second launch did not report the held lock");
+    };
+    assert_eq!(failure.retry, Some(target));
+
+    drop(running);
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+}
+
+/// Long enough for the hourly backup to come due, with a tick to spare.
+const AN_HOUR_AND_A_TICK: Duration = Duration::from_secs(61 * 60);
+
+fn advance_clock(visual: &mut VisualTestContext, duration: Duration) {
+    visual.executor().advance_clock(duration);
+    visual.run_until_parked();
+}
+
+fn change_the_database(view: &Entity<AppView>, visual: &VisualTestContext) {
+    view.read_with(visual, |view, _| {
+        view.database()
+            .expect("the database is open")
+            .insert_persona(
+                "alice",
+                &adamantine_core::persona::PersonaFile {
+                    name: "Alice".to_owned(),
+                    persona: "curious".to_owned(),
+                },
+            )
+            .expect("a persona is stored");
+    });
+}
+
+#[gpui::test]
+async fn the_hourly_backup_takes_a_point_only_when_the_database_changed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let backups = adamantine_config::data_dir().join("backups");
+
+    advance_clock(&mut visual, Duration::from_secs(59 * 60));
+    assert!(!backups.exists(), "no backup within the first hour");
+
+    advance_clock(&mut visual, Duration::from_secs(2 * 60));
+    assert_eq!(indexed_points_newest_first().len(), 1);
+
+    advance_clock(&mut visual, AN_HOUR_AND_A_TICK);
+    assert_eq!(
+        indexed_points_newest_first().len(),
+        1,
+        "an unchanged database gets no new point"
+    );
+
+    change_the_database(&view, &visual);
+    advance_clock(&mut visual, AN_HOUR_AND_A_TICK);
+    assert_eq!(indexed_points_newest_first().len(), 2);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+}
+
+#[gpui::test]
+async fn a_due_hourly_backup_waits_out_a_data_operation_and_runs_on_the_next_tick(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let backups = adamantine_config::data_dir().join("backups");
+    let rebuilding = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::RebuildIndex)
+        })
+        .expect("nothing else runs");
+
+    advance_clock(&mut visual, AN_HOUR_AND_A_TICK);
+    assert!(
+        !backups.exists(),
+        "no backup while the other operation runs"
+    );
+
+    drop(rebuilding);
+    // 61 minutes have passed, so the next tick is a whole minute away.
+    advance_clock(&mut visual, Duration::from_secs(59));
+    assert!(!backups.exists(), "no tick comes sooner than a minute");
+    advance_clock(&mut visual, Duration::from_secs(1));
+    assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+#[gpui::test]
+async fn with_automatic_backups_off_no_hourly_backup_is_taken(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    adamantine_config::save(&automatic_backups_off()).expect("config is saved");
+    let (_view, mut visual) = open_visual_app_with_config(cx, saved_config(), plaintext_startup());
+
+    advance_clock(&mut visual, 3 * AN_HOUR_AND_A_TICK);
+
+    assert!(!adamantine_config::data_dir().join("backups").exists());
+}
+
+#[gpui::test]
+async fn a_failed_hourly_backup_is_a_failure_toast_with_details(cx: &mut TestAppContext) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    // A file where the backups directory belongs makes the backup fail.
+    std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("file is written");
+
+    advance_clock(&mut visual, AN_HOUR_AND_A_TICK);
+
+    assert_toast_text(&feedback, "The hourly backup failed");
+    assert_eq!(toast_count(&mut visual), 1);
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
+    assert_report_text(&feedback, "The hourly backup failed", &["backups"]);
+}
+
+/// As [`interrupted_passkey_change_startup`], with a journal that names two other passkeys, so
+/// it matches neither the passkey that unlocks nor the one before it.
+fn unresolvable_passkey_change_startup() -> Startup {
+    let startup = interrupted_passkey_change_startup();
+    let fingerprint = |text: &str| {
+        adamantine_backup::crypto::compute_kek_fingerprint(derived_keys(text).backup_key())
+    };
+    adamantine_backup::rekey::write_journal(
+        &adamantine_config::data_dir().join("backups"),
+        &adamantine_backup::rekey::RekeyJournal {
+            old_fp: fingerprint(ARCHIVED_PASSKEY),
+            new_fp: fingerprint(NEW_PASSKEY),
+        },
+    )
+    .expect("the journal is rewritten");
+    startup
+}
+
+const BACKUP_INDEX_UNAVAILABLE_TOAST: &str = "Backups are paused: an interrupted passkey change \
+     left the backup index unable to open. Data & security has the steps to fix it.";
+
+const BACKUP_ACTION_ROWS: [Row; 4] = [
+    Row::BackUpNow,
+    Row::Verify,
+    Row::RebuildIndex,
+    Row::ReplaceDatabase,
+];
+
+/// Unlocks a directory whose interrupted passkey change matches neither passkey and waits for
+/// the toast that says so.
+fn unlock_with_an_unresolvable_passkey_change(
+    cx: &mut TestAppContext,
+) -> (Entity<AppView>, VisualTestContext) {
+    let startup = unresolvable_passkey_change_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    wait_until(&mut visual, |visual| toast_count(visual) == 1);
+    (view, visual)
+}
+
+fn backup_actions_locked(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Vec<Option<String>> {
+    settings_modal(view, visual).read_with(visual, |settings, _| {
+        BACKUP_ACTION_ROWS
+            .map(|row| settings.locked_reason(row))
+            .to_vec()
+    })
+}
+
+#[gpui::test]
+async fn a_passkey_change_matching_neither_passkey_is_a_sticky_toast_opening_the_recovery_steps(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_an_unresolvable_passkey_change(cx);
+
+    assert_toast_text(&feedback, BACKUP_INDEX_UNAVAILABLE_TOAST);
+    advance_feedback_clock(&visual, Duration::from_secs(30));
+    assert_eq!(
+        toast_count(&mut visual),
+        1,
+        "the toast stays until dismissed"
+    );
+    assert!(
+        rekey_journal_path().exists(),
+        "the journal is left as it was"
+    );
+
+    click(&mut visual, BACKUP_INDEX_SETTINGS_SELECTOR);
+
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
+    assert_eq!(
+        backup_actions_locked(&view, &visual),
+        vec![Some(INDEX_UNAVAILABLE_NOTE.to_owned()); BACKUP_ACTION_ROWS.len()]
+    );
+    let steps = settings_modal(&view, &visual)
+        .read_with(&visual, |settings, _| settings.backup_points_status())
+        .expect("the steps are shown in place of the points");
+    let rename = format!(
+        "1. Rename '{}' over '{}'",
+        pre_rekey_sidecar_path().display(),
+        backup_index_path().display()
+    );
+    let delete = format!("2. Delete '{}'", rekey_journal_path().display());
+    assert!(steps.contains(&rename), "{steps}");
+    assert!(steps.contains(&delete), "{steps}");
+
+    // The toast covers part of Settings, so it goes before the actions are clicked. None of
+    // them would leave a data operation running that refuses the ones after it.
+    visual.update(|window, cx| window.clear_notifications(cx));
+    visual.run_until_parked();
+    let index = backup_index_bytes();
+    for selector in [
+        REBUILD_INDEX_SELECTOR,
+        REPLACE_DATABASE_SELECTOR,
+        BACK_UP_NOW_SELECTOR,
+        VERIFY_SELECTOR,
+    ] {
+        click_in_settings(&mut visual, selector);
+    }
+    assert!(!visual.did_prompt_for_paths(), "no file dialog opens");
+    assert_eq!(backup_note(&view, &visual), None);
+    assert_eq!(rebuild_result(&view, &visual), None);
+    assert_eq!(verify_result(&view, &visual), None);
+    assert_eq!(backup_index_bytes(), index, "no action touched the index");
+    assert!(rekey_journal_path().exists());
+
+    std::fs::rename(pre_rekey_sidecar_path(), backup_index_path()).expect("step 1 is done");
+    std::fs::remove_file(rekey_journal_path()).expect("step 2 is done");
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    assert_eq!(
+        backup_actions_locked(&view, &visual),
+        [None, None, None, None]
+    );
+    assert_eq!(listed_points(&view, &visual).len(), 1);
+    assert_eq!(
+        *feedback.borrow(),
+        [FeedbackText::Toast(BACKUP_INDEX_UNAVAILABLE_TOAST.into())],
+        "the toast is raised once and nothing else is reported"
+    );
+}
+
+#[gpui::test]
+async fn while_the_backup_index_cannot_open_change_passkey_is_locked_and_the_toast_goes_once_it_opens(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_an_unresolvable_passkey_change(cx);
+
+    submit(&mut visual, "/passkey");
+
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some(INDEX_UNAVAILABLE_NOTE)
+    );
+    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    open_settings_at(&mut visual, Section::DataSecurity);
+    let passkey_locked = settings_modal(&view, &visual)
+        .read_with(&visual, |settings, _| settings.locked_reason(Row::Passkey));
+    assert_eq!(passkey_locked.as_deref(), Some(INDEX_UNAVAILABLE_NOTE));
+    let steps = settings_modal(&view, &visual)
+        .read_with(&visual, |settings, _| settings.backup_points_status())
+        .expect("the steps are shown in place of the points");
+    assert!(
+        steps.ends_with("Then close and reopen Settings."),
+        "{steps}"
+    );
+    assert_eq!(toast_count(&mut visual), 1);
+
+    std::fs::rename(pre_rekey_sidecar_path(), backup_index_path()).expect("step 1 is done");
+    std::fs::remove_file(rekey_journal_path()).expect("step 2 is done");
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        listed_points(&view, visual).len() == 1
+    });
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+
+    assert_eq!(toast_count(&mut visual), 0, "the toast is withdrawn");
+    let passkey_locked = settings_modal(&view, &visual)
+        .read_with(&visual, |settings, _| settings.locked_reason(Row::Passkey));
+    assert_eq!(passkey_locked, None);
+}
+
+#[gpui::test]
+async fn while_the_backup_index_cannot_open_the_hourly_and_closing_backups_are_skipped(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_an_unresolvable_passkey_change(cx);
+    let index = backup_index_bytes();
+    change_the_database(&view, &visual);
+
+    advance_clock(&mut visual, AN_HOUR_AND_A_TICK);
+
+    assert_eq!(toast_count(&mut visual), 1);
+    assert!(!visual.simulate_close(), "the close request waits its turn");
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(
+        *feedback.borrow(),
+        [FeedbackText::Toast(BACKUP_INDEX_UNAVAILABLE_TOAST.into())],
+        "neither backup ran to fail on the index"
+    );
+    assert_eq!(backup_index_bytes(), index);
+    assert!(rekey_journal_path().exists());
+}
+
+/// Interrupts a passkey change from [`PASSKEY`] in the open directory with a journal that matches
+/// neither passkey, as [`unresolvable_passkey_change_startup`] leaves one before launch.
+fn strand_a_passkey_change() {
+    let dir = adamantine_config::data_dir();
+    adamantine_backup::rekey::prepare_rekey(
+        &dir,
+        &derived_keys(PASSKEY),
+        &derived_keys(NEW_PASSKEY),
+    )
+    .expect("the change begins");
+    let fingerprint = |text: &str| {
+        adamantine_backup::crypto::compute_kek_fingerprint(derived_keys(text).backup_key())
+    };
+    adamantine_backup::rekey::write_journal(
+        &dir.join("backups"),
+        &adamantine_backup::rekey::RekeyJournal {
+            old_fp: fingerprint(ARCHIVED_PASSKEY),
+            new_fp: fingerprint(NEW_PASSKEY),
+        },
+    )
+    .expect("the journal is rewritten");
+}
+
+/// Unlocks a directory whose interrupted passkey change the unlock resolves, so the backup
+/// index opens.
+fn unlock_with_a_backup_index_that_opens(
+    cx: &mut TestAppContext,
+) -> (Entity<AppView>, VisualTestContext) {
+    let (view, mut visual) = open_visual_app_with(cx, interrupted_passkey_change_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    wait_until(&mut visual, |_| !rekey_journal_path().exists());
+    (view, visual)
+}
+
+#[gpui::test]
+async fn a_settings_read_that_newly_finds_the_backup_index_unable_to_open_raises_the_toast(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_a_backup_index_that_opens(cx);
+    strand_a_passkey_change();
+
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    wait_until(&mut visual, |visual| toast_count(visual) == 1);
+    assert_toast_text(&feedback, BACKUP_INDEX_UNAVAILABLE_TOAST);
+    let steps = backup_points_status(&view, &visual).expect("the steps are shown");
+    assert!(
+        steps.ends_with("Then close and reopen Settings."),
+        "{steps}"
+    );
+}
+
+#[gpui::test]
+async fn a_backup_index_that_then_fails_for_another_reason_shows_that_failure_and_drops_the_toast(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_an_unresolvable_passkey_change(cx);
+    std::fs::remove_file(rekey_journal_path()).expect("the journal is removed");
+    std::fs::write(backup_index_path(), "not an index").expect("the index is damaged");
+
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        backup_points_status(&view, visual)
+            .is_some_and(|status| status.starts_with("The backup points could not be read: "))
+    });
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+
+    assert_eq!(toast_count(&mut visual), 0, "the toast is withdrawn");
+}
+
+#[gpui::test]
+async fn replacing_the_database_while_the_backup_index_cannot_open_says_so_and_raises_the_toast(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_a_backup_index_that_opens(cx);
+    let id = adamantine_core::session::generate_session_id();
+    let (_copy_dir, copy) = plaintext_copy_with_session(&id, "From the file");
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        listed_points(&view, visual).len() == 1
+    });
+    strand_a_passkey_change();
+
+    ask_to_replace_with(&mut visual, &copy);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    let error = settings_error(&view, &visual).expect("the failure is shown");
+    assert_eq!(
+        error,
+        "The database was not replaced: the mandatory backup could not run: An interrupted \
+         passkey change left a journal that matches neither the current passkey nor the one \
+         before it, so the backup index cannot open."
+    );
+    wait_until(&mut visual, |visual| toast_count(visual) == 1);
+    assert_eq!(
+        backup_actions_locked(&view, &visual),
+        vec![Some(INDEX_UNAVAILABLE_NOTE.to_owned()); BACKUP_ACTION_ROWS.len()]
+    );
+}
+
+#[gpui::test]
+async fn an_import_replace_while_the_backup_index_cannot_open_says_so_in_its_status(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_an_unresolvable_passkey_change(cx);
+    visual.update(|window, cx| window.clear_notifications(cx));
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    commit_import(&view, &mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    choose_replace(&mut visual, 0, 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    commit_import(&view, &mut visual);
+
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some(
+            "The backup taken before replacing could not run, so nothing was imported: An \
+             interrupted passkey change left a journal that matches neither the current \
+             passkey nor the one before it, so the backup index cannot open."
+        )
+    );
+}
+
+#[gpui::test]
+async fn the_backup_switch_and_a_retention_number_are_saved_to_config(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    type_text(&mut visual, "keep all");
+    assert!(row_shown(
+        &mut visual,
+        Row::Retention(RetentionNumber::KeepAllDays)
+    ));
+
+    type_into(
+        &mut visual,
+        retention_selector(RetentionNumber::KeepAllDays),
+        "3",
+    );
+    assert_eq!(saved_config().backup.keep_all_days, 3);
+
+    type_into(
+        &mut visual,
+        retention_selector(RetentionNumber::KeepAllDays),
+        "three",
+    );
+    let error = settings_modal(&view, &visual)
+        .read_with(&visual, |s, _| s.error().map(str::to_owned))
+        .expect("the refusal is shown");
+    assert!(error.contains("backup.keep_all_days"), "{error}");
+    assert_eq!(saved_config().backup.keep_all_days, 3);
+
+    keys(&mut visual, filter_shortcut());
+    keys(&mut visual, "ctrl-a");
+    type_text(&mut visual, "automatic");
+    click(&mut visual, BACKUPS_ENABLED_SELECTOR);
+    assert!(!saved_config().backup.enabled);
+    assert_eq!(saved_config().backup.keep_all_days, 3);
+}
+
+#[gpui::test]
+async fn back_up_now_and_a_retention_number_work_from_the_keyboard(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+
+    type_text(&mut visual, "back up now");
+    // From the search field: the rail, the Close button, then Back up now.
+    keys(&mut visual, "tab tab tab");
+    activate_focused(&mut visual);
+    assert_eq!(indexed_points_newest_first().len(), 1);
+
+    keys(&mut visual, "shift-tab shift-tab shift-tab");
+    keys(&mut visual, "ctrl-a");
+    type_text(&mut visual, "rebase ceiling");
+    keys(&mut visual, "tab tab tab");
+    keys(&mut visual, "ctrl-a");
+    type_text(&mut visual, "4");
+    keys(&mut visual, "enter");
+    assert_eq!(saved_config().backup.rebase_hard_ceiling, 4);
+}
+
+#[gpui::test]
+async fn closing_the_window_after_a_chat_takes_a_backup_that_verifies_with_the_keys(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) =
+        open_chatting(cx, &format!("{}/v1", server.uri()), encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    new_blank_chat(&mut visual);
+    send_message(&view, &mut visual, "Keep this safe");
+    let keys = view
+        .read_with(&visual, |view, _| view.keys().cloned())
+        .expect("the directory is unlocked");
+    let data_dir = adamantine_config::data_dir();
+    let index = data_dir.join("backups").join("index.json");
+    assert!(!index.exists(), "no backup is taken while the chat is open");
+
+    let closed_at_once = visual.simulate_close();
+
+    assert!(
+        !closed_at_once,
+        "the window stays open until the backup is written"
+    );
+    wait_until(&mut visual, |_| index.exists());
+    let verified = adamantine_backup::verify::verify_chain(&data_dir, Some(&keys), None, true)
+        .expect("the backup index opens with the keys");
+    assert_eq!(verified.checked_count, 1);
+    assert!(verified.errors.is_empty(), "{:?}", verified.errors);
+}
+
+#[gpui::test]
+async fn a_backup_that_fails_on_closing_is_reported_and_the_next_close_goes_through(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) =
+        open_chatting(cx, &format!("{}/v1", server.uri()), encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    new_blank_chat(&mut visual);
+    send_message(&view, &mut visual, "Keep this safe");
+    // A file where the backups directory belongs makes the snapshot fail.
+    std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("file is written");
+
+    assert!(!visual.simulate_close());
+    wait_until(&mut visual, |visual| {
+        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
+    });
+    assert_eq!(toast_count(&mut visual), 0);
+    assert_report_text(
+        &feedback,
+        "The backup taken on closing failed",
+        &[
+            "backups",
+            "Close the window again to quit without a backup.",
+        ],
+    );
+    assert!(
+        visual.simulate_close(),
+        "asking again closes without a backup"
+    );
+}

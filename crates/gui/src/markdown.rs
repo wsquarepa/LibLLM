@@ -407,6 +407,7 @@ mod tests {
         for (text, expected) in [
             ("a <x-y z=\"*q*\"> b", "a \\<x\\-y z\\=\\\"\\*q\\*\\\"\\> b"),
             ("a </span> b", "a \\<\\/span\\> b"),
+            ("a </img> b", "a \\<\\/img\\> b"),
             (
                 "<b>bold</b> and <br> and <img src=x>",
                 "<b>bold</b> and <br> and <img src=x>",

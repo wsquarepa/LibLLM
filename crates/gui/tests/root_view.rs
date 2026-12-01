@@ -12013,7 +12013,10 @@ async fn the_drawer_shortcut_does_nothing_when_the_focus_has_left_an_open_dialog
     visual.update(|window, cx| window.focus(&composer, cx));
     visual.run_until_parked();
     assert!(dialog_open(&mut visual));
-    assert!(composer_focused(&view, &mut visual), "the focus is outside the dialog");
+    assert!(
+        composer_focused(&view, &mut visual),
+        "the focus is outside the dialog"
+    );
 
     assert_drawer_stays_closed(&view, &mut visual);
     assert_eq!(composer_text(&view, &visual), "");

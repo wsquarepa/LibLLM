@@ -2551,6 +2551,96 @@ async fn the_update_popover_opens_the_release_page_and_dismisses_only_that_relea
     assert!(rendered(&mut visual, UPDATE_BUTTON_SELECTOR).is_some());
 }
 
+/// A prerelease CI publishes under a channel tag, built from the commit starting with `commit`.
+fn channel_release(tag: &str, commit: &str) -> serde_json::Value {
+    json!({
+        "tag_name": tag,
+        "html_url": channel_url(tag),
+        "target_commitish": format!("{commit}{}", "0".repeat(40 - commit.len())),
+        "body": "",
+        "assets": [],
+        "prerelease": true,
+    })
+}
+
+fn channel_url(tag: &str) -> String {
+    format!("https://github.com/{REPO}/releases/tag/{tag}")
+}
+
+/// Runs the update check of a build from commit `abc1234` on `channel` against releases of both
+/// channels and a stable one, and checks that the offer is the release of `channel`.
+fn a_channel_build_is_offered_its_own_channel(
+    cx: &mut TestAppContext,
+    channel: &str,
+    offered: &str,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = mock_releases(
+        &runtime,
+        200,
+        json!([
+            stable_release("9.9.9"),
+            channel_release("preview", "1111111"),
+            channel_release("feat/foo", "2222222"),
+        ]),
+    );
+    let _data_dir = isolated_data_dir();
+    set_up_plaintext(adamantine_config::data_dir().as_path())
+        .expect("plaintext database is created");
+    let check = UpdateCheck {
+        channel: channel.to_owned(),
+        ..stable_check(&server, "4.0.0")
+    };
+
+    let (_, view, mut visual) = open_checking_view(cx, check);
+
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.update_status().clone()),
+        UpdateStatus::Newer(NewerRelease {
+            version: offered.to_owned(),
+            html_url: channel_url(channel),
+        })
+    );
+    click(&mut visual, UPDATE_BUTTON_SELECTOR);
+    click(&mut visual, OPEN_RELEASE_PAGE_SELECTOR);
+    assert_eq!(visual.opened_url(), Some(channel_url(channel)));
+    assert_eq!(request_count(&runtime, &server), 1);
+}
+
+#[gpui::test]
+async fn a_preview_build_is_offered_the_newer_preview(cx: &mut TestAppContext) {
+    a_channel_build_is_offered_its_own_channel(cx, "preview", "preview (1111111)");
+}
+
+#[gpui::test]
+async fn a_branch_build_is_offered_the_newer_release_of_its_branch(cx: &mut TestAppContext) {
+    a_channel_build_is_offered_its_own_channel(cx, "feat/foo", "feat/foo (2222222)");
+}
+
+#[gpui::test]
+async fn a_preview_build_from_the_released_commit_is_offered_nothing(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = mock_releases(
+        &runtime,
+        200,
+        json!([channel_release("preview", "abc1234")]),
+    );
+    let _data_dir = isolated_data_dir();
+    set_up_plaintext(adamantine_config::data_dir().as_path()).unwrap();
+    let check = UpdateCheck {
+        channel: "preview".to_owned(),
+        ..stable_check(&server, "4.0.0")
+    };
+
+    let (_, view, mut visual) = open_checking_view(cx, check);
+
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.update_status().clone()),
+        UpdateStatus::UpToDate
+    );
+    assert_eq!(rendered(&mut visual, UPDATE_BUTTON_SELECTOR), None);
+}
+
 #[gpui::test]
 async fn an_equal_or_older_release_shows_nothing(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");

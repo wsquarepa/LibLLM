@@ -927,3 +927,15 @@ async fn rebuild_index_keeps_a_retention_number_still_being_typed(cx: &mut TestA
     assert!(!dialog_open(&mut visual));
     assert_eq!(saved_config().backup.rebase_hard_ceiling, 0);
 }
+
+#[gpui::test]
+async fn the_backup_switch_keeps_a_retention_number_still_being_typed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = data_and_security_with_one_point(cx);
+    type_a_rebase_ceiling_of_zero_without_leaving(&mut visual);
+
+    click_in_settings(&mut visual, BACKUPS_ENABLED_SELECTOR);
+
+    assert!(!saved_config().backup.enabled);
+    assert_eq!(saved_config().backup.rebase_hard_ceiling, 0);
+}

@@ -3386,8 +3386,10 @@ async fn a_bearer_token_chosen_in_settings_is_sent_with_the_next_request(cx: &mu
     );
     let rebuilt = current_client(&view, &visual);
     assert_eq!(
-        runtime.block_on(rebuilt.fetch_model_name()),
-        Ok(MOCK_MODEL.to_owned())
+        runtime
+            .block_on(rebuilt.fetch_model_name())
+            .expect("the rebuilt client carries the token"),
+        MOCK_MODEL
     );
 }
 

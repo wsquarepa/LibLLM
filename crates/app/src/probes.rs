@@ -1,14 +1,16 @@
 //! Backend discovery and ordered startup events delivered through the caller's bounded channel.
 
 use adamantine_core::preset::{InstructPreset, Stored};
+use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
+use adamantine_protocol::error::ApiError;
 use adamantine_protocol::tokenizer::{TokenCountUpdate, TokenCounter};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 /// Results of headless backend discovery, consumed by the active interface.
 pub enum StartupEvent {
-    ModelFetched(Result<String, String>),
+    ModelFetched(Result<String, ApiError>),
     ServerContextSize(usize),
     TokenizerReloaded(TokenCounter),
     TemplateMatch {
@@ -92,9 +94,9 @@ pub enum ConnectionReport {
 pub async fn test_connection(client: &ApiClient) -> ConnectionReport {
     match client.fetch_model_name().await {
         Ok(model) => ConnectionReport::Reachable { model },
-        Err(reason) => ConnectionReport::Failed {
+        Err(error) => ConnectionReport::Failed {
             url: format!("{}/models", client.base_url()),
-            reason,
+            reason: error_chain(&error),
         },
     }
 }

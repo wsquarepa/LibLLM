@@ -177,9 +177,11 @@ impl ApiClient {
         }
     }
 
-    /// Queries `GET /models` and returns the first model ID, or an error string on failure (a
-    /// non-2xx response reports its status).
-    pub async fn fetch_model_name(&self) -> std::result::Result<String, String> {
+    /// Queries `GET /models` and returns the first model ID. Fails with
+    /// [`ApiError::HttpStatus`] for a non-2xx response, [`ApiError::MissingField`] for a list
+    /// without a model, and [`ApiError::Request`] or [`ApiError::Auth`] when the request cannot
+    /// be made.
+    pub async fn fetch_model_name(&self) -> Result<String> {
         let url = format!("{}/models", self.base_url);
         let start = Instant::now();
         let result: Result<String> = async {
@@ -226,7 +228,7 @@ impl ApiClient {
             ),
         }
 
-        result.map_err(|e| error_chain(&e))
+        result
     }
 
     /// Streams a completion request, writing each token to `writer` as it arrives.
@@ -1126,7 +1128,7 @@ mod tests {
         let base = format!("{}/v1", server.uri());
         let client = ApiClient::new(&base, false, Auth::None);
 
-        let error = client.fetch_model_name().await.unwrap_err();
+        let error = error_chain(&client.fetch_model_name().await.unwrap_err());
 
         assert!(error.ends_with("[body cut after 4096 bytes]"), "{error}");
         assert_eq!(error.matches('m').count(), MAX_ERROR_BODY_BYTES);
@@ -1382,7 +1384,7 @@ mod tests {
         let sampling = SamplingParams::default();
         let shown = |error: &ApiError| format!("{}\n{error:?}", error_chain(error));
 
-        let fetch_err = client.fetch_model_name().await.unwrap_err();
+        let fetch_err = shown(&client.fetch_model_name().await.unwrap_err());
         assert!(
             !fetch_err.contains(SECRET),
             "fetch_model_name leaked secret: {fetch_err}"

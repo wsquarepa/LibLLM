@@ -140,8 +140,8 @@ impl AppView {
     fn apply_startup_event(&mut self, event: StartupEvent, cx: &mut Context<Self>) {
         match event {
             StartupEvent::ModelFetched(Ok(name)) => self.backend.model = ModelStatus::Ready(name),
-            StartupEvent::ModelFetched(Err(reason)) => {
-                self.backend.model = ModelStatus::Failed(reason);
+            StartupEvent::ModelFetched(Err(error)) => {
+                self.backend.model = ModelStatus::Failed(error_chain(&error));
             }
             StartupEvent::ServerContextSize(size) => {
                 self.backend.context_size = Some(size);

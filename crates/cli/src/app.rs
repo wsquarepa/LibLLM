@@ -530,12 +530,6 @@ fn resolve_recover_keys(
     )? {
         return Ok(Some(keys.keys));
     }
-    if !crate::interactive::is_interactive() {
-        anyhow::bail!(
-            "data directory is encrypted but no passkey was provided; \
-             pass --passkey or set ADAMANTINE_PASSKEY or ADAMANTINE_ASKPASS"
-        );
-    }
     let entered = validation::read_passkey(validation::PasskeyKind::Current, askpass_program)?;
     if entered.is_empty() {
         anyhow::bail!("no passkey provided");

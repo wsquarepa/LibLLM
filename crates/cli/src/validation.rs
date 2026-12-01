@@ -51,6 +51,19 @@ impl PasskeyKind {
         }
     }
 
+    fn missing_message(self) -> &'static str {
+        match self {
+            Self::Current => {
+                "data directory is encrypted but no passkey was provided; \
+                 pass --passkey or set ADAMANTINE_PASSKEY or ADAMANTINE_ASKPASS"
+            }
+            Self::Archived => {
+                "no archived passkey was provided; pass --archived-passkey or set \
+                 ADAMANTINE_ARCHIVED_PASSKEY or ADAMANTINE_ASKPASS"
+            }
+        }
+    }
+
     fn askpass_prompt(self) -> &'static str {
         match self {
             Self::Current => PASSKEY_PROMPT,
@@ -60,7 +73,9 @@ impl PasskeyKind {
 }
 
 /// Asks for a passkey nobody supplied: the askpass program when one is set, else the terminal.
-/// An askpass failure is an error; it never falls back to the terminal prompt.
+/// An askpass failure is an error; it never falls back to the terminal prompt. Without an askpass
+/// program, errors when the session is not interactive: the prompt reads the controlling terminal
+/// whatever stdin is, so a script would wait on a terminal nobody is watching.
 pub(crate) fn read_passkey(
     kind: PasskeyKind,
     askpass_program: Option<&Path>,
@@ -76,6 +91,9 @@ pub(crate) fn read_passkey(
                 askpass::ASKPASS_ENV
             )
         });
+    }
+    if !crate::interactive::is_interactive() {
+        anyhow::bail!(kind.missing_message());
     }
     let label = match kind {
         PasskeyKind::Current => "Passkey: ",

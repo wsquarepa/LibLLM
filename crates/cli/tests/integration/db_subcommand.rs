@@ -1161,8 +1161,7 @@ fn pre_rename_passkey_variable_is_not_read() {
     let key = common::test_key(data_dir);
     drop(Database::open(&data_dir.join("data.db"), Some(&key)).expect("open enc"));
 
-    // `recover` refuses to prompt without a terminal, so with null stdin it names the missing
-    // passkey. `db sql` would instead read from the controlling terminal, when there is one.
+    // With null stdin nothing prompts, so the missing passkey is named.
     let output = Command::new(client_bin())
         .env("LIBLLM_PASSKEY", "test-passkey")
         .env_remove("ADAMANTINE_PASSKEY")
@@ -1336,4 +1335,154 @@ fn an_askpass_that_prints_nothing_exits_with_an_error_and_never_prompts() {
         !stderr.contains("Passkey:"),
         "terminal was prompted: {stderr}"
     );
+}
+
+/// Set in the copy of this test binary that [`run_sql_in_new_session`] starts, naming the data
+/// directory its `db sql` runs against.
+#[cfg(target_os = "linux")]
+const DETACHED_DATA_DIR_ENV: &str = "ADAMANTINE_TEST_DETACHED_DATA_DIR";
+
+/// Names the terminal that copy takes as its controlling terminal. Unset leaves it with none.
+#[cfg(target_os = "linux")]
+const DETACHED_TERMINAL_ENV: &str = "ADAMANTINE_TEST_DETACHED_TERMINAL";
+
+/// How long `db sql` may run before it counts as waiting for a passkey nobody will type.
+#[cfg(target_os = "linux")]
+const DETACHED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// In the copy started by [`run_sql_in_new_session`], replaces the process with `admc db sql` in
+/// a new session with null stdin. Returns without doing anything in the test run itself.
+///
+/// A copy of the test binary is needed because std offers no safe way to start a child in a new
+/// session or to give it a controlling terminal.
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: a failed setup step should panic at its call site"
+)]
+fn become_detached_sql_if_requested() {
+    use std::os::unix::process::CommandExt as _;
+
+    let Some(data_dir) = std::env::var_os(DETACHED_DATA_DIR_ENV) else {
+        return;
+    };
+    rustix::process::setsid().expect("start a new session");
+    if let Some(path) = std::env::var_os(DETACHED_TERMINAL_ENV) {
+        let terminal = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .expect("open the terminal");
+        rustix::process::ioctl_tiocsctty(&terminal).expect("take the controlling terminal");
+    }
+    let error = Command::new(client_bin())
+        .arg("-d")
+        .arg(data_dir)
+        .args(["db", "sql", "SELECT 1;"])
+        .stdin(Stdio::null())
+        .exec();
+    panic!("could not run admc: {error}");
+}
+
+/// Reruns the test named `test_name` as a process that becomes `admc db sql` against `data_dir`
+/// with no passkey source, with `terminal` as its controlling terminal. Panics, after killing it,
+/// when it is still running after [`DETACHED_TIMEOUT`].
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test helper: a failed setup step should panic at its call site"
+)]
+fn run_sql_in_new_session(
+    test_name: &str,
+    data_dir: &std::path::Path,
+    terminal: Option<&std::path::Path>,
+) -> std::process::Output {
+    let mut command = Command::new(std::env::current_exe().expect("test binary path"));
+    command
+        .args(["--exact", test_name])
+        .env(DETACHED_DATA_DIR_ENV, data_dir)
+        .env_remove(DETACHED_TERMINAL_ENV)
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env_remove("ADAMANTINE_ASKPASS")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(terminal) = terminal {
+        command.env(DETACHED_TERMINAL_ENV, terminal);
+    }
+    let child = command.spawn().expect("spawn the detached run");
+    let pid = rustix::process::Pid::from_child(&child);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(child.wait_with_output()));
+    match receiver.recv_timeout(DETACHED_TIMEOUT) {
+        Ok(output) => output.expect("collect the detached run"),
+        Err(_) => {
+            rustix::process::kill_process(pid, rustix::process::Signal::KILL)
+                .expect("kill the detached run");
+            let output = receiver.recv().unwrap().expect("collect the killed run");
+            panic!(
+                "db sql was still running after {DETACHED_TIMEOUT:?}; stderr: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn assert_refused_without_a_prompt(output: &std::process::Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {} stderr: {stderr}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(stderr.contains("no passkey was provided"), "{stderr}");
+    assert!(
+        !stderr.contains("Passkey:"),
+        "terminal was prompted: {stderr}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sql_with_no_controlling_terminal_names_the_missing_passkey() {
+    become_detached_sql_if_requested();
+    let dir = encrypted_dir_with_askpass_env();
+
+    let output = run_sql_in_new_session(
+        "db_subcommand::sql_with_no_controlling_terminal_names_the_missing_passkey",
+        dir.path(),
+        None,
+    );
+
+    assert_refused_without_a_prompt(&output);
+}
+
+/// A script started from a terminal keeps it as controlling terminal even with stdin redirected,
+/// so a prompt would block on a terminal nobody is watching.
+#[cfg(target_os = "linux")]
+#[test]
+fn sql_with_null_stdin_does_not_wait_on_the_controlling_terminal() {
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    use std::os::unix::ffi::OsStringExt as _;
+
+    become_detached_sql_if_requested();
+    let dir = encrypted_dir_with_askpass_env();
+    // Held open and never written to, so a read of the terminal does not return.
+    let controller =
+        openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("open a pseudoterminal");
+    grantpt(&controller).expect("grant the pseudoterminal");
+    unlockpt(&controller).expect("unlock the pseudoterminal");
+    let name = ptsname(&controller, Vec::new()).expect("name the pseudoterminal");
+    let terminal = std::path::PathBuf::from(std::ffi::OsString::from_vec(name.into_bytes()));
+
+    let output = run_sql_in_new_session(
+        "db_subcommand::sql_with_null_stdin_does_not_wait_on_the_controlling_terminal",
+        dir.path(),
+        Some(&terminal),
+    );
+
+    assert_refused_without_a_prompt(&output);
 }

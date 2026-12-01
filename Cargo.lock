@@ -157,6 +157,7 @@ dependencies = [
  "reqwest",
  "rpassword",
  "rusqlite",
+ "rustix",
  "rustyline",
  "semver",
  "serde",

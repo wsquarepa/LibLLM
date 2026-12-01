@@ -341,6 +341,14 @@ impl ComposerChips {
         }
     }
 
+    /// Shows no preset as the session's, for while the presets of another session are read.
+    pub(crate) fn forget_active_sampling(&mut self, cx: &mut Context<Self>) {
+        if let Some(choices) = self.sampling.as_mut() {
+            choices.active = None;
+            cx.notify();
+        }
+    }
+
     /// Replaces the sampling presets on offer, or shows why they could not be listed.
     pub fn show_sampling(
         &mut self,

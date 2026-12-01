@@ -14745,6 +14745,47 @@ async fn the_sampling_chip_shows_each_sessions_own_preset(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn the_sampling_chip_never_shows_the_last_sessions_preset_for_the_next(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, first, creative) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    pick(
+        &mut visual,
+        SAMPLING_CHIP_SELECTOR,
+        sampling_option_selector(creative),
+    );
+    new_blank_chat(&mut visual);
+    let second = open_id(&view, &visual).expect("the new chat is open");
+    let labels = Rc::new(RefCell::new(Vec::new()));
+    let seen = labels.clone();
+    let chips = composer_chips(&view, &visual);
+    let opened = view.clone();
+    let _observed = visual.update(|_, cx| {
+        cx.observe(&chips, move |chips, cx| {
+            let open = opened.read(cx).open_session_id().map(str::to_owned);
+            let label = chips.read(cx).label(ChipKind::Sampling).to_string();
+            seen.borrow_mut().push((open, label));
+        })
+    });
+
+    click_row(&mut visual, &first);
+    click_row(&mut visual, &second);
+
+    let labels = labels.borrow();
+    assert!(
+        !labels.contains(&(Some(first.clone()), "Default".to_owned()))
+            && !labels.contains(&(Some(second.clone()), "Creative".to_owned())),
+        "{labels:?}"
+    );
+    assert_eq!(
+        labels.last(),
+        Some(&(Some(second.clone()), "Default".to_owned()))
+    );
+}
+
+#[gpui::test]
 async fn the_composer_controls_stay_inside_the_chat_at_the_minimum_window_width(
     cx: &mut TestAppContext,
 ) {
@@ -15505,6 +15546,61 @@ async fn a_duplicate_asked_for_again_before_it_is_stored_makes_one_copy(cx: &mut
     assert_eq!(
         preset_names(&view, &visual),
         ["Creative", "Creative copy", "Default"]
+    );
+}
+
+const PRESET_WORK_BUSY: &str =
+    "Another change to the sampling presets is under way. Try again once it ends.";
+
+/// Presses `keystrokes` without waiting for the preset work they start.
+fn press_unsettled(visual: &mut VisualTestContext, keystrokes: &str) {
+    visual.simulate_keystrokes(keystrokes);
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_rename_or_save_asked_for_while_a_duplicate_is_stored_says_it_must_wait(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    click(&mut visual, preset_row(creative));
+    let (release, holder) = hold_write_lock();
+    press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
+    assert!(view.read_with(&visual, |view, _| view.sampling_presets_busy()));
+
+    press_unsettled(&mut visual, "f2 ctrl-a");
+    type_into_focus(&mut visual, "Warm");
+    press_unsettled(&mut visual, "enter");
+    let refusal = library(&view, &visual).read_with(&visual, |library, _| {
+        library.rename_error().map(str::to_owned)
+    });
+    assert_eq!(refusal.as_deref(), Some(PRESET_WORK_BUSY));
+    press_unsettled(&mut visual, "escape enter");
+    assert_eq!(editor_name(&view, &visual), "Creative");
+    press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(
+        editor_error(&view, &visual).as_deref(),
+        Some(PRESET_WORK_BUSY)
+    );
+
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+    assert_eq!(
+        stored_preset_names(),
+        ["Creative", "Creative copy", "Default"]
+    );
+    assert_eq!(
+        editor_name(&view, &visual),
+        "Creative",
+        "the editor stays open"
+    );
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual),
+        None,
+        "a save once it ends goes through"
     );
 }
 

@@ -67,6 +67,7 @@ use self::presets::StoredLibrary;
 use self::rebuild_index::PendingRebuild;
 use self::restore::PendingDiscard;
 use self::row_operation::RunningRowOperation;
+use self::sampling_presets::PresetWork;
 use self::sessions::OpenSession;
 use self::settings::ReturnFocus;
 use crate::chain_passkey_dialog::ChainPasskeyDialog;
@@ -74,7 +75,7 @@ use crate::chat_view::{ChatView, ChatViewEvent};
 use crate::composer_chips::{ChipEvent, ChipKind};
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
-use crate::library::Library;
+use crate::library::{EditorStart, Library};
 use crate::new_chat::NewChatWizard;
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
@@ -204,12 +205,16 @@ pub struct AppView {
     forking: bool,
     /// Whether the new-chat wizard's chat is being stored.
     creating_chat: bool,
-    /// Whether a change to the sampling presets, or a question about one, is under way.
-    preset_work_running: bool,
+    /// The change to the sampling presets, or the question about one, that is under way.
+    preset_work: Option<PresetWork>,
     /// The latest readings for the Sampling preset chip and the Library's presets. Replacing one
     /// drops what it would still have shown.
     sampling_chip_reading: Option<Task<()>>,
     library_presets_reading: Option<Task<()>>,
+    /// The session whose preset the Sampling preset chip was last asked to show.
+    sampling_chip_session: Option<String>,
+    /// The editor the Library opens once its presets are listed, by whichever listing lands.
+    pending_preset_editor: Option<EditorStart>,
     /// `config.toml` as Settings last read it: what Settings shows, how messages are shown and
     /// whether hourly backups run. A turn reads the file itself, through its `ChatConnection`.
     saved_config: Config,
@@ -359,9 +364,11 @@ impl AppView {
             open: None,
             forking: false,
             creating_chat: false,
-            preset_work_running: false,
+            preset_work: None,
             sampling_chip_reading: None,
             library_presets_reading: None,
+            sampling_chip_session: None,
+            pending_preset_editor: None,
             sidebar,
             portraits: PortraitCache::default(),
             chat,

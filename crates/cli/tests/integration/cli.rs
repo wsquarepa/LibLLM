@@ -1405,6 +1405,34 @@ async fn a_failed_one_shot_leaves_the_existing_branch_unchanged() {
 }
 
 #[tokio::test]
+async fn an_empty_one_shot_exits_unsuccessfully_without_saving_a_session() {
+    let data = tempfile::tempdir().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("data: [DONE]\n\n"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut command = plaintext_run(data.path());
+    command.args(["--api-url", &server.uri(), "-m", "hello"]);
+    let output = tokio::task::spawn_blocking(move || command.output())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("The model returned an empty reply"),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty());
+    let db = Database::open_for_reading(&data.path().join("data.db"), None).unwrap();
+    assert!(db.list_sessions().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_continued_character_session_fills_character_and_persona_names_in_the_prompt() {
     let data = tempfile::tempdir().unwrap();
     let mut db = Database::open(&data.path().join("data.db"), None).unwrap();

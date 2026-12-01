@@ -3,8 +3,8 @@
 //!
 //! [`send`] stores the user message, then streams the reply on the caller's tokio runtime and
 //! reports it as [`ChatEvent`]s. Each generation ends with exactly one terminal event
-//! ([`ChatEvent::Finished`], [`ChatEvent::Failed`], [`ChatEvent::Stopped`] or
-//! [`ChatEvent::StorageFailed`]) and then the channel closes.
+//! ([`ChatEvent::Finished`], [`ChatEvent::Failed`], [`ChatEvent::EmptyReply`],
+//! [`ChatEvent::Stopped`] or [`ChatEvent::StorageFailed`]) and then the channel closes.
 
 pub mod one_shot;
 
@@ -130,6 +130,8 @@ pub enum ChatEvent {
     ReasoningToken(String),
     /// The reply is complete and stored as this node.
     Finished { node_id: NodeId },
+    /// The request completed without reply text. No reply node exists.
+    EmptyReply,
     /// The request did not complete. The user message stays stored; no reply node exists.
     /// `status` is the HTTP status when the server answered, and `body_excerpt` its body, or
     /// the connection error text when it did not.
@@ -545,6 +547,7 @@ impl GenerationTask {
     async fn run(mut self) {
         let outcome = self.stream().await;
         let terminal = match outcome {
+            Outcome::Completed if self.reply.raw().trim().is_empty() => ChatEvent::EmptyReply,
             Outcome::Completed => match store_reply(self.storage, &self.reply).await {
                 Ok(node_id) => ChatEvent::Finished { node_id },
                 Err(error) => storage_failed(&error),
@@ -1497,6 +1500,44 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(session.tree.head(), Some(1));
+    }
+
+    #[tokio::test]
+    async fn an_empty_completion_leaves_the_user_message_available_to_retry() {
+        let store = store();
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&[]))).await;
+        let ctx = context(&store, &api_url(&server));
+
+        let mut generation = send(&ctx, &store.session_id, "Hello", StopHandle::default()).unwrap();
+
+        assert_eq!(all_events(&mut generation).await, [ChatEvent::EmptyReply]);
+        let session = stored(&store);
+        assert_eq!(session.tree.head(), Some(generation.prompt_head));
+        assert_eq!(contents(&session), [(Role::User, "Hello".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn an_empty_continuation_leaves_the_original_reply_at_the_head() {
+        let mut store = store();
+        seed(
+            &mut store,
+            vec![Message::new(Role::Assistant, "Welcome.".to_owned())],
+        );
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&[]))).await;
+        let ctx = context(&store, &api_url(&server));
+
+        let mut generation =
+            continue_reply(&ctx, &store.session_id, StopHandle::default()).unwrap();
+
+        assert_eq!(all_events(&mut generation).await, [ChatEvent::EmptyReply]);
+        let session = stored(&store);
+        assert_eq!(session.tree.head(), Some(generation.prompt_head));
+        assert_eq!(
+            contents(&session),
+            [(Role::Assistant, "Welcome.".to_owned())]
+        );
     }
 
     #[tokio::test]

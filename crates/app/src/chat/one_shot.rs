@@ -188,7 +188,7 @@ pub async fn send_one_shot(
             source,
         })?;
     let received = prompt.received_reply(&reply);
-    if reply.is_empty() || received.is_empty() {
+    if reply.trim().is_empty() || received.trim().is_empty() {
         return Err(OneShotError::EmptyReply);
     }
     session.tree.push(

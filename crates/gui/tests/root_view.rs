@@ -6629,6 +6629,33 @@ async fn a_bearer_token_set_in_settings_is_sent_with_the_next_chat_request(
 }
 
 #[gpui::test]
+async fn an_empty_reply_shows_a_retry_and_keeps_only_the_user_message(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["", "Here now"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+
+    submit(&mut visual, "Are you there?");
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+    assert_eq!(
+        chat_error(&view, &visual).as_deref(),
+        Some("The model returned an empty reply")
+    );
+    assert_eq!(
+        stored_messages(&id),
+        [(Role::User, "Are you there?".to_owned())]
+    );
+    assert!(rendered(&mut visual, RETRY_SELECTOR).is_some());
+
+    click(&mut visual, RETRY_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(shown_texts(&view, &visual), ["Are you there?", "Here now"]);
+    assert!(chat_error(&view, &visual).is_none());
+}
+
+#[gpui::test]
 async fn retrying_a_failed_reply_answers_the_stored_message_without_sending_it_again(
     cx: &mut TestAppContext,
 ) {

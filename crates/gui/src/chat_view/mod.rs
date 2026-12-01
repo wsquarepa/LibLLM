@@ -1221,25 +1221,35 @@ impl ChatView {
                 url,
                 status,
                 body_excerpt,
-            } => {
-                self.error = Some(describe_failure(&url, status, &body_excerpt).into());
-                self.retry = self.retry_of_current();
-                self.finish_generation(window, cx);
+            } => self.generation_failed(describe_failure(&url, status, &body_excerpt), window, cx),
+            ChatEvent::EmptyReply => {
+                self.generation_failed("The model returned an empty reply", window, cx);
             }
             ChatEvent::StorageFailed { message } => {
-                self.error = Some(format!("The reply could not be saved: {message}").into());
-                self.retry = self.retry_of_current();
-                self.finish_generation(window, cx);
+                self.generation_failed(
+                    format!("The reply could not be saved: {message}"),
+                    window,
+                    cx,
+                );
             }
         }
     }
 
     fn ended_without_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.generation.is_some() {
-            self.error = Some("The reply ended without a result.".into());
-            self.retry = self.retry_of_current();
-            self.finish_generation(window, cx);
+            self.generation_failed("The reply ended without a result.", window, cx);
         }
+    }
+
+    fn generation_failed(
+        &mut self,
+        message: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.error = Some(message.into());
+        self.retry = self.retry_of_current();
+        self.finish_generation(window, cx);
     }
 
     fn finish_generation(&mut self, window: &mut Window, cx: &mut Context<Self>) {

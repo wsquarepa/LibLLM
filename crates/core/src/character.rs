@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// Errors from character card parsing, PNG extraction, and file import.
 #[derive(Debug, thiserror::Error)]
 pub enum CharacterError {
-    #[error("failed to parse character card JSON: {0}")]
+    #[error("failed to parse character card JSON")]
     Json(#[from] serde_json::Error),
 
     #[error("character card has no name")]
@@ -36,14 +36,14 @@ pub enum CharacterError {
     #[error("character card exceeds {limit_mb} MB limit ({bytes} bytes)")]
     FileTooLarge { limit_mb: u64, bytes: u64 },
 
-    #[error("failed to read file metadata: {path}: {source}")]
+    #[error("failed to read file metadata: {path}")]
     ReadMetadata {
         path: std::path::PathBuf,
         #[source]
         source: std::io::Error,
     },
 
-    #[error("failed to read character card: {path}: {source}")]
+    #[error("failed to read character card: {path}")]
     ReadFile {
         path: std::path::PathBuf,
         #[source]

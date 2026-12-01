@@ -4,6 +4,7 @@ use std::path::Path;
 
 use adamantine_app::data_dir::{DataDirError, Database, RejectedPresetFile};
 use adamantine_core::crypto::DerivedKey;
+use adamantine_core::text::error_chain;
 
 /// Opens the database of `data_dir` as [`adamantine_app::data_dir::open_database`] does, and
 /// names each preset file the import left on disk.
@@ -23,7 +24,7 @@ pub(crate) fn warn_rejected_presets(rejected_presets: &[RejectedPresetFile]) {
         eprintln!(
             "Warning: preset file {} was not imported and stays on disk: {}",
             rejected.path.display(),
-            rejected.reason
+            error_chain(&rejected.reason)
         );
     }
 }

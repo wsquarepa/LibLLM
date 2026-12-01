@@ -11,6 +11,7 @@ use adamantine_app::passkey_sources::{key_sources, obtain_passkey};
 use adamantine_app::remembered_device::{self, CredentialStore};
 use adamantine_app::unlock::{KeySet, derive_key_set};
 use adamantine_core::crypto;
+use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use anyhow::{Context, Result};
@@ -114,7 +115,10 @@ fn remembered_keys(
         Ok(config) if !config.unlock.remember_device => return Ok(None),
         Ok(_) => {}
         Err(error) => {
-            eprintln!("Warning: {error}; the remembered device was not consulted");
+            eprintln!(
+                "Warning: {}; the remembered device was not consulted",
+                error_chain(&error)
+            );
             return Ok(None);
         }
     }
@@ -128,7 +132,7 @@ fn remembered_keys(
                 }))
             }
             Err(error) => {
-                eprintln!("Warning: {error}");
+                eprintln!("Warning: {}", error_chain(&error));
                 Ok(None)
             }
         };
@@ -137,7 +141,10 @@ fn remembered_keys(
     let salt = match read_salt(data_dir) {
         Ok(salt) => salt,
         Err(error) => {
-            eprintln!("Warning: Remembered device not used: {error}");
+            eprintln!(
+                "Warning: Remembered device not used: {}",
+                error_chain(&error)
+            );
             return Ok(None);
         }
     };
@@ -148,7 +155,7 @@ fn remembered_keys(
             return Ok(None);
         }
         Err(error) => {
-            eprintln!("Warning: {error}");
+            eprintln!("Warning: {}", error_chain(&error));
             return Ok(None);
         }
     };
@@ -161,7 +168,10 @@ fn remembered_keys(
         Ok(database) => Ok(Some(ResolvedKeys { keys, database })),
         Err(error @ DbError::SchemaOutdated { .. }) => Err(error.into()),
         Err(error) => {
-            eprintln!("Warning: Remembered device not used: {error}");
+            eprintln!(
+                "Warning: Remembered device not used: {}",
+                error_chain(&error)
+            );
             Ok(None)
         }
     }

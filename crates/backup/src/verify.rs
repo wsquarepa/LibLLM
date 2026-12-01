@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use adamantine_core::crypto::KeySet;
+use adamantine_core::text::error_chain;
 
 use crate::error::{BackupError, Result};
 use crate::index::{BackupEntry, BackupIndex, FingerprintField, open_index};
@@ -26,7 +27,7 @@ pub enum VerifyError {
     MissingFile { id: String, filename: String },
 
     /// The point's file could not be read to hash it.
-    #[error("failed to hash file {filename} (id: {id}): {source}")]
+    #[error("failed to hash file {filename} (id: {id})")]
     HashFile {
         id: String,
         filename: String,
@@ -44,7 +45,7 @@ pub enum VerifyError {
     },
 
     /// The chain up to the point could not be replayed.
-    #[error("chain replay failed for id {id}: {source}")]
+    #[error("chain replay failed for id {id}")]
     Replay {
         id: String,
         #[source]
@@ -186,7 +187,7 @@ pub fn verify_chain_with_index(
 
     for entry in &index.entries {
         if let Err(problem) = check_point_file(backups_dir, entry) {
-            result.errors.push(problem.to_string());
+            result.errors.push(error_chain(&problem));
             missing_ids.insert(entry.id.clone());
         }
         result.checked_count += 1;
@@ -245,7 +246,7 @@ pub fn verify_chain_with_index(
         };
 
         if let Err(problem) = check_point_replay(backups_dir, &chain, effective_kek) {
-            result.errors.push(problem.to_string());
+            result.errors.push(error_chain(&problem));
         }
     }
 

@@ -19,7 +19,7 @@ const REPLACEMENT_SUFFIX: &str = ".import.tmp";
 
 #[derive(Debug, Error)]
 pub enum DatabaseReplaceError {
-    #[error("failed to read the schema version of {}: {source}", .path.display())]
+    #[error("failed to read the schema version of {}", .path.display())]
     ReadCopyVersion {
         path: PathBuf,
         #[source]
@@ -30,9 +30,9 @@ pub enum DatabaseReplaceError {
          cannot replace the database"
     )]
     SchemaMismatch { found: i64, expected: i64 },
-    #[error("the mandatory backup failed: {0}")]
+    #[error("the mandatory backup failed")]
     Backup(#[source] BackupError),
-    #[error("failed to remove the stale file {}: {source}", .path.display())]
+    #[error("failed to remove the stale file {}", .path.display())]
     RemoveStale {
         path: PathBuf,
         #[source]
@@ -43,13 +43,13 @@ pub enum DatabaseReplaceError {
         .0.display()
     )]
     NonUtf8Path(PathBuf),
-    #[error("failed to {action}: {source}")]
+    #[error("failed to {action}")]
     BuildReplacement {
         action: &'static str,
         #[source]
         source: rusqlite::Error,
     },
-    #[error("failed to move {} into place: {source}", .from.display())]
+    #[error("failed to move {} into place", .from.display())]
     MoveIntoPlace {
         from: PathBuf,
         #[source]

@@ -66,7 +66,7 @@ const DEFAULT_SCAN_DEPTH: usize = 4;
 /// Error returned when parsing a worldbook from JSON fails.
 #[derive(Debug, thiserror::Error)]
 pub enum ParseWorldBookError {
-    #[error("failed to parse worldbook JSON: {0}")]
+    #[error("failed to parse worldbook JSON")]
     Json(#[from] serde_json::Error),
 }
 

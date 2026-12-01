@@ -70,13 +70,13 @@ pub enum PasskeyChangeError {
     UnchangedPasskey,
     #[error(transparent)]
     Directory(#[from] DataDirError),
-    #[error("Failed to derive the encryption keys: {0}")]
+    #[error("Failed to derive the encryption keys")]
     KeyDerivation(#[source] CryptoError),
-    #[error("The backup taken before changing the passkey failed, so nothing was changed: {0}")]
+    #[error("The backup taken before changing the passkey failed, so nothing was changed")]
     Backup(#[source] BackupError),
-    #[error("The backups could not be re-wrapped, so nothing was changed: {0}")]
+    #[error("The backups could not be re-wrapped, so nothing was changed")]
     BackupRewrap(#[source] BackupError),
-    #[error("The database could not be re-keyed, so the old passkey still applies: {source}")]
+    #[error("The database could not be re-keyed, so the old passkey still applies")]
     DatabaseRekey {
         #[source]
         source: DbError,
@@ -86,9 +86,9 @@ pub enum PasskeyChangeError {
 /// Something that could not be tidied up after the passkey had already changed.
 #[derive(Debug, Error)]
 pub enum CleanupFailure {
-    #[error("The backup journal could not be removed; the next backup will remove it: {0}")]
+    #[error("The backup journal could not be removed; the next backup will remove it")]
     BackupJournal(#[source] BackupError),
-    #[error("The remembered device could not be forgotten: {0}")]
+    #[error("The remembered device could not be forgotten")]
     RememberedDevice(#[source] RememberedDeviceError),
 }
 

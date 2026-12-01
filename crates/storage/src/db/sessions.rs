@@ -1371,7 +1371,13 @@ mod tests {
 
         let error = fork_session(&mut conn, "source", "fork", 1, str::to_owned).unwrap_err();
 
-        assert!(error.to_string().contains("injected"), "{error}");
+        assert!(
+            std::error::Error::source(&error)
+                .unwrap()
+                .to_string()
+                .contains("injected"),
+            "{error}"
+        );
         assert!(!session_exists(&conn, "fork").unwrap());
         let copied: i64 = conn
             .query_row(

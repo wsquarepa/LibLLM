@@ -5,6 +5,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 
 use adamantine_core::crypto::KeySet;
+use adamantine_core::text::error_chain;
 use chrono::{DateTime, Utc};
 
 use crate::BackupConfig;
@@ -412,8 +413,10 @@ pub fn rebuild_index_stepwise<B>(
                             let compressed = match crate::crypto::decrypt_payload(payload, &dek) {
                                 Ok(c) => c,
                                 Err(e) => {
-                                    let msg =
-                                        format!("skipping {filename}: decryption failed: {e}");
+                                    let msg = format!(
+                                        "skipping {filename}: decryption failed: {}",
+                                        error_chain(&e)
+                                    );
                                     tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.decrypt_failed");
                                     warnings.push(msg);
                                     continue;
@@ -422,8 +425,10 @@ pub fn rebuild_index_stepwise<B>(
                             let plaintext = match crate::diff::decompress(&compressed) {
                                 Ok(p) => p,
                                 Err(e) => {
-                                    let msg =
-                                        format!("skipping {filename}: decompression failed: {e}");
+                                    let msg = format!(
+                                        "skipping {filename}: decompression failed: {}",
+                                        error_chain(&e)
+                                    );
                                     tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.decompress_failed");
                                     warnings.push(msg);
                                     continue;
@@ -463,8 +468,10 @@ pub fn rebuild_index_stepwise<B>(
                             let plaintext = match crate::diff::decompress(&plaintext_compressed) {
                                 Ok(p) => p,
                                 Err(e) => {
-                                    let msg =
-                                        format!("skipping {filename}: decompression failed: {e}");
+                                    let msg = format!(
+                                        "skipping {filename}: decompression failed: {}",
+                                        error_chain(&e)
+                                    );
                                     tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.decompress_failed");
                                     warnings.push(msg);
                                     continue;
@@ -480,8 +487,10 @@ pub fn rebuild_index_stepwise<B>(
                             ) {
                                 Ok(b) => b,
                                 Err(e) => {
-                                    let msg =
-                                        format!("skipping {filename}: re-encryption failed: {e}");
+                                    let msg = format!(
+                                        "skipping {filename}: re-encryption failed: {}",
+                                        error_chain(&e)
+                                    );
                                     tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.reencrypt_failed");
                                     warnings.push(msg);
                                     continue;
@@ -493,7 +502,10 @@ pub fn rebuild_index_stepwise<B>(
                             let wrapped = match crate::crypto::wrap_dek(&dek, kek) {
                                 Ok(w) => w,
                                 Err(e) => {
-                                    let msg = format!("skipping {filename}: DEK wrap failed: {e}");
+                                    let msg = format!(
+                                        "skipping {filename}: DEK wrap failed: {}",
+                                        error_chain(&e)
+                                    );
                                     tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.wrap_dek_failed");
                                     warnings.push(msg);
                                     continue;
@@ -538,7 +550,10 @@ pub fn rebuild_index_stepwise<B>(
                         let plaintext = match crate::diff::decompress(&file_bytes) {
                             Ok(p) => p,
                             Err(e) => {
-                                let msg = format!("skipping {filename}: decompression failed: {e}");
+                                let msg = format!(
+                                    "skipping {filename}: decompression failed: {}",
+                                    error_chain(&e)
+                                );
                                 tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.decompress_failed");
                                 warnings.push(msg);
                                 continue;
@@ -651,8 +666,10 @@ pub fn rebuild_index_stepwise<B>(
                                 ) {
                                     Ok(c) => c,
                                     Err(e) => {
-                                        let msg =
-                                            format!("skipping {filename}: decryption failed: {e}");
+                                        let msg = format!(
+                                            "skipping {filename}: decryption failed: {}",
+                                            error_chain(&e)
+                                        );
                                         tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.decrypt_failed");
                                         warnings.push(msg);
                                         continue;
@@ -694,7 +711,10 @@ pub fn rebuild_index_stepwise<B>(
                     let chain = match index.chain_to(&base_id) {
                         Ok(c) => c.into_iter().cloned().collect::<Vec<_>>(),
                         Err(e) => {
-                            let msg = format!("skipping {filename}: failed to build chain: {e}");
+                            let msg = format!(
+                                "skipping {filename}: failed to build chain: {}",
+                                error_chain(&e)
+                            );
                             tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.chain_build_failed");
                             warnings.push(msg);
                             continue;
@@ -709,7 +729,10 @@ pub fn rebuild_index_stepwise<B>(
                     ) {
                         Ok(p) => p,
                         Err(e) => {
-                            let msg = format!("skipping {filename}: chain replay failed: {e}");
+                            let msg = format!(
+                                "skipping {filename}: chain replay failed: {}",
+                                error_chain(&e)
+                            );
                             tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.chain_replay_failed");
                             warnings.push(msg);
                             continue;
@@ -719,8 +742,10 @@ pub fn rebuild_index_stepwise<B>(
                     let patch = match crate::diff::decompress(&compressed_patch) {
                         Ok(p) => p,
                         Err(e) => {
-                            let msg =
-                                format!("skipping {filename}: diff decompression failed: {e}");
+                            let msg = format!(
+                                "skipping {filename}: diff decompression failed: {}",
+                                error_chain(&e)
+                            );
                             tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.diff_decompress_failed");
                             warnings.push(msg);
                             continue;
@@ -730,7 +755,10 @@ pub fn rebuild_index_stepwise<B>(
                     let plaintext = match crate::diff::apply_patch(&base_plaintext, &patch) {
                         Ok(p) => p,
                         Err(e) => {
-                            let msg = format!("skipping {filename}: patch apply failed: {e}");
+                            let msg = format!(
+                                "skipping {filename}: patch apply failed: {}",
+                                error_chain(&e)
+                            );
                             tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.patch_apply_failed");
                             warnings.push(msg);
                             continue;

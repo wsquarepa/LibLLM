@@ -70,7 +70,7 @@ pub enum RememberedDeviceError {
     /// or with a locked keychain.
     #[error("Remembered device not used: the system credential store is unavailable: {message}")]
     Unavailable { message: String },
-    #[error("cannot resolve the data directory {}: {source}", .path.display())]
+    #[error("cannot resolve the data directory {}", .path.display())]
     DataDir {
         path: PathBuf,
         #[source]

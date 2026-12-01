@@ -25,7 +25,7 @@ const STDERR_LIMIT: usize = 400;
 
 #[derive(Debug, Error)]
 pub enum AskpassError {
-    #[error("{} could not be run: {source}", .program.display())]
+    #[error("{} could not be run", .program.display())]
     Spawn {
         program: PathBuf,
         #[source]

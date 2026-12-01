@@ -9,7 +9,7 @@ use adamantine_core::preset::ContextPreset;
 use adamantine_core::session::{NodeId, Session, generate_session_id};
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, LastMessage};
-use chrono::{DateTime, Local, TimeZone};
+use chrono::{DateTime, FixedOffset, Local, TimeZone};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -37,7 +37,7 @@ pub enum SessionStoreError {
     PersonaNotFound { slug: String },
     #[error("session {id} is a group chat, which one character would replace")]
     GroupSession { id: String },
-    #[error("session storage failed: {0}")]
+    #[error("session storage failed")]
     Storage(#[source] DbError),
 }
 
@@ -78,6 +78,7 @@ pub struct SessionSummary {
     pub last_message_at: Option<String>,
     /// RFC 3339 timestamp of the last change to the session.
     pub last_activity: String,
+    age_timestamp: Option<DateTime<FixedOffset>>,
 }
 
 impl SessionSummary {
@@ -88,31 +89,15 @@ impl SessionSummary {
     }
 
     fn age_label_at<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> String {
-        let since = self.last_message_at.as_ref().unwrap_or(&self.last_activity);
-        relative_age(since, now).unwrap_or_else(|error| {
-            tracing::debug!(
-                session_id = %self.id,
-                timestamp = %since,
-                error = %error,
-                "sessions_store.unparseable_timestamp"
-            );
-            "?".to_owned()
-        })
+        self.age_timestamp.as_ref().map_or_else(
+            || "?".to_owned(),
+            |sent| age_between(&sent.with_timezone(&now.timezone()), now),
+        )
     }
 }
 
-/// The age at `now` of the RFC 3339 `timestamp`, in its largest whole unit: `now` under a minute
-/// (and for a time still to come), then `5m`, `2h`, and from a full day on the number of dates
-/// between the two in the time zone of `now`, as `3d`.
-fn relative_age<Tz: TimeZone>(
-    timestamp: &str,
-    now: &DateTime<Tz>,
-) -> Result<String, chrono::ParseError> {
-    let sent = DateTime::parse_from_rfc3339(timestamp)?.with_timezone(&now.timezone());
-    Ok(age_between(&sent, now))
-}
-
-/// The age at `now` of `sent`, by the rules of [`relative_age`].
+/// The age at `now` of `sent`: `now` under a minute (including future times), then `5m`,
+/// `2h`, or from a full day on the number of local dates between them, as `3d`.
 pub(crate) fn age_between<Tz: TimeZone>(sent: &DateTime<Tz>, now: &DateTime<Tz>) -> String {
     let elapsed = now.clone().signed_duration_since(sent);
     if elapsed.num_days() > 0 {
@@ -218,6 +203,18 @@ pub fn list_sessions(
                 });
                 preview_of(message, names.as_ref(), display)
             });
+            let last_message_at = entry.last_message.map(|message| message.timestamp);
+            let timestamp = last_message_at.as_deref().unwrap_or(&entry.updated_at);
+            let age_timestamp = DateTime::parse_from_rfc3339(timestamp)
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        session_id = %entry.id,
+                        timestamp,
+                        error = %error,
+                        "sessions_store.unparseable_timestamp"
+                    );
+                })
+                .ok();
             SessionSummary {
                 id: entry.id,
                 name: entry.display_name,
@@ -225,8 +222,9 @@ pub fn list_sessions(
                 character_picture_key: card.and_then(|card| card.picture_key.clone()),
                 character_slug: entry.character,
                 preview,
-                last_message_at: entry.last_message.map(|message| message.timestamp),
+                last_message_at,
                 last_activity: entry.updated_at,
+                age_timestamp,
             }
         })
         .collect())
@@ -239,35 +237,23 @@ pub fn create_session(db: &mut Database) -> Result<String, SessionStoreError> {
     Ok(id)
 }
 
-/// Stores a session and returns its id. With a character it starts from the card's greeting
-/// (stored as written; see [`crate::prompt::RoleNames`]), takes the card's system prompt through
-/// `template`, and is listed under the card's name. `character` and `persona` are slugs.
+/// Stores a blank session with an optional persona slug and returns its id.
 ///
-/// Errors with [`SessionStoreError::CharacterNotFound`] or [`SessionStoreError::PersonaNotFound`]
-/// for an unknown slug, in which case nothing is stored.
+/// Errors with [`SessionStoreError::PersonaNotFound`] for an unknown persona, or
+/// [`SessionStoreError::Storage`] if the session cannot be stored.
 pub fn create_session_with(
     db: &mut Database,
-    character: Option<&str>,
     persona: Option<&str>,
-    template: &ContextPreset,
 ) -> Result<String, SessionStoreError> {
     if let Some(slug) = persona {
         require_persona(db, slug)?;
     }
-    let card = character
-        .map(|slug| require_character(db, slug).map(|card| (slug, card)))
-        .transpose()?;
     let id = generate_session_id();
-    let Some((slug, card)) = card else {
-        let blank = Session {
-            persona: persona.map(str::to_owned),
-            ..Session::default()
-        };
-        db.insert_session(&id, &blank)?;
-        return Ok(id);
+    let session = Session {
+        persona: persona.map(str::to_owned),
+        ..Session::default()
     };
-    let session = character_session(slug, &card, persona, template);
-    db.insert_session_as(&id, &session, &card.name)?;
+    db.insert_session(&id, &session)?;
     Ok(id)
 }
 
@@ -279,8 +265,9 @@ pub struct NewChat<'a> {
     pub sampling_preset: Uuid,
 }
 
-/// Stores the session [`create_session_with`] makes for a character, linked to the chat's
-/// sampling preset in the same write, and returns its id.
+/// Stores a one-character session linked to its sampling preset and returns its id.
+/// It takes the card's system prompt through `template`, starts from its greeting as written,
+/// and is listed under the card's name.
 ///
 /// Errors with [`SessionStoreError::CharacterNotFound`] or [`SessionStoreError::PersonaNotFound`]
 /// for an unknown slug, and with [`SessionStoreError::Storage`] for an unknown sampling preset.
@@ -360,31 +347,23 @@ pub fn open_session(db: &Database, id: &str) -> Result<Session, SessionStoreErro
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use adamantine_core::preset::{
         DEEPSEEK_REASONING_PRESET_ID, builtin_context_presets, builtin_reasoning_presets,
     };
-    use adamantine_core::sampling::SamplingParams;
+    use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
     use adamantine_core::session::{Message, Role};
-    use chrono::{FixedOffset, MappedLocalTime, NaiveDate, NaiveDateTime};
+    use chrono::{MappedLocalTime, NaiveDate, NaiveDateTime};
+    use tracing::{Event, Level, Subscriber};
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
     use uuid::Uuid;
 
     use super::*;
     use crate::characters::tests::{database, import_card, import_persona};
     use crate::prompt::rendered_branch;
     use crate::sampling_presets;
-
-    fn summary(last_activity: &str) -> SessionSummary {
-        SessionSummary {
-            id: "id".to_owned(),
-            name: "Name".to_owned(),
-            character: None,
-            character_slug: None,
-            character_picture_key: None,
-            preview: None,
-            last_message_at: None,
-            last_activity: last_activity.to_owned(),
-        }
-    }
 
     /// Display settings with no rules and no reasoning preset.
     fn plain() -> DisplaySettings {
@@ -406,8 +385,16 @@ mod tests {
         );
         let persona = import_persona(&db, "Charles", "A friend.");
 
-        let id = create_session_with(&mut db, Some(&slug), Some(&persona), &template())
-            .expect("session is created");
+        let id = create_chat(
+            &mut db,
+            &NewChat {
+                character: &slug,
+                persona: Some(&persona),
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+            &template(),
+        )
+        .expect("session is created");
 
         let stored = open_session(&db, &id).expect("session opens");
         let messages: Vec<(Role, String)> = stored
@@ -447,8 +434,16 @@ mod tests {
         let (_dir, mut db) = database();
         let slug = import_card(&db, "Ada", "", "Hello, {{user}}.");
 
-        let id = create_session_with(&mut db, Some(&slug), None, &template())
-            .expect("session is created");
+        let id = create_chat(
+            &mut db,
+            &NewChat {
+                character: &slug,
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+            &template(),
+        )
+        .expect("session is created");
 
         let stored = open_session(&db, &id).expect("session opens");
         assert_eq!(stored.persona, None);
@@ -463,8 +458,16 @@ mod tests {
         let (_dir, mut db) = database();
         let slug = import_card(&db, "Ada", "", "");
 
-        let id = create_session_with(&mut db, Some(&slug), None, &template())
-            .expect("session is created");
+        let id = create_chat(
+            &mut db,
+            &NewChat {
+                character: &slug,
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+            &template(),
+        )
+        .expect("session is created");
 
         assert_eq!(open_session(&db, &id).expect("opens").tree.node_count(), 0);
     }
@@ -473,7 +476,7 @@ mod tests {
     fn a_session_with_neither_character_nor_persona_is_blank() {
         let (_dir, mut db) = database();
 
-        let id = create_session_with(&mut db, None, None, &template()).expect("session is created");
+        let id = create_session_with(&mut db, None).expect("session is created");
 
         let stored = open_session(&db, &id).expect("session opens");
         assert_eq!(stored.tree.node_count(), 0);
@@ -489,10 +492,26 @@ mod tests {
         let (_dir, mut db) = database();
         let slug = import_card(&db, "Ada", "", "Hi");
 
-        let character = create_session_with(&mut db, Some("ghost"), None, &template())
-            .expect_err("an unknown card is refused");
-        let persona = create_session_with(&mut db, Some(&slug), Some("ghost"), &template())
-            .expect_err("an unknown persona is refused");
+        let character = create_chat(
+            &mut db,
+            &NewChat {
+                character: "ghost",
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+            &template(),
+        )
+        .expect_err("an unknown card is refused");
+        let persona = create_chat(
+            &mut db,
+            &NewChat {
+                character: &slug,
+                persona: Some("ghost"),
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+            &template(),
+        )
+        .expect_err("an unknown persona is refused");
 
         assert!(matches!(
             character,
@@ -584,11 +603,7 @@ mod tests {
             ("2026-02-02T12:00:00Z", "30d"),
             ("2026-03-04T12:05:00Z", "now"),
         ] {
-            assert_eq!(
-                relative_age(sent, &now).expect("the time reads"),
-                age,
-                "{sent}"
-            );
+            assert_eq!(age_between(&two_hours_east(sent), &now), age, "{sent}");
         }
     }
 
@@ -599,7 +614,7 @@ mod tests {
         let now = two_hours_east("2026-03-03T22:30:00Z");
 
         assert_eq!(
-            relative_age("2026-03-02T20:15:00Z", &now).expect("the time reads"),
+            age_between(&two_hours_east("2026-03-02T20:15:00Z"), &now),
             "2d"
         );
     }
@@ -645,7 +660,10 @@ mod tests {
             .with_timezone(&ClocksFallBack);
 
         assert_eq!(
-            relative_age("2026-10-24T22:10:00Z", &now).expect("the time reads"),
+            age_between(
+                &two_hours_east("2026-10-24T22:10:00Z").with_timezone(&ClocksFallBack),
+                &now
+            ),
             "1d"
         );
     }
@@ -653,17 +671,53 @@ mod tests {
     #[test]
     fn a_row_is_as_old_as_its_last_message_and_without_one_as_its_last_activity() {
         let now = two_hours_east("2026-04-22T12:00:00Z");
-        let mut row = summary("2026-04-22T09:30:00Z");
-        assert_eq!(row.age_label_at(&now), "2h");
+        let (_dir, mut db) = database();
+        db.insert_session("blank", &Session::default()).unwrap();
+        let mut talked = Session::default();
+        let mut message = Message::new(Role::User, "hello".to_owned());
+        message.timestamp = "2026-04-20T12:00:00Z".to_owned();
+        talked.tree.push(None, message);
+        db.insert_session("talked", &talked).unwrap();
+        db.execute_batch("UPDATE sessions SET updated_at = '2026-04-22T09:30:00Z'")
+            .unwrap();
 
-        row.last_message_at = Some("2026-04-20T12:00:00Z".to_owned());
-        assert_eq!(row.age_label_at(&now), "2d");
+        let rows = list_sessions(&db, &plain()).unwrap();
+
+        for row in rows {
+            let expected = if row.id == "blank" { "2h" } else { "2d" };
+            assert_eq!(row.age_label_at(&now), expected);
+        }
+    }
+
+    struct CountSessionWarnings(Arc<AtomicUsize>);
+
+    impl<S: Subscriber> Layer<S> for CountSessionWarnings {
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+            let metadata = event.metadata();
+            if metadata.target() == module_path!().trim_end_matches("::tests")
+                && *metadata.level() == Level::WARN
+            {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
     }
 
     #[test]
     fn age_label_marks_an_unreadable_timestamp() {
-        let now = two_hours_east("2026-04-22T12:00:00Z");
-        assert_eq!(summary("garbage").age_label_at(&now), "?");
+        let (_dir, mut db) = database();
+        create_session(&mut db).unwrap();
+        db.execute_batch("UPDATE sessions SET updated_at = 'garbage'")
+            .unwrap();
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let subscriber =
+            tracing_subscriber::registry().with(CountSessionWarnings(Arc::clone(&warnings)));
+        tracing::subscriber::with_default(subscriber, || {
+            let rows = list_sessions(&db, &plain()).unwrap();
+            assert_eq!(warnings.load(Ordering::Relaxed), 1);
+            assert_eq!(rows[0].age_label(), "?");
+            assert_eq!(rows[0].age_label(), "?");
+            assert_eq!(warnings.load(Ordering::Relaxed), 1);
+        });
     }
 
     #[test]

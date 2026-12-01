@@ -26,9 +26,9 @@ pub struct PresetFiles {
 pub enum PresetFileError {
     #[error("the file name is not valid UTF-8")]
     NameNotUtf8,
-    #[error("the file cannot be read: {0}")]
+    #[error("the file cannot be read")]
     Read(#[source] io::Error),
-    #[error("the file is not a valid preset: {0}")]
+    #[error("the file is not a valid preset")]
     Parse(#[source] serde_json::Error),
 }
 
@@ -49,7 +49,7 @@ pub struct PresetScan {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("failed to list the preset folder {}: {source}", .path.display())]
+#[error("failed to list the preset folder {}", .path.display())]
 pub struct PresetScanError {
     path: PathBuf,
     #[source]
@@ -294,8 +294,9 @@ mod tests {
         );
         for (file, expected) in scan.rejected.iter().zip(["line 1", "name"]) {
             assert!(matches!(file.reason, PresetFileError::Parse(_)), "{file:?}");
-            let reason = file.reason.to_string();
-            assert!(reason.contains(expected), "{reason}");
+            assert_eq!(file.reason.to_string(), "the file is not a valid preset");
+            let chain = crate::text::error_chain(&file.reason);
+            assert!(chain.contains(expected), "{chain}");
             let source = std::error::Error::source(&file.reason).unwrap();
             assert!(source.is::<serde_json::Error>(), "{file:?}");
         }
@@ -312,13 +313,7 @@ mod tests {
             panic!("expected one rejected file, got {:?}", scan.rejected);
         };
         assert!(matches!(file.reason, PresetFileError::Read(_)), "{file:?}");
-        assert!(
-            file.reason
-                .to_string()
-                .starts_with("the file cannot be read: "),
-            "{}",
-            file.reason
-        );
+        assert_eq!(file.reason.to_string(), "the file cannot be read");
         let source = std::error::Error::source(&file.reason).unwrap();
         assert!(source.is::<io::Error>(), "{file:?}");
     }

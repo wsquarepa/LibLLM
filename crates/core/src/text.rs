@@ -1,4 +1,18 @@
-//! Text sanitization helpers shared across crates.
+//! Text formatting and sanitization shared across crates.
+
+use std::error::Error;
+
+/// Formats an error and its sources in display order, separated by colons.
+pub fn error_chain(error: &dyn Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(error) = source {
+        message.push_str(": ");
+        message.push_str(&error.to_string());
+        source = error.source();
+    }
+    message
+}
 
 /// Removes terminal control sequences from `input` while preserving the FTS
 /// highlight marker bytes U+0001 and U+0002 that downstream renderers depend on.

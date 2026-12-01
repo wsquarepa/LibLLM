@@ -28,7 +28,7 @@ use adamantine_app::remembered_device::{
 };
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sampling_presets;
-use adamantine_app::sessions_store::{self, SessionSummary};
+use adamantine_app::sessions_store::{self, NewChat, SessionSummary};
 use adamantine_app::settings::{Environment, RetentionNumber};
 use adamantine_app::update_check::{NewerRelease, REPO, UpdateCheck};
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
@@ -1392,10 +1392,13 @@ async fn a_character_session_row_shows_a_two_by_three_portrait(cx: &mut TestAppC
     let path = dir.join("ada.png");
     std::fs::write(&path, png).unwrap();
     let (slug, _) = adamantine_app::characters::import_character(&db, &path).unwrap();
-    let id = sessions_store::create_session_with(
+    let id = sessions_store::create_chat(
         &mut db,
-        Some(&slug),
-        None,
+        &NewChat {
+            character: &slug,
+            persona: None,
+            sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+        },
         &adamantine_core::preset::ContextPreset::default(),
     )
     .unwrap();
@@ -9187,8 +9190,8 @@ async fn a_reply_that_thought_in_this_run_says_for_how_long(cx: &mut TestAppCont
     visual.run_until_parked();
     assert_eq!(
         reasoning_label(&view, &visual, 1).as_deref(),
-        Some("Thought"),
-        "there is no duration while the model is thinking"
+        Some("Thinking"),
+        "the reasoning block is still open"
     );
 
     // The duration is measured on the wall clock and whole seconds are recorded.
@@ -9197,6 +9200,12 @@ async fn a_reply_that_thought_in_this_run_says_for_how_long(cx: &mut TestAppCont
     wait_until(&mut visual, |visual| {
         draft(&view, visual).is_some_and(|text| text.trim() == "Done.")
     });
+    visual.run_until_parked();
+    let streamed_label = reasoning_label(&view, &visual, 1).expect("the draft has reasoning");
+    assert!(
+        streamed_label.starts_with("Thought for "),
+        "{streamed_label}"
+    );
     stream.release();
     wait_for_idle_chat(&view, &mut visual);
     wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
@@ -9205,6 +9214,7 @@ async fn a_reply_that_thought_in_this_run_says_for_how_long(cx: &mut TestAppCont
     // A loaded machine can pass the second mark before the reply finishes, so only a
     // whole-second duration of at least one is required.
     let label = reasoning_label(&view, &visual, 1).expect("the reply has reasoning");
+    assert_eq!(label, streamed_label);
     let seconds: u64 = label
         .strip_prefix("Thought for ")
         .and_then(|rest| rest.strip_suffix('s'))
@@ -12938,10 +12948,26 @@ fn library_startup() -> (Startup, String) {
     import_card(&db, BOB_CARD);
     import_persona(&db, "Charles", "An inventor of engines.");
     let template = adamantine_core::preset::ContextPreset::default();
-    let id = sessions_store::create_session_with(&mut db, Some(ADA_SLUG), None, &template)
-        .expect("a session is created");
-    sessions_store::create_session_with(&mut db, Some(ADA_SLUG), Some(CHARLES_SLUG), &template)
-        .expect("a session is created");
+    let id = sessions_store::create_chat(
+        &mut db,
+        &NewChat {
+            character: ADA_SLUG,
+            persona: None,
+            sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+        },
+        &template,
+    )
+    .expect("a session is created");
+    sessions_store::create_chat(
+        &mut db,
+        &NewChat {
+            character: ADA_SLUG,
+            persona: Some(CHARLES_SLUG),
+            sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+        },
+        &template,
+    )
+    .expect("a session is created");
     drop(db);
     (launch::acquire(&Target::explicit(&dir)), id)
 }
@@ -17169,10 +17195,13 @@ async fn an_import_is_chosen_and_committed_by_keyboard_alone(cx: &mut TestAppCon
 fn library_startup_with_ada_in_three_chats() -> Startup {
     let (startup, _) = library_startup();
     let mut db = stored_database();
-    sessions_store::create_session_with(
+    sessions_store::create_chat(
         &mut db,
-        Some(ADA_SLUG),
-        None,
+        &NewChat {
+            character: ADA_SLUG,
+            persona: None,
+            sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+        },
         &adamantine_core::preset::ContextPreset::default(),
     )
     .expect("a session is created");

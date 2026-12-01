@@ -10,9 +10,10 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use adamantine_app::branches::{self, Direction, EditOutcome};
+use adamantine_app::branches::{self, EditOutcome};
 use adamantine_app::chat::{
-    self, ChatContext, ChatError, ChatEvent, Generation, NextPrompt, StopHandle, TokenizerState,
+    self, ChatContext, ChatError, ChatEvent, Direction, Generation, NextPrompt, StopHandle,
+    TokenizerState,
 };
 use adamantine_app::display::{DisplaySettings, ShownMessage};
 use adamantine_app::message_header::{MessageAuthors, PortraitOf, sent_label};
@@ -256,7 +257,10 @@ pub fn visible_messages(session: &Session, shown: Vec<ShownMessage>) -> Vec<Chat
                 .tree
                 .node(id)
                 .expect("the visible branch holds only messages of the tree");
-            let (sibling_index, sibling_count) = session.tree.sibling_info(id);
+            let (sibling_index, sibling_count) = session
+                .tree
+                .sibling_info(id)
+                .expect("the visible message belongs to its sibling list");
             ChatMessage {
                 node_id: Some(id),
                 role: node.message.role,
@@ -343,6 +347,11 @@ impl AutoFollow {
 
 fn at_bottom(offset_y: f32, max_offset_y: f32) -> bool {
     -offset_y >= max_offset_y - BOTTOM_TOLERANCE_PX
+}
+
+enum DraftReasoning {
+    Thinking,
+    Finished { seconds: Option<u32> },
 }
 
 fn thought_label(seconds: Option<u32>) -> String {
@@ -485,6 +494,7 @@ pub struct ChatView {
     /// follow `show_thinking`.
     reasoning_choices: HashMap<NodeId, bool>,
     draft_reasoning_choice: Option<bool>,
+    draft_reasoning: DraftReasoning,
     /// Whether reasoning starts expanded.
     show_thinking: bool,
     /// The row the pointer is over.
@@ -582,6 +592,7 @@ impl ChatView {
             raw: HashMap::new(),
             reasoning_choices: HashMap::new(),
             draft_reasoning_choice: None,
+            draft_reasoning: DraftReasoning::Thinking,
             show_thinking: false,
             hovered_row: None,
             row_menu: cx.new(|_| RowMenu::default()),
@@ -749,7 +760,7 @@ impl ChatView {
     }
 
     /// The text of the toggle over the reasoning of row `index`, when it has reasoning. The row
-    /// after the last message is the reply streaming in, whose thinking has not been timed.
+    /// after the last message is the reply streaming in.
     pub fn reasoning_label(&self, index: usize) -> Option<String> {
         match self.messages().get(index) {
             Some(message) => message
@@ -761,7 +772,14 @@ impl ChatView {
                 .as_ref()
                 .filter(|_| index == self.messages().len())
                 .and_then(|draft| draft.reasoning.as_ref())
-                .map(|_| thought_label(None)),
+                .map(|_| self.draft_reasoning_label()),
+        }
+    }
+
+    fn draft_reasoning_label(&self) -> String {
+        match self.draft_reasoning {
+            DraftReasoning::Thinking => "Thinking".to_owned(),
+            DraftReasoning::Finished { seconds } => thought_label(seconds),
         }
     }
 
@@ -895,6 +913,7 @@ impl ChatView {
         self.queued = None;
         self.draft = None;
         self.reasoning.clear();
+        self.draft_reasoning = DraftReasoning::Thinking;
     }
 
     /// Shows `message` under the messages as the answer to a slash command.
@@ -1086,6 +1105,7 @@ impl ChatView {
         self.note = None;
         self.draft = request.generates().then(String::new);
         self.reasoning.clear();
+        self.draft_reasoning = DraftReasoning::Thinking;
         self.draft_reasoning_choice = None;
         self.follow.resume();
         if self.focus_handle.contains_focused(window, cx) {
@@ -1214,6 +1234,10 @@ impl ChatView {
                 self.reasoning.push_str(&text);
                 cx.notify();
             }
+            ChatEvent::ReasoningFinished { seconds } => {
+                self.draft_reasoning = DraftReasoning::Finished { seconds };
+                cx.notify();
+            }
             ChatEvent::Finished { .. } | ChatEvent::Stopped { .. } => {
                 self.finish_generation(window, cx);
             }
@@ -1256,6 +1280,7 @@ impl ChatView {
         self.generation = None;
         self.draft = None;
         self.reasoning.clear();
+        self.draft_reasoning = DraftReasoning::Thinking;
         cx.emit(ChatViewEvent::Settled);
         if let Some(request) = self.queued.take() {
             // Deferred so the owner has reloaded the stored session before the request changes

@@ -251,7 +251,7 @@ pub enum ImportError {
     #[error("{path}: not a regular file")]
     NotRegularFile { path: PathBuf },
 
-    #[error("failed to read {path}: {source}")]
+    #[error("failed to read {path}")]
     Read {
         path: PathBuf,
         #[source]
@@ -279,7 +279,7 @@ pub enum ImportError {
         limit: u64,
     },
 
-    #[error("{path}: file is not valid UTF-8: {source}")]
+    #[error("{path}: file is not valid UTF-8")]
     NotUtf8 {
         path: PathBuf,
         #[source]
@@ -289,7 +289,7 @@ pub enum ImportError {
     #[error("{path}: file name is not valid UTF-8")]
     FileNameNotUtf8 { path: PathBuf },
 
-    #[error("{path}: file is not valid JSON: {source}")]
+    #[error("{path}: file is not valid JSON")]
     InvalidJson {
         path: PathBuf,
         #[source]
@@ -304,21 +304,21 @@ pub enum ImportError {
         candidates: Vec<ImportKind>,
     },
 
-    #[error("{path}: {source}")]
+    #[error("failed to read character card {path}")]
     Card {
         path: PathBuf,
         #[source]
         source: CharacterError,
     },
 
-    #[error("{path}: failed to decode the card's picture: {source}")]
+    #[error("{path}: failed to decode the card's picture")]
     Picture {
         path: PathBuf,
         #[source]
         source: image::ImageError,
     },
 
-    #[error("{path}: {source}")]
+    #[error("failed to read world book {path}")]
     WorldBook {
         path: PathBuf,
         #[source]
@@ -363,7 +363,7 @@ pub enum ImportError {
         source: DbError,
     },
 
-    #[error("failed to look up stored {kind} items: {source}")]
+    #[error("failed to look up stored {kind} items")]
     Lookup {
         kind: ImportKind,
         #[source]

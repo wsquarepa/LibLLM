@@ -24,19 +24,19 @@ use crate::sessions_store::{SessionStoreError, open_session};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CharacterImportError {
-    #[error("failed to import character card {path}: {source}")]
+    #[error("failed to import character card {path}")]
     Card {
         path: PathBuf,
         #[source]
         source: CharacterError,
     },
-    #[error("failed to decode picture in character card {path}: {source}")]
+    #[error("failed to decode picture in character card {path}")]
     Picture {
         path: PathBuf,
         #[source]
         source: image::ImageError,
     },
-    #[error("failed to store character card {path}: {source}")]
+    #[error("failed to store character card {path}")]
     Storage {
         path: PathBuf,
         #[source]
@@ -340,6 +340,7 @@ pub(crate) mod tests {
     use adamantine_core::character::slugify;
     use adamantine_core::group_chat::CharacterAttachment;
     use adamantine_core::preset::builtin_context_presets;
+    use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
     use adamantine_core::session::Session;
     use tempfile::TempDir;
 
@@ -432,8 +433,16 @@ pub(crate) mod tests {
         let ada = import_card(&db, "Ada", "", "");
         let zed = import_card(&db, "Zed", "", "");
         let me = import_persona(&db, "Me", "Mine.");
-        sessions_store::create_session_with(&mut db, Some(&ada), Some(&me), &template())
-            .expect("a solo session is created");
+        sessions_store::create_chat(
+            &mut db,
+            &sessions_store::NewChat {
+                character: &ada,
+                persona: Some(&me),
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+            &template(),
+        )
+        .expect("a solo session is created");
         let group = sessions_store::create_session(&mut db).expect("session is created");
         db.save_session(
             &group,
@@ -586,9 +595,16 @@ pub(crate) mod tests {
         let card = import_card(&db, "Ada", "", "Good day, {{user}}.");
         let first = import_persona(&db, "Charles", "An inventor.");
         let second = import_persona(&db, "Babbage", "A tinkerer.");
-        let id =
-            sessions_store::create_session_with(&mut db, Some(&card), Some(&first), &template())
-                .expect("session is created");
+        let id = sessions_store::create_chat(
+            &mut db,
+            &sessions_store::NewChat {
+                character: &card,
+                persona: Some(&first),
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+            &template(),
+        )
+        .expect("session is created");
 
         set_session_persona(&db, &id, Some(&second)).expect("persona is changed");
 

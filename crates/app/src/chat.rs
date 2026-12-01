@@ -19,6 +19,7 @@ use adamantine_core::preset::{InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
 use adamantine_core::session::{Message, Node, NodeId, Role, Session};
+use adamantine_core::text::error_chain;
 use adamantine_core::thought::{
     measured_thought_seconds, normalize_assistant_content, split_first_think_block,
 };
@@ -30,7 +31,6 @@ use adamantine_storage::db::Database;
 use thiserror::Error;
 use tokio::sync::{Notify, mpsc};
 
-use crate::branches::Direction;
 use crate::presets::PresetLibrary;
 use crate::prompt::TurnPrompt;
 use crate::sampling_presets;
@@ -128,6 +128,8 @@ pub enum ChatEvent {
     Token(String),
     /// A fragment of the model's thinking, split from the reply by the reasoning preset.
     ReasoningToken(String),
+    /// The closing marker arrived. Subsecond thinking has no recorded duration.
+    ReasoningFinished { seconds: Option<u32> },
     /// The reply is complete and stored as this node.
     Finished { node_id: NodeId },
     /// The request completed without reply text. No reply node exists.
@@ -145,6 +147,13 @@ pub enum ChatEvent {
     Stopped { node_id: Option<NodeId> },
     /// A reply could not be stored. What had streamed so far is not saved.
     StorageFailed { message: String },
+}
+
+/// Which neighbour of a message to move to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Previous,
+    Next,
 }
 
 #[derive(Debug, Error)]
@@ -172,7 +181,7 @@ pub enum ChatError {
         node_id: NodeId,
         direction: Direction,
     },
-    #[error("chat storage failed: {0}")]
+    #[error("chat storage failed")]
     Storage(#[source] DbError),
 }
 
@@ -645,7 +654,7 @@ impl GenerationTask {
 enum StoreError {
     #[error(transparent)]
     Database(#[from] DbError),
-    #[error("the task storing the reply did not finish: {0}")]
+    #[error("the task storing the reply did not finish")]
     Interrupted(#[source] tokio::task::JoinError),
 }
 
@@ -663,7 +672,7 @@ async fn store_reply(storage: ReplyStorage, reply: &ReplyStream) -> Result<NodeI
 fn storage_failed(error: &StoreError) -> ChatEvent {
     tracing::error!(error = %error, "chat.store_reply");
     ChatEvent::StorageFailed {
-        message: error.to_string(),
+        message: error_chain(error),
     }
 }
 
@@ -720,9 +729,13 @@ impl ReplyStream {
         let content = normalize_assistant_content(&self.raw, Some(preset));
         let split = split_first_think_block(&content, Some(preset));
         let thought = split.thought.unwrap_or_default();
-        if split.closed {
-            self.thought_closed_at.get_or_insert(received_at);
+        if thought == "\r" && !split.closed {
+            return Vec::new();
         }
+        let thought = thought
+            .strip_prefix("\r\n")
+            .or_else(|| thought.strip_prefix('\n'))
+            .unwrap_or(thought);
         let visible_thought = if split.closed {
             thought
         } else {
@@ -736,6 +749,12 @@ impl ReplyStream {
                 visible_thought[self.emitted_thought_bytes..].to_owned(),
             ));
             self.emitted_thought_bytes = visible_thought.len();
+        }
+        if split.closed && self.thought_closed_at.is_none() {
+            self.thought_closed_at = Some(received_at);
+            events.push(ChatEvent::ReasoningFinished {
+                seconds: self.thought_seconds(),
+            });
         }
         if split.after.len() > self.emitted_reply_bytes {
             events.push(ChatEvent::Token(
@@ -775,6 +794,7 @@ pub(crate) mod tests {
     use adamantine_core::persona::PersonaFile;
     use adamantine_core::preset::builtin_context_presets;
     use adamantine_core::regex_rules::{Scope, Target};
+    use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
     use adamantine_core::worldinfo::{Entry, WorldBook};
     use adamantine_protocol::tokenizer::{ServerTokenizeFlavor, ServerTokenizer};
     use serde_json::json;
@@ -787,7 +807,7 @@ pub(crate) mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::sessions_store;
+    use crate::sessions_store::{self, NewChat};
 
     const WAIT: Duration = Duration::from_secs(10);
 
@@ -1034,10 +1054,13 @@ pub(crate) mod tests {
             )
             .expect("persona is stored");
         let template = builtin_context_presets().remove(0).preset;
-        let session_id = sessions_store::create_session_with(
+        let session_id = sessions_store::create_chat(
             &mut store.reader,
-            Some("ada-lovelace"),
-            Some("charles"),
+            &NewChat {
+                character: "ada-lovelace",
+                persona: Some("charles"),
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
             &template,
         )
         .expect("session is created");
@@ -1093,10 +1116,13 @@ pub(crate) mod tests {
                 .expect("persona is stored");
         }
         let template = builtin_context_presets().remove(0).preset;
-        let session_id = sessions_store::create_session_with(
+        let session_id = sessions_store::create_chat(
             &mut store.reader,
-            Some("ada-lovelace"),
-            Some("charles"),
+            &NewChat {
+                character: "ada-lovelace",
+                persona: Some("charles"),
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
             &template,
         )
         .expect("session is created");
@@ -1152,10 +1178,13 @@ pub(crate) mod tests {
             .insert_character("ada-lovelace", card)
             .expect("card is stored");
         let template = builtin_context_presets().remove(0).preset;
-        sessions_store::create_session_with(
+        sessions_store::create_chat(
             &mut store.reader,
-            Some("ada-lovelace"),
-            None,
+            &NewChat {
+                character: "ada-lovelace",
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
             &template,
         )
         .expect("session is created")
@@ -1816,31 +1845,57 @@ pub(crate) mod tests {
 
         let events = all_events(&mut generation).await;
 
-        let reasoning: String = events
-            .iter()
-            .filter_map(|event| match event {
-                ChatEvent::ReasoningToken(text) => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        let answer: String = events
-            .iter()
-            .filter_map(|event| match event {
-                ChatEvent::Token(text) => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            (reasoning.as_str(), answer.as_str()),
-            ("\nplan A\n", "Answer")
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    ChatEvent::ReasoningToken(plan),
+                    ChatEvent::ReasoningToken(newline),
+                    ChatEvent::ReasoningFinished { .. },
+                    ChatEvent::Token(answer),
+                    ChatEvent::Finished { .. },
+                ] if plan == "plan A" && newline == "\n" && answer == "Answer"
+            ),
+            "{events:?}"
         );
-        assert!(matches!(events.last(), Some(ChatEvent::Finished { .. })));
         assert_eq!(
             contents(&stored(&store))[1],
             (
                 Role::Assistant,
                 "<think>\nplan A\n</think>Answer".to_owned()
             )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stream_drops_only_one_line_break_after_an_echoed_reasoning_prefix() {
+        let store = store();
+        let server = mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&[
+            "<thi",
+            "nk>\r",
+            "\n\n  plan",
+            "</think>",
+            "Answer",
+        ])))
+        .await;
+        let mut ctx = context(&store, &api_url(&server));
+        ctx.reasoning_preset = Some(deepseek());
+        let mut generation = send(&ctx, &store.session_id, "Why?", StopHandle::default())
+            .expect("generation starts");
+
+        let events = all_events(&mut generation).await;
+
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    ChatEvent::ReasoningToken(plan),
+                    ChatEvent::ReasoningFinished { .. },
+                    ChatEvent::Token(answer),
+                    ChatEvent::Finished { .. },
+                ] if plan == "\n  plan" && answer == "Answer"
+            ),
+            "{events:?}"
         );
     }
 
@@ -2051,7 +2106,8 @@ pub(crate) mod tests {
         assert_eq!(
             events,
             [
-                ChatEvent::ReasoningToken("\nidea\n".to_owned()),
+                ChatEvent::ReasoningToken("idea\n".to_owned()),
+                ChatEvent::ReasoningFinished { seconds: None },
                 ChatEvent::Token("reply".to_owned())
             ]
         );
@@ -2063,7 +2119,7 @@ pub(crate) mod tests {
 
         let events = push_all(&mut stream, &["<thi", "nk>\nidea"]);
 
-        assert_eq!(events, [ChatEvent::ReasoningToken("\nidea".to_owned())]);
+        assert_eq!(events, [ChatEvent::ReasoningToken("idea".to_owned())]);
         assert_eq!(stream.stored_content(), "<think>\nidea");
     }
 }

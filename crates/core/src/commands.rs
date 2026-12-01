@@ -1,12 +1,11 @@
 //! The slash commands of the chat, in one list that slash completion, the command drawer and
 //! dispatch all read, so every frontend offers and runs the same set.
 
-/// Static metadata for a slash command: canonical name, aliases, argument pattern, and help text.
+/// Static metadata for a slash command: canonical name, aliases, and help text.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CommandInfo {
     pub name: &'static str,
     pub aliases: &'static [&'static str],
-    pub args: &'static str,
     pub description: &'static str,
 }
 
@@ -14,139 +13,116 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/clear",
         aliases: &[],
-        args: "",
         description: "Start a new, empty chat",
     },
     CommandInfo {
         name: "/system",
         aliases: &[],
-        args: "",
         description: "Select or edit system prompt",
     },
     CommandInfo {
         name: "/retry",
         aliases: &[],
-        args: "",
         description: "Regenerate last response (new branch)",
     },
     CommandInfo {
         name: "/continue",
         aliases: &["/cont"],
-        args: "",
         description: "Continue the last assistant response",
     },
     CommandInfo {
         name: "/branch",
         aliases: &[],
-        args: "",
         description: "Browse branches at current position",
     },
     CommandInfo {
         name: "/character",
         aliases: &[],
-        args: "",
         description: "Select a character",
     },
     CommandInfo {
         name: "/chat",
         aliases: &[],
-        args: "",
         description: "Open chat settings (talkativeness, policy)",
     },
     CommandInfo {
         name: "/persona",
         aliases: &["/self", "/user", "/me"],
-        args: "",
         description: "Manage user personas",
     },
     CommandInfo {
         name: "/preset",
         aliases: &[],
-        args: "",
         description: "Select a sampling preset",
     },
     CommandInfo {
         name: "/library",
         aliases: &[],
-        args: "",
         description: "Open the Library",
     },
     CommandInfo {
         name: "/new",
         aliases: &[],
-        args: "",
         description: "Start a new chat",
     },
     CommandInfo {
         name: "/note",
         aliases: &["/an", "/authornote"],
-        args: "",
         description: "View or edit author's note (sticky per-session text)",
     },
     CommandInfo {
         name: "/worldbook",
         aliases: &["/lore", "/world", "/lorebook"],
-        args: "",
         description: "Toggle worldbooks for this session",
     },
     CommandInfo {
         name: "/passkey",
         aliases: &["/password", "/pass", "/auth"],
-        args: "",
         description: "Set or change encryption passkey",
     },
     CommandInfo {
         name: "/config",
         aliases: &["/settings"],
-        args: "",
         description: "Open Settings",
     },
     CommandInfo {
         name: "/sidebar",
         aliases: &[],
-        args: "",
         description: "Show or hide the sidebar",
     },
     CommandInfo {
         name: "/composer",
         aliases: &[],
-        args: "",
         description: "Focus the composer",
     },
     CommandInfo {
         name: "/export",
         aliases: &[],
-        args: "[md|html|jsonl]",
         description: "Export current branch to file",
     },
     CommandInfo {
         name: "/macro",
         aliases: &["/m"],
-        args: "<name> <args...>",
         description: "Run a user-defined macro",
     },
     CommandInfo {
         name: "/next",
         aliases: &[],
-        args: "[name]",
         description: "Force the next assistant turn (optional speaker)",
     },
     CommandInfo {
         name: "/regex",
         aliases: &[],
-        args: "",
         description: "Manage regex find/replace rules",
     },
     CommandInfo {
         name: "/report",
         aliases: &[],
-        args: "",
         description: "Copy current debug log to ./debug.log",
     },
     CommandInfo {
         name: "/quit",
         aliases: &["/exit"],
-        args: "",
         description: "Exit the chat",
     },
 ];

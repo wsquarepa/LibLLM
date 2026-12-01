@@ -59,7 +59,7 @@ pub enum RestoreError {
     /// `labels` are those of the content tables the backup predates.
     #[error(
         "this backup predates {} in the database, and the live database cannot be read to see \
-         what restoring it would discard: {source}",
+         what restoring it would discard",
         .labels.join(", ")
     )]
     LiveDataUnreadable {
@@ -67,15 +67,15 @@ pub enum RestoreError {
         #[source]
         source: DbError,
     },
-    #[error("failed to stage the backup to read its schema version: {0}")]
+    #[error("failed to stage the backup to read its schema version")]
     StageBackup(#[source] io::Error),
-    #[error("failed to read the schema version of the backup: {0}")]
+    #[error("failed to read the schema version of the backup")]
     BackupVersion(#[source] DbError),
-    #[error("failed to look for the live database: {0}")]
+    #[error("failed to look for the live database")]
     FindLiveDatabase(#[source] io::Error),
-    #[error("failed to stage a new database to compare the live database with: {0}")]
+    #[error("failed to stage a new database to compare the live database with")]
     StageFreshDatabase(#[source] io::Error),
-    #[error("failed to create a new database to compare the live database with: {0}")]
+    #[error("failed to create a new database to compare the live database with")]
     FreshDatabase(#[source] DbError),
     #[error(transparent)]
     Backup(#[from] BackupError),

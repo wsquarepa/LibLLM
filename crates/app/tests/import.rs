@@ -12,10 +12,11 @@ use adamantine_app::import::{
     ItemResult, Resolution, StoredNames, Taken, commit, find_by_name, import_without_overwrite,
     insert, list_names, read_file, replace, resolve, session_count,
 };
-use adamantine_app::sessions_store::{create_session_with, open_session};
+use adamantine_app::sessions_store::{NewChat, create_chat, create_session_with, open_session};
 use adamantine_core::config::BackupConfig;
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::preset::ContextPreset;
+use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::{Session, generate_session_id};
 use adamantine_storage::db::Database;
 use tempfile::TempDir;
@@ -424,8 +425,16 @@ fn replacing_a_png_card_with_a_json_card_keeps_its_identity_and_clears_the_pictu
         br#"{"name": "ada", "description": "Replaced definition"}"#,
     );
     let stored = insert(&db, &only_item(&png, None)).unwrap();
-    let session =
-        create_session_with(&mut db, Some(stored.key()), None, &ContextPreset::default()).unwrap();
+    let session = create_chat(
+        &mut db,
+        &NewChat {
+            character: stored.key(),
+            persona: None,
+            sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+        },
+        &ContextPreset::default(),
+    )
+    .unwrap();
 
     let found = find_by_name(&db, ImportKind::CharacterCard, "ada")
         .unwrap()
@@ -805,8 +814,7 @@ fn a_text_persona_replacing_one_with_a_picture_keeps_its_identity_and_clears_the
         include_bytes!("../../cli/tests/fixtures/ada-card.png"),
     )
     .unwrap();
-    let session =
-        create_session_with(&mut db, None, Some(stored.key()), &ContextPreset::default()).unwrap();
+    let session = create_session_with(&mut db, Some(stored.key())).unwrap();
 
     replace(
         &mut db,
@@ -875,8 +883,26 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
     )
     .unwrap();
     let template = ContextPreset::default();
-    create_session_with(&mut db, Some("ada"), None, &template).unwrap();
-    create_session_with(&mut db, Some("ada"), Some(dana.key()), &template).unwrap();
+    create_chat(
+        &mut db,
+        &NewChat {
+            character: "ada",
+            persona: None,
+            sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+        },
+        &template,
+    )
+    .unwrap();
+    create_chat(
+        &mut db,
+        &NewChat {
+            character: "ada",
+            persona: Some(dana.key()),
+            sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+        },
+        &template,
+    )
+    .unwrap();
     // A group chat led by Bob with Ada in its cast, and a book attached.
     let group = Session {
         character: Some("bob".to_owned()),

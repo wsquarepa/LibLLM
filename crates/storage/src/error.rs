@@ -8,7 +8,7 @@ use uuid::Uuid;
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
     /// A SQL operation failed; `context` describes the operation.
-    #[error("{context}: {source}")]
+    #[error("{context}")]
     Query {
         context: String,
         #[source]
@@ -76,7 +76,7 @@ pub enum DbError {
     DatabaseNotAvailable,
 
     /// A serde_json serialization or deserialization error.
-    #[error("{context}: {source}")]
+    #[error("{context}")]
     Json {
         context: String,
         #[source]
@@ -104,7 +104,7 @@ pub enum DbError {
     },
 
     /// A file I/O operation failed (e.g. chmod, WAL sidecar permissions).
-    #[error("{context}: {source}")]
+    #[error("{context}")]
     Io {
         context: String,
         #[source]

@@ -1,7 +1,7 @@
 //! What can be done to a message row. The row's action row, its context menu and the focused
 //! message's keys offer this one list, so none can allow what another refuses.
 
-use adamantine_app::branches::Direction;
+use adamantine_app::chat::Direction;
 use adamantine_core::session::Role;
 use gpui::{
     AnyElement, Context, Div, Focusable as _, InteractiveElement as _, IntoElement as _,

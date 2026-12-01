@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use adamantine_app::data_dir::RejectedPresetFile;
+use adamantine_core::text::error_chain;
 use gpui::{
     Anchor, AnyWindowHandle, App, Context, Global, InteractiveElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
@@ -156,7 +157,7 @@ pub(super) fn presets_not_imported(
     const TITLE: &str = "Preset files were not imported";
     let files: Vec<String> = rejected
         .iter()
-        .map(|file| format!("{}: {}", file.path.display(), file.reason))
+        .map(|file| format!("{}: {}", file.path.display(), error_chain(&file.reason)))
         .collect();
     let report: SharedString = format!("These files stay on disk.\n{}", files.join("\n")).into();
     observe(cx, || FeedbackText::Toast(report.clone()));

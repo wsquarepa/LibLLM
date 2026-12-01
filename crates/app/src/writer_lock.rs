@@ -16,7 +16,7 @@ pub enum WriterLockError {
         .data_dir.display()
     )]
     Held { data_dir: PathBuf, pid: Option<u32> },
-    #[error("writer lock at {}: {source}", .path.display())]
+    #[error("writer lock at {}", .path.display())]
     Io {
         path: PathBuf,
         #[source]

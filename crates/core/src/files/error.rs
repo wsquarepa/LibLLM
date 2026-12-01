@@ -38,7 +38,7 @@ pub enum FileError {
     PdfNoText(PathBuf),
     #[error("file body contains the reserved {kind} delimiter: {}", path.display())]
     Collision { path: PathBuf, kind: DelimiterKind },
-    #[error("I/O error reading {}: {source}", path.display())]
+    #[error("I/O error reading {}", path.display())]
     Io {
         path: PathBuf,
         source: std::io::Error,
@@ -49,7 +49,7 @@ pub enum FileError {
         tokens: usize,
         limit: usize,
     },
-    #[error("could not tokenize '{}' for summary size check: {source}", path.display())]
+    #[error("could not tokenize '{}' for summary size check", path.display())]
     SummaryTokenize {
         path: PathBuf,
         source: Box<dyn std::error::Error + Send + Sync>,
@@ -128,12 +128,16 @@ mod tests {
     }
 
     #[test]
-    fn io_display_names_path_and_source() {
+    fn io_display_names_path_and_chain_includes_source_once() {
         let err = FileError::Io {
             path: PathBuf::from("/tmp/x"),
             source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "nope"),
         };
-        assert_eq!(err.to_string(), "I/O error reading /tmp/x: nope");
+        assert_eq!(err.to_string(), "I/O error reading /tmp/x");
+        assert_eq!(
+            crate::text::error_chain(&err),
+            "I/O error reading /tmp/x: nope"
+        );
     }
 
     #[test]
@@ -160,7 +164,9 @@ mod tests {
         };
         let s = err.to_string();
         assert!(s.contains("/tmp/notes.md"));
-        assert!(s.contains("connection refused"));
-        assert!(std::error::Error::source(&err).is_some());
+        assert_eq!(
+            std::error::Error::source(&err).unwrap().to_string(),
+            "connection refused"
+        );
     }
 }

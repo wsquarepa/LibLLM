@@ -5,6 +5,7 @@ use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 
 use adamantine_app::sampling_presets;
+use adamantine_app::sessions_store::NewChat;
 use adamantine_cli::cli::{Args, Command};
 use adamantine_core::sampling::{
     DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingParams,
@@ -1420,6 +1421,19 @@ async fn importing_preset_files_rewrites_the_config_and_names_the_unreadable_one
         stderr.contains(&broken.display().to_string()),
         "stderr: {stderr}"
     );
+    let warning = stderr
+        .lines()
+        .find(|line| line.contains("was not imported and stays on disk"))
+        .unwrap();
+    assert!(
+        warning.contains("the file is not a valid preset"),
+        "{warning}"
+    );
+    assert_eq!(
+        warning.matches("key must be a string").count(),
+        1,
+        "{warning}"
+    );
     assert!(broken.exists());
     assert!(
         !data
@@ -1594,10 +1608,13 @@ async fn a_continued_character_session_fills_character_and_persona_names_in_the_
     )
     .unwrap();
     let presets = adamantine_app::presets::PresetLibrary::load(&db).unwrap();
-    let session_id = adamantine_app::sessions_store::create_session_with(
+    let session_id = adamantine_app::sessions_store::create_chat(
         &mut db,
-        Some("ada-lovelace"),
-        Some("charles-babbage"),
+        &NewChat {
+            character: "ada-lovelace",
+            persona: Some("charles-babbage"),
+            sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+        },
         &presets.context(&Default::default()).preset,
     )
     .unwrap();

@@ -10,6 +10,7 @@ use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::settings::Environment;
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_core::session;
+use adamantine_core::text::error_chain;
 use adamantine_diagnostics as diagnostics;
 use adamantine_storage::db::Database;
 
@@ -580,7 +581,7 @@ fn try_backup(
     config: &adamantine_core::config::BackupConfig,
 ) {
     if let Err(err) = adamantine_app::session_backup::snapshot_session(data_dir, keys, config) {
-        eprintln!("Warning: backup failed: {err}");
+        eprintln!("Warning: backup failed: {}", error_chain(&err));
     }
 }
 
@@ -592,7 +593,7 @@ fn debug_trigger_destroy_all() -> Result<()> {
         Utc::now().format("%Y%m%d-%H%M%S-debug")
     ));
     adamantine_core::archive::snapshot_data_dir(&data_dir, &snapshot_path, "backups")
-        .map_err(|e| anyhow::anyhow!("snapshot failed: {e}"))?;
+        .context("snapshot failed")?;
     let entries = std::fs::read_dir(&data_dir)
         .with_context(|| format!("failed to list {}", data_dir.display()))?;
     for entry in entries {

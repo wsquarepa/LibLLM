@@ -18,7 +18,7 @@ use super::{
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
     MessageHeader, RETRY_SELECTOR, author_selector, body_selector, header_portrait_selector,
     message_selector, raw_selector, reasoning_body_selector, reasoning_toggle_selector,
-    thought_brain_selector, thought_chevron_selector, thought_label, timestamp_selector,
+    thought_brain_selector, thought_chevron_selector, timestamp_selector,
 };
 use crate::markdown::read_only_markdown;
 use crate::portrait::rounded_portrait;
@@ -441,7 +441,7 @@ impl ChatView {
         let mut parts = reasoning.map_or_else(Vec::new, |reasoning| {
             Self::reasoning_parts(
                 index,
-                thought_label(None),
+                self.draft_reasoning_label(),
                 reasoning,
                 self.is_draft_reasoning_open(),
                 (

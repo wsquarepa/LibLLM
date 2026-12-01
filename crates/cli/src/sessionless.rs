@@ -8,6 +8,7 @@ use adamantine_app::remembered_device::{self, CredentialStore};
 use adamantine_core::config::Config;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
+use adamantine_core::text::error_chain;
 use anyhow::{Context, Result};
 
 use crate::validation::{self, PasskeyKind};
@@ -119,7 +120,7 @@ fn look_up(
                 ),
             },
             Ok(None) => eprintln!("Warning: Remembered device not used: no remembered entry found"),
-            Err(error) => eprintln!("Warning: {error}"),
+            Err(error) => eprintln!("Warning: {}", error_chain(&error)),
         }
     }
     let Some(askpass_program) = askpass_program else {

@@ -16,14 +16,14 @@ pub enum ConfigError {
     #[error("data directory override already set")]
     DataDirAlreadySet,
     /// The data directory could not be created.
-    #[error("failed to create data directory {path}: {source}")]
+    #[error("failed to create data directory {path}")]
     CreateDataDir {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
     /// The config file could not be read.
-    #[error("failed to read config {path}: {source}")]
+    #[error("failed to read config {path}")]
     Read {
         path: PathBuf,
         #[source]
@@ -52,10 +52,10 @@ pub enum ConfigError {
         source: Box<toml_edit::TomlError>,
     },
     /// The config could not be serialized to TOML.
-    #[error("failed to serialize config: {0}")]
+    #[error("failed to serialize config")]
     Serialize(#[source] toml::ser::Error),
     /// The config file could not be written to disk.
-    #[error("failed to write config {path}: {source}")]
+    #[error("failed to write config {path}")]
     Write {
         path: PathBuf,
         #[source]

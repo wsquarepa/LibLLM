@@ -312,6 +312,10 @@ pub enum ChatViewEvent {
     /// A count starts while the server cannot count, so it estimates. The owner probes the
     /// server again, which reconnects the chat with a new counter once the server answers.
     TokenizerFailed,
+    /// A turn read `config.toml` and the chat now shows messages the way that read says, so a
+    /// hand edit to the regex rules or the reasoning preset shows from the turn that uses it.
+    /// The owner shows the sessions it lists and opens the same way.
+    DisplayRead,
 }
 
 /// The header over one message row.
@@ -718,6 +722,17 @@ impl ChatView {
     pub fn set_display(&mut self, display: Arc<DisplaySettings>, cx: &mut Context<Self>) {
         self.display = display;
         cx.notify();
+    }
+
+    /// Shows messages the way the turn just started reads `config.toml`, and tells the owner.
+    fn adopt_turn_display(&mut self, display: Arc<DisplaySettings>, cx: &mut Context<Self>) {
+        self.set_display(display, cx);
+        cx.emit(ChatViewEvent::DisplayRead);
+    }
+
+    /// How messages are shown now.
+    pub(crate) fn display(&self) -> Arc<DisplaySettings> {
+        self.display.clone()
     }
 
     pub fn shown(&self) -> Option<&ShownSession> {
@@ -1222,7 +1237,9 @@ impl ChatView {
         let blocking_stop = stop.clone();
         let started = tokio_bridge::spawn_blocking(cx, move || {
             let context = connection.read_context()?;
+            let display = Arc::new(DisplaySettings::of_turn(&context));
             run_request(&context, &session_id, &sent, blocking_stop)
+                .map(|started| (display, started))
         });
         let refused = request.clone();
         let events = cx.spawn_in(window, async move |this, cx| {
@@ -1230,6 +1247,11 @@ impl ChatView {
                 Ok(started) => started.map_err(anyhow::Error::from),
                 Err(error) => Err(anyhow::Error::from(error)),
             };
+            let started = started.map(|(display, started)| {
+                this.update(cx, |view, cx| view.adopt_turn_display(display, cx))
+                    .ok();
+                started
+            });
             let mut generation = match started {
                 Ok(Started::Generating(generation)) => generation,
                 Ok(Started::Stored) => {

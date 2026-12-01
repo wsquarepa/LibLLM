@@ -9545,6 +9545,42 @@ async fn a_streaming_reply_is_shown_through_the_display_rules(cx: &mut TestAppCo
     wait_for_idle_chat(&view, &mut visual);
 }
 
+#[gpui::test]
+async fn a_display_rule_added_by_hand_shows_from_the_next_turn(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["the colour red"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        api_url: Some(stream.api_url.clone()),
+        ..Config::default()
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with_config(cx, config.clone(), startup);
+    let edited = Config {
+        regex: vec![display_rule("colour", "color", RuleTarget::Assistant)],
+        ..config
+    };
+    adamantine_config::save(&edited).expect("config is saved");
+
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "the colour red");
+    visual.run_until_parked();
+
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.rendered_draft_text(cx))
+            .as_deref()
+            .map(str::trim_end),
+        Some("the color red")
+    );
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+    let stored = rendered_text(&view, &visual, 1).expect("the reply is rendered");
+    assert_eq!(stored.trim_end(), "the color red");
+}
+
 const RAW_REPLY: &str = "# Title\n\n- first\n- second  \n\n  indented *line*  \n";
 
 fn raw_text(view: &Entity<AppView>, visual: &VisualTestContext, index: usize) -> Option<String> {

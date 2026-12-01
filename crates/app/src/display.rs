@@ -13,6 +13,7 @@ use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile
 use adamantine_core::session::{Role, Session};
 use adamantine_core::thought::split_first_think_block;
 
+use crate::chat::ChatContext;
 use crate::presets::PresetLibrary;
 use crate::prompt::RoleNames;
 
@@ -36,6 +37,12 @@ impl DisplaySettings {
             &config.regex,
             Some(presets.reasoning(config).preset.clone()),
         )
+    }
+
+    /// Takes the rules and the reasoning preset of a turn's context, which are the ones its
+    /// prompt is built with.
+    pub fn of_turn(context: &ChatContext) -> Self {
+        Self::new(&context.regex, context.reasoning_preset.clone())
     }
 
     /// A stored message of `role` with text `raw` as the chat shows it. `names` fills

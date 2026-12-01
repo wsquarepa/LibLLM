@@ -789,7 +789,7 @@ impl SettingsModal {
         }
     }
 
-    /// The rows on screen: those of the selected section, or while searching every match.
+    /// The rows on screen: those of the selected section, or with a query every match.
     fn visible_rows(&self, cx: &App) -> Vec<(Section, Vec<Row>)> {
         let query = self.query(cx);
         if query.is_empty() {
@@ -867,11 +867,13 @@ impl SettingsModal {
 
     /// The grey column on the left: the search field over the rail.
     fn navigation(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let searching = self.search_focus(cx).is_focused(window);
+        let search_focused = self.search_focus(cx).is_focused(window);
         let search = Input::new(&self.search)
             // The halo is replaced by the ring colour on the field's own border.
             .focus_bordered(false)
-            .when(searching, |search| search.border_color(cx.theme().ring))
+            .when(search_focused, |search| {
+                search.border_color(cx.theme().ring)
+            })
             .py_0()
             .text_base()
             .aria_label("Search settings")
@@ -985,7 +987,7 @@ impl SettingsModal {
     }
 
     fn content(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let searching = !self.query(cx).is_empty();
+        let has_query = !self.query(cx).is_empty();
         let sections = self.visible_rows(cx);
         let empty = sections.is_empty().then(|| {
             div()
@@ -997,7 +999,7 @@ impl SettingsModal {
             Some(settings) => sections
                 .into_iter()
                 .map(|(section, rows)| {
-                    let section_label = searching.then(|| {
+                    let section_label = has_query.then(|| {
                         div()
                             .text_size(SECONDARY_SIZE)
                             .font_medium()

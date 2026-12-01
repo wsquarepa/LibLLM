@@ -274,7 +274,7 @@ impl MessageTree {
 
     /// Splices a new node into the tree between `parent_id` and its current children, so
     /// that after the call `parent_id.children == [new_id]` and `new_id.children` is the
-    /// former child list (with each reparented to the new node). Head is preserved — the
+    /// former child list (with each reparented to the new node). Head is preserved, so the
     /// descendants below the former children remain reachable from `head`.
     ///
     /// Used by auto-summarization to replace a prefix of the conversation with a single

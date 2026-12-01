@@ -1087,7 +1087,7 @@ mod tests {
         let result = db.purge_personas();
         assert!(result.is_err(), "expected COMMIT failure to surface as Err");
 
-        // The connection must be usable after the failed purge — no open transaction.
+        // The connection must be usable after the failed purge, with no open transaction.
         let count: i64 = db
             .conn()
             .query_row("SELECT COUNT(*) FROM personas", [], |row| row.get(0))

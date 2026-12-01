@@ -446,7 +446,7 @@ mod tests {
         assert!(!journal_path(&backups_dir).exists());
         assert!(!sidecar_path(&backups_dir).exists());
 
-        // Now verify the on-disk index content — read with load_index to avoid
+        // Now verify the on-disk index content, reading with load_index to avoid
         // running migrations/recovery (they're both no-ops at this point, but
         // the test intent is to inspect raw disk state).
         let idx = crate::index::load_index(&backups_dir.join("index.json")).unwrap();

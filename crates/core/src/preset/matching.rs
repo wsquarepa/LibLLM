@@ -509,7 +509,7 @@ mod tests {
     fn pick_best_match_skips_tiebreak_when_current_is_in_tie_set() {
         // Two presets that render identically (ChatML and ChatML-padded from the tiebreak test).
         // Normally ChatML wins (shorter sequence sum). Here we set current to ChatML-padded,
-        // which would lose the tiebreak — but the current-in-tie-set rule must return it instead
+        // which would lose the tiebreak, but the current-in-tie-set rule must return it instead
         // so the caller's "already-current" check suppresses any popup.
         let presets = chatml_and_a_padded_copy();
         let outcome = pick_best_match(CHATML_JINJA, &presets, presets[0].id);

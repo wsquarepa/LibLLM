@@ -175,7 +175,7 @@ mod tests {
             .backup_key();
         let ciphertext = encrypt_payload(b"some data", &key).expect("encrypt");
 
-        // Truncate to just the nonce — drops the tag entirely
+        // Truncate to just the nonce, which drops the tag entirely
         let truncated = &ciphertext[..NONCE_LEN];
         let result = decrypt_payload(truncated, &key);
 

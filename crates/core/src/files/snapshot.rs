@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn snapshot_inner_text_rejects_trailing_garbage_after_end_marker() {
         // Hand-crafted content with trailing non-whitespace after the end
-        // marker — not something `build_snapshot_body` ever produces, but
+        // marker. `build_snapshot_body` never produces this, but
         // the parse should refuse to guess.
         let body = format!(
             "{}\nTRAILING_ATTACK",

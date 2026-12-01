@@ -40,7 +40,7 @@ impl FileReference {
 ///
 /// - **Bare:** `@` followed by one or more non-whitespace, non-quote
 ///   characters. Token ends at the next whitespace byte or end of line.
-/// - **Quoted:** `@"..."` — `@` immediately followed by `"`. Token
+/// - **Quoted:** `@"..."` (`@` immediately followed by `"`). Token
 ///   ends at the next `"` on the same line. This lets paths with
 ///   spaces survive the tokeniser. An unterminated quote (no closing
 ///   `"` on the same line) is not a token.
@@ -114,11 +114,11 @@ fn is_empty_token(raw: &str) -> bool {
 
 /// Strip the leading backslash from every `\@` sequence in `text`,
 /// turning each into a literal `@`. Use after the tokeniser has
-/// decided which `@` tokens to act on — escaped `@`s are emitted as
+/// decided which `@` tokens to act on. Escaped `@`s are emitted as
 /// plain characters here.
 ///
 /// Simple global replace: `text.replace("\\@", "@")`. This does not
-/// implement a backslash escape ladder — `\\@` becomes `@`, not
+/// implement a backslash escape ladder: `\\@` becomes `@`, not
 /// `\@` or `\\ + @`. A message that needs a literal `\` immediately
 /// before `@` must use a space or another character to separate them.
 pub fn unescape_at(text: &str) -> String {

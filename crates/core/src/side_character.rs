@@ -3,7 +3,7 @@
 
 /// Split `raw` into an ordered list of message segments.
 ///
-/// The first segment (if non-empty) is the user's own voice — everything
+/// The first segment (if non-empty) is the user's own voice: everything
 /// before the first side-character block. Each subsequent segment is a
 /// side-character block, stored verbatim including the `[Name]:` header.
 ///

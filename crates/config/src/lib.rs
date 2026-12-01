@@ -123,7 +123,7 @@ static DATA_DIR_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::ne
 // Tests use a thread-local so parallel integration tests in the same binary
 // can each pin their own tempdir without a global serialization lock. Any
 // production code that runs on a worker thread (e.g. `tokio::task::spawn_blocking`)
-// must NOT read `data_dir()` / `salt_path()` there — capture paths on the
+// must NOT read `data_dir()` / `salt_path()` there. Instead, capture paths on the
 // thread that called `set_data_dir` and pass them in.
 #[cfg(feature = "test-support")]
 thread_local! {

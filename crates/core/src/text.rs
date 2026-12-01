@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn strip_controls_removes_c0_except_markers() {
-        // \t = U+0009, \0 = U+0000, \x03 = ETX — all C0 except U+0001 and U+0002
+        // \t = U+0009, \0 = U+0000, \x03 = ETX: all C0 except U+0001 and U+0002
         let input = "\t\0\x03\u{1}hi\u{2}";
         assert_eq!(strip_terminal_controls(input), "\u{1}hi\u{2}");
     }

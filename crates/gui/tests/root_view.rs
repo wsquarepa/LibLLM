@@ -9187,8 +9187,8 @@ async fn a_reply_that_thought_in_this_run_says_for_how_long(cx: &mut TestAppCont
     visual.run_until_parked();
     assert_eq!(
         reasoning_label(&view, &visual, 1).as_deref(),
-        Some("Thought"),
-        "there is no duration while the model is thinking"
+        Some("Thinking"),
+        "the reasoning block is still open"
     );
 
     // The duration is measured on the wall clock and whole seconds are recorded.
@@ -9197,6 +9197,12 @@ async fn a_reply_that_thought_in_this_run_says_for_how_long(cx: &mut TestAppCont
     wait_until(&mut visual, |visual| {
         draft(&view, visual).is_some_and(|text| text.trim() == "Done.")
     });
+    visual.run_until_parked();
+    let streamed_label = reasoning_label(&view, &visual, 1).expect("the draft has reasoning");
+    assert!(
+        streamed_label.starts_with("Thought for "),
+        "{streamed_label}"
+    );
     stream.release();
     wait_for_idle_chat(&view, &mut visual);
     wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
@@ -9205,6 +9211,7 @@ async fn a_reply_that_thought_in_this_run_says_for_how_long(cx: &mut TestAppCont
     // A loaded machine can pass the second mark before the reply finishes, so only a
     // whole-second duration of at least one is required.
     let label = reasoning_label(&view, &visual, 1).expect("the reply has reasoning");
+    assert_eq!(label, streamed_label);
     let seconds: u64 = label
         .strip_prefix("Thought for ")
         .and_then(|rest| rest.strip_suffix('s'))

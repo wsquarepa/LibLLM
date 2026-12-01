@@ -10,6 +10,7 @@ use gpui_component::text::{
 };
 use markdown::{ParseOptions, to_mdast};
 
+use crate::line_breaks::keep_line_breaks;
 use crate::links::open_link;
 use crate::theme;
 
@@ -110,10 +111,22 @@ pub(crate) fn parse(text: &str, purpose: &'static str) -> Option<Node> {
     }
 }
 
-/// Whether `text` has a table anywhere in it, written as markdown or as HTML. `false` for text
-/// that cannot be parsed.
-pub(crate) fn holds_table(text: &str) -> bool {
-    parse(text, "table_detection").is_some_and(|root| contains_table(&root))
+/// A message's text as the markdown renderer is handed it.
+pub(crate) struct PreparedMarkdown {
+    /// The text with its single newlines kept as line breaks (see [`keep_line_breaks`]).
+    pub(crate) markdown: String,
+    /// Whether the text has a table anywhere in it, written as markdown or as HTML, which needs
+    /// the whole width of the message's column. `false` for text that cannot be parsed.
+    pub(crate) has_table: bool,
+}
+
+/// Prepares `text` for the renderer from one parse of it.
+pub(crate) fn prepare(text: &str) -> PreparedMarkdown {
+    let root = parse(text, "message_preparation");
+    PreparedMarkdown {
+        markdown: keep_line_breaks(text, root.as_ref()).into_owned(),
+        has_table: root.as_ref().is_some_and(contains_table),
+    }
 }
 
 fn contains_table(node: &Node) -> bool {
@@ -264,7 +277,11 @@ fn after_tag(tag: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::holds_table;
+    use super::prepare;
+
+    fn holds_table(text: &str) -> bool {
+        prepare(text).has_table
+    }
 
     #[test]
     fn a_delimiter_row_without_pipes_still_holds_a_table() {

@@ -38,8 +38,7 @@ pub use self::command_drawer::{
 use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
-use crate::line_breaks::keep_line_breaks;
-use crate::markdown::holds_table;
+use crate::markdown::prepare;
 use crate::panes::CHAT_SELECTOR;
 use crate::row_menu::RowMenu;
 use crate::theme;
@@ -201,10 +200,6 @@ pub struct ChatMessage {
     /// The text as shown and copied: the stored text with the display rules applied and the
     /// character and persona names filled in, without the thinking that is shown apart.
     pub text: String,
-    /// `text` as handed to the markdown renderer, with its single newlines kept as line breaks.
-    markdown: String,
-    /// Whether `text` has a table, which needs the whole width of the message's column.
-    has_table: bool,
     /// The model's thinking, shown above the text and collapsible.
     pub reasoning: Option<String>,
     /// How long the thinking took, when that was recorded.
@@ -225,8 +220,6 @@ impl ChatMessage {
             speaker: None,
             sent_at: sent_label(&now_iso8601()),
             stored_text: text.clone(),
-            markdown: keep_line_breaks(&text).into_owned(),
-            has_table: holds_table(&text),
             text,
             reasoning: None,
             thought_seconds: None,
@@ -268,8 +261,6 @@ pub fn visible_messages(session: &Session, shown: Vec<ShownMessage>) -> Vec<Chat
                 role: node.message.role,
                 speaker: node.message.speaker.clone(),
                 sent_at: sent_label(&node.message.timestamp),
-                markdown: keep_line_breaks(&shown.text).into_owned(),
-                has_table: holds_table(&shown.text),
                 text: shown.text,
                 reasoning: shown.reasoning,
                 thought_seconds: node.message.thought_seconds,
@@ -491,13 +482,45 @@ struct Editing {
     _subscription: Subscription,
 }
 
+/// The rendered markdown of one row and what it was prepared from, so that a row whose text has
+/// not changed is not parsed again.
+struct RowBody {
+    /// The text the row was last prepared from.
+    text: String,
+    /// Whether that text has a table, which needs the whole width of the message's column.
+    has_table: bool,
+    state: Entity<TextViewState>,
+}
+
+impl RowBody {
+    fn new(cx: &mut App) -> Self {
+        Self {
+            text: String::new(),
+            has_table: false,
+            state: cx.new(|cx| TextViewState::markdown("", cx)),
+        }
+    }
+
+    /// Shows `text`, parsing it only when it differs from the text shown now.
+    fn show(&mut self, text: &str, cx: &mut App) {
+        if self.text == text {
+            return;
+        }
+        let prepared = prepare(text);
+        self.state
+            .update(cx, |state, cx| state.set_text(&prepared.markdown, cx));
+        text.clone_into(&mut self.text);
+        self.has_table = prepared.has_table;
+    }
+}
+
 pub struct ChatView {
     display: Arc<DisplaySettings>,
-    /// The parsed markdown of each message row, by position, kept in step with the messages as
+    /// The rendered markdown of each message row, by position, kept in step with the messages as
     /// the view renders.
-    bodies: Vec<Entity<TextViewState>>,
-    /// The parsed markdown of the reply streaming in.
-    draft_body: Entity<TextViewState>,
+    bodies: Vec<RowBody>,
+    /// The rendered markdown of the reply streaming in.
+    draft_body: RowBody,
     /// The reply streaming in as it is shown, updated as the view renders.
     draft_shown: Option<ShownMessage>,
     /// The messages whose stored text is shown instead of the rendered message, each in a
@@ -604,7 +627,7 @@ impl ChatView {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => {}
             },
         );
-        let draft_body = cx.new(|cx| TextViewState::markdown("", cx));
+        let draft_body = RowBody::new(cx);
         Self {
             display,
             bodies: Vec::new(),
@@ -762,7 +785,7 @@ impl ChatView {
         }
         self.bodies
             .get(index)
-            .map(|body| body.read(cx).rendered_text().as_str().to_owned())
+            .map(|body| body.state.read(cx).rendered_text().as_str().to_owned())
     }
 
     /// The text of message row `index` as it is stored, while the row shows that instead of the
@@ -853,9 +876,14 @@ impl ChatView {
 
     /// [`ChatView::rendered_text`] of the reply streaming in, while there is one.
     pub fn rendered_draft_text(&self, cx: &gpui::App) -> Option<String> {
-        self.draft
-            .is_some()
-            .then(|| self.draft_body.read(cx).rendered_text().as_str().to_owned())
+        self.draft.is_some().then(|| {
+            self.draft_body
+                .state
+                .read(cx)
+                .rendered_text()
+                .as_str()
+                .to_owned()
+        })
     }
 
     /// Whether the list follows new text.
@@ -1764,8 +1792,9 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Makes the parsed markdown of every row, and of the reply streaming in, follow the text now
-    /// on screen. A row whose text only grew is appended to rather than parsed again.
+    /// Makes the rendered markdown of every row, and of the reply streaming in, follow the text
+    /// now on screen. A row whose text did not change is not parsed again, and the renderer
+    /// appends to a row whose text only grew.
     fn sync_markdown(&mut self, cx: &mut Context<Self>) {
         let Self {
             shown,
@@ -1781,10 +1810,10 @@ impl ChatView {
         let messages = shown.as_ref().map_or(&[][..], |shown| &shown.messages);
         bodies.truncate(messages.len());
         while bodies.len() < messages.len() {
-            bodies.push(cx.new(|cx| TextViewState::markdown("", cx)));
+            bodies.push(RowBody::new(cx));
         }
-        for (body, message) in bodies.iter().zip(messages) {
-            body.update(cx, |body, cx| body.set_text(&message.markdown, cx));
+        for (body, message) in bodies.iter_mut().zip(messages) {
+            body.show(&message.text, cx);
         }
         *draft_shown = draft.as_ref().map(|draft| {
             let names = shown.as_ref().and_then(|shown| shown.names.as_ref());
@@ -1803,8 +1832,7 @@ impl ChatView {
             } else {
                 &draft.text
             };
-            let markdown = keep_line_breaks(text);
-            draft_body.update(cx, |body, cx| body.set_text(&markdown, cx));
+            draft_body.show(text, cx);
         }
     }
 }

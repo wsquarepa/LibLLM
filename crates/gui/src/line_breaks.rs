@@ -18,8 +18,6 @@ use std::ops::Range;
 
 use markdown::mdast::Node;
 
-use crate::markdown::parse;
-
 const HARD_BREAK: &str = "  ";
 const INDENTED_CODE_COLUMNS: usize = 4;
 const TAB_COLUMNS: usize = 4;
@@ -34,7 +32,10 @@ const MAX_MARKER_PADDING: usize = 4;
 /// hard break. Line endings come out as `\n` whatever they were; fenced and indented code (also
 /// inside a quote or a list item), HTML blocks, blank lines, list item boundaries, headings and
 /// table rows keep their lines. A line that already ends in a hard break is not given another.
-pub fn keep_line_breaks(text: &str) -> Cow<'_, str> {
+///
+/// `root` is the syntax tree of `text` that `markdown::parse` reads, or `None` when it could
+/// not be parsed, which leaves HTML blocks to the line scanner.
+pub fn keep_line_breaks<'a>(text: &'a str, root: Option<&Node>) -> Cow<'a, str> {
     if !text.contains('\n') {
         return Cow::Borrowed(text);
     }
@@ -42,7 +43,7 @@ pub fn keep_line_breaks(text: &str) -> Cow<'_, str> {
         .split('\n')
         .map(|line| Line::new(line.strip_suffix('\r').unwrap_or(line)))
         .collect();
-    let mut html_blocks = html_block_ranges(text).into_iter().peekable();
+    let mut html_blocks = html_block_ranges(root).into_iter().peekable();
     let line_ends = text
         .match_indices('\n')
         .map(|(offset, _)| text[..offset].strip_suffix('\r').map_or(offset, str::len))
@@ -67,18 +68,11 @@ pub fn keep_line_breaks(text: &str) -> Cow<'_, str> {
     Cow::Owned(output)
 }
 
-fn html_block_ranges(text: &str) -> Vec<Range<usize>> {
-    if !text.contains('<') {
-        return Vec::new();
-    }
-
-    // The toolkit's block hook sees spans only after it parses the text we prepare here.
-    let Some(root) = parse(text, "line_breaks") else {
-        return Vec::new();
-    };
-
+fn html_block_ranges(root: Option<&Node>) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
-    collect_html_blocks(&root, &mut ranges);
+    if let Some(root) = root {
+        collect_html_blocks(root, &mut ranges);
+    }
     ranges
 }
 
@@ -344,9 +338,10 @@ fn ends_a_paragraph_line(content: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::markdown::parse;
 
     fn kept(text: &str) -> String {
-        keep_line_breaks(text).into_owned()
+        keep_line_breaks(text, parse(text, "test").as_ref()).into_owned()
     }
 
     #[test]
@@ -357,7 +352,7 @@ mod tests {
     #[test]
     fn text_without_a_newline_is_returned_as_it_is() {
         assert!(matches!(
-            keep_line_breaks("just one line"),
+            keep_line_breaks("just one line", None),
             Cow::Borrowed(_)
         ));
     }

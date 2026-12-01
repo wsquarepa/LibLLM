@@ -2,13 +2,12 @@
 
 use adamantine_core::session::Role;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
     Styled, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
-use gpui_component::text::TextViewState;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
@@ -16,7 +15,7 @@ use gpui_kit_assets::IconName;
 use super::{
     CHAT_ERROR_SELECTOR, ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
-    MessageHeader, RETRY_SELECTOR, UNSAVED_DRAFT_SELECTOR, author_selector, body_selector,
+    MessageHeader, RETRY_SELECTOR, RowBody, UNSAVED_DRAFT_SELECTOR, author_selector, body_selector,
     header_portrait_selector, message_selector, raw_selector, reasoning_body_selector,
     reasoning_toggle_selector, thought_brain_selector, thought_chevron_selector,
     timestamp_selector,
@@ -156,11 +155,12 @@ enum TextPlacement {
 }
 
 impl TextPlacement {
-    fn of(message: &ChatMessage) -> Self {
-        match message.role {
+    /// Where the text of a message of `role` goes, by whether it `has_table`.
+    fn of(role: Role, has_table: bool) -> Self {
+        match role {
             // A table has no width of its own to take and would be squeezed to its narrowest
             // columns, so it keeps the whole column.
-            Role::User if !message.has_table => Self::End,
+            Role::User if !has_table => Self::End,
             Role::User | Role::Assistant | Role::System | Role::Summary => Self::Start,
         }
     }
@@ -278,7 +278,7 @@ impl ChatView {
         &self,
         index: usize,
         message: &ChatMessage,
-        body_state: &Entity<TextViewState>,
+        body: &RowBody,
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
@@ -287,7 +287,7 @@ impl ChatView {
             .editing
             .as_ref()
             .filter(|editing| message.node_id == Some(editing.node_id));
-        let body = match editing_here {
+        let shown = match editing_here {
             Some(editing) => text_field_area()
                 .flex()
                 .flex_col()
@@ -321,9 +321,9 @@ impl ChatView {
                     )
                     .into_any_element(),
                 None => message_text(
-                    TextPlacement::of(message),
+                    TextPlacement::of(message.role, body.has_table),
                     body_selector(index),
-                    read_only_markdown(body_state, window, cx),
+                    read_only_markdown(&body.state, window, cx),
                 )
                 .into_any_element(),
             },
@@ -345,7 +345,7 @@ impl ChatView {
                     cx,
                 )
             });
-        parts.push(body);
+        parts.push(shown);
         let row = self.row_frame(
             index,
             message.role,
@@ -458,7 +458,7 @@ impl ChatView {
             message_text(
                 TextPlacement::Start,
                 DRAFT_BODY_SELECTOR.to_owned(),
-                read_only_markdown(&self.draft_body, window, cx),
+                read_only_markdown(&self.draft_body.state, window, cx),
             )
             .into_any_element(),
         );

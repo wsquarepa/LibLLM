@@ -46,7 +46,7 @@ pub enum RebuildEnd {
 }
 
 /// What a rebuild did.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct RebuildReport {
     pub end: RebuildEnd,
     /// One line for every backup file the rebuild could not use.
@@ -54,7 +54,7 @@ pub struct RebuildReport {
     /// Where the old index was copied, when there was one.
     pub copy: Option<PathBuf>,
     /// Why the old index could not be read, so its points were not counted.
-    pub unreadable: Option<String>,
+    pub unreadable: Option<BackupError>,
 }
 
 impl RebuildReport {
@@ -115,7 +115,7 @@ pub struct RebuiltIndex {
     warnings: Vec<String>,
     copy: Option<PathBuf>,
     /// How many points the old index held, or why it could not be read.
-    previous: Result<usize, String>,
+    previous: Result<usize, BackupError>,
 }
 
 impl RebuiltIndex {
@@ -193,9 +193,8 @@ pub fn rebuild_backup_index(
     let copy = copy_index_aside(&index_path, &backups_dir.join(PRE_REBUILD_COPY))?;
     let previous = load_index(&index_path)
         .map(|index| index.entries.len())
-        .map_err(|error| {
+        .inspect_err(|error| {
             tracing::warn!(error = %error, "app.rebuild_index.old_index_unreadable");
-            error.to_string()
         });
     let rebuilt = rebuild_index_stepwise(&backups_dir, keys, |done, total| {
         progress.report(done, total);

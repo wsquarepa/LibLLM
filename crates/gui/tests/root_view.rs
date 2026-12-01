@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use adamantine_app::backup_points::back_up_now;
 use adamantine_app::backup_rebuild::PRE_REBUILD_COPY;
-use adamantine_app::backup_verify::{NOT_REPLAYED, VerifyScope};
+use adamantine_app::backup_verify::VerifyScope;
 use adamantine_app::data_dir::{
     DEV_CHANNEL, DataDirState, Database, read_salt, set_up_passkey, set_up_plaintext,
 };
@@ -5155,7 +5155,10 @@ async fn a_full_check_replays_the_current_chain_and_reports_the_archived_one_wit
     assert_eq!(lines[0], "Checked 3 backup points. No errors found.");
     assert!(lines[1].starts_with("Chain from "), "{result}");
     assert!(lines[1].contains("Archived (key "), "{result}");
-    assert!(lines[1].ends_with(NOT_REPLAYED), "{result}");
+    assert!(
+        lines[1].ends_with(": Not replayed: needs the passkey it was made with"),
+        "{result}"
+    );
     assert!(
         view.read_with(&visual, |view, _| view.chain_passkey_dialog().is_none()),
         "a full check asks for no passkey"

@@ -11,18 +11,20 @@ use std::path::{Path, PathBuf};
 use adamantine_backup::BackupError;
 use adamantine_backup::crypto::{compute_kek_fingerprint, resolve_backup_key};
 use adamantine_backup::index::{BackupEntry, BackupIndex, KeyStatus, chain_root, open_index};
-use adamantine_backup::verify::{check_point_file, check_point_replay, key_opens_chain};
+use adamantine_backup::verify::{
+    VerifyError, check_point_file, check_point_replay, key_opens_chain,
+};
 use adamantine_core::crypto::CryptoError;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::backup_points::backup_point;
+use crate::backup_points::{BackupPoint, backup_point};
 use crate::data_dir::{DataDirError, read_salt};
 use crate::operation_progress::OperationProgress;
 use crate::unlock::{KeySet, derive_key_set};
 
 /// What a Full check says of an archived chain it leaves out.
-pub const NOT_REPLAYED: &str = "Not replayed: needs the passkey it was made with";
+const NOT_REPLAYED: &str = "Not replayed: needs the passkey it was made with";
 
 /// How much Verify checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,17 +36,28 @@ pub enum VerifyScope {
     Full,
 }
 
+/// One problem a check found.
+#[derive(Debug, Error)]
+pub enum VerifyProblem {
+    /// A point's file, or the replay of its chain, is wrong.
+    #[error(transparent)]
+    Point(#[from] VerifyError),
+    /// The chain up to a point could not be traced through the index.
+    #[error(transparent)]
+    Chain(#[from] BackupError),
+}
+
 /// What a check found.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct VerifyReport {
     /// How many backup points were checked.
     pub checked: usize,
     /// How many backup points the check was for.
     pub total: usize,
-    /// Every problem found, one line each.
-    pub errors: Vec<String>,
-    /// The archived chains a Full check left out, one line each ending in [`NOT_REPLAYED`].
-    pub not_replayed: Vec<String>,
+    /// Every problem found.
+    pub errors: Vec<VerifyProblem>,
+    /// The base point of every archived chain a Full check left out.
+    pub not_replayed: Vec<BackupPoint>,
     /// Whether the check was cancelled before it checked every point.
     pub cancelled: bool,
 }
@@ -72,11 +85,19 @@ impl VerifyReport {
         format!("{checked} {found}")
     }
 
-    /// The summary, then every archived chain left out and every error, one per line.
+    /// The summary, then every archived chain left out ("Chain from 2026-11-30 11:05 · 3h,
+    /// Archived (key 1a2b3c4d): Not replayed: needs the passkey it was made with") and every
+    /// error, one per line.
     pub fn details(&self) -> String {
         std::iter::once(self.summary())
-            .chain(self.not_replayed.iter().cloned())
-            .chain(self.errors.iter().cloned())
+            .chain(self.not_replayed.iter().map(|root| {
+                format!(
+                    "Chain from {}, {}: {NOT_REPLAYED}",
+                    root.when_label(),
+                    root.key_status_label()
+                )
+            }))
+            .chain(self.errors.iter().map(ToString::to_string))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -129,14 +150,7 @@ pub fn verify_backups(
             .entries
             .iter()
             .filter(|entry| std::ptr::eq(chain_root(&index, entry), *entry) && archived(entry))
-            .map(|root| {
-                let point = backup_point(&index, root, current.as_deref());
-                format!(
-                    "Chain from {}, {}: {NOT_REPLAYED}",
-                    point.when_label(),
-                    point.key_status_label()
-                )
-            })
+            .map(|root| backup_point(&index, root, current.as_deref()))
             .collect();
     }
     Ok(report)
@@ -241,15 +255,15 @@ fn check_points<'k>(
         }
         if let Err(problem) = check_point_file(backups_dir, entry) {
             damaged.insert(&entry.id);
-            report.errors.push(problem);
+            report.errors.push(problem.into());
         }
         if let Some(kek) = replay(entry) {
             match index.chain_to(&entry.id) {
-                Err(error) => report.errors.push(error.to_string()),
+                Err(error) => report.errors.push(error.into()),
                 Ok(chain) if chain.iter().any(|link| damaged.contains(link.id.as_str())) => {}
                 Ok(chain) => {
                     if let Err(problem) = check_point_replay(backups_dir, &chain, kek) {
-                        report.errors.push(problem);
+                        report.errors.push(problem.into());
                     }
                 }
             }
@@ -268,10 +282,13 @@ mod tests {
     use adamantine_core::config::BackupConfig;
     use zeroize::Zeroizing;
 
+    use adamantine_backup::verify::VerifyError;
+
     use super::{
-        ChainPasskeyError, NOT_REPLAYED, VerifyScope, archived_chain_keys, check_archived_chain,
+        ChainPasskeyError, VerifyProblem, VerifyScope, archived_chain_keys, check_archived_chain,
         verify_backups,
     };
+    use crate::backup_points::KeyStatus;
     use crate::backup_points::back_up_now;
     use crate::data_dir::{read_salt, set_up_passkey, set_up_plaintext};
     use crate::operation_progress::{OperationProgress, Progress};
@@ -379,9 +396,12 @@ mod tests {
         .expect("verified");
 
         assert_eq!(report.checked, 2);
-        assert_eq!(report.errors.len(), 1);
         assert!(
-            report.errors[0].contains(&index.entries[1].id),
+            matches!(
+                report.errors.as_slice(),
+                [VerifyProblem::Point(VerifyError::FileHashMismatch { id, .. })]
+                    if *id == index.entries[1].id
+            ),
             "{:?}",
             report.errors
         );
@@ -418,15 +438,32 @@ mod tests {
         assert!(files.errors.is_empty(), "{:?}", files.errors);
         assert!(files.not_replayed.is_empty());
         assert_eq!(full.checked, 3);
-        assert_eq!(full.errors.len(), 1, "{:?}", full.errors);
-        assert!(full.errors[0].contains("plaintext hash mismatch"));
-        assert_eq!(full.not_replayed.len(), 1, "{:?}", full.not_replayed);
         assert!(
-            full.not_replayed[0].ends_with(NOT_REPLAYED),
+            matches!(
+                full.errors.as_slice(),
+                [VerifyProblem::Point(VerifyError::PlaintextHashMismatch { id, .. })]
+                    if *id == index.entries[2].id
+            ),
+            "{:?}",
+            full.errors
+        );
+        assert!(
+            matches!(
+                full.not_replayed.as_slice(),
+                [root] if root.id == index.entries[0].id
+                    && matches!(root.key_status, KeyStatus::Archived(_))
+            ),
             "{:?}",
             full.not_replayed
         );
-        assert!(full.not_replayed[0].starts_with("Chain from "));
+        let archived_line = full.details().lines().nth(1).map(str::to_owned);
+        assert!(
+            archived_line
+                .as_deref()
+                .is_some_and(|line| line.starts_with("Chain from ")
+                    && line.ends_with(": Not replayed: needs the passkey it was made with")),
+            "{archived_line:?}"
+        );
     }
 
     #[test]

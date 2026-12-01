@@ -1560,14 +1560,12 @@ mod tests {
             crate::verify::check_point_file(&backups_dir, base).is_ok()
                 && crate::verify::check_point_file(&backups_dir, diff).is_ok()
         );
-        assert_eq!(
-            crate::verify::check_point_replay(
-                &backups_dir,
-                &[base, diff],
-                Some(before.backup_key())
-            ),
-            Ok(())
+        let replay_check = crate::verify::check_point_replay(
+            &backups_dir,
+            &[base, diff],
+            Some(before.backup_key()),
         );
+        assert!(replay_check.is_ok(), "{replay_check:?}");
 
         crate::index::save_index(&backups_dir.join("index.json"), &rebuilt).unwrap();
         let replayed =

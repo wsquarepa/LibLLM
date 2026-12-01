@@ -17,36 +17,84 @@ pub struct VerifyResult {
     pub errors: Vec<String>,
 }
 
+/// What one check of one backup point found wrong. Its message is one line of a verification
+/// report.
+#[derive(Debug, thiserror::Error)]
+pub enum VerifyError {
+    /// The point's file is not in the backups directory.
+    #[error("missing backup file: {filename} (id: {id})")]
+    MissingFile { id: String, filename: String },
+
+    /// The point's file could not be read to hash it.
+    #[error("failed to hash file {filename} (id: {id}): {source}")]
+    HashFile {
+        id: String,
+        filename: String,
+        #[source]
+        source: BackupError,
+    },
+
+    /// The point's file does not hash to the hash the index recorded for it.
+    #[error("hash mismatch for {filename} (id: {id}): expected {expected}, got {actual}")]
+    FileHashMismatch {
+        id: String,
+        filename: String,
+        expected: String,
+        actual: String,
+    },
+
+    /// The chain up to the point could not be replayed.
+    #[error("chain replay failed for id {id}: {source}")]
+    Replay {
+        id: String,
+        #[source]
+        source: BackupError,
+    },
+
+    /// The replayed chain does not hash to the content hash recorded for the point.
+    #[error(
+        "plaintext hash mismatch after chain replay for id {id}: expected {expected}, got {actual}"
+    )]
+    PlaintextHashMismatch {
+        id: String,
+        expected: String,
+        actual: String,
+    },
+}
+
 /// Checks that the file of `entry` exists in `backups_dir` and hashes to the hash the index
-/// recorded for it. Errors with what is wrong, as one line of a verification report.
+/// recorded for it. Errors with the [`VerifyError`] that says what is wrong.
 pub fn check_point_file(
     backups_dir: &Path,
     entry: &BackupEntry,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<(), VerifyError> {
     let file_path = backups_dir.join(&entry.filename);
     if !file_path.exists() {
-        return Err(format!(
-            "missing backup file: {} (id: {})",
-            entry.filename, entry.id
-        ));
+        return Err(VerifyError::MissingFile {
+            id: entry.id.clone(),
+            filename: entry.filename.clone(),
+        });
     }
-    match crate::hash::hash_file(&file_path) {
-        Err(e) => Err(format!(
-            "failed to hash file {} (id: {}): {e}",
-            entry.filename, entry.id
-        )),
-        Ok(actual_hash) if actual_hash != entry.file_hash => Err(format!(
-            "hash mismatch for {} (id: {}): expected {}, got {actual_hash}",
-            entry.filename, entry.id, entry.file_hash
-        )),
-        Ok(_) => Ok(()),
+    let actual = crate::hash::hash_file(&file_path).map_err(|source| VerifyError::HashFile {
+        id: entry.id.clone(),
+        filename: entry.filename.clone(),
+        source,
+    })?;
+    if actual != entry.file_hash {
+        return Err(VerifyError::FileHashMismatch {
+            id: entry.id.clone(),
+            filename: entry.filename.clone(),
+            expected: entry.file_hash.clone(),
+            actual,
+        });
     }
+    Ok(())
 }
 
 /// Replays `chain`, base first as [`BackupIndex::chain_to`] returns it, under `kek` (`None` for
 /// an unencrypted chain) and compares the result with the content hash recorded for its last
-/// point, as [`crate::index::expected_plaintext_hash`] asks. Errors with what is wrong, as one
-/// line of a verification report.
+/// point, as [`crate::index::expected_plaintext_hash`] asks. Errors with
+/// [`VerifyError::Replay`] or [`VerifyError::PlaintextHashMismatch`].
 ///
 /// # Panics
 ///
@@ -55,16 +103,21 @@ pub fn check_point_replay(
     backups_dir: &Path,
     chain: &[&BackupEntry],
     kek: Option<&[u8; 32]>,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<(), VerifyError> {
     let entry = chain[chain.len() - 1];
-    let plaintext = crate::restore::replay_chain(backups_dir, chain, kek)
-        .map_err(|e| format!("chain replay failed for id {}: {e}", entry.id))?;
-    let actual_hash = crate::hash::hash_bytes(&plaintext);
+    let plaintext = crate::restore::replay_chain(backups_dir, chain, kek).map_err(|source| {
+        VerifyError::Replay {
+            id: entry.id.clone(),
+            source,
+        }
+    })?;
+    let actual = crate::hash::hash_bytes(&plaintext);
     match crate::index::expected_plaintext_hash(chain[0], entry) {
-        Some(expected) if actual_hash != expected => Err(format!(
-            "plaintext hash mismatch after chain replay for id {}: expected {expected}, got {actual_hash}",
-            entry.id
-        )),
+        Some(expected) if actual != expected => Err(VerifyError::PlaintextHashMismatch {
+            id: entry.id.clone(),
+            expected: expected.to_owned(),
+            actual,
+        }),
         _ => Ok(()),
     }
 }
@@ -133,7 +186,7 @@ pub fn verify_chain_with_index(
 
     for entry in &index.entries {
         if let Err(problem) = check_point_file(backups_dir, entry) {
-            result.errors.push(problem);
+            result.errors.push(problem.to_string());
             missing_ids.insert(entry.id.clone());
         }
         result.checked_count += 1;
@@ -192,7 +245,7 @@ pub fn verify_chain_with_index(
         };
 
         if let Err(problem) = check_point_replay(backups_dir, &chain, effective_kek) {
-            result.errors.push(problem);
+            result.errors.push(problem.to_string());
         }
     }
 
@@ -307,9 +360,10 @@ mod hash_tests {
         let restored = crate::restore::replay_point(tmp.path(), &index.entries[0].id, None, None);
 
         assert!(
-            checked
-                .as_ref()
-                .is_err_and(|problem| problem.contains("plaintext hash mismatch")),
+            matches!(
+                checked,
+                Err(super::VerifyError::PlaintextHashMismatch { .. })
+            ),
             "{checked:?}"
         );
         assert!(

@@ -54,6 +54,7 @@ pub use self::row_operation::CANCEL_OPERATION_SELECTOR;
 pub(crate) use self::row_operation::RowOperation;
 use self::verify::VerifyRow;
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
+use crate::dialog_controls::{DIALOG_BORDER, tab_stop_focus};
 use crate::form::CommitInput;
 use crate::keyboard::{SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
@@ -80,8 +81,6 @@ pub const BACKUPS_ENABLED_SELECTOR: &str = "settings-backups-enabled";
 /// The modal's preferred width; the dialog shrinks it to fit the window.
 pub(crate) const DIALOG_WIDTH: Pixels = px(820.);
 const DIALOG_MAX_HEIGHT: Pixels = px(540.);
-/// The dialog surface's border, on each side.
-const DIALOG_BORDER: Pixels = px(1.);
 const PAGE_PADDING_X: Pixels = px(20.);
 const BODY_PADDING_Y: Pixels = px(8.);
 
@@ -383,8 +382,7 @@ impl SettingsModal {
             backup: BackupConfig::default(),
             retention,
             focus: cx.focus_handle(),
-            // GPUI reads the Tab order from a tracked handle, not from the element.
-            rail_focus: cx.focus_handle().tab_stop(true),
+            rail_focus: tab_stop_focus(cx),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }

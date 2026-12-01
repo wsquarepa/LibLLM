@@ -5,9 +5,8 @@ use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, v_flex};
 
 use super::rows::CONTROL_HEIGHT;
-use super::{
-    DIALOG_BORDER, NAV_SELECTOR, SEARCH_SELECTOR, Section, SettingsModal, section_selector,
-};
+use super::{NAV_SELECTOR, SEARCH_SELECTOR, Section, SettingsModal, section_selector};
+use crate::dialog_controls::inner_corner;
 use crate::keyboard::{
     CursorDirection, NextItem, PreviousItem, SETTINGS_RAIL_CONTEXT, cursor_index,
 };
@@ -105,7 +104,7 @@ impl SettingsModal {
                     .with_size(SEARCH_ICON_SIZE)
                     .text_color(cx.theme().muted_foreground),
             );
-        let corner = cx.theme().radius_lg - DIALOG_BORDER;
+        let corner = inner_corner(cx);
         v_flex()
             .debug_selector(|| NAV_SELECTOR.to_owned())
             .w(NAV_WIDTH)
@@ -116,7 +115,6 @@ impl SettingsModal {
             .bg(cx.theme().sidebar)
             .border_r(NAV_BORDER)
             .border_color(cx.theme().border)
-            // The column's own fill has to follow the dialog's rounded corners.
             .rounded_tl(corner)
             .rounded_bl(corner)
             .child(

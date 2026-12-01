@@ -9,12 +9,19 @@ use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use chrono::{DateTime, Local, TimeZone};
 
-use crate::prompt::{character_display_name, persona_name};
+use crate::prompt::{RoleNames, character_display_name, persona_name};
 
-/// The name of a message from a session's user who has no persona.
-const USER: &str = "User";
-/// The name of a reply that no character is known to have written.
-const ASSISTANT: &str = "Assistant";
+/// The name a message of `role` goes by when nobody is known to have written it: a message from
+/// a session's user who has no persona, a reply no character is known to have written, or a
+/// system or summary message, which nobody writes.
+pub fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::User => "User",
+        Role::Assistant => "Assistant",
+        Role::System => "System",
+        Role::Summary => "Summary",
+    }
+}
 
 /// Whose stored picture is a message's portrait, by slug.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +89,17 @@ impl MessageAuthors {
         })
     }
 
+    /// The names that fill `{{char}}` and `{{user}}`, as [`RoleNames::of`] reads them, from the
+    /// names read here: `None` for a session with no character.
+    pub fn role_names(&self) -> Option<RoleNames> {
+        let character = self.character.as_ref()?;
+        let user = self
+            .persona
+            .as_ref()
+            .map_or(role_name(Role::User), |persona| persona.name.as_str());
+        Some(RoleNames::new(&character.name, user))
+    }
+
     /// Who a message of `role` is from. `speaker` is the character a reply records as having
     /// written it, which a group chat's replies do; without one a reply is the solo
     /// character's.
@@ -92,7 +110,7 @@ impl MessageAuthors {
         };
         match role {
             Role::User => self.persona.as_ref().map_or_else(
-                || unknown(USER),
+                || unknown(role_name(role)),
                 |persona| Author {
                     name: &persona.name,
                     portrait: Some(PortraitOf::Persona(&persona.slug)),
@@ -104,15 +122,14 @@ impl MessageAuthors {
                     portrait: Some(PortraitOf::Character(slug)),
                 },
                 None => self.character.as_ref().map_or_else(
-                    || unknown(ASSISTANT),
+                    || unknown(role_name(role)),
                     |character| Author {
                         name: &character.name,
                         portrait: Some(PortraitOf::Character(&character.slug)),
                     },
                 ),
             },
-            Role::System => unknown("System"),
-            Role::Summary => unknown("Summary"),
+            Role::System | Role::Summary => unknown(role_name(role)),
         }
     }
 }

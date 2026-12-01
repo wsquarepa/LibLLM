@@ -1,5 +1,6 @@
 //! Stored message rows and the streaming reply in the chat pane.
 
+use adamantine_app::message_header::role_name;
 use adamantine_core::session::Role;
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
@@ -59,15 +60,6 @@ pub(super) fn lane_padding<E: Styled>(list: E) -> E {
         // GPUI leaves a scroll box's border, here the list's focus ring, out of how far it
         // scrolls. This much padding under the last row keeps its end in reach.
         .pb(theme::FOCUS_RING_WIDTH * 2.)
-}
-
-fn role_label(role: Role) -> &'static str {
-    match role {
-        Role::User => "User",
-        Role::Assistant => "Assistant",
-        Role::System => "System",
-        Role::Summary => "Summary",
-    }
 }
 
 /// `text` with each run of whitespace, line breaks included, as one space.
@@ -194,7 +186,7 @@ fn message_text(placement: TextPlacement, selector: String, markdown: impl IntoE
 
 impl ChatView {
     fn row_label(role: Role, header: &MessageHeader) -> String {
-        format!("{} message by {}", role_label(role), header.name)
+        format!("{} message by {}", role_name(role), header.name)
     }
 
     /// What every message row is, stored or still streaming: an article that takes the keyboard

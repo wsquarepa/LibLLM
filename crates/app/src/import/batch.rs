@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use adamantine_storage::db::Database;
 
-use super::{ALL_KINDS, ImportError, ImportKind, list_names};
+use super::{ALL_KINDS, ImportError, ImportKind, stored_keys};
 
 /// What the user chose for an item whose name is taken.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -78,26 +78,29 @@ impl Resolution {
     }
 }
 
-/// The comparison keys of the names stored for every import kind.
+/// The comparison keys of the items stored for every import kind.
 #[derive(Debug, Clone, Default)]
 pub struct StoredNames(HashMap<ImportKind, HashSet<String>>);
 
-/// The comparison keys taken so far in a batch of one kind, and what took each.
-type TakenKeys = HashMap<String, Taken>;
+/// The comparison keys the earlier entries of a batch take, per kind, and what each was taken
+/// from.
+type BatchKeys = HashMap<ImportKind, HashMap<String, Taken>>;
 
 impl StoredNames {
-    /// Reads the stored names of every kind, as their comparison keys.
+    /// Reads the comparison keys of every kind's stored items as their adapters store them, so
+    /// they are the keys "find by name" compares against.
     ///
     /// Errors when a kind's stored items cannot be listed.
     pub fn read(db: &Database) -> Result<Self, ImportError> {
         ALL_KINDS
             .into_iter()
-            .map(|kind| {
-                let names = list_names(db, kind)?;
-                Ok((kind, names.iter().map(|name| kind.name_key(name)).collect()))
-            })
+            .map(|kind| Ok((kind, stored_keys(db, kind)?)))
             .collect::<Result<_, ImportError>>()
             .map(Self)
+    }
+
+    fn contains(&self, kind: ImportKind, key: &str) -> bool {
+        self.0.get(&kind).is_some_and(|keys| keys.contains(key))
     }
 }
 
@@ -107,24 +110,19 @@ impl StoredNames {
 /// stored item has and no earlier entry replaces; otherwise the entry is renamed, as it is by
 /// default, so a choice that no longer applies never destroys anything.
 pub fn resolve(entries: &[BatchEntry<'_>], stored: &StoredNames) -> Vec<Resolution> {
-    let mut taken: HashMap<ImportKind, TakenKeys> = stored
-        .0
-        .iter()
-        .map(|(kind, keys)| {
-            let keys = keys
-                .iter()
-                .map(|key| (key.clone(), Taken::ByStoredItem))
-                .collect();
-            (*kind, keys)
-        })
-        .collect();
+    let mut batch = BatchKeys::new();
     entries
         .iter()
         .map(|entry| {
             let kind = entry.kind;
-            let keys = taken.entry(kind).or_default();
+            let keys = batch.entry(kind).or_default();
             let key = kind.name_key(entry.name);
-            let Some(&by) = keys.get(&key) else {
+            // An earlier entry that replaces the stored item takes its key from the batch.
+            let taken = keys
+                .get(&key)
+                .copied()
+                .or_else(|| stored.contains(kind, &key).then_some(Taken::ByStoredItem));
+            let Some(by) = taken else {
                 keys.insert(key, Taken::ByEarlierRow);
                 return Resolution::Store {
                     name: entry.name.to_owned(),
@@ -140,7 +138,9 @@ pub fn resolve(entries: &[BatchEntry<'_>], stored: &StoredNames) -> Vec<Resoluti
                     }
                 }
                 (CollisionChoice::Rename | CollisionChoice::Replace, _) => {
-                    let name = free_name(kind, entry.name, keys);
+                    let name = free_name(kind, entry.name, |key| {
+                        keys.contains_key(key) || stored.contains(kind, key)
+                    });
                     keys.insert(kind.name_key(&name), Taken::ByEarlierRow);
                     Resolution::Store {
                         name,
@@ -153,12 +153,12 @@ pub fn resolve(entries: &[BatchEntry<'_>], stored: &StoredNames) -> Vec<Resoluti
 }
 
 /// `name` with the first suffix " (2)", " (3)" and so on whose comparison key as a `kind` is not
-/// in `taken`.
-fn free_name(kind: ImportKind, name: &str, taken: &TakenKeys) -> String {
+/// `taken`.
+fn free_name(kind: ImportKind, name: &str, taken: impl Fn(&str) -> bool) -> String {
     let mut number = 2_u64;
     loop {
         let candidate = format!("{name} ({number})");
-        if !taken.contains_key(&kind.name_key(&candidate)) {
+        if !taken(&kind.name_key(&candidate)) {
             return candidate;
         }
         number += 1;

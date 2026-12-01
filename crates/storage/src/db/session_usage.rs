@@ -50,10 +50,18 @@ pub fn with_worldbook(conn: &Connection, slug: &str) -> Result<usize> {
     )
 }
 
+/// Whether a session has a character, which decides the built-in system prompt it is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharacterPresence {
+    WithCharacter,
+    WithoutCharacter,
+}
+
 /// The sessions without a system prompt of their own, which are given a built-in one when a
-/// prompt is built: those with a character when `with_character` holds, those without otherwise.
-/// A session stores its prompt's text, never a link to a stored prompt.
-pub fn without_own_prompt(conn: &Connection, with_character: bool) -> Result<usize> {
+/// prompt is built, among those with or without a character as `presence` says. A session stores
+/// its prompt's text, never a link to a stored prompt.
+pub fn without_own_prompt(conn: &Connection, presence: CharacterPresence) -> Result<usize> {
+    let with_character = presence == CharacterPresence::WithCharacter;
     count(
         conn,
         "SELECT COUNT(*) FROM sessions

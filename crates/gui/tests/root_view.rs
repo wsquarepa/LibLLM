@@ -1871,7 +1871,7 @@ async fn a_row_the_filter_hides_after_a_rename_leaves_the_keyboard_in_the_sideba
     visual.simulate_input("Gone");
 
     press_enter(&mut visual);
-    visual.run_until_parked();
+    settle_stored_work(&mut visual);
 
     assert_eq!(listed_names(&view, &visual), ["Gone"]);
     assert_eq!(shown_names(&view, &visual), Vec::<String>::new());
@@ -2082,7 +2082,7 @@ async fn shift_f10_and_the_menu_key_open_the_focused_rows_menu_at_the_row(cx: &m
     keys(&mut visual, "ctrl-a");
     visual.simulate_input("Renamed");
     press_enter(&mut visual);
-    visual.run_until_parked();
+    settle_stored_work(&mut visual);
     assert_eq!(listed_names(&view, &visual), ["Third", "Renamed", "First"]);
     assert_eq!(open_id(&view, &visual), open, "the menu opens no session");
 }
@@ -2308,6 +2308,37 @@ async fn confirming_a_delete_removes_the_session_and_opens_the_next(cx: &mut Tes
     assert_eq!(open_id(&view, &visual), None);
     assert_eq!(chat_shows(&view, &visual), None);
     assert_eq!(saved_config().window.last_session, None);
+}
+
+/// Opening one session and then another before the first has been read shows the second, even
+/// though the first reading, of a long session, finishes last: it is dropped.
+#[gpui::test]
+async fn a_session_opened_after_another_stays_open_when_the_first_reading_finishes_last(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 3000), ("Beta", 0), ("Gamma", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    assert_eq!(open_id(&view, &visual), Some(ids[2].clone()));
+
+    for id in [&ids[0], &ids[1]] {
+        let row = rendered(&mut visual, leak(row_selector(id))).expect("the row renders");
+        visual.simulate_click(row.center(), Modifiers::none());
+    }
+    settle_stored_work(&mut visual);
+    // A reading of Alpha that was not dropped would still be running on the runtime.
+    std::thread::sleep(Duration::from_secs(3));
+    visual.run_until_parked();
+
+    assert_eq!(open_id(&view, &visual), Some(ids[1].clone()));
+    assert_eq!(
+        chat_shows(&view, &visual).map(|(name, _)| name),
+        Some("Beta".to_owned())
+    );
+    assert_eq!(
+        saved_config().window.last_session.as_deref(),
+        Some(ids[1].as_str())
+    );
 }
 
 /// Closes the window and drops the view, which releases the data directory's writer lock.
@@ -6516,8 +6547,10 @@ fn wait_for_draft(view: &Entity<AppView>, visual: &mut VisualTestContext, expect
     });
 }
 
+/// Waits for the generation to end and for the sessions to be read again after it.
 fn wait_for_idle_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     wait_until(visual, |visual| !is_generating(view, visual));
+    settle_stored_work(visual);
 }
 
 #[gpui::test]
@@ -7782,8 +7815,9 @@ fn press(visual: &mut VisualTestContext, keystrokes: &str) {
     settle_stored_work(visual);
 }
 
-/// Waits for the sampling preset reads and writes, and for the wizard's new chat, that opening
-/// the app or an input started on the GUI's tokio runtime. Every other kind of work is left in flight.
+/// Waits for the sampling preset reads and writes, the wizard's new chat, and the session reads
+/// and writes, that opening the app or an input started on the GUI's tokio runtime. Every other
+/// kind of work is left in flight.
 fn settle_stored_work(visual: &mut VisualTestContext) {
     visual.run_until_parked();
     // A save asked for on the way out closes the window, so the windows are looked up each time.
@@ -7794,7 +7828,11 @@ fn settle_stored_work(visual: &mut VisualTestContext) {
                     let root = window.root::<Root>().flatten()?;
                     let view = root.read(cx).view().clone().downcast::<AppView>().ok()?;
                     let view = view.read(cx);
-                    Some(view.sampling_presets_busy() || view.new_chat_is_storing())
+                    Some(
+                        view.sampling_presets_busy()
+                            || view.new_chat_is_storing()
+                            || view.sessions_busy(),
+                    )
                 })
                 .is_ok_and(|busy| busy == Some(true))
         })
@@ -12223,7 +12261,7 @@ async fn keyboard_only_unlock_create_send_stop_retry_and_switch_branches(cx: &mu
         prefer_character_input: false,
     });
     visual.simulate_event(KeyUpEvent { keystroke: space });
-    visual.run_until_parked();
+    settle_stored_work(&mut visual);
     assert_eq!(
         shown_texts(&view, &visual),
         ["Tell a story", "The retried reply"]
@@ -13496,7 +13534,7 @@ async fn keyboard_rename_keeps_focus_and_delete_asks_before_removing_the_session
     });
     visual.simulate_input("Renamed session");
     press_enter(&mut visual);
-    visual.run_until_parked();
+    settle_stored_work(&mut visual);
     assert_eq!(listed_names(&view, &visual), ["Renamed session"]);
     assert!(!is_renaming(&view, &visual));
     visual.simulate_keystrokes("delete");
@@ -14661,6 +14699,28 @@ async fn choosing_a_sampling_preset_relinks_the_session_from_the_next_request(
 
     assert_eq!(linked_preset(&id), creative);
     send_message(&view, &mut visual, "second");
+    assert_eq!(completion_temperatures(&runtime, &server), [0.8, 1.3]);
+}
+
+/// A retry asked for right after a preset is chosen, with nothing in between waiting for the
+/// choice to be stored, is asked with that preset.
+#[gpui::test]
+async fn a_retry_asked_for_right_after_choosing_a_preset_is_asked_with_it(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, id, creative) = startup_with_preset();
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    send_message(&view, &mut visual, "first");
+    submit(&mut visual, "/preset");
+
+    let option = rendered(&mut visual, sampling_option(creative)).expect("the option renders");
+    visual.simulate_click(option.center(), Modifiers::none());
+    submit(&mut visual, "/retry");
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(linked_preset(&id), creative);
     assert_eq!(completion_temperatures(&runtime, &server), [0.8, 1.3]);
 }
 

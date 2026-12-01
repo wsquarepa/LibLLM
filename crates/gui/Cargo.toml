@@ -15,6 +15,7 @@ doc = false
 adamantine-app.workspace = true
 adamantine-config.workspace = true
 adamantine-core.workspace = true
+adamantine-diagnostics.workspace = true
 adamantine-protocol.workspace = true
 adamantine-storage.workspace = true
 anyhow.workspace = true
@@ -32,7 +33,6 @@ tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
-tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 [target.'cfg(unix)'.dependencies]
 tokio = { workspace = true, features = ["signal"] }

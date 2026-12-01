@@ -7,6 +7,7 @@ use adamantine_storage::db::Database;
 use gpui::{Context, Focusable as _, Window};
 
 use super::AppView;
+use super::sessions::Opening;
 use super::worker::run_blocking;
 
 impl AppView {
@@ -59,8 +60,6 @@ impl AppView {
         if messages.contains_focused(window, cx) {
             window.focus(&messages, cx);
         }
-        if let Some(sessions) = self.list_sessions(cx) {
-            self.open_session(Some(fork), sessions, cx);
-        }
+        self.show_sessions(Opening::Session(fork), cx);
     }
 }

@@ -125,7 +125,7 @@ admc --debug ./adamantine-debug.log --log-filter debug -m "hello"
 ADAMANTINE_LOG=info,adamantine_storage::db=debug admc --debug ./adamantine-debug.log -m "hello"
 ```
 
-`admc` ignores `ADAMANTINE_LOG` unless `--debug` is set. The desktop app always honours it and writes its log to stderr, so start it from a terminal to see the log:
+`admc` ignores `ADAMANTINE_LOG` unless `--debug` is set. The desktop app always honours it and writes its log to stderr, so start it from a terminal to see the log. Without it the desktop app logs only warnings and errors, and it refuses to start when `ADAMANTINE_LOG` is not valid Unicode or not a valid filter:
 
 ```sh
 ADAMANTINE_LOG=debug adamantine

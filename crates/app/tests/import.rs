@@ -12,9 +12,11 @@ use adamantine_app::import::{
     ItemResult, Resolution, StoredNames, Taken, commit, find_by_name, import_without_overwrite,
     insert, list_names, read_file, replace, resolve, session_count,
 };
+use adamantine_app::prompt::build_effective_system_prompt;
 use adamantine_app::sessions_store::{NewChat, create_chat, create_session_with, open_session};
 use adamantine_core::config::BackupConfig;
 use adamantine_core::group_chat::CharacterAttachment;
+use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::ContextPreset;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::{Session, generate_session_id};
@@ -1099,4 +1101,114 @@ fn a_replace_row_whose_stored_item_is_gone_fails_alone() {
     };
     assert!(reason.contains("\"Ada\""), "{reason}");
     assert_eq!(list_names(&db, ImportKind::CharacterCard).unwrap(), ["Bob"]);
+}
+
+/// The count `session_count` gives a built-in prompt is the number of sessions whose prompt
+/// `build_effective_system_prompt` builds from it, so the SQL rule cannot drift from the
+/// builder's.
+#[test]
+fn a_built_in_prompts_session_count_is_the_sessions_the_prompt_builder_gives_it() {
+    let (dir, mut db) = database();
+    db.ensure_builtin_prompts().unwrap();
+    store_card(&dir, &db, "bob.json", "Bob");
+    let mut built_in = Vec::new();
+    for (name, marker) in [
+        ("Roleplay", "the roleplay marker"),
+        ("Assistant", "the assistant marker"),
+    ] {
+        let stored = find_by_name(&db, ImportKind::SystemPrompt, name)
+            .unwrap()
+            .unwrap();
+        let file = write(&dir, &format!("{name}.txt"), marker.as_bytes());
+        replace(
+            &mut db,
+            &stored,
+            &only_item(&file, Some(ImportKind::SystemPrompt)),
+        )
+        .unwrap();
+        built_in.push((stored, marker));
+    }
+    let sessions = [
+        Session::default(),
+        Session {
+            system_prompt: Some(String::new()),
+            ..Session::default()
+        },
+        Session {
+            system_prompt: Some("its own".to_owned()),
+            ..Session::default()
+        },
+        Session {
+            character: Some("bob".to_owned()),
+            characters: vec![CharacterAttachment::new("bob")],
+            ..Session::default()
+        },
+        Session {
+            character: Some("bob".to_owned()),
+            characters: vec![CharacterAttachment::new("bob")],
+            system_prompt: Some("its own".to_owned()),
+            ..Session::default()
+        },
+        Session {
+            character: Some("bob".to_owned()),
+            characters: vec![
+                CharacterAttachment::new("bob"),
+                CharacterAttachment::new("ada"),
+            ],
+            ..Session::default()
+        },
+    ];
+    for session in &sessions {
+        db.insert_session(&generate_session_id(), session).unwrap();
+    }
+
+    let prompts: Vec<Option<String>> = db
+        .list_sessions()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            let session = open_session(&db, &entry.id).unwrap();
+            build_effective_system_prompt(&session, Some(&db)).unwrap()
+        })
+        .collect();
+    assert_eq!(prompts.len(), sessions.len());
+    for (stored, marker) in built_in {
+        let given = prompts
+            .iter()
+            .filter(|prompt| prompt.as_deref() == Some(marker))
+            .count();
+        assert!(given > 0, "{marker} is given to some session");
+        assert_eq!(session_count(&db, &stored).unwrap(), given, "{marker}");
+    }
+}
+
+#[test]
+fn a_name_is_taken_exactly_when_find_by_name_finds_it_even_where_a_key_is_not_its_names_slug() {
+    let (_dir, db) = database();
+    let renamed_since = PersonaFile {
+        name: "Dana".to_owned(),
+        persona: String::new(),
+    };
+    db.insert_persona("muse", &renamed_since).unwrap();
+    let names = StoredNames::read(&db).unwrap();
+
+    let resolutions = resolve(
+        &[
+            entry(ImportKind::Persona, "Dana", CollisionChoice::Rename),
+            entry(ImportKind::Persona, "Muse", CollisionChoice::Rename),
+        ],
+        &names,
+    );
+
+    assert!(
+        find_by_name(&db, ImportKind::Persona, "Dana")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        find_by_name(&db, ImportKind::Persona, "Muse")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(resolutions, [stored("Dana"), renamed("Muse (2)")]);
 }

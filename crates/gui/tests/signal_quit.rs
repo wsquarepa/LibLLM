@@ -186,3 +186,45 @@ fn a_second_signal_quits_while_the_close_backup_is_blocked() {
     wait_for_exit(&mut app.0, "INT", &log).unwrap();
     let _lock = WriterLock::acquire(&data).unwrap();
 }
+
+#[test]
+fn a_log_filter_that_is_not_unicode_refuses_to_start_and_names_the_variable() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    fs::create_dir(&data).unwrap();
+    drop(data_dir::set_up_plaintext(&data).unwrap());
+    let log = dir.path().join("stderr.log");
+    let mut app = AppProcess(
+        Command::new(env!("CARGO_BIN_EXE_adamantine"))
+            .arg("--data")
+            .arg(&data)
+            .env("ZED_HEADLESS", "1")
+            .env("ADAMANTINE_LOG", std::ffi::OsStr::from_bytes(b"de\xffbug"))
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+
+    let deadline = Instant::now() + TIMEOUT;
+    let status = loop {
+        if let Some(status) = app.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the app started\n{}",
+            fs::read_to_string(&log).unwrap()
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+
+    let stderr = fs::read_to_string(&log).unwrap();
+    assert!(!status.success(), "{stderr}");
+    assert!(
+        stderr.contains("ADAMANTINE_LOG is not valid Unicode"),
+        "{stderr}"
+    );
+}

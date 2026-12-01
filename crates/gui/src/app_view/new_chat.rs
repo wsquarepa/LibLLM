@@ -13,6 +13,7 @@ use gpui::{Context, Entity, Image, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
 use super::AppView;
+use super::sessions::Opening;
 use super::worker::{read_database, run_blocking};
 use crate::dialog_controls::modal_frame;
 use crate::new_chat::{ChosenChat, DIALOG_WIDTH, NewChatOffer, NewChatWizard, WizardEvent};
@@ -174,19 +175,17 @@ impl AppView {
         if self.creating_chat {
             return;
         }
-        let saved = match adamantine_config::load() {
-            Ok(saved) => saved,
-            Err(error) => return fail_new_chat(wizard, &error.into(), cx),
-        };
         let Some((path, key)) = self.database_location() else {
             let closed = anyhow::Error::msg("The data directory is not open.");
             return fail_new_chat(wizard, &closed, cx);
         };
         self.creating_chat = true;
         let chosen = chosen.clone();
-        let storing = run_blocking(cx, move || -> Result<_, SessionStoreError> {
+        let config_path = adamantine_config::config_path();
+        let storing = run_blocking(cx, move || -> anyhow::Result<_> {
+            let saved = adamantine_config::load_at(&config_path)?;
             let mut db = Database::open_current(&path, key.as_ref())?;
-            store_chat(&mut db, &saved, &chosen)
+            Ok(store_chat(&mut db, &saved, &chosen)?)
         });
         let wizard = wizard.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -216,9 +215,7 @@ impl AppView {
             self.forget_new_chat();
             window.close_dialog(cx);
         }
-        if let Some(sessions) = self.list_sessions(cx) {
-            self.open_session(Some(id), sessions, cx);
-        }
+        self.show_sessions(Opening::Session(id), cx);
     }
 }
 

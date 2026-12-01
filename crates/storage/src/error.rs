@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use adamantine_core::session::NodeId;
 use uuid::Uuid;
 
 /// All errors produced by the storage layer.
@@ -25,7 +26,7 @@ pub enum DbError {
 
     /// The session has no message with this ID.
     #[error("message {node_id} does not exist in session {session_id}")]
-    MessageNotFound { session_id: String, node_id: usize },
+    MessageNotFound { session_id: String, node_id: NodeId },
 
     /// The sampling preset ID does not exist.
     #[error("sampling preset not found: {id}")]

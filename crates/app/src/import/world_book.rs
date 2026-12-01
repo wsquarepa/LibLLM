@@ -1,5 +1,6 @@
 //! The World book adapter: normalized and SillyTavern lorebook JSON.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use adamantine_core::worldinfo::{WorldBook, parse_worldbook_json};
@@ -51,6 +52,14 @@ pub(super) fn name_key(name: &str) -> String {
 
 pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
     Ok(slug_key::find(KIND, db.list_worldbooks()?, name))
+}
+
+pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
+    Ok(db
+        .list_worldbooks()?
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect())
 }
 
 pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {

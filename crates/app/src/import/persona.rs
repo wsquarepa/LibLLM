@@ -1,5 +1,6 @@
 //! The Persona adapter: a text file whose stem names the persona.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use adamantine_core::persona::PersonaFile;
@@ -31,6 +32,14 @@ pub(super) fn name_key(name: &str) -> String {
 
 pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
     Ok(slug_key::find(KIND, db.list_personas()?, name))
+}
+
+pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
+    Ok(db
+        .list_personas()?
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect())
 }
 
 pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {

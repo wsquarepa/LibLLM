@@ -1,6 +1,9 @@
 //! The sessions the sidebar lists and the one the chat pane shows: opening, creating, renaming,
 //! deleting and switching branches.
 
+use std::path::Path;
+use std::sync::Arc;
+
 use adamantine_app::branches;
 use adamantine_app::characters;
 use adamantine_app::chat::Direction;
@@ -8,14 +11,16 @@ use adamantine_app::display::{DisplaySettings, shown_branch};
 use adamantine_app::message_header::MessageAuthors;
 use adamantine_app::prompt::RoleNames;
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
+use adamantine_config::ConfigError;
 use adamantine_core::config::Config;
 use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::Context;
+use gpui::{AppContext as _, Context, Focusable as _, Task, Window};
 
 use super::AppView;
-use crate::chat_view::{ChatMessage, ShownSession, visible_messages};
+use super::worker::{read_database, run_blocking};
+use crate::chat_view::{ChatMessage, PendingWrite, ShownSession, visible_messages};
 use crate::composer_chips::Chosen;
 use crate::new_chat::missing_default_persona;
 
@@ -28,23 +33,10 @@ fn load_open_session(
     display: &DisplaySettings,
 ) -> Result<OpenSession, SessionStoreError> {
     let session = sessions_store::open_session(db, &id)?;
-    let (names, names_error) = match RoleNames::of(&session, Some(db)) {
-        Ok(names) => (names, None),
-        Err(error) => {
-            tracing::error!(session_id = %id, error = %error_chain(&error), "app_view.session_names");
-            (
-                None,
-                Some(format!(
-                    "The names in this session could not be read: {}",
-                    error_chain(&error)
-                )),
-            )
-        }
-    };
-    let (authors, authors_error) = match MessageAuthors::of(&session, Some(db)) {
+    let (authors, role_problem) = match MessageAuthors::of(&session, Some(db)) {
         Ok(authors) => (authors, None),
         Err(error) => {
-            tracing::error!(session_id = %id, error = %error_chain(&error), "app_view.message_authors");
+            tracing::error!(session_id = %id, error = %error_chain(&error), "app_view.session_names");
             (
                 MessageAuthors::default(),
                 Some(format!(
@@ -54,6 +46,7 @@ fn load_open_session(
             )
         }
     };
+    let names = authors.role_names();
     let shown = shown_branch(&session, names.as_ref(), display);
     Ok(OpenSession {
         id,
@@ -66,7 +59,7 @@ fn load_open_session(
         messages: visible_messages(&session, shown),
         names,
         authors,
-        role_problem: names_error.or(authors_error),
+        role_problem,
     })
 }
 
@@ -79,6 +72,86 @@ pub(super) struct OpenSession {
     names: Option<RoleNames>,
     authors: MessageAuthors,
     role_problem: Option<String>,
+}
+
+/// Which session the panes show once the sessions have been read again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Opening {
+    /// This one, or none when it is no longer listed.
+    Session(String),
+    /// None.
+    Nothing,
+    /// The remembered one if it is still listed, otherwise the most recent, otherwise none.
+    Remembered(Option<String>),
+    /// The most recent, or none.
+    MostRecent,
+}
+
+impl Opening {
+    /// The id of the listed session to open, if any. `sessions` is most recent first.
+    fn choose(&self, sessions: &[SessionSummary]) -> Option<String> {
+        let listed = |id: &String| sessions.iter().any(|summary| summary.id == *id);
+        let most_recent = || sessions.first().map(|summary| summary.id.clone());
+        match self {
+            Self::Session(id) => Some(id.clone()).filter(listed),
+            Self::Nothing => None,
+            Self::Remembered(remembered) => remembered.clone().filter(listed).or_else(most_recent),
+            Self::MostRecent => most_recent(),
+        }
+    }
+}
+
+/// The sessions as one read found them: the listing, and the session to open with the outcome of
+/// loading it. `open` is `None` when the reading opens no session.
+struct SessionsRead {
+    sessions: Vec<SessionSummary>,
+    open: Option<Result<OpenSession, SessionStoreError>>,
+}
+
+fn read_sessions(
+    db: &Database,
+    opening: &Opening,
+    display: &DisplaySettings,
+) -> Result<SessionsRead, SessionStoreError> {
+    let sessions = sessions_store::list_sessions(db, display)?;
+    let open = opening
+        .choose(&sessions)
+        .map(|id| load_open_session(db, id, display));
+    Ok(SessionsRead { sessions, open })
+}
+
+/// The reading of the sessions under way: what it opens, and the task that shows it. Replacing
+/// it drops what it would still have shown, so an older listing never replaces a newer one.
+pub(super) struct SessionsReading {
+    opening: Opening,
+    _task: Task<()>,
+}
+
+/// Why a new session was not created.
+#[derive(Debug, thiserror::Error)]
+enum CreateError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error("{}", missing_default_persona(.slug))]
+    DefaultPersonaMissing { slug: String },
+    #[error(transparent)]
+    Store(#[from] SessionStoreError),
+}
+
+/// Creates an empty session with the `default_persona` of the config saved at `config_path`. A
+/// default persona that names no stored persona is [`CreateError::DefaultPersonaMissing`].
+fn create_session_from_config(
+    db: &mut Database,
+    config_path: &Path,
+) -> Result<String, CreateError> {
+    let saved = adamantine_config::load_at(config_path)?;
+    let persona = saved.default_persona.as_deref();
+    sessions_store::create_session_with(db, persona).map_err(|error| match error {
+        SessionStoreError::PersonaNotFound { slug } if persona == Some(slug.as_str()) => {
+            CreateError::DefaultPersonaMissing { slug }
+        }
+        other => CreateError::Store(other),
+    })
 }
 
 impl AppView {
@@ -107,57 +180,126 @@ impl AppView {
         }
     }
 
-    /// Reloads the open session after the chat stored something, so the panes show what is on
+    /// Whether the sessions are being read, or a change to them is being stored.
+    #[doc(hidden)]
+    pub fn sessions_busy(&self) -> bool {
+        self.sessions_reading.is_some() || self.session_writes > 0
+    }
+
+    /// What the panes open once the sessions are read again without asking for another session:
+    /// what the reading under way opens, otherwise the session open now.
+    fn current_opening(&self) -> Opening {
+        match (&self.sessions_reading, self.open_session_id()) {
+            (Some(reading), _) => reading.opening.clone(),
+            (None, Some(id)) => Opening::Session(id.to_owned()),
+            (None, None) => Opening::Nothing,
+        }
+    }
+
+    /// Reloads the open session after something was stored, so the panes show what is on
     /// record.
     pub(super) fn refresh_open_session(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.open_session_id().map(str::to_owned) else {
-            return;
-        };
-        if let Some(sessions) = self.list_sessions(cx) {
-            self.open_session(Some(id), sessions, cx);
+        let opening = self.current_opening();
+        if opening != Opening::Nothing {
+            self.show_sessions(opening, cx);
         }
+    }
+
+    /// Lists the sessions again, keeping the open one if it is still there.
+    pub(super) fn relist_sessions(&mut self, cx: &mut Context<Self>) {
+        self.show_sessions(self.current_opening(), cx);
     }
 
     /// Opens the session remembered in the settings if it still exists, otherwise the most
     /// recent one, otherwise none.
     pub(super) fn reopen_remembered_session(&mut self, cx: &mut Context<Self>) {
-        let Some(sessions) = self.list_sessions(cx) else {
+        let remembered = self.settings.last_session().map(str::to_owned);
+        self.show_sessions(Opening::Remembered(remembered), cx);
+    }
+
+    /// Reads the sessions off the foreground, then lists them and opens what `opening` asks
+    /// for. A reading that a later one overtakes is dropped.
+    pub(super) fn show_sessions(&mut self, opening: Opening, cx: &mut Context<Self>) {
+        let Some(location) = self.database_location() else {
             return;
         };
-        let remembered = self
-            .settings
-            .last_session()
-            .filter(|id| sessions.iter().any(|summary| summary.id == *id))
-            .map(str::to_owned);
-        let target = remembered.or_else(|| sessions.first().map(|summary| summary.id.clone()));
-        if target.is_some() {
-            self.open_session(target, sessions, cx);
-        } else {
-            self.publish_sessions(sessions, cx);
-        }
+        let display = Arc::clone(&self.display);
+        let read_opening = opening.clone();
+        let reading = read_database(cx, location, move |db| {
+            read_sessions(db, &read_opening, &display)
+        });
+        let window = self.window;
+        let task = cx.spawn(async move |this, cx| {
+            let read = reading.await;
+            cx.update_window(window, |_, window, cx| {
+                this.update(cx, |view, cx| {
+                    view.sessions_reading = None;
+                    view.sessions_read(read, window, cx);
+                })
+                .ok();
+            })
+            .ok();
+        });
+        self.sessions_reading = Some(SessionsReading {
+            opening,
+            _task: task,
+        });
     }
 
-    pub(super) fn list_sessions(&mut self, cx: &mut Context<Self>) -> Option<Vec<SessionSummary>> {
-        let db = self.database()?;
-        match sessions_store::list_sessions(db, &self.display) {
-            Ok(sessions) => Some(sessions),
-            Err(error) => {
-                self.report_session_error("list", &error, cx);
-                None
-            }
-        }
-    }
-
-    fn report_session_error(
+    /// Makes the session the reading loaded the open one (or none), remembers it, and refreshes
+    /// both panes. A listing that could not be read leaves the panes as they are and says why.
+    /// The focus a deleted row had, which the delete dialog gave back to it, moves to the
+    /// sidebar once the row is gone.
+    fn sessions_read(
         &mut self,
-        operation: &'static str,
-        error: &SessionStoreError,
+        read: anyhow::Result<SessionsRead>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        tracing::error!(operation, error = %error_chain(&error), "app_view.sessions");
-        let message = error_chain(error);
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.fail(message, cx));
+        let SessionsRead { sessions, open } = match read {
+            Ok(read) => read,
+            Err(error) => {
+                self.report_read_failure("list", &error, cx);
+                self.chat
+                    .update(cx, |chat, cx| chat.reload_failed(window, cx));
+                return;
+            }
+        };
+        let sidebar_focus = self.sidebar.read(cx).focus_handle(cx);
+        let deleted_row_had_focus = self
+            .deleted_row
+            .take_if(|deleted| !sessions.iter().any(|summary| summary.id == *deleted))
+            .is_some()
+            && sidebar_focus.contains_focused(window, cx);
+        self.open = match open {
+            Some(Ok(open)) => {
+                self.settings.set_last_session(Some(&open.id));
+                Some(open)
+            }
+            Some(Err(error)) => {
+                self.report_read_failure("open", &error.into(), cx);
+                None
+            }
+            None => {
+                self.settings.set_last_session(None);
+                None
+            }
+        };
+        self.settings.flush();
+        self.publish_sessions(sessions, window, cx);
+        if deleted_row_had_focus {
+            window.focus(&sidebar_focus, cx);
+        }
+    }
+
+    fn report_read_failure(
+        &mut self,
+        operation: &'static str,
+        error: &anyhow::Error,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::error!(operation, error = %error_chain(error.as_ref()), "app_view.sessions");
+        self.fail_in_sidebar(format!("{error:#}"), cx);
     }
 
     /// The saved config a new chat starts from. One that cannot be read refuses the chat and
@@ -175,99 +317,110 @@ impl AppView {
         }
     }
 
-    /// Opens a new, empty session with the `default_persona` of the saved config. A default
-    /// persona that names no stored persona refuses the chat and says why.
-    pub(super) fn create_session(&mut self, cx: &mut Context<Self>) {
-        let Some(saved) = self.new_chat_config(cx) else {
+    /// Stores `write` off the foreground on a connection of its own, once every session write
+    /// asked for before it is over, so the writes land in the order they were asked for. Every
+    /// request the chat starts from now on waits for it too, so it reads what the user changed.
+    /// Then hands `done` what `write` returned, or `failed` the message of why it failed, which is
+    /// logged as `operation`.
+    pub(super) fn write_sessions<T: Send + 'static, E: Into<anyhow::Error> + 'static>(
+        &mut self,
+        operation: &'static str,
+        write: impl FnOnce(&mut Database) -> Result<T, E> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        failed: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((path, key)) = self.database_location() else {
             return;
         };
-        let Some(db) = self.session.open.as_mut().map(|open| &mut open.database) else {
-            return;
-        };
-        let persona = saved.default_persona.as_deref();
-        match sessions_store::create_session_with(db, persona) {
-            Ok(id) => {
-                if let Some(sessions) = self.list_sessions(cx) {
-                    self.open_session(Some(id), sessions, cx);
+        let (write_done, written) = PendingWrite::new();
+        let previous = self.last_session_write.replace(written.clone());
+        self.chat
+            .update(cx, |chat, _| chat.wait_for_session_write(written));
+        self.session_writes += 1;
+        let writing = run_blocking(cx, move || -> anyhow::Result<T> {
+            let _write_done = write_done;
+            if let Some(previous) = previous {
+                previous.wait();
+            }
+            let mut db = Database::open_current(&path, key.as_ref())?;
+            write(&mut db).map_err(Into::into)
+        });
+        cx.spawn(async move |this, cx| {
+            let written = writing.await;
+            this.update(cx, |view, cx| {
+                view.session_writes -= 1;
+                match written {
+                    Ok(written) => done(view, written, cx),
+                    Err(error) => {
+                        tracing::error!(operation, error = %error_chain(error.as_ref()), "app_view.sessions");
+                        failed(view, format!("{error:#}"), cx);
+                    }
                 }
-            }
-            Err(SessionStoreError::PersonaNotFound { slug }) if persona == Some(slug.as_str()) => {
-                tracing::error!(persona = %slug, "app_view.default_persona_missing");
-                let message = missing_default_persona(&slug);
-                self.sidebar
-                    .update(cx, |sidebar, cx| sidebar.fail(message, cx));
-            }
-            Err(error) => self.report_session_error("create", &error, cx),
-        }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn fail_in_sidebar(&mut self, message: String, cx: &mut Context<Self>) {
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.fail(message, cx));
+    }
+
+    /// Opens a new, empty session with the `default_persona` of the saved config, both read and
+    /// stored off the foreground. A default persona that names no stored persona refuses the
+    /// chat and says why.
+    pub(super) fn create_session(&mut self, cx: &mut Context<Self>) {
+        let config_path = adamantine_config::config_path();
+        self.write_sessions(
+            "create",
+            move |db| create_session_from_config(db, &config_path),
+            |view, id, cx| view.show_sessions(Opening::Session(id), cx),
+            Self::fail_in_sidebar,
+            cx,
+        );
     }
 
     pub(super) fn rename_session(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
-        let Some(db) = self.database() else {
-            return;
-        };
-        match sessions_store::rename_session(db, id, name) {
-            Ok(()) => {
-                self.sidebar
+        let (id, name) = (id.to_owned(), name.to_owned());
+        self.write_sessions(
+            "rename",
+            move |db| sessions_store::rename_session(db, &id, &name),
+            |view, (), cx| {
+                view.sidebar
                     .update(cx, |sidebar, cx| sidebar.finish_rename(cx));
-                if let Some(sessions) = self.list_sessions(cx) {
-                    self.publish_sessions(sessions, cx);
-                }
-            }
-            Err(error) => self.report_session_error("rename", &error, cx),
-        }
+                view.relist_sessions(cx);
+            },
+            Self::fail_in_sidebar,
+            cx,
+        );
     }
 
     /// Deleting the open session opens the most recent one that remains.
     pub(super) fn delete_session(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(db) = self.database() else {
-            return;
-        };
-        if let Err(error) = sessions_store::delete_session(db, id) {
-            self.report_session_error("delete", &error, cx);
-            return;
-        }
-        let Some(sessions) = self.list_sessions(cx) else {
-            return;
-        };
-        if self.open_session_id() == Some(id) {
-            let next = sessions.first().map(|summary| summary.id.clone());
-            self.open_session(next, sessions, cx);
-        } else {
-            self.publish_sessions(sessions, cx);
-        }
-    }
-
-    /// Makes `id` the open session (or none), remembers it, and refreshes both panes.
-    pub(super) fn open_session(
-        &mut self,
-        id: Option<String>,
-        sessions: Vec<SessionSummary>,
-        cx: &mut Context<Self>,
-    ) {
-        self.open = match (id, self.database()) {
-            (Some(id), Some(db)) => match load_open_session(db, id, &self.display) {
-                Ok(open) => {
-                    self.settings.set_last_session(Some(&open.id));
-                    Some(open)
-                }
-                Err(error) => {
-                    self.report_session_error("open", &error, cx);
-                    None
-                }
+        let id = id.to_owned();
+        self.deleted_row = Some(id.clone());
+        let deleted = id.clone();
+        self.write_sessions(
+            "delete",
+            move |db| sessions_store::delete_session(db, &deleted),
+            move |view, (), cx| {
+                let opening = match view.current_opening() {
+                    Opening::Session(open) if open == id => Opening::MostRecent,
+                    opening => opening,
+                };
+                view.show_sessions(opening, cx);
             },
-            (None, _) => {
-                self.settings.set_last_session(None);
-                None
-            }
-            (Some(_), None) => None,
-        };
-        self.settings.flush();
-        self.publish_sessions(sessions, cx);
+            Self::fail_in_sidebar,
+            cx,
+        );
     }
 
-    pub(super) fn publish_sessions(
+    fn publish_sessions(
         &mut self,
         sessions: Vec<SessionSummary>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let shown = self.open.as_ref().and_then(|open| {
@@ -285,7 +438,8 @@ impl AppView {
                 })
         });
         self.show_in_sidebar(sessions, cx);
-        self.chat.update(cx, |chat, cx| chat.show(shown, cx));
+        self.chat
+            .update(cx, |chat, cx| chat.show(shown, window, cx));
         self.publish_roles(cx);
         self.publish_sampling_chip(cx);
     }

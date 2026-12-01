@@ -15,9 +15,8 @@ use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::optional;
 
+use crate::message_header::role_name;
 use crate::sessions::{load_active_card_author_note, load_active_persona};
-
-const UNNAMED_USER: &str = "User";
 
 /// Assembles the final system prompt from session, builtin defaults, and persona.
 ///
@@ -95,7 +94,7 @@ pub fn build_effective_system_prompt(
                     Some(p.name.as_str())
                 }
             })
-            .unwrap_or("User");
+            .unwrap_or(role_name(Role::User));
         result = apply_template_vars(&result, &char_name, user_name);
     }
 
@@ -156,7 +155,7 @@ pub(crate) fn persona_name(session: &Session, db: Option<&Database>) -> Result<S
     Ok(load_active_persona(session, db)?
         .map(|persona| persona.name)
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| UNNAMED_USER.to_owned()))
+        .unwrap_or_else(|| role_name(Role::User).to_owned()))
 }
 
 /// The session's visible branch with `{{char}}` and `{{user}}` filled in from its current
@@ -669,6 +668,48 @@ mod tests {
             .expect("a character session has names");
 
         assert_eq!(names.fill("{{char}} and {{user}}"), "ghost and User");
+    }
+
+    #[test]
+    fn the_message_authors_name_the_roles_as_role_names_does() {
+        let (_dir, db) = database();
+        db.insert_character(
+            "ada",
+            &CharacterCard {
+                name: "Ada Lovelace".to_owned(),
+                ..CharacterCard::default()
+            },
+        )
+        .expect("card is stored");
+        let named = adamantine_core::persona::PersonaFile {
+            name: "Charles".to_owned(),
+            persona: String::new(),
+        };
+        db.insert_persona("charles", &named)
+            .expect("persona is stored");
+        let unnamed = adamantine_core::persona::PersonaFile {
+            name: String::new(),
+            persona: String::new(),
+        };
+        db.insert_persona("blank", &unnamed)
+            .expect("persona is stored");
+
+        for session in [
+            Session::default(),
+            character_session("ada", None),
+            character_session("ada", Some("charles")),
+            character_session("ada", Some("blank")),
+            character_session("ghost", Some("nobody")),
+        ] {
+            let authors = crate::message_header::MessageAuthors::of(&session, Some(&db))
+                .expect("the authors are read");
+
+            assert_eq!(
+                authors.role_names(),
+                RoleNames::of(&session, Some(&db)).expect("the names are read"),
+                "{session:?}"
+            );
+        }
     }
 
     #[test]

@@ -345,10 +345,7 @@ impl AppView {
                         library.show_changed_picture(target, picture, cx);
                     });
                 }
-                if let Some(sessions) = self.list_sessions(cx) {
-                    self.show_in_sidebar(sessions, cx);
-                }
-                self.publish_roles(cx);
+                self.relist_sessions(cx);
             }
             Ok(None) => {
                 if let Some(library) = library {

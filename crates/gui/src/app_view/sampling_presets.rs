@@ -68,27 +68,21 @@ impl AppView {
         }));
     }
 
-    /// Links the session to the preset, which the next request resolves.
+    /// Links the session to the preset off the foreground, which the next request resolves.
     pub(super) fn set_session_sampling(
         &mut self,
         session_id: &str,
         preset_id: Uuid,
         cx: &mut Context<Self>,
     ) {
-        let Some(db) = self.database() else {
-            return;
-        };
-        // Stored on the foreground, so that no request can start before the link it resolves is
-        // on record.
-        match sampling_presets::set_for_session(db, session_id, preset_id) {
-            Ok(()) => self.refresh_open_session(cx),
-            Err(error) => {
-                tracing::error!(error = %error_chain(&error), "app_view.session_sampling");
-                let message = error_chain(&error);
-                self.composer_chips(cx)
-                    .update(cx, |chips, cx| chips.fail(message, cx));
-            }
-        }
+        let session_id = session_id.to_owned();
+        self.write_sessions(
+            "set_sampling_preset",
+            move |db| sampling_presets::set_for_session(db, &session_id, preset_id),
+            |view, (), cx| view.refresh_open_session(cx),
+            Self::report_role_failure,
+            cx,
+        );
     }
 
     /// Runs `work` off the foreground on a connection of its own, then gives `done` what came of

@@ -35,6 +35,7 @@ pub use self::command_drawer::{
     COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, drawer_category_selector,
     drawer_row_selector,
 };
+pub(crate) use self::pending_write::PendingWrite;
 pub(crate) use self::prompt_reads::PromptReads;
 use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
@@ -50,6 +51,7 @@ mod composer;
 mod dock;
 mod message_actions;
 mod message_row;
+mod pending_write;
 mod prompt_reads;
 
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
@@ -563,8 +565,13 @@ pub struct ChatView {
     unavailable: Option<SharedString>,
     /// What answers again the message a failure left unanswered.
     retry: Option<Request>,
-    /// A retry or edit asked for while a generation runs, started once that generation has ended.
+    /// A retry or edit asked for while a generation runs, started once that generation has ended
+    /// and the owner has shown what it stored.
     queued: Option<Request>,
+    /// Whether a generation has ended and the owner has not yet shown the session as stored
+    /// since. Until it does, the reply stays on screen as it streamed, so the row that has the
+    /// focus keeps it, and nothing new is started from what is on screen.
+    awaiting_reload: bool,
     /// What a slash command wants to tell the user, shown under the messages until they type,
     /// send or switch session.
     note: Option<SharedString>,
@@ -590,7 +597,7 @@ pub struct ChatView {
     scroll: ScrollHandle,
     follow: AutoFollow,
     /// Whether the connection's tokenizer has failed to count since it was reported.
-    tokenizer: TokenizerState,
+    tokenizer_state: TokenizerState,
     /// How many messages the shown session's last count left out, where the next one starts
     /// looking.
     last_drop: usize,
@@ -599,6 +606,9 @@ pub struct ChatView {
     context_limit: Option<usize>,
     /// The count under way. Replacing it drops what it would still have shown.
     count_task: Option<Task<()>>,
+    /// The latest change to the sessions, such as the open one's sampling preset or persona,
+    /// which a request waits for so that it reads what the user picked.
+    session_write: Option<PendingWrite>,
     /// The database reads of counts, which go on after their task is dropped.
     prompt_reads: PromptReads,
     /// Whether files dragged from the platform are over the composer, where a drop attaches
@@ -671,6 +681,7 @@ impl ChatView {
             unavailable: None,
             retry: None,
             queued: None,
+            awaiting_reload: false,
             note: None,
             dismissed_role_problem: None,
             suggestions: None,
@@ -687,15 +698,22 @@ impl ChatView {
             message_focus: Vec::new(),
             scroll: ScrollHandle::new(),
             follow: AutoFollow::new(),
-            tokenizer: TokenizerState::default(),
+            tokenizer_state: TokenizerState::default(),
             last_drop: 0,
             prompt_tokens: None,
             context_limit: None,
             count_task: None,
+            session_write: None,
             prompt_reads: PromptReads::new(),
             file_drag_over_composer: false,
             _subscriptions: vec![subscription, rows_changed],
         }
+    }
+
+    /// Makes every request from now on wait for `write`, a change to the sessions, before it
+    /// reads the session.
+    pub(crate) fn wait_for_session_write(&mut self, write: PendingWrite) {
+        self.session_write = Some(write);
     }
 
     /// The chips of the composer footer.
@@ -942,13 +960,21 @@ impl ChatView {
     /// Lets the next count ask the tokenizer again, for when the connection's counter is
     /// replaced.
     pub(crate) fn forget_tokenizer_failure(&mut self) {
-        self.tokenizer = TokenizerState::default();
+        self.tokenizer_state = TokenizerState::default();
     }
 
     /// Shows the open session, or none. Showing a different session than before ends a
     /// generation in progress, which keeps what it had received. Showing the same session while
     /// a request is pending keeps the messages that request shows, which are not all stored yet.
-    pub fn show(&mut self, shown: Option<ShownSession>, cx: &mut Context<Self>) {
+    /// A request queued behind a generation that has ended starts once this shows what it
+    /// stored.
+    pub fn show(
+        &mut self,
+        shown: Option<ShownSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reloaded = self.end_awaited_reload();
         let same_session = self.shown.as_ref().map(|s| &s.id) == shown.as_ref().map(|s| &s.id);
         let shown = match (shown, self.shown.take()) {
             (Some(mut incoming), Some(current)) if same_session && self.generation.is_some() => {
@@ -991,6 +1017,30 @@ impl ChatView {
             self.held_edit = None;
         }
         self.recount_prompt(cx);
+        cx.notify();
+        if reloaded && let Some(request) = self.queued.take() {
+            self.start(request, window, cx);
+        }
+    }
+
+    /// Ends the wait for the owner to show what a generation stored, dropping the reply shown as
+    /// it streamed unless it could not be stored. Returns whether there was such a wait.
+    fn end_awaited_reload(&mut self) -> bool {
+        let awaited = std::mem::take(&mut self.awaiting_reload);
+        if awaited && !self.draft_unsaved {
+            self.forget_draft();
+        }
+        awaited
+    }
+
+    /// Stops waiting for the owner to show what a generation stored, because the owner could not
+    /// read it, and starts a request queued behind the generation.
+    pub fn reload_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.end_awaited_reload()
+            && let Some(request) = self.queued.take()
+        {
+            self.start(request, window, cx);
+        }
         cx.notify();
     }
 
@@ -1052,7 +1102,11 @@ impl ChatView {
 
     /// Sends `text`, which is stored as given, when a reply can be asked for.
     fn send_message(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.generation.is_some() || self.shown.is_none() || self.connection.is_none() {
+        if self.generation.is_some()
+            || self.awaiting_reload
+            || self.shown.is_none()
+            || self.connection.is_none()
+        {
             return;
         }
         self.clear_composer(window, cx);
@@ -1131,7 +1185,11 @@ impl ChatView {
 
     /// Asks again for the reply that failed, without sending its message twice.
     pub fn retry_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(request) = self.retry.clone().filter(|_| self.generation.is_none()) else {
+        let Some(request) = self
+            .retry
+            .clone()
+            .filter(|_| self.generation.is_none() && !self.awaiting_reload)
+        else {
             return;
         };
         self.start(request, window, cx);
@@ -1143,6 +1201,8 @@ impl ChatView {
         if self.generation.is_some() {
             self.queued = Some(request);
             self.stop_generation(cx);
+        } else if self.awaiting_reload {
+            self.queued = Some(request);
         } else {
             self.start(request, window, cx);
         }
@@ -1214,7 +1274,11 @@ impl ChatView {
         let stop = StopHandle::default();
         let sent = request.clone();
         let blocking_stop = stop.clone();
+        let session_write = self.session_write.clone();
         let started = tokio_bridge::spawn_blocking(cx, move || {
+            if let Some(write) = session_write {
+                write.wait();
+            }
             let context = connection.read_context()?;
             run_request(&context, &session_id, &sent, blocking_stop)
         });
@@ -1227,8 +1291,7 @@ impl ChatView {
             let mut generation = match started {
                 Ok(Started::Generating(generation)) => generation,
                 Ok(Started::Stored) => {
-                    this.update_in(cx, |view, window, cx| view.finish_generation(window, cx))
-                        .ok();
+                    this.update(cx, |view, cx| view.finish_generation(cx)).ok();
                     return;
                 }
                 Err(error) => {
@@ -1240,12 +1303,12 @@ impl ChatView {
                 }
             };
             while let Some(event) = generation.events.recv().await {
-                let applied = this.update_in(cx, |view, window, cx| view.apply(event, window, cx));
+                let applied = this.update(cx, |view, cx| view.apply(event, cx));
                 if applied.is_err() {
                     return;
                 }
             }
-            this.update_in(cx, |view, window, cx| view.ended_without_result(window, cx))
+            this.update(cx, |view, cx| view.ended_without_result(cx))
                 .ok();
         });
         let tick = request.generates().then(|| Self::tick_status(cx));
@@ -1322,7 +1385,7 @@ impl ChatView {
             }
         }
         self.error = Some(message.into());
-        self.finish_generation(window, cx);
+        self.finish_generation(cx);
     }
 
     /// What answers again the message of the generation in progress, for when it fails.
@@ -1332,7 +1395,7 @@ impl ChatView {
             .map(|generation| generation.request.after_failure())
     }
 
-    fn apply(&mut self, event: ChatEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply(&mut self, event: ChatEvent, cx: &mut Context<Self>) {
         match event {
             ChatEvent::Token(text) => {
                 self.draft.get_or_insert_with(String::new).push_str(&text);
@@ -1347,57 +1410,41 @@ impl ChatView {
                 cx.notify();
             }
             ChatEvent::Finished { .. } | ChatEvent::Stopped { .. } => {
-                self.finish_generation(window, cx);
+                self.finish_generation(cx);
             }
             ChatEvent::Failed {
                 url,
                 status,
                 body_excerpt,
-            } => self.generation_failed(describe_failure(&url, status, &body_excerpt), window, cx),
+            } => self.generation_failed(describe_failure(&url, status, &body_excerpt), cx),
             ChatEvent::EmptyReply => {
-                self.generation_failed("The model returned an empty reply", window, cx);
+                self.generation_failed("The model returned an empty reply", cx);
             }
             ChatEvent::StorageFailed { message } => {
                 self.draft_unsaved = self.draft.is_some();
-                self.generation_failed(
-                    format!("The reply could not be saved: {message}"),
-                    window,
-                    cx,
-                );
+                self.generation_failed(format!("The reply could not be saved: {message}"), cx);
             }
         }
     }
 
-    fn ended_without_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn ended_without_result(&mut self, cx: &mut Context<Self>) {
         if self.generation.is_some() {
-            self.generation_failed("The reply ended without a result.", window, cx);
+            self.generation_failed("The reply ended without a result.", cx);
         }
     }
 
-    fn generation_failed(
-        &mut self,
-        message: impl Into<SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn generation_failed(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.error = Some(message.into());
         self.retry = self.retry_of_current();
-        self.finish_generation(window, cx);
+        self.finish_generation(cx);
     }
 
-    fn finish_generation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Ends the generation and asks the owner to show what it stored, keeping the reply on
+    /// screen until it does.
+    fn finish_generation(&mut self, cx: &mut Context<Self>) {
         self.generation = None;
-        if !self.draft_unsaved {
-            self.forget_draft();
-        }
+        self.awaiting_reload = true;
         cx.emit(ChatViewEvent::Settled);
-        if let Some(request) = self.queued.take() {
-            // Deferred so the owner has reloaded the stored session before the request changes
-            // what is on screen.
-            cx.defer_in(window, move |view, window, cx| {
-                view.start(request, window, cx);
-            });
-        }
         cx.notify();
     }
 
@@ -1675,9 +1722,9 @@ impl ChatView {
             let context_limit = prompt.context_limit();
             // The sender is dropped with this task, which cancels a count a later change has
             // replaced, along with any request it is waiting for.
-            let (_replaced_with_this_task, replaced) = oneshot::channel::<()>();
+            let (_superseded_by_next_count, replaced) = oneshot::channel::<()>();
             let Ok(counting) = this.update(cx, |view, cx| {
-                let (tokenizer, last_drop) = (view.tokenizer, view.last_drop);
+                let (tokenizer, last_drop) = (view.tokenizer_state, view.last_drop);
                 tokio_bridge::spawn(cx, async move {
                     tokio::select! {
                         _ = replaced => None,
@@ -1690,7 +1737,7 @@ impl ChatView {
             match counting.await {
                 Ok(Some(counted)) => {
                     this.update(cx, |view, cx| {
-                        view.tokenizer = counted.tokenizer;
+                        view.tokenizer_state = counted.state;
                         view.last_drop = counted.dropped;
                         view.prompt_tokens = Some(counted.count);
                         view.context_limit = Some(context_limit);
@@ -1997,7 +2044,7 @@ mod tests {
         cx.update(gpui_component::init);
         let display = Arc::new(DisplaySettings::new(&[], None));
         let (chat, visual) = cx.add_window_view(|window, cx| ChatView::new(display, window, cx));
-        chat.update(visual, |chat, cx| {
+        chat.update_in(visual, |chat, window, cx| {
             chat.show(
                 Some(ShownSession {
                     id: "session".to_owned(),
@@ -2008,6 +2055,7 @@ mod tests {
                     authors: MessageAuthors::default(),
                     role_problem: None,
                 }),
+                window,
                 cx,
             );
         });

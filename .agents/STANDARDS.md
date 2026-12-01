@@ -126,7 +126,8 @@ Crate roles:
   resolution, `config.toml` load/save. Config types live in core; the
   functions that touch the process environment live here.
 - `adamantine-diagnostics` (`crates/diagnostics`): diagnostics infrastructure:
-  tracing-subscriber setup, the sanctioned diagnostics global state, log-file
+  tracing-subscriber setup for both binaries (`admc`'s debug-log file and the
+  desktop app's stderr log), the sanctioned diagnostics global state, log-file
   management, the `--timings` report, and the startup banner's sysinfo
   collection. The `timed_result!` macro stays in `adamantine-core` because core
   itself uses it.
@@ -152,6 +153,7 @@ Dependencies flow inward, with no umbrella or facade crate:
 cli -> app -> storage / protocol / config / backup -> core
 gui -> app -> storage / protocol / config / backup -> core
 cli -> diagnostics -> core
+gui -> diagnostics -> core
 ```
 
 Core never depends on an outer crate. Outer crates depend on the concrete
@@ -314,10 +316,11 @@ Rules:
   process-global path state to the process-boundary crate (see RULES.md for
   its per-process test constraints); and the `OnceLock`-based subscriber and
   init state in `adamantine-diagnostics`, which confines tracing initialization to
-  the diagnostics crate. The desktop app is the one exception to that boundary:
-  `crates/gui/src/main.rs` initialises its own `tracing_subscriber` writing to
-  stderr, because the diagnostics crate's debug-log file, `--debug` and
-  `--timings` are CLI features. Core must hold no process-global state.
+  the diagnostics crate. The desktop app's `main` also replaces the process
+  panic hook once, through `adamantine_gui::panic_hook::install`, so that a
+  markdown parser panic's message, which can quote a private message, never
+  reaches stderr; that is std's own process state set at the process boundary,
+  not a global of ours. Core must hold no process-global state.
 - Keep pure domain functions free of I/O, time, randomness, logging, and
   process state. Data-loading functions in core take explicit `&Path` inputs.
 
@@ -364,15 +367,16 @@ Use structured diagnostics via `tracing`. Pick levels by this rubric:
 - `DEBUG`: state transitions, config reads, background task lifecycle, and
   individual repository operations (`db.session.list`, `db.prompt.update`).
 - `INFO`: one line per user-visible event: migrations, API request summaries,
-  startup and shutdown. The default filter is `info`, so anything emitted per
-  row or per query belongs at `DEBUG`.
+  startup and shutdown. `admc`'s default filter is `info`, so anything emitted
+  per row or per query belongs at `DEBUG`.
 - `WARN`: retries, degraded fallbacks, recoverable problems.
 - `ERROR`: unrecoverable failures.
 
-The default filter is `info`. Users override it via `--log-filter <DIRECTIVE>`
-(requires `--debug`) or `ADAMANTINE_LOG` (ignored by `admc` unless `--debug` is
-set; the desktop app always honours it and logs to stderr), both
-taking `env_logger`-style directives such as
+`admc`'s default filter is `info` and the desktop app's is `warn`. Users override
+it via `--log-filter <DIRECTIVE>` (requires `--debug`) or `ADAMANTINE_LOG`
+(ignored by `admc` unless `--debug` is set; the desktop app always honours it,
+logs to stderr, and refuses to start when the value is not valid Unicode or not
+a valid filter), both taking `env_logger`-style directives such as
 `info,adamantine_storage::db=debug`.
 
 Rules:

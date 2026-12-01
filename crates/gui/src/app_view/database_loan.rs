@@ -27,6 +27,9 @@ use crate::tokio_bridge::{self, TokioBridgeError};
 
 pub const LOAN_PROGRESS_SELECTOR: &str = "database-loan-progress";
 
+const SESSION_WRITE_NOTE: &str =
+    "A change to the sessions is still being saved. Try again in a moment.";
+
 const BLOCKING_DIALOG_WIDTH: gpui::Pixels = px(380.);
 
 /// Why the database could not be lent: the session has no data directory or no open database.
@@ -48,10 +51,14 @@ impl AppView {
     }
 
     /// Why the database cannot be lent now: a reply streams, which `streaming` asks to wait
-    /// for, or another data operation runs.
+    /// for, a change to the sessions is still being stored on a connection of its own, which
+    /// replacing the file under it would lose, or another data operation runs.
     pub(super) fn loan_refusal(&self, streaming: &str, cx: &Context<Self>) -> Option<String> {
         if self.chat.read(cx).is_generating() {
             return Some(streaming.to_owned());
+        }
+        if self.session_writes > 0 {
+            return Some(SESSION_WRITE_NOTE.to_owned());
         }
         self.data_operations
             .running()
@@ -206,22 +213,7 @@ impl AppView {
     fn reload_after_loan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_display(cx);
         self.connect_chat(cx);
-        let previous = self.open_session_id().map(str::to_owned);
-        match self.list_sessions(cx) {
-            Some(sessions) => {
-                if let Some(id) = previous {
-                    let still_there =
-                        Some(id).filter(|id| sessions.iter().any(|summary| summary.id == *id));
-                    self.open_session(still_there, sessions, cx);
-                } else {
-                    self.publish_sessions(sessions, cx);
-                }
-            }
-            None => {
-                self.open = None;
-                self.chat.update(cx, |chat, cx| chat.show(None, cx));
-            }
-        }
+        self.relist_sessions(cx);
         if let Some(modal) = self.settings_modal.clone() {
             self.publish_presets(&modal, window, cx);
         }

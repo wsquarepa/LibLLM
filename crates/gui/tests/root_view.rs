@@ -6641,7 +6641,9 @@ async fn a_server_error_is_shown_under_the_messages_with_url_and_status(cx: &mut
 }
 
 #[gpui::test]
-async fn a_failed_send_shows_one_compact_line_and_a_standard_size_retry(cx: &mut TestAppContext) {
+async fn a_failed_send_wraps_its_whole_reason_beside_a_standard_size_retry(
+    cx: &mut TestAppContext,
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_completions(
@@ -6667,11 +6669,14 @@ async fn a_failed_send_shows_one_compact_line_and_a_standard_size_retry(cx: &mut
         20.,
         "the reason keeps the lane's padding",
     );
-    assert!(reason.size.height < px(24.), "one line: {reason:?}");
+    assert!(
+        reason.size.height > px(48.),
+        "the long reason wraps over several lines: {reason:?}"
+    );
     assert_near(
-        retry.center().y - reason.center().y,
+        retry.top() - reason.top(),
         0.,
-        "Retry is on that line",
+        "Retry is beside the reason's first line",
     );
     assert!(retry.left() >= reason.right(), "{retry:?} {reason:?}");
     assert!(

@@ -86,6 +86,19 @@ pub(crate) fn read_only_markdown(
     .on_link_click(open_link)
 }
 
+/// Markdown that renders as `text` exactly, every ASCII punctuation character escaped so that
+/// none of it is read as markup.
+pub(crate) fn literal_markdown(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len() * 2);
+    for ch in text.chars() {
+        if ch.is_ascii_punctuation() {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
 /// The syntax tree of `text`, read as GitHub's markdown with block math, which is what the
 /// toolkit renders. `None` when the parser refuses the text or panics on it, which is logged
 /// with `purpose`, what the tree was wanted for.
@@ -277,7 +290,7 @@ fn after_tag(tag: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::prepare;
+    use super::{literal_markdown, parse, prepare};
 
     fn holds_table(text: &str) -> bool {
         prepare(text).has_table
@@ -338,5 +351,13 @@ mod tests {
             let text = format!("<div>\n{comment}\n<table><tr><td>cell</td></tr></table>\n</div>");
             assert!(holds_table(&text), "{text:?}");
         }
+    }
+
+    #[test]
+    fn literal_markdown_renders_as_the_text_it_was_made_from() {
+        let text = "500. # Not *emphasis* <b>or</b> [a](link) `code` & so on\\";
+        let root = parse(&literal_markdown(text), "test").expect("escaped text parses");
+
+        assert_eq!(root.to_string(), text);
     }
 }

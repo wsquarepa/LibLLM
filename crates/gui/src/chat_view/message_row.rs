@@ -8,6 +8,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
+use gpui_component::text::TextView;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
@@ -20,7 +21,7 @@ use super::{
     reasoning_toggle_selector, thought_brain_selector, thought_chevron_selector,
     timestamp_selector,
 };
-use crate::markdown::read_only_markdown;
+use crate::markdown::{literal_markdown, read_only_markdown};
 use crate::portrait::rounded_portrait;
 use crate::theme;
 use crate::theme::type_scale::{MESSAGE_BODY_SIZE, SECONDARY_SIZE, THOUGHT_SIZE};
@@ -398,14 +399,15 @@ impl ChatView {
         [toggle].into_iter().chain(thinking).collect()
     }
 
-    /// Why the last request failed, on one line under the messages, with a Retry beside it when
-    /// the reply can be asked for again. The whole reason is in the line's tooltip and in what a
-    /// screen reader announces.
+    /// Why the last request failed, under the messages and wrapped in full as text that can be
+    /// selected, with a Retry beside it when the reply can be asked for again. The reason is
+    /// also in the line's tooltip and in what a screen reader announces.
     pub(super) fn failure_line(&self, reason: SharedString, cx: &Context<Self>) -> Div {
-        let shown = one_line(&reason);
+        let shown = literal_markdown(&one_line(&reason));
         let full = reason.clone();
         h_flex()
             .flex_shrink_0()
+            .items_start()
             .gap(FAILURE_GAP)
             .px(ROW_PADDING_X + theme::FOCUS_RING_WIDTH)
             .py(row_padding_top() + theme::FOCUS_RING_WIDTH)
@@ -416,10 +418,10 @@ impl ChatView {
                     .role(gpui::Role::Alert)
                     .aria_label(reason)
                     .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    .flex_1()
                     .min_w_0()
-                    .truncate()
                     .text_color(cx.theme().danger)
-                    .child(shown),
+                    .child(TextView::markdown("chat-failure-reason-text", shown)),
             )
             .when(self.can_retry(), |line| {
                 line.child(

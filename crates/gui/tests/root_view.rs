@@ -13876,6 +13876,37 @@ async fn a_library_filter_with_no_match_is_not_an_empty_kind(cx: &mut TestAppCon
     assert_eq!(rendered(&mut visual, EMPTY_NEW_SELECTOR), None);
 }
 
+/// The background of the quad painted exactly over `area` in the last frame.
+fn fill_of(visual: &mut VisualTestContext, area: Bounds<Pixels>) -> Option<Background> {
+    visual.update(|window, _| {
+        let area = area.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| quad.bounds == area)
+            .map(|quad| quad.background)
+    })
+}
+
+#[gpui::test]
+async fn the_change_picture_button_stands_out_from_the_detail_panel_in_both_themes(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        set_theme_mode(cx, window, &view, mode);
+        draw_again(&mut visual);
+        let panel = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
+        let button = bounds_of(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
+        let panel = fill_of(&mut visual, panel).expect("the panel is filled");
+        let button = fill_of(&mut visual, button).expect("the button is filled");
+        assert_ne!(button, panel, "{mode:?}");
+    }
+}
+
 #[gpui::test]
 async fn library_details_offer_actions_only_for_sampling_presets(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();

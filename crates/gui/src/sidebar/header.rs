@@ -2,8 +2,7 @@
 //! Library and New session buttons.
 
 use gpui::{
-    Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Styled,
-    div, px,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Styled, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
@@ -13,9 +12,8 @@ use gpui_component::{
 use gpui_kit_assets::IconName as ExtraIcon;
 
 use super::{
-    COLLAPSE_SIDEBAR_SELECTOR, CONTROL_SIZE, EXPAND_SIDEBAR_SELECTOR, LIBRARY_BUTTON_SELECTOR,
-    NEW_CHAT_SELECTOR, SEARCH_FIELD_SELECTOR, SECTION_GAP, Sidebar, SidebarEvent,
-    WORDMARK_SELECTOR, icon_button,
+    COLLAPSE_SIDEBAR_SELECTOR, CONTROL_SIZE, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR,
+    SEARCH_FIELD_SELECTOR, SECTION_GAP, Sidebar, SidebarEvent, WORDMARK_SELECTOR, icon_button,
 };
 
 const WORDMARK: &str = "ADMC";
@@ -28,21 +26,6 @@ fn named(selector: &'static str, button: Button) -> impl IntoElement {
         .debug_selector(|| selector.to_owned())
         .flex_shrink_0()
         .child(button)
-}
-
-/// The button that brings a collapsed sidebar back. It stands where the sidebar was, and the
-/// caller gives it what a click does.
-pub(crate) fn expand_button(
-    focus: &FocusHandle,
-    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    named(
-        EXPAND_SIDEBAR_SELECTOR,
-        icon_button("expand-sidebar", IconName::PanelLeftOpen, "Expand sidebar")
-            .ghost()
-            .track_focus(focus)
-            .on_click(on_click),
-    )
 }
 
 impl Sidebar {

@@ -25,7 +25,6 @@ use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, v_flex};
 
 use self::footer::UpdateOffer;
-pub(crate) use self::header::expand_button;
 use crate::confirm;
 use crate::keyboard::{CursorDirection, NextItem, PreviousItem, SIDEBAR_CONTEXT, cursor_step};
 use crate::library::NewItem;
@@ -58,7 +57,7 @@ pub const DISMISS_UPDATE_SELECTOR: &str = "dismiss-update";
 pub const OPEN_RELEASE_PAGE_SELECTOR: &str = "open-release-page";
 pub const RENAME_INPUT_SELECTOR: &str = "rename-input";
 
-fn icon_button(id: &'static str, icon: impl Into<Icon>, name: &'static str) -> Button {
+pub(crate) fn icon_button(id: &'static str, icon: impl Into<Icon>, name: &'static str) -> Button {
     Button::new(id)
         .size(CONTROL_SIZE)
         .p_0()

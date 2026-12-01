@@ -6,13 +6,14 @@ use std::ops::Range;
 use gpui::{
     AnyElement, Context, Entity, Focusable as _, IntoElement, Pixels, Window, div, prelude::*, px,
 };
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
-use gpui_component::{ActiveTheme as _, WindowExt as _};
+use gpui_component::{ActiveTheme as _, IconName, WindowExt as _};
 
 use super::{AppView, Screen};
 use crate::keyboard::Pane;
 use crate::panes::{CHAT_MIN_WIDTH, SIDEBAR_MIN_WIDTH};
-use crate::sidebar;
+use crate::sidebar::{self, EXPAND_SIDEBAR_SELECTOR};
 
 const SIDEBAR_WIDTH_RANGE: Range<Pixels> = px(SIDEBAR_MIN_WIDTH)..px(480.);
 
@@ -101,7 +102,20 @@ impl AppView {
             .p_2()
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)
-            .child(sidebar::expand_button(&self.expand_sidebar_focus, expand))
+            .child(
+                div()
+                    .debug_selector(|| EXPAND_SIDEBAR_SELECTOR.to_owned())
+                    .child(
+                        sidebar::icon_button(
+                            "expand-sidebar",
+                            IconName::PanelLeftOpen,
+                            "Expand sidebar",
+                        )
+                        .ghost()
+                        .track_focus(&self.expand_sidebar_focus)
+                        .on_click(expand),
+                    ),
+            )
     }
 
     pub(super) fn render_layout(&self, cx: &Context<Self>) -> AnyElement {

@@ -363,7 +363,7 @@ impl Library {
 
     /// The accessible labels of the cards the grid lists, in order.
     pub fn card_labels(&self) -> Vec<String> {
-        self.grid.labels(self.listed_cards())
+        self.grid.labels(self.all_cards())
     }
 
     /// The filter field's name, which is also its placeholder.
@@ -482,7 +482,7 @@ impl Library {
             return;
         }
         self.set_cursor(None, cx);
-        let kept = matching_positions(self.listed_cards(), &self.filter.read(cx).value());
+        let kept = matching_positions(self.all_cards(), &self.filter.read(cx).value());
         self.grid.list(kept);
         self.set_cursor((!self.grid.is_empty()).then_some(0), cx);
         cx.notify();
@@ -659,6 +659,8 @@ impl Library {
 }
 
 impl CardGridHost for Library {
+    const SOURCE: &'static str = "the Library";
+
     fn card_grid(&self) -> &CardGrid {
         &self.grid
     }
@@ -701,7 +703,7 @@ impl CardGridHost for Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.grid.entry(self.listed_cards(), position).is_none() {
+        if self.grid.entry(self.all_cards(), position).is_none() {
             return;
         }
         self.set_cursor(Some(position), cx);

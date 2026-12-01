@@ -729,7 +729,11 @@ impl AppView {
             .filter(|id| sessions.iter().any(|summary| summary.id == *id))
             .map(str::to_owned);
         let target = remembered.or_else(|| sessions.first().map(|summary| summary.id.clone()));
-        self.open_session(target, sessions, cx);
+        if target.is_some() {
+            self.open_session(target, sessions, cx);
+        } else {
+            self.publish_sessions(sessions, cx);
+        }
     }
 
     fn sidebar_event(&mut self, event: SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -932,16 +936,21 @@ impl AppView {
     ) {
         self.open = match (id, self.database()) {
             (Some(id), Some(db)) => match load_open_session(db, id, &self.display) {
-                Ok(open) => Some(open),
+                Ok(open) => {
+                    self.settings.set_last_session(Some(&open.id));
+                    Some(open)
+                }
                 Err(error) => {
                     self.report_session_error("open", &error, cx);
                     None
                 }
             },
-            _ => None,
+            (None, _) => {
+                self.settings.set_last_session(None);
+                None
+            }
+            (Some(_), None) => None,
         };
-        let remembered = self.open.as_ref().map(|open| open.id.clone());
-        self.settings.set_last_session(remembered.as_deref());
         self.settings.flush();
         self.publish_sessions(sessions, cx);
     }

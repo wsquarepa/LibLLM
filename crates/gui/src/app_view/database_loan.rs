@@ -201,9 +201,13 @@ impl AppView {
         let previous = self.open_session_id().map(str::to_owned);
         match self.list_sessions(cx) {
             Some(sessions) => {
-                let still_there =
-                    previous.filter(|id| sessions.iter().any(|summary| summary.id == *id));
-                self.open_session(still_there, sessions, cx);
+                if let Some(id) = previous {
+                    let still_there =
+                        Some(id).filter(|id| sessions.iter().any(|summary| summary.id == *id));
+                    self.open_session(still_there, sessions, cx);
+                } else {
+                    self.publish_sessions(sessions, cx);
+                }
             }
             None => {
                 self.open = None;

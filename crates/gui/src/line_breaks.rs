@@ -402,10 +402,16 @@ mod tests {
 
     #[test]
     fn the_line_scanner_keeps_working_when_the_markdown_parser_panics() {
-        assert_eq!(
-            kept("<b>x</b>\na\n===\n---\nb\n==="),
-            "<b>x</b>  \na\n===\n---\nb\n==="
+        // markdown 1.0.0 panics on this input. `Cargo.toml` allows any 1.x, so the release in
+        // use is the one `Cargo.lock` holds.
+        let text = "<b>x</b>\na\n===\n---\nb\n===";
+        assert!(
+            parse(text).is_none(),
+            "the markdown parser no longer panics on this input, which markdown 1.0.0 does: \
+             find an input the release in Cargo.lock panics on and use it here"
         );
+
+        assert_eq!(kept(text), "<b>x</b>  \na\n===\n---\nb\n===");
     }
 
     #[test]

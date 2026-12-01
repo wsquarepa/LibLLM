@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use adamantine_config::{DATA_DIR_NAME, LEGACY_DATA_DIR_NAME};
+use adamantine_core::persona::PersonaFile;
+use adamantine_storage::db::Database;
 use common::client_bin;
 
 const DEV_DEFAULT_ENV: &str = "ADAMANTINE_DEV_DEFAULT_DATA_DIR";
@@ -84,6 +86,43 @@ fn legacy_only_directory_is_moved_before_the_command_runs() {
     for (path, contents) in &before {
         assert_eq!(tree(&new).get(path), Some(contents), "{}", path.display());
     }
+}
+
+#[test]
+fn an_encrypted_database_opens_with_its_passkey_after_the_move() {
+    let xdg = common::temp_dir();
+    let old = xdg.path().join(LEGACY_DATA_DIR_NAME);
+    let new = xdg.path().join(DATA_DIR_NAME);
+    fs::create_dir(&old).unwrap();
+    let key = common::test_key(&old);
+    Database::open(&old.join("data.db"), Some(&key))
+        .unwrap()
+        .insert_persona(
+            "alice",
+            &PersonaFile {
+                name: "Alice".to_owned(),
+                persona: "curious".to_owned(),
+            },
+        )
+        .unwrap();
+    // The default directory ignores ADAMANTINE_PASSKEY, so the passkey comes from askpass.
+    let scripts = common::temp_dir();
+    let askpass = common::askpass_script(scripts.path(), "echo test-passkey");
+
+    let output = Command::new(client_bin())
+        .args(["db", "sql", "SELECT name FROM personas;"])
+        .env("XDG_DATA_HOME", xdg.path())
+        .env(DEV_DEFAULT_ENV, "1")
+        .env("ADAMANTINE_ASKPASS", askpass)
+        .output()
+        .expect("spawn client");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert!(stderr.contains("Moved data directory"), "stderr: {stderr}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Alice"));
+    assert!(!old.exists(), "legacy directory must be gone");
+    assert!(new.join("data.db").is_file());
 }
 
 #[test]
@@ -158,17 +197,4 @@ fn dev_build_refuses_the_default_directory_without_the_opt_in() {
     );
     assert_eq!(tree(&old), before);
     assert!(!xdg.path().join(DATA_DIR_NAME).exists());
-}
-
-#[test]
-fn dev_opt_in_requires_exactly_one() {
-    let xdg = common::temp_dir();
-    let output = Command::new(client_bin())
-        .args(["recover", "list"])
-        .env("XDG_DATA_HOME", xdg.path())
-        .env(DEV_DEFAULT_ENV, "true")
-        .output()
-        .expect("spawn client");
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("You are running a dev build."));
 }

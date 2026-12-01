@@ -87,6 +87,7 @@ use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::Settings;
 use crate::settings_modal::{Section, SettingsModal};
 use crate::sidebar::{self, Sidebar, SidebarEvent};
+use crate::single_instance::FocusAvailability;
 use crate::slash_commands::{self, Action};
 use crate::startup::ProcessInputs;
 use crate::{theme, tokio_bridge};
@@ -372,7 +373,8 @@ pub struct AppView {
     _screen_subscription: Option<Subscription>,
     _settings_subscription: Option<Subscription>,
     _passkey_subscription: Option<Subscription>,
-    _focus_requests: Option<Task<()>>,
+    focus_availability: Option<FocusAvailability>,
+    focus_requests: Option<Task<()>>,
 }
 
 impl AppView {
@@ -504,7 +506,8 @@ impl AppView {
             _screen_subscription: None,
             _settings_subscription: None,
             _passkey_subscription: None,
-            _focus_requests: None,
+            focus_availability: None,
+            focus_requests: None,
         };
         view.start(startup, window, cx);
         view

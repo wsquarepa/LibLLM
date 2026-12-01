@@ -10,7 +10,6 @@ use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
 use adamantine_app::remembered_device;
 use adamantine_app::unlock::KeySet;
 use gpui::{App, AppContext as _, Context, Entity, Window};
-use tokio::sync::mpsc;
 
 use super::remembered_device::{NO_STORE, Remembering, remember_if_asked};
 use super::{AppView, OpenDirectory, Screen, StoredLibrary, feedback, read_library};
@@ -18,6 +17,7 @@ use crate::launch::{self, Failure, Opened, Startup};
 use crate::screens::{
     ErrorScreen, FirstRunScreen, ScreenEvent, UnlockScreen, WRONG_PASSKEY_MESSAGE,
 };
+use crate::single_instance::FocusRequests;
 use crate::tokio_bridge;
 
 /// The directory's keys and database once a source unlocked it, and what to tell the user about
@@ -48,15 +48,18 @@ impl AppView {
     /// Brings this window to the front whenever a second launch asks.
     fn serve_focus_requests(
         &mut self,
-        mut requests: mpsc::UnboundedReceiver<()>,
+        mut requests: FocusRequests,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self._focus_requests = Some(cx.spawn_in(window, async move |this, cx| {
+        self.focus_availability = Some(requests.availability.clone());
+        self.focus_requests = Some(cx.spawn_in(window, async move |this, cx| {
             while requests.recv().await.is_some() {
                 let alive = this.update_in(cx, |_, window, cx| {
-                    window.activate_window();
-                    cx.activate(true);
+                    if requests.availability.accepting() {
+                        window.activate_window();
+                        cx.activate(true);
+                    }
                 });
                 if alive.is_err() {
                     return;
@@ -146,9 +149,12 @@ impl AppView {
                 Ok(result) => result.map_err(|error| error.to_string()),
                 Err(error) => Err(error.to_string()),
             };
-            this.update_in(cx, |view, window, cx| match result {
-                Ok((opened, presets)) => view.show_layout(opened, presets, None, window, cx),
-                Err(message) => view.show_failure(Failure::fatal(message), window, cx),
+            this.update_in(cx, |view, window, cx| {
+                match result {
+                    Ok((opened, presets)) => view.show_layout(opened, presets, None, window, cx),
+                    Err(message) => view.show_failure(Failure::fatal(message), window, cx),
+                }
+                view.release_held_close(window, cx);
             })
             .ok();
         })
@@ -224,10 +230,19 @@ impl AppView {
 
     /// Tries to take the data directory again after a failure the user can wait out.
     fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.retry.clone() {
-            let startup = launch::acquire(&target);
-            self.start(startup, window, cx);
-        }
+        let Some(target) = self.retry.take() else {
+            return;
+        };
+        let work = tokio_bridge::spawn_blocking(cx, move || launch::acquire(&target));
+        cx.spawn_in(window, async move |this, cx| {
+            let startup = match work.await {
+                Ok(startup) => startup,
+                Err(error) => Startup::Failed(Failure::fatal(error.to_string())),
+            };
+            this.update_in(cx, |view, window, cx| view.start(startup, window, cx))
+                .ok();
+        })
+        .detach();
     }
 
     fn submit_unlock(

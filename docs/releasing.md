@@ -81,7 +81,7 @@ Nothing the workflow produces is launched in CI beyond compiling. Before announc
 - [ ] SmartScreen blocks the unsigned exe: choose More info, then Run anyway.
 - [ ] Dark and light mode follow the system setting.
 - [ ] Both the x86_64 and the aarch64 zip start on matching hardware.
-- [ ] With the app open, launching again against the same data directory focuses the existing window. Check that the named pipe grants access only to its owner and that binding its name a second time with the first-instance flag fails.
+- [ ] With the app open, launching again against the same data directory focuses the existing window. Check that the named pipe grants access only to its owner and that binding its name a second time with the first-instance flag fails. During a closing backup, a second launch shows the held-lock screen with Retry.
 
 ### Copy (each platform)
 

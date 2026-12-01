@@ -5,7 +5,7 @@ use adamantine_app::session_backup::{self, SessionBackup};
 use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
 use gpui_component::ActiveTheme as _;
 
-use super::{AppView, feedback};
+use super::{AppView, Screen, feedback};
 use crate::library::Leave;
 
 /// Where the backup taken when the window closes stands.
@@ -83,6 +83,13 @@ impl AppView {
             library.update(cx, |library, cx| {
                 library.request_leave(Leave::CloseWindow { quit }, window, cx);
             });
+            return false;
+        }
+        if let Some(availability) = &self.focus_availability {
+            availability.pause();
+        }
+        if matches!(self.screen, Screen::Opening) {
+            self.held_close = Some(self.held_close.map_or(request, |held| held.joined(request)));
             return false;
         }
         // A passkey change or a restore has the database on loan, so a running operation also
@@ -240,6 +247,9 @@ impl AppView {
             Err(error) => {
                 tracing::error!(data_dir = %data_dir.display(), error = %error, "app_view.close_backup");
                 if matches!(request, CloseRequest::Interactive { .. }) {
+                    if let Some(availability) = &self.focus_availability {
+                        availability.resume();
+                    }
                     feedback::show_report(
                         "The backup taken on closing failed",
                         format!("{error}\n\nClose the window again to quit without a backup.")

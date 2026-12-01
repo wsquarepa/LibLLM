@@ -14,9 +14,8 @@ use adamantine_app::writer_lock::WriterLockError;
 use adamantine_config::ConfigError;
 use adamantine_core::config::Config;
 use clap::Parser;
-use tokio::sync::mpsc;
 
-use crate::single_instance;
+use crate::single_instance::{self, FocusRequests};
 
 #[derive(Debug, Parser)]
 #[command(name = "adamantine", version, about = "Adamantine Chat desktop app")]
@@ -75,7 +74,7 @@ impl Failure {
 #[derive(Debug)]
 pub struct Opened {
     pub directory: OpenedDataDir,
-    pub focus_requests: Option<mpsc::UnboundedReceiver<()>>,
+    pub focus_requests: Option<FocusRequests>,
 }
 
 /// The outcome of taking the data directory, which decides the first screen.
@@ -137,7 +136,7 @@ pub fn acquire(target: &Target) -> Startup {
 }
 
 /// Not being able to listen costs only the focus convenience, so it is logged and the app carries on.
-fn listen_for_focus_requests(data_dir: &Path) -> Option<mpsc::UnboundedReceiver<()>> {
+fn listen_for_focus_requests(data_dir: &Path) -> Option<FocusRequests> {
     single_instance::listen(data_dir)
         .inspect_err(|error| tracing::warn!(error = %error, source = ?error.source(), "launch.single_instance"))
         .ok()

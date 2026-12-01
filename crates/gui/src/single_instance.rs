@@ -1,20 +1,22 @@
 //! The single-instance focus handshake.
 //!
 //! The running app listens on a local socket inside its data directory (`.gui.sock`; a named pipe
-//! on Windows). A second launch that finds the writer lock held connects, sends one `focus`
-//! line and exits. If nothing answers, the holder is not the app (a CLI writer) or has died, and
-//! the second launch reports the held lock instead.
+//! on Windows). A second launch that finds the writer lock held sends one `focus` line and exits
+//! on acknowledgment. A refusal or missing response leads to the held-lock screen.
 
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use interprocess::local_socket::tokio::{Listener as TokioListener, prelude::*};
-use interprocess::local_socket::traits::Stream as _;
-use interprocess::local_socket::{ListenerOptions, Name, Stream};
+use interprocess::local_socket::tokio::{Listener, Stream, prelude::*};
+use interprocess::local_socket::{ListenerOptions, Name};
 use thiserror::Error;
-use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
+use tokio::io::{
+    AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, BufReader,
+};
 use tokio::sync::mpsc;
 
 #[cfg(unix)]
@@ -37,12 +39,15 @@ pub const SOCKET_FILE: &str = ".gui.sock";
 const SOCKET_MODE: u32 = 0o600;
 
 const FOCUS_REQUEST: &str = "focus\n";
+const FOCUS_ACCEPTED: u8 = 1;
+const FOCUS_REFUSED: u8 = 0;
 
 /// A request is one short line; reading stops here so a stray client cannot make the listener
 /// buffer without bound.
 const MAX_REQUEST_BYTES: u64 = 64;
 
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(1);
+const FOCUS_RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Pause after a failed accept so a persistent error cannot spin the listener thread.
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
@@ -68,7 +73,7 @@ pub enum FocusError {
         #[source]
         source: io::Error,
     },
-    #[error("cannot start the single-instance listener runtime")]
+    #[error("cannot start the single-instance runtime")]
     Runtime(#[source] io::Error),
     #[error("cannot start the single-instance listener thread")]
     Thread(#[source] io::Error),
@@ -80,6 +85,14 @@ pub enum FocusError {
     },
     #[error("failed to send the focus request to {}", .data_dir.display())]
     Send {
+        data_dir: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("the running instance for {} is closing", .data_dir.display())]
+    Refused { data_dir: PathBuf },
+    #[error("failed to receive a focus acknowledgment from {}", .data_dir.display())]
+    Receive {
         data_dir: PathBuf,
         #[source]
         source: io::Error,
@@ -123,21 +136,24 @@ fn socket_name(data_dir: &Path) -> Result<Name<'static>, FocusError> {
 }
 
 #[cfg(unix)]
-fn bind_listener(data_dir: &Path, name: Name<'_>) -> io::Result<TokioListener> {
+fn bind_listener(data_dir: &Path, name: Name<'_>) -> io::Result<Listener> {
     let options = ListenerOptions::new().name(name).try_overwrite(true);
     #[cfg(target_os = "linux")]
     let options = options.mode(SOCKET_MODE);
-    let listener = options.create_tokio()?;
+    let mut listener = options.create_tokio()?;
     // The bound mode can be narrowed by umask. macOS also needs permissions set after bind.
     std::fs::set_permissions(
         data_dir.join(SOCKET_FILE),
         std::fs::Permissions::from_mode(SOCKET_MODE),
     )?;
+    // A retiring listener can outlive its window. Leave cleanup to the next lock holder,
+    // so this listener cannot remove the next instance's socket.
+    listener.do_not_reclaim_name_on_drop();
     Ok(listener)
 }
 
 #[cfg(windows)]
-fn bind_listener(_data_dir: &Path, name: Name<'_>) -> io::Result<TokioListener> {
+fn bind_listener(_data_dir: &Path, name: Name<'_>) -> io::Result<Listener> {
     // OW grants access to the pipe's owner. Interprocess binds the first pipe instance with
     // FILE_FLAG_FIRST_PIPE_INSTANCE and rejects remote clients.
     let descriptor = SecurityDescriptor::deserialize(widestring::u16cstr!("D:P(A;;GA;;;OW)"))?;
@@ -147,16 +163,50 @@ fn bind_listener(_data_dir: &Path, name: Name<'_>) -> io::Result<TokioListener> 
         .create_tokio()
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct FocusAvailability(Arc<AtomicBool>);
+
+impl FocusAvailability {
+    pub(crate) fn pause(&self) {
+        self.0.store(false, Ordering::Release);
+    }
+
+    pub(crate) fn resume(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn accepting(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Requests queued for the window and the shared decision to accept them.
+#[derive(Debug)]
+pub struct FocusRequests {
+    receiver: mpsc::UnboundedReceiver<()>,
+    pub(crate) availability: FocusAvailability,
+}
+
+impl FocusRequests {
+    pub(crate) async fn recv(&mut self) -> Option<()> {
+        self.receiver.recv().await
+    }
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, FocusError> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(FocusError::Runtime)
+}
+
 /// Starts listening for second launches on `data_dir` and returns a channel that yields one
 /// item per focus request. The caller must hold the directory's writer lock, which is what makes
 /// removing a leftover socket from a previous run safe. The listener thread runs until the
 /// process exits or the receiver is dropped.
-pub fn listen(data_dir: &Path) -> Result<mpsc::UnboundedReceiver<()>, FocusError> {
+pub fn listen(data_dir: &Path) -> Result<FocusRequests, FocusError> {
     let name = socket_name(data_dir)?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(FocusError::Runtime)?;
+    let runtime = runtime()?;
     let listener = {
         let _entered = runtime.enter();
         bind_listener(data_dir, name).map_err(|source| FocusError::Listen {
@@ -165,23 +215,40 @@ pub fn listen(data_dir: &Path) -> Result<mpsc::UnboundedReceiver<()>, FocusError
         })?
     };
     let (requests, receiver) = mpsc::unbounded_channel();
+    let availability = FocusAvailability(Arc::new(AtomicBool::new(true)));
+    let response = availability.clone();
     thread::Builder::new()
         .name("adamantine-single-instance".to_owned())
-        .spawn(move || runtime.block_on(accept_requests(listener, requests)))
+        .spawn(move || runtime.block_on(accept_requests(listener, requests, response)))
         .map_err(FocusError::Thread)?;
-    Ok(receiver)
+    Ok(FocusRequests {
+        receiver,
+        availability,
+    })
 }
 
-async fn accept_requests(listener: TokioListener, requests: mpsc::UnboundedSender<()>) {
+async fn accept_requests(
+    listener: Listener,
+    requests: mpsc::UnboundedSender<()>,
+    availability: FocusAvailability,
+) {
     loop {
         tokio::select! {
             () = requests.closed() => return,
             connection = listener.accept() => match connection {
-                Ok(connection) => {
+                Ok(mut connection) => {
                     let requests = requests.clone();
+                    let availability = availability.clone();
                     tokio::spawn(async move {
-                        if is_focus_request(connection).await && requests.send(()).is_err() {
-                            tracing::debug!("single_instance.receiver_closed");
+                        if is_focus_request(&mut connection).await {
+                            let response = if availability.accepting() && requests.send(()).is_ok() {
+                                FOCUS_ACCEPTED
+                            } else {
+                                FOCUS_REFUSED
+                            };
+                            if let Err(error) = connection.write_u8(response).await {
+                                tracing::debug!(error = %error, "single_instance.reply");
+                            }
                         }
                     });
                 }
@@ -214,23 +281,43 @@ async fn is_focus_request(connection: impl AsyncRead + Unpin) -> bool {
     }
 }
 
-/// Asks the instance running on `data_dir` to focus its window.
-///
-/// Errors with [`FocusError::Connect`] when nothing listens, which means the lock holder is not
-/// the desktop app or its socket is stale.
+/// Asks the instance running on `data_dir` to focus its window. A missing listener, refusal,
+/// or failure to receive its acknowledgment leaves the caller to report the held writer lock.
 pub fn request_focus(data_dir: &Path) -> Result<(), FocusError> {
     let name = socket_name(data_dir)?;
-    let mut stream = Stream::connect(name).map_err(|source| FocusError::Connect {
-        data_dir: data_dir.to_path_buf(),
-        source,
-    })?;
-    stream
-        .write_all(FOCUS_REQUEST.as_bytes())
-        .and_then(|()| stream.flush())
-        .map_err(|source| FocusError::Send {
-            data_dir: data_dir.to_path_buf(),
-            source,
-        })
+    runtime()?.block_on(async {
+        let mut stream = tokio::time::timeout(FOCUS_RESPONSE_TIMEOUT, Stream::connect(name))
+            .await
+            .map_err(io::Error::from)
+            .and_then(|result| result)
+            .map_err(|source| FocusError::Connect {
+                data_dir: data_dir.to_path_buf(),
+                source,
+            })?;
+        stream
+            .write_all(FOCUS_REQUEST.as_bytes())
+            .await
+            .map_err(|source| FocusError::Send {
+                data_dir: data_dir.to_path_buf(),
+                source,
+            })?;
+        let response = tokio::time::timeout(FOCUS_RESPONSE_TIMEOUT, stream.read_u8())
+            .await
+            .map_err(io::Error::from)
+            .and_then(|result| result);
+        match response {
+            Ok(FOCUS_ACCEPTED) => Ok(()),
+            Ok(FOCUS_REFUSED) => Err(FocusError::Refused {
+                data_dir: data_dir.to_path_buf(),
+            }),
+            response => Err(FocusError::Receive {
+                data_dir: data_dir.to_path_buf(),
+                source: response.err().unwrap_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "unknown focus response")
+                }),
+            }),
+        }
+    })
 }
 
 #[cfg(test)]
@@ -241,11 +328,11 @@ mod tests {
     use interprocess::local_socket::Stream;
     use interprocess::local_socket::prelude::*;
 
-    use super::{FocusError, listen, request_focus, socket_name};
+    use super::{FocusError, FocusRequests, listen, request_focus, socket_name};
 
     const RECEIVE_TIMEOUT: Duration = Duration::from_secs(10);
 
-    fn next_request(requests: &mut tokio::sync::mpsc::UnboundedReceiver<()>) -> Option<()> {
+    fn next_request(requests: &mut FocusRequests) -> Option<()> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
@@ -348,6 +435,6 @@ mod tests {
         request_focus(dir.path()).unwrap();
 
         assert_eq!(next_request(&mut requests), Some(()));
-        assert!(requests.try_recv().is_err());
+        assert!(requests.receiver.try_recv().is_err());
     }
 }

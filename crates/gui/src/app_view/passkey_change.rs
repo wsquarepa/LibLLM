@@ -151,6 +151,7 @@ impl AppView {
             .as_ref()
             .filter(|_| self.remember_device)
             .cloned();
+        let directory_lock = open.directory.clone();
         let work = tokio_bridge::spawn_blocking(cx, move || {
             let path = open.directory.path();
             let outcome = passkey_change::verify_current_passkey(path, &keys, current_passkey)
@@ -173,6 +174,7 @@ impl AppView {
                 // start in between.
                 drop(operation);
                 view.finish_passkey_change(joined, window, cx);
+                drop(directory_lock);
             })
             .ok();
         })
@@ -189,10 +191,11 @@ impl AppView {
             Ok(returned) => returned,
             Err(error) => {
                 tracing::error!(error = %error, "app_view.passkey_change");
+                self.settings.disallow_writes();
                 self.hourly_backup = None;
-                self._focus_requests = None;
+                self.focus_availability = None;
+                self.focus_requests = None;
                 self.close_every_dialog(window, cx);
-                // The failed worker has already dropped the open directory and its writer lock.
                 self.show_failure(
                     Failure::fatal(format!(
                         "The passkey change worker failed ({error}). Restart the app."

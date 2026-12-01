@@ -998,18 +998,29 @@ async fn a_held_directory_shows_the_holder_and_a_retry_succeeds_once_released(
     );
     assert!(can_retry);
     screen.update(&mut visual, |_, cx| cx.emit(ScreenEvent::Retry));
-    visual.run_until_parked();
-    assert!(view.read_with(&visual, |view, _| matches!(view.screen(), Screen::Error(_))));
+    let next_screen = wait_for_retried_lock(&view, &mut visual, &screen);
 
     drop(holder);
-    let screen = view.read_with(&visual, |view, _| match view.screen() {
-        Screen::Error(screen) => screen.clone(),
-        _ => panic!("the error screen is not showing"),
+    next_screen.update(&mut visual, |_, cx| cx.emit(ScreenEvent::Retry));
+    wait_until(&mut visual, |visual| {
+        first_run_screen_is_showing(&view, visual)
     });
-    screen.update(&mut visual, |_, cx| cx.emit(ScreenEvent::Retry));
-    visual.run_until_parked();
+}
 
-    assert!(first_run_screen_is_showing(&view, &visual));
+fn wait_for_retried_lock(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    previous: &Entity<adamantine_gui::screens::ErrorScreen>,
+) -> Entity<adamantine_gui::screens::ErrorScreen> {
+    let mut next = None;
+    wait_until(visual, |visual| {
+        next = view.read_with(visual, |view, _| match view.screen() {
+            Screen::Error(screen) if screen != previous => Some(screen.clone()),
+            _ => None,
+        });
+        next.is_some()
+    });
+    next.expect("the retry showed a new error screen")
 }
 
 fn first_run_screen_is_showing(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
@@ -1031,40 +1042,22 @@ async fn a_view_without_the_lock_does_not_write_the_config(cx: &mut TestAppConte
     assert!(!adamantine_config::config_path().exists());
 }
 
-/// The focus requests are fed from the test thread, not from the real socket: a socket listener
-/// is an OS thread, and waking a task from it while GPUI's test executor does not allow parking
-/// panics as non-deterministic. The socket itself is covered by `single_instance` and `launch`.
 #[gpui::test]
 async fn a_second_launch_focus_request_activates_the_window(cx: &mut TestAppContext) {
-    // The listener thread wakes the view's task from outside the test executor, at a moment the
-    // test cannot predict.
-    cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let Startup::Ready(mut opened) =
-        launch::acquire(&Target::explicit(adamantine_config::data_dir()))
-    else {
-        panic!("the directory was not opened");
-    };
-    let (requests, receiver) = tokio::sync::mpsc::unbounded_channel();
-    opened.focus_requests = Some(receiver);
-    let (window, _view) = open_app_with(cx, Config::default(), Startup::Ready(opened));
+    let data_dir = isolated_data_dir();
+    let startup = launch::acquire(&Target::explicit(data_dir.path()));
+    let (window, _view) = open_app_with(cx, Config::default(), startup);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
     visual.deactivate_window();
     assert_eq!(visual.update(|_, cx| cx.active_window()), None);
-    // The running instance's thread wakes the window as soon as the request lands, which may be
-    // before `wait_until` would allow parking.
-    visual.executor().allow_parking();
 
-    requests
-        .send(())
-        .expect("the view listens for focus requests");
-    visual.run_until_parked();
-
-    assert_eq!(
-        visual.update(|_, cx| cx.active_window()),
-        Some(window.into())
-    );
+    assert!(matches!(
+        launch::acquire(&Target::explicit(data_dir.path())),
+        Startup::FocusedRunningInstance
+    ));
+    wait_until(&mut visual, |visual| {
+        visual.update(|_, cx| cx.active_window()) == Some(window.into())
+    });
 }
 
 /// Every entry under `dir` with its contents, to prove a refused directory was not touched.
@@ -4699,6 +4692,34 @@ async fn closing_while_a_data_operation_runs_waits_for_it_and_then_takes_the_bac
     drop(rebuilding);
     wait_until(&mut visual, |_| index.exists());
     assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+#[gpui::test]
+async fn a_second_launch_while_close_waits_for_a_backup_is_offered_retry(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let running = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::Backup)
+        })
+        .expect("the backup slot is free");
+
+    assert!(
+        !visual.simulate_close(),
+        "close waits for the data operation"
+    );
+    let target = Target::explicit(data_dir.path());
+    assert!(matches!(
+        adamantine_gui::single_instance::request_focus(data_dir.path()),
+        Err(adamantine_gui::single_instance::FocusError::Refused { .. })
+    ));
+    let Startup::Failed(failure) = launch::acquire(&target) else {
+        panic!("the second launch did not report the held lock");
+    };
+    assert_eq!(failure.retry, Some(target));
+
+    drop(running);
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 }
 
 /// Long enough for the hourly backup to come due, with a tick to spare.

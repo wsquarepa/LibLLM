@@ -4416,6 +4416,55 @@ async fn a_passkey_changed_in_settings_cannot_be_abandoned_midway_and_returns_to
     );
 }
 
+#[derive(Debug)]
+struct PanickingDeleteStore;
+
+impl CredentialStore for PanickingDeleteStore {
+    fn get(&self, _account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, CredentialStoreError> {
+        Ok(None)
+    }
+
+    fn set(&self, _account: &str, _secret: &[u8]) -> Result<(), CredentialStoreError> {
+        Ok(())
+    }
+
+    fn delete(&self, _account: &str) -> Result<(), CredentialStoreError> {
+        panic!("simulated credential-store panic during a passkey change");
+    }
+}
+
+#[gpui::test]
+async fn a_passkey_change_worker_panic_shows_the_fatal_screen_and_releases_the_lock(
+    cx: &mut TestAppContext,
+) {
+    let data_dir = isolated_data_dir();
+    let (window, view) = open_app_configured(
+        cx,
+        remembering_config(),
+        encrypted_dir_startup(),
+        dev_update_check(),
+        None,
+        Environment::default(),
+        Some(Arc::new(PanickingDeleteStore)),
+    );
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
+    type_passkey_entries(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+    click(&mut visual, CHANGE_PASSKEY_SELECTOR);
+
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, cx| {
+            matches!(view.screen(), Screen::Error(screen)
+                if screen.read(cx).message().contains("The passkey change worker failed"))
+        })
+    });
+    assert!(!dialog_open(&mut visual));
+    WriterLock::acquire(data_dir.path()).expect("the failed worker released the writer lock");
+}
+
 #[gpui::test]
 async fn an_unencrypted_directory_locks_change_passkey_with_the_reason(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();

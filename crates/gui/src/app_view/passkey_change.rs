@@ -5,6 +5,7 @@ use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 
 use super::{AppView, OpenDirectory, feedback};
+use crate::launch::Failure;
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
 use crate::settings_modal::INDEX_UNAVAILABLE_NOTE;
 use crate::tokio_bridge::{self, TokioBridgeError};
@@ -188,8 +189,14 @@ impl AppView {
             Ok(returned) => returned,
             Err(error) => {
                 tracing::error!(error = %error, "app_view.passkey_change");
-                self.fail_passkey_dialog(
-                    format!("The passkey change did not finish ({error}). Restart the app."),
+                self.hourly_backup = None;
+                self._focus_requests = None;
+                self.close_every_dialog(window, cx);
+                // The failed worker has already dropped the open directory and its writer lock.
+                self.show_failure(
+                    Failure::fatal(format!(
+                        "The passkey change worker failed ({error}). Restart the app."
+                    )),
                     window,
                     cx,
                 );

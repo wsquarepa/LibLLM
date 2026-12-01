@@ -129,12 +129,6 @@ impl SettingsModal {
         settings: &EffectiveSettings,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if row == Row::BackupPoints {
-            return self
-                .backup_point_list(cx)
-                .debug_selector(move || settings_row_selector(row))
-                .into_any_element();
-        }
         let title = row.title();
         let description = match row {
             Row::SendWithEnter if !self.send_with_enter => SHIFT_ENTER_SENDS_DESCRIPTION,
@@ -302,8 +296,12 @@ impl SettingsModal {
                 )
                 .into_any_element(),
             ),
-            // Drawn by `backup_point_list` above.
-            Row::BackupPoints => (None, div().into_any_element()),
+            Row::BackupPoints => {
+                return self
+                    .backup_point_list(cx)
+                    .debug_selector(move || settings_row_selector(row))
+                    .into_any_element();
+            }
             Row::BackupsEnabled => (
                 locked_note,
                 switch(

@@ -91,7 +91,6 @@ dependencies = [
  "adamantine-core",
  "adamantine-protocol",
  "adamantine-storage",
- "anyhow",
  "blake3",
  "chrono",
  "image",

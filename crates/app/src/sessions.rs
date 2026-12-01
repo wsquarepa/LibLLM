@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::session::{MessageTree, SaveMode, Session};
+use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::optional;
@@ -74,7 +75,7 @@ pub fn ensure_builtin_prompts(save_mode: &SaveMode, db: Option<&adamantine_stora
             if let Some(db) = db
                 && let Err(e) = db.ensure_builtin_prompts()
             {
-                tracing::warn!(phase = "ensure_builtins", error = %e, "maintenance.warning");
+                tracing::warn!(phase = "ensure_builtins", error = %error_chain(&e), "maintenance.warning");
             }
         }
         SaveMode::None | SaveMode::PendingPasskey { .. } => {}

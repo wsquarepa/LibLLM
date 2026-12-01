@@ -11,10 +11,8 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::data_dir::DATABASE_FILE;
+use crate::data_dir::{DATABASE_FILE, SALT_FILE};
 use crate::writer_lock::{self, WriterLockError};
-
-const SALT_FILE: &str = ".salt";
 
 /// The desktop app's single-instance socket. It is a socket, not a regular file, and like the
 /// lock files it exists only while the app runs.

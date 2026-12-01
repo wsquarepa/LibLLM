@@ -106,7 +106,8 @@ impl AppView {
     /// Checks the typed current passkey, takes a backup point and changes the passkey to the new
     /// one on the worker thread, all as one passkey change data operation, so nothing starts
     /// between the backup and the re-key. A failed backup aborts the change and the form reports
-    /// it. The database and the keys travel with the work and come back with its result, because
+    /// it. The re-key starts only once the counts' database reads have ended. The database and
+    /// the keys travel with the work and come back with its result, because
     /// the database is re-keyed in place and nothing else may use it meanwhile.
     fn submit_passkey_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.passkey_dialog.clone() else {
@@ -135,7 +136,7 @@ impl AppView {
             });
             return;
         };
-        let Some(open) = self.session.open.take() else {
+        let Some(mut open) = self.session.open.take() else {
             return;
         };
         let Some((current_passkey, new_passkey)) =
@@ -146,6 +147,8 @@ impl AppView {
         };
         // Takes the chat's connection away while the database is gone.
         self.connect_chat(cx);
+        // A count already reading the database still has it open under the old key.
+        let reads = self.chat.update(cx, |chat, _| chat.take_prompt_reads());
         let store = self
             .process
             .credential_store
@@ -154,12 +157,13 @@ impl AppView {
             .cloned();
         let directory_lock = open.directory.clone();
         let work = tokio_bridge::spawn_blocking(cx, move || {
+            reads.wait();
             let path = open.directory.path();
             let outcome = passkey_change::verify_current_passkey(path, &keys, current_passkey)
                 .and_then(|()| {
                     passkey_change::change_passkey(
                         path,
-                        &open.database,
+                        &mut open.database,
                         &keys,
                         new_passkey,
                         &backup,
@@ -191,7 +195,7 @@ impl AppView {
         let (mut open, outcome) = match joined {
             Ok(returned) => returned,
             Err(error) => {
-                tracing::error!(error = %error, "app_view.passkey_change");
+                tracing::error!(error = %error_chain(&error), "app_view.passkey_change");
                 self.settings.disallow_writes();
                 self.hourly_backup = None;
                 self.focus_availability = None;
@@ -239,7 +243,7 @@ impl AppView {
             Err(error) => {
                 self.session.open = Some(open);
                 self.connect_chat(cx);
-                tracing::warn!(error = %error, "app_view.passkey_change");
+                tracing::warn!(error = %error_chain(&error), "app_view.passkey_change");
                 self.fail_passkey_dialog(error_chain(&error), window, cx);
             }
         }

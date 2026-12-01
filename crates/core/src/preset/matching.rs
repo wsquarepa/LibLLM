@@ -2,6 +2,7 @@
 //! by rendering both sides over a fixed canonical conversation, normalizing the result,
 //! and scoring with normalized Levenshtein distance.
 
+use crate::text::error_chain;
 use minijinja::{Environment, UndefinedBehavior, Value};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -223,7 +224,7 @@ pub fn pick_best_match(
     let server_rendered = match render_jinja(server_template, &ctx) {
         Ok(s) => s,
         Err(err) => {
-            tracing::warn!(error = %err, "preset.matching.jinja_render_failed");
+            tracing::warn!(error = %error_chain(&err), "preset.matching.jinja_render_failed");
             return MatchOutcome::NoMatch { best_score: 0.0 };
         }
     };

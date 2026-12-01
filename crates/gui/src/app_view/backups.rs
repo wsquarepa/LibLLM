@@ -79,13 +79,13 @@ impl AppView {
                 Ok(points)
             }
             Err(ListBackupPointsError::IndexUnavailable(unavailable)) => {
-                tracing::warn!(error = %unavailable, "app_view.backup_points");
+                tracing::warn!(error = %error_chain(&unavailable), "app_view.backup_points");
                 let reason = unavailable.to_string();
                 self.set_backup_index_unavailable(Some(unavailable), cx);
                 Err(reason)
             }
             Err(error) => {
-                tracing::error!(error = %error, "app_view.backup_points");
+                tracing::error!(error = %error_chain(&error), "app_view.backup_points");
                 Err(error_chain(&error))
             }
         };

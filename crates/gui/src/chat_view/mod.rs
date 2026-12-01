@@ -36,6 +36,7 @@ pub use self::command_drawer::{
     COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, drawer_category_selector,
     drawer_row_selector,
 };
+pub(crate) use self::prompt_reads::PromptReads;
 use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
@@ -51,6 +52,7 @@ mod composer;
 mod dock;
 mod message_actions;
 mod message_row;
+mod prompt_reads;
 
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
 pub const DRAFT_SELECTOR: &str = "chat-draft";
@@ -557,11 +559,16 @@ pub struct ChatView {
     follow: AutoFollow,
     /// Whether the connection's tokenizer has failed to count since it was reported.
     tokenizer: TokenizerState,
+    /// How many messages the shown session's last count left out, where the next one starts
+    /// looking.
+    last_drop: usize,
     prompt_tokens: Option<usize>,
     /// The most tokens the counted prompt may take, under the config it was counted with.
     context_limit: Option<usize>,
     /// The count under way. Replacing it drops what it would still have shown.
     count_task: Option<Task<()>>,
+    /// The database reads of counts, which go on after their task is dropped.
+    prompt_reads: PromptReads,
     /// Whether files dragged from the platform are over the composer, where a drop attaches
     /// rather than imports.
     file_drag_over_composer: bool,
@@ -645,9 +652,11 @@ impl ChatView {
             scroll: ScrollHandle::new(),
             follow: AutoFollow::new(),
             tokenizer: TokenizerState::default(),
+            last_drop: 0,
             prompt_tokens: None,
             context_limit: None,
             count_task: None,
+            prompt_reads: PromptReads::new(),
             file_drag_over_composer: false,
             _subscriptions: vec![subscription],
         }
@@ -925,6 +934,7 @@ impl ChatView {
             self.hovered_row = None;
             self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
             self.follow.resume();
+            self.last_drop = 0;
             self.prompt_tokens = None;
             self.context_limit = None;
         }
@@ -1603,7 +1613,7 @@ impl ChatView {
             let prompt = match read.await {
                 Ok(Ok(prompt)) => prompt,
                 Ok(Err(error)) => {
-                    tracing::warn!(error = %error, "chat_view.prompt_read");
+                    tracing::warn!(error = %error_chain(&error), "chat_view.prompt_read");
                     this.update(cx, |view, cx| {
                         view.prompt_tokens = None;
                         view.context_limit = None;
@@ -1613,7 +1623,7 @@ impl ChatView {
                     return;
                 }
                 Err(error) => {
-                    tracing::error!(error = %error, "chat_view.prompt_read");
+                    tracing::error!(error = %error_chain(&error), "chat_view.prompt_read");
                     return;
                 }
             };
@@ -1622,11 +1632,11 @@ impl ChatView {
             // replaced, along with any request it is waiting for.
             let (_replaced_with_this_task, replaced) = oneshot::channel::<()>();
             let Ok(counting) = this.update(cx, |view, cx| {
-                let tokenizer = view.tokenizer;
+                let (tokenizer, last_drop) = (view.tokenizer, view.last_drop);
                 tokio_bridge::spawn(cx, async move {
                     tokio::select! {
                         _ = replaced => None,
-                        counted = prompt.token_count(tokenizer) => Some(counted),
+                        counted = prompt.token_count(tokenizer, last_drop) => Some(counted),
                     }
                 })
             }) else {
@@ -1636,6 +1646,7 @@ impl ChatView {
                 Ok(Some(counted)) => {
                     this.update(cx, |view, cx| {
                         view.tokenizer = counted.tokenizer;
+                        view.last_drop = counted.dropped;
                         view.prompt_tokens = Some(counted.count);
                         view.context_limit = Some(context_limit);
                         cx.notify();
@@ -1643,9 +1654,17 @@ impl ChatView {
                     .ok();
                 }
                 Ok(None) => {}
-                Err(error) => tracing::error!(error = %error, "chat_view.prompt_count"),
+                Err(error) => {
+                    tracing::error!(error = %error_chain(&error), "chat_view.prompt_count")
+                }
             }
         }));
+    }
+
+    /// Hands over the prompt reads begun so far, to be waited for. Disconnect first, so that no
+    /// further read opens the database.
+    pub(crate) fn take_prompt_reads(&mut self) -> PromptReads {
+        std::mem::replace(&mut self.prompt_reads, PromptReads::new())
     }
 
     /// Reads, off the foreground, what the next prompt would be built from.
@@ -1657,7 +1676,9 @@ impl ChatView {
         let connection = self.connection.clone()?;
         let session_id = self.shown.as_ref()?.id.clone();
         let draft = message_text(&self.composer.read(cx).value()).to_owned();
+        let reading = self.prompt_reads.guard();
         Some(tokio_bridge::spawn_blocking(cx, move || {
+            let _reading = reading;
             let context = connection.read_context()?;
             chat::next_prompt(&context, &session_id, &draft)
         }))

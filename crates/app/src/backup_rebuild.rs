@@ -198,7 +198,7 @@ pub fn rebuild_backup_index(
     let previous = load_index(&index_path)
         .map(|index| index.entries.len())
         .inspect_err(|error| {
-            tracing::warn!(error = %error, "app.rebuild_index.old_index_unreadable");
+            tracing::warn!(error = %error_chain(&error), "app.rebuild_index.old_index_unreadable");
         });
     let rebuilt = rebuild_index_stepwise(&backups_dir, keys, |done, total| {
         progress.report(done, total);

@@ -221,7 +221,7 @@ impl ApiClient {
                 phase = "request",
                 result = "error",
                 elapsed_ms = elapsed_ms,
-                error = %err,
+                error = %error_chain(&err),
                 "client.models"
             ),
         }
@@ -315,7 +315,7 @@ impl ApiClient {
                     phase = "done",
                     result = "error",
                     elapsed_ms = elapsed_ms,
-                    error = %err,
+                    error = %error_chain(&err),
                     "client.stream"
                 );
                 return Err(err);
@@ -339,7 +339,7 @@ impl ApiClient {
                         elapsed_ms = elapsed_ms,
                         response_bytes = full_response.len(),
                         token_chunks = token_chunks,
-                        error = %err,
+                        error = %error_chain(&err),
                         "client.stream"
                     );
                     return Err(err);
@@ -431,7 +431,7 @@ impl ApiClient {
                     phase = "done",
                     result = "error",
                     elapsed_ms = elapsed_ms,
-                    error = %err,
+                    error = %error_chain(&err),
                     "client.complete"
                 );
                 return Err(err);
@@ -465,7 +465,7 @@ impl ApiClient {
                     phase = "done",
                     result = "error",
                     elapsed_ms = elapsed_ms,
-                    error = %err,
+                    error = %error_chain(&err),
                     "client.complete"
                 );
                 return Err(err);
@@ -499,7 +499,7 @@ impl ApiClient {
                     phase = "request",
                     result = "error",
                     elapsed_ms = elapsed_ms,
-                    error = %err,
+                    error = %error_chain(&err),
                     "{}", log_target
                 );
                 return None;
@@ -518,7 +518,7 @@ impl ApiClient {
                     phase = "request",
                     result = "error",
                     elapsed_ms = elapsed_ms,
-                    error = %err,
+                    error = %error_chain(&err),
                     "{}", log_target
                 );
                 return None;
@@ -548,7 +548,7 @@ impl ApiClient {
                     phase = "request",
                     result = "error",
                     elapsed_ms = elapsed_ms,
-                    error = %err,
+                    error = %error_chain(&err),
                     "{}", log_target
                 );
                 return None;
@@ -575,7 +575,7 @@ impl ApiClient {
                     phase = "request",
                     result = "error",
                     elapsed_ms = elapsed_ms,
-                    error = %err,
+                    error = %error_chain(&err),
                     "{}", log_target
                 );
                 None
@@ -657,14 +657,13 @@ impl ApiClient {
         let url = format!("{}{}", self.base_url.trim_end_matches("/v1"), endpoint);
         let start = Instant::now();
         let builder =
-            apply_auth(&self.auth, self.client.post(&url).json(&body)).map_err(|err| {
+            apply_auth(&self.auth, self.client.post(&url).json(&body)).inspect_err(|err| {
                 tracing::error!(
                     phase = "auth",
                     result = "error",
-                    error = %err,
+                    error = %error_chain(err),
                     "{}", log_target
                 );
-                err
             })?;
 
         let resp = builder.send().await.map_err(|err| {
@@ -674,7 +673,7 @@ impl ApiClient {
                 phase = "request",
                 result = "error",
                 elapsed_ms = elapsed_ms,
-                error = %err,
+                error = %error_chain(&err),
                 "{}", log_target
             );
             err
@@ -704,7 +703,7 @@ impl ApiClient {
                 phase = "request",
                 result = "error",
                 elapsed_ms = elapsed_ms,
-                error = %err,
+                error = %error_chain(&err),
                 "{}", log_target
             );
             err
@@ -819,7 +818,7 @@ async fn read_error_body(mut response: reqwest::Response) -> String {
             Err(error) => {
                 break Some(format!(
                     "[reading the body failed: {}]",
-                    ApiError::from(error)
+                    error_chain(&ApiError::from(error))
                 ));
             }
         }
@@ -1370,7 +1369,7 @@ mod tests {
         );
     }
 
-    /// Closed port + Auth::Query must never leak the secret via error Display.
+    /// Closed port + Auth::Query must never leak the secret via error Display or Debug.
     #[tokio::test]
     async fn query_auth_secret_absent_from_connection_errors() {
         const SECRET: &str = "ADAMANTINE_SECRET_TOKEN_123";
@@ -1381,6 +1380,7 @@ mod tests {
         // Port 9 is conventionally closed / discard; connection fails quickly.
         let client = ApiClient::new("http://127.0.0.1:9/v1", false, auth);
         let sampling = SamplingParams::default();
+        let shown = |error: &ApiError| format!("{}\n{error:?}", error_chain(error));
 
         let fetch_err = client.fetch_model_name().await.unwrap_err();
         assert!(
@@ -1388,25 +1388,53 @@ mod tests {
             "fetch_model_name leaked secret: {fetch_err}"
         );
 
-        let complete_err = client
-            .complete("hi", &[], &sampling)
-            .await
-            .unwrap_err()
-            .to_string();
+        let complete_err = shown(&client.complete("hi", &[], &sampling).await.unwrap_err());
         assert!(
             !complete_err.contains(SECRET),
             "complete leaked secret: {complete_err}"
         );
 
         let mut sink = Vec::new();
-        let stream_err = client
-            .stream_completion("hi", &[], &sampling, &mut sink)
-            .await
-            .unwrap_err()
-            .to_string();
+        let stream_err = shown(
+            &client
+                .stream_completion("hi", &[], &sampling, &mut sink)
+                .await
+                .unwrap_err(),
+        );
         assert!(
             !stream_err.contains(SECRET),
             "stream_completion leaked secret: {stream_err}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_says_why_and_hides_the_urls_secrets() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        // reqwest moves userinfo into a header before it sends, so the query is what reaches the
+        // error. The `)` would end a URL found by scanning text.
+        let client = ApiClient::new(
+            &format!("http://someone:pass)word@{address}/v1"),
+            false,
+            Auth::Query {
+                name: "api_key".into(),
+                value: "query)secret".into(),
+            },
+        );
+
+        let error = client
+            .complete("hi", &[], &SamplingParams::default())
+            .await
+            .unwrap_err();
+
+        let chain = error_chain(&error);
+        assert_eq!(error.to_string(), "HTTP request failed");
+        assert!(chain.to_lowercase().contains("refused"), "{chain}");
+        assert!(chain.contains("api_key=REDACTED"), "{chain}");
+        for secret in ["pass)word", "pass%29word", "query)secret", "query%29secret"] {
+            assert!(!chain.contains(secret), "{chain}");
+            assert!(!format!("{error:?}").contains(secret), "{error:?}");
+        }
     }
 }

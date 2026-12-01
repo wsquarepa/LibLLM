@@ -150,7 +150,7 @@ fn read_only_recover_refuses_pending_rekey_without_writing() {
     prepare_rekey(data_dir, &old_keys, &new_keys).expect("stage backup re-key");
     Database::open(&db_path, Some(old_keys.db_key()))
         .expect("open database for re-key")
-        .rekey(new_keys.db_key())
+        .rekey(old_keys.db_key(), new_keys.db_key())
         .expect("re-key the database and leave backup journal pending");
 
     assert_read_only_recover_refuses_maintenance(data_dir, &["--passkey", "new"]);

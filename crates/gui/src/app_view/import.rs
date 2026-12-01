@@ -111,11 +111,11 @@ impl AppView {
                 Ok(Ok(Some(paths))) => paths,
                 Ok(Ok(None)) => return,
                 Ok(Err(error)) => {
-                    tracing::error!(error = %error, "app_view.import_dialog");
+                    tracing::error!(error = format_args!("{error:#}"), "app_view.import_dialog");
                     return;
                 }
                 Err(error) => {
-                    tracing::error!(error = %error, "app_view.import_dialog");
+                    tracing::error!(error = %error_chain(&error), "app_view.import_dialog");
                     return;
                 }
             };

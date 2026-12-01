@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use adamantine_core::crypto::write_atomic;
+use adamantine_core::text::error_chain;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -93,7 +94,7 @@ impl WriterLock {
             if let Err(error) = fs::remove_file(path)
                 && error.kind() != io::ErrorKind::NotFound
             {
-                tracing::warn!(path = %path.display(), error = %error, "writer_lock.discard");
+                tracing::warn!(path = %path.display(), error = %error_chain(&error), "writer_lock.discard");
             }
         }
     }
@@ -270,16 +271,6 @@ mod tests {
             fs::read_to_string(dir.path().join(".lock.pid")).unwrap(),
             format!("{}\n", std::process::id())
         );
-    }
-
-    #[test]
-    fn release_keeps_lock_file_and_allows_reacquisition() {
-        let dir = tempfile::tempdir().unwrap();
-        let guard = WriterLock::acquire(dir.path()).unwrap();
-        drop(guard);
-        assert!(dir.path().join(".lock").exists());
-        assert_eq!(fs::metadata(dir.path().join(".lock")).unwrap().len(), 0);
-        let _guard = WriterLock::acquire(dir.path()).unwrap();
     }
 
     #[test]

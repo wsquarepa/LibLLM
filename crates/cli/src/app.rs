@@ -173,7 +173,7 @@ pub async fn run() -> anyhow::Result<()> {
         filter_env: filter_env.as_deref(),
     })?;
 
-    adamantine_core::timed_result!(
+    adamantine_core::timed_result!(describe = crate::anyhow_chain;
         tracing::Level::INFO,
         "startup.phase",
         phase = "ensure_dirs" ;
@@ -262,7 +262,7 @@ pub async fn run() -> anyhow::Result<()> {
             cli::parse_talkativeness(args.talkativeness.as_deref().unwrap_or(""))
                 .context("parsing --talkativeness")?;
     }
-    let (save_mode, mut db, keys) = adamantine_core::timed_result!(
+    let (save_mode, mut db, keys) = adamantine_core::timed_result!(describe = crate::anyhow_chain;
         tracing::Level::INFO,
         "startup.phase",
         phase = "open_turn_database" ;

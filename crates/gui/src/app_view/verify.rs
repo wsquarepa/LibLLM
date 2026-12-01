@@ -178,12 +178,12 @@ impl AppView {
         let (operation, archived) = match outcome {
             Ok((operation, Ok(archived))) => (operation, archived),
             Ok((_, Err(error))) => {
-                tracing::info!(error = %error, "app_view.chain_passkey");
+                tracing::info!(error = %error_chain(&error), "app_view.chain_passkey");
                 form.update(cx, |form, cx| form.fail(error_chain(&error), window, cx));
                 return;
             }
             Err(error) => {
-                tracing::error!(error = %error, "app_view.chain_passkey");
+                tracing::error!(error = %error_chain(&error), "app_view.chain_passkey");
                 form.update(cx, |form, cx| form.fail(error_chain(&error), window, cx));
                 return;
             }

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use adamantine_core::session::{Role, Session};
+use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use chrono::{DateTime, Local, TimeZone};
@@ -121,7 +122,7 @@ impl MessageAuthors {
 /// logged and shown as stored.
 pub fn sent_label(timestamp: &str) -> String {
     sent_label_at(timestamp, &Local::now()).unwrap_or_else(|error| {
-        tracing::debug!(timestamp, error = %error, "message_header.unparseable_timestamp");
+        tracing::debug!(timestamp, error = %error_chain(&error), "message_header.unparseable_timestamp");
         timestamp.to_owned()
     })
 }

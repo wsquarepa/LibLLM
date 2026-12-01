@@ -103,6 +103,14 @@ pub enum DbError {
         current: i64,
     },
 
+    /// The database does not open with the new key after a rekey that reported success.
+    #[error("the database {} does not open with the new key after the rekey", path.display())]
+    RekeyUnconfirmed {
+        path: PathBuf,
+        #[source]
+        source: Box<DbError>,
+    },
+
     /// A file I/O operation failed (e.g. chmod, WAL sidecar permissions).
     #[error("{context}")]
     Io {

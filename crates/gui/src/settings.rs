@@ -2,6 +2,7 @@
 
 use adamantine_config::ConfigError;
 use adamantine_core::config::{AppearanceConfig, Config, ThemeMode, WindowConfig};
+use adamantine_core::text::error_chain;
 
 /// Holds the `[window]` and `[appearance]` settings loaded at startup and writes them back
 /// when the app changes them.
@@ -86,7 +87,7 @@ impl Settings {
         }
         match self.write() {
             Ok(()) => self.dirty = false,
-            Err(error) => tracing::error!(error = %error, "settings.save"),
+            Err(error) => tracing::error!(error = %error_chain(&error), "settings.save"),
         }
     }
 

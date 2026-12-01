@@ -155,7 +155,7 @@ pub async fn check_and_run_migration(
     }
 
     let migrate_path_str = migrate_path.display().to_string();
-    let status = adamantine_core::timed_result!(
+    let status = adamantine_core::timed_result!(describe = crate::anyhow_chain;
         tracing::Level::INFO,
         "legacy.migration.run",
         path = migrate_path_str.as_str(),

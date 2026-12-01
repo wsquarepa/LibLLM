@@ -8,6 +8,7 @@ use crate::tokenizer::TokenCounter;
 use adamantine_core::files::{FileError, ResolvedFile};
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, Role};
+use adamantine_core::text::error_chain;
 
 /// Matches `run_summary_task`'s `SamplingParams.max_tokens`: the reserved space for
 /// the response in the file-summary completion call.
@@ -227,7 +228,7 @@ impl Summarizer {
                 phase = "done",
                 result = "error",
                 elapsed_ms = elapsed_ms,
-                error = %err,
+                error = %error_chain(&err),
                 "summarize.run"
             ),
         }

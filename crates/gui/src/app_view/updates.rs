@@ -1,4 +1,5 @@
 use adamantine_app::update_check;
+use adamantine_core::text::error_chain;
 use gpui::Context;
 
 use super::{AppView, UpdateStatus};
@@ -24,7 +25,7 @@ impl AppView {
                 Ok(Ok(None)) => UpdateStatus::UpToDate,
                 Ok(Err(_)) => UpdateStatus::Failed,
                 Err(error) => {
-                    tracing::warn!(error = %error, "app_view.update_task_failed");
+                    tracing::warn!(error = %error_chain(&error), "app_view.update_task_failed");
                     UpdateStatus::Failed
                 }
             };

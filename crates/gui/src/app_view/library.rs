@@ -296,11 +296,11 @@ impl AppView {
             let read = match reading.await {
                 Ok(Ok(read)) => read,
                 Ok(Err(error)) => {
-                    tracing::warn!(error = %error, "app_view.library_pictures");
+                    tracing::warn!(error = %error_chain(&error), "app_view.library_pictures");
                     return;
                 }
                 Err(error) => {
-                    tracing::warn!(error = %error, "app_view.library_pictures");
+                    tracing::warn!(error = %error_chain(&error), "app_view.library_pictures");
                     return;
                 }
             };

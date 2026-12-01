@@ -5,12 +5,13 @@ use crate::client::AuthError;
 /// All errors produced by the protocol layer (HTTP client, tokenizer, summarizer).
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
-    /// A reqwest transport, connection, or response-parse error.
+    /// A reqwest transport, connection, or response-parse error. Its causes say why, such as a
+    /// refused connection, so show it with its source chain.
     ///
-    /// Stored as already-redacted display text so secrets in request URLs
-    /// (query values, userinfo) never surface via `Display`.
-    #[error("{0}")]
-    Request(String),
+    /// Built only by `From`, which redacts secrets in the request URL (query values, userinfo)
+    /// before either `Display` or `Debug` can show them.
+    #[error("HTTP request failed")]
+    Request(#[source] reqwest::Error),
 
     /// Authentication configuration could not be applied to the request.
     #[error(transparent)]
@@ -38,8 +39,8 @@ pub enum ApiError {
 }
 
 impl From<reqwest::Error> for ApiError {
-    fn from(err: reqwest::Error) -> Self {
-        ApiError::Request(crate::redact::redact_error_text(&err.to_string()))
+    fn from(error: reqwest::Error) -> Self {
+        ApiError::Request(crate::redact::redact_request_url(error))
     }
 }
 

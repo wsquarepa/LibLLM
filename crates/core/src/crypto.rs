@@ -3,6 +3,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::text::error_chain;
 use argon2::Argon2;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -324,7 +325,7 @@ pub fn load_or_create_salt(path: &Path) -> Result<[u8; SALT_LEN], CryptoError> {
                 phase = "create",
                 result = "error",
                 path = %path.display(),
-                error = %err,
+                error = %error_chain(&err),
                 "crypto.salt",
             );
             Err(CryptoError::WriteSaltFile {
@@ -371,7 +372,7 @@ fn read_salt_file(path: &Path) -> Result<Option<[u8; SALT_LEN]>, CryptoError> {
                 phase = "load",
                 result = "error",
                 path = %path.display(),
-                error = %err,
+                error = %error_chain(&err),
                 "crypto.salt",
             );
             Err(CryptoError::ReadSaltFile {

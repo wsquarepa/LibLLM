@@ -10576,6 +10576,75 @@ fn submit_passkey_dialog(view: &Entity<AppView>, visual: &mut VisualTestContext)
     });
 }
 
+#[cfg(unix)]
+#[gpui::test]
+async fn a_passkey_change_waits_for_a_count_that_is_still_reading(cx: &mut TestAppContext) {
+    /// Long enough for an unheld change, which takes well under a second here, to have taken its
+    /// backup point.
+    const HELD_FOR: Duration = Duration::from_secs(3);
+    let data_dir = isolated_data_dir();
+    let (window, view) = open_app_with(cx, Config::default(), encrypted_dir_startup());
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    submit(&mut visual, "/clear");
+    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) > 0);
+
+    // A count reads the config file before it opens the database. As a FIFO, the file holds that
+    // read until the writing end, whose opening shows the read has started, is closed.
+    let config_path = adamantine_config::config_path();
+    adamantine_config::save(&Config::default()).expect("the config is written");
+    let config = std::fs::read(&config_path).expect("the config reads");
+    std::fs::remove_file(&config_path).expect("the config is removed");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&config_path)
+        .output()
+        .expect("mkfifo runs");
+    assert!(made.status.success(), "{made:?}");
+    let fifo = config_path.clone();
+    let reader_arrived = std::thread::spawn(move || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(fifo)
+            .expect("the FIFO opens")
+    });
+    type_message(&mut visual, "hello");
+    wait_until(&mut visual, |visual| {
+        visual.executor().advance_clock(COUNT_PAUSE);
+        reader_arrived.is_finished()
+    });
+    let mut held_read = reader_arrived.join().expect("the count is reading");
+    // Whatever reads the config from here on gets a file; the count keeps the FIFO.
+    let replacement = data_dir.path().join("config.toml.next");
+    std::fs::write(&replacement, &config).expect("the config is rewritten");
+    std::fs::rename(&replacement, &config_path).expect("the config is back");
+    keys(&mut visual, "ctrl-a backspace");
+
+    fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+    let form = passkey_form(&view, &visual);
+    click(&mut visual, CHANGE_PASSKEY_SELECTOR);
+    let started = std::time::Instant::now();
+    while started.elapsed() < HELD_FOR {
+        visual.run_until_parked();
+        std::thread::sleep(WAIT_STEP);
+    }
+
+    assert!(form.read_with(&visual, |form, _| form.is_busy()));
+    assert!(
+        !data_dir.path().join("backups").exists(),
+        "the change has not started"
+    );
+
+    std::io::Write::write_all(&mut held_read, &config).expect("the count gets its config");
+    drop(held_read);
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.passkey_dialog().is_none())
+    });
+    assert!(data_dir.path().join("backups").exists());
+    close_app(window, view, visual, cx);
+    assert!(adamantine_app::data_dir::unlock(data_dir.path(), passkey(NEW_PASSKEY)).is_ok());
+}
+
 #[gpui::test]
 async fn changing_the_passkey_from_the_dialog_is_what_the_next_launch_asks_for(
     cx: &mut TestAppContext,

@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use adamantine_core::text::error_chain;
 use interprocess::local_socket::tokio::{Listener, Stream, prelude::*};
 use interprocess::local_socket::{ListenerOptions, Name};
 use thiserror::Error;
@@ -247,13 +248,13 @@ async fn accept_requests(
                                 FOCUS_REFUSED
                             };
                             if let Err(error) = connection.write_u8(response).await {
-                                tracing::debug!(error = %error, "single_instance.reply");
+                                tracing::debug!(error = %error_chain(&error), "single_instance.reply");
                             }
                         }
                     });
                 }
                 Err(error) => {
-                    tracing::warn!(error = %error, "single_instance.accept");
+                    tracing::warn!(error = %error_chain(&error), "single_instance.accept");
                     tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
                 }
             }
@@ -271,11 +272,11 @@ async fn is_focus_request(connection: impl AsyncRead + Unpin) -> bool {
             false
         }
         Ok(Err(error)) => {
-            tracing::warn!(error = %error, "single_instance.read");
+            tracing::warn!(error = %error_chain(&error), "single_instance.read");
             false
         }
         Err(error) => {
-            tracing::debug!(error = %error, "single_instance.read_timeout");
+            tracing::debug!(error = %error_chain(&error), "single_instance.read_timeout");
             false
         }
     }

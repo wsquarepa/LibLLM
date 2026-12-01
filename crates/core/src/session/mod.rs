@@ -43,17 +43,6 @@ impl SaveMode {
     }
 }
 
-/// Lightweight session metadata used for sidebar display and session switching.
-pub struct SessionEntry {
-    pub id: String,
-    pub display_name: String,
-    pub message_count: Option<usize>,
-    pub updated_at: Option<String>,
-    pub sidebar_label: String,
-    pub sidebar_preview: Option<String>,
-    pub is_new_chat: bool,
-}
-
 /// A conversation session: a message tree plus metadata (model, character, worldbooks, etc.).
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Session {

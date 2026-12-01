@@ -9,6 +9,7 @@ use adamantine_app::update_check::{
     Asset, CommitComparison, DEFAULT_API_BASE, REPO, Release, compare_commit, fetch_release,
     fetch_releases, parse_release_hash, parse_version_tag,
 };
+use adamantine_core::text::error_chain;
 
 use super::{CHANNEL, TARGET};
 
@@ -102,7 +103,7 @@ pub(super) async fn download_and_replace(client: &reqwest::Client, asset: &Asset
     if let Err(e) = std::fs::rename(&tmp_path, &exe_path) {
         let _ = std::fs::rename(&old_path, &exe_path);
         let install_elapsed = install_start.elapsed().as_secs_f64() * 1000.0;
-        tracing::error!(phase = "rollback", result = "error", exe_path = %exe_path.display(), elapsed_ms = install_elapsed, err = %e, "update.install");
+        tracing::error!(phase = "rollback", result = "error", exe_path = %exe_path.display(), elapsed_ms = install_elapsed, err = %error_chain(&e), "update.install");
         return Err(e).context("failed to install new binary");
     }
     let _ = std::fs::remove_file(&old_path);

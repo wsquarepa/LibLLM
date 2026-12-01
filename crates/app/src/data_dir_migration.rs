@@ -10,6 +10,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use adamantine_core::text::error_chain;
 use thiserror::Error;
 
 use crate::writer_lock::{WriterLock, WriterLockError};
@@ -257,7 +258,7 @@ fn discard_staging(staging: &Path) {
     if let Err(error) = fs::remove_dir_all(staging)
         && error.kind() != io::ErrorKind::NotFound
     {
-        tracing::warn!(path = %staging.display(), %error, "failed to remove partial data directory copy");
+        tracing::warn!(path = %staging.display(), error = %error_chain(&error), "failed to remove partial data directory copy");
     }
 }
 

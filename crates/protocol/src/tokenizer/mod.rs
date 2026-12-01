@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::error::{ApiError, Result};
+use adamantine_core::text::error_chain;
 use lru::LruCache;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -227,7 +228,7 @@ impl TokenCounter {
                             result = "ok",
                             kind = "server",
                             flavor = kobold.flavor().as_str(),
-                            llama_error = %llama_err,
+                            llama_error = %error_chain(&llama_err),
                             "tokenizer.init"
                         );
                         TokenizerBackend::Server(kobold)
@@ -237,8 +238,8 @@ impl TokenCounter {
                             phase = "probe",
                             result = "fallback",
                             kind = "heuristic",
-                            llama_error = %llama_err,
-                            kobold_error = %kobold_err,
+                            llama_error = %error_chain(&llama_err),
+                            kobold_error = %error_chain(&kobold_err),
                             "tokenizer.init"
                         );
                         TokenizerBackend::Heuristic(HeuristicTokenizer::standard())
@@ -334,7 +335,7 @@ impl TokenCounter {
                     phase = "refresh",
                     result = "error",
                     text_bytes = text.len(),
-                    error = %err,
+                    error = %error_chain(&err),
                     "tokenizer.refresh"
                 );
             }

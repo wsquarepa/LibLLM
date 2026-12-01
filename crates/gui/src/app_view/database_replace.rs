@@ -182,7 +182,7 @@ impl AppView {
             cx,
         );
         if let Err(nothing) = lent {
-            tracing::error!(error = %nothing, "app_view.replace_database");
+            tracing::error!(error = %error_chain(&nothing), "app_view.replace_database");
             let message = format!("The database was not replaced: {nothing}");
             self.report_loan_problem(PROBLEM_TITLE, message, window, cx);
         }
@@ -200,7 +200,7 @@ impl AppView {
                 feedback::success(REPLACED, window, cx);
             }
             Err(error) => {
-                tracing::error!(error = %error, "app_view.replace_database");
+                tracing::error!(error = %error_chain(&error), "app_view.replace_database");
                 let message = format!("The database was not replaced: {}", error_chain(&error));
                 self.report_loan_problem(PROBLEM_TITLE, message, window, cx);
             }

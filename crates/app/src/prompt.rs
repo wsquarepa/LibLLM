@@ -8,6 +8,7 @@ use adamantine_core::preset::{InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile_rules};
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::template::apply_template_vars;
+use adamantine_core::text::error_chain;
 use adamantine_core::worldinfo::{ActivatedEntry, RuntimeWorldBook};
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::DbError;
@@ -344,10 +345,10 @@ impl TurnPrompt {
     /// prompt can still be over the limit. When the tokens cannot be counted the whole prompt is
     /// sent, as 3.x did, and the failure is logged.
     pub async fn fitted(&self, counter: &TokenCounter, token_limit: usize) -> String {
-        let dropped = match self.drop_to_fit(counter, token_limit).await {
+        let dropped = match self.drop_to_fit(counter, token_limit, 0).await {
             Ok(dropped) => dropped,
             Err(error) => {
-                tracing::warn!(result = "fallback_untrimmed", error = %error, "chat.prompt.fit");
+                tracing::warn!(result = "fallback_untrimmed", error = %error_chain(&error), "chat.prompt.fit");
                 0
             }
         };
@@ -361,14 +362,20 @@ impl TurnPrompt {
         self.render(dropped)
     }
 
-    /// How many of the oldest messages [`Self::fitted`] leaves out.
+    /// How many of the oldest messages [`Self::fitted`] leaves out. `likely_drop` is where the
+    /// search starts, such as the answer for an earlier draft of the same prompt; it changes how
+    /// many tokenize requests are made, never the answer. Pass 0 when there is none.
     pub(crate) async fn drop_to_fit(
         &self,
         counter: &TokenCounter,
         token_limit: usize,
+        likely_drop: usize,
     ) -> adamantine_protocol::error::Result<usize> {
         let max_drop = self.droppable().saturating_sub(1);
-        smallest_drop(counter, token_limit, max_drop, |k| self.render(k)).await
+        smallest_drop(max_drop, likely_drop, |k| {
+            fits_within(counter, token_limit, self.render(k))
+        })
+        .await
     }
 
     fn droppable(&self) -> usize {
@@ -450,32 +457,65 @@ impl TurnPrompt {
     }
 }
 
-/// The smallest `k` in `0..=max_drop` for which `render(k)` counts at most `budget` tokens, found
-/// by binary search, or `max_drop` when none does.
-async fn smallest_drop<F>(
+async fn fits_within(
     counter: &TokenCounter,
     budget: usize,
-    max_drop: usize,
-    render: F,
-) -> adamantine_protocol::error::Result<usize>
+    prompt: String,
+) -> adamantine_protocol::error::Result<bool> {
+    Ok(counter.count_authoritative(&prompt).await? <= budget)
+}
+
+/// The smallest `k` in `0..=max_drop` for which `fits(k)` holds, or `max_drop` when none does.
+/// `fits` must keep holding once it holds, as dropping more messages never makes a prompt longer.
+///
+/// A `likely_drop` of 0 asks about 0 and then bisects. Any other starts there and widens in
+/// doubling steps until the answer is bracketed, so a right guess takes two questions.
+async fn smallest_drop<F, Fut, E>(max_drop: usize, likely_drop: usize, fits: F) -> Result<usize, E>
 where
-    F: Fn(usize) -> String,
+    F: Fn(usize) -> Fut,
+    Fut: Future<Output = Result<bool, E>>,
 {
-    if counter.count_authoritative(&render(0)).await? <= budget {
-        return Ok(0);
+    let start = likely_drop.min(max_drop);
+    // Nothing below `lo` fits, and `hi` either fits or is `max_drop`.
+    let (mut lo, mut hi) = (0, max_drop);
+    let mut step = 1;
+    if start == 0 {
+        if fits(0).await? {
+            return Ok(0);
+        }
+        lo = 1;
+    } else if fits(start).await? {
+        hi = start;
+        while lo < hi {
+            let probe = start.saturating_sub(step);
+            if !fits(probe).await? {
+                lo = probe + 1;
+                break;
+            }
+            hi = probe;
+            step *= 2;
+        }
+    } else {
+        lo = start + 1;
+        while lo < hi {
+            let probe = (start + step).min(hi - 1);
+            if fits(probe).await? {
+                hi = probe;
+                break;
+            }
+            lo = probe + 1;
+            step *= 2;
+        }
     }
-    let (mut lo, mut hi) = (1usize, max_drop);
-    let mut best = max_drop;
-    while lo <= hi {
+    while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        if counter.count_authoritative(&render(mid)).await? <= budget {
-            best = mid;
-            hi = mid - 1;
+        if fits(mid).await? {
+            hi = mid;
         } else {
             lo = mid + 1;
         }
     }
-    Ok(best)
+    Ok(hi)
 }
 
 pub fn replace_template_vars<F>(
@@ -528,6 +568,33 @@ mod tests {
             .tree
             .push(None, Message::new(Role::User, content.to_owned()));
         session
+    }
+
+    #[tokio::test]
+    async fn the_drop_search_finds_the_same_answer_from_any_start() {
+        for max_drop in 0..=20 {
+            // A `first_fit` past `max_drop` is a prompt that never fits.
+            for first_fit in 0..=max_drop + 1 {
+                for likely_drop in 0..=max_drop + 2 {
+                    let asked = std::cell::Cell::new(0);
+                    let found = smallest_drop(max_drop, likely_drop, |k| {
+                        assert!(k <= max_drop, "asked about {k} of {max_drop}");
+                        asked.set(asked.get() + 1);
+                        std::future::ready(Ok::<_, std::convert::Infallible>(k >= first_fit))
+                    })
+                    .await
+                    .unwrap();
+
+                    let case =
+                        format!("max {max_drop}, first fit {first_fit}, start {likely_drop}");
+                    assert_eq!(found, first_fit.min(max_drop), "{case}");
+                    assert!(asked.get() <= 10, "{case} asked {}", asked.get());
+                    if likely_drop == first_fit && first_fit <= max_drop {
+                        assert!(asked.get() <= 2, "{case} asked {}", asked.get());
+                    }
+                }
+            }
+        }
     }
 
     #[test]

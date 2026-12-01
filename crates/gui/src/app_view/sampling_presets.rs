@@ -32,7 +32,7 @@ type Listed = Result<Vec<SamplingPreset>, String>;
 
 fn list_presets(db: &Database) -> Listed {
     sampling_presets::list(db).map_err(|error| {
-        tracing::error!(error = %error, "app_view.list_sampling_presets");
+        tracing::error!(error = %error_chain(&error), "app_view.list_sampling_presets");
         error_chain(&error)
     })
 }
@@ -94,7 +94,7 @@ impl AppView {
         match sampling_presets::set_for_session(db, session_id, preset_id) {
             Ok(()) => self.refresh_open_session(cx),
             Err(error) => {
-                tracing::error!(error = %error, "app_view.session_sampling");
+                tracing::error!(error = %error_chain(&error), "app_view.session_sampling");
                 let message = error_chain(&error);
                 self.composer_chips(cx)
                     .update(cx, |chips, cx| chips.fail(message, cx));

@@ -132,6 +132,70 @@ changes that are not saved asks whether to save, discard or keep editing, includ
 close the window. Deleting a preset moves the chats that use it to Default, after a
 confirmation that says how many there are. Default cannot be deleted.
 
+## Importing
+
+Drop character cards, world books, personas or system prompts anywhere on the window outside the
+composer, and the Library opens at the **Import view**. A drop on the composer attaches the files
+instead. **Import…** on the Library's Characters and Personas lists opens the file dialog, and
+the files it picks are read as that kind.
+
+The Import view shows one row per item: its kind, its name and a preview line, such as a card's
+greeting count or a world book's entry count. A PNG is a character card. A JSON file is
+recognised by what it holds, so a file that only has a `name` is not taken for a card. A `.txt`
+file, or a file no kind recognises ("Not a recognised file; choose its kind"), offers a choice of
+the kinds that read its extension. A `.txt` item is named by its file name as written, without
+the extension and surrounding spaces. A file that is missing, is a folder, is too large or does
+not parse shows why on its row and is left out.
+
+A name that is already taken, by a stored item or an earlier row, offers **Rename**, which is
+the default and adds " (2)", " (3)" and so on, **Replace** or **Skip**. Replace asks first and
+says how many sessions use the item. **Import N** stores the rows, each on its own, and shows
+how each went. When any row replaces an item, a backup point is taken first, and if that backup
+fails nothing is imported and the view says why. Closing the Library while the import runs
+leaves it running; a notification says how it ended and its **Details** reopens the result.
+
+## Backups
+
+Settings › Data & security has a **Backups** group and a **Retention** group. The app takes a
+backup point when the window closes, every hour while the database changed since the last one,
+and before a passkey change, a database replace or an import that replaces an item. Those last
+three stop if the backup fails. **Enabled** under Retention switches the automatic backups off;
+the others are always taken.
+
+- **Back up now** takes a backup point even with automatic backups off.
+- The backup point list shows each point, newest first, with its time and age, Base or Diff, its
+  size, whether it is encrypted, and its key status: Current, Archived with the key's
+  fingerprint, Archived (unknown key), Unencrypted, or Base missing for an encrypted diff whose
+  base is gone.
+- **Restore…** on a point replaces your data with it, after a confirmation. A point made under
+  an earlier passkey asks for that passkey, which is used for this restore only. The data it
+  replaces is kept as a single safety copy, `pre_restore/pre-restore-<timestamp>.db`, until the
+  next restore. A point older than data you have now (such as presets you made) asks again,
+  naming what would be discarded.
+- **Verify** checks that every point's file is intact. With **Full check** it also replays
+  every chain made under the current passkey; a chain made under an earlier one is listed as
+  "Not replayed: needs the passkey it was made with". **Check with its passkey…** on such a
+  point replays that chain with the passkey you type.
+- **Rebuild index** reconstructs the backup index from the backup files, after copying it to
+  `backups/index.json.pre-rebuild.bak`. A rebuild that finds fewer points than the index lists
+  asks before replacing it.
+- **Replace database from file…** loads a plaintext copy made by Export database or `admc db
+  dump`, after a confirmation and a backup point of your current data. A copy whose schema
+  version differs from this build's is refused.
+
+Verify and Rebuild index show their progress and **Cancel** in their row and keep running when
+Settings closes, with a spinner beside the gear and a notification when they end. A restore and
+a database replace cover the window until they finish. Only one of these runs at a time, so a
+second one waits or says what it waits for.
+
+After you unlock, the app opens the backup index once. A passkey change that was interrupted is
+finished then. If its journal matches neither the current passkey nor the one before it, a
+notification that stays leads to Data & security, where the backup point list shows the steps to
+fix it by hand: rename the index saved before the change over `backups/index.json`, then delete
+the journal, both named with their paths. Then close and reopen Settings. Until then backups,
+Change passkey and the actions above are unavailable, and the hourly and closing backups are
+skipped.
+
 ## One-Off Prompts
 
 Use `-m` for script-friendly prompts:

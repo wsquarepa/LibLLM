@@ -48,7 +48,7 @@ pub async fn run() -> anyhow::Result<()> {
     let mut args = Args::from_arg_matches_mut(&mut matches).unwrap_or_else(|error| error.exit());
     let askpass_program = askpass::program_from_env();
     let askpass_program = askpass_program.as_deref();
-    let passkey = validation::validate_passkey_argument(&mut args, passkey_source)
+    let mut passkey = validation::validate_passkey_argument(&mut args, passkey_source)
         .unwrap_or_else(|error| error.exit());
     let archived_passkey = match args.command.as_mut() {
         Some(cli::Command::Recover {
@@ -214,7 +214,7 @@ pub async fn run() -> anyhow::Result<()> {
         adamantine_config::migrate_config();
         legacy_migration::check_and_run_migration(
             args.no_encrypt,
-            passkey.as_deref().map(String::as_str),
+            &mut passkey,
             askpass_program,
             environment.github_token(),
         )

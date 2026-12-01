@@ -755,6 +755,58 @@ exit 7
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn legacy_migration_and_the_following_session_share_one_askpass_result() {
+    let sandbox = common::temp_dir();
+    let executable = sandbox.path().join("admc");
+    std::fs::copy(common::client_bin(), &executable).unwrap();
+    let seed = common::temp_dir();
+    let (opened, keys) = adamantine_app::data_dir::set_up_passkey(
+        seed.path(),
+        zeroize::Zeroizing::new("test-passkey".to_owned()),
+    )
+    .unwrap();
+    drop(opened);
+    let data = sandbox.path().join("data");
+    std::fs::create_dir_all(data.join("sessions")).unwrap();
+    std::fs::write(data.join("sessions/session.json"), "{}").unwrap();
+    std::fs::copy(seed.path().join(".salt"), data.join(".salt")).unwrap();
+
+    // Stand in for the 3.x utility. Enforce its input contract and install its expected output.
+    let migrate = sandbox.path().join("migrate");
+    std::fs::write(
+        &migrate,
+        r#"#!/bin/sh
+[ "$1" = "-d" ] && [ "$LIBLLM_PASSKEY" = "test-passkey" ] || exit 7
+cp "$MIGRATED_DATABASE" "$2/data.db"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&migrate, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let askpass = common::askpass_script(
+        sandbox.path(),
+        r#"echo invoked >> "$ASKPASS_LOG"
+echo test-passkey"#,
+    );
+    let log = sandbox.path().join("askpass.log");
+    let mut command = std::process::Command::new(executable);
+    command
+        .arg("-d")
+        .arg(&data)
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env("ADAMANTINE_ASKPASS", askpass)
+        .env("ASKPASS_LOG", &log)
+        .env("MIGRATED_DATABASE", seed.path().join("data.db"));
+
+    let (stderr, _) = send_one_message(command).await;
+
+    assert!(stderr.contains("Migration complete."), "{stderr}");
+    assert_eq!(std::fs::read_to_string(log).unwrap(), "invoked\n");
+    let db = Database::open_for_reading(&data.join("data.db"), Some(keys.db_key())).unwrap();
+    assert_eq!(db.list_sessions().unwrap().len(), 1);
+}
+
 #[test]
 fn passkey_is_rejected_for_plaintext_data_directory() {
     let dir = common::temp_dir();

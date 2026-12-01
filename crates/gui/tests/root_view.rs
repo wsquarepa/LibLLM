@@ -13908,6 +13908,33 @@ async fn the_change_picture_button_stands_out_from_the_detail_panel_in_both_them
 }
 
 #[gpui::test]
+async fn the_card_grids_focus_ring_has_the_inputs_rounded_corners(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    click(&mut visual, leak(card_selector(Kind::Character, ADA_SLUG)));
+
+    let card = bounds_of(&mut visual, leak(card_selector(Kind::Character, ADA_SLUG)));
+    let (ring, radius) = visual.update(|_, cx| (Theme::global(cx).ring, Theme::global(cx).radius));
+    let corners = visual.update(|window, _| {
+        let card = card.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.border_color == ring && quad.bounds.union(&card) == quad.bounds)
+            .map(|quad| quad.corner_radii.top_left)
+            .collect::<Vec<_>>()
+    });
+    let radius = visual.update(|window, _| radius.scale(window.scale_factor()));
+    assert!(!corners.is_empty(), "the focused grid draws its ring");
+    assert!(
+        corners.iter().all(|&corner| corner == radius),
+        "{corners:?}"
+    );
+}
+
+#[gpui::test]
 async fn library_details_offer_actions_only_for_sampling_presets(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();

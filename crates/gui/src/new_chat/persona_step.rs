@@ -380,6 +380,7 @@ impl NewChatWizard {
             .overflow_y_scroll()
             .track_scroll(&self.persona.scroll)
             .gap(GRID_CARD_GAP)
+            .rounded(cx.theme().radius)
             .map(|grid| theme::focus_ring(grid, false, cx))
             .focus(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(move |wizard, _: &CursorLeft, _, cx| {

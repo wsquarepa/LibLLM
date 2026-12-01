@@ -292,6 +292,7 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
         .w_full()
         .flex_1()
         .min_h_0()
+        .rounded(cx.theme().radius)
         .map(|grid| theme::focus_ring(grid, false, cx))
         .focus(|style| theme::focus_ring(style, true, cx))
         .on_action(cx.listener(move |host: &mut H, _: &CursorLeft, _, cx| {

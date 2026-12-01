@@ -31,6 +31,26 @@ pub(crate) enum Leave {
     Import,
 }
 
+/// Where the user reached an editor or the Import view from, which decides where finishing it
+/// leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Arrival {
+    /// From the Library's list, which finishing returns to.
+    FromList,
+    /// From outside the Library, which finishing closes.
+    FromOutside,
+}
+
+impl Arrival {
+    /// Where Save, Cancel, Escape or Back lead.
+    pub(super) fn finished(self) -> Leave {
+        match self {
+            Self::FromList => Leave::ToList,
+            Self::FromOutside => Leave::CloseLibrary,
+        }
+    }
+}
+
 /// What an editor asked for from outside the Library starts on.
 pub(crate) enum EditorStart {
     Stored(Uuid),
@@ -40,9 +60,7 @@ pub(crate) enum EditorStart {
 
 pub(super) struct OpenEditor {
     pub(super) form: Entity<SamplingEditor>,
-    /// Whether the editor was reached from outside the Library, so that finishing returns there
-    /// rather than to the list.
-    from_outside: bool,
+    arrival: Arrival,
     /// Where to go once the save in progress succeeds.
     after_save: Option<Leave>,
     /// Whether the unsaved-changes guard is open.
@@ -53,11 +71,7 @@ pub(super) struct OpenEditor {
 impl OpenEditor {
     /// Where Save, Cancel and Escape lead.
     fn finished(&self) -> Leave {
-        if self.from_outside {
-            Leave::CloseLibrary
-        } else {
-            Leave::ToList
-        }
+        self.arrival.finished()
     }
 }
 
@@ -78,12 +92,12 @@ impl Library {
     }
 
     pub(super) fn new_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_editor(PresetDraft::default(), false, window, cx);
+        self.open_editor(PresetDraft::default(), Arrival::FromList, window, cx);
     }
 
     pub(super) fn edit_preset(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(preset) = self.presets.get(id).cloned() {
-            self.open_editor(preset.into(), false, window, cx);
+            self.open_editor(preset.into(), Arrival::FromList, window, cx);
         }
     }
 
@@ -106,13 +120,13 @@ impl Library {
             }
             EditorStart::Unsaved(draft) => draft,
         };
-        self.open_editor(draft, true, window, cx);
+        self.open_editor(draft, Arrival::FromOutside, window, cx);
     }
 
     fn open_editor(
         &mut self,
         draft: PresetDraft,
-        from_outside: bool,
+        arrival: Arrival,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -137,7 +151,7 @@ impl Library {
         window.focus(&form.read(cx).name_focus(cx), cx);
         self.editor = Some(OpenEditor {
             form,
-            from_outside,
+            arrival,
             after_save: None,
             asking: false,
             _subscription: subscription,

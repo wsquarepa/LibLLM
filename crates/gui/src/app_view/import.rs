@@ -16,6 +16,7 @@ use gpui_component::WindowExt as _;
 use super::{AppView, Screen, feedback};
 use crate::confirm;
 use crate::import_view::{CommitItem, ImportView, ImportViewEvent, ItemId};
+use crate::library::Arrival;
 use crate::tokio_bridge;
 
 /// What the Replace confirmation says: the stored item and the sessions that use it.
@@ -89,7 +90,13 @@ impl AppView {
             );
             return;
         }
-        self.import_files(paths.paths().to_vec(), None, true, window, cx);
+        self.import_files(
+            paths.paths().to_vec(),
+            None,
+            Arrival::FromOutside,
+            window,
+            cx,
+        );
     }
 
     /// Asks for files with the platform's dialog and imports them as `kind`, which is never
@@ -120,8 +127,11 @@ impl AppView {
                 }
             };
             this.update_in(cx, |view, window, cx| {
-                let from_outside = view.library.is_none();
-                view.import_files(paths, Some(kind), from_outside, window, cx);
+                let arrival = match view.library {
+                    Some(_) => Arrival::FromList,
+                    None => Arrival::FromOutside,
+                };
+                view.import_files(paths, Some(kind), arrival, window, cx);
             })
             .ok();
         })
@@ -134,7 +144,7 @@ impl AppView {
         &mut self,
         paths: Vec<PathBuf>,
         forced: Option<ImportKind>,
-        from_outside: bool,
+        arrival: Arrival,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -197,7 +207,7 @@ impl AppView {
         })
         .detach();
         library.update(cx, |library, cx| {
-            library.show_import(import, from_outside, window, cx);
+            library.show_import(import, arrival, window, cx);
         });
     }
 
@@ -411,7 +421,7 @@ impl AppView {
         }
         if let Some(library) = self.library.clone() {
             library.update(cx, |library, cx| {
-                library.show_import(import, true, window, cx)
+                library.show_import(import, Arrival::FromOutside, window, cx)
             });
         }
     }

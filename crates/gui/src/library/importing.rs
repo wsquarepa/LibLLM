@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 
-use super::editing::Leave;
+use super::editing::{Arrival, Leave};
 use super::{GAP, Kind, Library, LibraryEvent};
 use crate::import_view::{ImportView, drop_overlay};
 
@@ -24,25 +24,19 @@ pub(super) enum HeldImport {
     /// The Import view of a commit that finished while the Library was closed.
     View {
         view: Entity<ImportView>,
-        from_outside: bool,
+        arrival: Arrival,
     },
 }
 
 /// The Import view while the Library shows it.
 pub(super) struct OpenImport {
     view: Entity<ImportView>,
-    /// Whether the view was reached from outside the Library, so that leaving it closes the
-    /// Library rather than returning to the list.
-    from_outside: bool,
+    arrival: Arrival,
 }
 
 impl OpenImport {
     fn finished(&self) -> Leave {
-        if self.from_outside {
-            Leave::CloseLibrary
-        } else {
-            Leave::ToList
-        }
+        self.arrival.finished()
     }
 }
 
@@ -63,24 +57,24 @@ impl Library {
         self.import.as_ref().map(|open| &open.view)
     }
 
-    /// Shows `view` in place of the list. `from_outside` says leaving it closes the Library. An
-    /// open sampling preset editor is left first, through the unsaved-changes guard when its
-    /// draft changed; cancelling the guard keeps the editor and shows nothing.
+    /// Shows `view` in place of the list, reached by `arrival`, which says where leaving it
+    /// leads. An open sampling preset editor is left first, through the unsaved-changes guard
+    /// when its draft changed; cancelling the guard keeps the editor and shows nothing.
     pub(crate) fn show_import(
         &mut self,
         view: Entity<ImportView>,
-        from_outside: bool,
+        arrival: Arrival,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.editor.is_some() {
-            self.held_import = Some(HeldImport::View { view, from_outside });
+            self.held_import = Some(HeldImport::View { view, arrival });
             self.request_leave(Leave::Import, window, cx);
             return;
         }
         self.held_import = None;
         window.focus(&view.focus_handle(cx), cx);
-        self.import = Some(OpenImport { view, from_outside });
+        self.import = Some(OpenImport { view, arrival });
         cx.notify();
     }
 
@@ -155,8 +149,8 @@ impl Library {
     pub(super) fn import_held(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.held_import.take() {
             Some(HeldImport::Files(paths)) => cx.emit(LibraryEvent::ImportFiles(paths)),
-            Some(HeldImport::View { view, from_outside }) => {
-                self.show_import(view, from_outside, window, cx);
+            Some(HeldImport::View { view, arrival }) => {
+                self.show_import(view, arrival, window, cx);
             }
             None => {}
         }

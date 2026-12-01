@@ -15,8 +15,8 @@ use gpui_component::dialog::DialogEntrance;
 use super::settings::ReturnFocus;
 use super::{AppView, feedback};
 use crate::library::{
-    CardGridHost, CardKind, DIALOG_WIDTH, EditorStart, Library, LibraryEvent, PictureRequest,
-    PictureTarget,
+    Arrival, CardGridHost, CardKind, DIALOG_WIDTH, EditorStart, Library, LibraryEvent,
+    PictureRequest, PictureTarget,
 };
 use crate::tokio_bridge;
 
@@ -187,7 +187,7 @@ impl AppView {
                     view.open_settings(*section, ReturnFocus::Gear, window, cx);
                 }
                 LibraryEvent::ImportFiles(paths) => {
-                    view.import_files(paths.clone(), None, false, window, cx);
+                    view.import_files(paths.clone(), None, Arrival::FromList, window, cx);
                 }
                 LibraryEvent::ChooseImportFiles(kind) => {
                     view.choose_import_files(*kind, window, cx);

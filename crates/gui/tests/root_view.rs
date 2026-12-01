@@ -17507,3 +17507,56 @@ async fn restore_is_refused_inline_while_a_reply_streams(cx: &mut TestAppContext
     wait_for_idle_chat(&view, &mut visual);
     assert_eq!(safety_copies(), 0);
 }
+
+#[cfg(unix)]
+#[gpui::test]
+async fn every_close_during_a_restore_waits_for_it_then_the_closing_backup_closes_the_window(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("only", 1)]);
+    take_points(2);
+    let diff = indexed_points_newest_first().remove(0);
+    // The diff: the restore reads it, the closing backup reads only the base.
+    let mut held = HeldFile::new(point_file(1));
+    let (window, view) = open_app_with(cx, Config::default(), startup);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    settle_stored_work(&mut visual);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        listed_point_count(&view, visual) == Some(2)
+    });
+    click(&mut visual, leak(restore_selector(&diff)));
+    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    wait_until(&mut visual, |visual| input_blocked(&view, visual));
+
+    let first = visual.simulate_close();
+    visual.run_until_parked();
+    let second = visual.simulate_close();
+    visual.run_until_parked();
+    let signalled = cx.update(|cx| answer_quit_signal(window, cx));
+    visual.run_until_parked();
+    let open_mid_restore = cx.update(|cx| cx.windows().len()) == 1;
+    let blocked_mid_restore = open_mid_restore && input_blocked(&view, &visual);
+    // Released, and read by the restore, before asserting, so a failure here does not leave the
+    // restore blocked on the held file.
+    held.release();
+    wait_until(&mut visual, |_| safety_copies() == 1);
+
+    assert!(
+        !first && !second,
+        "no close request closes the window mid-restore"
+    );
+    assert_eq!(signalled, ControlFlow::Continue(()));
+    assert!(
+        open_mid_restore,
+        "the window is open while the restore runs"
+    );
+    assert!(blocked_mid_restore, "the restore is still running");
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(
+        indexed_points_newest_first().len(),
+        3,
+        "the closing backup is taken after the restore"
+    );
+}

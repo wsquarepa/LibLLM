@@ -18,13 +18,24 @@ pub(super) enum CloseBackup {
     Attempted,
 }
 
-#[derive(Clone, Copy)]
-enum CloseRequest {
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CloseRequest {
     Interactive { quit: bool },
     Signal,
 }
 
 impl CloseRequest {
+    /// The request that answers both `self` and `other`: either one quitting quits, and a
+    /// signal wins over an interactive request, whose failed backup would keep the window open.
+    fn joined(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Signal, _) | (_, Self::Signal) => Self::Signal,
+            (Self::Interactive { quit }, Self::Interactive { quit: also }) => {
+                Self::Interactive { quit: quit || also }
+            }
+        }
+    }
+
     fn finish(self, window: &mut Window, cx: &App) {
         window.remove_window();
         if !matches!(self, Self::Interactive { quit: false }) {
@@ -41,7 +52,10 @@ impl AppView {
     /// closes at once, so a slow backup never holds the app open.
     ///
     /// The close backup is a backup data operation: while another data operation runs it waits
-    /// for that one to end, with the window open, and a further request closes at once.
+    /// for that one to end, with the window open, and a further request closes at once. While
+    /// the database is lent to a worker that replaces it (see [`AppView::lend_database`]),
+    /// every further request is held instead, signals included, because closing mid-swap could
+    /// leave no database behind: it is answered once the database is back.
     ///
     /// A Library draft that changed comes first: the request is refused and the unsaved-changes
     /// guard asks about the draft. Discarding it, or saving it successfully, makes the request
@@ -80,6 +94,12 @@ impl AppView {
                 self.start_close_backup(request, window, cx);
                 false
             }
+            _ if self.input_blocked() => {
+                tracing::info!(request = ?request, result = "held", "app_view.close");
+                self.held_close =
+                    Some(self.held_close.map_or(request, |held| held.joined(request)));
+                false
+            }
             CloseBackup::Running => {
                 tracing::warn!(result = "abandoned", "app_view.close_backup");
                 true
@@ -101,6 +121,17 @@ impl AppView {
     fn close(&mut self, request: CloseRequest, window: &mut Window, cx: &mut Context<Self>) {
         if self.request_close(request, window, cx) {
             request.finish(window, cx);
+        }
+    }
+
+    /// Answers a close request held while the database was lent, now that it is back. A close
+    /// backup already waiting takes the held request with it when it begins.
+    pub(super) fn release_held_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_backup == CloseBackup::Running {
+            return;
+        }
+        if let Some(request) = self.held_close.take() {
+            self.close(request, window, cx);
         }
     }
 
@@ -131,7 +162,9 @@ impl AppView {
     }
 
     /// Snapshots the open data directory with the backup settings `config.toml` holds now, as
-    /// 3.x did after a session, off the foreground thread.
+    /// 3.x did after a session, off the foreground thread. A request held while the database was
+    /// lent joins `request`. A directory whose database could not be opened again after a loan
+    /// is not backed up: the window closes without it.
     fn take_close_backup(
         &mut self,
         request: CloseRequest,
@@ -140,7 +173,13 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         cx.notify();
-        let Some(directory) = self.session.directory.as_ref().map(Arc::clone) else {
+        let request = self
+            .held_close
+            .take()
+            .map_or(request, |held| request.joined(held));
+        let directory = self.session.directory.as_ref().map(Arc::clone);
+        let Some(directory) = directory.filter(|_| self.session.database.is_some()) else {
+            tracing::info!(result = "skipped", "app_view.close_backup");
             self.close_backup = CloseBackup::Attempted;
             request.finish(window, cx);
             return;

@@ -58,7 +58,7 @@ use gpui_component::resizable::{
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 use tokio::sync::mpsc;
 
-use self::closing::CloseBackup;
+use self::closing::{CloseBackup, CloseRequest};
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
     FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
@@ -326,6 +326,8 @@ pub struct AppView {
     chat: Entity<ChatView>,
     pending_geometry_save: Option<Task<()>>,
     close_backup: CloseBackup,
+    /// A close requested while the database was lent, answered once it is back.
+    held_close: Option<CloseRequest>,
     /// The one data operation that may run at a time.
     data_operations: DataOperations,
     /// Shows the latest read of the backup points in Settings. Replacing it drops what the
@@ -464,6 +466,7 @@ impl AppView {
             chat,
             pending_geometry_save: None,
             close_backup: CloseBackup::NotStarted,
+            held_close: None,
             data_operations: DataOperations::default(),
             backup_points_reading: None,
             hourly_backup: None,

@@ -93,6 +93,7 @@ impl AppView {
                 if let Some(outcome) = outcome {
                     finished(view, outcome, window, cx);
                 }
+                view.release_held_close(window, cx);
             })
             .ok();
         })

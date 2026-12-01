@@ -5,10 +5,12 @@ use crate::validation::{self, PasskeyKind};
 use adamantine_app::data_dir_validation::legacy_dir_count;
 use anyhow::{Context, Result};
 use std::io::{self, IsTerminal, Write};
+use std::path::Path;
 
 pub async fn check_and_run_migration(
     no_encrypt: bool,
     passkey: Option<&str>,
+    askpass_program: Option<&Path>,
     github_token: Option<&str>,
 ) -> Result<()> {
     let data_dir = adamantine_config::data_dir();
@@ -47,8 +49,11 @@ pub async fn check_and_run_migration(
         return Ok(());
     }
 
-    let askpass_passkey = if !no_encrypt && passkey.is_none() && validation::askpass_configured() {
-        Some(validation::read_passkey(PasskeyKind::Current)?)
+    let askpass_passkey = if !no_encrypt && passkey.is_none() && askpass_program.is_some() {
+        Some(validation::read_passkey(
+            PasskeyKind::Current,
+            askpass_program,
+        )?)
     } else {
         None
     };

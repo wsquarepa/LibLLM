@@ -41,14 +41,19 @@ pub(crate) fn resolve(
     store: &dyn CredentialStore,
     default_directory: Option<&Path>,
     config: &Config,
+    askpass_program: Option<&Path>,
 ) -> Sessionless {
     let lookup = match default_directory {
-        Some(data_dir) => {
-            look_up(store, data_dir, config.unlock.remember_device).unwrap_or_else(|error| {
-                warn_lookup_failed(&error);
-                Lookup::Unavailable
-            })
-        }
+        Some(data_dir) => look_up(
+            store,
+            data_dir,
+            config.unlock.remember_device,
+            askpass_program,
+        )
+        .unwrap_or_else(|error| {
+            warn_lookup_failed(&error);
+            Lookup::Unavailable
+        }),
         None => Lookup::Locked,
     };
     let (sessionless, locked_out) = choose(lookup, &config.sampling);
@@ -85,7 +90,12 @@ fn choose(lookup: Lookup, unimported: &SamplingOverrides) -> (Sessionless, bool)
     }
 }
 
-fn look_up(store: &dyn CredentialStore, data_dir: &Path, remember_device: bool) -> Result<Lookup> {
+fn look_up(
+    store: &dyn CredentialStore,
+    data_dir: &Path,
+    remember_device: bool,
+    askpass_program: Option<&Path>,
+) -> Result<Lookup> {
     let database = data_dir.join("data.db");
     if !exists(&database)? {
         return Ok(Lookup::Unavailable);
@@ -112,11 +122,11 @@ fn look_up(store: &dyn CredentialStore, data_dir: &Path, remember_device: bool) 
             Err(error) => eprintln!("Warning: {error}"),
         }
     }
-    if !validation::askpass_configured() {
+    let Some(askpass_program) = askpass_program else {
         return Ok(Lookup::Locked);
-    }
+    };
     Ok(
-        read_with_askpass(data_dir, &database).unwrap_or_else(|error| {
+        read_with_askpass(data_dir, &database, askpass_program).unwrap_or_else(|error| {
             warn_lookup_failed(&error);
             Lookup::Locked
         }),
@@ -125,8 +135,11 @@ fn look_up(store: &dyn CredentialStore, data_dir: &Path, remember_device: bool) 
 
 /// Reads the presets with the key derived from the askpass program's passkey. Errors when the program
 /// fails, no key can be derived, the passkey does not open the database, or the read fails.
-fn read_with_askpass(data_dir: &Path, database: &Path) -> Result<Lookup> {
-    let keys = validation::derive_keys(data_dir, validation::read_passkey(PasskeyKind::Current)?)?;
+fn read_with_askpass(data_dir: &Path, database: &Path, askpass_program: &Path) -> Result<Lookup> {
+    let keys = validation::derive_keys(
+        data_dir,
+        validation::read_passkey(PasskeyKind::Current, Some(askpass_program))?,
+    )?;
     match read_with_key(database, Some(keys.db_key()))? {
         StoredRead::Presets(stored) => Ok(Lookup::Read(stored)),
         StoredRead::NotImported => Ok(Lookup::Unavailable),
@@ -182,7 +195,7 @@ mod tests {
         let mut config = Config::default();
         config.unlock.remember_device = true;
 
-        let resolved = resolve(&store, Some(dir.path()), &config);
+        let resolved = resolve(&store, Some(dir.path()), &config, None);
 
         assert_eq!(resolved.sampling, stored);
         assert!(resolved.presets.instruct_named("Mine").is_ok());

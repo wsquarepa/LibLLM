@@ -2,6 +2,7 @@
 
 use adamantine_app::remembered_device::OsCredentialStore;
 use std::io::{self, IsTerminal, Write};
+use std::path::Path;
 
 use adamantine_storage::db::Database;
 use adamantine_storage::search::{self, query as search_query, strip_terminal_controls};
@@ -18,13 +19,14 @@ const HIGHLIGHT_CLOSE: char = '\u{2}';
 pub fn dispatch(
     args: &Args,
     passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
     query: &str,
     limit: usize,
     json: bool,
     full: bool,
 ) -> Result<()> {
     adamantine_storage::db::suppress_sqlcipher_log();
-    let db = open_db(args, passkey)?;
+    let db = open_db(args, passkey, askpass_program)?;
     let compiled = match search_query::compile(query, &db) {
         Ok(c) => c,
         Err(err) => {
@@ -42,7 +44,11 @@ pub fn dispatch(
     Ok(())
 }
 
-fn open_db(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Database> {
+fn open_db(
+    args: &Args,
+    passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
+) -> Result<Database> {
     let data_dir = args
         .data
         .clone()
@@ -53,7 +59,12 @@ fn open_db(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Database> 
     let key = if args.no_encrypt {
         None
     } else {
-        let key = validation::resolve_derived_key(&OsCredentialStore, &data_dir, passkey)?;
+        let key = validation::resolve_derived_key(
+            &OsCredentialStore,
+            &data_dir,
+            passkey,
+            askpass_program,
+        )?;
         Some(key)
     };
 

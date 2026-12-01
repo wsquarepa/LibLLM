@@ -1,5 +1,6 @@
 //! Application entry point and startup orchestration for the Adamantine Chat client.
 
+use adamantine_app::askpass;
 use adamantine_app::chat::one_shot::{OneShotError, OneShotRequest, send_one_shot};
 use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
 use adamantine_app::data_dir_migration::{self, MigrationOutcome};
@@ -45,7 +46,8 @@ pub async fn run() -> anyhow::Result<()> {
     let mut matches = Args::command().get_matches();
     let passkey_source = matches.value_source("passkey");
     let mut args = Args::from_arg_matches_mut(&mut matches).unwrap_or_else(|error| error.exit());
-    validation::init_askpass_from_env();
+    let askpass_program = askpass::program_from_env();
+    let askpass_program = askpass_program.as_deref();
     let passkey = validation::validate_passkey_argument(&mut args, passkey_source)
         .unwrap_or_else(|error| error.exit());
     let archived_passkey = match args.command.as_mut() {
@@ -184,12 +186,18 @@ pub async fn run() -> anyhow::Result<()> {
             .as_deref()
             .map(std::path::Path::to_path_buf)
             .unwrap_or_else(adamantine_config::data_dir);
-        let keys = resolve_recover_keys(&args, &data_dir, passkey)?;
-        return recover::run(&data_dir, keys.as_ref(), command.as_ref(), archived_passkey);
+        let keys = resolve_recover_keys(&args, &data_dir, passkey, askpass_program)?;
+        return recover::run(
+            &data_dir,
+            keys.as_ref(),
+            command.as_ref(),
+            archived_passkey,
+            askpass_program,
+        );
     }
 
     if let Some(cli::Command::Db { command }) = &args.command {
-        return cli::db::dispatch(&args, passkey, command);
+        return cli::db::dispatch(&args, passkey, askpass_program, command);
     }
 
     if let Some(cli::Command::Search {
@@ -199,7 +207,7 @@ pub async fn run() -> anyhow::Result<()> {
         full,
     }) = &args.command
     {
-        return cli::search::dispatch(&args, passkey, query, *limit, *json, *full);
+        return cli::search::dispatch(&args, passkey, askpass_program, query, *limit, *json, *full);
     }
 
     if writes_data {
@@ -207,18 +215,19 @@ pub async fn run() -> anyhow::Result<()> {
         legacy_migration::check_and_run_migration(
             args.no_encrypt,
             passkey.as_deref().map(String::as_str),
+            askpass_program,
             environment.github_token(),
         )
         .await?;
     }
 
     if let Some(cli::Command::Import { files, kind }) = &args.command {
-        let db = resolve_edit_db(&args, passkey)?;
+        let db = resolve_edit_db(&args, passkey, askpass_program)?;
         return import::handle_import_command(files, kind.as_deref(), &db);
     }
 
     if let Some(cli::Command::Edit { kind, name }) = &args.command {
-        let mut db = resolve_edit_db(&args, passkey)?;
+        let mut db = resolve_edit_db(&args, passkey, askpass_program)?;
         return edit::handle_edit_command(kind, name, &mut db);
     }
 
@@ -252,14 +261,15 @@ pub async fn run() -> anyhow::Result<()> {
         tracing::Level::INFO,
         "startup.phase",
         phase = "open_turn_database" ;
-        { open_turn_database(&args, passkey) }
+        { open_turn_database(&args, passkey, askpass_program) }
     )?;
     let (presets, sessionless_sampling) = match db.as_ref() {
         Some(db) => (PresetLibrary::load(db)?, None),
         None => {
             // With --data, opening the database has already tried every key source.
             let default_directory = args.data.is_none().then_some(data_dir.as_path());
-            let sessionless = sessionless::resolve(&OsCredentialStore, default_directory, &cfg);
+            let sessionless =
+                sessionless::resolve(&OsCredentialStore, default_directory, &cfg, askpass_program);
             (sessionless.presets, Some(sessionless.sampling))
         }
     };
@@ -451,7 +461,11 @@ fn infer_run_mode(args: &Args) -> &'static str {
 
 type TurnDatabase = (SaveMode, Option<Database>, Option<KeySet>);
 
-fn open_turn_database(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<TurnDatabase> {
+fn open_turn_database(
+    args: &Args,
+    passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
+) -> Result<TurnDatabase> {
     if args.data.is_none() {
         return Ok((SaveMode::None, None, None));
     }
@@ -463,9 +477,10 @@ fn open_turn_database(args: &Args, passkey: Option<Zeroizing<String>>) -> Result
             &OsCredentialStore,
             &data_dir,
             Some(passkey),
+            askpass_program,
         )?)
     } else {
-        validation::automatic_keys(&OsCredentialStore, &data_dir)?
+        validation::automatic_keys(&OsCredentialStore, &data_dir, askpass_program)?
     };
     if args.no_encrypt || keys.is_some() {
         let db = open_database(&data_dir, keys.as_ref().map(KeySet::db_key))?;
@@ -486,6 +501,7 @@ fn resolve_recover_keys(
     args: &Args,
     data_dir: &std::path::Path,
     passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
 ) -> Result<Option<KeySet>> {
     if args.no_encrypt {
         return Ok(None);
@@ -495,6 +511,7 @@ fn resolve_recover_keys(
             &OsCredentialStore,
             data_dir,
             Some(passkey),
+            askpass_program,
         )?));
     }
     if !data_dir.join(".salt").exists() {
@@ -507,7 +524,7 @@ fn resolve_recover_keys(
         }
         return Ok(None);
     }
-    if let Some(keys) = validation::automatic_keys(&OsCredentialStore, data_dir)? {
+    if let Some(keys) = validation::automatic_keys(&OsCredentialStore, data_dir, askpass_program)? {
         return Ok(Some(keys));
     }
     if !crate::interactive::is_interactive() {
@@ -516,7 +533,7 @@ fn resolve_recover_keys(
              pass --passkey or set ADAMANTINE_PASSKEY or ADAMANTINE_ASKPASS"
         );
     }
-    let entered = validation::read_passkey(validation::PasskeyKind::Current)?;
+    let entered = validation::read_passkey(validation::PasskeyKind::Current, askpass_program)?;
     if entered.is_empty() {
         anyhow::bail!("no passkey provided");
     }
@@ -524,17 +541,23 @@ fn resolve_recover_keys(
         &OsCredentialStore,
         data_dir,
         Some(entered),
+        askpass_program,
     )?))
 }
 
-fn resolve_edit_db(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Database> {
+fn resolve_edit_db(
+    args: &Args,
+    passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
+) -> Result<Database> {
     let data_dir = adamantine_config::data_dir();
 
     if args.no_encrypt {
         return Ok(open_database(&data_dir, None)?);
     }
 
-    let keys = validation::resolve_derived_key(&OsCredentialStore, &data_dir, passkey)?;
+    let keys =
+        validation::resolve_derived_key(&OsCredentialStore, &data_dir, passkey, askpass_program)?;
     Ok(open_database(&data_dir, Some(keys.db_key()))?)
 }
 
@@ -597,9 +620,12 @@ mod tests {
     fn check_ephemeral_default_directory(test_name: &str, with_plaintext_database: bool) {
         if std::env::var_os("ADAMANTINE_TEST_EPHEMERAL_CHILD").is_some() {
             let args = Args::parse_from(["admc", "-m", "hi"]);
-            let (save_mode, db, keys) =
-                open_turn_database(&args, Some(Zeroizing::new("unused-test-passkey".into())))
-                    .expect("ephemeral session must not attempt salt handling");
+            let (save_mode, db, keys) = open_turn_database(
+                &args,
+                Some(Zeroizing::new("unused-test-passkey".into())),
+                None,
+            )
+            .expect("ephemeral session must not attempt salt handling");
             assert!(matches!(save_mode, SaveMode::None));
             assert!(db.is_none());
             assert!(keys.is_none());
@@ -696,6 +722,7 @@ mod tests {
             dir.path(),
             Some(&keys),
             Some(&cli::RecoverCommand::RebuildIndex),
+            None,
             None,
         )
         .unwrap();

@@ -9,7 +9,7 @@ pub mod shell;
 pub mod sql;
 
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::unlock::KeySet;
@@ -30,10 +30,11 @@ pub struct DbContext {
 pub fn dispatch(
     args: &Args,
     passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
     command: &DbSubcommand,
 ) -> Result<()> {
     adamantine_storage::db::suppress_sqlcipher_log();
-    let ctx = resolve_context(args, passkey, command)?;
+    let ctx = resolve_context(args, passkey, askpass_program, command)?;
     match command {
         DbSubcommand::Sql {
             write,
@@ -58,6 +59,7 @@ pub(crate) fn is_read_only(command: &DbSubcommand) -> bool {
 fn resolve_context(
     args: &Args,
     passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
     command: &DbSubcommand,
 ) -> Result<DbContext> {
     let data_dir = args
@@ -78,7 +80,8 @@ fn resolve_context(
         });
     }
 
-    let keys = validation::resolve_derived_key(&OsCredentialStore, &data_dir, passkey)?;
+    let keys =
+        validation::resolve_derived_key(&OsCredentialStore, &data_dir, passkey, askpass_program)?;
 
     Ok(DbContext {
         data_dir,

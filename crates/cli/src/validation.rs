@@ -1,8 +1,7 @@
 //! Data-directory validation (shared with the desktop app, see
 //! [`adamantine_app::data_dir_validation`]) and key resolution.
 
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::path::Path;
 
 use adamantine_app::askpass::{self, ARCHIVED_PASSKEY_PROMPT, PASSKEY_PROMPT};
 use adamantine_app::data_dir::{DataDirState, classify};
@@ -36,8 +35,6 @@ pub(crate) fn validate_passkey_argument(
     Ok(None)
 }
 
-static ASKPASS_PROGRAM: OnceLock<Option<PathBuf>> = OnceLock::new();
-
 /// Which passkey is wanted, which decides the prompt text.
 #[derive(Clone, Copy)]
 pub(crate) enum PasskeyKind {
@@ -61,27 +58,14 @@ impl PasskeyKind {
     }
 }
 
-/// Reads `ADAMANTINE_ASKPASS` once. Call at start-up, before any passkey is needed.
-pub(crate) fn init_askpass_from_env() {
-    ASKPASS_PROGRAM.get_or_init(askpass::program_from_env);
-}
-
-fn askpass_program() -> Option<&'static Path> {
-    ASKPASS_PROGRAM
-        .get_or_init(askpass::program_from_env)
-        .as_deref()
-}
-
-/// Whether an askpass program will supply passkeys, so the terminal is never prompted.
-pub(crate) fn askpass_configured() -> bool {
-    askpass_program().is_some()
-}
-
 /// Asks for a passkey nobody supplied: the askpass program when one is set, else the terminal.
 /// An askpass failure is an error; it never falls back to the terminal prompt.
-pub(crate) fn read_passkey(kind: PasskeyKind) -> Result<Zeroizing<String>> {
+pub(crate) fn read_passkey(
+    kind: PasskeyKind,
+    askpass_program: Option<&Path>,
+) -> Result<Zeroizing<String>> {
     if let Some(outcome) = obtain_passkey(
-        &key_sources(None, false, askpass_program()),
+        &key_sources(None, false, askpass_program),
         kind.askpass_prompt(),
     ) {
         return outcome.with_context(|| {
@@ -142,14 +126,19 @@ pub(crate) fn derive_keys(data_dir: &Path, passkey: Zeroizing<String>) -> Result
 pub(crate) fn automatic_keys(
     store: &dyn CredentialStore,
     data_dir: &Path,
+    askpass_program: Option<&Path>,
 ) -> Result<Option<KeySet>> {
     if let Some(keys) = remembered_keys(store, data_dir) {
         return Ok(Some(keys));
     }
-    if !askpass_configured() {
+    if askpass_program.is_none() {
         return Ok(None);
     }
-    derive_keys(data_dir, read_passkey(PasskeyKind::Current)?).map(Some)
+    derive_keys(
+        data_dir,
+        read_passkey(PasskeyKind::Current, askpass_program)?,
+    )
+    .map(Some)
 }
 
 /// Derives both data-directory keys from a supplied passkey; without one, takes the remembered
@@ -159,12 +148,13 @@ pub(crate) fn resolve_derived_key(
     store: &dyn CredentialStore,
     data_dir: &Path,
     passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
 ) -> Result<KeySet> {
     let passkey = match passkey {
         Some(passkey) => passkey,
         None => match remembered_keys(store, data_dir) {
             Some(keys) => return Ok(keys),
-            None => read_passkey(PasskeyKind::Current)?,
+            None => read_passkey(PasskeyKind::Current, askpass_program)?,
         },
     };
     derive_keys(data_dir, passkey)
@@ -197,7 +187,7 @@ mod tests {
         config.unlock.remember_device = true;
         adamantine_config::save(&config).unwrap();
 
-        let unlocked = resolve_derived_key(&store, dir.path(), None).unwrap();
+        let unlocked = resolve_derived_key(&store, dir.path(), None, None).unwrap();
 
         assert_eq!(unlocked.to_bytes(), keys.to_bytes());
     }

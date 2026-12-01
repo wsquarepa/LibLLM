@@ -12003,6 +12003,23 @@ async fn the_drawer_shortcut_does_nothing_while_settings_or_the_library_is_open(
 }
 
 #[gpui::test]
+async fn the_drawer_shortcut_does_nothing_when_the_focus_has_left_an_open_dialog(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    open_settings(&mut visual);
+    let composer = chat_value(&view, &visual, |chat, cx| chat.composer_focus(cx));
+    visual.update(|window, cx| window.focus(&composer, cx));
+    visual.run_until_parked();
+    assert!(dialog_open(&mut visual));
+    assert!(composer_focused(&view, &mut visual), "the focus is outside the dialog");
+
+    assert_drawer_stays_closed(&view, &mut visual);
+    assert_eq!(composer_text(&view, &visual), "");
+}
+
+#[gpui::test]
 async fn the_drawer_shortcut_does_nothing_while_a_confirmation_is_open(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);

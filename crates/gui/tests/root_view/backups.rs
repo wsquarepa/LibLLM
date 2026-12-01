@@ -895,3 +895,18 @@ async fn replacing_the_database_backs_up_with_the_retention_number_still_being_t
         [BackupType::Base, BackupType::Base]
     );
 }
+
+#[gpui::test]
+async fn verify_keeps_a_retention_number_still_being_typed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = data_and_security_with_one_point(cx);
+    type_a_rebase_ceiling_of_zero_without_leaving(&mut visual);
+
+    click_in_settings(&mut visual, VERIFY_SELECTOR);
+    wait_for_verify_result(&view, &mut visual);
+    wait_for_restore(&view, &mut visual);
+    keys(&mut visual, "escape");
+
+    assert!(!dialog_open(&mut visual));
+    assert_eq!(saved_config().backup.rebase_hard_ceiling, 0);
+}

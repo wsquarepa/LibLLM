@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the Linux tarball from stub binaries, then checks the user installer in a throwaway HOME:
-# install, XDG_DATA_HOME handling, cache-tool tolerance, idempotence and uninstall.
+# install, XDG_DATA_HOME handling, cache-tool tolerance, idempotence and manifest-driven uninstall.
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -68,6 +68,8 @@ check_default_home_install() {
     check_installed_tree "$home/.local/share" "$home/.local/bin"
     env -i HOME="$home" PATH="/usr/bin:/bin" "$PKG/install.sh" >/dev/null 2>&1 ||
         fail "second install (idempotence) failed"
+    [ -z "$(sort "$home/.local/share/adamantine-chat/install-manifest" | uniq -d)" ] ||
+        fail "reinstall duplicated manifest entries"
     env -i HOME="$home" PATH="/usr/bin:/bin" "$PKG/install.sh" --uninstall >/dev/null 2>&1 ||
         fail "uninstall failed"
     for f in "$home/.local/bin/admc" "$home/.local/bin/adamantine" \
@@ -75,11 +77,37 @@ check_default_home_install() {
         "$home/.local/share/licenses/adamantine-chat/NotoSans-OFL.txt" \
         "$home/.local/share/icons/hicolor/scalable/apps/$APP_ID.svg" \
         "$home/.local/share/icons/hicolor/256x256/apps/$APP_ID.png" \
-        "$home/.local/share/icons/hicolor/512x512/apps/$APP_ID.png"; do
+        "$home/.local/share/icons/hicolor/512x512/apps/$APP_ID.png" \
+        "$home/.local/share/adamantine-chat"; do
         assert_absent "$f"
     done
     env -i HOME="$home" PATH="/usr/bin:/bin" "$PKG/install.sh" --uninstall >/dev/null 2>&1 ||
         fail "uninstall of an absent install must succeed"
+}
+
+# The repository-root install.sh also puts admc in ~/.local/bin.
+check_uninstall_keeps_files_it_did_not_install() {
+    home="$WORK/home-cli-only"
+    mkdir -p "$home/.local/bin"
+    printf '#!/bin/sh\necho cli-installer-admc\n' >"$home/.local/bin/admc"
+    env -i HOME="$home" PATH="/usr/bin:/bin" "$PKG/install.sh" --uninstall >"$WORK/uninstall.log" 2>&1 ||
+        fail "uninstall without a manifest failed: $(cat "$WORK/uninstall.log")"
+    assert_file "$home/.local/bin/admc"
+    grep -q "Nothing removed" "$WORK/uninstall.log" || fail "uninstall did not say it removed nothing"
+}
+
+check_uninstall_removes_only_manifest_entries() {
+    home="$WORK/home-manifest"
+    mkdir -p "$home"
+    env -i HOME="$home" PATH="/usr/bin:/bin" "$PKG/install.sh" >/dev/null 2>&1 ||
+        fail "install failed"
+    manifest="$home/.local/share/adamantine-chat/install-manifest"
+    grep -vxF -e "$home/.local/bin/admc" "$manifest" >"$WORK/manifest.trimmed"
+    cp "$WORK/manifest.trimmed" "$manifest"
+    env -i HOME="$home" PATH="/usr/bin:/bin" "$PKG/install.sh" --uninstall >/dev/null 2>&1 ||
+        fail "uninstall failed"
+    assert_file "$home/.local/bin/admc"
+    assert_absent "$home/.local/bin/adamantine"
 }
 
 check_xdg_data_home() {
@@ -122,6 +150,8 @@ stage_tarball
 check_tarball_contents
 check_desktop_entry_valid
 check_default_home_install
+check_uninstall_keeps_files_it_did_not_install
+check_uninstall_removes_only_manifest_entries
 check_xdg_data_home
 check_cache_tools_run_when_present
 check_missing_home_is_an_error

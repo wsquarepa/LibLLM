@@ -53,7 +53,7 @@ cd adamantine-<version>-<target>
 ./install.sh
 ```
 
-`admc` and `adamantine` go to `~/.local/bin`; the desktop entry and icons go to `$XDG_DATA_HOME` (default `~/.local/share`), so the app appears in the launcher. Add `~/.local/bin` to your `PATH` to run `admc` from a terminal. Run `./install.sh --uninstall` from the same directory to remove everything the installer added.
+`admc` and `adamantine` go to `~/.local/bin`; the desktop entry and icons go to `$XDG_DATA_HOME` (default `~/.local/share`), so the app appears in the launcher. Add `~/.local/bin` to your `PATH` to run `admc` from a terminal. The installer records each file it writes in `$XDG_DATA_HOME/adamantine-chat/install-manifest`. Run `./install.sh --uninstall` from the same directory, with the same `XDG_DATA_HOME`, to remove the files listed there and nothing else, so an `admc` that only the install script above put in `~/.local/bin` stays. If this installer has since written over that copy, uninstalling removes it.
 
 **AppImage** (`Adamantine_Chat-<version>-<arch>.AppImage`): `chmod +x` it and run it. It needs FUSE 2 (`libfuse2`); without it, run `./Adamantine_Chat-<version>-<arch>.AppImage --appimage-extract-and-run`. It contains the desktop app only, not `admc`, and uses the system libraries listed above; none are bundled.
 

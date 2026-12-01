@@ -146,6 +146,7 @@ pub struct Sidebar {
     /// Whether a long data operation runs, which the gear shows with a spinner.
     working: bool,
     _search_changed: Subscription,
+    _rows_changed: Subscription,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -164,6 +165,9 @@ impl Sidebar {
                 let query = search.read(cx).value().to_string();
                 sidebar.filter(query, cx);
             }
+        });
+        let rows_changed = cx.observe_in(&cx.entity(), window, |sidebar, _, window, cx| {
+            sidebar.keep_focus_in_sight(window, cx);
         });
         Self {
             sessions: Vec::new(),
@@ -184,6 +188,7 @@ impl Sidebar {
             update: None,
             working: false,
             _search_changed: search_changed,
+            _rows_changed: rows_changed,
         }
     }
 
@@ -238,7 +243,8 @@ impl Sidebar {
 
     /// A rename can leave the focused row out of what the search shows, and a new listing can
     /// drop the row a menu is for. Either would leave the keyboard on something no longer
-    /// drawn, so the menu closes and the sidebar takes the focus.
+    /// drawn, so the menu closes and the sidebar takes the focus. Runs on every change of the
+    /// sidebar, before the rows are drawn.
     fn keep_focus_in_sight(&self, window: &mut Window, cx: &mut Context<Self>) {
         let menu_row_is_gone = self
             .menu_session(cx)
@@ -511,8 +517,7 @@ impl Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.keep_focus_in_sight(window, cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .id("sidebar-pane")
             .debug_selector(|| SIDEBAR_SELECTOR.to_owned())

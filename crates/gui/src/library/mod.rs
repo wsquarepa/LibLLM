@@ -291,6 +291,7 @@ pub struct Library {
     file_drag: Option<ExternalPaths>,
     data_operations: DataOperations,
     _filter_subscription: Subscription,
+    _rows_changed: Subscription,
 }
 
 impl EventEmitter<LibraryEvent> for Library {}
@@ -314,6 +315,9 @@ impl Library {
                 library.refilter(cx);
             }
         });
+        let rows_changed = cx.observe_in(&cx.entity(), window, |library, _, window, cx| {
+            library.close_orphaned_menu(window, cx);
+        });
         Self {
             entries: None,
             kind,
@@ -334,6 +338,7 @@ impl Library {
             file_drag: None,
             data_operations,
             _filter_subscription: filter_subscription,
+            _rows_changed: rows_changed,
         }
     }
 
@@ -724,7 +729,6 @@ impl Render for Library {
             Layout::Wide
         };
         self.adapt_layout(layout, window, cx);
-        self.close_orphaned_menu(window, cx);
 
         let overlay = self.drop_overlay(window, cx);
         let content = match (&self.editor, &self.import) {

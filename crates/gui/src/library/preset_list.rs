@@ -418,7 +418,7 @@ impl Library {
     }
 
     /// Closes the row menu of a preset that is no longer listed, and gives the list the focus
-    /// the menu had.
+    /// the menu had. Runs on every change of the Library, before the rows are drawn.
     pub(super) fn close_orphaned_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let listed = self
             .presets

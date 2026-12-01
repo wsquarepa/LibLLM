@@ -65,7 +65,8 @@ where `adamantine-pass` is a one-line script such as `#!/bin/sh` followed by `op
 
 - The program is run with no arguments, with stdin closed, and with the prompt text in `ADAMANTINE_ASKPASS_PROMPT` (`Adamantine Chat passkey`, or `Adamantine Chat archived passkey` when an archived passkey is wanted).
 - The passkey is stdout minus one trailing newline (and the carriage return before it); spaces and everything else are kept. The output must be UTF-8.
-- A non-zero exit, empty output, or a program that cannot be started is an error that reports the exit status and the program's stderr, and `admc` exits non-zero.
+- A non-zero exit, empty output or output that is not UTF-8 is an error that reports the exit status and the program's stderr, if it wrote any, and `admc` exits non-zero.
+- A program that cannot be started has no exit status or stderr. The error names the program and gives the operating system's reason, such as a missing file or denied permission, and `admc` exits non-zero.
 - The passkey is looked up in this order: `--passkey` or `ADAMANTINE_PASSKEY`, then the key set of a remembered device (see below), then the askpass program, then a prompt on the terminal. With `ADAMANTINE_ASKPASS` set, `admc` never prompts on the terminal; `ADAMANTINE_ARCHIVED_PASSKEY` and `--archived-passkey` likewise outrank askpass for the archived passkey.
 - An empty `ADAMANTINE_ASKPASS` counts as unset. The value is a single path; use a wrapper script to pass arguments.
 

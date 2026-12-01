@@ -263,6 +263,11 @@ pub fn inject_loaded_worldbook_entries(
     result
 }
 
+enum PromptEnd {
+    NewReply,
+    ContinueReply,
+}
+
 /// What the prompt of one chat turn is built from, read from the database once so it can be
 /// rendered again with fewer messages while it is fitted to the context.
 ///
@@ -285,6 +290,7 @@ pub struct TurnPrompt {
     rules: Vec<CompiledRule>,
     instruct_preset: InstructPreset,
     reasoning_preset: Option<ReasoningPreset>,
+    end: PromptEnd,
 }
 
 impl TurnPrompt {
@@ -324,7 +330,13 @@ impl TurnPrompt {
             rules: compile_rules(regex),
             instruct_preset: instruct_preset.clone(),
             reasoning_preset: reasoning_preset.cloned(),
+            end: PromptEnd::NewReply,
         })
+    }
+
+    pub(crate) fn continuing(mut self) -> Self {
+        self.end = PromptEnd::ContinueReply;
+        self
     }
 
     /// The prompt with as few of the oldest messages left out as makes it fit in `token_limit`
@@ -394,12 +406,19 @@ impl TurnPrompt {
             .map(|message| self.outgoing(message))
             .collect();
         let outgoing_refs: Vec<&Message> = outgoing.iter().collect();
-        let rendered = self
-            .instruct_preset
-            .render(&outgoing_refs, self.system_prompt.as_deref());
-        match &self.reasoning_preset {
-            Some(preset) => preset.apply_prefix(&rendered),
-            None => rendered,
+        match self.end {
+            PromptEnd::NewReply => {
+                let rendered = self
+                    .instruct_preset
+                    .render(&outgoing_refs, self.system_prompt.as_deref());
+                match &self.reasoning_preset {
+                    Some(preset) => preset.apply_prefix(&rendered),
+                    None => rendered,
+                }
+            }
+            PromptEnd::ContinueReply => self
+                .instruct_preset
+                .render_continuation(&outgoing_refs, self.system_prompt.as_deref()),
         }
     }
 

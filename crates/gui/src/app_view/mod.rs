@@ -625,6 +625,9 @@ impl AppView {
             Some(Action::NewChat) => self.create_session(cx),
             Some(Action::NewChatWizard) => self.open_new_chat(window, cx),
             Some(Action::Retry) => self.chat.update(cx, |chat, cx| chat.retry_last(window, cx)),
+            Some(Action::Continue) => self
+                .chat
+                .update(cx, |chat, cx| chat.continue_last(window, cx)),
             Some(Action::Branch) => {
                 self.chat
                     .update(cx, |chat, cx| chat.focus_branch_controls(window, cx));

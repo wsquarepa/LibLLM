@@ -379,6 +379,8 @@ enum Request {
     Send(String),
     /// Another try at the answer to the last stored message, which is the user's.
     Retry,
+    /// More text in the assistant reply at the head of the branch.
+    Continue,
     /// Another reply to the user message that this reply answers.
     RetryReply(NodeId),
     /// A sibling of a message with new text. A user message is answered; a reply only stored.
@@ -406,6 +408,7 @@ impl Request {
     fn after_failure(&self) -> Self {
         match self {
             Self::RetryReply(node_id) => Self::RetryReply(*node_id),
+            Self::Continue => Self::Continue,
             Self::Send(_) | Self::Retry | Self::Edit { .. } => Self::Retry,
         }
     }
@@ -426,6 +429,7 @@ fn run_request(
     Ok(match request {
         Request::Send(text) => Started::Generating(chat::send(ctx, session_id, text, stop)?),
         Request::Retry => Started::Generating(chat::retry(ctx, session_id, stop)?),
+        Request::Continue => Started::Generating(chat::continue_reply(ctx, session_id, stop)?),
         Request::RetryReply(node_id) => {
             Started::Generating(branches::retry_reply(ctx, session_id, *node_id, stop)?)
         }
@@ -967,6 +971,31 @@ impl ChatView {
         self.begin(request, window, cx);
     }
 
+    /// Extends the current reply as a new branch (the /continue command).
+    pub fn continue_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .chips
+            .read(cx)
+            .chosen()
+            .is_some_and(|chosen| chosen.group)
+        {
+            self.show_note("/continue is not available yet for group chats", cx);
+        } else if !self
+            .messages()
+            .last()
+            .is_some_and(|message| message.role == Role::Assistant)
+        {
+            self.show_note("There is no assistant reply to continue.", cx);
+        } else if self.context.is_none() {
+            self.show_note(
+                "The chat is not connected, so the reply cannot be continued.",
+                cx,
+            );
+        } else {
+            self.begin(Request::Continue, window, cx);
+        }
+    }
+
     /// Puts the keyboard focus on the branch controls of the last message that has siblings (the
     /// /branch command), or says there are none.
     pub fn focus_branch_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1021,6 +1050,16 @@ impl ChatView {
             }
         };
         match request {
+            Request::Continue => {
+                if shown
+                    .messages
+                    .last()
+                    .is_some_and(|message| message.role == Role::Assistant)
+                    && let Some(original) = shown.messages.pop()
+                {
+                    self.draft = Some(original.stored_text);
+                }
+            }
             Request::RetryReply(node_id) => cut_before(&mut shown.messages, *node_id),
             Request::Edit {
                 node_id,
@@ -1611,6 +1650,7 @@ impl ChatView {
             shown,
             bodies,
             draft,
+            generation,
             draft_body,
             draft_shown,
             reasoning,
@@ -1627,7 +1667,14 @@ impl ChatView {
         }
         *draft_shown = draft.as_ref().map(|draft| {
             let names = shown.as_ref().and_then(|shown| shown.names.as_ref());
-            display.shown_draft(names, reasoning, draft)
+            if generation
+                .as_ref()
+                .is_some_and(|running| matches!(running.request, Request::Continue))
+            {
+                display.shown(Role::Assistant, draft, names)
+            } else {
+                display.shown_draft(names, reasoning, draft)
+            }
         });
         if let Some(draft) = draft_shown {
             let text = if draft.text.is_empty() {

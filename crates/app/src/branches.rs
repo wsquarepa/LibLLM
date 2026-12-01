@@ -9,8 +9,8 @@ use adamantine_core::session::{Message, NodeId, Role, Session, now_iso8601};
 use adamantine_storage::db::Database;
 
 use crate::chat::{
-    ChatContext, ChatError, Generation, StopHandle, append_message, load_existing, open_session,
-    start_generation,
+    ChatContext, ChatError, Generation, ReplyTarget, StopHandle, append_message, load_existing,
+    open_session, start_generation,
 };
 
 /// Which neighbour of a message to move to.
@@ -101,7 +101,14 @@ pub fn retry_reply(
             node_id: assistant_node,
         })?;
     session.tree.set_head(Some(user_node));
-    start_generation(ctx, db, session, session_id, user_node, stop)
+    start_generation(
+        ctx,
+        db,
+        session,
+        session_id,
+        ReplyTarget::Answer(user_node),
+        stop,
+    )
 }
 
 /// Stores `new_text` as a sibling of the message `node_id`, which stays as it was.
@@ -140,7 +147,12 @@ pub fn edit_message(
     let new_node = append_message(&mut db, session_id, &mut session, parent, edited)?;
     Ok(match role {
         Role::User => EditOutcome::Generating(start_generation(
-            ctx, db, session, session_id, new_node, stop,
+            ctx,
+            db,
+            session,
+            session_id,
+            ReplyTarget::Answer(new_node),
+            stop,
         )?),
         _ => EditOutcome::Stored { node_id: new_node },
     })
@@ -305,7 +317,7 @@ mod tests {
         let EditOutcome::Generating(generation) = outcome else {
             panic!("editing a user message generates a reply");
         };
-        let new_user = generation.user_node;
+        let new_user = generation.prompt_head;
         let reply = finished(generation).await;
 
         let prompts = prompts(&server).await;
@@ -349,7 +361,7 @@ mod tests {
         let EditOutcome::Generating(generation) = outcome else {
             panic!("editing a user message generates a reply");
         };
-        let new_root = generation.user_node;
+        let new_root = generation.prompt_head;
         finished(generation).await;
 
         let session = reload(&store.path, &store.session_id);
@@ -496,7 +508,7 @@ mod tests {
         .expect("edit starts") else {
             panic!("editing a user message generates a reply");
         };
-        let edited_user = generation.user_node;
+        let edited_user = generation.prompt_head;
         let edited_reply = finished(generation).await;
         let session_id = store.session_id.clone();
 

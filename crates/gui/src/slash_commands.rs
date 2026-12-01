@@ -9,6 +9,7 @@
 //! | `/clear` | opens a new, empty chat |
 //! | `/new` | opens the new-chat wizard |
 //! | `/retry` | asks again for the last reply |
+//! | `/continue` | extends the last assistant reply as a new branch in a single-character chat |
 //! | `/branch` | focuses the branch controls of the last message that has siblings |
 //! | `/character` | opens the Character chip's menu |
 //! | `/persona` | opens the Persona chip's menu |
@@ -19,9 +20,7 @@
 //! | `/composer` | focuses the composer |
 //! | `/passkey` | opens the change-passkey dialog |
 //! | `/quit` | closes the window |
-//! | everything else (`/system`, `/continue`, `/chat`, `/note`, `/worldbook`, `/export`, `/macro`, `/next`, `/regex`, `/report`) | says it is not available yet |
-//!
-//! `/continue` is in the last group because the chat operations cannot continue a stored reply.
+//! | everything else (`/system`, `/chat`, `/note`, `/worldbook`, `/export`, `/macro`, `/next`, `/regex`, `/report`) | says it is not available yet |
 
 use adamantine_core::commands::CommandInfo;
 use gpui_kit_assets::IconName;
@@ -31,6 +30,7 @@ pub enum Action {
     NewChat,
     NewChatWizard,
     Retry,
+    Continue,
     Branch,
     Character,
     Persona,
@@ -49,6 +49,7 @@ pub fn action_for(command: &CommandInfo) -> Option<Action> {
         "/clear" => Some(Action::NewChat),
         "/new" => Some(Action::NewChatWizard),
         "/retry" => Some(Action::Retry),
+        "/continue" => Some(Action::Continue),
         "/branch" => Some(Action::Branch),
         "/character" => Some(Action::Character),
         "/persona" => Some(Action::Persona),
@@ -156,7 +157,6 @@ mod tests {
     fn goal_spec_commands_have_no_operation() {
         for name in [
             "/system",
-            "/continue",
             "/chat",
             "/note",
             "/worldbook",

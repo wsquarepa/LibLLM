@@ -6337,6 +6337,39 @@ async fn stopping_mid_stream_keeps_the_partial_reply_as_a_branch(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn continuing_a_reply_streams_its_extension_and_keeps_the_original_branch(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&[" a time"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(
+        cx,
+        &stream.api_url,
+        &[(Role::User, "Tell a story"), (Role::Assistant, "Once upon")],
+    );
+
+    submit(&mut visual, "/continue");
+    wait_for_draft(&view, &mut visual, "Once upon a time");
+    assert_eq!(stored_messages(&id).len(), 2);
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Tell a story", "Once upon a time"]
+    );
+    assert_eq!(
+        branch_labels(&view, &visual),
+        [None, Some("2/2".to_owned())]
+    );
+    assert_eq!(stored_messages(&id).len(), 3);
+    click(&mut visual, leak(previous_selector(1)));
+    assert_eq!(shown_texts(&view, &visual), ["Tell a story", "Once upon"]);
+}
+
+#[gpui::test]
 async fn escape_stops_generation(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Partial"])]);
@@ -9767,12 +9800,6 @@ async fn a_command_that_is_not_available_yet_says_so_and_sends_nothing(cx: &mut 
         Some("/worldbook is not available yet"),
         "an alias names its command"
     );
-    submit(&mut visual, "/continue");
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("/continue is not available yet")
-    );
-
     assert_eq!(composer_text(&view, &visual), "");
     assert_eq!(stored_messages(&id), Vec::new());
     assert!(
@@ -9780,6 +9807,27 @@ async fn a_command_that_is_not_available_yet_says_so_and_sends_nothing(cx: &mut 
         "nothing was requested"
     );
     assert!(stored_sessions().len() == 1);
+}
+
+#[gpui::test]
+async fn continue_without_an_assistant_reply_explains_why(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(
+        cx,
+        &format!("{}/v1", server.uri()),
+        &[(Role::User, "Hello")],
+    );
+
+    submit(&mut visual, "/continue");
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some("There is no assistant reply to continue.")
+    );
+    assert!(rendered(&mut visual, COMMAND_NOTE_SELECTOR).is_some());
+    assert!(completion_prompts(&runtime, &server).is_empty());
 }
 
 #[gpui::test]

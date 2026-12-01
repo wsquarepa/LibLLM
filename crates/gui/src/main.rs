@@ -13,28 +13,12 @@ use adamantine_core::text::error_chain;
 use adamantine_gui::assets::AppAssets;
 use adamantine_gui::launch::{self, Args, Startup};
 use adamantine_gui::startup::{self, ProcessInputs};
-use anyhow::Context as _;
 use clap::Parser as _;
-use tracing_subscriber::EnvFilter;
-
-const LOG_FILTER_ENV: &str = "ADAMANTINE_LOG";
-const DEFAULT_LOG_FILTER: &str = "info";
-
-fn init_tracing() -> anyhow::Result<()> {
-    let directive = std::env::var(LOG_FILTER_ENV).unwrap_or_else(|_| DEFAULT_LOG_FILTER.to_owned());
-    let filter = EnvFilter::try_new(&directive)
-        .with_context(|| format!("invalid {LOG_FILTER_ENV} filter {directive:?}"))?;
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .try_init()
-        .map_err(anyhow::Error::from_boxed)
-        .context("failed to initialise logging")
-}
 
 fn main() -> ExitCode {
-    if let Err(error) = init_tracing() {
-        eprintln!("adamantine: {error:#}");
+    let log_filter = std::env::var_os(adamantine_diagnostics::LOG_FILTER_ENV);
+    if let Err(error) = adamantine_diagnostics::stderr::init(log_filter.as_deref()) {
+        eprintln!("adamantine: {}", error_chain(&error));
         return ExitCode::FAILURE;
     }
     let launch = match launch::prepare_from_environment(&Args::parse()) {

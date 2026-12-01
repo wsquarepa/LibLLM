@@ -1,10 +1,11 @@
 //! Adamantine Chat's diagnostics infrastructure: tracing-subscriber setup, the diagnostics
 //! global state, log-file management, the `--timings` report, and the startup
-//! banner's sysinfo collection.
+//! banner's sysinfo collection. [`init`] sets up `admc`'s; [`stderr::init`] the desktop app's.
 
 mod banner;
 mod format;
 mod io_helpers;
+pub mod stderr;
 mod subscriber;
 mod sysinfo_snapshot;
 mod timings;
@@ -32,6 +33,10 @@ use timings::{TimingCollector, TimingLayer};
 
 const TEMP_LOG_PREFIX: &str = "adamantine-debug-";
 
+/// The environment variable that holds the log filter, read by each binary at its process
+/// boundary.
+pub const LOG_FILTER_ENV: &str = "ADAMANTINE_LOG";
+
 /// Errors from diagnostics initialization, log cleanup, log copying, and report writing.
 #[derive(Debug, thiserror::Error)]
 pub enum DiagnosticsError {
@@ -57,6 +62,20 @@ pub enum DiagnosticsError {
         #[source]
         source: tracing_subscriber::filter::ParseError,
     },
+
+    #[error("{variable} is not valid Unicode")]
+    NonUnicodeFilter { variable: &'static str },
+
+    #[error("{variable} is set to an invalid filter {directive:?}")]
+    InvalidEnvFilter {
+        variable: &'static str,
+        directive: String,
+        #[source]
+        source: tracing_subscriber::filter::ParseError,
+    },
+
+    #[error("failed to install the log subscriber")]
+    InstallSubscriber(#[source] Box<dyn std::error::Error + Send + Sync>),
 
     /// Wraps an I/O error from writing a timings report or log file.
     #[error("write failed")]

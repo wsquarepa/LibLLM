@@ -139,7 +139,7 @@ struct Opening {
 pub struct OpenedDataDir {
     path: PathBuf,
     state: DataDirState,
-    _lock: WriterLock,
+    lock: WriterLock,
 }
 
 impl OpenedDataDir {
@@ -154,6 +154,12 @@ impl OpenedDataDir {
     /// The database file inside the directory.
     pub fn database_path(&self) -> PathBuf {
         self.path.join(DATABASE_FILE)
+    }
+
+    /// Refuses the directory after all: releases the writer lock and removes the lock files
+    /// that taking it created.
+    pub fn discard(self) {
+        self.lock.discard();
     }
 }
 
@@ -171,19 +177,25 @@ pub fn dev_build_refuses_default_data_dir(
 /// Creates `path` when missing, takes its writer lock and classifies it.
 ///
 /// Errors with `Lock(Held { pid, .. })` while another process writes to the directory, and with
-/// [`DataDirError::SaltWithoutDatabase`] for a half-finished set-up.
+/// [`DataDirError::SaltWithoutDatabase`] for a half-finished set-up. A directory refused after
+/// the lock is taken is left without the lock files that taking it created.
 pub fn open_data_dir(path: &Path) -> Result<OpenedDataDir, DataDirError> {
     std::fs::create_dir_all(path).map_err(|source| DataDirError::CreateDir {
         path: path.to_path_buf(),
         source,
     })?;
     let lock = WriterLock::acquire(path)?;
-    let state = classify(path)?;
-    Ok(OpenedDataDir {
-        path: path.to_path_buf(),
-        state,
-        _lock: lock,
-    })
+    match classify(path) {
+        Ok(state) => Ok(OpenedDataDir {
+            path: path.to_path_buf(),
+            state,
+            lock,
+        }),
+        Err(error) => {
+            lock.discard();
+            Err(error)
+        }
+    }
 }
 
 /// Reads the marker files of `path`.
@@ -639,6 +651,8 @@ mod tests {
             open_data_dir(dir.path()),
             Err(DataDirError::LegacyData { .. })
         ));
+        assert!(!dir.path().join(".lock").exists());
+        assert!(!dir.path().join(".lock.pid").exists());
         WriterLock::acquire(dir.path()).unwrap();
         assert!(!dir.path().join("data.db").exists());
     }

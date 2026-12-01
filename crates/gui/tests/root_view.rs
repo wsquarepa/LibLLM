@@ -1263,7 +1263,10 @@ fn click_row(visual: &mut VisualTestContext, id: &str) {
 }
 
 fn double_click_row(visual: &mut VisualTestContext, id: &str) {
-    let selector = leak(row_selector(id));
+    double_click(visual, leak(row_selector(id)));
+}
+
+fn double_click(visual: &mut VisualTestContext, selector: &'static str) {
     let position = rendered(visual, selector)
         .unwrap_or_else(|| panic!("{selector} is not rendered"))
         .center();
@@ -6518,6 +6521,24 @@ async fn stopping_mid_stream_keeps_the_partial_reply_as_a_branch(cx: &mut TestAp
     assert_eq!(chat_error(&view, &visual), None);
     assert!(rendered(&mut visual, SEND_SELECTOR).is_some());
     wait_until(&mut visual, |_| stream.client_left());
+}
+
+#[gpui::test]
+async fn double_clicking_send_does_not_stop_the_reply_it_started(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Hello"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Say hello");
+
+    double_click(&mut visual, SEND_SELECTOR);
+    wait_for_draft(&view, &mut visual, "Hello");
+
+    assert!(is_generating(&view, &visual));
+    assert!(rendered(&mut visual, STOP_SELECTOR).is_some());
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
 }
 
 #[gpui::test]

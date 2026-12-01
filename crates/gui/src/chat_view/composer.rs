@@ -3,7 +3,7 @@
 
 use adamantine_core::session::Role;
 use gpui::{
-    AnyElement, App, BoxShadow, Context, Div, DragMoveEvent, ExternalPaths, FontWeight,
+    AnyElement, App, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
     Styled, Window, div, hsla, prelude::FluentBuilder as _, px,
 };
@@ -335,7 +335,12 @@ impl ChatView {
                     .rounded(STOP_SQUARE_RADIUS)
                     .bg(square),
             )
-            .on_click(cx.listener(|view, _, _, cx| view.stop_generation(cx)));
+            .on_click(cx.listener(|view, click: &ClickEvent, _, cx| {
+                // Stop takes Send's place, so the rest of a double-click on Send lands here.
+                if click.click_count() <= 1 {
+                    view.stop_generation(cx);
+                }
+            }));
         div()
             .flex_shrink_0()
             .debug_selector(|| STOP_SELECTOR.to_owned())

@@ -107,7 +107,7 @@ impl SettingsModal {
                     Button::new(VERIFY_SELECTOR)
                         .label("Verify")
                         .accessibility_label(Row::Verify.title())
-                        .disabled(self.backups.busy())
+                        .disabled(self.backups.actions_blocked())
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(SettingsEvent::Verify(if full {
                                 VerifyScope::Full

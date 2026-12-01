@@ -45,10 +45,11 @@ use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
-    AppView, BackendState, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
-    ForgetThisDevice, LOAN_PROGRESS_SELECTOR, ModelStatus, OPEN_COMMAND_DRAWER_KEYS,
-    OPEN_SETTINGS_KEYS, REMEMBERED_DEVICE_SETTINGS_SELECTOR, Screen, TOGGLE_SIDEBAR_KEYS,
-    ToggleSidebar, UpdateStatus, observe_feedback_text, set_askpass_program, set_credential_store,
+    AppView, BACKUP_INDEX_SETTINGS_SELECTOR, BackendState, FEEDBACK_DETAILS_SELECTOR,
+    FEEDBACK_REPORT_SELECTOR, FeedbackText, ForgetThisDevice, LOAN_PROGRESS_SELECTOR, ModelStatus,
+    OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS, REMEMBERED_DEVICE_SETTINGS_SELECTOR, Screen,
+    TOGGLE_SIDEBAR_KEYS, ToggleSidebar, UpdateStatus, observe_feedback_text, set_askpass_program,
+    set_credential_store,
 };
 use adamantine_gui::chain_passkey_dialog::CHAIN_PASSKEY_CHECK_SELECTOR;
 use adamantine_gui::chat_view::{
@@ -122,13 +123,14 @@ use adamantine_gui::screens::{
 use adamantine_gui::settings_modal::{
     AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR,
     CANCEL_OPERATION_SELECTOR, CLOSE_SELECTOR, ConnectionTest, EMPTY_SEARCH_SELECTOR,
-    FORGET_DEVICE_SELECTOR, FULL_CHECK_SELECTOR, Field, NAV_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR,
-    REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, SEARCH_SELECTOR,
-    SEND_WITH_ENTER_SELECTOR, SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR, SHOW_THINKING_SELECTOR,
-    SWITCH_AUTH_DIALOG_SELECTOR, Section, SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR,
-    THEME_SELECTOR, TLS_SELECTOR, VERIFY_SELECTOR, auth_mode_selector, backup_point_selector,
-    check_with_passkey_selector, preset_option_selector, preset_select_selector, restore_selector,
-    retention_selector, section_selector, settings_row_selector, theme_mode_selector,
+    FORGET_DEVICE_SELECTOR, FULL_CHECK_SELECTOR, Field, INDEX_UNAVAILABLE_NOTE, NAV_SELECTOR,
+    OPEN_PASSKEY_DIALOG_SELECTOR, REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR, Row,
+    SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR,
+    SHOW_THINKING_SELECTOR, SWITCH_AUTH_DIALOG_SELECTOR, Section, SettingsEvent, SettingsModal,
+    TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, VERIFY_SELECTOR, auth_mode_selector,
+    backup_point_selector, check_with_passkey_selector, preset_option_selector,
+    preset_select_selector, restore_selector, retention_selector, section_selector,
+    settings_row_selector, theme_mode_selector,
 };
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, COLLAPSE_SIDEBAR_SELECTOR, DISMISS_UPDATE_SELECTOR,
@@ -4717,6 +4719,228 @@ async fn a_failed_hourly_backup_is_a_failure_toast_with_details(cx: &mut TestApp
     click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
     assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
     assert_report_text(&feedback, "The hourly backup failed", &["backups"]);
+}
+
+fn rekey_journal_path() -> PathBuf {
+    adamantine_backup::rekey::journal_path(&adamantine_config::data_dir().join("backups"))
+}
+
+fn pre_rekey_sidecar_path() -> PathBuf {
+    adamantine_backup::rekey::sidecar_path(&adamantine_config::data_dir().join("backups"))
+}
+
+/// An encrypted directory holding one point under [`PASSKEY`] and a passkey change to
+/// [`NEW_PASSKEY`] interrupted after it wrote its journal, before the database was rekeyed:
+/// unlocking with [`PASSKEY`] rolls it back.
+fn interrupted_passkey_change_startup() -> Startup {
+    let dir = adamantine_config::data_dir();
+    let (database, keys) =
+        set_up_passkey(&dir, passkey(PASSKEY)).expect("encrypted database is created");
+    drop(database);
+    back_up_now(&dir, Some(&keys), &BackupConfig::default()).expect("a point is taken");
+    let new_keys = derived_keys(NEW_PASSKEY);
+    adamantine_backup::rekey::prepare_rekey(&dir, &keys, &new_keys).expect("the change begins");
+    launch::acquire(&Target::explicit(&dir))
+}
+
+/// As [`interrupted_passkey_change_startup`], with a journal that names two other passkeys, so
+/// it matches neither the passkey that unlocks nor the one before it.
+fn unresolvable_passkey_change_startup() -> Startup {
+    let startup = interrupted_passkey_change_startup();
+    let fingerprint = |text: &str| {
+        adamantine_backup::crypto::compute_kek_fingerprint(derived_keys(text).backup_key())
+    };
+    adamantine_backup::rekey::write_journal(
+        &adamantine_config::data_dir().join("backups"),
+        &adamantine_backup::rekey::RekeyJournal {
+            old_fp: fingerprint(ARCHIVED_PASSKEY),
+            new_fp: fingerprint(NEW_PASSKEY),
+        },
+    )
+    .expect("the journal is rewritten");
+    startup
+}
+
+/// The keys `text` derives with the isolated data directory's salt.
+fn derived_keys(text: &str) -> adamantine_app::unlock::KeySet {
+    let salt = read_salt(&adamantine_config::data_dir()).expect("the salt reads");
+    adamantine_app::unlock::derive_key_set(passkey(text), &salt).expect("the keys derive")
+}
+
+#[gpui::test]
+async fn an_interrupted_passkey_change_is_resolved_right_after_unlock(cx: &mut TestAppContext) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let startup = interrupted_passkey_change_startup();
+    let before_the_change =
+        std::fs::read(pre_rekey_sidecar_path()).expect("the index from before the change reads");
+    assert!(rekey_journal_path().exists());
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    wait_until(&mut visual, |_| !rekey_journal_path().exists());
+
+    assert!(!pre_rekey_sidecar_path().exists());
+    assert_eq!(backup_index_bytes(), before_the_change);
+    assert_eq!(*feedback.borrow(), []);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+}
+
+const BACKUP_INDEX_UNAVAILABLE_TOAST: &str = "Backups are paused: an interrupted passkey change \
+     left the backup index unable to open. Data & security has the steps to fix it.";
+
+const BACKUP_ACTION_ROWS: [Row; 4] = [
+    Row::BackUpNow,
+    Row::Verify,
+    Row::RebuildIndex,
+    Row::ReplaceDatabase,
+];
+
+/// Unlocks a directory whose interrupted passkey change matches neither passkey and waits for
+/// the toast that says so.
+fn unlock_with_an_unresolvable_passkey_change(
+    cx: &mut TestAppContext,
+) -> (Entity<AppView>, VisualTestContext) {
+    let startup = unresolvable_passkey_change_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    wait_until(&mut visual, |visual| toast_count(visual) == 1);
+    (view, visual)
+}
+
+/// Scrolls the rows of Settings until `selector` is inside the dialog, then clicks it.
+fn click_in_settings(visual: &mut VisualTestContext, selector: &'static str) {
+    let dialog = rendered(visual, SETTINGS_SELECTOR).expect("Settings is open");
+    let rows = point(dialog.right() - px(40.), dialog.center().y);
+    for _ in 0..WAIT_STEPS {
+        let control = rendered(visual, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
+        if control.bottom() <= dialog.bottom() {
+            return click(visual, selector);
+        }
+        visual.simulate_event(ScrollEvent {
+            position: rows,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+            ..ScrollEvent::default()
+        });
+        visual.run_until_parked();
+    }
+    panic!("{selector} cannot be scrolled into Settings");
+}
+
+fn backup_actions_locked(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Vec<Option<String>> {
+    settings_modal(view, visual).read_with(visual, |settings, _| {
+        BACKUP_ACTION_ROWS
+            .map(|row| settings.locked_reason(row))
+            .to_vec()
+    })
+}
+
+#[gpui::test]
+async fn a_passkey_change_matching_neither_passkey_is_a_sticky_toast_opening_the_recovery_steps(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_an_unresolvable_passkey_change(cx);
+
+    assert_toast_text(&feedback, BACKUP_INDEX_UNAVAILABLE_TOAST);
+    advance_feedback_clock(&visual, Duration::from_secs(30));
+    assert_eq!(
+        toast_count(&mut visual),
+        1,
+        "the toast stays until dismissed"
+    );
+    assert!(
+        rekey_journal_path().exists(),
+        "the journal is left as it was"
+    );
+
+    click(&mut visual, BACKUP_INDEX_SETTINGS_SELECTOR);
+
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
+    assert_eq!(
+        backup_actions_locked(&view, &visual),
+        vec![Some(INDEX_UNAVAILABLE_NOTE.to_owned()); BACKUP_ACTION_ROWS.len()]
+    );
+    let steps = settings_modal(&view, &visual)
+        .read_with(&visual, |settings, _| settings.backup_points_status())
+        .expect("the steps are shown in place of the points");
+    let rename = format!(
+        "1. Rename '{}' over '{}'",
+        pre_rekey_sidecar_path().display(),
+        backup_index_path().display()
+    );
+    let delete = format!("2. Delete '{}'", rekey_journal_path().display());
+    assert!(steps.contains(&rename), "{steps}");
+    assert!(steps.contains(&delete), "{steps}");
+
+    // The toast covers part of Settings, so it goes before the actions are clicked. None of
+    // them would leave a data operation running that refuses the ones after it.
+    visual.update(|window, cx| window.clear_notifications(cx));
+    visual.run_until_parked();
+    let index = backup_index_bytes();
+    for selector in [
+        REBUILD_INDEX_SELECTOR,
+        REPLACE_DATABASE_SELECTOR,
+        BACK_UP_NOW_SELECTOR,
+        VERIFY_SELECTOR,
+    ] {
+        click_in_settings(&mut visual, selector);
+    }
+    assert!(!visual.did_prompt_for_paths(), "no file dialog opens");
+    assert_eq!(backup_note(&view, &visual), None);
+    assert_eq!(rebuild_result(&view, &visual), None);
+    assert_eq!(verify_result(&view, &visual), None);
+    assert_eq!(backup_index_bytes(), index, "no action touched the index");
+    assert!(rekey_journal_path().exists());
+
+    std::fs::rename(pre_rekey_sidecar_path(), backup_index_path()).expect("step 1 is done");
+    std::fs::remove_file(rekey_journal_path()).expect("step 2 is done");
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    assert_eq!(
+        backup_actions_locked(&view, &visual),
+        [None, None, None, None]
+    );
+    assert_eq!(listed_points(&view, &visual).len(), 1);
+    assert_eq!(
+        *feedback.borrow(),
+        [FeedbackText::Toast(BACKUP_INDEX_UNAVAILABLE_TOAST.into())],
+        "the toast is raised once and nothing else is reported"
+    );
+}
+
+#[gpui::test]
+async fn while_the_backup_index_cannot_open_the_hourly_and_closing_backups_are_skipped(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_an_unresolvable_passkey_change(cx);
+    let index = backup_index_bytes();
+    change_the_database(&view, &visual);
+
+    advance_clock(&mut visual, AN_HOUR_AND_A_TICK);
+
+    assert_eq!(toast_count(&mut visual), 1);
+    assert!(!visual.simulate_close(), "the close request waits its turn");
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(
+        *feedback.borrow(),
+        [FeedbackText::Toast(BACKUP_INDEX_UNAVAILABLE_TOAST.into())],
+        "neither backup ran to fail on the index"
+    );
+    assert_eq!(backup_index_bytes(), index);
+    assert!(rekey_journal_path().exists());
 }
 
 /// What the Verify row shows of its last result, once there is one.

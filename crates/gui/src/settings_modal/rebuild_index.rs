@@ -102,7 +102,7 @@ impl SettingsModal {
                 Button::new(REBUILD_INDEX_SELECTOR)
                     .label("Rebuild")
                     .accessibility_label(Row::RebuildIndex.title())
-                    .disabled(self.backups.busy())
+                    .disabled(self.backups.actions_blocked())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::RebuildIndex))),
             )
             .into_any_element()

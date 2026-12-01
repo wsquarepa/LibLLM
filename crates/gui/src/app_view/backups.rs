@@ -5,14 +5,17 @@ use std::fmt::Display;
 use std::path::Path;
 use std::sync::Arc;
 
-use adamantine_app::backup_points;
+use adamantine_app::backup_points::{self, BackupPoint, ListBackupPointsError};
 use adamantine_app::data_dir::OpenedDataDir;
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard, DataOperations};
 use adamantine_app::unlock::KeySet;
 use adamantine_core::config::BackupConfig;
-use gpui::{Context, Window};
+use gpui::{Context, Task, Window};
 
 use super::{AppView, feedback};
+
+/// What a read of the backup points found.
+pub(super) type PointsRead = Result<Vec<BackupPoint>, ListBackupPointsError>;
 
 impl AppView {
     /// The app's data operation state: which data operation runs, if any.
@@ -39,19 +42,54 @@ impl AppView {
             }
         };
         modal.update(cx, |_, cx| cx.notify());
-        let keys = self.session.keys.clone();
-        let work = cx.background_executor().spawn(async move {
-            let points = backup_points::list_backup_points(directory.path(), keys.as_ref());
+        let work = self.read_backup_points(directory, operation, cx);
+        self.backup_points_reading = Some(cx.spawn(async move |this, cx| {
+            let (points, operation) = work.await;
+            this.update(cx, |view, cx| view.finish_backup_points_read(points, cx))
+                .ok();
             drop(operation);
-            points
-        });
-        self.backup_points_reading = Some(cx.spawn(async move |_, cx| {
-            let points = work.await.map_err(|error| {
-                tracing::error!(error = %error, "app_view.backup_points");
-                error.to_string()
-            });
-            modal.update(cx, |modal, cx| modal.show_backup_points(points, cx));
         }));
+    }
+
+    /// Lists the backup points of `directory` with the session's keys on the background
+    /// executor, as the backup index read `operation` holds. The guard comes back with the
+    /// outcome, so the caller ends the operation only once it has taken the outcome in: an
+    /// operation waiting for the slot then sees what the read found.
+    pub(super) fn read_backup_points(
+        &self,
+        directory: Arc<OpenedDataDir>,
+        operation: DataOperationGuard,
+        cx: &Context<Self>,
+    ) -> Task<(PointsRead, DataOperationGuard)> {
+        let keys = self.session.keys.clone();
+        cx.background_executor().spawn(async move {
+            let points = backup_points::list_backup_points(directory.path(), keys.as_ref());
+            (points, operation)
+        })
+    }
+
+    /// Takes in a read of the backup points: whether the backup index can open follows it, and
+    /// the open Settings lists the points or says why they could not be read.
+    pub(super) fn finish_backup_points_read(&mut self, points: PointsRead, cx: &mut Context<Self>) {
+        let shown = match points {
+            Ok(points) => {
+                self.set_backup_index_unavailable(None, cx);
+                Ok(points)
+            }
+            Err(ListBackupPointsError::IndexUnavailable(unavailable)) => {
+                tracing::warn!(error = %unavailable, "app_view.backup_points");
+                let reason = unavailable.to_string();
+                self.set_backup_index_unavailable(Some(unavailable), cx);
+                Err(reason)
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "app_view.backup_points");
+                Err(error.to_string())
+            }
+        };
+        if let Some(modal) = &self.settings_modal {
+            modal.update(cx, |modal, cx| modal.show_backup_points(shown, cx));
+        }
     }
 
     /// Takes a backup point now, whether or not automatic backups are on, with the retention

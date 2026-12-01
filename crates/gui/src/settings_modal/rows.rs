@@ -267,29 +267,35 @@ impl SettingsModal {
                 .into_any_element(),
             ),
             Row::BackUpNow => (
-                self.backup_note_element(cx),
+                locked_note.or_else(|| self.backup_note_element(cx)),
                 button(
                     BACK_UP_NOW_SELECTOR,
                     Button::new("settings-back-up-now")
                         .label("Back up")
                         .accessibility_label(title)
-                        .disabled(self.backups.busy())
+                        .disabled(self.backups.actions_blocked())
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(SettingsEvent::BackUpNow);
                         })),
                 )
                 .into_any_element(),
             ),
-            Row::Verify => (self.verify_note(cx), self.verify_control(cx)),
-            Row::RebuildIndex => (self.rebuild_note(cx), self.rebuild_control(cx)),
+            Row::Verify => (
+                locked_note.or_else(|| self.verify_note(cx)),
+                self.verify_control(cx),
+            ),
+            Row::RebuildIndex => (
+                locked_note.or_else(|| self.rebuild_note(cx)),
+                self.rebuild_control(cx),
+            ),
             Row::ReplaceDatabase => (
-                None,
+                locked_note,
                 button(
                     REPLACE_DATABASE_SELECTOR,
                     Button::new("settings-replace-database")
                         .label("Replace…")
                         .accessibility_label(title)
-                        .disabled(self.backups.busy())
+                        .disabled(self.backups.actions_blocked())
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(SettingsEvent::ReplaceDatabase);
                         })),

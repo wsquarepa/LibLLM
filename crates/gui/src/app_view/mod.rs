@@ -1,6 +1,7 @@
 //! The root view: the screens that open the data directory, then the three-pane layout, its
 //! persisted state, and the connection to the application crate's backend probes.
 
+mod backup_index;
 mod backups;
 mod closing;
 mod database_loan;
@@ -28,6 +29,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
+use adamantine_app::backup_points::IndexUnavailable;
 use adamantine_app::branches::{self, Direction};
 use adamantine_app::characters::{self, CharacterEntry, PersonaEntry};
 use adamantine_app::chat::{ChatContext, ServerReports};
@@ -62,8 +64,8 @@ use tokio::sync::mpsc;
 use self::closing::{CloseBackup, CloseRequest};
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
-    FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
-    REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text,
+    BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR,
+    FeedbackText, REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text,
 };
 use self::hourly_backup::HourlyBackupTimer;
 use self::rebuild_index::PendingRebuild;
@@ -334,6 +336,8 @@ pub struct AppView {
     /// Shows the latest read of the backup points in Settings. Replacing it drops what the
     /// read before would still have shown.
     backup_points_reading: Option<Task<()>>,
+    /// Why the backup index cannot open, from the last open that failed so, until one succeeds.
+    backup_index_unavailable: Option<IndexUnavailable>,
     /// Runs the hourly backup while the directory is unlocked.
     hourly_backup: Option<HourlyBackupTimer>,
     /// The long data operation that runs from a row of Settings, if any.
@@ -470,6 +474,7 @@ impl AppView {
             held_close: None,
             data_operations: DataOperations::default(),
             backup_points_reading: None,
+            backup_index_unavailable: None,
             hourly_backup: None,
             row_operation: None,
             pending_rebuild: None,

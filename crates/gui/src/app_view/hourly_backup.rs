@@ -49,6 +49,7 @@ impl AppView {
             since_last_attempt: now.saturating_duration_since(timer.last_attempt),
             reply_streaming: self.chat.read(cx).is_generating(),
             running: self.data_operations.running(),
+            index_unavailable: self.backup_index_unavailable(),
         };
         match backup_schedule::decide_hourly_backup(&state) {
             HourlyBackupDecision::Off | HourlyBackupDecision::NotDue => {}

@@ -29,6 +29,8 @@ pub struct HourlyBackupState {
     pub since_last_attempt: Duration,
     pub reply_streaming: bool,
     pub running: Option<DataOperation>,
+    /// The backup index cannot open until the user fixes it by hand, so a backup would fail.
+    pub index_unavailable: bool,
 }
 
 /// Whether to take the hourly backup now.
@@ -46,6 +48,7 @@ pub enum HourlyBackupDecision {
 /// What keeps a due hourly backup from running now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HourlyBackupBlocker {
+    IndexUnavailable,
     ReplyStreaming,
     DataOperation(DataOperation),
 }
@@ -58,7 +61,9 @@ pub fn decide_hourly_backup(state: &HourlyBackupState) -> HourlyBackupDecision {
     if state.since_last_attempt < HOURLY_BACKUP_PERIOD {
         return HourlyBackupDecision::NotDue;
     }
-    let blocker = if state.reply_streaming {
+    let blocker = if state.index_unavailable {
+        Some(HourlyBackupBlocker::IndexUnavailable)
+    } else if state.reply_streaming {
         Some(HourlyBackupBlocker::ReplyStreaming)
     } else {
         state.running.map(HourlyBackupBlocker::DataOperation)
@@ -97,6 +102,7 @@ mod tests {
         since_last_attempt: HOURLY_BACKUP_PERIOD,
         reply_streaming: false,
         running: None,
+        index_unavailable: false,
     };
 
     #[test]
@@ -142,6 +148,19 @@ mod tests {
             HourlyBackupDecision::Blocked(HourlyBackupBlocker::DataOperation(
                 DataOperation::Restore
             ))
+        );
+    }
+
+    #[test]
+    fn a_backup_index_that_cannot_open_holds_a_due_backup_back() {
+        let state = HourlyBackupState {
+            index_unavailable: true,
+            ..IDLE_FOR_AN_HOUR
+        };
+
+        assert_eq!(
+            decide_hourly_backup(&state),
+            HourlyBackupDecision::Blocked(HourlyBackupBlocker::IndexUnavailable)
         );
     }
 

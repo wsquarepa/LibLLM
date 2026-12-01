@@ -41,7 +41,7 @@ use uuid::Uuid;
 
 use self::backups::Backups;
 pub use self::backups::{
-    BACK_UP_NOW_SELECTOR, REPLACE_DATABASE_SELECTOR, backup_point_selector,
+    BACK_UP_NOW_SELECTOR, INDEX_UNAVAILABLE_NOTE, REPLACE_DATABASE_SELECTOR, backup_point_selector,
     check_with_passkey_selector, restore_selector,
 };
 use self::catalog::{Conditions, matching_rows, section_rows, selection_for};
@@ -558,8 +558,12 @@ impl SettingsModal {
 
     /// Why the control of `row` cannot be used, such as "Set by ADAMANTINE_API_URL".
     pub fn locked_reason(&self, row: Row) -> Option<String> {
-        if row == Row::Passkey {
-            return self.passkey_locked.map(str::to_owned);
+        match row {
+            Row::Passkey => return self.passkey_locked.map(str::to_owned),
+            Row::BackUpNow | Row::Verify | Row::RebuildIndex | Row::ReplaceDatabase => {
+                return self.backups.index_unavailable_note();
+            }
+            _ => {}
         }
         let settings = self.effective.as_ref()?;
         let source = match row {

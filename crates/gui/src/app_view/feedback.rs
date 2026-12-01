@@ -16,6 +16,10 @@ use crate::settings_modal::Section;
 pub const FEEDBACK_DETAILS_SELECTOR: &str = "feedback-details";
 pub const FEEDBACK_REPORT_SELECTOR: &str = "feedback-report";
 pub const REMEMBERED_DEVICE_SETTINGS_SELECTOR: &str = "remembered-device-settings";
+pub const BACKUP_INDEX_SETTINGS_SELECTOR: &str = "backup-index-settings";
+
+const BACKUP_INDEX_UNAVAILABLE: &str = "Backups are paused: an interrupted passkey change left the \
+     backup index unable to open. Data & security has the steps to fix it.";
 
 #[doc(hidden)]
 #[derive(Debug, PartialEq, Eq)]
@@ -184,13 +188,38 @@ pub(super) fn remembered_device_problem(
     window: &mut Window,
     cx: &mut Context<AppView>,
 ) {
-    let message: SharedString = message.into();
+    data_security_condition(
+        message.into(),
+        REMEMBERED_DEVICE_SETTINGS_SELECTOR,
+        window,
+        cx,
+    );
+}
+
+/// The sticky toast for a backup index that cannot open, leading to the steps that fix it.
+pub(super) fn backup_index_unavailable(window: &mut Window, cx: &mut Context<AppView>) {
+    data_security_condition(
+        BACKUP_INDEX_UNAVAILABLE.into(),
+        BACKUP_INDEX_SETTINGS_SELECTOR,
+        window,
+        cx,
+    );
+}
+
+/// A sticky toast for an app-level condition that is fixed in Data & security, which its Open
+/// Settings action, named `selector`, opens (ADR-0012).
+fn data_security_condition(
+    message: SharedString,
+    selector: &'static str,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) {
     observe(cx, || FeedbackText::Toast(message.clone()));
     let view = cx.weak_entity();
     let notification = Notification::warning(message).action(move |_, _, _| {
         let view = view.clone();
-        Button::new(REMEMBERED_DEVICE_SETTINGS_SELECTOR)
-            .debug_selector(|| REMEMBERED_DEVICE_SETTINGS_SELECTOR.to_owned())
+        Button::new(selector)
+            .debug_selector(move || selector.to_owned())
             .label("Open Settings")
             .on_click(move |_, window, cx| {
                 view.update(cx, |view, cx| {

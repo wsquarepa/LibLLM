@@ -6,7 +6,7 @@
 //! (see [`crate::data_operation`]), so no other writer to the index runs meanwhile.
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use adamantine_backup::BackupError;
 use adamantine_backup::crypto::{compute_kek_fingerprint, resolve_backup_key};
@@ -18,6 +18,7 @@ use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::crypto::KeySet;
 use chrono::{DateTime, Local, TimeZone, Utc};
+use thiserror::Error;
 
 use crate::sessions_store::age_between;
 
@@ -103,13 +104,68 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
+/// The backup index cannot open because an interrupted passkey change left a re-key journal that
+/// matches neither the current passkey nor the one before it, so opening the index cannot finish
+/// the change either way. It stays so until the user fixes it by hand, as
+/// [`Self::recovery_steps`] say.
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+#[error(
+    "An interrupted passkey change left a journal that matches neither the current passkey nor \
+     the one before it, so the backup index cannot open."
+)]
+pub struct IndexUnavailable {
+    /// The index as it was before the change.
+    sidecar: PathBuf,
+    index: PathBuf,
+    journal: PathBuf,
+}
+
+impl IndexUnavailable {
+    /// The manual recovery the backup crate's error names, as numbered lines.
+    pub fn recovery_steps(&self) -> String {
+        format!(
+            "1. Rename '{}' over '{}' to restore the backup index from before the change.\n\
+             2. Delete '{}' to remove the journal.",
+            self.sidecar.display(),
+            self.index.display(),
+            self.journal.display()
+        )
+    }
+}
+
+/// Why [`list_backup_points`] could not list the points.
+#[derive(Debug, Error)]
+pub enum ListBackupPointsError {
+    #[error(transparent)]
+    IndexUnavailable(IndexUnavailable),
+    /// Any other failure to open the index, such as an unreadable or damaged file.
+    #[error(transparent)]
+    Index(BackupError),
+}
+
+impl From<BackupError> for ListBackupPointsError {
+    fn from(error: BackupError) -> Self {
+        match error {
+            BackupError::RekeyJournalUnresolvable(unresolvable) => {
+                Self::IndexUnavailable(IndexUnavailable {
+                    sidecar: unresolvable.sidecar,
+                    index: unresolvable.index,
+                    journal: unresolvable.journal,
+                })
+            }
+            other => Self::Index(other),
+        }
+    }
+}
+
 /// Lists the backup points of `data_dir`, newest first, with `keys` for an encrypted directory
-/// and `None` for a plaintext one. A directory without backups lists none. Errors with the
-/// [`BackupError`] of opening the index.
+/// and `None` for a plaintext one. A directory without backups lists none. Errors with
+/// [`ListBackupPointsError::IndexUnavailable`] when a journal left by an interrupted passkey
+/// change matches neither passkey, and otherwise with the [`BackupError`] of opening the index.
 pub fn list_backup_points(
     data_dir: &Path,
     keys: Option<&KeySet>,
-) -> Result<Vec<BackupPoint>, BackupError> {
+) -> Result<Vec<BackupPoint>, ListBackupPointsError> {
     let kek = resolve_backup_key(keys);
     let index = open_index(&data_dir.join("backups").join("index.json"), kek)?;
     let current = kek.map(compute_kek_fingerprint);

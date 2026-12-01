@@ -188,6 +188,7 @@ impl AppView {
         // anywhere to put a toast.
         cx.defer_in(window, Self::report_rejected_presets);
         self.check_for_update(cx);
+        self.open_backup_index_after_unlock(window, cx);
         self.start_hourly_backups(window, cx);
         cx.notify();
     }

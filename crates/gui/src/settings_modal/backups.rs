@@ -3,11 +3,13 @@
 //!
 //! [`AppView`](crate::app_view::AppView) takes the backups and reads the list; this module shows
 //! what it hands over. Whether Back up now can run, and the progress it shows, come from the
-//! app's [`DataOperations`], so a Settings opened while a backup runs shows it too.
+//! app's [`DataOperations`], so a Settings opened while a backup runs shows it too. While the
+//! backup index cannot open, the list shows the steps that fix it and every backup action is
+//! disabled with that reason.
 
 use std::rc::Rc;
 
-use adamantine_app::backup_points::{BackupPoint, KeyStatus};
+use adamantine_app::backup_points::{BackupPoint, IndexUnavailable, KeyStatus};
 use adamantine_app::data_operation::{DataOperation, DataOperations};
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, KeyContext, MouseButton, MouseDownEvent, Pixels,
@@ -32,6 +34,11 @@ use crate::theme::{self, type_scale::SECONDARY_SIZE};
 pub const BACK_UP_NOW_SELECTOR: &str = "settings-back-up-now";
 pub const REPLACE_DATABASE_SELECTOR: &str = "settings-replace-database";
 const BACKUP_NOTE_ID: &str = "settings-back-up-now-note";
+const BACKUP_POINTS_STATUS_ID: &str = "settings-backup-points-status";
+
+/// Why a backup action is disabled while the backup index cannot open.
+pub const INDEX_UNAVAILABLE_NOTE: &str =
+    "Unavailable while the backup index cannot open; Backup points has the steps to fix it.";
 
 const POINT_ROW_HEIGHT: Pixels = px(32.);
 /// The list grows with its points up to this many rows, then scrolls.
@@ -118,6 +125,8 @@ fn point_actions(point: &BackupPoint) -> impl Iterator<Item = PointAction> + use
 
 pub(super) struct Backups {
     operations: DataOperations,
+    /// Why the backup index cannot open, while it cannot.
+    unavailable: Option<IndexUnavailable>,
     /// `None` until the backup points have been read.
     points: Option<Result<Vec<BackupPoint>, String>>,
     /// Why the last Back up now failed.
@@ -133,6 +142,7 @@ impl Backups {
     pub(super) fn new(operations: DataOperations, cx: &mut App) -> Self {
         Self {
             operations,
+            unavailable: None,
             points: None,
             failure: None,
             cursor: None,
@@ -142,9 +152,17 @@ impl Backups {
         }
     }
 
-    /// Whether a data operation runs, which Back up now has to wait for.
-    pub(super) fn busy(&self) -> bool {
-        self.operations.running().is_some()
+    /// Whether the backup actions cannot run now: a data operation runs, which they have to
+    /// wait for, or the backup index cannot open.
+    pub(super) fn actions_blocked(&self) -> bool {
+        self.operations.running().is_some() || self.unavailable.is_some()
+    }
+
+    /// Why every backup action is disabled, while the backup index cannot open.
+    pub(super) fn index_unavailable_note(&self) -> Option<String> {
+        self.unavailable
+            .as_ref()
+            .map(|_| INDEX_UNAVAILABLE_NOTE.to_owned())
     }
 
     /// The data operation that runs, if any.
@@ -177,6 +195,15 @@ impl Backups {
     }
 
     fn status(&self) -> Option<SharedString> {
+        if let Some(unavailable) = &self.unavailable {
+            return Some(
+                format!(
+                    "{unavailable}\nTo fix it by hand:\n{}\nThen open Settings again.",
+                    unavailable.recovery_steps()
+                )
+                .into(),
+            );
+        }
         match &self.points {
             None => Some("Reading the backup points…".into()),
             Some(Err(error)) => {
@@ -195,6 +222,12 @@ impl SettingsModal {
         self.backups.points.as_ref()
     }
 
+    /// What the backup point list shows in place of its points: that they are being read, why
+    /// they could not be, that there are none, or the steps that let the backup index open.
+    pub fn backup_points_status(&self) -> Option<SharedString> {
+        self.backups.status()
+    }
+
     /// The focus of the backup point list, which the arrow keys move through.
     pub fn backup_points_focus(&self) -> &FocusHandle {
         &self.backups.focus
@@ -203,6 +236,16 @@ impl SettingsModal {
     /// What the Back up now row says under its title, if anything.
     pub fn backup_note(&self) -> Option<String> {
         self.backups.note()
+    }
+
+    /// Shows why the backup index cannot open, or that it can.
+    pub(crate) fn show_backup_index_unavailable(
+        &mut self,
+        unavailable: Option<IndexUnavailable>,
+        cx: &mut Context<Self>,
+    ) {
+        self.backups.unavailable = unavailable;
+        cx.notify();
     }
 
     /// Back up now has started: a failure it showed before is cleared.
@@ -234,7 +277,7 @@ impl SettingsModal {
     }
 
     pub(super) fn backup_note_element(&self, cx: &App) -> Option<AnyElement> {
-        let failed = self.backups.failure.is_some() && !self.backups.busy();
+        let failed = self.backups.failure.is_some() && self.backups.running().is_none();
         self.backups.note().map(|note| {
             div()
                 .id(BACKUP_NOTE_ID)
@@ -335,12 +378,19 @@ impl SettingsModal {
                 }
             }));
         if let Some(status) = self.backups.status() {
+            let lines: Vec<String> = status.lines().map(str::to_owned).collect();
             return list.child(
-                div()
+                v_flex()
+                    .id(BACKUP_POINTS_STATUS_ID)
+                    .role(Role::Status)
                     .py_2()
                     .text_size(SECONDARY_SIZE)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(status),
+                    .text_color(if self.backups.unavailable.is_some() {
+                        cx.theme().danger
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .children(lines.into_iter().map(|line| div().child(line))),
             );
         }
         let sizes = Rc::new(vec![size(px(0.), POINT_ROW_HEIGHT); count]);
@@ -414,7 +464,7 @@ impl SettingsModal {
     /// A button for each action `point` offers, at the end of its row. Every row keeps the room
     /// for all of them, so the columns line up.
     fn point_action_buttons(&self, point: &BackupPoint, cx: &mut Context<Self>) -> gpui::Div {
-        let busy = self.backups.busy();
+        let blocked = self.backups.actions_blocked();
         let buttons = point_actions(point).map(|action| {
             let selector = action.selector(&point.id);
             let event = action.event(point);
@@ -431,7 +481,7 @@ impl SettingsModal {
                         .child(Icon::new(action.icon()).with_size(ACTION_ICON_SIZE))
                         .accessibility_label(action.label())
                         .tooltip(action.label())
-                        .disabled(busy)
+                        .disabled(blocked)
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone()))),
                 )
         });

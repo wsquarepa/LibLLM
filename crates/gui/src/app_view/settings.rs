@@ -262,6 +262,7 @@ impl AppView {
         modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
         self.settings_modal = Some(modal);
         self.publish_settings(window, cx);
+        self.publish_backup_index(cx);
         self.load_backup_points(cx);
         self.show_row_operation(cx);
         cx.notify();
@@ -273,7 +274,6 @@ impl AppView {
             return;
         };
         self._settings_subscription = None;
-        self.backup_points_reading = None;
         self.forget_passkey_form();
         for change in modal.read(cx).uncommitted_changes(cx) {
             self.apply_setting(change, window, cx);

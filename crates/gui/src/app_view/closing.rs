@@ -164,7 +164,8 @@ impl AppView {
     /// Snapshots the open data directory with the backup settings `config.toml` holds now, as
     /// 3.x did after a session, off the foreground thread. A request held while the database was
     /// lent joins `request`. A directory whose database could not be opened again after a loan
-    /// is not backed up: the window closes without it.
+    /// is not backed up, and neither is one whose backup index cannot open, which the backup
+    /// would fail on: the window closes without it.
     fn take_close_backup(
         &mut self,
         request: CloseRequest,
@@ -177,6 +178,16 @@ impl AppView {
             .held_close
             .take()
             .map_or(request, |held| request.joined(held));
+        if self.backup_index_unavailable() {
+            tracing::warn!(
+                result = "skipped",
+                reason = "backup_index_unavailable",
+                "app_view.close_backup"
+            );
+            self.close_backup = CloseBackup::Attempted;
+            request.finish(window, cx);
+            return;
+        }
         let directory = self.session.directory.as_ref().map(Arc::clone);
         let Some(directory) = directory.filter(|_| self.session.database.is_some()) else {
             tracing::info!(result = "skipped", "app_view.close_backup");

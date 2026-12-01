@@ -545,6 +545,8 @@ pub struct ChatView {
     draft_body: RowBody,
     /// The reply streaming in as it is shown, updated as the view renders.
     draft_shown: Option<ShownMessage>,
+    /// The status line's text as it was last drawn.
+    drawn_status: Option<String>,
     /// The messages whose stored text is shown instead of the rendered message, each in a
     /// read-only field so it can be selected.
     raw: HashMap<NodeId, Entity<TextareaState>>,
@@ -674,6 +676,7 @@ impl ChatView {
             bodies: Vec::new(),
             draft_body,
             draft_shown: None,
+            drawn_status: None,
             raw: HashMap::new(),
             reasoning_choices: HashMap::new(),
             draft_reasoning_choice: None,

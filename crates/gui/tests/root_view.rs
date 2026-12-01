@@ -12449,6 +12449,46 @@ async fn a_closed_banner_stays_closed_until_the_chat_is_opened_again(cx: &mut Te
 }
 
 #[gpui::test]
+async fn a_closed_banner_returns_when_the_problem_changes_inside_the_chat(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, first, _second) = open_chat_with_unreadable_character(cx);
+    click(&mut visual, BANNER_DISMISS_SELECTOR);
+
+    // Choosing a persona reads the session again.
+    pick(
+        &mut visual,
+        PERSONA_CHIP_SELECTOR,
+        persona_option_selector(Some("charles")),
+    );
+    assert_eq!(open_id(&view, &visual), Some(first.clone()));
+    assert_eq!(
+        chosen_roles(&view, &visual).and_then(|chosen| chosen.persona),
+        Some("charles".to_owned())
+    );
+    assert_eq!(
+        rendered(&mut visual, DOCKED_BANNER_SELECTOR),
+        None,
+        "the problem is the one that was closed"
+    );
+
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute(
+            "UPDATE characters SET alternate_greetings = '[1]' WHERE slug = 'ada-lovelace'",
+            [],
+        )
+        .expect("the card is corrupted differently");
+    pick(
+        &mut visual,
+        PERSONA_CHIP_SELECTOR,
+        persona_option_selector(None),
+    );
+
+    assert_eq!(open_id(&view, &visual), Some(first));
+    assert!(rendered(&mut visual, DOCKED_BANNER_SELECTOR).is_some());
+}
+
+#[gpui::test]
 async fn the_open_drawer_takes_the_banners_place_on_the_card(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _first, _second) = open_chat_with_unreadable_character(cx);
@@ -18012,6 +18052,12 @@ fn writing_status(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<
     chat_value(view, visual, |chat, cx| chat.writing_status(cx))
 }
 
+fn drawn_writing_status(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    chat_value(view, visual, |chat, _| {
+        chat.drawn_writing_status().map(str::to_owned)
+    })
+}
+
 fn action_focused(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
     let chat = view.read_with(visual, |view, _| view.chat().clone());
     visual.update(|window, cx| chat.read(cx).action_focused(window))
@@ -18046,6 +18092,22 @@ async fn send_is_disabled_while_the_draft_is_empty_or_only_whitespace(cx: &mut T
     tab_past_the_chips(&view, &mut visual);
     assert!(!action_focused(&view, &mut visual), "a blank draft");
     click(&mut visual, SEND_SELECTOR);
+    assert_eq!(stored_messages(&id), Vec::new());
+    focus_composer(&mut visual);
+    for key in ["enter", primary_enter()] {
+        press(&mut visual, key);
+        assert!(
+            !chat_value(&view, &visual, |chat, _| chat.is_generating()),
+            "{key} sends no blank draft"
+        );
+        // A request the app refused would have ended by now and said why.
+        assert_eq!(
+            chat_value(&view, &visual, |chat, _| chat.error().map(str::to_owned)),
+            None,
+            "{key}"
+        );
+        assert_eq!(composer_text(&view, &visual).trim(), "", "{key}");
+    }
     assert_eq!(stored_messages(&id), Vec::new());
 
     focus_composer(&mut visual);
@@ -18170,14 +18232,38 @@ async fn the_status_line_counts_the_seconds_a_reply_has_been_writing_and_escape_
     visual.executor().advance_clock(Duration::from_secs(12));
     visual.run_until_parked();
     assert_eq!(
-        writing_status(&view, &visual).as_deref(),
+        drawn_writing_status(&view, &visual).as_deref(),
         Some("Ada Lovelace is writing\u{2026} 12s")
+    );
+    // The reply is silent, so only the timer asks for the redraw each second.
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    let redraws = Rc::new(Cell::new(0));
+    let counted = redraws.clone();
+    let _redraws_counted =
+        visual.update(|_, cx| cx.observe(&chat, move |_, _| counted.set(counted.get() + 1)));
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert_eq!(redraws.get(), 1);
+    assert_eq!(
+        drawn_writing_status(&view, &visual).as_deref(),
+        Some("Ada Lovelace is writing\u{2026} 13s")
     );
 
     visual.simulate_keystrokes("escape");
     wait_for_idle_chat(&view, &mut visual);
-    assert_eq!(writing_status(&view, &visual), None);
+    assert_eq!(drawn_writing_status(&view, &visual), None);
     assert_eq!(rendered(&mut visual, WRITING_STATUS_SELECTOR), None);
+
+    // Work the end of the reply started redraws a few more times. A timer that outlived the
+    // reply would never leave three quiet seconds, and the wait would time out.
+    wait_until(&mut visual, |visual| {
+        redraws.set(0);
+        for _ in 0..3 {
+            visual.executor().advance_clock(Duration::from_secs(1));
+            visual.run_until_parked();
+        }
+        redraws.get() == 0
+    });
 }
 
 #[gpui::test]
@@ -18293,6 +18379,18 @@ async fn every_chip_menu_opens_inside_the_window_above_its_chip(cx: &mut TestApp
                 menu.top() >= px(0.) && menu.bottom() <= trigger.top(),
                 "{chip} in {window:?} covers its chip: {menu:?} {trigger:?}"
             );
+            // A shortened menu shortens its rows, not just its own box: what follows them,
+            // the sampling menu's New preset row, stays inside it.
+            let mut inside = vec![heading_bounds];
+            if chip == SAMPLING_CHIP_SELECTOR {
+                inside.push(bounds_of(&mut visual, SAMPLING_NEW_SELECTOR));
+            }
+            for part in inside {
+                assert!(
+                    part.top() >= menu.top() && part.bottom() <= menu.bottom(),
+                    "{chip} in {window:?}: {part:?} leaves {menu:?}"
+                );
+            }
             if window.width == px(1200.) {
                 // The heading ends one border and one padding inside the menu.
                 // Layout snaps the popover to whole pixels and not the chip under it.

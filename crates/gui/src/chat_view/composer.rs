@@ -146,6 +146,11 @@ impl ChatView {
         Some(writing_label(&writer, elapsed.as_secs()))
     }
 
+    /// [`Self::writing_status`] as the last frame drew it.
+    pub fn drawn_writing_status(&self) -> Option<&str> {
+        self.drawn_status.as_deref()
+    }
+
     /// What the empty composer says.
     pub fn composer_placeholder(&self, cx: &App) -> String {
         self.composer
@@ -204,9 +209,15 @@ impl ChatView {
 
     /// The suggestions over the card, the card with its status line and what is docked on it,
     /// and the context strip.
-    pub(super) fn composer_area(&self, docked: Option<AnyElement>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn composer_area(
+        &mut self,
+        docked: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.drawn_status = self.writing_status(cx);
         let status = self
-            .writing_status(cx)
+            .drawn_status
+            .clone()
             .map(|status| self.status_line(status, cx));
         v_flex()
             .gap(COMPOSER_GAP)

@@ -54,11 +54,11 @@ use adamantine_gui::chain_passkey_dialog::CHAIN_PASSKEY_CHECK_SELECTOR;
 use adamantine_gui::chat_view::{
     BANNER_DISMISS_SELECTOR, CHAT_ERROR_SELECTOR, COMMAND_DRAWER_HEADING_SELECTOR,
     COMMAND_DRAWER_SELECTOR, COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
-    ChatView, DOCKED_BANNER_SELECTOR, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
-    DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
-    MESSAGE_LIST_SELECTOR, MessageHeader, RETRY_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
-    SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR,
-    TOKEN_ESTIMATE_SELECTOR, UNAVAILABLE_SELECTOR, UNSAVED_DRAFT_SELECTOR, WRITING_STATUS_SELECTOR,
+    CONTEXT_STRIP_SELECTOR, ChatView, DOCKED_BANNER_SELECTOR, DRAFT_BODY_SELECTOR,
+    DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR,
+    EDIT_SAVE_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR, MessageHeader, RETRY_SELECTOR,
+    REVIEW_SESSION_ROLES_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR,
+    STOP_SELECTOR, UNAVAILABLE_SELECTOR, UNSAVED_DRAFT_SELECTOR, WRITING_STATUS_SELECTOR,
     author_selector, body_selector, branch_indicator_selector, copy_selector,
     drawer_category_selector, drawer_row_selector, edit_selector, fork_selector,
     header_portrait_selector, message_selector, next_selector, previous_selector, raw_selector,
@@ -7280,7 +7280,7 @@ async fn a_server_probed_at_startup_gives_the_strip_its_context_size_and_tokeniz
     );
 
     wait_for_strip_reading(&view, &mut visual, "1,283 / 8,192 tokens");
-    assert!(rendered(&mut visual, TOKEN_ESTIMATE_SELECTOR).is_some());
+    assert!(rendered(&mut visual, CONTEXT_STRIP_SELECTOR).is_some());
 }
 
 #[gpui::test]
@@ -16782,7 +16782,7 @@ async fn the_empty_composer_has_the_designs_measurements(cx: &mut TestAppContext
 
     let chat = bounds(CHAT_SELECTOR);
     let card = bounds(COMPOSER_CARD_SELECTOR);
-    let strip = bounds(TOKEN_ESTIMATE_SELECTOR);
+    let strip = bounds(CONTEXT_STRIP_SELECTOR);
     assert_eq!(card.left() - chat.left(), px(16.));
     assert_eq!(chat.right() - card.right(), px(16.));
     // A 52 px body over a 40 px footer, inside a 1 px border.

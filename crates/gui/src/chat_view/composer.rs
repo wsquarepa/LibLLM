@@ -15,8 +15,9 @@ use gpui_component::{
 use gpui_kit_assets::IconName;
 
 use super::{
-    COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, ChatView, SEND_HINT_SELECTOR, SEND_SELECTOR,
-    STATUS_STOP_SELECTOR, STOP_SELECTOR, TOKEN_ESTIMATE_SELECTOR, WRITING_STATUS_SELECTOR,
+    COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, ChatView,
+    SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR,
+    WRITING_STATUS_SELECTOR,
 };
 use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, SECONDARY_SIZE};
 
@@ -397,7 +398,7 @@ impl ChatView {
             .text_color(cx.theme().muted_foreground)
             .child(
                 div()
-                    .debug_selector(|| TOKEN_ESTIMATE_SELECTOR.to_owned())
+                    .debug_selector(|| CONTEXT_STRIP_SELECTOR.to_owned())
                     .child(self.context_strip()),
             )
             // A narrow chat wraps the hint under the count, still against the right edge.

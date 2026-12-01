@@ -6,7 +6,6 @@
 //! stored session and hand it back through [`ChatView::show`].
 
 use std::collections::HashMap;
-use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -65,7 +64,7 @@ pub const STOP_SELECTOR: &str = "chat-stop";
 pub const CHAT_ERROR_SELECTOR: &str = "chat-error";
 pub const UNAVAILABLE_SELECTOR: &str = "chat-unavailable";
 /// Names the token count of the context strip under the composer.
-pub const TOKEN_ESTIMATE_SELECTOR: &str = "chat-token-estimate";
+pub const CONTEXT_STRIP_SELECTOR: &str = "chat-context-strip";
 /// Names the hint of the context strip that says which keys send.
 pub const SEND_HINT_SELECTOR: &str = "chat-send-hint";
 /// Names the card that holds the composer's text and its footer.

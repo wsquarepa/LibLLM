@@ -2084,6 +2084,14 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_server_context_report_under_1024_tokens_is_ignored() {
+        assert_eq!(context_limit(8192, Some(1023)), 8192);
+        assert_eq!(context_limit(8192, Some(1024)), 1024);
+        assert_eq!(context_limit(8192, Some(16_384)), 8192);
+        assert_eq!(context_limit(8192, None), 8192);
+    }
+
+    #[test]
     fn the_thinking_is_timed_from_the_first_fragment_to_the_closing_marker() {
         let mut stream = ReplyStream::new(Some(deepseek()));
         let start = Instant::now();

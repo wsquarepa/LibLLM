@@ -2017,6 +2017,22 @@ mod tests {
         assert_eq!(editor_text(visual), None);
     }
 
+    #[gpui::test]
+    fn send_is_unavailable_with_a_draft_but_no_connection(cx: &mut TestAppContext) {
+        let (chat, visual) = chat_showing(Vec::new(), cx);
+
+        chat.update_in(visual, |chat, window, cx| {
+            chat.composer
+                .update(cx, |composer, cx| composer.set_value("hi", window, cx));
+        });
+
+        assert_eq!(
+            chat.read_with(visual, |chat, cx| chat.send_unavailable_reason(cx))
+                .as_deref(),
+            Some("The chat is not connected to a server.")
+        );
+    }
+
     #[test]
     fn only_what_would_be_sent_as_a_message_is_counted_as_a_draft() {
         for (composed, sent) in [

@@ -6718,6 +6718,53 @@ async fn a_failure_before_the_server_answers_names_the_url_and_offers_a_retry(
     assert!(rendered(&mut visual, RETRY_SELECTOR).is_some());
 }
 
+fn send_unavailable_reason(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    chat_value(view, visual, |chat, cx| {
+        chat.send_unavailable_reason(cx)
+            .map(|reason| reason.to_string())
+    })
+}
+
+#[gpui::test]
+async fn send_is_disabled_without_an_open_session_and_says_why(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+
+    type_message(&mut visual, "Anyone home?");
+
+    assert_eq!(chat_shows(&view, &visual), None);
+    assert_eq!(
+        send_unavailable_reason(&view, &visual).as_deref(),
+        Some("Open or start a chat to send a message.")
+    );
+}
+
+#[gpui::test]
+async fn send_is_disabled_without_a_connection_and_gives_the_reason(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Chat", 0)]);
+    std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
+        .expect("config.toml is writable");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    type_message(&mut visual, "Anyone home?");
+
+    let reason = send_unavailable_reason(&view, &visual).expect("Send is disabled");
+    assert_eq!(
+        Some(reason.as_str()),
+        chat_value(&view, &visual, |chat, _| chat
+            .unavailable()
+            .map(str::to_owned))
+        .as_deref()
+    );
+    assert!(reason.contains("config.toml"), "{reason}");
+    tab_past_the_chips(&view, &mut visual);
+    assert!(
+        !action_focused(&view, &mut visual),
+        "Send is not a Tab stop"
+    );
+}
+
 #[gpui::test]
 async fn a_chat_without_loaded_settings_says_why_it_cannot_send_and_keeps_the_text(
     cx: &mut TestAppContext,

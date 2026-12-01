@@ -55,6 +55,10 @@ const COMPOSER_GAP: Pixels = px(6.);
 
 const STATUS_STOP_LABEL: &str = "Stop (Esc)";
 const STATUS_SEPARATOR: &str = "\u{b7}";
+const NO_SESSION_REASON: &str = "Open or start a chat to send a message.";
+/// Why Send is disabled while the chat has no connection and nothing says why.
+const NOT_CONNECTED_REASON: &str = "The chat is not connected to a server.";
+const EMPTY_DRAFT_REASON: &str = "Type a message to send it.";
 /// What the placeholder says after naming the character.
 const PLACEHOLDER_HINTS: &str = "   / commands  \u{b7}  @ mention";
 const ENTER_SENDS_HINT: &str = "Enter to send \u{b7} Shift+Enter for a new line";
@@ -166,8 +170,21 @@ impl ChatView {
         });
     }
 
-    fn can_send(&self, cx: &App) -> bool {
-        self.unavailable.is_none() && !self.composer.read(cx).value().trim().is_empty()
+    /// Why Send is disabled, which is its accessible description, or `None` while it sends.
+    pub fn send_unavailable_reason(&self, cx: &App) -> Option<SharedString> {
+        if self.shown.is_none() {
+            Some(NO_SESSION_REASON.into())
+        } else if self.connection.is_none() {
+            Some(
+                self.unavailable
+                    .clone()
+                    .unwrap_or_else(|| NOT_CONNECTED_REASON.into()),
+            )
+        } else if self.composer.read(cx).value().trim().is_empty() {
+            Some(EMPTY_DRAFT_REASON.into())
+        } else {
+            None
+        }
     }
 
     /// The suggestions over the card, the card with its status line and what is docked on it,
@@ -289,7 +306,8 @@ impl ChatView {
     }
 
     fn send_button(&self, cx: &mut Context<Self>) -> Div {
-        let enabled = self.can_send(cx);
+        let unavailable = self.send_unavailable_reason(cx);
+        let enabled = unavailable.is_none();
         let theme = cx.theme();
         let arrow = if enabled {
             theme.primary_foreground
@@ -303,6 +321,8 @@ impl ChatView {
             .when(!enabled, |button| button.bg(disabled_fill))
             .disabled(!enabled)
             .accessibility_label("Send")
+            // The toolkit gives a button its tooltip as its accessible description.
+            .when_some(unavailable, |button, reason| button.tooltip(reason))
             .child(
                 Icon::new(IconName::ArrowUp)
                     .with_size(ACTION_ICON_SIZE)

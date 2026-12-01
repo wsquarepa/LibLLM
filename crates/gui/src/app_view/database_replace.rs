@@ -166,7 +166,7 @@ impl AppView {
             }
         };
         tracing::info!(copy = %copy.display(), "app_view.replace_database");
-        self.lend_database(
+        let lent = self.lend_database(
             operation,
             REPLACE_PROGRESS,
             move |path, keys| database_replace::replace_database(path, keys, &copy, &backup),
@@ -174,6 +174,11 @@ impl AppView {
             window,
             cx,
         );
+        if let Err(nothing) = lent {
+            tracing::error!(error = %nothing, "app_view.replace_database");
+            let message = format!("The database was not replaced: {nothing}");
+            self.report_loan_problem(PROBLEM_TITLE, message, window, cx);
+        }
     }
 
     fn finish_replace(

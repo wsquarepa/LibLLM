@@ -17,6 +17,7 @@ use adamantine_app::unlock::KeySet;
 use gpui::{Context, Role, Window, div, prelude::*, px};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
+use thiserror::Error;
 
 use super::{AppView, StoredLibrary, feedback, read_library};
 use crate::launch::Failure;
@@ -25,6 +26,11 @@ use crate::tokio_bridge::{self, TokioBridgeError};
 pub const LOAN_PROGRESS_SELECTOR: &str = "database-loan-progress";
 
 const BLOCKING_DIALOG_WIDTH: gpui::Pixels = px(380.);
+
+/// Why the database could not be lent: the session has no data directory or no open database.
+#[derive(Debug, Error)]
+#[error("no database is open")]
+pub(super) struct NothingToLend;
 
 /// What the worker hands back: the keys it was lent, the database reopened after the work with
 /// its preset library, and the work's outcome.
@@ -74,7 +80,9 @@ impl AppView {
     /// then `finished` gets the outcome with the window taking input again.
     ///
     /// A database that cannot be reopened, or a worker that never returns it, leaves the app
-    /// with no database: the error screen says so and `finished` does not run.
+    /// with no database: the error screen says so and `finished` does not run. Errors with
+    /// [`NothingToLend`], ending `operation` and changing nothing, when the session has no data
+    /// directory or no open database.
     pub(super) fn lend_database<T: Send + 'static>(
         &mut self,
         operation: DataOperationGuard,
@@ -83,12 +91,9 @@ impl AppView {
         finished: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let (Some(directory), Some(database)) =
-            (self.session.directory.clone(), self.session.database.take())
-        else {
-            return;
-        };
+    ) -> Result<(), NothingToLend> {
+        let directory = self.session.directory.clone().ok_or(NothingToLend)?;
+        let database = self.session.database.take().ok_or(NothingToLend)?;
         let keys = self.session.keys.take();
         // Takes the chat's connection away while the database is gone.
         self.connect_chat(cx);
@@ -124,6 +129,7 @@ impl AppView {
             .ok();
         })
         .detach();
+        Ok(())
     }
 
     /// Covers the window with a dialog that names `progress` and that nothing dismisses.

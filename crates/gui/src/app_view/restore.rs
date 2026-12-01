@@ -238,7 +238,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.lend_database(
+        let lent = self.lend_database(
             operation,
             RESTORE_PROGRESS,
             move |path, keys| {
@@ -250,6 +250,10 @@ impl AppView {
             window,
             cx,
         );
+        if let Err(nothing) = lent {
+            tracing::error!(error = %nothing, "app_view.restore");
+            self.report_restore_problem(format!("The restore failed: {nothing}"), window, cx);
+        }
     }
 
     /// Says how the restore went, or asks whether to discard what the guard counted.

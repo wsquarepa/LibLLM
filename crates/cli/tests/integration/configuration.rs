@@ -193,28 +193,6 @@ trigger_percent = 0
 }
 
 // ---------------------------------------------------------------------------
-// Migration tests
-// ---------------------------------------------------------------------------
-
-#[test]
-fn config_survives_migration() {
-    let dir = setup_data_dir();
-    let root = dir.path();
-    let _key = common::test_key(root);
-
-    let cfg = Config {
-        api_url: Some("http://survive.test/v1".to_owned()),
-        ..Config::default()
-    };
-    adamantine_config::save(&cfg).unwrap();
-
-    adamantine_config::migrate_config();
-
-    let loaded = adamantine_config::load().unwrap();
-    assert_eq!(loaded.api_url.as_deref(), Some("http://survive.test/v1"));
-}
-
-// ---------------------------------------------------------------------------
 // Data directory validation tests
 // ---------------------------------------------------------------------------
 

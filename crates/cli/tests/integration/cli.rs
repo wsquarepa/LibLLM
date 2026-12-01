@@ -1114,7 +1114,6 @@ fn default_directory_run(home: &std::path::Path) -> std::process::Command {
     let mut command = std::process::Command::new(common::client_bin());
     command
         .env("XDG_DATA_HOME", home)
-        .env("XDG_CONFIG_HOME", home.join("platform-config"))
         .env("ADAMANTINE_DEV_DEFAULT_DATA_DIR", "1")
         .env_remove("ADAMANTINE_PASSKEY")
         .env_remove("ADAMANTINE_ASKPASS");

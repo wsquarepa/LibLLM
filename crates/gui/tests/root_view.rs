@@ -6,7 +6,7 @@
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -81,7 +81,7 @@ use adamantine_gui::import_view::{
     kind_option_selector, kind_select_selector,
 };
 use adamantine_gui::keyboard::{
-    DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS,
+    DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, NextItem, PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS,
 };
 use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::library::{
@@ -1745,6 +1745,54 @@ async fn the_arrows_move_only_over_the_rows_the_filter_shows(cx: &mut TestAppCon
     visual.run_until_parked();
 
     assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[0].as_str()));
+}
+
+/// Counts the presses of Down that no list moved its cursor for, which go on to the app.
+fn count_downs_handed_on(visual: &mut VisualTestContext) -> Rc<Cell<usize>> {
+    let count = Rc::new(Cell::new(0));
+    let counted = count.clone();
+    visual.update(|_, cx| {
+        cx.on_action(move |_: &NextItem, _| counted.set(counted.get() + 1));
+    });
+    count
+}
+
+#[gpui::test]
+async fn down_on_the_last_session_hands_the_key_on(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("First", 0), ("Second", 0)]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    keys(&mut visual, PANE_FOCUS_KEYS[0]);
+    let handed_on = count_downs_handed_on(&mut visual);
+
+    keys(&mut visual, "down down");
+    assert_eq!(handed_on.get(), 0, "the cursor moved for both");
+    keys(&mut visual, "down");
+
+    assert_eq!(handed_on.get(), 1);
+}
+
+#[gpui::test]
+async fn down_on_the_last_message_hands_the_key_on(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, "Question"), (Role::Assistant, "Answer")],
+    );
+    keys(&mut visual, PANE_FOCUS_KEYS[1]);
+    let handed_on = count_downs_handed_on(&mut visual);
+
+    keys(&mut visual, "down down");
+    assert_eq!(handed_on.get(), 0, "the cursor moved for both");
+    keys(&mut visual, "down");
+
+    assert_eq!(handed_on.get(), 1);
+    assert_eq!(
+        rows_showing_actions(&mut visual, 2),
+        [1],
+        "the last message keeps the focus"
+    );
 }
 
 #[gpui::test]

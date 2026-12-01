@@ -38,7 +38,7 @@ pub use self::command_drawer::{
 };
 use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
-use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_index};
+use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
 use crate::line_breaks::keep_line_breaks;
 use crate::markdown::holds_table;
 use crate::panes::CHAT_SELECTOR;
@@ -1663,14 +1663,12 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.message_focus.is_empty() {
-            return;
-        }
         let current = self
             .message_focus
             .iter()
             .position(|focus| focus.contains_focused(window, cx));
-        let Some(index) = cursor_index(current, self.message_focus.len(), direction) else {
+        let Some(index) = cursor_step(current, self.message_focus.len(), direction) else {
+            cx.propagate();
             return;
         };
         window.focus(&self.message_focus[index], cx);

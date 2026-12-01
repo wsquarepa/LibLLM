@@ -1,8 +1,11 @@
 //! Chain replay and database restoration from backup points.
 
+use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use adamantine_core::crypto::KeySet;
+use chrono::{DateTime, Utc};
 use zeroize::Zeroizing;
 
 use crate::error::{BackupError, Result};
@@ -203,14 +206,23 @@ impl ReplayedPoint {
     /// `keys` supplies the database key for the restored file; `None` writes plaintext `SQLite`.
     /// Returns an error for failed file operations or database writes.
     pub fn restore(self, keys: Option<&KeySet>) -> Result<()> {
-        write_live_database(&self.data_dir, &self.plaintext, keys)
+        self.restore_at(keys, Utc::now())
+    }
+
+    fn restore_at(self, keys: Option<&KeySet>, time: DateTime<Utc>) -> Result<()> {
+        write_live_database(&self.data_dir, &self.plaintext, keys, time)
     }
 }
 
-fn write_live_database(data_dir: &Path, plaintext: &[u8], keys: Option<&KeySet>) -> Result<()> {
+fn write_live_database(
+    data_dir: &Path,
+    plaintext: &[u8],
+    keys: Option<&KeySet>,
+    time: DateTime<Utc>,
+) -> Result<()> {
     let db_path = data_dir.join("data.db");
     if db_path.exists() {
-        replace_safety_copy(&data_dir.join("pre_restore"), &db_path)?;
+        replace_safety_copy(&data_dir.join("pre_restore"), &db_path, time)?;
     }
 
     match keys {
@@ -291,15 +303,40 @@ const SAFETY_COPY_PREFIX: &str = "pre-restore-";
 /// Copies the database at `db_path`, with any WAL, into `pre_restore_dir` as the one safety copy,
 /// then removes every earlier safety file there, a stray `.tmp` from a failed copy included. An
 /// entry named like a safety file that is not a regular file, such as a folder, is left alone.
-fn replace_safety_copy(pre_restore_dir: &Path, db_path: &Path) -> Result<()> {
+fn replace_safety_copy(pre_restore_dir: &Path, db_path: &Path, time: DateTime<Utc>) -> Result<()> {
     std::fs::create_dir_all(pre_restore_dir).map_err(BackupError::CreatePreRestoreDir)?;
     let earlier = safety_entries(pre_restore_dir)?;
-    let timestamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-    let safety_path = pre_restore_dir.join(format!("{}.db", unused_stem(&timestamp, &earlier)));
+    let timestamp = time.format("%Y%m%dT%H%M%SZ");
+    let (safety_path, mut staged_db) = reserve_safety_name(
+        pre_restore_dir,
+        &format!("{SAFETY_COPY_PREFIX}{timestamp}"),
+        &earlier,
+    )?;
+    let staged_path = staged_db.path().to_path_buf();
+    let stage_error = |source| BackupError::StagePreRestoreBackup {
+        path: staged_path.clone(),
+        source,
+    };
+    let mut original = File::open(db_path).map_err(stage_error)?;
+    io::copy(&mut original, staged_db.as_file_mut()).map_err(stage_error)?;
+    let permissions = original.metadata().map_err(stage_error)?.permissions();
+    staged_db
+        .as_file()
+        .set_permissions(permissions)
+        .map_err(stage_error)?;
 
-    let staged_db = path_with_suffix(&safety_path, ".tmp");
-    std::fs::copy(db_path, &staged_db).map_err(BackupError::StagePreRestoreBackup)?;
     let staged_wal = stage_pre_restore_wal(db_path, &safety_path)?;
+    let safety_wal = path_with_suffix(&safety_path, "-wal");
+    match std::fs::remove_file(&safety_wal) {
+        Ok(()) => {}
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(BackupError::RemoveEarlierSafetyCopy {
+                path: safety_wal,
+                source,
+            });
+        }
+    }
     if let Some((staged, committed)) = staged_wal {
         std::fs::rename(&staged, &committed).map_err(|source| {
             BackupError::CommitPreRestoreWal {
@@ -308,9 +345,14 @@ fn replace_safety_copy(pre_restore_dir: &Path, db_path: &Path) -> Result<()> {
             }
         })?;
     }
-    std::fs::rename(&staged_db, &safety_path).map_err(BackupError::CommitPreRestoreBackup)?;
+    staged_db
+        .persist_noclobber(&safety_path)
+        .map_err(|failure| BackupError::CommitPreRestoreBackup(failure.error))?;
 
     for SafetyEntry { path, is_file } in earlier {
+        if path == safety_wal {
+            continue;
+        }
         if !is_file {
             tracing::warn!(path = %path.display(), "backup.restore.safety_entry_not_a_file");
             continue;
@@ -351,23 +393,50 @@ fn safety_entries(pre_restore_dir: &Path) -> Result<Vec<SafetyEntry>> {
     Ok(entries)
 }
 
-/// `pre-restore-<timestamp>`, or `pre-restore-<timestamp>-<n>` for the smallest `n` from 2 that
-/// no entry of `taken` is named after, so a new safety file never lands on an earlier one.
-fn unused_stem(timestamp: &str, taken: &[SafetyEntry]) -> String {
-    let is_taken = |stem: &str| {
-        let prefix = format!("{stem}.");
-        taken.iter().any(|SafetyEntry { path, .. }| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
-        })
-    };
-    let mut stem = format!("{SAFETY_COPY_PREFIX}{timestamp}");
-    let mut number = 1_u32;
-    while is_taken(&stem) {
+/// Reserves a staged database name without making an incomplete safety database visible.
+fn reserve_safety_name(
+    directory: &Path,
+    prefix: &str,
+    earlier: &[SafetyEntry],
+) -> Result<(PathBuf, tempfile::NamedTempFile)> {
+    let mut number = 1;
+    loop {
+        let stem = if number == 1 {
+            prefix.to_owned()
+        } else {
+            format!("{prefix}-{number}")
+        };
         number += 1;
-        stem = format!("{SAFETY_COPY_PREFIX}{timestamp}-{number}");
+        let database = directory.join(format!("{stem}.db"));
+        let wal = path_with_suffix(&database, "-wal");
+        let filename_prefix = format!("{stem}.");
+        // An orphaned regular WAL can be cleared as part of publishing this copy.
+        if earlier.iter().any(|entry| {
+            !(entry.path == wal && entry.is_file)
+                && entry
+                    .path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(&filename_prefix))
+        }) {
+            continue;
+        }
+        let staged = path_with_suffix(&database, ".tmp");
+        match tempfile::Builder::new()
+            .prefix(&stem)
+            .suffix(".db.tmp")
+            .rand_bytes(0)
+            .tempfile_in(directory)
+        {
+            Ok(file) => return Ok((database, file)),
+            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(source) => {
+                return Err(BackupError::StagePreRestoreBackup {
+                    path: staged,
+                    source,
+                });
+            }
+        }
     }
-    stem
 }
 
 /// Copies the WAL of `db_path`, when it has one, to a staging path beside `safety_path`, and
@@ -710,6 +779,44 @@ mod tests {
             pre_restore_exists,
             "expected a pre-restore-* file in pre_restore dir"
         );
+    }
+
+    #[test]
+    fn same_second_restores_publish_distinct_names_and_remove_earlier_files() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = setup_test_db(dir.path(), None);
+        crate::snapshot::create_snapshot(dir.path(), None, &crate::BackupConfig::default())
+            .unwrap();
+        let index = load_index(&dir.path().join("backups/index.json")).unwrap();
+        let point = &index.entries[0].id;
+        let time = "2026-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let safety_dir = dir.path().join("pre_restore");
+        let first = safety_dir.join("pre-restore-20260101T000000Z.db");
+        let second = safety_dir.join("pre-restore-20260101T000000Z-2.db");
+
+        add_row(&db_path, "before first restore");
+        let first_bytes = std::fs::read(&db_path).unwrap();
+        std::fs::write(path_with_suffix(&db_path, "-wal"), b"first WAL").unwrap();
+        replay_point(dir.path(), point, None, None)
+            .unwrap()
+            .restore_at(None, time)
+            .unwrap();
+        assert_eq!(std::fs::read(&first).unwrap(), first_bytes);
+        assert_eq!(
+            std::fs::read(path_with_suffix(&first, "-wal")).unwrap(),
+            b"first WAL"
+        );
+
+        add_row(&db_path, "before second restore");
+        let second_bytes = std::fs::read(&db_path).unwrap();
+        std::fs::write(path_with_suffix(&second, "-wal"), b"orphaned WAL").unwrap();
+        replay_point(dir.path(), point, None, None)
+            .unwrap()
+            .restore_at(None, time)
+            .unwrap();
+
+        assert_eq!(std::fs::read(&second).unwrap(), second_bytes);
+        assert_eq!(std::fs::read_dir(safety_dir).unwrap().count(), 1);
     }
 
     #[test]

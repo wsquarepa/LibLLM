@@ -557,7 +557,7 @@ mod tests {
         assert!(
             matches!(
                 error,
-                RestoreError::Backup(BackupError::StagePreRestoreBackup(_))
+                RestoreError::Backup(BackupError::StagePreRestoreBackup { .. })
             ),
             "{error:?}"
         );

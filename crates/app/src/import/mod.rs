@@ -126,7 +126,7 @@ impl fmt::Display for ImportKind {
 }
 
 /// One item a file yields, ready to insert or to replace a stored item with.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ImportItem {
     /// A card and, for a PNG card, the original file bytes kept as its picture (ADR-0014).
     CharacterCard {

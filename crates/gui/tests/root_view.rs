@@ -477,6 +477,33 @@ async fn the_sidebar_and_chat_fill_the_window_left_to_right(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn the_narrowest_window_keeps_the_chat_and_send_on_screen(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_window, _view, mut visual) = open_visual_app(cx, Config::default());
+
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+
+    let window = visual.update(|window, _| window.viewport_size());
+    let sidebar = rendered(&mut visual, SIDEBAR_SELECTOR).expect("the sidebar renders");
+    let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
+    let send = rendered(&mut visual, SEND_SELECTOR).expect("Send renders");
+    assert_eq!(chat.right(), window.width);
+    assert!(
+        chat.size.width >= px(320.),
+        "the chat keeps its minimum width"
+    );
+    assert!(send.right() <= window.width, "Send is on screen");
+    assert!(sidebar.size.width < px(260.));
+
+    visual.simulate_resize(size(px(1000.), px(700.)));
+    visual.run_until_parked();
+
+    let sidebar = rendered(&mut visual, SIDEBAR_SELECTOR).expect("the sidebar renders");
+    assert_eq!(sidebar.size.width, px(260.), "the saved width comes back");
+}
+
+#[gpui::test]
 async fn collapsing_the_sidebar_hides_it_and_is_saved(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_window, view, mut visual) = open_visual_app(cx, Config::default());
@@ -1547,7 +1574,7 @@ async fn a_row_shows_its_portrait_title_last_message_and_age(cx: &mut TestAppCon
         shown,
         [
             (None, "now".to_owned()),
-            (Some("message 1".to_owned()), "now".to_owned())
+            (Some("You: message 1".to_owned()), "now".to_owned())
         ]
     );
 }
@@ -1586,7 +1613,7 @@ async fn a_rows_preview_follows_the_reply_that_arrives(cx: &mut TestAppContext) 
     let preview = view.read_with(&visual, |view, cx| {
         view.sidebar().read(cx).sessions()[0].preview.clone()
     });
-    assert_eq!(preview.as_deref(), Some("ok"));
+    assert_eq!(preview.as_deref(), Some("Assistant: ok"));
 }
 
 #[gpui::test]
@@ -9249,6 +9276,39 @@ async fn a_long_tag_kept_as_written_wraps_in_the_narrowest_chat(cx: &mut TestApp
     );
 }
 
+/// An opening formatting tag the toolkit cannot pair is drawn as written, and wraps as the same
+/// text written out does in the narrowest chat.
+#[gpui::test]
+async fn an_unpaired_formatting_tag_wraps_in_the_narrowest_chat(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let tag = r#"<b data-attribute="a-rather-long-attribute-value-that-goes-on">"#;
+    let tagged = format!("Before {tag} after");
+    let as_text = format!("Before {} after", tag.replace('<', "&lt;"));
+    let (view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[
+            (Role::Assistant, tagged.as_str()),
+            (Role::Assistant, as_text.as_str()),
+        ],
+    );
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+
+    let kept = body_text_bounds(&mut visual, 0);
+    let written = body_text_bounds(&mut visual, 1);
+
+    assert_eq!(
+        rendered_text(&view, &visual, 0),
+        rendered_text(&view, &visual, 1)
+    );
+    assert_near(
+        kept.size.height,
+        written.size.height.as_f32(),
+        "the tag wraps",
+    );
+}
+
 #[gpui::test]
 async fn a_user_message_is_rendered_as_markdown_too(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -14025,6 +14085,42 @@ async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut Te
     assert!(rendered(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR).is_none());
 }
 
+/// A tag kept as written wraps in the Library's detail panel as the same text written out does,
+/// where the toolkit would shrink it to the panel's width.
+#[gpui::test]
+async fn a_long_tag_kept_as_written_wraps_in_the_library_details(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let tag = r#"<custom-element data-attribute="a-rather-long-attribute-value" data-other="another-rather-long-attribute-value" data-third="yet-another-attribute-value">"#;
+    let card = |name: &str, first_message: String| {
+        serde_json::json!({"name": name, "description": "d", "first_mes": first_message})
+            .to_string()
+    };
+    let db = stored_database();
+    let kept = import_card(&db, &card("Kept", format!("Before {tag} after")));
+    let written = import_card(
+        &db,
+        &card(
+            "Written",
+            format!("Before {} after", tag.replace('<', "&lt;")),
+        ),
+    );
+    drop(db);
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let first_message_height = |visual: &mut VisualTestContext, slug: &str| {
+        click(visual, character_card(slug));
+        rendered(visual, LIBRARY_FIRST_MESSAGE_SELECTOR)
+            .expect("the first message shows")
+            .size
+            .height
+    };
+
+    let kept = first_message_height(&mut visual, &kept);
+    let written = first_message_height(&mut visual, &written);
+
+    assert_near(kept, written.as_f32(), "the tag wraps");
+}
+
 #[gpui::test]
 async fn library_grid_is_virtualized_reflows_and_follows_the_arrow_keys(cx: &mut TestAppContext) {
     const CARDS: usize = 120;
@@ -17409,7 +17505,14 @@ async fn a_drop_on_a_changed_draft_asks_first_and_cancel_drops_the_import(cx: &m
     type_into_focus(&mut visual, "Terse");
     let position = in_the_library(&mut visual);
 
-    drop_files(&mut visual, position, &paths);
+    drag_files_over(&mut visual, position, &paths);
+    assert_eq!(
+        rendered(&mut visual, IMPORT_DROP_OVERLAY_SELECTOR),
+        None,
+        "a changed draft is asked about before anything is imported"
+    );
+    visual.simulate_event(FileDropEvent::Submit { position });
+    settle_stored_work(&mut visual);
     assert!(guard_open(&mut visual));
     assert!(import_view(&view, &visual).is_none());
     drag_files_over(&mut visual, position, &paths);
@@ -17756,6 +17859,60 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
     assert!(rendered(&mut visual, IMPORT_VIEW_SELECTOR).is_some());
 }
 
+#[gpui::test]
+async fn a_toasts_details_leave_an_import_that_is_still_committing_in_place(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    let holder = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens");
+    holder
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the write lock is taken");
+    click(&mut visual, IMPORT_COMMIT_SELECTOR);
+    keys(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+    holder
+        .execute_batch("ROLLBACK")
+        .expect("the lock is released");
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+    let (_others, others) =
+        files_to_import(&[("dana.json", r#"{"name": "Dana", "description": "d"}"#)]);
+    drop_files(&mut visual, position, &others);
+    import_rows(&view, &mut visual);
+    let committing = import_view(&view, &visual).expect("the second Import view is open");
+    holder
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the write lock is taken again");
+    click(&mut visual, IMPORT_COMMIT_SELECTOR);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        Some(DataOperation::ImportCommit)
+    );
+
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+
+    assert_eq!(import_view(&view, &visual), Some(committing.clone()));
+    holder
+        .execute_batch("ROLLBACK")
+        .expect("the lock is released");
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.data_operations().running().is_none())
+    });
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 1 of 1")
+    );
+}
+
 #[cfg(unix)]
 #[gpui::test]
 async fn a_replace_aborted_after_the_library_closed_is_a_toast_that_says_why(
@@ -18029,7 +18186,9 @@ async fn a_confirmed_replace_backs_up_then_overwrites_the_stored_item_in_place(
 }
 
 #[gpui::test]
-async fn a_failed_backup_before_a_replace_stores_nothing_and_says_why(cx: &mut TestAppContext) {
+async fn a_failed_backup_before_a_replace_stores_nothing_says_why_and_can_be_retried(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
@@ -18055,7 +18214,7 @@ async fn a_failed_backup_before_a_replace_stores_nothing_and_says_why(cx: &mut T
         .into_iter()
         .map(|row| row.state)
         .collect();
-    assert_eq!(states, [RowState::NotImported, RowState::NotImported]);
+    assert_eq!(states, [RowState::Ready, RowState::Ready]);
     assert_eq!(stored_character_names(), ["Ada Lovelace", "Bob Builder"]);
     assert_eq!(
         stored_database()
@@ -18063,6 +18222,27 @@ async fn a_failed_backup_before_a_replace_stores_nothing_and_says_why(cx: &mut T
             .expect("Ada is stored")
             .description,
         "The model-facing definition."
+    );
+
+    std::fs::remove_file(adamantine_config::data_dir().join("backups"))
+        .expect("the file is removed");
+    commit_import(&view, &mut visual);
+
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 2 of 2"),
+        "the same rows are tried again"
+    );
+    assert_eq!(
+        stored_character_names(),
+        ["Ada Lovelace", "Bob Builder", "Grace Hopper"]
+    );
+    assert_eq!(
+        stored_database()
+            .load_character(ADA_SLUG)
+            .expect("Ada is stored")
+            .description,
+        "Another Ada."
     );
 }
 

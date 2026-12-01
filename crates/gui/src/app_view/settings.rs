@@ -14,8 +14,8 @@ use crate::settings_modal::{About, DIALOG_WIDTH, Section, SettingsEvent, Setting
 use crate::{theme, tokio_bridge};
 
 /// Where the focus goes when Settings closes.
-#[derive(Clone, Copy)]
-pub(super) enum ReturnFocus {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReturnFocus {
     /// The sidebar's Settings button, or what is focused now while the sidebar is collapsed.
     Gear,
     /// What is focused now.
@@ -206,7 +206,7 @@ impl AppView {
             && library.read(cx).has_unsaved_draft(cx)
         {
             library.update(cx, |library, cx| {
-                library.request_leave(Leave::OpenSettings(section), window, cx);
+                library.request_leave(Leave::OpenSettings(section, return_focus), window, cx);
             });
             return;
         }

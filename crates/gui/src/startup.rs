@@ -32,12 +32,33 @@ pub const APP_ID: &str = "dev.wsquarepa.Adamantine";
 pub const MIN_WINDOW_WIDTH: f32 = SIDEBAR_MIN_WIDTH + CHAT_MIN_WIDTH;
 pub const MIN_WINDOW_HEIGHT: f32 = 400.0;
 
-/// The saved position, if it still lies on a connected display. A window restored to a monitor
-/// that is gone would be unreachable.
-fn restorable_origin(window: &WindowConfig, displays: &[Bounds<Pixels>]) -> Option<Point<Pixels>> {
-    let origin = point(px(window.x?), px(window.y?));
-    let finite = window.x?.is_finite() && window.y?.is_finite();
-    (finite && displays.iter().any(|display| display.contains(&origin))).then_some(origin)
+/// The strip along the top of a window that a pointer grabs to move it. The platform's title bar
+/// height is not known before the window opens, so this is a typical one; a taller real bar only
+/// leaves more of it to grab.
+const TITLE_BAR_HEIGHT: f32 = 32.0;
+
+/// How much of the title bar has to show on one display for the user to drag the window back.
+const GRABBABLE_TITLE_WIDTH: f32 = 100.0;
+
+/// The saved position, if a window `width` wide placed there still shows enough of its title bar
+/// on a connected display to be dragged. A window restored to a monitor that is gone, or almost
+/// entirely past a display's edge, would be unreachable.
+fn restorable_origin(
+    window: &WindowConfig,
+    width: Pixels,
+    displays: &[Bounds<Pixels>],
+) -> Option<Point<Pixels>> {
+    let (x, y) = (window.x?, window.y?);
+    if !(x.is_finite() && y.is_finite()) {
+        return None;
+    }
+    let origin = point(px(x), px(y));
+    let title_bar = Bounds::new(origin, size(width, px(TITLE_BAR_HEIGHT)));
+    let grabbable = displays.iter().any(|display| {
+        let shown = title_bar.intersect(display).size;
+        shown.width >= px(GRABBABLE_TITLE_WIDTH) && shown.height >= px(TITLE_BAR_HEIGHT)
+    });
+    grabbable.then_some(origin)
 }
 
 /// Window options that restore the saved size and, when it is still valid, the saved position.
@@ -52,7 +73,7 @@ pub fn window_options(window: &WindowConfig, cx: &App) -> WindowOptions {
         .iter()
         .map(|display| display.bounds())
         .collect();
-    let bounds = match restorable_origin(window, &displays) {
+    let bounds = match restorable_origin(window, window_size.width, &displays) {
         Some(origin) => Bounds {
             origin,
             size: window_size,
@@ -176,27 +197,56 @@ mod tests {
 
     #[test]
     fn saved_origin_on_a_display_is_restored() {
-        let origin = restorable_origin(&at(Some(100.0), Some(50.0)), &[display()]);
+        let origin = restorable_origin(&at(Some(100.0), Some(50.0)), px(800.), &[display()]);
         assert_eq!(origin, Some(point(px(100.), px(50.))));
     }
 
     #[test]
     fn saved_origin_off_every_display_is_dropped() {
         assert_eq!(
-            restorable_origin(&at(Some(4000.0), Some(50.0)), &[display()]),
+            restorable_origin(&at(Some(4000.0), Some(50.0)), px(800.), &[display()]),
             None
         );
         assert_eq!(
-            restorable_origin(&at(Some(-5.0), Some(50.0)), &[display()]),
+            restorable_origin(&at(Some(-900.0), Some(50.0)), px(800.), &[display()]),
             None
         );
     }
 
     #[test]
-    fn missing_or_non_finite_origin_is_dropped() {
-        assert_eq!(restorable_origin(&at(None, Some(50.0)), &[display()]), None);
+    fn a_window_almost_past_the_right_edge_is_dropped() {
         assert_eq!(
-            restorable_origin(&at(Some(f32::NAN), Some(50.0)), &[display()]),
+            restorable_origin(&at(Some(1900.0), Some(50.0)), px(800.), &[display()]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_title_bar_above_the_display_is_dropped() {
+        assert_eq!(
+            restorable_origin(&at(Some(100.0), Some(-20.0)), px(800.), &[display()]),
+            None
+        );
+        assert_eq!(
+            restorable_origin(&at(Some(100.0), Some(1070.0)), px(800.), &[display()]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_window_reaching_past_the_left_edge_with_its_title_bar_showing_is_restored() {
+        let origin = restorable_origin(&at(Some(-300.0), Some(50.0)), px(800.), &[display()]);
+        assert_eq!(origin, Some(point(px(-300.), px(50.))));
+    }
+
+    #[test]
+    fn missing_or_non_finite_origin_is_dropped() {
+        assert_eq!(
+            restorable_origin(&at(None, Some(50.0)), px(800.), &[display()]),
+            None
+        );
+        assert_eq!(
+            restorable_origin(&at(Some(f32::NAN), Some(50.0)), px(800.), &[display()]),
             None
         );
     }

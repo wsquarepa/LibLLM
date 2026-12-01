@@ -75,7 +75,7 @@ impl CharacterStep {
 impl NewChatWizard {
     /// The accessible labels of the cards the grid lists, in order.
     pub fn card_labels(&self) -> Vec<String> {
-        self.character.grid.labels(self.listed_cards())
+        self.character.grid.labels(self.all_cards())
     }
 
     /// The picture the character's card shows, once it has arrived.
@@ -108,7 +108,7 @@ impl NewChatWizard {
 
     pub(super) fn refilter(&mut self, cx: &mut Context<Self>) {
         self.character.grid.place_cursor(None);
-        let kept = matching_positions(self.listed_cards(), &self.character.filter.read(cx).value());
+        let kept = matching_positions(self.all_cards(), &self.character.filter.read(cx).value());
         self.character.grid.list(kept);
         self.describe_character(cx);
     }
@@ -117,7 +117,7 @@ impl NewChatWizard {
     /// listed one.
     pub(super) fn described_character(&self) -> Option<&LibraryEntry> {
         self.cursor_card()
-            .or_else(|| self.character.grid.entry(self.listed_cards(), 0))
+            .or_else(|| self.character.grid.entry(self.all_cards(), 0))
     }
 
     /// Parses the texts of the character the panel now shows, if it shows another one.
@@ -228,6 +228,8 @@ impl NewChatWizard {
 }
 
 impl CardGridHost for NewChatWizard {
+    const SOURCE: &'static str = "the characters";
+
     fn card_grid(&self) -> &CardGrid {
         &self.character.grid
     }
@@ -270,7 +272,7 @@ impl CardGridHost for NewChatWizard {
         let Some(slug) = self
             .character
             .grid
-            .entry(self.listed_cards(), position)
+            .entry(self.all_cards(), position)
             .map(|entry| entry.slug.clone())
         else {
             return;

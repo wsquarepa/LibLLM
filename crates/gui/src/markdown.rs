@@ -72,12 +72,20 @@ const NATIVE_HTML_BLOCK_ELEMENTS: &[&str] = &[
 const TOOLKIT_INLINE_MARKS: &[&str] =
     &["b", "del", "em", "i", "mark", "s", "strike", "strong", "u"];
 
+/// An inline tag as gpui-base 0.11 reads it to pair formatting marks: whether it closes, and its
+/// name, lowercased.
+struct ToolkitTag {
+    closing: bool,
+    name: String,
+}
+
 static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
     MarkdownExtensions::default()
         .plugin(LiteralInlineHtml)
         .block_parser(literal_html_block)
 });
 
+/// Draws `state`, whose text [`prepare`] made, as read-only Markdown.
 pub(crate) fn read_only_markdown(
     state: &Entity<TextViewState>,
     window: &Window,
@@ -174,17 +182,72 @@ fn collect_inline_html(node: &Node, spans: &mut Vec<Range<usize>>) {
         Node::Html(html) => {
             if let Some(position) = &html.position
                 && is_inline_tag_drawn_as_written(&html.value)
-                && !is_toolkit_inline_mark(&html.value)
             {
                 spans.push(position.start.offset..position.end.offset);
             }
         }
-        _ => {
-            for child in node.children().into_iter().flatten() {
-                collect_inline_html(child, spans);
-            }
+        _ => collect_sibling_html(node.children().map_or(&[], Vec::as_slice), spans),
+    }
+}
+
+/// Adds the spans of the tags among `siblings` that are shown as written. A formatting mark the
+/// toolkit pairs with its closing tag among the same siblings is drawn as formatting, so its two
+/// tags are left alone; one it cannot pair is drawn as written, as one item that cannot wrap.
+fn collect_sibling_html(siblings: &[Node], spans: &mut Vec<Range<usize>>) {
+    let mut index = 0;
+    while index < siblings.len() {
+        if let Some(close) = paired_mark_close(siblings, index) {
+            collect_sibling_html(&siblings[index + 1..close], spans);
+            index = close + 1;
+            continue;
+        }
+        collect_inline_html(&siblings[index], spans);
+        index += 1;
+    }
+}
+
+/// The position of the tag among `siblings` that closes the formatting mark opened at `open`,
+/// paired as gpui-base 0.11 pairs it: the first closing tag of the same name not taken by a
+/// nested one. `None` when `open` opens no formatting mark or nothing closes it.
+fn paired_mark_close(siblings: &[Node], open: usize) -> Option<usize> {
+    let opening = toolkit_tag(&siblings[open]).filter(|tag| !tag.closing)?;
+    if !TOOLKIT_INLINE_MARKS.contains(&opening.name.as_str()) {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (index, sibling) in siblings.iter().enumerate().skip(open + 1) {
+        match toolkit_tag(sibling) {
+            Some(tag) if tag.name == opening.name && !tag.closing => depth += 1,
+            Some(tag) if tag.name == opening.name => match depth.checked_sub(1) {
+                Some(outer) => depth = outer,
+                None => return Some(index),
+            },
+            _ => {}
         }
     }
+    None
+}
+
+/// Reads `node` as gpui-base 0.11's `inline_html_tag` does. `None` for a node that is not an
+/// inline tag, a self-closing tag, or a tag without a name.
+fn toolkit_tag(node: &Node) -> Option<ToolkitTag> {
+    let Node::Html(html) = node else {
+        return None;
+    };
+    let inner = html.value.trim().strip_prefix('<')?.strip_suffix('>')?;
+    if inner.ends_with('/') {
+        return None;
+    }
+    let (closing, rest) = match inner.strip_prefix('/') {
+        Some(rest) => (true, rest),
+        None => (false, inner),
+    };
+    let name: String = rest
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    (!name.is_empty()).then_some(ToolkitTag { closing, name })
 }
 
 /// Whether an inline `html` tag is shown as written. The toolkit draws a break or an image,
@@ -193,17 +256,6 @@ fn is_inline_tag_drawn_as_written(html: &str) -> bool {
     element_name(html).is_some_and(|name| {
         !(name.eq_ignore_ascii_case("br")
             || (name.eq_ignore_ascii_case("img") && !html.starts_with("</")))
-    })
-}
-
-/// Whether `html` is a tag of a formatting element that the toolkit pairs with its closing tag
-/// and draws as formatting. Such a tag is left to it, and an unpaired one to
-/// [`LiteralInlineHtml`].
-fn is_toolkit_inline_mark(html: &str) -> bool {
-    element_name(html).is_some_and(|name| {
-        TOOLKIT_INLINE_MARKS
-            .iter()
-            .any(|mark| name.eq_ignore_ascii_case(mark))
     })
 }
 
@@ -231,9 +283,9 @@ impl MarkdownPlugin for LiteralInlineHtml {
         let Node::Html(html) = node else {
             return None;
         };
-        // The toolkit has already consumed paired formatting tags. A chat message's other
-        // kept tags are escaped by `prepare` and arrive here as text; this keeps the rest, as
-        // in the Library, as one item that cannot wrap.
+        // The toolkit has already consumed paired formatting tags, and `prepare` escapes the
+        // other kept tags into text. This keeps what reaches it anyway, from text `prepare`
+        // could not parse, as one item that cannot wrap.
         is_inline_tag_drawn_as_written(&html.value)
             .then(|| MarkdownNode::new(self.name(), ()).text(html.value.clone()))
     }
@@ -361,6 +413,8 @@ mod tests {
                 "<b>bold</b> and <br> and <img src=x>",
             ),
             ("a <!-- note --> b", "a <!-- note --> b"),
+            ("a <b>b <i>c</b> d", "a <b>b \\<i\\>c</b> d"),
+            ("<b><b>x</b></b> </b>", "<b><b>x</b></b> \\<\\/b\\>"),
             ("> quoted <x\n> y=1> b", "> quoted \\<x  \n> y\\=1\\> b"),
             ("<div>\n<x>\n</div>", "<div>\n<x>\n</div>"),
         ] {

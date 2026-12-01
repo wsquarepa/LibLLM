@@ -645,6 +645,9 @@ impl ChatView {
             },
         );
         let draft_body = RowBody::new(cx);
+        let rows_changed = cx.observe_in(&cx.entity(), window, |view, _, window, cx| {
+            view.keep_focus_on_drawn_rows(window, cx);
+        });
         Self {
             window: window.window_handle(),
             display,
@@ -691,7 +694,7 @@ impl ChatView {
             count_task: None,
             prompt_reads: PromptReads::new(),
             file_drag_over_composer: false,
-            _subscriptions: vec![subscription],
+            _subscriptions: vec![subscription, rows_changed],
         }
     }
 
@@ -1486,10 +1489,16 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Gives each message row, the streaming one included, its focus handle. A reply keeps the
-    /// handle it streamed under once it is stored. When a row that has the focus, or that an
-    /// open menu would give it back to, is gone, the menu closes and the list takes the focus.
-    fn size_message_focus(&mut self, rows: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// How many rows the list draws: the messages and the reply streaming in.
+    fn row_count(&self) -> usize {
+        self.messages().len() + usize::from(self.draft.is_some())
+    }
+
+    /// When a row that has the focus, or that an open menu would give it back to, is gone, the
+    /// menu closes and the list takes the focus. Runs on every change of the view, before the
+    /// rows are drawn and while the gone rows still hold their focus handles.
+    fn keep_focus_on_drawn_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.row_count();
         let menu_returns_to = self.row_menu.read(cx).returns_focus_to().cloned();
         let focus_goes_with_a_row = self.message_focus.iter().skip(rows).any(|row| {
             row.contains_focused(window, cx)
@@ -1501,7 +1510,6 @@ impl ChatView {
             self.row_menu.update(cx, |menu, cx| menu.close(cx));
             window.focus(&self.focus_handle, cx);
         }
-        self.message_focus.resize_with(rows, || cx.focus_handle());
     }
 
     fn open_editor(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1877,8 +1885,11 @@ impl Render for ChatView {
             self.scroll.scroll_to_bottom();
         }
         self.sync_markdown(cx);
-        let row_count = self.messages().len() + usize::from(self.draft.is_some());
-        self.size_message_focus(row_count, window, cx);
+        // Each row, the streaming one included, has its own focus handle. A reply keeps the
+        // handle it streamed under once it is stored.
+        let row_count = self.row_count();
+        self.message_focus
+            .resize_with(row_count, || cx.focus_handle());
         let rows: Vec<_> = self
             .messages()
             .iter()

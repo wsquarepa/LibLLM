@@ -118,8 +118,6 @@ pub enum RowState {
     Importing,
     Imported,
     Failed(String),
-    /// The commit stopped before storing anything; the line under the rows says why.
-    NotImported,
 }
 
 /// One row of the Import view, as the user sees it.
@@ -180,15 +178,14 @@ enum Outcome {
     Importing,
     Imported,
     Failed(String),
-    NotImported,
 }
 
 struct Item {
     kind: ImportKind,
     name: String,
     preview: String,
-    /// Taken by the commit.
-    content: Option<ImportItem>,
+    /// What a commit stores, kept so that a commit that stored nothing can be tried again.
+    content: ImportItem,
     choice: CollisionChoice,
     choice_select: ChoiceSelect<CollisionChoice>,
     /// Whether `choice_select` lists Replace.
@@ -411,7 +408,7 @@ impl ImportView {
                     counts.0 += 1;
                     counts.1 += 1;
                 }
-                Outcome::Failed(_) | Outcome::NotImported => counts.1 += 1,
+                Outcome::Failed(_) => counts.1 += 1,
             }
             counts.2 += 1;
         }
@@ -615,7 +612,7 @@ impl ImportView {
             kind: item.kind(),
             name: item.name().to_owned(),
             preview: item.preview(),
-            content: Some(item),
+            content: item,
             choice: CollisionChoice::default(),
             choice_select,
             offers_replace: false,
@@ -731,8 +728,9 @@ impl ImportView {
                     file: file_index,
                     item: item_index,
                 };
-                let outcome = match (&resolution, item.content.take()) {
-                    (Resolution::Store { name, .. }, Some(mut content)) => {
+                let outcome = match &resolution {
+                    Resolution::Store { name, .. } => {
+                        let mut content = item.content.clone();
                         content.set_name(name.clone());
                         stored.push(CommitItem {
                             id,
@@ -743,17 +741,17 @@ impl ImportView {
                         });
                         Outcome::Importing
                     }
-                    (Resolution::Replace { .. }, Some(content)) => {
+                    Resolution::Replace { .. } => {
                         stored.push(CommitItem {
                             id,
                             row: CommitRow {
-                                item: content,
+                                item: item.content.clone(),
                                 replaces: true,
                             },
                         });
                         Outcome::Importing
                     }
-                    _ => Outcome::Skipped,
+                    Resolution::Skip { .. } => Outcome::Skipped,
                 };
                 item.committed = Some((resolution, outcome));
             }
@@ -804,19 +802,18 @@ impl ImportView {
         cx.notify();
     }
 
-    /// Ends a commit that stopped before storing anything, saying why under the rows.
+    /// Ends a commit that stopped before storing anything, saying why under the rows. The rows
+    /// go back to their choices, so that "Import N" can try again.
     pub(crate) fn abort_commit(&mut self, reason: &anyhow::Error, cx: &mut Context<Self>) {
         for file in &mut self.files {
             if let Content::Read(items) = &mut file.content {
                 for item in items {
-                    if let Some((_, outcome @ Outcome::Importing)) = &mut item.committed {
-                        *outcome = Outcome::NotImported;
-                    }
+                    item.committed = None;
                 }
             }
         }
         self.refusal = Some(format!("{reason:#}").into());
-        self.phase = Phase::Finished;
+        self.phase = Phase::Choosing;
         cx.notify();
     }
 }
@@ -840,7 +837,6 @@ fn row_state(resolution: Option<&Resolution>, outcome: Option<&Outcome>) -> RowS
         (_, Some(Outcome::Importing)) => RowState::Importing,
         (_, Some(Outcome::Imported)) => RowState::Imported,
         (_, Some(Outcome::Failed(reason))) => RowState::Failed(reason.clone()),
-        (_, Some(Outcome::NotImported)) => RowState::NotImported,
         (Some(Resolution::Skip { .. }), _) | (_, Some(Outcome::Skipped)) => RowState::Skipped,
         (Some(Resolution::Store { .. } | Resolution::Replace { .. }), None) | (None, None) => {
             RowState::Ready

@@ -51,7 +51,7 @@ pub use self::sampling_editor::{
     EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_RESET_SELECTOR,
     EDITOR_SAVE_SELECTOR, EDITOR_SELECTOR, SamplingEditor, parameter_selector, slider_selector,
 };
-use crate::app_view::CloseTarget;
+use crate::app_view::{CloseTarget, ReturnFocus};
 use crate::detail_panel;
 use crate::dialog_controls::{DIALOG_BORDER, close_button, inner_corner, tab_stop_focus};
 use crate::import_view::file_drop_layer;
@@ -241,8 +241,8 @@ pub(crate) enum LibraryEvent {
     Close,
     /// A window close that was held back for a draft may go ahead.
     CloseWindow(CloseTarget),
-    /// Settings that were held back for a draft may open.
-    OpenSettings(Section),
+    /// Settings that were held back for a draft may open, handing the focus back as first asked.
+    OpenSettings(Section, ReturnFocus),
     /// Import these dropped files into a new Import view, shown in place of the list.
     ImportFiles(Vec<PathBuf>),
     /// Ask for files with the platform's dialog and import them as this kind.
@@ -291,6 +291,7 @@ pub struct Library {
     file_drag: Option<ExternalPaths>,
     data_operations: DataOperations,
     _filter_subscription: Subscription,
+    _rows_changed: Subscription,
 }
 
 impl EventEmitter<LibraryEvent> for Library {}
@@ -314,6 +315,9 @@ impl Library {
                 library.refilter(cx);
             }
         });
+        let rows_changed = cx.observe_in(&cx.entity(), window, |library, _, window, cx| {
+            library.close_orphaned_menu(window, cx);
+        });
         Self {
             entries: None,
             kind,
@@ -334,6 +338,7 @@ impl Library {
             file_drag: None,
             data_operations,
             _filter_subscription: filter_subscription,
+            _rows_changed: rows_changed,
         }
     }
 
@@ -358,7 +363,7 @@ impl Library {
 
     /// The accessible labels of the cards the grid lists, in order.
     pub fn card_labels(&self) -> Vec<String> {
-        self.grid.labels(self.listed_cards())
+        self.grid.labels(self.all_cards())
     }
 
     /// The filter field's name, which is also its placeholder.
@@ -477,7 +482,7 @@ impl Library {
             return;
         }
         self.set_cursor(None, cx);
-        let kept = matching_positions(self.listed_cards(), &self.filter.read(cx).value());
+        let kept = matching_positions(self.all_cards(), &self.filter.read(cx).value());
         self.grid.list(kept);
         self.set_cursor((!self.grid.is_empty()).then_some(0), cx);
         cx.notify();
@@ -654,6 +659,8 @@ impl Library {
 }
 
 impl CardGridHost for Library {
+    const SOURCE: &'static str = "the Library";
+
     fn card_grid(&self) -> &CardGrid {
         &self.grid
     }
@@ -696,7 +703,7 @@ impl CardGridHost for Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.grid.entry(self.listed_cards(), position).is_none() {
+        if self.grid.entry(self.all_cards(), position).is_none() {
             return;
         }
         self.set_cursor(Some(position), cx);
@@ -724,7 +731,6 @@ impl Render for Library {
             Layout::Wide
         };
         self.adapt_layout(layout, window, cx);
-        self.close_orphaned_menu(window, cx);
 
         let overlay = self.drop_overlay(window, cx);
         let content = match (&self.editor, &self.import) {

@@ -95,6 +95,7 @@ dependencies = [
  "chrono",
  "image",
  "keyring",
+ "markdown",
  "reqwest",
  "rusqlite",
  "semver",

@@ -59,7 +59,8 @@ impl Library {
 
     /// Shows `view` in place of the list, reached by `arrival`, which says where leaving it
     /// leads. An open sampling preset editor is left first, through the unsaved-changes guard
-    /// when its draft changed; cancelling the guard keeps the editor and shows nothing.
+    /// when its draft changed; cancelling the guard keeps the editor and shows nothing. An
+    /// Import view whose commit is still running is never replaced, so then nothing changes.
     pub(crate) fn show_import(
         &mut self,
         view: Entity<ImportView>,
@@ -67,6 +68,10 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.import_committing(cx) {
+            tracing::info!(result = "ignored", "library.show_import");
+            return;
+        }
         if self.editor.is_some() {
             self.held_import = Some(HeldImport::View { view, arrival });
             self.request_leave(Leave::Import, window, cx);
@@ -78,7 +83,8 @@ impl Library {
         cx.notify();
     }
 
-    fn import_committing(&self, cx: &App) -> bool {
+    /// Whether the Library shows an Import view whose commit is still running.
+    pub(crate) fn import_committing(&self, cx: &App) -> bool {
         self.import
             .as_ref()
             .is_some_and(|open| open.view.read(cx).is_committing())
@@ -115,10 +121,17 @@ impl Library {
         cx.notify();
     }
 
-    /// Whether a drop on the Library imports now: no data operation runs, and no question or
-    /// other dialog is open over the Library, which would hold the focus.
+    /// Whether a drop on the Library imports now: no data operation runs, no commit is still
+    /// showing its progress, and no question or other dialog is open over the Library.
+    ///
+    /// Ceiling: a dialog over the Library is told by the focus it holds. gpui-component 0.11
+    /// does not say whether another dialog sits over the Library, and GPUI's hit test reports
+    /// the Library's drop layer under such a dialog as hovered. A toolkit query for the topmost
+    /// dialog would replace the focus test.
     fn accepts_drop(&self, window: &Window, cx: &App) -> bool {
-        self.data_operations.running().is_none() && self.focus.contains_focused(window, cx)
+        self.data_operations.running().is_none()
+            && !self.import_committing(cx)
+            && self.focus.contains_focused(window, cx)
     }
 
     /// Imports dropped files into a new Import view, once the unsaved-changes guard has let a
@@ -176,12 +189,17 @@ impl Library {
         }
     }
 
-    /// The "Drop to import" overlay, while dragged files are over a Library that imports them.
+    /// The "Drop to import" overlay, while dragged files are over a Library that imports them at
+    /// once. Over a changed draft the drop asks the unsaved-changes guard first, so the overlay
+    /// does not promise it.
     pub(super) fn drop_overlay(&mut self, window: &Window, cx: &App) -> Option<Stateful<Div>> {
         if !cx.has_active_drag() {
             self.file_drag = None;
         }
-        (self.file_drag.is_some() && self.accepts_drop(window, cx)).then(|| drop_overlay(cx))
+        let shown = self.file_drag.is_some()
+            && self.accepts_drop(window, cx)
+            && !self.has_unsaved_draft(cx);
+        shown.then(|| drop_overlay(cx))
     }
 
     /// The Import view with its header, which takes the whole of the modal.

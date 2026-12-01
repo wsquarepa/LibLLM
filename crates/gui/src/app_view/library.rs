@@ -11,7 +11,6 @@ use anyhow::Context as _;
 use gpui::{Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
-use super::settings::ReturnFocus;
 use super::worker::{DatabaseLocation, read_database, run_blocking};
 use super::{AppView, feedback};
 use crate::dialog_controls::modal_frame;
@@ -167,9 +166,8 @@ impl AppView {
                 }
                 LibraryEvent::Close => view.close_library(window, cx),
                 LibraryEvent::CloseWindow(target) => view.close_window(*target, window, cx),
-                // Only the Settings button of a toast can ask while the Library is open.
-                LibraryEvent::OpenSettings(section) => {
-                    view.open_settings(*section, ReturnFocus::Gear, window, cx);
+                LibraryEvent::OpenSettings(section, return_focus) => {
+                    view.open_settings(*section, *return_focus, window, cx);
                 }
                 LibraryEvent::ImportFiles(paths) => {
                     view.import_files(paths.clone(), None, Arrival::FromList, window, cx);

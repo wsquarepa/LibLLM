@@ -189,6 +189,10 @@ pub(crate) trait CardGridHost: Render {
     /// The entries the grid draws from, `None` while they load, or why they cannot be read.
     fn stored_cards(&self) -> Option<Result<&[LibraryEntry], &str>>;
 
+    /// Where the entries are read from, as the grid's loading and failure lines name it:
+    /// "the Library".
+    const SOURCE: &'static str;
+
     /// Names an object's card so headless tests can find it.
     fn card_element_selector(&self, kind: CardKind, slug: &str) -> String;
 
@@ -217,14 +221,15 @@ pub(crate) trait CardGridHost: Render {
     /// Reads these pictures and hands each to [`CardGrid::show_loaded_picture`].
     fn load_card_pictures(&mut self, requests: Vec<PictureRequest>, cx: &mut Context<Self>);
 
-    fn listed_cards(&self) -> &[LibraryEntry] {
+    /// Every stored entry, listed or filtered out; empty while they load or cannot be read.
+    fn all_cards(&self) -> &[LibraryEntry] {
         self.stored_cards().and_then(Result::ok).unwrap_or_default()
     }
 
     /// The entry of the card at the cursor.
     fn cursor_card(&self) -> Option<&LibraryEntry> {
         let grid = self.card_grid();
-        grid.entry(self.listed_cards(), grid.cursor?)
+        grid.entry(self.all_cards(), grid.cursor?)
     }
 }
 
@@ -253,7 +258,7 @@ fn request_pictures<H: CardGridHost>(
     cx: &mut Context<H>,
 ) {
     let grid = host.card_grid();
-    let entries = host.listed_cards();
+    let entries = host.all_cards();
     let requests: Vec<PictureRequest> = positions
         .filter_map(|position| grid.entry(entries, position))
         .filter_map(|entry| {
@@ -376,8 +381,8 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
 /// The line the grid shows instead of cards.
 fn status<H: CardGridHost>(host: &H, cards: CardKind) -> Option<SharedString> {
     match host.stored_cards() {
-        None => Some("Loading the Library\u{2026}".into()),
-        Some(Err(error)) => Some(format!("The Library could not be read: {error}").into()),
+        None => Some(format!("Loading {}\u{2026}", H::SOURCE).into()),
+        Some(Err(error)) => Some(format!("Could not read {}: {error}", H::SOURCE).into()),
         Some(Ok([])) => Some(cards.kind().empty_label().into()),
         Some(Ok(_)) if host.card_grid().filtered.is_empty() => Some("No matches".into()),
         Some(Ok(_)) => None,
@@ -392,7 +397,7 @@ fn card<H: CardGridHost>(
     cx: &Context<H>,
 ) -> Option<impl IntoElement + use<H>> {
     let grid = host.card_grid();
-    let entry = grid.entry(host.listed_cards(), position)?;
+    let entry = grid.entry(host.all_cards(), position)?;
     let at_cursor = grid.cursor == Some(position);
     let mark = host.card_mark(&entry.slug);
     let state = match mark {

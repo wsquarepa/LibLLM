@@ -402,10 +402,16 @@ mod tests {
 
     #[test]
     fn the_line_scanner_keeps_working_when_the_markdown_parser_panics() {
-        assert_eq!(
-            kept("<b>x</b>\na\n===\n---\nb\n==="),
-            "<b>x</b>  \na\n===\n---\nb\n==="
+        // markdown 1.0.0 panics on this input. `Cargo.toml` allows any 1.x, so the release in
+        // use is the one `Cargo.lock` holds.
+        let text = "<b>x</b>\na\n===\n---\nb\n===";
+        assert!(
+            parse(text).is_none(),
+            "the markdown parser no longer panics on this input, which markdown 1.0.0 does: \
+             find an input the release in Cargo.lock panics on and use it here"
         );
+
+        assert_eq!(kept(text), "<b>x</b>  \na\n===\n---\nb\n===");
     }
 
     #[test]
@@ -564,16 +570,24 @@ mod tests {
     }
 
     #[test]
-    fn a_growing_reply_only_ever_extends_the_text_already_shown() {
-        let full = "one\ntwo\nthree";
-        let mut previous = String::new();
-        for end in 0..=full.len() {
-            let now = kept(&full[..end]);
-            assert!(
-                now.starts_with(&previous) || previous.ends_with('\n'),
-                "{previous:?} then {now:?}"
-            );
-            previous = now;
-        }
+    fn a_growing_paragraph_gains_each_hard_break_when_its_next_line_begins() {
+        let full = "one\ntwo\nsix";
+        let shown: Vec<String> = (1..=full.len()).map(|end| kept(&full[..end])).collect();
+        assert_eq!(
+            shown,
+            [
+                "o",
+                "on",
+                "one",
+                "one\n",
+                "one  \nt",
+                "one  \ntw",
+                "one  \ntwo",
+                "one  \ntwo\n",
+                "one  \ntwo  \ns",
+                "one  \ntwo  \nsi",
+                "one  \ntwo  \nsix",
+            ]
+        );
     }
 }

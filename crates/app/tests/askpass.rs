@@ -2,19 +2,16 @@
 //!
 //! These spawn child processes, so they live in their own test binary: a fork in the library's
 //! unit-test process would let the child briefly inherit writer-lock descriptors held by
-//! concurrent tests. The scripts are written and run under one mutex because a fork elsewhere
-//! in this process can otherwise hold a script's write descriptor open when it is executed,
-//! which fails with "Text file busy".
+//! concurrent tests.
 #![cfg(unix)]
 #![expect(
     clippy::unwrap_used,
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::process::Command;
+use std::sync::Arc;
 
 use adamantine_app::askpass::{AskpassError, PROMPT_ENV, run_askpass};
 use adamantine_app::data_dir::{read_salt, set_up_passkey};
@@ -22,26 +19,36 @@ use adamantine_app::passkey_sources::{
     AutomaticUnlockError, AutomaticUnlockFailure, KeySource, key_sources, unlock_automatically,
 };
 use adamantine_app::remembered_device::{CredentialStore, InMemoryCredentialStore, remember};
-use std::sync::Arc;
 use zeroize::Zeroizing;
 
-static SPAWN_GUARD: Mutex<()> = Mutex::new(());
-
-fn serialized() -> MutexGuard<'static, ()> {
-    SPAWN_GUARD.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-    let path = dir.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+/// Writes an executable `/bin/sh` script named `askpass` that runs `body` into `dir`.
+///
+/// A child process does the writing. Were this process to hold a writable descriptor to the
+/// script, a test forking on another thread would inherit it, and executing the script would
+/// fail with "Text file busy" until that fork had run its own program.
+fn askpass_printing(dir: &Path, body: &str) -> PathBuf {
+    let path = dir.join("askpass");
+    let output = Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#,
+            "sh",
+        ])
+        .arg(&path)
+        .arg(body)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "could not write {}: {output:?}",
+        path.display()
+    );
     path
 }
 
 fn passkey_of(body: &str) -> Result<String, AskpassError> {
-    let _guard = serialized();
     let dir = tempfile::tempdir().unwrap();
-    let program = script(dir.path(), "askpass", body);
+    let program = askpass_printing(dir.path(), body);
     run_askpass(&program, "Passkey").map(|passkey| passkey.as_str().to_owned())
 }
 
@@ -148,10 +155,6 @@ fn a_missing_program_is_a_spawn_error_naming_it() {
 
 const PASSKEY: &str = "correct horse battery staple";
 
-fn askpass_printing(dir: &Path, body: &str) -> PathBuf {
-    script(dir, "askpass", body)
-}
-
 fn encrypted_dir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     set_up_passkey(dir.path(), Zeroizing::new(PASSKEY.to_owned())).unwrap();
@@ -181,7 +184,6 @@ fn the_askpass_program_is_the_source() {
 
 #[test]
 fn a_correct_askpass_passkey_unlocks_the_directory() {
-    let _guard = serialized();
     let data = encrypted_dir();
     let tools = tempfile::tempdir().unwrap();
     let program = askpass_printing(tools.path(), &format!("echo '{PASSKEY}'"));
@@ -190,7 +192,6 @@ fn a_correct_askpass_passkey_unlocks_the_directory() {
 
 #[test]
 fn a_wrong_askpass_passkey_is_reported_as_wrong() {
-    let _guard = serialized();
     let data = encrypted_dir();
     let tools = tempfile::tempdir().unwrap();
     let program = askpass_printing(tools.path(), "echo nope");
@@ -206,7 +207,6 @@ fn a_wrong_askpass_passkey_is_reported_as_wrong() {
 
 #[test]
 fn a_failing_askpass_program_is_reported_with_its_message() {
-    let _guard = serialized();
     let data = encrypted_dir();
     let tools = tempfile::tempdir().unwrap();
     let program = askpass_printing(tools.path(), "echo 'vault is locked' >&2\nexit 1");
@@ -227,7 +227,6 @@ fn remembering_store(data: &Path) -> Arc<dyn CredentialStore> {
 
 #[test]
 fn a_remembered_device_unlocks_before_askpass_is_run() {
-    let _guard = serialized();
     let data = encrypted_dir();
     let tools = tempfile::tempdir().unwrap();
     let ran = tools.path().join("ran");
@@ -247,7 +246,6 @@ fn a_remembered_device_unlocks_before_askpass_is_run() {
 
 #[test]
 fn an_unavailable_credential_store_does_not_block_askpass() {
-    let _guard = serialized();
     let data = encrypted_dir();
     let tools = tempfile::tempdir().unwrap();
     let program = askpass_printing(tools.path(), &format!("echo '{PASSKEY}'"));
@@ -273,8 +271,7 @@ fn an_unavailable_credential_store_does_not_block_askpass() {
 }
 
 #[test]
-fn a_stale_entry_is_skipped_for_askpass() {
-    let _guard = serialized();
+fn a_re_salted_directory_stays_locked_and_reports_the_stale_entry_before_askpass() {
     let data = encrypted_dir();
     let tools = tempfile::tempdir().unwrap();
     let program = askpass_printing(tools.path(), &format!("echo '{PASSKEY}'"));
@@ -288,15 +285,29 @@ fn a_stale_entry_is_skipped_for_askpass() {
     };
 
     assert!(
-        failure
-            .to_string()
-            .starts_with("Remembered device not used: "),
-        "{failure}"
+        matches!(
+            failure.errors(),
+            [
+                AutomaticUnlockError::Remembered(_),
+                AutomaticUnlockError::WrongPasskey
+            ]
+        ),
+        "{:?}",
+        failure.errors()
+    );
+    let message = failure.to_string();
+    assert!(
+        message.starts_with("Remembered device not used: "),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("\nAskpass passkey was wrong"),
+        "{message}"
     );
 }
+
 #[test]
 fn a_stale_entry_is_reported_as_skipped_when_askpass_then_unlocks() {
-    let _guard = serialized();
     let data = encrypted_dir();
     let tools = tempfile::tempdir().unwrap();
     let program = askpass_printing(tools.path(), &format!("echo '{PASSKEY}'"));

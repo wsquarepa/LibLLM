@@ -120,17 +120,54 @@ pub fn client_bin() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_BIN_EXE_admc"))
 }
 
-/// Writes an executable `/bin/sh` script named `askpass` into `dir` for use as
-/// `ADAMANTINE_ASKPASS` and returns its path.
+/// Writes an executable `/bin/sh` script named `name` that runs `body` into `dir` and returns
+/// its path.
+///
+/// A child process does the writing. Were this process to hold a writable descriptor to the
+/// script, a test forking on another thread would inherit it, and executing the script would
+/// fail with "Text file busy" until that fork had run its own program.
+#[cfg(unix)]
+pub fn executable_script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    let output = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#,
+            "sh",
+        ])
+        .arg(&path)
+        .arg(body)
+        .output()
+        .expect("failed to run the script writer");
+    assert!(
+        output.status.success(),
+        "could not write {}: {output:?}",
+        path.display()
+    );
+    path
+}
+
+/// [`executable_script`] named `askpass`, for use as `ADAMANTINE_ASKPASS`.
 #[cfg(unix)]
 pub fn askpass_script(dir: &Path, body: &str) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
+    executable_script(dir, "askpass", body)
+}
 
-    let path = dir.join("askpass");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("failed to write askpass script");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-        .expect("failed to make askpass script executable");
-    path
+/// Copies the executable `source` to `destination`, from a child process for the reason
+/// [`executable_script`] gives.
+#[cfg(unix)]
+pub fn copy_executable(source: &Path, destination: &Path) {
+    let output = std::process::Command::new("cp")
+        .arg(source)
+        .arg(destination)
+        .output()
+        .expect("failed to run cp");
+    assert!(
+        output.status.success(),
+        "could not copy {} to {}: {output:?}",
+        source.display(),
+        destination.display()
+    );
 }
 
 /// Start a mock LLM server that returns a successful `/completions` response

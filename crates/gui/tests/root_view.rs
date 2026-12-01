@@ -357,7 +357,9 @@ async fn root_view_reflects_mocked_backend(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn root_view_reports_unreachable_backend(cx: &mut TestAppContext) {
+async fn a_backend_that_answers_the_model_request_with_not_found_is_reported_as_failed(
+    cx: &mut TestAppContext,
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = runtime.block_on(MockServer::start());
     cx.executor().allow_parking();
@@ -368,7 +370,12 @@ async fn root_view_reports_unreachable_backend(cx: &mut TestAppContext) {
     wait_until(&mut visual, |visual| {
         matches!(backend(&view, visual).model, ModelStatus::Failed(_))
     });
-    assert_eq!(backend(&view, &visual).context_size, None);
+    let state = backend(&view, &visual);
+    let ModelStatus::Failed(reason) = &state.model else {
+        panic!("the model probe did not fail: {state:?}");
+    };
+    assert!(reason.contains("404"), "{reason}");
+    assert_eq!(state.context_size, None);
 }
 
 fn backend(view: &Entity<AppView>, visual: &VisualTestContext) -> BackendState {
@@ -383,6 +390,48 @@ fn window_declares_title_and_app_id(cx: &mut TestAppContext) {
     let title = options.titlebar.and_then(|titlebar| titlebar.title);
     assert_eq!(title.as_deref(), Some(WINDOW_TITLE));
     assert_eq!(WINDOW_TITLE, "Adamantine Chat");
+}
+
+/// GPUI's test platform shapes no text, so this builds its context on the text system the Linux
+/// app draws with. It holds no system fonts, so only a bundled face can answer.
+#[cfg(target_os = "linux")]
+#[test]
+fn text_at_weights_400_500_600_and_700_is_shaped_by_four_different_bundled_faces() {
+    let platform_text = gpui_wgpu::CosmicTextSystem::new_without_system_fonts("Noto Sans");
+    let mut cx = gpui::HeadlessAppContext::new(Arc::new(platform_text));
+    cx.update(|cx| init(cx).expect("GUI initialises"));
+    let text_system = gpui::WindowTextSystem::new(Arc::clone(cx.text_system()));
+
+    let shaped = [
+        gpui::FontWeight::NORMAL,
+        gpui::FontWeight::MEDIUM,
+        gpui::FontWeight::SEMIBOLD,
+        gpui::FontWeight::BOLD,
+    ]
+    .map(|weight| {
+        let text = gpui::SharedString::from("Medium and SemiBold differ");
+        let run = gpui::TextRun {
+            len: text.len(),
+            font: gpui::Font {
+                weight,
+                ..gpui::font("Noto Sans")
+            },
+            ..Default::default()
+        };
+        let line = text_system.shape_line(text, px(16.), &[run], None);
+        let [face] = line.runs.as_slice() else {
+            panic!("one face shapes the line at {weight:?}: {:?}", line.runs);
+        };
+        (face.font_id, line.width)
+    });
+
+    let faces: std::collections::HashSet<_> = shaped.iter().map(|(face, _)| *face).collect();
+    assert_eq!(faces.len(), shaped.len(), "{shaped:?}");
+    // Each heavier face of Noto Sans is wider, so no weight was given another's face.
+    assert!(
+        shaped.windows(2).all(|pair| pair[0].1 < pair[1].1),
+        "{shaped:?}"
+    );
 }
 
 fn saved_config() -> Config {
@@ -827,19 +876,39 @@ async fn a_wrong_passkey_is_refused_inline_and_a_retry_unlocks(cx: &mut TestAppC
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
 }
 
+/// Writes an executable `/bin/sh` askpass program that runs `body` into `dir`.
+///
+/// A child process does the writing. Were this process to hold a writable descriptor to the
+/// script, a test forking on another thread would inherit it, and executing the script would
+/// fail with "Text file busy" until that fork had run its own program.
+#[cfg(unix)]
+fn askpass_script(dir: &Path, body: &str) -> PathBuf {
+    let program = dir.join("askpass");
+    let output = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#,
+            "sh",
+        ])
+        .arg(&program)
+        .arg(body)
+        .output()
+        .expect("the script writer runs");
+    assert!(
+        output.status.success(),
+        "askpass script is not written: {output:?}"
+    );
+    program
+}
+
 /// Opens an encrypted directory with an askpass program that runs the shell `body`.
 #[cfg(unix)]
 fn open_with_askpass_script(
     cx: &mut TestAppContext,
     body: &str,
 ) -> (Entity<AppView>, VisualTestContext, TempDir) {
-    use std::os::unix::fs::PermissionsExt;
-
     let tools = tempfile::tempdir().expect("askpass dir");
-    let program = tools.path().join("askpass");
-    std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).expect("askpass script is written");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-        .expect("askpass script is executable");
+    let program = askpass_script(tools.path(), body);
     let (window, view) = open_app_with_askpass(
         cx,
         Config::default(),
@@ -6453,21 +6522,15 @@ async fn forgetting_without_a_credential_store_turns_remembering_off_for_good(
 /// An askpass program that waits for `release` to exist, then runs the shell `after`.
 #[cfg(unix)]
 fn hung_askpass(after: &str) -> (PathBuf, PathBuf, TempDir) {
-    use std::os::unix::fs::PermissionsExt;
-
     let tools = tempfile::tempdir().expect("askpass dir");
-    let program = tools.path().join("askpass");
     let release = tools.path().join("release");
-    std::fs::write(
-        &program,
-        format!(
-            "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.02; done\n{after}\n",
+    let program = askpass_script(
+        tools.path(),
+        &format!(
+            "while [ ! -e '{}' ]; do sleep 0.02; done\n{after}",
             release.display()
         ),
-    )
-    .expect("askpass script is written");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-        .expect("askpass script is executable");
+    );
     (program, release, tools)
 }
 
@@ -6532,15 +6595,10 @@ async fn a_hung_askpass_that_answers_after_the_user_typed_instead_does_not_unloc
 async fn a_stale_entry_is_reported_in_the_layout_when_askpass_unlocks_anyway(
     cx: &mut TestAppContext,
 ) {
-    use std::os::unix::fs::PermissionsExt;
-
     let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let tools = tempfile::tempdir().expect("askpass dir");
-    let program = tools.path().join("askpass");
-    std::fs::write(&program, format!("#!/bin/sh\necho '{PASSKEY}'\n")).expect("script written");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-        .expect("script is executable");
+    let program = askpass_script(tools.path(), &format!("echo '{PASSKEY}'"));
     let store = in_memory_store();
     let startup = encrypted_dir_startup();
     store

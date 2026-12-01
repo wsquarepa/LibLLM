@@ -1161,29 +1161,33 @@ fn pre_rename_passkey_variable_is_not_read() {
     let key = common::test_key(data_dir);
     drop(Database::open(&data_dir.join("data.db"), Some(&key)).expect("open enc"));
 
+    // `recover` refuses to prompt without a terminal, so with null stdin it names the missing
+    // passkey. `db sql` would instead read from the controlling terminal, when there is one.
     let output = Command::new(client_bin())
         .env("LIBLLM_PASSKEY", "test-passkey")
         .env_remove("ADAMANTINE_PASSKEY")
+        .env_remove("ADAMANTINE_ASKPASS")
         .stdin(Stdio::null())
-        .args(["-d", data_dir.to_str().unwrap(), "db", "sql", "SELECT 1;"])
+        .args(["-d", data_dir.to_str().unwrap(), "recover", "list"])
         .output()
-        .expect("spawn sql");
+        .expect("spawn recover list");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !output.status.success(),
         "LIBLLM_PASSKEY alone must not unlock the data directory: stderr={stderr}"
     );
     assert!(
-        stderr.to_lowercase().contains("passkey"),
+        stderr.contains("no passkey was provided"),
         "failure must be about the missing passkey: stderr={stderr}"
     );
 
     let control = Command::new(client_bin())
         .env("ADAMANTINE_PASSKEY", "test-passkey")
+        .env_remove("ADAMANTINE_ASKPASS")
         .stdin(Stdio::null())
-        .args(["-d", data_dir.to_str().unwrap(), "db", "sql", "SELECT 1;"])
+        .args(["-d", data_dir.to_str().unwrap(), "recover", "list"])
         .output()
-        .expect("spawn control sql");
+        .expect("spawn control recover list");
     assert!(
         control.status.success(),
         "ADAMANTINE_PASSKEY must unlock the same directory: stderr={}",
@@ -1244,7 +1248,7 @@ fn askpass_supplies_the_passkey_without_a_terminal_prompt() {
         "terminal was prompted: {stderr}"
     );
     let prompt = std::fs::read_to_string(prompt_log).expect("askpass ran");
-    assert!(prompt.to_lowercase().contains("passkey"), "{prompt}");
+    assert_eq!(prompt, "Adamantine Chat passkey");
 }
 
 #[cfg(unix)]

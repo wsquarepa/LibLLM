@@ -34,7 +34,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let environment = Environment::from_process();
-    let update_check = UpdateCheck::for_this_build(environment.github_token());
+    let update_check = UpdateCheck::for_this_build(&environment);
     let inputs = ProcessInputs {
         environment,
         askpass: askpass::program_from_env(),

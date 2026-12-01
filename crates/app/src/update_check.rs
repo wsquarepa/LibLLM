@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 use thiserror::Error;
 
 use crate::data_dir::DEV_CHANNEL;
+use crate::settings::Environment;
 
 pub const REPO: &str = "wsquarepa/Adamantine";
 pub const DEFAULT_API_BASE: &str = "https://api.github.com";
@@ -208,10 +209,16 @@ pub struct UpdateCheck {
 }
 
 impl UpdateCheck {
-    /// The check for this binary, against the production API.
-    pub fn for_this_build(github_token: Option<&str>) -> Self {
+    /// The check for this binary, against the production API with the GitHub token of
+    /// `environment`, or against the API base it names instead. That base is not sent the
+    /// token, which is GitHub's.
+    pub fn for_this_build(environment: &Environment) -> Self {
+        let (api_base, github_token) = match environment.update_api_base() {
+            Some(api_base) => (api_base, None),
+            None => (DEFAULT_API_BASE, environment.github_token()),
+        };
         Self {
-            api_base: DEFAULT_API_BASE.to_owned(),
+            api_base: api_base.to_owned(),
             github_token: github_token.map(str::to_owned),
             channel: crate::build_info::CHANNEL.to_owned(),
             version: crate::build_info::VERSION.to_owned(),
@@ -354,6 +361,28 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const MASTER: &str = "master";
+
+    #[test]
+    fn an_overridden_api_base_replaces_the_production_one_and_is_not_sent_the_github_token() {
+        let check = |pairs: &[(&str, &str)]| {
+            UpdateCheck::for_this_build(&Environment::from_lookup(|name| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            }))
+        };
+        let token = ("GITHUB_TOKEN", "secret");
+
+        for pairs in [vec![token], vec![token, ("ADAMANTINE_UPDATE_API_BASE", "")]] {
+            let production = check(&pairs);
+            assert_eq!(production.api_base, DEFAULT_API_BASE);
+            assert_eq!(production.github_token.as_deref(), Some("secret"));
+        }
+        let overridden = check(&[token, ("ADAMANTINE_UPDATE_API_BASE", "http://127.0.0.1:1")]);
+        assert_eq!(overridden.api_base, "http://127.0.0.1:1");
+        assert_eq!(overridden.github_token, None);
+    }
 
     fn release(tag: &str, prerelease: bool, body: &str) -> Value {
         release_at(tag, prerelease, body, MASTER)

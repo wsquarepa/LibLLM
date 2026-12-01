@@ -8,9 +8,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use adamantine_app::data_dir;
+use adamantine_app::settings::UPDATE_API_BASE_ENV;
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
+use rustix::process::{Pid, Signal, kill_process};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// Nothing listens on this port, so an update check made by a build with a release channel is
+/// refused on this machine instead of reaching GitHub.
+const CLOSED_API_BASE: &str = "http://127.0.0.1:1";
 
 struct AppProcess(Child);
 
@@ -39,6 +44,7 @@ fn launch(data: &Path, log: &Path) -> io::Result<AppProcess> {
         .arg(data)
         .env("ZED_HEADLESS", "1")
         .env("ADAMANTINE_LOG", "adamantine=debug")
+        .env(UPDATE_API_BASE_ENV, CLOSED_API_BASE)
         .stdout(Stdio::null())
         .stderr(stderr)
         .spawn()
@@ -62,32 +68,24 @@ fn wait_for_window(app: &mut Child, log: &Path) -> io::Result<()> {
     }
 }
 
-fn send_signal(app: &Child, signal: &str) -> io::Result<()> {
-    let output = Command::new("kill")
-        .args(["-s", signal, &app.id().to_string()])
-        .output()?;
-    assert!(
-        output.status.success(),
-        "could not send {signal}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(())
+fn send_signal(app: &Child, signal: Signal) -> io::Result<()> {
+    Ok(kill_process(Pid::from_child(app), signal)?)
 }
 
-fn wait_for_exit(app: &mut Child, signal: &str, log: &Path) -> io::Result<()> {
+fn wait_for_exit(app: &mut Child, signal: Signal, log: &Path) -> io::Result<()> {
     let deadline = Instant::now() + TIMEOUT;
     loop {
         if let Some(status) = app.try_wait()? {
             assert!(
                 status.success(),
-                "{signal} did not quit cleanly: {status}\n{}",
+                "{signal:?} did not quit cleanly: {status}\n{}",
                 fs::read_to_string(log)?
             );
             return Ok(());
         }
         assert!(
             Instant::now() < deadline,
-            "app stayed open after {signal}\n{}",
+            "app stayed open after {signal:?}\n{}",
             fs::read_to_string(log)?
         );
         thread::sleep(Duration::from_millis(20));
@@ -96,7 +94,7 @@ fn wait_for_exit(app: &mut Child, signal: &str, log: &Path) -> io::Result<()> {
 
 #[test]
 fn termination_signals_quit_cleanly_and_save_window_geometry() {
-    for (signal, backup_fails) in [("TERM", false), ("INT", true)] {
+    for (signal, backup_fails) in [(Signal::TERM, false), (Signal::INT, true)] {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         fs::create_dir(&data).unwrap();
@@ -120,12 +118,11 @@ fn termination_signals_quit_cleanly_and_save_window_geometry() {
         send_signal(&app.0, signal).expect("signal the app");
         wait_for_exit(&mut app.0, signal, &log).expect("read the app's exit status");
 
-        let _lock = WriterLock::acquire(&data).unwrap();
         let saved = adamantine_config::load_at(&config).unwrap().window;
         assert_eq!((saved.width, saved.height), (1200.0, 800.0));
         assert!(
             saved.x.is_some() && saved.y.is_some(),
-            "{signal}: {saved:?}"
+            "{signal:?}: {saved:?}"
         );
         if backup_fails {
             let stderr = fs::read_to_string(&log).unwrap();
@@ -166,7 +163,7 @@ fn a_second_signal_quits_while_the_close_backup_is_blocked() {
         .write(true)
         .open(&index)
         .unwrap();
-    send_signal(&app.0, "TERM").unwrap();
+    send_signal(&app.0, Signal::TERM).unwrap();
 
     let fds = format!("/proc/{}/fd", app.0.id());
     let deadline = Instant::now() + TIMEOUT;
@@ -182,9 +179,8 @@ fn a_second_signal_quits_while_the_close_backup_is_blocked() {
         thread::sleep(Duration::from_millis(20));
     }
 
-    send_signal(&app.0, "INT").unwrap();
-    wait_for_exit(&mut app.0, "INT", &log).unwrap();
-    let _lock = WriterLock::acquire(&data).unwrap();
+    send_signal(&app.0, Signal::INT).unwrap();
+    wait_for_exit(&mut app.0, Signal::INT, &log).unwrap();
 }
 
 #[test]

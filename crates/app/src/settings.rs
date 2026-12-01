@@ -22,6 +22,8 @@ pub const AUTH_BASIC_PASSWORD_ENV: &str = "ADAMANTINE_AUTH_BASIC_PASSWORD";
 pub const AUTH_BEARER_TOKEN_ENV: &str = "ADAMANTINE_AUTH_BEARER_TOKEN";
 pub const AUTH_HEADER_VALUE_ENV: &str = "ADAMANTINE_AUTH_HEADER_VALUE";
 pub const AUTH_QUERY_VALUE_ENV: &str = "ADAMANTINE_AUTH_QUERY_VALUE";
+/// Names another releases API for the desktop app's update check. Empty counts as unset.
+pub const UPDATE_API_BASE_ENV: &str = "ADAMANTINE_UPDATE_API_BASE";
 
 /// The environment variables for settings and update authentication, read once from the caller's
 /// chosen source.
@@ -33,6 +35,7 @@ pub struct Environment {
     header_value: Option<String>,
     query_value: Option<String>,
     github_token: Option<String>,
+    update_api_base: Option<String>,
 }
 
 impl Environment {
@@ -44,6 +47,7 @@ impl Environment {
             bearer_token: lookup(AUTH_BEARER_TOKEN_ENV),
             header_value: lookup(AUTH_HEADER_VALUE_ENV),
             query_value: lookup(AUTH_QUERY_VALUE_ENV),
+            update_api_base: lookup(UPDATE_API_BASE_ENV).filter(|base| !base.is_empty()),
             github_token: github_token_from_lookup(lookup),
         }
     }
@@ -54,6 +58,10 @@ impl Environment {
 
     pub fn github_token(&self) -> Option<&str> {
         self.github_token.as_deref()
+    }
+
+    pub fn update_api_base(&self) -> Option<&str> {
+        self.update_api_base.as_deref()
     }
 }
 

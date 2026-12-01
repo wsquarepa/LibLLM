@@ -72,6 +72,7 @@ Nothing the workflow produces is launched in CI beyond compiling. Before announc
 - [ ] Open the dmg, drag `Adamantine Chat.app` to Applications.
 - [ ] First launch of the unsigned app: Finder blocks it. Right-click the app and choose Open, or use System Settings, Privacy & Security, Open Anyway. The window title is "Adamantine Chat".
 - [ ] Dark and light appearance follow the system setting.
+- [ ] Fonts: Medium and SemiBold differ visibly. In Settings, a row's title is Medium and the heading above its group is SemiBold.
 - [ ] `admc` from the dmg runs from a terminal (`xattr -d com.apple.quarantine admc` first if it is blocked).
 - [ ] Both an Apple silicon and an Intel image start on matching hardware.
 
@@ -80,6 +81,7 @@ Nothing the workflow produces is launched in CI beyond compiling. Before announc
 - [ ] Unzip; both `adamantine.exe` and `admc.exe` run.
 - [ ] SmartScreen blocks the unsigned exe: choose More info, then Run anyway.
 - [ ] Dark and light mode follow the system setting.
+- [ ] Fonts: Medium and SemiBold differ visibly. In Settings, a row's title is Medium and the heading above its group is SemiBold.
 - [ ] Both the x86_64 and the aarch64 zip start on matching hardware.
 - [ ] With the app open, launching again against the same data directory focuses the existing window. Check that the named pipe grants access only to its owner and that binding its name a second time with the first-instance flag fails. During a closing backup, a second launch shows the held-lock screen with Retry.
 

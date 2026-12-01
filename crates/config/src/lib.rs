@@ -620,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn load_unreadable_file_reports_path_and_io_error() {
+    fn load_non_utf8_file_reports_path_and_invalid_data() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, [0xff]).unwrap();

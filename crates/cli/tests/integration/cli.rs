@@ -1,8 +1,6 @@
 use crate::common;
 
 use std::io::Write as _;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::NewChat;
@@ -107,13 +105,11 @@ fn editing_a_character_name_preserves_the_picture_under_the_new_slug() {
     let original = db.load_character_picture("ada").unwrap().unwrap();
     drop(db);
 
-    let editor = dir.path().join("editor");
-    std::fs::write(
-        &editor,
-        "#!/bin/sh\nsed 's/\"Ada\"/\"Ada Lovelace\"/' \"$1\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let editor = common::executable_script(
+        dir.path(),
+        "editor",
+        r#"sed 's/"Ada"/"Ada Lovelace"/' "$1" > "$1.tmp" && mv "$1.tmp" "$1""#,
+    );
     let output = std::process::Command::new(common::client_bin())
         .arg("-d")
         .arg(dir.path())
@@ -705,18 +701,14 @@ fn debug_log_redacts_current_and_archived_passkeys() {
 fn legacy_migration_passkey_is_only_in_child_environment() {
     let sandbox = tempfile::tempdir().unwrap();
     let executable = sandbox.path().join("admc");
-    std::fs::copy(common::client_bin(), &executable).unwrap();
-    let migrate = sandbox.path().join("migrate");
-    std::fs::write(
-        &migrate,
-        r#"#!/bin/sh
-printf '%s\n' "$@" > "$MIGRATION_ARGS_PATH"
+    common::copy_executable(&common::client_bin(), &executable);
+    common::executable_script(
+        sandbox.path(),
+        "migrate",
+        r#"printf '%s\n' "$@" > "$MIGRATION_ARGS_PATH"
 printf '%s' "$LIBLLM_PASSKEY" > "$MIGRATION_ENV_PATH"
-exit 7
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&migrate, std::fs::Permissions::from_mode(0o700)).unwrap();
+exit 7"#,
+    );
     let data_dir = sandbox.path().join("data");
     std::fs::create_dir_all(data_dir.join("sessions")).unwrap();
     std::fs::write(data_dir.join("sessions/session.json"), "{}").unwrap();
@@ -761,7 +753,7 @@ exit 7
 async fn legacy_migration_and_the_following_session_share_one_askpass_result() {
     let sandbox = common::temp_dir();
     let executable = sandbox.path().join("admc");
-    std::fs::copy(common::client_bin(), &executable).unwrap();
+    common::copy_executable(&common::client_bin(), &executable);
     let seed = common::temp_dir();
     let (opened, keys) = adamantine_app::data_dir::set_up_passkey(
         seed.path(),
@@ -775,16 +767,12 @@ async fn legacy_migration_and_the_following_session_share_one_askpass_result() {
     std::fs::copy(seed.path().join(".salt"), data.join(".salt")).unwrap();
 
     // Stand in for the 3.x utility. Enforce its input contract and install its expected output.
-    let migrate = sandbox.path().join("migrate");
-    std::fs::write(
-        &migrate,
-        r#"#!/bin/sh
-[ "$1" = "-d" ] && [ "$LIBLLM_PASSKEY" = "test-passkey" ] || exit 7
-cp "$MIGRATED_DATABASE" "$2/data.db"
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&migrate, std::fs::Permissions::from_mode(0o700)).unwrap();
+    common::executable_script(
+        sandbox.path(),
+        "migrate",
+        r#"[ "$1" = "-d" ] && [ "$LIBLLM_PASSKEY" = "test-passkey" ] || exit 7
+cp "$MIGRATED_DATABASE" "$2/data.db""#,
+    );
     let askpass = common::askpass_script(
         sandbox.path(),
         r#"echo invoked >> "$ASKPASS_LOG"

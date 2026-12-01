@@ -4,6 +4,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::redact::JsonError;
+
 /// A named collection of lorebook entries with keyword-activated content injection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorldBook {
@@ -67,7 +69,13 @@ const DEFAULT_SCAN_DEPTH: usize = 4;
 #[derive(Debug, thiserror::Error)]
 pub enum ParseWorldBookError {
     #[error("failed to parse worldbook JSON")]
-    Json(#[from] serde_json::Error),
+    Json(#[source] JsonError),
+}
+
+impl From<serde_json::Error> for ParseWorldBookError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Json(error.into())
+    }
 }
 
 /// Parses a worldbook from JSON, accepting both the normalized format and the SillyTavern legacy format.

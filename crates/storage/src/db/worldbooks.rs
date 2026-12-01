@@ -18,7 +18,7 @@ pub fn insert_worldbook(conn: &Connection, slug: &str, book: &WorldBook) -> Resu
             let entries = serde_json::to_string(&book.entries)
                 .map_err(|source| DbError::Json {
                     context: "failed to serialize worldbook entries".to_owned(),
-                    source,
+                    source: source.into(),
                 })?;
             conn.execute(
                 "INSERT INTO worldbooks (slug, name, entries, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -57,7 +57,7 @@ pub fn load_worldbook(conn: &Connection, slug: &str) -> Result<WorldBook> {
         let entries = serde_json::from_str(&entries_json)
             .map_err(|source| DbError::Json {
                 context: "failed to deserialize worldbook entries".to_owned(),
-                source,
+                source: source.into(),
             })?;
         let book = WorldBook { name, entries };
         tracing::debug!(slug = slug, entry_count = book.entries.len(), "db.worldbook.load");
@@ -89,7 +89,7 @@ pub fn update_worldbook(conn: &Connection, slug: &str, book: &WorldBook) -> Resu
             let entries = serde_json::to_string(&book.entries)
                 .map_err(|source| DbError::Json {
                     context: "failed to serialize worldbook entries".to_owned(),
-                    source,
+                    source: source.into(),
                 })?;
             let affected = conn
                 .execute(

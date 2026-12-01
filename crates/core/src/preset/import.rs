@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
+use crate::redact::JsonError;
+
 use super::{
     ContextPreset, InstructPreset, NamedPreset, OFF_REASONING_PRESET_ID, RAW_INSTRUCT_PRESET_ID,
     ReasoningPreset, Stored,
@@ -29,7 +31,7 @@ pub enum PresetFileError {
     #[error("the file cannot be read")]
     Read(#[source] io::Error),
     #[error("the file is not a valid preset")]
-    Parse(#[source] serde_json::Error),
+    Parse(#[source] JsonError),
 }
 
 /// A preset file that cannot be imported, and why.
@@ -127,7 +129,8 @@ fn read_preset_file<T: DeserializeOwned + NamedPreset>(path: &Path) -> Result<T,
         .and_then(|stem| stem.to_str())
         .ok_or(PresetFileError::NameNotUtf8)?;
     let contents = std::fs::read_to_string(path).map_err(PresetFileError::Read)?;
-    let mut preset: T = serde_json::from_str(&contents).map_err(PresetFileError::Parse)?;
+    let mut preset: T =
+        serde_json::from_str(&contents).map_err(|source| PresetFileError::Parse(source.into()))?;
     preset.set_name(stem.to_owned());
     Ok(preset)
 }
@@ -298,7 +301,7 @@ mod tests {
             let chain = crate::text::error_chain(&file.reason);
             assert!(chain.contains(expected), "{chain}");
             let source = std::error::Error::source(&file.reason).unwrap();
-            assert!(source.is::<serde_json::Error>(), "{file:?}");
+            assert!(source.is::<JsonError>(), "{file:?}");
         }
     }
 

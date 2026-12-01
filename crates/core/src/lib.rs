@@ -37,6 +37,7 @@ pub mod export;
 pub mod files;
 
 // Shared text helpers
+pub mod redact;
 pub mod text;
 
 mod timing;

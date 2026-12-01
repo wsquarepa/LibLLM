@@ -4,11 +4,13 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 
+use crate::redact::JsonError;
+
 /// Errors from character card parsing and PNG extraction.
 #[derive(Debug, thiserror::Error)]
 pub enum CharacterError {
     #[error("failed to parse character card JSON")]
-    Json(#[from] serde_json::Error),
+    Json(#[source] JsonError),
 
     #[error("character card has no name")]
     NoName,
@@ -27,6 +29,12 @@ pub enum CharacterError {
 
     #[error("PNG file does not contain a 'chara' tEXt chunk")]
     NoCharaChunk,
+}
+
+impl From<serde_json::Error> for CharacterError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Json(error.into())
+    }
 }
 
 /// A character card following the SillyTavern V2 spec, with optional V1 fallback fields.

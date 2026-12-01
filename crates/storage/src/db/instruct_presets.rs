@@ -18,7 +18,11 @@ const SELECT_PRESET: &str = "SELECT id, name, input_sequence, output_sequence, s
 fn read_stop_sequence(row: &Row<'_>, index: usize) -> rusqlite::Result<StopSequence> {
     let json: String = row.get(index)?;
     serde_json::from_str(&json).map_err(|source| {
-        rusqlite::Error::FromSqlConversionFailure(index, Type::Text, Box::new(source))
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            Type::Text,
+            Box::new(adamantine_core::redact::JsonError::from(source)),
+        )
     })
 }
 
@@ -51,7 +55,7 @@ pub(super) fn insert(conn: &Connection, stored: &Stored<InstructPreset>) -> Resu
     let stop_sequence =
         serde_json::to_string(&preset.stop_sequence).map_err(|source| DbError::Json {
             context: format!("failed to encode the stop sequence of instruct preset {id}"),
-            source,
+            source: source.into(),
         })?;
     conn.execute(
         "INSERT INTO instruct_presets

@@ -190,6 +190,22 @@ A chain whose key was made under an earlier passkey; replaying it needs that pas
 **Safety copy**:
 The single copy of the live database a restore keeps before replacing it, overwritten by the next restore.
 
+**Verify**:
+The check that every backup point's file exists and matches its recorded hash. A full check also replays every chain not archived against its recorded content hash, and reports each archived chain as not replayed.
+
+**Rebuild index**:
+Reconstructing the backup index from the backup files, after copying the old index aside. A rebuild that finds fewer points than the old index is saved only once confirmed.
+
+**Data operation**:
+Work that rewrites, or opens for writing, what the data directory holds: a backup, a restore, a database replace, a passkey change, Rebuild index, an import commit, Verify, or a backup index read. The desktop app runs one at a time; scheduled backups skip while one runs.
+_Avoid_: job, task
+
+**Row operation**:
+A long data operation started from a row of Settings › Data & security, Verify or Rebuild index, which shows its progress and Cancel in that row and keeps running when Settings closes.
+
+**Database loan**:
+Handing the open database and key set to the worker of a restore or a database replace, which closes the connection, replaces the file and reopens the database before handing it back. The window takes no input meanwhile.
+
 **Export**:
 A file rendered from one branch path as Markdown or HTML (human-readable, showing what the chat shows) or JSONL (lossless, in the SillyTavern chat-log shape).
 _Avoid_: transcript, save

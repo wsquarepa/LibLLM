@@ -21,14 +21,11 @@ pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
         .is_some_and(|object| object.contains_key("entries"))
 }
 
-/// Parses the book, naming it by the file stem when the file has no name.
+/// Parses the book, naming it by the file stem when the file has no name. Errors with
+/// [`ImportError::FileNameNotUtf8`] when the stem is not UTF-8, as the other kinds named by
+/// their stem do.
 pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
-    let fallback_name = file
-        .path
-        .file_stem()
-        .map(|stem| stem.to_string_lossy())
-        .unwrap_or_default();
-    parse_worldbook_json(file.text()?, &fallback_name)
+    parse_worldbook_json(file.text()?, file.stem()?)
         .map(ImportItem::WorldBook)
         .map_err(|source| ImportError::WorldBook {
             path: file.path.to_owned(),

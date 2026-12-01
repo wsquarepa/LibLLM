@@ -265,6 +265,28 @@ fn a_persona_and_a_system_prompt_take_the_trimmed_stem_verbatim() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_world_book_whose_file_name_is_not_utf8_is_rejected_like_the_other_kinds() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join(OsStr::from_bytes(b"lore\xff.json"));
+    std::fs::write(
+        &book,
+        br#"{"entries": {"0": {"key": ["k"], "content": "c"}}}"#,
+    )
+    .unwrap();
+
+    let error = read_file(&book, None).unwrap_err();
+
+    assert!(
+        matches!(error, ImportError::FileNameNotUtf8 { .. }),
+        "{error:?}"
+    );
+}
+
 #[test]
 fn an_empty_trimmed_stem_is_rejected() {
     let dir = tempfile::tempdir().unwrap();

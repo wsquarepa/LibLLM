@@ -162,8 +162,8 @@ use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
 use uuid::Uuid;
-use wiremock::matchers::{header, method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::matchers::{basic_auth, header, method, path, query_param};
+use wiremock::{Match, Mock, MockServer, ResponseTemplate};
 use zeroize::Zeroizing;
 
 /// Points the config crate at a fresh data directory for this test's thread, so the view writes
@@ -3529,6 +3529,92 @@ fn reachable() -> ConnectionTest {
     ConnectionTest::Done(ConnectionReport::Reachable {
         model: MOCK_MODEL.to_owned(),
     })
+}
+
+/// Serves the model list only to requests that satisfy `credential`, then chooses `kind` in
+/// Settings, types `fields` and checks that the connection test and the saved config carry them.
+fn auth_typed_in_settings_is_sent_with_requests(
+    cx: &mut TestAppContext,
+    credential: impl Match + 'static,
+    kind: AuthKind,
+    fields: &[(Field, &str)],
+    saved: Auth,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    runtime.block_on(
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .and(credential)
+            .respond_with(models_response())
+            .mount(&server),
+    );
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+    open_settings_at(&mut visual, Section::Connection);
+    assert!(
+        test_the_connection(&view, &mut visual) != reachable(),
+        "the mock only answers requests carrying the credential"
+    );
+
+    choose_auth(&mut visual, kind);
+    for (field, text) in fields {
+        type_into(&mut visual, field.selector(), text);
+    }
+
+    assert_eq!(saved_config().auth, saved);
+    assert_eq!(test_the_connection(&view, &mut visual), reachable());
+}
+
+#[gpui::test]
+async fn basic_auth_typed_in_settings_is_sent_with_requests(cx: &mut TestAppContext) {
+    auth_typed_in_settings_is_sent_with_requests(
+        cx,
+        basic_auth("alice", BEARER_TOKEN),
+        AuthKind::Basic,
+        &[
+            (Field::BasicUsername, "alice"),
+            (Field::BasicPassword, BEARER_TOKEN),
+        ],
+        Auth::Basic {
+            username: "alice".to_owned(),
+            password: BEARER_TOKEN.to_owned(),
+        },
+    );
+}
+
+#[gpui::test]
+async fn a_custom_header_typed_in_settings_is_sent_with_requests(cx: &mut TestAppContext) {
+    auth_typed_in_settings_is_sent_with_requests(
+        cx,
+        header("x-api-key", BEARER_TOKEN),
+        AuthKind::Header,
+        &[
+            (Field::HeaderName, "x-api-key"),
+            (Field::HeaderValue, BEARER_TOKEN),
+        ],
+        Auth::Header {
+            name: "x-api-key".to_owned(),
+            value: BEARER_TOKEN.to_owned(),
+        },
+    );
+}
+
+#[gpui::test]
+async fn a_query_parameter_typed_in_settings_is_sent_with_requests(cx: &mut TestAppContext) {
+    auth_typed_in_settings_is_sent_with_requests(
+        cx,
+        query_param("api_key", BEARER_TOKEN),
+        AuthKind::Query,
+        &[
+            (Field::QueryName, "api_key"),
+            (Field::QueryValue, BEARER_TOKEN),
+        ],
+        Auth::Query {
+            name: "api_key".to_owned(),
+            value: BEARER_TOKEN.to_owned(),
+        },
+    );
 }
 
 #[gpui::test]

@@ -17524,6 +17524,11 @@ async fn finalize_for_one_character_holds_the_sampling_preset_alone(cx: &mut Tes
     let preset = bounds_of(&mut visual, WIZARD_PRESET_SELECTOR);
     assert_eq!(preset.size, size(px(240.), px(32.)));
     assert_eq!(preset.left() - dialog.left(), px(20.));
+    // The select's own box, which is the only thing painted over exactly its wrapper's area.
+    assert!(
+        fill_of(&mut visual, preset).is_some(),
+        "the select fills its wrapper"
+    );
     assert_eq!(rendered(&mut visual, WIZARD_DETAIL_SELECTOR), None);
     assert_eq!(rendered(&mut visual, WIZARD_FILTER_SELECTOR), None);
     let footer = bounds_of(&mut visual, WIZARD_FOOTER_SELECTOR);

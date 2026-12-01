@@ -218,7 +218,10 @@ impl AppView {
                 }
             }
             None => {
+                // The sidebar says why it cannot list them, and the sessions of the database
+                // that was lent are not offered in its place.
                 self.open = None;
+                self.show_in_sidebar(Vec::new(), cx);
                 self.chat.update(cx, |chat, cx| chat.show(None, cx));
             }
         }

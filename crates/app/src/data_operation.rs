@@ -4,10 +4,11 @@
 //! database replace, a passkey change, Rebuild index, or an import commit (ADR-0024). Reading the
 //! backup index for the desktop app's list counts too, because that open can resolve a journal,
 //! migrate the index and save it, and so does Verify, which opens it the same way and reads
-//! every backup file a backup or its retention could be writing or deleting. Two of them at once could interleave writes to the database or
-//! the backup index, so the app holds one [`DataOperations`] and every operation begins through
-//! it: [`DataOperations::begin`] refuses while another runs, [`DataOperations::begin_when_free`]
-//! waits its turn, and the returned [`DataOperationGuard`] ends the operation when it is dropped,
+//! every backup file a backup or its retention could be writing or deleting. Two of them at once
+//! could interleave writes to the database or the backup index, so the app holds one
+//! [`DataOperations`] and every operation begins through it: [`DataOperations::begin`] refuses
+//! while another runs or waits, [`DataOperations::begin_when_free`] waits its turn ahead of any
+//! later `begin`, and the returned [`DataOperationGuard`] ends the operation when it is dropped,
 //! whether the work finished or failed. Work the app only schedules, such as the hourly backup,
 //! asks [`DataOperations::running`] and skips instead.
 
@@ -47,62 +48,72 @@ impl fmt::Display for DataOperation {
     }
 }
 
-/// Why [`DataOperations::begin`] refused: another operation runs.
+/// Why [`DataOperations::begin`] refused: another operation runs, or waits to run next.
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 #[error("Wait for {running} to finish before starting another data operation.")]
 pub struct DataOperationBusy {
     pub running: DataOperation,
 }
 
+/// The operation that runs, and the operations [`DataOperations::begin_when_free`] holds a
+/// place for, oldest first.
+#[derive(Debug, Default)]
+struct Slot {
+    running: Option<DataOperation>,
+    waiting: Vec<DataOperation>,
+}
+
 /// The app's single slot for a running data operation. Clones share the slot.
 ///
 /// The slot is a [`watch`] channel, which needs no runtime, so a waiter can await it on any
-/// executor, the GUI's foreground included.
-#[derive(Clone, Debug)]
+/// executor, the GUI's foreground included. Only a change of the running operation notifies;
+/// waiters joining or leaving do not.
+#[derive(Clone, Debug, Default)]
 pub struct DataOperations {
-    slot: watch::Sender<Option<DataOperation>>,
-}
-
-impl Default for DataOperations {
-    fn default() -> Self {
-        Self {
-            slot: watch::Sender::new(None),
-        }
-    }
+    slot: watch::Sender<Slot>,
 }
 
 impl DataOperations {
     /// Marks `operation` as running until the returned guard drops. Errors with
-    /// [`DataOperationBusy`] naming the running operation when one runs already.
+    /// [`DataOperationBusy`] naming the running operation when one runs already, or the oldest
+    /// waiting one when [`DataOperations::begin_when_free`] waits, since a waiter goes first.
     pub fn begin(&self, operation: DataOperation) -> Result<DataOperationGuard, DataOperationBusy> {
         let mut refused = None;
-        self.slot.send_if_modified(|slot| match *slot {
-            Some(running) => {
-                refused = Some(running);
-                false
+        self.slot.send_if_modified(|slot| {
+            refused = slot.running.or_else(|| slot.waiting.first().copied());
+            if refused.is_some() {
+                return false;
             }
-            None => {
-                *slot = Some(operation);
-                true
-            }
+            slot.running = Some(operation);
+            true
         });
         match refused {
             Some(running) => Err(DataOperationBusy { running }),
-            None => Ok(DataOperationGuard {
-                slot: self.slot.clone(),
-            }),
+            None => Ok(self.guard()),
         }
     }
 
     /// Waits until no operation runs, then marks `operation` as running until the returned
-    /// guard drops. Waiters that wake together race for the slot; the others wait again.
+    /// guard drops. While it waits, [`DataOperations::begin`] refuses, so the slot it waits for
+    /// goes to it or another waiter; waiters that wake together race for it, and the others
+    /// wait again.
     pub async fn begin_when_free(&self, operation: DataOperation) -> DataOperationGuard {
         // Subscribed before the first attempt, so a release between a refusal and the wait
         // still wakes it.
         let mut released = self.slot.subscribe();
+        let mut place = WaitingPlace::hold(&self.slot, operation);
         loop {
-            if let Ok(guard) = self.begin(operation) {
-                return guard;
+            let mut taken = false;
+            self.slot.send_if_modified(|slot| {
+                taken = slot.running.is_none();
+                if taken {
+                    slot.running = Some(operation);
+                    place.leave(slot);
+                }
+                taken
+            });
+            if taken {
+                return self.guard();
             }
             // `self` holds the sender, so the channel cannot close while this waits.
             let _open = released.changed().await;
@@ -111,7 +122,54 @@ impl DataOperations {
 
     /// The operation that runs now, if any.
     pub fn running(&self) -> Option<DataOperation> {
-        *self.slot.borrow()
+        self.slot.borrow().running
+    }
+
+    fn guard(&self) -> DataOperationGuard {
+        DataOperationGuard {
+            slot: self.slot.clone(),
+        }
+    }
+}
+
+/// The place [`DataOperations::begin_when_free`] holds in the slot's waiting list, given up when
+/// it takes the slot or when the wait is dropped.
+struct WaitingPlace {
+    slot: watch::Sender<Slot>,
+    operation: DataOperation,
+    held: bool,
+}
+
+impl WaitingPlace {
+    fn hold(slot: &watch::Sender<Slot>, operation: DataOperation) -> Self {
+        slot.send_if_modified(|slot| {
+            slot.waiting.push(operation);
+            false
+        });
+        Self {
+            slot: slot.clone(),
+            operation,
+            held: true,
+        }
+    }
+
+    fn leave(&mut self, slot: &mut Slot) {
+        if let Some(position) = slot.waiting.iter().position(|w| *w == self.operation) {
+            slot.waiting.remove(position);
+        }
+        self.held = false;
+    }
+}
+
+impl Drop for WaitingPlace {
+    fn drop(&mut self) {
+        if self.held {
+            let slot = self.slot.clone();
+            slot.send_if_modified(|slot| {
+                self.leave(slot);
+                false
+            });
+        }
     }
 }
 
@@ -120,12 +178,12 @@ impl DataOperations {
 #[derive(Debug)]
 #[must_use = "the operation ends as soon as the guard is dropped"]
 pub struct DataOperationGuard {
-    slot: watch::Sender<Option<DataOperation>>,
+    slot: watch::Sender<Slot>,
 }
 
 impl Drop for DataOperationGuard {
     fn drop(&mut self) {
-        self.slot.send_replace(None);
+        self.slot.send_modify(|slot| slot.running = None);
     }
 }
 
@@ -206,6 +264,56 @@ mod tests {
             Some(DataOperation::Backup)
         );
         assert_eq!(operations.running(), None);
+    }
+
+    #[tokio::test]
+    async fn a_waiter_takes_the_freed_slot_before_a_later_begin() {
+        let operations = DataOperations::default();
+        let restore = operations
+            .begin(DataOperation::Restore)
+            .expect("nothing else runs");
+        let waiting = tokio::spawn({
+            let operations = operations.clone();
+            async move { operations.begin_when_free(DataOperation::Backup).await }
+        });
+        while operations.slot.borrow().waiting.is_empty() {
+            tokio::task::yield_now().await;
+        }
+
+        drop(restore);
+        let refused = operations.begin(DataOperation::Verify);
+
+        assert_eq!(
+            refused.err(),
+            Some(DataOperationBusy {
+                running: DataOperation::Backup
+            })
+        );
+        let backup = waiting.await.expect("the waiter finishes");
+        assert_eq!(operations.running(), Some(DataOperation::Backup));
+        drop(backup);
+        assert!(operations.begin(DataOperation::Verify).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_dropped_wait_gives_up_its_place() {
+        let operations = DataOperations::default();
+        let restore = operations
+            .begin(DataOperation::Restore)
+            .expect("nothing else runs");
+        let waiting = tokio::spawn({
+            let operations = operations.clone();
+            async move { operations.begin_when_free(DataOperation::Backup).await }
+        });
+        while operations.slot.borrow().waiting.is_empty() {
+            tokio::task::yield_now().await;
+        }
+
+        waiting.abort();
+        assert!(waiting.await.is_err(), "the wait is cancelled");
+        drop(restore);
+
+        assert!(operations.begin(DataOperation::Verify).is_ok());
     }
 
     #[test]

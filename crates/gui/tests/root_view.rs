@@ -5968,12 +5968,13 @@ async fn a_smaller_rebuild_asks_first_and_cancel_keeps_the_old_index(cx: &mut Te
     );
     assert_eq!(
         wait_for_rebuild_result(&view, &mut visual),
-        format!(
-            "Kept the old index of 3 backup points; the rebuild found 2.\n{}",
-            copied_aside_line()
-        )
+        "Kept the old index of 3 backup points; the rebuild found 2."
     );
     assert_eq!(backup_index_bytes(), old);
+    assert!(
+        !pre_rebuild_copy().exists(),
+        "only a save copies the index aside"
+    );
     assert_eq!(
         view.read_with(&visual, |view, _| view.data_operations().running()),
         None
@@ -6048,12 +6049,13 @@ async fn cancelling_a_rebuild_saves_nothing(cx: &mut TestAppContext) {
 
     assert_eq!(
         wait_for_rebuild_result(&view, &mut visual),
-        format!(
-            "Rebuild index was cancelled. The index was not changed.\n{}",
-            copied_aside_line()
-        )
+        "Rebuild index was cancelled. The index was not changed."
     );
     assert_eq!(backup_index_bytes(), old);
+    assert!(
+        !pre_rebuild_copy().exists(),
+        "only a save copies the index aside"
+    );
     assert_eq!(operation_progress(&view, &visual), None);
     assert_eq!(
         view.read_with(&visual, |view, _| view.data_operations().running()),
@@ -6129,12 +6131,49 @@ async fn closing_the_window_cancels_a_running_rebuild_and_takes_the_closing_back
         "the old index is kept and the closing backup is taken"
     );
     assert!(
-        shown
-            .borrow()
-            .contains(&FeedbackText::Toast("Rebuild index was cancelled".into())),
+        shown.borrow().contains(&FeedbackText::Toast(
+            "Rebuild index was cancelled. The index was not changed.".into()
+        )),
         "{:?}",
         shown.borrow()
     );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_closing_backup_that_fails_with_settings_open_settles_its_point_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(2);
+    let mut held = HeldFile::new(point_file(1));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click(&mut visual, REBUILD_INDEX_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        operation_progress(&view, visual).as_deref() == Some("Rebuilding the index… 1 of 2")
+    });
+    keys(&mut visual, "escape");
+    open_settings_at(&mut visual, Section::DataSecurity);
+    assert_eq!(
+        backup_points_status(&view, &visual).as_deref(),
+        Some("Reading the backup points…"),
+        "the read waits for the rebuild"
+    );
+    // A damaged index makes the closing backup fail.
+    std::fs::write(backup_index_path(), "not an index").expect("the index is damaged");
+
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    held.release();
+
+    wait_until(&mut visual, |visual| {
+        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
+    });
+    wait_until(&mut visual, |visual| {
+        backup_points_status(&view, visual)
+            .is_some_and(|status| status.starts_with("The backup points could not be read: "))
+    });
 }
 
 #[gpui::test]
@@ -19214,6 +19253,30 @@ async fn replacing_a_plaintext_directory_keeps_it_plaintext(cx: &mut TestAppCont
     assert_eq!(names, ["From the file"], "it opens without a key");
     assert_eq!(open_session_names(&view, &visual), ["From the file"]);
     assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+#[gpui::test]
+async fn a_replace_whose_sessions_cannot_be_listed_says_so_and_lists_none_of_the_old_ones(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("kept", 1)]);
+    let (_copy_dir, copy) = plaintext_copy_with_session(&ids[0], "From the file");
+    Database::open(&copy, None)
+        .expect("the copy opens")
+        .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE sessions;")
+        .expect("the copy loses its sessions table");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    ask_to_replace_with(&mut visual, &copy);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    let error = sidebar_error(&view, &visual).expect("the sidebar says why");
+    assert!(error.contains("sessions"), "{error}");
+    assert_eq!(sidebar_session_ids(&view, &visual), Vec::<String>::new());
+    assert_eq!(open_id(&view, &visual), None);
 }
 
 #[gpui::test]

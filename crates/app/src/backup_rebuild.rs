@@ -1,9 +1,9 @@
 //! Rebuild index of Settings › Data & security.
 //!
-//! The rebuild copies the backup index aside, then reconstructs it from the backup files on
-//! disk with the backup crate's rebuild, the one `admc recover rebuild-index` runs, so both
-//! reconstruct the same index. It saves only an index it finished; one with fewer points than
-//! the old index is first handed back to be confirmed. The caller holds the writer lock and
+//! The rebuild reads the backup index, then reconstructs it from the backup files on disk with
+//! the backup crate's rebuild, the one `admc recover rebuild-index` runs, so both reconstruct the
+//! same index. It saves only an index it finished, copying the old one aside first; one with
+//! fewer points than the old index is first handed back to be confirmed. The caller holds the writer lock and
 //! runs it all, the confirmation included, as the Rebuild index data operation (see
 //! [`crate::data_operation`]), so nothing changes the index between the rebuild and its save.
 
@@ -20,14 +20,15 @@ use thiserror::Error;
 
 use crate::operation_progress::OperationProgress;
 
-/// The copy of the backup index taken before a rebuild, beside it in `backups/`. Each rebuild
-/// overwrites the copy the one before took.
+/// The copy of the backup index taken before a rebuild saves, beside it in `backups/`. Each
+/// saving rebuild overwrites the copy the one before took; a rebuild that saves nothing leaves
+/// it alone.
 pub const PRE_REBUILD_COPY: &str = "index.json.pre-rebuild.bak";
 
 /// Why a rebuild could not run.
 #[derive(Debug, Error)]
 pub enum RebuildError {
-    #[error("The backup index {path} could not be read to copy it aside")]
+    #[error("The backup index {path} could not be read to keep a copy of it")]
     ReadOldIndex { path: PathBuf, source: io::Error },
     #[error("The backup index could not be copied aside to {path}")]
     CopyAside { path: PathBuf, source: CryptoError },
@@ -117,7 +118,9 @@ pub struct RebuiltIndex {
     index: BackupIndex,
     index_path: PathBuf,
     warnings: Vec<String>,
-    copy: Option<PathBuf>,
+    /// The old index as it was when the rebuild began, and where saving copies it, when there
+    /// was one.
+    old: Option<(Vec<u8>, PathBuf)>,
     /// How many points the old index held, or why it could not be read.
     previous: Result<usize, BackupError>,
 }
@@ -140,30 +143,41 @@ impl RebuiltIndex {
             .is_some_and(|previous| self.points() < previous)
     }
 
-    /// Saves the rebuilt index in place of the old one. Errors with the [`BackupError`] of
-    /// writing it, which leaves the old index in place.
-    pub fn save(self) -> Result<RebuildReport, BackupError> {
+    /// Copies the old index aside as [`PRE_REBUILD_COPY`], then saves the rebuilt index in its
+    /// place. Errors with [`RebuildError::CopyAside`] when the copy cannot be written, or with
+    /// the [`BackupError`] of writing the index; either leaves the old index in place.
+    pub fn save(self) -> Result<RebuildReport, RebuildError> {
+        let copy = match &self.old {
+            Some((bytes, copy)) => {
+                write_atomic(copy, bytes).map_err(|source| RebuildError::CopyAside {
+                    path: copy.clone(),
+                    source,
+                })?;
+                Some(copy.clone())
+            }
+            None => None,
+        };
         save_index(&self.index_path, &self.index)?;
         let end = RebuildEnd::Saved {
             points: self.points(),
         };
-        Ok(self.report(end))
+        Ok(self.report(end, copy))
     }
 
-    /// Drops the rebuilt index and keeps the old one.
+    /// Drops the rebuilt index and keeps the old one, and the copy an earlier rebuild took.
     pub fn keep_old(self) -> RebuildReport {
         let end = RebuildEnd::KeptOld {
             points: self.points(),
             previous: self.previous_points().unwrap_or_default(),
         };
-        self.report(end)
+        self.report(end, None)
     }
 
-    fn report(self, end: RebuildEnd) -> RebuildReport {
+    fn report(self, end: RebuildEnd, copy: Option<PathBuf>) -> RebuildReport {
         RebuildReport {
             end,
             warnings: self.warnings,
-            copy: self.copy,
+            copy,
             unreadable: self.previous.err(),
         }
     }
@@ -178,15 +192,15 @@ pub enum Rebuild {
     Cancelled(RebuildReport),
 }
 
-/// Copies the backup index of `data_dir` aside as [`PRE_REBUILD_COPY`], then reconstructs it
-/// from the backup files, with `keys` for an encrypted directory and `None` for a plaintext
-/// one, reporting each file through `progress`. Stops between files once `progress` is
-/// cancelled, and also when it is cancelled after the last file, so nothing is saved after a
-/// cancel. Saves nothing itself: see [`RebuiltIndex::save`].
+/// Reads the backup index of `data_dir`, then reconstructs it from the backup files, with
+/// `keys` for an encrypted directory and `None` for a plaintext one, reporting each file
+/// through `progress`. Stops between files once `progress` is cancelled, and also when it is
+/// cancelled after the last file, so nothing is saved after a cancel. Writes nothing itself,
+/// not even the copy of the old index: see [`RebuiltIndex::save`].
 ///
-/// An old index that cannot be parsed, the case a rebuild is for, is still copied aside; its
-/// points are then not counted. Errors with [`RebuildError`] when the copy fails or the backup
-/// files cannot be listed.
+/// An old index that cannot be parsed, the case a rebuild is for, is still copied aside when
+/// the rebuild saves; its points are then not counted. Errors with [`RebuildError`] when the old
+/// index cannot be read or the backup files cannot be listed.
 pub fn rebuild_backup_index(
     data_dir: &Path,
     keys: Option<&KeySet>,
@@ -194,7 +208,7 @@ pub fn rebuild_backup_index(
 ) -> Result<Rebuild, RebuildError> {
     let backups_dir = data_dir.join("backups");
     let index_path = backups_dir.join("index.json");
-    let copy = copy_index_aside(&index_path, &backups_dir.join(PRE_REBUILD_COPY))?;
+    let old = read_old_index(&index_path)?.map(|bytes| (bytes, backups_dir.join(PRE_REBUILD_COPY)));
     let previous = load_index(&index_path)
         .map(|index| index.entries.len())
         .inspect_err(|error| {
@@ -213,36 +227,28 @@ pub fn rebuild_backup_index(
             index,
             index_path,
             warnings,
-            copy,
+            old,
             previous,
         }),
         ControlFlow::Break(()) => Rebuild::Cancelled(RebuildReport {
             end: RebuildEnd::Cancelled,
             warnings: Vec::new(),
-            copy,
+            copy: None,
             unreadable: previous.err(),
         }),
     })
 }
 
-/// Writes the bytes of `index_path` to `copy`, replacing it atomically, and returns `copy`;
-/// returns `None` when there is no index to copy.
-fn copy_index_aside(index_path: &Path, copy: &Path) -> Result<Option<PathBuf>, RebuildError> {
-    let bytes = match std::fs::read(index_path) {
-        Ok(bytes) => bytes,
-        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => {
-            return Err(RebuildError::ReadOldIndex {
-                path: index_path.to_owned(),
-                source,
-            });
-        }
-    };
-    write_atomic(copy, &bytes).map_err(|source| RebuildError::CopyAside {
-        path: copy.to_owned(),
-        source,
-    })?;
-    Ok(Some(copy.to_owned()))
+/// The bytes of `index_path`, or `None` when there is no index.
+fn read_old_index(index_path: &Path) -> Result<Option<Vec<u8>>, RebuildError> {
+    match std::fs::read(index_path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(RebuildError::ReadOldIndex {
+            path: index_path.to_owned(),
+            source,
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -328,8 +334,6 @@ mod tests {
 
         let rebuilt = rebuilt(dir.path(), &OperationProgress::default());
 
-        let copy = dir.path().join("backups").join(PRE_REBUILD_COPY);
-        assert_eq!(std::fs::read(copy).expect("the copy reads"), b"damaged");
         assert_eq!(
             rebuilt.previous_points(),
             None,
@@ -337,6 +341,8 @@ mod tests {
         );
         assert!(!rebuilt.shrinks());
         let report = rebuilt.save().expect("saved");
+        let copy = dir.path().join("backups").join(PRE_REBUILD_COPY);
+        assert_eq!(std::fs::read(copy).expect("the copy reads"), b"damaged");
         assert!(report.unreadable.is_some());
         assert!(
             report
@@ -391,8 +397,34 @@ mod tests {
             report.summary(),
             "Rebuild index was cancelled. The index was not changed."
         );
-        assert!(report.copy.is_some());
+        assert_eq!(report.copy, None);
         assert_eq!(index_bytes(dir.path()), old);
+    }
+
+    #[test]
+    fn a_rebuild_that_saves_nothing_keeps_the_copy_the_last_save_took() {
+        let dir = plaintext_points(3);
+        rebuilt(dir.path(), &OperationProgress::default())
+            .save()
+            .expect("saved");
+        let copy = dir.path().join("backups").join(PRE_REBUILD_COPY);
+        let kept = b"the copy the last save took";
+        std::fs::write(&copy, kept).expect("the copy is written");
+        let index = load_index(&dir.path().join("backups/index.json")).expect("index reads");
+        std::fs::remove_file(dir.path().join("backups").join(&index.entries[2].filename))
+            .expect("a point's file is removed");
+        let cancelled = OperationProgress::default();
+        cancelled.cancel();
+
+        let Rebuild::Cancelled(_) =
+            rebuild_backup_index(dir.path(), None, &cancelled).expect("the rebuild runs")
+        else {
+            panic!("the rebuild was cancelled");
+        };
+        let report = rebuilt(dir.path(), &OperationProgress::default()).keep_old();
+
+        assert_eq!(report.copy, None);
+        assert_eq!(std::fs::read(&copy).expect("the copy reads"), kept);
     }
 
     #[test]

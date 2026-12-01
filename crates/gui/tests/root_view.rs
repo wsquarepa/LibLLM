@@ -1575,6 +1575,8 @@ async fn a_row_shows_its_portrait_title_last_message_and_age(cx: &mut TestAppCon
     assert_eq!(row.right() - age.right(), px(8.));
     assert_eq!(rendered(&mut visual, leak(preview_selector(&ids[1]))), None);
     assert!(rendered(&mut visual, leak(portrait_selector(&ids[1]))).is_some());
+    let age_alone = bounds_of(&mut visual, leak(age_selector(&ids[1])));
+    assert_eq!(previous_row.right() - age_alone.right(), px(8.));
     let shown = view.read_with(&visual, |view, cx| {
         let rows = view.sidebar().read(cx).sessions();
         rows.iter()

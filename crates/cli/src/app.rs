@@ -116,10 +116,10 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     let writes_data = writes_data(&args, debug_action, crate::interactive::is_interactive());
-    let data_dir = args
-        .data
-        .clone()
-        .unwrap_or_else(adamantine_config::data_dir);
+    let (data_dir, origin) = match &args.data {
+        Some(path) => (path.clone(), DataDirOrigin::Explicit),
+        None => (adamantine_config::data_dir(), DataDirOrigin::Default),
+    };
     let inspects_database = match &args.command {
         Some(cli::Command::Db { command }) => cli::db::is_read_only(command),
         Some(cli::Command::Search { .. }) => true,
@@ -132,7 +132,16 @@ pub async fn run() -> anyhow::Result<()> {
     {
         Database::require_existing(&data_dir.join("data.db"))?;
     }
-    let _writer_lock = prepare_data_dir(&args, passkey.is_some(), &data_dir, writes_data)?;
+    let _writer_lock = if writes_data {
+        Some(lock_data_dir(&data_dir, origin, args.no_encrypt)?)
+    } else {
+        None
+    };
+    if origin == DataDirOrigin::Explicit
+        && validation::validate_data_dir(&data_dir, args.no_encrypt)?
+    {
+        validate_directory_encryption(&data_dir, args.no_encrypt, passkey.as_ref())?;
+    }
 
     let cli_args_joined = redact_cli_args(std::env::args().skip(1));
     let build = diagnostics::BuildInfo {
@@ -156,7 +165,7 @@ pub async fn run() -> anyhow::Result<()> {
         tracing::Level::INFO,
         "startup.phase",
         phase = "ensure_dirs" ;
-        { adamantine_config::ensure_dirs() }
+        { prepare_data_dir(&data_dir, origin) }
     )?;
 
     #[cfg(debug_assertions)]
@@ -356,41 +365,44 @@ fn migrate_default_data_dir() -> Result<()> {
     Ok(())
 }
 
-/// Only an explicit `--data` directory is validated; the default directory must stay
-/// reachable for writers and recovery even when it holds only partial state.
-fn prepare_data_dir(
-    args: &Args,
-    passkey_given: bool,
-    data_dir: &Path,
-    writes_data: bool,
-) -> Result<Option<WriterLock>> {
-    let writer_lock = if writes_data {
-        if let Some(data_path) = &args.data {
-            validation::validate_data_dir_before_lock(data_path, args.no_encrypt)?;
-        }
-        std::fs::create_dir_all(data_dir)
-            .with_context(|| format!("failed to create data directory: {}", data_dir.display()))?;
-        Some(WriterLock::acquire(data_dir)?)
-    } else {
-        None
-    };
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DataDirOrigin {
+    Default,
+    Explicit,
+}
 
-    if let Some(ref data_path) = args.data {
-        let is_existing_dir = validation::validate_data_dir(data_path, args.no_encrypt)?;
-        adamantine_config::set_data_dir(data_path.clone())?;
-
-        if is_existing_dir {
-            let is_encrypted_dir = adamantine_config::salt_path().exists();
-            if is_encrypted_dir && args.no_encrypt {
-                anyhow::bail!("Data directory is encrypted; --no-encrypt cannot be used with it.");
-            }
-            if !is_encrypted_dir && passkey_given {
-                anyhow::bail!("Data directory is not encrypted; --passkey cannot be used with it.");
-            }
-        }
+fn prepare_data_dir(data_dir: &Path, origin: DataDirOrigin) -> Result<()> {
+    if origin == DataDirOrigin::Explicit {
+        adamantine_config::set_data_dir(data_dir.to_path_buf())?;
     }
+    adamantine_config::ensure_dirs()?;
+    Ok(())
+}
 
-    Ok(writer_lock)
+/// The default directory must stay reachable for writers and recovery even when it holds only
+/// partial state. Explicit directories are checked before the lock can create entries in them.
+fn lock_data_dir(data_dir: &Path, origin: DataDirOrigin, no_encrypt: bool) -> Result<WriterLock> {
+    if origin == DataDirOrigin::Explicit {
+        validation::validate_data_dir_before_lock(data_dir, no_encrypt)?;
+    }
+    std::fs::create_dir_all(data_dir)
+        .with_context(|| format!("failed to create data directory: {}", data_dir.display()))?;
+    Ok(WriterLock::acquire(data_dir)?)
+}
+
+fn validate_directory_encryption(
+    data_dir: &Path,
+    no_encrypt: bool,
+    passkey: Option<&Zeroizing<String>>,
+) -> Result<()> {
+    let is_encrypted_dir = data_dir.join(".salt").exists();
+    if is_encrypted_dir && no_encrypt {
+        anyhow::bail!("Data directory is encrypted; --no-encrypt cannot be used with it.");
+    }
+    if !is_encrypted_dir && passkey.is_some() {
+        anyhow::bail!("Data directory is not encrypted; --passkey cannot be used with it.");
+    }
+    Ok(())
 }
 
 fn writes_data(args: &Args, debug_action: bool, interactive: bool) -> bool {
@@ -656,11 +668,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = "# retained after an interrupted first write\n";
         std::fs::write(dir.path().join("config.toml"), config).unwrap();
-        let args = Args::try_parse_from(["admc", "db", "sql", "--write", "SELECT 1;"]).unwrap();
-
-        let _guard = prepare_data_dir(&args, false, dir.path(), writes_data(&args, false, false))
-            .unwrap()
-            .expect("writer lock");
+        let _guard = lock_data_dir(dir.path(), DataDirOrigin::Default, false).unwrap();
 
         assert!(matches!(
             WriterLock::acquire(dir.path()),
@@ -683,11 +691,7 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir(dir.path().join("backups")).unwrap();
-        let args = Args::try_parse_from(["admc", "recover", "rebuild-index"]).unwrap();
-
-        let _guard = prepare_data_dir(&args, false, dir.path(), writes_data(&args, false, false))
-            .unwrap()
-            .expect("writer lock");
+        let _guard = lock_data_dir(dir.path(), DataDirOrigin::Default, false).unwrap();
         recover::run(
             dir.path(),
             Some(&keys),

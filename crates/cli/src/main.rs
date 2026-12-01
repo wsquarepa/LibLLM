@@ -25,7 +25,7 @@ async fn main() -> anyhow::Result<()> {
             None
         };
         if let Some(code) = code {
-            eprintln!("{error}");
+            eprintln!("{error:#}");
             std::process::exit(code);
         }
     }

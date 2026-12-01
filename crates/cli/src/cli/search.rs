@@ -1,6 +1,7 @@
 //! `admc search <query>`: full-text search across every stored message.
 
 use adamantine_app::remembered_device::OsCredentialStore;
+use adamantine_core::text::error_chain;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
@@ -30,7 +31,7 @@ pub fn dispatch(
     let compiled = match search_query::compile(query, &db) {
         Ok(c) => c,
         Err(err) => {
-            eprintln!("{err}");
+            eprintln!("{}", error_chain(&err));
             std::process::exit(crate::exit::INVALID_REQUEST);
         }
     };

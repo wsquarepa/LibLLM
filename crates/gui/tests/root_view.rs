@@ -13268,10 +13268,10 @@ async fn an_empty_library_kind_with_new_offers_it_in_place_of_the_list(cx: &mut 
     let _data_dir = isolated_data_dir();
     let dir = adamantine_config::data_dir();
     drop(set_up_plaintext(&dir).expect("plaintext database is created"));
-    // The Library cannot delete the default preset, so only a direct delete empties the list.
+    // An empty sampling list requires a fixture that bypasses the database invariant.
     rusqlite::Connection::open(dir.join("data.db"))
         .expect("the database opens")
-        .execute_batch("DELETE FROM sampling_presets;")
+        .execute_batch("DROP TRIGGER keep_default_sampling_preset; DELETE FROM sampling_presets;")
         .expect("the presets are removed");
     let startup = launch::acquire(&Target::explicit(&dir));
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
@@ -17840,6 +17840,7 @@ fn rewind_to_before_the_preset_import() {
     connection
         .execute_batch(
             "DELETE FROM schema_version WHERE version > 15;
+             DROP TRIGGER keep_default_sampling_preset;
              DROP TABLE instruct_presets;
              DROP TABLE context_presets;
              DROP TABLE reasoning_presets;",

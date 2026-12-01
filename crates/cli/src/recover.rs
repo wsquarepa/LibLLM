@@ -12,10 +12,9 @@ use zeroize::Zeroizing;
 
 use adamantine_app::backup_points::format_size;
 use adamantine_backup::error::BackupError;
-// The shared classification keeps the names this module used when it held its own copy.
 use adamantine_backup::index::{
-    BackupIndex, BackupType, KeyStatus as FingerprintStatus, chain_root as chain_root_for,
-    key_status as fingerprint_status, load_index, open_index, open_index_read_only,
+    BackupIndex, BackupType, KeyStatus, chain_root, key_status, load_index, open_index,
+    open_index_read_only,
 };
 use adamantine_backup::snapshot::rebuild_index;
 use adamantine_backup::verify::verify_chain_with_index;
@@ -153,16 +152,16 @@ fn interactive_restore(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
             let status_col = if backup_key.is_none() {
                 String::new()
             } else {
-                let root = chain_root_for(&index, entry);
-                match fingerprint_status(root, current_fp.as_deref()) {
-                    FingerprintStatus::Current => "current".to_string(),
-                    FingerprintStatus::Archived(fp) => {
+                let root = chain_root(&index, entry);
+                match key_status(root, current_fp.as_deref()) {
+                    KeyStatus::Current => "current".to_string(),
+                    KeyStatus::Archived(fp) => {
                         format!("archived  fp:{}", &fp[..8.min(fp.len())])
                     }
-                    FingerprintStatus::ArchivedUnknown | FingerprintStatus::Unencrypted => {
+                    KeyStatus::ArchivedUnknown | KeyStatus::Unencrypted => {
                         "archived  fp:unknown".to_string()
                     }
-                    FingerprintStatus::BaseMissing => "base missing".to_string(),
+                    KeyStatus::BaseMissing => "base missing".to_string(),
                 }
             };
             if status_col.is_empty() {
@@ -179,14 +178,14 @@ fn interactive_restore(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     };
 
     let entry = &index.entries[display_order[chosen]];
-    let root = chain_root_for(&index, entry);
-    let status = fingerprint_status(root, current_fp.as_deref());
+    let root = chain_root(&index, entry);
+    let status = key_status(root, current_fp.as_deref());
     let status_detail = match &status {
-        FingerprintStatus::Current => "current passkey".to_string(),
-        FingerprintStatus::Archived(fp) => format!("archived, passkey fingerprint: {fp}"),
-        FingerprintStatus::ArchivedUnknown => "archived, fingerprint unknown".to_string(),
-        FingerprintStatus::Unencrypted => "unencrypted chain".to_string(),
-        FingerprintStatus::BaseMissing => "base missing, key unknown".to_string(),
+        KeyStatus::Current => "current passkey".to_string(),
+        KeyStatus::Archived(fp) => format!("archived, passkey fingerprint: {fp}"),
+        KeyStatus::ArchivedUnknown => "archived, fingerprint unknown".to_string(),
+        KeyStatus::Unencrypted => "unencrypted chain".to_string(),
+        KeyStatus::BaseMissing => "base missing, key unknown".to_string(),
     };
 
     println!();
@@ -212,7 +211,7 @@ fn interactive_restore(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     };
 
     let archived_keys = match status {
-        FingerprintStatus::Archived(_) | FingerprintStatus::ArchivedUnknown => {
+        KeyStatus::Archived(_) | KeyStatus::ArchivedUnknown => {
             resolve_archived_keys(data_dir, None)?
         }
         _ => None,
@@ -291,13 +290,13 @@ fn cmd_list(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     println!("{}", "-".repeat(100));
 
     for entry in index.entries.iter().rev() {
-        let root = chain_root_for(&index, entry);
-        let status = match fingerprint_status(root, current_fp.as_deref()) {
-            FingerprintStatus::Current => "current".to_string(),
-            FingerprintStatus::Archived(fp) => format!("archived {fp}"),
-            FingerprintStatus::ArchivedUnknown => "archived unknown".to_string(),
-            FingerprintStatus::Unencrypted => "n/a".to_string(),
-            FingerprintStatus::BaseMissing => "base missing".to_string(),
+        let root = chain_root(&index, entry);
+        let status = match key_status(root, current_fp.as_deref()) {
+            KeyStatus::Current => "current".to_string(),
+            KeyStatus::Archived(fp) => format!("archived {fp}"),
+            KeyStatus::ArchivedUnknown => "archived unknown".to_string(),
+            KeyStatus::Unencrypted => "n/a".to_string(),
+            KeyStatus::BaseMissing => "base missing".to_string(),
         };
         println!(
             "{:<20} {:<6} {:<12} {:<12} {:<10} {:<26} {}",
@@ -381,13 +380,13 @@ fn cmd_restore(
         .with_context(|| format!("backup id not found: {id}"))?;
 
     let current_fp = kek.map(adamantine_backup::crypto::compute_kek_fingerprint);
-    let root = chain_root_for(&index, entry);
-    let status = match fingerprint_status(root, current_fp.as_deref()) {
-        FingerprintStatus::Current => "current".to_string(),
-        FingerprintStatus::Archived(fp) => format!("archived {fp}"),
-        FingerprintStatus::ArchivedUnknown => "archived unknown".to_string(),
-        FingerprintStatus::Unencrypted => "n/a".to_string(),
-        FingerprintStatus::BaseMissing => "base missing".to_string(),
+    let root = chain_root(&index, entry);
+    let status = match key_status(root, current_fp.as_deref()) {
+        KeyStatus::Current => "current".to_string(),
+        KeyStatus::Archived(fp) => format!("archived {fp}"),
+        KeyStatus::ArchivedUnknown => "archived unknown".to_string(),
+        KeyStatus::Unencrypted => "n/a".to_string(),
+        KeyStatus::BaseMissing => "base missing".to_string(),
     };
 
     println!("Restore target:");
@@ -421,8 +420,8 @@ fn cmd_restore(
         }
     }
 
-    let archived_keys = match fingerprint_status(root, current_fp.as_deref()) {
-        FingerprintStatus::Archived(_) | FingerprintStatus::ArchivedUnknown => {
+    let archived_keys = match key_status(root, current_fp.as_deref()) {
+        KeyStatus::Archived(_) | KeyStatus::ArchivedUnknown => {
             resolve_archived_keys(data_dir, archived_passkey)?
         }
         _ => {
@@ -540,8 +539,8 @@ fn needs_archived_keys(index: &BackupIndex, keys: Option<&KeySet>) -> bool {
     let current_fp = kek.map(adamantine_backup::crypto::compute_kek_fingerprint);
     index.entries.iter().any(|entry| {
         matches!(
-            fingerprint_status(chain_root_for(index, entry), current_fp.as_deref()),
-            FingerprintStatus::Archived(_) | FingerprintStatus::ArchivedUnknown
+            key_status(chain_root(index, entry), current_fp.as_deref()),
+            KeyStatus::Archived(_) | KeyStatus::ArchivedUnknown
         )
     })
 }

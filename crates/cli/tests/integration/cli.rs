@@ -1403,3 +1403,54 @@ async fn a_failed_one_shot_leaves_the_existing_branch_unchanged() {
     assert_eq!(stored.tree.node_count(), 1);
     assert_eq!(stored.tree.branch_path()[0].content, "Already here.");
 }
+
+#[tokio::test]
+async fn a_continued_character_session_fills_character_and_persona_names_in_the_prompt() {
+    let data = tempfile::tempdir().unwrap();
+    let mut db = Database::open(&data.path().join("data.db"), None).unwrap();
+    db.insert_character(
+        "ada-lovelace",
+        &adamantine_core::character::CharacterCard {
+            name: "Ada Lovelace".to_owned(),
+            description: "{{char}} writes to {{user}}.".to_owned(),
+            first_mes: "Greetings, {{user}}. I am {{char}}.".to_owned(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    db.insert_persona(
+        "charles-babbage",
+        &adamantine_core::persona::PersonaFile {
+            name: "Charles Babbage".to_owned(),
+            persona: String::new(),
+        },
+    )
+    .unwrap();
+    let presets = adamantine_app::presets::PresetLibrary::load(&db).unwrap();
+    let session_id = adamantine_app::sessions_store::create_session_with(
+        &mut db,
+        Some("ada-lovelace"),
+        Some("charles-babbage"),
+        &presets.context(&Default::default()).preset,
+    )
+    .unwrap();
+    drop(db);
+
+    let mut command = plaintext_run(data.path());
+    command.args(["--continue", &session_id]);
+    let (_, body) = send_one_message(command).await;
+    let prompt = body["prompt"].as_str().unwrap();
+
+    assert!(
+        prompt.contains("Ada Lovelace writes to Charles Babbage."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Greetings, Charles Babbage. I am Ada Lovelace."),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("{{char}}") && !prompt.contains("{{user}}"),
+        "{prompt}"
+    );
+}

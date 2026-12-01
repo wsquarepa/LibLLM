@@ -10,11 +10,10 @@ use adamantine_config::ConfigError;
 use adamantine_core::config::{
     Auth, AuthKind, AuthOverrides, BackupConfig, CliOverrides, Config, resolve_auth,
 };
-use adamantine_protocol::client::validate_header_name;
+use adamantine_protocol::client::{ApiClient, validate_header_name};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::config::EffectiveConnectionConfig;
 use crate::presets::PresetKind;
 
 pub const API_URL_ENV: &str = "ADAMANTINE_API_URL";
@@ -23,15 +22,16 @@ pub const AUTH_BEARER_TOKEN_ENV: &str = "ADAMANTINE_AUTH_BEARER_TOKEN";
 pub const AUTH_HEADER_VALUE_ENV: &str = "ADAMANTINE_AUTH_HEADER_VALUE";
 pub const AUTH_QUERY_VALUE_ENV: &str = "ADAMANTINE_AUTH_QUERY_VALUE";
 
-/// The environment variables that shadow settings, read once so the caller decides where they
-/// come from (the process, or a test's own values).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The environment variables for settings and update authentication, read once from the caller's
+/// chosen source.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Environment {
     api_url: Option<String>,
     basic_password: Option<String>,
     bearer_token: Option<String>,
     header_value: Option<String>,
     query_value: Option<String>,
+    github_token: Option<String>,
 }
 
 impl Environment {
@@ -43,12 +43,24 @@ impl Environment {
             bearer_token: lookup(AUTH_BEARER_TOKEN_ENV),
             header_value: lookup(AUTH_HEADER_VALUE_ENV),
             query_value: lookup(AUTH_QUERY_VALUE_ENV),
+            github_token: github_token_from_lookup(lookup),
         }
     }
 
     pub fn from_process() -> Self {
         Self::from_lookup(|name| std::env::var(name).ok())
     }
+
+    pub fn github_token(&self) -> Option<&str> {
+        self.github_token.as_deref()
+    }
+}
+
+/// Resolves optional GitHub authentication from the caller's environment lookup.
+fn github_token_from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
+    lookup("GITHUB_TOKEN")
+        .or_else(|| lookup("GH_TOKEN"))
+        .filter(|token| !token.is_empty())
 }
 
 /// Where a setting's current value comes from.
@@ -89,6 +101,44 @@ pub struct AuthSettings {
     pub header_value: Sourced<String>,
     pub query_name: Sourced<String>,
     pub query_value: Sourced<String>,
+}
+
+/// The connection settings used to build the API client.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectiveConnectionConfig {
+    api_url: String,
+    tls_skip_verify: bool,
+    auth: Auth,
+}
+
+impl EffectiveConnectionConfig {
+    fn from_config(cfg: &Config, cli_overrides: &CliOverrides) -> Self {
+        Self {
+            api_url: cli_overrides
+                .api_url
+                .as_deref()
+                .unwrap_or(cfg.api_url())
+                .to_owned(),
+            tls_skip_verify: cli_overrides.tls_skip_verify || cfg.tls_skip_verify,
+            auth: resolve_auth(cfg, &cli_overrides.auth_overrides()),
+        }
+    }
+
+    pub fn api_url(&self) -> &str {
+        &self.api_url
+    }
+
+    pub fn tls_skip_verify(&self) -> bool {
+        self.tls_skip_verify
+    }
+
+    pub fn auth(&self) -> &Auth {
+        &self.auth
+    }
+
+    pub fn build_client(&self) -> ApiClient {
+        ApiClient::new(&self.api_url, self.tls_skip_verify, self.auth.clone())
+    }
 }
 
 /// Every connection setting the app sends requests with, and where it came from.
@@ -618,6 +668,7 @@ mod tests {
             tls_skip_verify: true,
             auth_type: Some(AuthKind::Header),
             auth_header_name: Some("X-Key".to_owned()),
+            auth_header_value: Some("flag-value".to_owned()),
             ..CliOverrides::default()
         };
 
@@ -639,6 +690,13 @@ mod tests {
         assert_eq!(
             settings.auth.header_name.source,
             Source::CommandLine("--auth-header-name")
+        );
+        assert_eq!(
+            settings.connection().auth(),
+            &Auth::Header {
+                name: "X-Key".to_owned(),
+                value: "flag-value".to_owned(),
+            }
         );
     }
 

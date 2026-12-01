@@ -5,12 +5,13 @@
 //! `adamantine_core::files`; this module owns only the stateful orchestrator that
 //! depends on both the database and the HTTP client.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context as _, Result};
 use rusqlite::Connection;
+use thiserror::Error;
 use tokio::sync::mpsc;
 
 use adamantine_core::files::{
@@ -18,12 +19,50 @@ use adamantine_core::files::{
 };
 use adamantine_core::sampling::SamplingParams;
 use adamantine_protocol::client::ApiClient;
+use adamantine_protocol::error::ApiError;
+use adamantine_protocol::redact::redact_error_text;
+use adamantine_storage::DbError;
 use adamantine_storage::db::file_summaries;
 
 const SUMMARY_STOP_TOKENS: &[&str] = &["\nUser:", "\nAssistant:", "\nSystem:"];
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const DEFAULT_PER_FILE_TIMEOUT: Duration = Duration::from_secs(60);
 const SUMMARY_API_RETRIES: u32 = 2;
+
+#[derive(Debug, Error)]
+pub enum FileSummaryError {
+    #[error("could not {operation} for summarizer database at {path}")]
+    Database {
+        operation: &'static str,
+        path: PathBuf,
+        #[source]
+        source: rusqlite::Error,
+    },
+    #[error("could not mark file summary {content_hash} in session {session_id} as failed")]
+    MarkFailed {
+        session_id: String,
+        content_hash: String,
+        #[source]
+        source: Box<DbError>,
+    },
+    #[error("summary request to {url} failed on attempt {attempt}")]
+    Request {
+        url: String,
+        attempt: u32,
+        #[source]
+        source: ApiError,
+    },
+    #[error("summary request to {url} timed out after {timeout:?} on attempt {attempt}")]
+    Timeout {
+        url: String,
+        attempt: u32,
+        timeout: Duration,
+        #[source]
+        source: tokio::time::error::Elapsed,
+    },
+}
+
+pub type Result<T> = std::result::Result<T, FileSummaryError>;
 
 /// Orchestrates background LLM summarisation of attached file snapshots,
 /// writing results to the `file_summaries` SQLite table via a dedicated
@@ -271,7 +310,13 @@ impl FileSummarizer {
                         content_hash = %f.content_hash,
                         "files.summary.ensure_ready"
                     );
-                    file_summaries::set_failed(&guard, session_id, &f.content_hash)?;
+                    file_summaries::set_failed(&guard, session_id, &f.content_hash).map_err(
+                        |source| FileSummaryError::MarkFailed {
+                            session_id: session_id.to_owned(),
+                            content_hash: f.content_hash.clone(),
+                            source: Box::new(source),
+                        },
+                    )?;
                     let _ = self.ready_tx.send(ReadyEvent {
                         session_id: session_id.to_owned(),
                         content_hash: f.content_hash.clone(),
@@ -371,35 +416,29 @@ async fn run_summary_task(
         ..SamplingParams::default()
     };
 
-    let mut last_err: Option<anyhow::Error> = None;
-    for attempt in 0..=SUMMARY_API_RETRIES {
+    let mut attempt = 1;
+    loop {
         let call = client.complete(&prompt, SUMMARY_STOP_TOKENS, &sampling);
-        match tokio::time::timeout(per_call_timeout, call).await {
+        let error = match tokio::time::timeout(per_call_timeout, call).await {
             Ok(Ok(text)) => return Ok(text.trim().to_owned()),
-            Ok(Err(err)) => {
-                tracing::warn!(
-                    result = "retry",
-                    attempt = attempt,
-                    error = %err,
-                    "files.summary.api"
-                );
-                last_err = Some(err.into());
-            }
-            Err(_) => {
-                tracing::warn!(
-                    result = "timeout",
-                    attempt = attempt,
-                    timeout_ms = per_call_timeout.as_millis() as u64,
-                    "files.summary.api"
-                );
-                last_err = Some(anyhow::anyhow!(
-                    "summary API call timed out after {:?}",
-                    per_call_timeout
-                ));
-            }
+            Ok(Err(source)) => FileSummaryError::Request {
+                url: redact_error_text(&client.completions_url()),
+                attempt,
+                source,
+            },
+            Err(source) => FileSummaryError::Timeout {
+                url: redact_error_text(&client.completions_url()),
+                attempt,
+                timeout: per_call_timeout,
+                source,
+            },
+        };
+        if attempt > SUMMARY_API_RETRIES {
+            return Err(error);
         }
+        tracing::warn!(result = "retry", attempt, error = %error, "files.summary.api");
+        attempt += 1;
     }
-    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("summary API call failed")))
 }
 
 fn build_summarize_client(
@@ -427,26 +466,32 @@ pub fn summarize_api_url(
 }
 
 pub fn build_file_summarizer(
-    db_path: &std::path::Path,
+    db_path: &Path,
     key: Option<&std::sync::Arc<adamantine_core::crypto::DerivedKey>>,
     config: &adamantine_core::config::Config,
     cli_overrides: &adamantine_core::config::CliOverrides,
     ready_tx: tokio::sync::mpsc::UnboundedSender<adamantine_core::files::ReadyEvent>,
-) -> anyhow::Result<std::sync::Arc<FileSummarizer>> {
+) -> Result<Arc<FileSummarizer>> {
+    let database_error = |operation, source| FileSummaryError::Database {
+        operation,
+        path: db_path.to_owned(),
+        source,
+    };
     let conn = {
         let _span = tracing::info_span!(
             "app.file_summarizer.open_conn",
             path = %db_path.display()
         )
         .entered();
-        rusqlite::Connection::open(db_path).context("open summarizer DB connection")?
+        rusqlite::Connection::open(db_path)
+            .map_err(|source| database_error("open the connection", source))?
     };
     if let Some(key) = key {
         conn.execute_batch(&key.key_pragma())
-            .context("apply summarizer DB key")?;
+            .map_err(|source| database_error("apply the key", source))?;
     }
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
-        .context("configure summarizer DB pragmas")?;
+        .map_err(|source| database_error("configure SQLite pragmas", source))?;
     let conn_arc = std::sync::Arc::new(std::sync::Mutex::new(conn));
     let summarize_client = build_summarize_client(config, cli_overrides);
     let api_url = summarize_api_url(config, cli_overrides);
@@ -484,7 +529,12 @@ mod tests {
     use rusqlite::Connection;
     use tokio::sync::mpsc;
 
-    use super::FileSummarizer;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::{
+        ApiClient, ApiError, Duration, FileSummarizer, FileSummaryError, run_summary_task,
+    };
 
     fn summarizer_conn() -> Arc<Mutex<Connection>> {
         let conn = Connection::open_in_memory().unwrap();
@@ -496,6 +546,41 @@ mod tests {
         )
         .unwrap();
         Arc::new(Mutex::new(conn))
+    }
+
+    #[tokio::test]
+    async fn exhausted_retries_return_the_last_api_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/completions"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("try again"))
+            .up_to_n_times(2)
+            .with_priority(1)
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/completions"))
+            .respond_with(ResponseTemplate::new(429).set_body_string("rate limit"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = ApiClient::new(&server.uri(), false, adamantine_core::config::Auth::None);
+
+        let error = run_summary_task(&client, "summarize", "a file", Duration::from_secs(5))
+            .await
+            .unwrap_err();
+
+        let FileSummaryError::Request {
+            url,
+            attempt: 3,
+            source: ApiError::HttpStatus { status: 429, body },
+        } = error
+        else {
+            panic!("expected the third request's HTTP error, got {error:?}");
+        };
+        assert_eq!(url, format!("{}/completions", server.uri()));
+        assert_eq!(body, "rate limit");
     }
 
     #[tokio::test]

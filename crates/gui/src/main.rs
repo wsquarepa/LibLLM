@@ -65,8 +65,10 @@ fn main() -> ExitCode {
     if matches!(launch.startup, Startup::FocusedRunningInstance) {
         return ExitCode::SUCCESS;
     }
+    let environment = Environment::from_process();
+    let update_check = UpdateCheck::for_this_build(environment.github_token());
     let inputs = ProcessInputs {
-        environment: Environment::from_process(),
+        environment,
         askpass: askpass::program_from_env(),
         credential_store: Some(Arc::new(OsCredentialStore)),
     };
@@ -85,7 +87,7 @@ fn main() -> ExitCode {
                 cx,
                 launch.config,
                 launch.startup,
-                UpdateCheck::for_this_build(),
+                update_check,
                 inputs,
             ) {
                 Ok(window) => window,

@@ -4,8 +4,9 @@
 
 use std::time::Instant;
 
-use anyhow::Context;
+use reqwest::StatusCode;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use thiserror::Error;
 
 use crate::data_dir::DEV_CHANNEL;
@@ -15,6 +16,7 @@ pub const DEFAULT_API_BASE: &str = "https://api.github.com";
 
 const USER_AGENT: &str = "admc-updater";
 const RELEASES_PER_PAGE: u32 = 100;
+const ERROR_BODY_EXCERPT_BYTES: usize = 512;
 const STABLE_CHANNEL: &str = "stable";
 const MIN_COMMIT_HASH_LEN: usize = 7;
 const FULL_SHA_MIN_LEN: usize = 40;
@@ -83,14 +85,7 @@ pub fn compare_commit(running_commit: &str, release: &Release) -> CommitComparis
     }
 }
 
-fn github_token() -> Option<String> {
-    std::env::var("GITHUB_TOKEN")
-        .or_else(|_| std::env::var("GH_TOKEN"))
-        .ok()
-        .filter(|t| !t.is_empty())
-}
-
-pub fn build_client() -> anyhow::Result<reqwest::Client> {
+pub fn build_client(token: Option<&str>) -> Result<reqwest::Client> {
     adamantine_protocol::crypto_provider::install_default_crypto_provider();
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
@@ -102,126 +97,106 @@ pub fn build_client() -> anyhow::Result<reqwest::Client> {
         reqwest::header::HeaderValue::from_static(USER_AGENT),
     );
 
-    if let Some(token) = github_token() {
+    if let Some(token) = token {
         let value = format!("Bearer {token}");
-        headers.insert(
-            reqwest::header::AUTHORIZATION,
-            value.parse().context("invalid token")?,
-        );
+        let mut value: reqwest::header::HeaderValue = value
+            .parse()
+            .map_err(|source| UpdateCheckError::InvalidToken { source })?;
+        value.set_sensitive(true);
+        headers.insert(reqwest::header::AUTHORIZATION, value);
     }
 
     reqwest::Client::builder()
         .default_headers(headers)
         .build()
-        .context("failed to build HTTP client")
+        .map_err(|source| UpdateCheckError::BuildClient { source })
 }
 
-pub async fn fetch_release(client: &reqwest::Client, url: &str) -> anyhow::Result<Release> {
+/// Fetches one release from a GitHub API URL.
+pub async fn fetch_release(client: &reqwest::Client, url: &str) -> Result<Release> {
     let start = Instant::now();
-    let resp = match client
-        .get(url)
-        .send()
-        .await
-        .context("failed to fetch release info")
-    {
-        Ok(resp) => resp,
-        Err(err) => {
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-            tracing::warn!(url = url, result = "error", elapsed_ms = elapsed_ms, err = %err, "update.fetch_release");
-            return Err(err);
-        }
-    };
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::UNAUTHORIZED {
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        tracing::warn!(
-            url = url,
-            result = "error",
-            status = status.as_u16(),
-            has_token = github_token().is_some(),
-            elapsed_ms = elapsed_ms,
-            "update.fetch_release"
-        );
-        if github_token().is_none() {
-            anyhow::bail!(
-                "GitHub API returned {status}. \
-                 If the repository is private, set GITHUB_TOKEN or GH_TOKEN."
-            );
-        }
-        anyhow::bail!("GitHub API returned {status}. Check that your token has repository access.");
-    }
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        tracing::warn!(
-            url = url,
-            result = "error",
-            status = status.as_u16(),
-            body_bytes = body.len(),
-            elapsed_ms = elapsed_ms,
-            "update.fetch_release"
-        );
-        anyhow::bail!("GitHub API returned {status}: {body}");
-    }
-
-    let release: anyhow::Result<Release> =
-        resp.json().await.context("failed to parse release JSON");
+    let release = fetch_json::<Release>(client, url).await;
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     match &release {
         Ok(release) => tracing::info!(
-            url = url,
+            url,
             result = "ok",
             tag = release.tag_name.as_str(),
             asset_count = release.assets.len(),
-            elapsed_ms = elapsed_ms,
+            elapsed_ms,
             "update.fetch_release"
         ),
-        Err(err) => {
-            tracing::warn!(url = url, result = "error", elapsed_ms = elapsed_ms, err = %err, "update.fetch_release")
-        }
+        Err(error) => tracing::warn!(
+            url,
+            result = "error",
+            elapsed_ms,
+            error = %error,
+            "update.fetch_release"
+        ),
     }
     release
 }
 
 /// Lists the repository's releases from the API at `api_base` (production: [`DEFAULT_API_BASE`]).
-pub async fn fetch_releases(
-    client: &reqwest::Client,
-    api_base: &str,
-) -> anyhow::Result<Vec<Release>> {
+pub async fn fetch_releases(client: &reqwest::Client, api_base: &str) -> Result<Vec<Release>> {
     let url = format!("{api_base}/repos/{REPO}/releases?per_page={RELEASES_PER_PAGE}");
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .context("failed to fetch releases")?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        tracing::warn!(
-            result = "error",
-            status = status.as_u16(),
-            body_bytes = body.len(),
+    let releases = fetch_json::<Vec<Release>>(client, &url).await;
+    if let Ok(releases) = &releases {
+        tracing::info!(
+            release_count = releases.len(),
+            result = "ok",
             "update.fetch_releases"
         );
-        anyhow::bail!("GitHub API returned {status}: {body}");
     }
+    releases
+}
 
-    let releases: Vec<Release> = resp.json().await.context("failed to parse releases")?;
-    tracing::info!(
-        release_count = releases.len(),
-        result = "ok",
-        "update.fetch_releases"
-    );
-
-    Ok(releases)
+async fn fetch_json<T: DeserializeOwned>(client: &reqwest::Client, url: &str) -> Result<T> {
+    let mut response =
+        client
+            .get(url)
+            .send()
+            .await
+            .map_err(|source| UpdateCheckError::Request {
+                url: url.to_owned(),
+                source: source.without_url(),
+            })?;
+    let status = response.status();
+    if !status.is_success() {
+        let mut excerpt = Vec::new();
+        let source = loop {
+            let remaining = ERROR_BODY_EXCERPT_BYTES - excerpt.len();
+            if remaining == 0 {
+                break None;
+            }
+            match response.chunk().await {
+                Ok(Some(chunk)) => excerpt.extend_from_slice(&chunk[..chunk.len().min(remaining)]),
+                Ok(None) => break None,
+                Err(source) => break Some(source.without_url()),
+            }
+        };
+        return Err(UpdateCheckError::HttpStatus {
+            url: url.to_owned(),
+            status,
+            body_excerpt: String::from_utf8_lossy(&excerpt).into_owned(),
+            source,
+        });
+    }
+    response
+        .json()
+        .await
+        .map_err(|source| UpdateCheckError::Decode {
+            url: url.to_owned(),
+            status,
+            source: source.without_url(),
+        })
 }
 
 /// The running build as the release lookup sees it, and where to look.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct UpdateCheck {
     pub api_base: String,
+    pub github_token: Option<String>,
     /// `stable`, `preview`, a branch name, or [`DEV_CHANNEL`] for a developer build.
     pub channel: String,
     /// Semantic version of the running build; compared against stable releases.
@@ -233,9 +208,10 @@ pub struct UpdateCheck {
 
 impl UpdateCheck {
     /// The check for this binary, against the production API.
-    pub fn for_this_build() -> Self {
+    pub fn for_this_build(github_token: Option<&str>) -> Self {
         Self {
             api_base: DEFAULT_API_BASE.to_owned(),
+            github_token: github_token.map(str::to_owned),
             channel: crate::build_info::CHANNEL.to_owned(),
             version: crate::build_info::VERSION.to_owned(),
             commit: crate::build_info::COMMIT.to_owned(),
@@ -254,11 +230,37 @@ pub struct NewerRelease {
 
 #[derive(Debug, Error)]
 pub enum UpdateCheckError {
-    #[error("failed to look up releases at {api_base}: {source:#}")]
-    Lookup {
-        api_base: String,
+    #[error("invalid GitHub authorization token")]
+    InvalidToken {
         #[source]
-        source: anyhow::Error,
+        source: reqwest::header::InvalidHeaderValue,
+    },
+    #[error("failed to build GitHub HTTP client")]
+    BuildClient {
+        #[source]
+        source: reqwest::Error,
+    },
+    #[error("failed to request GitHub releases at {url}")]
+    Request {
+        url: String,
+        #[source]
+        source: reqwest::Error,
+    },
+    #[error("GitHub releases request to {url} returned {status}")]
+    HttpStatus {
+        url: String,
+        status: StatusCode,
+        /// Response text is kept out of the error message because servers can echo credentials.
+        body_excerpt: String,
+        #[source]
+        source: Option<reqwest::Error>,
+    },
+    #[error("failed to decode GitHub releases at {url} (HTTP {status})")]
+    Decode {
+        url: String,
+        status: StatusCode,
+        #[source]
+        source: reqwest::Error,
     },
     #[error("the running build's version {version:?} is not a semantic version")]
     InvalidRunningVersion {
@@ -268,6 +270,8 @@ pub enum UpdateCheckError {
     },
 }
 
+pub type Result<T> = std::result::Result<T, UpdateCheckError>;
+
 /// Finds the release newer than the running build on its channel, if any. The stable channel
 /// follows the highest stable version tag; a preview or branch channel follows the release
 /// tagged with the channel name and counts as newer when it was created from another commit;
@@ -275,15 +279,27 @@ pub enum UpdateCheckError {
 /// Developer builds have no channel, so no request is made and nothing is newer. Never
 /// downloads or installs.
 ///
-/// Returns [`UpdateCheckError::Lookup`] when the API cannot be reached or answers with an error,
+/// Returns a request, status or decode error when the API lookup fails,
 /// and [`UpdateCheckError::InvalidRunningVersion`] when a stable build's version does not parse.
-pub async fn check_for_update(
-    check: &UpdateCheck,
-) -> Result<Option<NewerRelease>, UpdateCheckError> {
+pub async fn check_for_update(check: &UpdateCheck) -> Result<Option<NewerRelease>> {
     if check.channel == DEV_CHANNEL {
         return Ok(None);
     }
-    let releases = fetch_channel_releases(check).await?;
+    let outcome = lookup_update(check).await;
+    if let Err(error) = &outcome {
+        tracing::warn!(
+            api_base = %check.api_base,
+            channel = %check.channel,
+            error = %error,
+            "update.check_failed"
+        );
+    }
+    outcome
+}
+
+async fn lookup_update(check: &UpdateCheck) -> Result<Option<NewerRelease>> {
+    let client = build_client(check.github_token.as_deref())?;
+    let releases = fetch_releases(&client, &check.api_base).await?;
     if check.channel == STABLE_CHANNEL {
         newer_stable(&releases, &check.version)
     } else {
@@ -291,21 +307,7 @@ pub async fn check_for_update(
     }
 }
 
-async fn fetch_channel_releases(check: &UpdateCheck) -> Result<Vec<Release>, UpdateCheckError> {
-    let lookup = |source: anyhow::Error| UpdateCheckError::Lookup {
-        api_base: check.api_base.clone(),
-        source,
-    };
-    let client = build_client().map_err(lookup)?;
-    fetch_releases(&client, &check.api_base)
-        .await
-        .map_err(lookup)
-}
-
-fn newer_stable(
-    releases: &[Release],
-    running_version: &str,
-) -> Result<Option<NewerRelease>, UpdateCheckError> {
+fn newer_stable(releases: &[Release], running_version: &str) -> Result<Option<NewerRelease>> {
     let running = semver::Version::parse(running_version).map_err(|source| {
         UpdateCheckError::InvalidRunningVersion {
             version: running_version.to_owned(),
@@ -347,7 +349,7 @@ fn newer_on_channel(
 mod tests {
     use super::*;
     use serde_json::{Value, json};
-    use wiremock::matchers::{method, path, query_param};
+    use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const MASTER: &str = "master";
@@ -390,10 +392,33 @@ mod tests {
     fn check(server: &MockServer, channel: &str, version: &str, commit: &str) -> UpdateCheck {
         UpdateCheck {
             api_base: server.uri(),
+            github_token: None,
             channel: channel.to_owned(),
             version: version.to_owned(),
             commit: commit.to_owned(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_supplied_token_authenticates_the_release_lookup() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{REPO}/releases")))
+            .and(header("authorization", "Bearer test-update-token"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(vec![release("v4.2.0", false, "")]),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let check = UpdateCheck {
+            github_token: Some("test-update-token".to_owned()),
+            ..check(&server, "stable", "4.1.0", "abc1234")
+        };
+
+        let newer = check_for_update(&check).await.unwrap().unwrap();
+
+        assert_eq!(newer.version, "4.2.0");
     }
 
     #[tokio::test]
@@ -581,7 +606,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_error_response_is_a_lookup_error_naming_the_status() {
+    async fn an_error_response_returns_the_request_url_status_and_body_excerpt() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
@@ -590,14 +615,21 @@ mod tests {
 
         let result = check_for_update(&check(&server, "stable", "4.0.0", "abc1234")).await;
 
-        let Err(UpdateCheckError::Lookup { source, .. }) = result else {
-            panic!("expected a lookup error, got {result:?}");
+        let Err(UpdateCheckError::HttpStatus {
+            url,
+            status,
+            body_excerpt,
+            ..
+        }) = result
+        else {
+            panic!("expected an HTTP status error, got {result:?}");
         };
-        let message = format!("{source:#}");
-        assert!(
-            message.contains("500") && message.contains("boom"),
-            "{message}"
+        assert_eq!(
+            url,
+            format!("{}/repos/{REPO}/releases?per_page=100", server.uri())
         );
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body_excerpt, "boom");
     }
 
     #[tokio::test]

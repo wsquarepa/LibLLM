@@ -145,8 +145,9 @@ pub async fn run() -> anyhow::Result<()> {
         return debug_trigger_destroy_all();
     }
 
+    let environment = Environment::from_process();
     if let Some(cli::Command::Update { branch, yes }) = &args.command {
-        return update::run(branch.clone(), *yes).await;
+        return update::run(branch.clone(), *yes, environment.github_token()).await;
     }
 
     if let Some(cli::Command::Recover { command }) = &args.command {
@@ -178,6 +179,7 @@ pub async fn run() -> anyhow::Result<()> {
         legacy_migration::check_and_run_migration(
             args.no_encrypt,
             passkey.as_deref().map(String::as_str),
+            environment.github_token(),
         )
         .await?;
     }
@@ -251,7 +253,7 @@ pub async fn run() -> anyhow::Result<()> {
         attachments,
         working_dir: &working_dir,
         config: &cfg,
-        environment: &Environment::from_process(),
+        environment: &environment,
         overrides,
         presets: &presets,
         sessionless_sampling,

@@ -6,7 +6,11 @@ use adamantine_app::data_dir_validation::legacy_dir_count;
 use anyhow::{Context, Result};
 use std::io::{self, IsTerminal, Write};
 
-pub async fn check_and_run_migration(no_encrypt: bool, passkey: Option<&str>) -> Result<()> {
+pub async fn check_and_run_migration(
+    no_encrypt: bool,
+    passkey: Option<&str>,
+    github_token: Option<&str>,
+) -> Result<()> {
     let data_dir = adamantine_config::data_dir();
     let db_path = data_dir.join("data.db");
     let db_exists = db_path.exists();
@@ -130,7 +134,7 @@ pub async fn check_and_run_migration(no_encrypt: bool, passkey: Option<&str>) ->
 
         let dest = exe_dir.join(migrate_name);
 
-        download_migrate_binary(&dest).await?;
+        download_migrate_binary(&dest, github_token).await?;
         (dest, true)
     };
 
@@ -187,9 +191,9 @@ pub async fn check_and_run_migration(no_encrypt: bool, passkey: Option<&str>) ->
     Ok(())
 }
 
-async fn download_migrate_binary(dest: &std::path::Path) -> Result<()> {
+async fn download_migrate_binary(dest: &std::path::Path, github_token: Option<&str>) -> Result<()> {
     let start = std::time::Instant::now();
-    let client = update::build_client()?;
+    let client = update::build_client(github_token)?;
 
     let url = format!(
         "https://api.github.com/repos/{}/releases/tags/legacy-migrate",

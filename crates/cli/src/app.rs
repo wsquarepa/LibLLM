@@ -22,6 +22,8 @@ use crate::update;
 use crate::validation;
 
 use std::io::{self, IsTerminal, Read, Write};
+#[cfg(all(windows, debug_assertions))]
+use std::os::windows::fs::FileTypeExt;
 use std::path::Path;
 
 use adamantine_app::unlock::KeySet;
@@ -543,7 +545,29 @@ fn debug_trigger_destroy_all() -> Result<()> {
     ));
     adamantine_core::archive::snapshot_data_dir(&data_dir, &snapshot_path, "backups")
         .map_err(|e| anyhow::anyhow!("snapshot failed: {e}"))?;
-    std::fs::remove_dir_all(&data_dir).map_err(|e| anyhow::anyhow!("delete failed: {e}"))?;
+    let entries = std::fs::read_dir(&data_dir)
+        .with_context(|| format!("failed to list {}", data_dir.display()))?;
+    for entry in entries {
+        let entry = entry.with_context(|| format!("failed to list {}", data_dir.display()))?;
+        let name = entry.file_name();
+        if name == ".lock" || name == ".lock.pid" {
+            continue;
+        }
+        let path = entry.path();
+        let kind = entry
+            .file_type()
+            .with_context(|| format!("failed to inspect {}", path.display()))?;
+        #[cfg(windows)]
+        let is_directory = kind.is_dir() || kind.is_symlink_dir();
+        #[cfg(not(windows))]
+        let is_directory = kind.is_dir();
+        if is_directory {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        }
+        .with_context(|| format!("failed to delete {}", path.display()))?;
+    }
     eprintln!(
         "Adamantine Chat data destroyed. Snapshot saved to: {}",
         snapshot_path.display()

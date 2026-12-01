@@ -190,6 +190,8 @@ pub struct AppView {
     library: Option<Entity<Library>>,
     _library_subscription: Option<Subscription>,
     new_chat: Option<Entity<NewChatWizard>>,
+    /// Whether the saved config the new-chat wizard opens with is being read.
+    new_chat_config_reading: bool,
     _new_chat_subscription: Option<Subscription>,
     /// Whether the directory has a remembered device (`[unlock] remember_device`), which is the
     /// only time the credential store is consulted.
@@ -203,6 +205,9 @@ pub struct AppView {
     open: Option<OpenSession>,
     /// The reading of the sessions whose result the panes will show, if one is under way.
     sessions_reading: Option<SessionsReading>,
+    /// The latest reading of the characters and personas for the composer's chips. Replacing it
+    /// drops what it would still have shown.
+    roles_reading: Option<Task<()>>,
     /// The session whose deletion was confirmed in the sidebar, until a listing without it is
     /// shown.
     deleted_row: Option<String>,
@@ -367,6 +372,7 @@ impl AppView {
             library: None,
             _library_subscription: None,
             new_chat: None,
+            new_chat_config_reading: false,
             _new_chat_subscription: None,
             remember_device,
             unlock_attempt: 0,
@@ -375,6 +381,7 @@ impl AppView {
             panes,
             open: None,
             sessions_reading: None,
+            roles_reading: None,
             deleted_row: None,
             session_writes: 0,
             last_session_write: None,

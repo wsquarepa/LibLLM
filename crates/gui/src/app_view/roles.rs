@@ -1,40 +1,117 @@
 //! The open session's character and persona, the composer chips that pick them, and their
 //! pictures.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use adamantine_app::characters::{self, CharacterEntry, PersonaEntry};
 use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::text::error_chain;
+use adamantine_storage::db::Database;
 use gpui::{Context, Entity, Image, Window};
 
 use super::AppView;
+use super::worker::read_database;
 use crate::composer_chips::{ChipEvent, ComposerChips, RolePictures};
 use crate::library::{EditorStart, PresetDraft};
-use crate::portrait::PortraitCache;
 
-/// The pictures of the choices with these slugs, reading a picture's bytes only when its content
-/// key has no live image. A picture that cannot be read is logged and left out.
-fn pictures_by_slug<'a>(
-    portraits: &mut PortraitCache,
+/// Whose stored picture is read: a character's or a persona's.
+#[derive(Clone, Copy)]
+pub(super) enum PictureOwner {
+    Character,
+    Persona,
+}
+
+/// A stored picture read off the foreground: what it is shown for (a slug, or a session id), its
+/// content key, and its bytes or why they cannot be read.
+pub(super) struct StoredPicture {
+    shown_for: String,
+    key: String,
+    png: Result<Option<Vec<u8>>, SessionStoreError>,
+}
+
+impl StoredPicture {
+    /// Reads the bytes of the picture `key` of `owner`'s `slug`, unless `live` holds the key: a
+    /// key that had a live image as the read began takes its image from the cache.
+    pub(super) fn read(
+        db: &Database,
+        owner: PictureOwner,
+        slug: &str,
+        key: String,
+        shown_for: String,
+        live: &HashSet<String>,
+    ) -> Self {
+        let png = if live.contains(&key) {
+            Ok(None)
+        } else {
+            match owner {
+                PictureOwner::Character => characters::character_picture_for_key(db, slug, &key),
+                PictureOwner::Persona => characters::persona_picture_for_key(db, slug, &key),
+            }
+        };
+        Self {
+            shown_for,
+            key,
+            png,
+        }
+    }
+}
+
+/// The pictures of `owner`'s choices with these slugs, as [`StoredPicture::read`] reads them. A
+/// picture whose key cannot be read is logged and left out.
+pub(super) fn read_pictures<'a>(
+    db: &Database,
+    owner: PictureOwner,
     slugs: impl Iterator<Item = &'a str>,
-    key_of: impl Fn(&str) -> Result<Option<String>, SessionStoreError>,
-    png_of: impl Fn(&str, &str) -> Result<Option<Vec<u8>>, SessionStoreError>,
-) -> HashMap<String, Arc<Image>> {
+    live: &HashSet<String>,
+) -> Vec<StoredPicture> {
     slugs
         .filter_map(|slug| {
-            let key = match key_of(slug) {
+            let key = match owner {
+                PictureOwner::Character => characters::character_picture_key(db, slug),
+                PictureOwner::Persona => characters::persona_picture_key(db, slug),
+            };
+            let key = match key {
                 Ok(key) => key?,
                 Err(error) => {
                     tracing::warn!(slug = %slug, error = %error_chain(&error), "app_view.role_picture");
                     return None;
                 }
             };
-            let image = portraits.get_or_load(&key, || png_of(slug, &key))?;
-            Some((slug.to_owned(), image))
+            Some(StoredPicture::read(db, owner, slug, key, slug.to_owned(), live))
         })
         .collect()
+}
+
+/// The stored characters and personas with their pictures, as one read found them.
+struct RolesRead {
+    cards: Vec<CharacterEntry>,
+    personas: Vec<PersonaEntry>,
+    character_pictures: Vec<StoredPicture>,
+    persona_pictures: Vec<StoredPicture>,
+}
+
+fn read_roles(db: &Database, live: &HashSet<String>) -> Result<RolesRead, SessionStoreError> {
+    let cards = characters::list_characters(db)?;
+    let personas = characters::list_personas(db)?;
+    let character_pictures = read_pictures(
+        db,
+        PictureOwner::Character,
+        cards.iter().map(|card| card.slug.as_str()),
+        live,
+    );
+    let persona_pictures = read_pictures(
+        db,
+        PictureOwner::Persona,
+        personas.iter().map(|persona| persona.slug.as_str()),
+        live,
+    );
+    Ok(RolesRead {
+        cards,
+        personas,
+        character_pictures,
+        persona_pictures,
+    })
 }
 
 /// A new character or persona for the open session, by slug, or none.
@@ -111,59 +188,65 @@ impl AppView {
         self.chat.read(cx).chips().clone()
     }
 
-    /// The pictures of the listed characters and personas. A choice without one draws a
-    /// monogram.
-    fn role_pictures(
+    /// The images of `pictures` by what each is shown for, through the shared cache. A picture
+    /// that cannot be read draws a monogram, as does one whose live image was dropped while it
+    /// was read.
+    pub(super) fn cache_pictures(
         &mut self,
-        cards: &[CharacterEntry],
-        personas: &[PersonaEntry],
-    ) -> RolePictures {
-        let Some(open) = &self.session.open else {
-            return RolePictures::default();
-        };
-        let db = &open.database;
-        let portraits = &mut self.portraits;
-        RolePictures {
-            characters: pictures_by_slug(
-                portraits,
-                cards.iter().map(|card| card.slug.as_str()),
-                |slug| characters::character_picture_key(db, slug),
-                |slug, key| characters::character_picture_for_key(db, slug, key),
-            ),
-            personas: pictures_by_slug(
-                portraits,
-                personas.iter().map(|persona| persona.slug.as_str()),
-                |slug| characters::persona_picture_key(db, slug),
-                |slug, key| characters::persona_picture_for_key(db, slug, key),
-            ),
-        }
+        pictures: Vec<StoredPicture>,
+    ) -> HashMap<String, Arc<Image>> {
+        pictures
+            .into_iter()
+            .filter_map(
+                |StoredPicture {
+                     shown_for,
+                     key,
+                     png,
+                 }| {
+                    let image = self.portraits.get_or_load(&key, || png)?;
+                    Some((shown_for, image))
+                },
+            )
+            .collect()
     }
 
-    /// Gives the composer's chips the stored characters and personas, and the open session's
-    /// choice.
+    /// Reads the stored characters and personas with their pictures off the foreground, then
+    /// gives them to the composer's chips with the open session's choice. A reading that a later
+    /// one overtakes is dropped.
     pub(super) fn publish_roles(&mut self, cx: &mut Context<Self>) {
-        let Some(db) = self.database() else {
+        let Some(location) = self.database_location() else {
             return;
         };
-        let listed = characters::list_characters(db)
-            .and_then(|cards| characters::list_personas(db).map(|personas| (cards, personas)));
+        let live = self.portraits.live_keys();
+        let reading = read_database(cx, location, move |db| read_roles(db, &live));
+        self.roles_reading = Some(cx.spawn(async move |this, cx| {
+            let read = reading.await;
+            this.update(cx, |view, cx| {
+                view.roles_reading = None;
+                view.show_roles(read, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn show_roles(&mut self, read: anyhow::Result<RolesRead>, cx: &mut Context<Self>) {
         let chosen = self.open.as_ref().map(|open| open.chosen.clone());
-        let (cards, personas) = match listed {
-            Ok(listed) => listed,
+        let read = match read {
+            Ok(read) => read,
             Err(error) => {
-                tracing::error!(error = %error_chain(&error), "app_view.list_roles");
-                let message = format!(
-                    "The characters and personas cannot be listed: {}",
-                    error_chain(&error)
-                );
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.list_roles");
+                let message = format!("The characters and personas cannot be listed: {error:#}");
                 self.composer_chips(cx)
                     .update(cx, |chips, cx| chips.show_unavailable(chosen, message, cx));
                 return;
             }
         };
-        let pictures = self.role_pictures(&cards, &personas);
+        let pictures = RolePictures {
+            characters: self.cache_pictures(read.character_pictures),
+            personas: self.cache_pictures(read.persona_pictures),
+        };
         self.composer_chips(cx).update(cx, |chips, cx| {
-            chips.show(cards, personas, pictures, chosen, cx);
+            chips.show(read.cards, read.personas, pictures, chosen, cx);
         });
     }
 }

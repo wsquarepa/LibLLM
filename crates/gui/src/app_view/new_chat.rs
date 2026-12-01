@@ -1,18 +1,18 @@
 //! Opening the new-chat wizard, and the database work behind what it offers and creates.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
-use adamantine_app::characters::{self, PersonaEntry};
+use adamantine_app::characters;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self, NewChat, SessionStoreError};
 use adamantine_core::config::Config;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{Context, Entity, Image, Window, prelude::*};
+use gpui::{Context, Entity, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
 use super::AppView;
+use super::roles::{PictureOwner, read_pictures};
 use super::sessions::Opening;
 use super::worker::{read_database, run_blocking};
 use crate::dialog_controls::modal_frame;
@@ -27,34 +27,6 @@ fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
         persona_entries: library.personas,
         presets: sampling_presets::list(db)?,
     })
-}
-
-/// A stored persona picture: whose it is, its content key, and the bytes or why they cannot be
-/// read.
-struct PersonaPicture {
-    slug: String,
-    key: String,
-    png: Result<Option<Vec<u8>>, SessionStoreError>,
-}
-
-/// The pictures of the personas that have one. One whose key cannot be read is logged and left
-/// to its monogram.
-fn read_persona_pictures(db: &Database, personas: &[PersonaEntry]) -> Vec<PersonaPicture> {
-    personas
-        .iter()
-        .filter_map(|persona| {
-            let slug = persona.slug.clone();
-            let key = match characters::persona_picture_key(db, &slug) {
-                Ok(key) => key?,
-                Err(error) => {
-                    tracing::warn!(slug = %slug, error = %error_chain(&error), "app_view.role_picture");
-                    return None;
-                }
-            };
-            let png = characters::persona_picture_for_key(db, &slug, &key);
-            Some(PersonaPicture { slug, key, png })
-        })
-        .collect()
 }
 
 fn store_chat(
@@ -77,20 +49,50 @@ impl AppView {
         self.new_chat.as_ref()
     }
 
-    /// Opens the wizard in a dialog and reads what it offers off the foreground.
+    /// Reads the saved config off the foreground, then opens the wizard with its default persona.
+    /// A config that cannot be read refuses the chat and says why. A request made while the
+    /// config is read, or while the wizard is open, is dropped.
     pub(super) fn open_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.new_chat.is_some() {
+        if self.new_chat.is_some() || self.new_chat_config_reading {
             return;
         }
+        if self.database_location().is_none() {
+            return;
+        }
+        self.new_chat_config_reading = true;
+        let config_path = adamantine_config::config_path();
+        let reading = run_blocking(cx, move || adamantine_config::load_at(&config_path));
+        cx.spawn_in(window, async move |this, cx| {
+            let saved = reading.await;
+            this.update_in(cx, |view, window, cx| {
+                view.new_chat_config_reading = false;
+                match saved {
+                    Ok(saved) => view.show_new_chat(saved, window, cx),
+                    Err(error) => {
+                        tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_config");
+                        view.fail_in_sidebar(format!("{error:#}"), cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens the wizard in a dialog and reads what it offers off the foreground.
+    fn show_new_chat(&mut self, saved: Config, window: &mut Window, cx: &mut Context<Self>) {
         let Some(location) = self.database_location() else {
             return;
         };
-        let Some(saved) = self.new_chat_config(cx) else {
-            return;
-        };
-        let reading = read_database(cx, location, |db| {
+        let live = self.portraits.live_keys();
+        let reading = read_database(cx, location, move |db| {
             let offer = read_offer(db)?;
-            let pictures = read_persona_pictures(db, &offer.personas);
+            let pictures = read_pictures(
+                db,
+                PictureOwner::Persona,
+                offer.personas.iter().map(|persona| persona.slug.as_str()),
+                &live,
+            );
             Ok::<_, SessionStoreError>((offer, pictures))
         });
 
@@ -126,7 +128,7 @@ impl AppView {
             }
             this.update_in(cx, |view, window, cx| {
                 let (offer, pictures) = match read {
-                    Ok((offer, pictures)) => (Ok(offer), view.cache_persona_pictures(pictures)),
+                    Ok((offer, pictures)) => (Ok(offer), view.cache_pictures(pictures)),
                     Err(error) => (Err(error), HashMap::new()),
                 };
                 loading
@@ -142,19 +144,6 @@ impl AppView {
     #[doc(hidden)]
     pub fn new_chat_is_storing(&self) -> bool {
         self.creating_chat
-    }
-
-    fn cache_persona_pictures(
-        &mut self,
-        pictures: Vec<PersonaPicture>,
-    ) -> HashMap<String, Arc<Image>> {
-        pictures
-            .into_iter()
-            .filter_map(|PersonaPicture { slug, key, png }| {
-                let picture = self.portraits.get_or_load(&key, || png)?;
-                Some((slug, picture))
-            })
-            .collect()
     }
 
     fn forget_new_chat(&mut self) {

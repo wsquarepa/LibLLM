@@ -2031,7 +2031,7 @@ async fn the_new_item_key_in_the_session_list_opens_the_new_chat_wizard(cx: &mut
 
     keys(&mut visual, NEW_ITEM_KEYS);
 
-    assert!(wizard_is_offered(&view, &visual));
+    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
     assert_eq!(stored_sessions().len(), 3, "nothing is stored yet");
 }
 
@@ -2046,7 +2046,7 @@ async fn the_new_item_key_in_an_empty_session_list_opens_the_new_chat_wizard(
 
     keys(&mut visual, NEW_ITEM_KEYS);
 
-    assert!(wizard_is_offered(&view, &visual));
+    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
 }
 
 #[gpui::test]
@@ -9195,6 +9195,60 @@ async fn after_switching_to_branch_1_of_2_the_next_message_sends_exactly_that_br
         shown_texts(&view, &visual),
         ["Opening question", "alpha", "Next question", "gamma"]
     );
+}
+
+#[gpui::test]
+async fn a_branch_switch_waits_for_the_write_lock_without_blocking_the_window(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha", "beta"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Opening question");
+    click(&mut visual, leak(retry_row_selector(1)));
+    wait_for_idle_chat(&view, &mut visual);
+    let (release, holder) = hold_write_lock();
+
+    // `click` would wait for the write, so the click is dispatched without it.
+    let previous = bounds_of(&mut visual, leak(previous_selector(1)));
+    visual.simulate_click(previous.center(), Modifiers::none());
+
+    assert!(view.read_with(&visual, |view, _| view.sessions_busy()));
+    assert_eq!(branch_labels(&view, &visual)[1], Some("2/2".to_owned()));
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(&mut visual, |visual| {
+        branch_labels(&view, visual)[1] == Some("1/2".to_owned())
+    });
+    assert_eq!(chat_error(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_branch_switch_that_cannot_be_stored_says_why_in_the_chat(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha", "beta"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Opening question");
+    click(&mut visual, leak(retry_row_selector(1)));
+    wait_for_idle_chat(&view, &mut visual);
+    {
+        let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+            .expect("the database opens");
+        sessions_store::delete_session(&db, &id).expect("session is deleted");
+    }
+
+    click(&mut visual, leak(previous_selector(1)));
+
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+    let error = chat_error(&view, &visual).expect("the chat says why");
+    assert!(error.contains(&id), "{error}");
+    assert_eq!(branch_labels(&view, &visual)[1], Some("2/2".to_owned()));
 }
 
 #[gpui::test]
@@ -16416,6 +16470,7 @@ fn open_wizard(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     activate_window(visual);
     allow_library_reads(visual);
     submit(visual, "/new");
+    wait_until(visual, |visual| wizard_is_open(view, visual));
     let wizard = wizard(view, visual);
     wait_until(visual, |visual| {
         wizard.read_with(visual, |wizard, _| wizard.is_loaded())
@@ -17242,8 +17297,8 @@ async fn a_config_that_cannot_be_read_keeps_the_wizard_closed(cx: &mut TestAppCo
 
     submit(&mut visual, "/new");
 
+    wait_until(&mut visual, |visual| sidebar_error(&view, visual).is_some());
     assert!(!wizard_is_open(&view, &visual));
-    assert!(sidebar_error(&view, &visual).is_some());
 }
 
 const UNIMPORTABLE_PRESETS: [(&str, &str); 2] = [

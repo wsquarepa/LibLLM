@@ -31,7 +31,7 @@ pub enum VerifyError {
         id: String,
         filename: String,
         #[source]
-        source: BackupError,
+        source: Box<BackupError>,
     },
 
     /// The point's file does not hash to the hash the index recorded for it.
@@ -48,7 +48,7 @@ pub enum VerifyError {
     Replay {
         id: String,
         #[source]
-        source: BackupError,
+        source: Box<BackupError>,
     },
 
     /// The replayed chain does not hash to the content hash recorded for the point.
@@ -78,7 +78,7 @@ pub fn check_point_file(
     let actual = crate::hash::hash_file(&file_path).map_err(|source| VerifyError::HashFile {
         id: entry.id.clone(),
         filename: entry.filename.clone(),
-        source,
+        source: Box::new(source),
     })?;
     if actual != entry.file_hash {
         return Err(VerifyError::FileHashMismatch {
@@ -108,7 +108,7 @@ pub fn check_point_replay(
     let plaintext = crate::restore::replay_chain(backups_dir, chain, kek).map_err(|source| {
         VerifyError::Replay {
             id: entry.id.clone(),
-            source,
+            source: Box::new(source),
         }
     })?;
     let actual = crate::hash::hash_bytes(&plaintext);

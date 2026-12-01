@@ -110,15 +110,13 @@ fn writing_label(name: &str, seconds: u64) -> String {
 
 impl ChatView {
     /// The token count under the composer, as the context strip shows it: the next prompt's
-    /// tokens against [`ChatContext::context_limit`], the limit that prompt is trimmed to,
-    /// which a server's report can only lower from the configured size. With no connection no
-    /// limit applies, so none is shown. A prompt not yet counted, and a chat with no session
-    /// or no connection, counts as none.
+    /// tokens against [`NextPrompt::context_limit`], the limit that prompt is trimmed to,
+    /// which a server's report can only lower from the configured size. A prompt not yet
+    /// counted, and a chat with no session or no connection, counts as none, against no limit.
     ///
-    /// [`ChatContext::context_limit`]: adamantine_app::chat::ChatContext::context_limit
+    /// [`NextPrompt::context_limit`]: adamantine_app::chat::NextPrompt::context_limit
     pub fn context_strip(&self) -> String {
-        let limit = self.context.as_ref().map(|context| context.context_limit);
-        context_strip_label(self.prompt_tokens.unwrap_or(0), limit)
+        context_strip_label(self.prompt_tokens.unwrap_or(0), self.context_limit)
     }
 
     /// The hint under the composer that says which keys send.

@@ -27,7 +27,7 @@ use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, v_fle
 use self::footer::UpdateOffer;
 pub(crate) use self::header::expand_button;
 use crate::confirm;
-use crate::keyboard::{CursorDirection, NextItem, PreviousItem, SIDEBAR_CONTEXT, cursor_index};
+use crate::keyboard::{CursorDirection, NextItem, PreviousItem, SIDEBAR_CONTEXT, cursor_step};
 use crate::library::NewItem;
 use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR};
 use crate::row_menu::RowMenu;
@@ -334,14 +334,15 @@ impl Sidebar {
             .shown_sessions()
             .map(|session| session.id.as_str())
             .collect();
-        if shown.is_empty() || self.renaming.is_some() {
+        if self.renaming.is_some() {
             cx.propagate();
             return;
         }
         let current = shown
             .iter()
             .position(|id| self.row_focus[*id].contains_focused(window, cx));
-        let Some(index) = cursor_index(current, shown.len(), direction) else {
+        let Some(index) = cursor_step(current, shown.len(), direction) else {
+            cx.propagate();
             return;
         };
         window.focus(&self.row_focus[shown[index]], cx);

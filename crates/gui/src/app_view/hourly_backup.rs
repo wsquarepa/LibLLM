@@ -45,7 +45,7 @@ impl AppView {
         };
         let now = cx.background_executor().now();
         let state = HourlyBackupState {
-            enabled: self.chat_config.backup.enabled,
+            enabled: self.saved_config.backup.enabled,
             since_last_attempt: now.saturating_duration_since(timer.last_attempt),
             reply_streaming: self.chat.read(cx).is_generating(),
             running: self.data_operations.running(),

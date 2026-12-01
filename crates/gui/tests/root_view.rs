@@ -6,7 +6,7 @@
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -58,12 +58,12 @@ use adamantine_gui::chat_view::{
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
     MESSAGE_LIST_SELECTOR, MessageHeader, RETRY_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
     SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR,
-    TOKEN_ESTIMATE_SELECTOR, UNAVAILABLE_SELECTOR, WRITING_STATUS_SELECTOR, author_selector,
-    body_selector, branch_indicator_selector, copy_selector, drawer_category_selector,
-    drawer_row_selector, edit_selector, fork_selector, header_portrait_selector, message_selector,
-    next_selector, previous_selector, raw_selector, raw_toggle_selector, reasoning_body_selector,
-    reasoning_toggle_selector, retry_row_selector, shown_actions_selector, thought_brain_selector,
-    thought_chevron_selector, timestamp_selector,
+    TOKEN_ESTIMATE_SELECTOR, UNAVAILABLE_SELECTOR, UNSAVED_DRAFT_SELECTOR, WRITING_STATUS_SELECTOR,
+    author_selector, body_selector, branch_indicator_selector, copy_selector,
+    drawer_category_selector, drawer_row_selector, edit_selector, fork_selector,
+    header_portrait_selector, message_selector, next_selector, previous_selector, raw_selector,
+    raw_toggle_selector, reasoning_body_selector, reasoning_toggle_selector, retry_row_selector,
+    shown_actions_selector, thought_brain_selector, thought_chevron_selector, timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, CHIP_MENU_SELECTOR, ChipKind, Chosen,
@@ -81,7 +81,7 @@ use adamantine_gui::import_view::{
     kind_option_selector, kind_select_selector,
 };
 use adamantine_gui::keyboard::{
-    DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS,
+    DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, NextItem, PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS,
 };
 use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::library::{
@@ -1748,6 +1748,54 @@ async fn the_arrows_move_only_over_the_rows_the_filter_shows(cx: &mut TestAppCon
     assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[0].as_str()));
 }
 
+/// Counts the presses of Down that no list moved its cursor for, which go on to the app.
+fn count_downs_handed_on(visual: &mut VisualTestContext) -> Rc<Cell<usize>> {
+    let count = Rc::new(Cell::new(0));
+    let counted = count.clone();
+    visual.update(|_, cx| {
+        cx.on_action(move |_: &NextItem, _| counted.set(counted.get() + 1));
+    });
+    count
+}
+
+#[gpui::test]
+async fn down_on_the_last_session_hands_the_key_on(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("First", 0), ("Second", 0)]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    keys(&mut visual, PANE_FOCUS_KEYS[0]);
+    let handed_on = count_downs_handed_on(&mut visual);
+
+    keys(&mut visual, "down down");
+    assert_eq!(handed_on.get(), 0, "the cursor moved for both");
+    keys(&mut visual, "down");
+
+    assert_eq!(handed_on.get(), 1);
+}
+
+#[gpui::test]
+async fn down_on_the_last_message_hands_the_key_on(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, "Question"), (Role::Assistant, "Answer")],
+    );
+    keys(&mut visual, PANE_FOCUS_KEYS[1]);
+    let handed_on = count_downs_handed_on(&mut visual);
+
+    keys(&mut visual, "down down");
+    assert_eq!(handed_on.get(), 0, "the cursor moved for both");
+    keys(&mut visual, "down");
+
+    assert_eq!(handed_on.get(), 1);
+    assert_eq!(
+        rows_showing_actions(&mut visual, 2),
+        [1],
+        "the last message keeps the focus"
+    );
+}
+
 #[gpui::test]
 async fn a_row_the_filter_hides_after_a_rename_leaves_the_keyboard_in_the_sidebar(
     cx: &mut TestAppContext,
@@ -3184,6 +3232,34 @@ async fn the_default_preset_selects_list_names_save_identities_and_shape_the_nex
     send_message(&view, &mut visual, "hi");
     let prompts = completion_prompts(&runtime, &server);
     assert!(prompts[0].contains("<|im_start|>"), "{}", prompts[0]);
+}
+
+#[gpui::test]
+async fn an_instruct_preset_chosen_in_the_saved_config_shapes_the_next_turn_without_a_restart(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, &mock_backend_url(&server), &[]);
+    send_message(&view, &mut visual, "first");
+    let chatml = builtin_instruct_presets()
+        .into_iter()
+        .find(|stored| stored.preset.name == "ChatML")
+        .expect("ChatML is built in")
+        .id;
+
+    adamantine_config::save(&Config {
+        instruct_preset: Some(chatml.to_string()),
+        ..saved_config()
+    })
+    .expect("config is saved");
+    send_message(&view, &mut visual, "second");
+
+    let prompts = completion_prompts(&runtime, &server);
+    assert!(!prompts[0].contains("<|im_start|>"), "{}", prompts[0]);
+    assert!(prompts[1].contains("<|im_start|>"), "{}", prompts[1]);
 }
 
 #[gpui::test]
@@ -6852,6 +6928,41 @@ async fn switching_sessions_mid_generation_keeps_the_partial_reply_in_the_first(
     wait_until(&mut visual, |_| stream.client_left());
     click_row(&mut visual, &ids[1]);
     assert_eq!(shown_messages(&view, &visual).len(), 2);
+}
+
+#[gpui::test]
+async fn showing_the_open_session_again_keeps_a_retried_reply_off_the_screen(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["New answer"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(
+        cx,
+        &stream.api_url,
+        &[(Role::User, "Question"), (Role::Assistant, "Old answer")],
+    );
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "r");
+    wait_for_draft(&view, &mut visual, "New answer");
+
+    click_row(&mut visual, &id);
+
+    assert_eq!(
+        shown_messages(&view, &visual),
+        [(Role::User, "Question".to_owned())],
+        "the reply being replaced stays off the screen"
+    );
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(
+        shown_messages(&view, &visual),
+        [
+            (Role::User, "Question".to_owned()),
+            (Role::Assistant, "New answer".to_owned())
+        ]
+    );
 }
 
 #[gpui::test]
@@ -11967,6 +12078,53 @@ async fn a_messages_action_row_and_menu_both_fork_it(cx: &mut TestAppContext) {
     choose_from_menu(&mut visual, 3);
     let from_menu = wait_for_fork(&view, &mut visual, &id);
     assert_eq!(stored_messages(&from_menu), owned(&FOUR_MESSAGES[..1]));
+}
+
+#[gpui::test]
+async fn a_reply_that_cannot_be_stored_stays_on_screen_marked_unsaved_with_retry(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(
+        &runtime,
+        &server,
+        &["Words already read", "A stored answer"],
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    db.execute_batch(
+        "CREATE TRIGGER refuse_replies BEFORE INSERT ON messages WHEN NEW.role = 'assistant'
+         BEGIN SELECT RAISE(ABORT, 'injected reply failure'); END;",
+    )
+    .expect("the trigger is created");
+
+    send_message(&view, &mut visual, "Hello");
+
+    let error = chat_error(&view, &visual).expect("the failure is shown");
+    assert!(error.contains("injected reply failure"), "{error}");
+    assert_eq!(draft(&view, &visual).as_deref(), Some("Words already read"));
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_draft_unsaved()));
+    assert!(rendered(&mut visual, UNSAVED_DRAFT_SELECTOR).is_some());
+    assert_eq!(stored_messages(&id), [(Role::User, "Hello".to_owned())]);
+
+    db.execute_batch("DROP TRIGGER refuse_replies;")
+        .expect("the trigger is dropped");
+    click(&mut visual, RETRY_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(draft(&view, &visual), None);
+    assert_eq!(rendered(&mut visual, UNSAVED_DRAFT_SELECTOR), None);
+    assert_eq!(
+        stored_messages(&id),
+        [
+            (Role::User, "Hello".to_owned()),
+            (Role::Assistant, "A stored answer".to_owned())
+        ]
+    );
 }
 
 #[gpui::test]

@@ -232,11 +232,22 @@ pub(crate) fn cursor_index(
     })
 }
 
+/// Where a list's cursor moves to, or `None` when it cannot move because the list is empty or
+/// the cursor is already at the edge it moves toward. The sidebar and the message list hand the
+/// key on at `None`, so a key that moves nothing reaches whatever is outside them.
+pub(crate) fn cursor_step(
+    current: Option<usize>,
+    count: usize,
+    direction: CursorDirection,
+) -> Option<usize> {
+    cursor_index(current, count, direction).filter(|&index| Some(index) != current)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         CursorDirection::{Next, Previous},
-        cursor_index,
+        cursor_index, cursor_step,
     };
 
     #[test]
@@ -258,6 +269,26 @@ mod tests {
         for (current, count, direction, expected) in cases {
             assert_eq!(
                 cursor_index(current, count, direction),
+                expected,
+                "current={current:?}, count={count}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_that_would_stay_put_is_no_step() {
+        let cases = [
+            (None, 0, Next, None),
+            (None, 3, Next, Some(0)),
+            (None, 3, Previous, Some(2)),
+            (Some(1), 3, Next, Some(2)),
+            (Some(2), 3, Next, None),
+            (Some(0), 3, Previous, None),
+            (Some(0), 1, Next, None),
+        ];
+        for (current, count, direction, expected) in cases {
+            assert_eq!(
+                cursor_step(current, count, direction),
                 expected,
                 "current={current:?}, count={count}"
             );

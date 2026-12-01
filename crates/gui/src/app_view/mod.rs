@@ -32,7 +32,7 @@ use std::sync::Arc;
 use adamantine_app::backup_points::IndexUnavailable;
 use adamantine_app::branches;
 use adamantine_app::characters::{self, CharacterEntry, PersonaEntry};
-use adamantine_app::chat::{ChatContext, Direction, ServerReports};
+use adamantine_app::chat::{ChatConnection, Direction, ServerReports};
 use adamantine_app::data_dir::OpenedDataDir;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::display::{DisplaySettings, shown_branch};
@@ -343,7 +343,9 @@ pub struct AppView {
     /// drops what it would still have shown.
     sampling_chip_reading: Option<Task<()>>,
     library_presets_reading: Option<Task<()>>,
-    chat_config: Config,
+    /// `config.toml` as Settings last read it: what Settings shows, how messages are shown and
+    /// whether hourly backups run. A turn reads the file itself, through its `ChatConnection`.
+    saved_config: Config,
     display: Arc<DisplaySettings>,
     sidebar: Entity<Sidebar>,
     portraits: PortraitCache,
@@ -459,7 +461,7 @@ impl AppView {
             session: Session::default(),
             retry: None,
             backend: BackendState::default(),
-            chat_config: config.clone(),
+            saved_config: config.clone(),
             display,
             settings: Settings::new(config),
             update_check,
@@ -559,34 +561,34 @@ impl AppView {
             .map(|directory| directory.path())
     }
 
-    /// Gives the chat pane its current connection settings. The chat resolves sampling when the
-    /// request starts, and takes its prompt presets from the library read here. Without an open
-    /// database, as while a passkey change re-keys it or a restore replaces it and nothing else
-    /// may use it, the chat has no connection.
+    /// Gives the chat pane its current connection settings. The chat reads `config.toml` and
+    /// resolves sampling when each request starts, and takes its prompt presets from the
+    /// library read here. Without an open database, as while a passkey change re-keys it or a
+    /// restore replaces it and nothing else may use it, the chat has no connection.
     fn connect_chat(&mut self, cx: &mut Context<Self>) {
-        let context = match (
+        let connection = match (
             self.session.open.as_ref(),
             self.client.clone(),
             self.session.presets.as_ref(),
         ) {
             (Some(open), Some(client), Some(presets)) => presets.as_ref().map(|presets| {
-                Some(ChatContext::from_config(
-                    &self.chat_config,
-                    presets,
+                Some(ChatConnection {
+                    config_path: adamantine_config::config_path(),
+                    presets: presets.clone(),
                     client,
-                    self.flags.sampling.clone(),
-                    open.directory.database_path(),
-                    open.keys.as_ref().map(|keys| keys.db_key().clone()),
-                    ServerReports {
+                    sampling_overrides: self.flags.sampling.clone(),
+                    database_path: open.directory.database_path(),
+                    database_key: open.keys.as_ref().map(|keys| keys.db_key().clone()),
+                    server: ServerReports {
                         token_counter: self.token_counter.clone(),
                         context_size: self.backend.context_size,
                     },
-                ))
+                })
             }),
             _ => Ok(None),
         };
-        self.chat.update(cx, |chat, cx| match context {
-            Ok(context) => chat.connect(context, cx),
+        self.chat.update(cx, |chat, cx| match connection {
+            Ok(connection) => chat.connect(connection, cx),
             Err(error) => {
                 tracing::error!(error = %error, "app_view.chat_presets");
                 chat.disconnect(error.clone(), cx);
@@ -601,7 +603,7 @@ impl AppView {
         };
         match library {
             Ok(presets) => {
-                for choice in presets.unresolved_choices(&self.chat_config) {
+                for choice in presets.unresolved_choices(&self.saved_config) {
                     tracing::warn!(
                         setting = choice.setting,
                         value = %choice.value,
@@ -609,7 +611,7 @@ impl AppView {
                         "app_view.preset_choice_unresolved"
                     );
                 }
-                self.display = Arc::new(DisplaySettings::from_config(&self.chat_config, &presets));
+                self.display = Arc::new(DisplaySettings::from_config(&self.saved_config, &presets));
                 let display = self.display.clone();
                 self.chat
                     .update(cx, |chat, cx| chat.set_display(display, cx));

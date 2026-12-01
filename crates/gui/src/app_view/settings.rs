@@ -83,9 +83,9 @@ impl AppView {
         }
     }
 
-    /// Takes from `file` what Settings can change about chatting: how the composer sends,
-    /// whether reasoning starts expanded, and the default presets, which shape the next prompt
-    /// and how replies are shown. The `[backup]` settings come along, for Settings to show.
+    /// Keeps `file` for Settings, and takes from it how the composer sends, whether reasoning
+    /// starts expanded, and the reasoning preset and regex rules that decide how messages are
+    /// shown. The next prompt is shaped by the file as each turn reads it.
     fn adopt_chat_settings(&mut self, file: Config, cx: &mut Context<Self>) {
         let send_with_enter = file.composer.send_with_enter;
         let show_thinking = file.messages.show_thinking;
@@ -93,14 +93,10 @@ impl AppView {
             chat.set_send_with_enter(send_with_enter, cx);
             chat.set_show_thinking(show_thinking, cx);
         });
-        self.chat_config.composer = file.composer;
-        self.chat_config.messages = file.messages;
-        self.chat_config.backup = file.backup;
-        let reasoning_changed = self.chat_config.reasoning_preset != file.reasoning_preset;
-        self.chat_config.instruct_preset = file.instruct_preset;
-        self.chat_config.template_preset = file.template_preset;
-        self.chat_config.reasoning_preset = file.reasoning_preset;
-        if reasoning_changed {
+        let display_changed = self.saved_config.reasoning_preset != file.reasoning_preset
+            || self.saved_config.regex != file.regex;
+        self.saved_config = file;
+        if display_changed {
             self.load_display(cx);
         }
     }
@@ -113,7 +109,7 @@ impl AppView {
             return;
         };
         let mode = self.settings.theme_mode();
-        let config = &self.chat_config;
+        let config = &self.saved_config;
         modal.update(cx, |modal, cx| {
             modal.show(effective, mode, config, window, cx);
         });
@@ -131,7 +127,7 @@ impl AppView {
             return;
         };
         modal.update(cx, |modal, cx| match library {
-            Ok(library) => modal.show_presets(library, &self.chat_config, window, cx),
+            Ok(library) => modal.show_presets(library, &self.saved_config, window, cx),
             Err(error) => {
                 tracing::error!(error = %error, "app_view.settings_presets");
                 modal.fail(error.clone(), cx);

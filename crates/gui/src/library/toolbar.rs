@@ -8,7 +8,8 @@ use gpui_kit_assets::IconName;
 
 use super::detail::marked;
 use super::{
-    EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, IMPORT_SELECTOR, Kind, Library, LibraryEvent, NEW_SELECTOR,
+    EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Kind, Library,
+    LibraryEvent, NEW_SELECTOR,
 };
 use crate::dialog_controls::{labelled_button, search_field};
 
@@ -47,11 +48,13 @@ impl Library {
         h_flex()
             .flex_shrink_0()
             .gap(GAP)
-            .child(div().flex_1().min_w_0().child(search_field(
-                &self.filter,
-                self.filter_label(),
-                cx,
-            )))
+            .child(
+                div()
+                    .debug_selector(|| FILTER_SELECTOR.to_owned())
+                    .flex_1()
+                    .min_w_0()
+                    .child(search_field(&self.filter, self.filter_label(), cx)),
+            )
             .children(self.import_button(cx))
             .children(self.new_button(NEW_SELECTOR, cx))
     }

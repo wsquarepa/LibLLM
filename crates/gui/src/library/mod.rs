@@ -71,6 +71,7 @@ pub const FIRST_MESSAGE_SELECTOR: &str = "library-first-message";
 pub const NEW_SELECTOR: &str = "library-new";
 pub const EMPTY_NEW_SELECTOR: &str = "library-empty-new";
 pub const IMPORT_SELECTOR: &str = "library-import";
+pub const FILTER_SELECTOR: &str = "library-filter";
 
 /// The modal's preferred width; the dialog shrinks it to fit the window.
 pub(crate) const DIALOG_WIDTH: Pixels = px(1000.);

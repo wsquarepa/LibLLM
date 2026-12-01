@@ -91,6 +91,7 @@ use adamantine_gui::library::{
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
     EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR, EDITOR_RESET_SELECTOR, EDITOR_SAVE_SELECTOR,
     EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
+    FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR, IMPORT_BACK_SELECTOR,
     IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR, Library,
     NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR,
@@ -14587,20 +14588,27 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
     show_presets(&mut visual);
     click(&mut visual, PRESET_DUPLICATE_SELECTOR);
     assert_eq!(rail_labels(&view, &visual)[2], "Sampling presets, 2");
+
+    // The cursor is on the copy.
+    click(&mut visual, PRESET_DELETE_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    assert_eq!(rail_labels(&view, &visual)[2], "Sampling presets, 1");
 }
 
-/// The controls the Library leaves out because nothing is behind them: an empty kind offers no
-/// import of its own beside the toolbar's, and a card cannot be edited, duplicated or deleted.
-const ABSENT_IMPORTS: [&str; 1] = ["library-empty-import"];
-const ABSENT_CARD_ACTIONS: [&str; 3] = [
-    "library-card-edit",
-    "library-card-duplicate",
-    "library-card-delete",
-];
-
-fn assert_not_drawn(visual: &mut VisualTestContext, selectors: &[&'static str], kind: Kind) {
-    for selector in selectors {
-        assert_eq!(rendered(visual, selector), None, "{selector} for {kind:?}");
+/// How many different places Tab visits before it comes round again. A control that can be
+/// used, added anywhere, is one more of them; a switched-off one is not counted.
+fn tab_stop_count(visual: &mut VisualTestContext) -> usize {
+    let mut visited = Vec::new();
+    loop {
+        keys(visual, "tab");
+        let focused = visual
+            .update(|window, cx| window.focused(cx))
+            .expect("Tab focuses something");
+        if visited.contains(&focused) {
+            return visited.len();
+        }
+        visited.push(focused);
+        assert!(visited.len() < 40, "Tab never came round");
     }
 }
 
@@ -14632,7 +14640,6 @@ async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_
             !creates,
             "{kind:?}"
         );
-        assert_not_drawn(&mut visual, &ABSENT_IMPORTS, kind);
     }
 }
 
@@ -14644,13 +14651,13 @@ async fn an_empty_library_kind_without_new_shows_only_its_message(cx: &mut TestA
     click(&mut visual, leak(rail_selector(Kind::Persona)));
 
     assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_some());
-    assert_not_drawn(
-        &mut visual,
-        &[LIBRARY_NEW_SELECTOR, EMPTY_NEW_SELECTOR],
-        Kind::Persona,
-    );
-    assert_not_drawn(&mut visual, &ABSENT_IMPORTS, Kind::Persona);
+    for selector in [LIBRARY_NEW_SELECTOR, EMPTY_NEW_SELECTOR] {
+        assert_eq!(rendered(&mut visual, selector), None, "{selector}");
+    }
     assert_eq!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR), None);
+    // The filter, the toolbar's Import, the rail and Close: the empty space offers no import of
+    // its own.
+    assert_eq!(tab_stop_count(&mut visual), 4);
 }
 
 #[gpui::test]
@@ -14674,7 +14681,8 @@ async fn an_empty_library_kind_with_new_offers_it_in_place_of_the_list(cx: &mut 
     let empty = bounds_of(&mut visual, LIBRARY_EMPTY_SELECTOR);
     let create = bounds_of(&mut visual, EMPTY_NEW_SELECTOR);
     assert!(empty.contains(&create.center()));
-    assert_not_drawn(&mut visual, &ABSENT_IMPORTS, Kind::SamplingPreset);
+    // The filter, the toolbar's New, the empty space's New, the rail and Close.
+    assert_eq!(tab_stop_count(&mut visual), 5);
     click(&mut visual, EMPTY_NEW_SELECTOR);
     assert!(editor_breadcrumb(&view, &visual).is_some());
 }
@@ -14764,8 +14772,16 @@ async fn library_details_offer_actions_only_for_sampling_presets(cx: &mut TestAp
         let detail = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
         let change_picture = bounds_of(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
         assert!(detail.contains(&change_picture.center()), "{kind:?}");
-        assert_not_drawn(&mut visual, &ABSENT_CARD_ACTIONS, kind);
-        assert_not_drawn(&mut visual, &preset_actions, kind);
+        for selector in preset_actions {
+            assert_eq!(
+                rendered(&mut visual, selector),
+                None,
+                "{selector} for {kind:?}"
+            );
+        }
+        // The filter, Import, the rail, Close, the grid and Change picture: a card cannot be
+        // edited, duplicated or deleted from its details.
+        assert_eq!(tab_stop_count(&mut visual), 6, "{kind:?}");
     }
 
     show_presets(&mut visual);
@@ -15006,6 +15022,62 @@ async fn library_filter_shortcut_works_from_the_grid_and_a_widened_detail_view(
     keys(&mut visual, filter_shortcut());
     type_text(&mut visual, "x");
     assert!(card_labels(&view, &visual).is_empty());
+}
+
+#[gpui::test]
+async fn a_library_card_has_no_menu_and_ignores_the_keys_that_change_presets(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let cards = card_labels(&view, &visual);
+
+    right_click(&mut visual, character_card(ADA_SLUG));
+    assert_eq!(preset_menu(&view, &visual), None);
+    click(&mut visual, character_card(ADA_SLUG));
+    for key in ["shift-f10", "f2", "delete", DUPLICATE_ITEM_KEYS] {
+        press(&mut visual, key);
+        settle_stored_work(&mut visual);
+
+        assert_eq!(preset_menu(&view, &visual), None, "{key}");
+        assert_eq!(
+            rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR),
+            None,
+            "{key}"
+        );
+        assert_eq!(card_labels(&view, &visual), cards, "{key}");
+        assert_eq!(stored_preset_names(), ["Default"], "{key}");
+    }
+}
+
+#[gpui::test]
+async fn the_library_filter_keeps_its_room_in_the_smallest_window(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+
+    for (kind, beside) in [
+        (Kind::Character, LIBRARY_IMPORT_SELECTOR),
+        (Kind::Persona, LIBRARY_IMPORT_SELECTOR),
+        (Kind::SamplingPreset, LIBRARY_NEW_SELECTOR),
+    ] {
+        click(&mut visual, leak(rail_selector(kind)));
+        let modal = bounds_of(&mut visual, LIBRARY_SELECTOR);
+        let filter = bounds_of(&mut visual, LIBRARY_FILTER_SELECTOR);
+        let button = bounds_of(&mut visual, beside);
+        assert!(filter.size.width >= px(160.), "{kind:?}: {filter:?}");
+        assert_eq!(button.left() - filter.right(), px(8.), "{kind:?}");
+        assert!(modal.contains(&filter.origin), "{kind:?}");
+        assert!(modal.contains(&button.bottom_right()), "{kind:?}");
+    }
+
+    click(&mut visual, leak(rail_selector(Kind::Character)));
+    click(&mut visual, LIBRARY_FILTER_SELECTOR);
+    type_text(&mut visual, "bob");
+    assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 sessions"]);
 }
 
 /// Clicks Change picture and answers the native file dialog with `choice`.
@@ -16220,6 +16292,31 @@ async fn deleting_a_preset_in_use_names_the_sessions_that_move_to_default(cx: &m
     assert_eq!(preset_names(&view, &visual), ["Default"]);
     assert_eq!(chip_label(&view, &visual, ChipKind::Sampling), "Default");
     assert!(!library_closed(&view, &visual));
+}
+
+#[gpui::test]
+async fn the_preset_details_icon_buttons_have_tooltips(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+
+    for (preset, button, tooltip) in [
+        (creative, PRESET_DUPLICATE_SELECTOR, "Duplicate"),
+        (creative, PRESET_DELETE_SELECTOR, "Delete"),
+        (
+            DEFAULT_SAMPLING_PRESET_ID,
+            PRESET_DELETE_SELECTOR,
+            "The Default preset cannot be deleted",
+        ),
+    ] {
+        click(&mut visual, preset_row(preset));
+        assert_eq!(rendered(&mut visual, tooltip), None, "{tooltip}");
+
+        hover(&mut visual, button);
+        visual.executor().advance_clock(Duration::from_secs(1));
+        visual.run_until_parked();
+
+        assert!(rendered(&mut visual, tooltip).is_some(), "{tooltip}");
+    }
 }
 
 #[gpui::test]

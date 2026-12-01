@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use adamantine_app::import::{ImportError, ImportKind, ItemResult, import_without_overwrite};
+use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use anyhow::Result;
 
@@ -48,7 +49,7 @@ fn file_error_message(error: &ImportError) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        other => other.to_string(),
+        other => error_chain(other),
     }
 }
 
@@ -64,7 +65,7 @@ fn report_items(path: &Path, results: &[ItemResult]) -> usize {
                 stored.key()
             ),
             Err(error) => {
-                eprintln!("Error: {}: {error}", path.display());
+                eprintln!("Error: {}: {}", path.display(), error_chain(error));
                 failed += 1;
             }
         }

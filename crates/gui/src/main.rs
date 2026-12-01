@@ -1,7 +1,6 @@
 //! The `adamantine` desktop app.
 
 use std::cell::Cell;
-use std::error::Error;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -10,6 +9,7 @@ use adamantine_app::askpass;
 use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::settings::Environment;
 use adamantine_app::update_check::UpdateCheck;
+use adamantine_core::text::error_chain;
 use adamantine_gui::assets::AppAssets;
 use adamantine_gui::launch::{self, Args, Startup};
 use adamantine_gui::startup::{self, ProcessInputs};
@@ -18,17 +18,6 @@ use tracing_subscriber::EnvFilter;
 
 const LOG_FILTER_ENV: &str = "ADAMANTINE_LOG";
 const DEFAULT_LOG_FILTER: &str = "info";
-
-fn error_chain(error: &dyn Error) -> String {
-    let mut message = error.to_string();
-    let mut source = error.source();
-    while let Some(error) = source {
-        message.push_str(": ");
-        message.push_str(&error.to_string());
-        source = error.source();
-    }
-    message
-}
 
 fn init_tracing() -> Result<(), String> {
     let directive = std::env::var(LOG_FILTER_ENV).unwrap_or_else(|_| DEFAULT_LOG_FILTER.to_owned());

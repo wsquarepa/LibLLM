@@ -9,7 +9,7 @@ use adamantine_core::crypto::CryptoError;
 pub enum BackupError {
     // ---- index errors ----
     /// The index file could not be read from disk.
-    #[error("failed to read index file {path}: {source}")]
+    #[error("failed to read index file {path}")]
     IndexRead {
         path: PathBuf,
         #[source]
@@ -17,7 +17,7 @@ pub enum BackupError {
     },
 
     /// The index file could not be deserialized.
-    #[error("failed to parse index file {path}: {source}")]
+    #[error("failed to parse index file {path}")]
     IndexParse {
         path: PathBuf,
         #[source]
@@ -25,11 +25,11 @@ pub enum BackupError {
     },
 
     /// The index file could not be serialized.
-    #[error("failed to serialize index: {0}")]
+    #[error("failed to serialize index")]
     IndexSerialize(#[source] serde_json::Error),
 
     /// The index file could not be written to disk.
-    #[error("failed to write index file {path}: {source}")]
+    #[error("failed to write index file {path}")]
     IndexWrite {
         path: PathBuf,
         #[source]
@@ -81,11 +81,11 @@ pub enum BackupError {
 
     // ---- snapshot / file I/O errors ----
     /// The backups directory could not be created.
-    #[error("failed to create backups directory: {0}")]
+    #[error("failed to create backups directory")]
     CreateBackupsDir(#[source] std::io::Error),
 
     /// A backup file could not be written to disk.
-    #[error("failed to write backup file {path}: {source}")]
+    #[error("failed to write backup file {path}")]
     WriteBackupFile {
         path: PathBuf,
         #[source]
@@ -93,7 +93,7 @@ pub enum BackupError {
     },
 
     /// A backup file could not be read from disk.
-    #[error("failed to read backup file {filename}: {source}")]
+    #[error("failed to read backup file {filename}")]
     ReadBackupFile {
         filename: String,
         #[source]
@@ -101,7 +101,7 @@ pub enum BackupError {
     },
 
     /// The backups directory could not be enumerated.
-    #[error("failed to read backups directory {path}: {source}")]
+    #[error("failed to read backups directory {path}")]
     ReadBackupsDir {
         path: PathBuf,
         #[source]
@@ -109,7 +109,7 @@ pub enum BackupError {
     },
 
     /// A directory entry inside the backups directory could not be read.
-    #[error("failed to read directory entry in {path}: {source}")]
+    #[error("failed to read directory entry in {path}")]
     ReadDirEntry {
         path: PathBuf,
         #[source]
@@ -117,7 +117,7 @@ pub enum BackupError {
     },
 
     /// A pruned backup file could not be deleted.
-    #[error("delete pruned backup {path}: {source}")]
+    #[error("delete pruned backup {path}")]
     DeleteBackupFile {
         path: PathBuf,
         #[source]
@@ -139,19 +139,19 @@ pub enum BackupError {
     EncryptedWithoutPasskey { id: String },
 
     /// The pre-restore safety-backup directory could not be created.
-    #[error("failed to create pre_restore directory: {0}")]
+    #[error("failed to create pre_restore directory")]
     CreatePreRestoreDir(#[source] std::io::Error),
 
     /// The pre-restore safety copy (copy step) failed.
-    #[error("stage pre-restore safety backup: {0}")]
+    #[error("stage pre-restore safety backup")]
     StagePreRestoreBackup(#[source] std::io::Error),
 
     /// The pre-restore safety copy (rename step) failed.
-    #[error("commit pre-restore safety backup: {0}")]
+    #[error("commit pre-restore safety backup")]
     CommitPreRestoreBackup(#[source] std::io::Error),
 
     /// The live WAL could not be staged beside the safety database.
-    #[error("stage pre-restore safety WAL from {path}: {source}")]
+    #[error("stage pre-restore safety WAL from {path}")]
     StagePreRestoreWal {
         path: PathBuf,
         #[source]
@@ -159,7 +159,7 @@ pub enum BackupError {
     },
 
     /// The staged safety WAL could not be renamed to its SQLite sidecar path.
-    #[error("commit pre-restore safety WAL to {path}: {source}")]
+    #[error("commit pre-restore safety WAL to {path}")]
     CommitPreRestoreWal {
         path: PathBuf,
         #[source]
@@ -167,7 +167,7 @@ pub enum BackupError {
     },
 
     /// The pre-restore directory could not be listed to find the earlier safety copy.
-    #[error("list the safety copies in {path}: {source}")]
+    #[error("list the safety copies in {path}")]
     ListPreRestoreDir {
         path: PathBuf,
         #[source]
@@ -175,7 +175,7 @@ pub enum BackupError {
     },
 
     /// A file of the earlier safety copy could not be removed after the new copy was written.
-    #[error("remove the earlier safety copy file {path}: {source}")]
+    #[error("remove the earlier safety copy file {path}")]
     RemoveEarlierSafetyCopy {
         path: PathBuf,
         #[source]
@@ -217,19 +217,19 @@ pub enum BackupError {
     RestoreHashMismatch { expected: String, actual: String },
 
     /// Restoring without passkey: the plaintext db write failed.
-    #[error("failed to write restored database: {0}")]
+    #[error("failed to write restored database")]
     WriteRestoredDatabase(#[source] CryptoError),
 
     /// A temp file could not be created during encrypted restore.
-    #[error("failed to create temp file for restore: {0}")]
+    #[error("failed to create temp file for restore")]
     RestoreTempFile(#[source] std::io::Error),
 
     /// Writing plaintext to the temp file during encrypted restore failed.
-    #[error("failed to write plaintext to temp file: {0}")]
+    #[error("failed to write plaintext to temp file")]
     RestoreTempFileWrite(#[source] std::io::Error),
 
     /// Removing a WAL or shared-memory file before replacing the database failed.
-    #[error("failed to remove database sidecar {path} before restore: {source}")]
+    #[error("failed to remove database sidecar {path} before restore")]
     RemoveDatabaseSidecar {
         path: PathBuf,
         #[source]
@@ -237,28 +237,28 @@ pub enum BackupError {
     },
 
     /// Removing the existing database before encrypted restore failed.
-    #[error("failed to remove existing database before encrypted restore: {0}")]
+    #[error("failed to remove existing database before encrypted restore")]
     RemoveExistingDatabase(#[source] std::io::Error),
 
     /// Opening the plaintext temp db for encrypted restore failed.
-    #[error("failed to open plaintext temp db: {0}")]
+    #[error("failed to open plaintext temp db")]
     OpenPlaintextTempDb(#[source] rusqlite::Error),
 
     /// Exporting the plaintext database as encrypted failed.
-    #[error("failed to export plaintext database as encrypted: {0}")]
+    #[error("failed to export plaintext database as encrypted")]
     ExportAsEncrypted(#[source] rusqlite::Error),
 
     // ---- export errors ----
     /// The database could not be opened for export.
-    #[error("failed to open database for export: {0}")]
+    #[error("failed to open database for export")]
     ExportOpenDatabase(#[source] rusqlite::Error),
 
     /// A statement on the database during export failed.
-    #[error("failed to execute database statement during export: {0}")]
+    #[error("failed to execute database statement during export")]
     ExportDatabaseStatement(#[source] rusqlite::Error),
 
     /// The backup API operation during export failed.
-    #[error("failed to run backup API during export: {0}")]
+    #[error("failed to run backup API during export")]
     ExportBackupApi(#[source] rusqlite::Error),
 
     /// The temp file path is not valid UTF-8 (required for SQLCipher ATTACH).
@@ -266,20 +266,20 @@ pub enum BackupError {
     ExportTempPathNotUtf8,
 
     /// Reading the exported database bytes failed.
-    #[error("failed to read exported database bytes: {0}")]
+    #[error("failed to read exported database bytes")]
     ExportReadBytes(#[source] std::io::Error),
 
     /// Creating the temp file for export failed.
-    #[error("failed to create temp file for export: {0}")]
+    #[error("failed to create temp file for export")]
     ExportCreateTempFile(#[source] std::io::Error),
 
     // ---- compression / diff errors ----
     /// zstd decompressor initialization failed.
-    #[error("failed to initialize zstd decoder: {0}")]
+    #[error("failed to initialize zstd decoder")]
     DecompressInit(#[source] std::io::Error),
 
     /// Reading decompressed bytes failed.
-    #[error("failed to decompress backup payload: {0}")]
+    #[error("failed to decompress backup payload")]
     DecompressRead(#[source] std::io::Error),
 
     /// The decompressed payload exceeded the size cap.
@@ -287,20 +287,20 @@ pub enum BackupError {
     DecompressTooLarge { cap: u64 },
 
     /// bsdiff diff computation returned an I/O error.
-    #[error("failed to compute binary diff: {0}")]
+    #[error("failed to compute binary diff")]
     DiffCompute(#[source] std::io::Error),
 
     /// bsdiff patch application returned an I/O error.
-    #[error("failed to apply binary patch: {0}")]
+    #[error("failed to apply binary patch")]
     PatchApply(#[source] std::io::Error),
 
     /// zstd compression failed.
-    #[error("failed to compress backup payload: {0}")]
+    #[error("failed to compress backup payload")]
     Compress(#[source] std::io::Error),
 
     // ---- hash errors ----
     /// A file could not be opened for hashing.
-    #[error("failed to open file for hashing: {path}: {source}")]
+    #[error("failed to open file for hashing: {path}")]
     HashOpenFile {
         path: PathBuf,
         #[source]
@@ -308,7 +308,7 @@ pub enum BackupError {
     },
 
     /// Reading a file during hashing failed.
-    #[error("failed to read file for hashing: {path}: {source}")]
+    #[error("failed to read file for hashing: {path}")]
     HashReadFile {
         path: PathBuf,
         #[source]
@@ -338,7 +338,7 @@ pub enum BackupError {
 
     // ---- adamantine_core::crypto forwarded errors ----
     /// A call into `adamantine_core::crypto` (salt, key derivation, atomic write) failed.
-    #[error("{0}")]
+    #[error("backup cryptographic operation failed")]
     AdamantineCrypto(#[source] CryptoError),
 
     // ---- rekey errors ----
@@ -347,15 +347,15 @@ pub enum BackupError {
     RekeyJournalPending { path: PathBuf },
 
     /// The rekey journal could not be serialized.
-    #[error("serialize rekey journal: {0}")]
+    #[error("serialize rekey journal")]
     RekeyJournalSerialize(#[source] serde_json::Error),
 
     /// Atomic write of the rekey journal failed.
-    #[error("atomic write of rekey journal: {0}")]
+    #[error("atomic write of rekey journal")]
     RekeyJournalWrite(#[source] CryptoError),
 
     /// Reading the rekey journal file failed.
-    #[error("read {path}: {source}")]
+    #[error("read {path}")]
     RekeyJournalRead {
         path: PathBuf,
         #[source]
@@ -363,11 +363,11 @@ pub enum BackupError {
     },
 
     /// Parsing the rekey journal failed.
-    #[error("parse rekey journal: {0}")]
+    #[error("parse rekey journal")]
     RekeyJournalParse(#[source] serde_json::Error),
 
     /// Removing a file during rekey cleanup/rollback failed.
-    #[error("remove {path}: {source}")]
+    #[error("remove {path}")]
     RekeyRemoveFile {
         path: PathBuf,
         #[source]
@@ -375,11 +375,11 @@ pub enum BackupError {
     },
 
     /// Copying the index sidecar during rekey preparation failed.
-    #[error("stage index.json.pre-rekey: {0}")]
+    #[error("stage index.json.pre-rekey")]
     RekeyStageIndexSidecar(#[source] std::io::Error),
 
     /// Restoring the index from the sidecar during rollback failed.
-    #[error("restore index.json from sidecar: {0}")]
+    #[error("restore index.json from sidecar")]
     RekeyRestoreIndexSidecar(#[source] std::io::Error),
 
     /// An active base chain is missing its wrapped DEK during rekey.
@@ -387,7 +387,7 @@ pub enum BackupError {
     RekeyMissingWrappedDek { id: String },
 
     /// Unwrapping a DEK during rekey failed.
-    #[error("unwrap DEK of active chain {id}: {source}")]
+    #[error("unwrap DEK of active chain {id}")]
     RekeyUnwrapDek {
         id: String,
         #[source]
@@ -395,7 +395,7 @@ pub enum BackupError {
     },
 
     /// Reading a base backup file during rekey failed.
-    #[error("read base backup {id} at {path}: {source}")]
+    #[error("read base backup {id} at {path}")]
     RekeyReadBase {
         id: String,
         path: PathBuf,
@@ -404,7 +404,7 @@ pub enum BackupError {
     },
 
     /// Rewriting a base backup header during rekey failed.
-    #[error("rewrite base backup {id} at {path}: {source}")]
+    #[error("rewrite base backup {id} at {path}")]
     RekeyRewriteBase {
         id: String,
         path: PathBuf,
@@ -425,7 +425,7 @@ pub enum BackupError {
 
     // ---- orphan sidecar removal ----
     /// Removing an orphaned rekey sidecar failed.
-    #[error("remove orphan sidecar {path}: {source}")]
+    #[error("remove orphan sidecar {path}")]
     RemoveOrphanSidecar {
         path: PathBuf,
         #[source]
@@ -434,7 +434,7 @@ pub enum BackupError {
 
     // ---- migration errors ----
     /// Reading a backup file during migration failed.
-    #[error("read {path}: {source}")]
+    #[error("read {path}")]
     MigrationReadFile {
         path: PathBuf,
         #[source]
@@ -442,7 +442,7 @@ pub enum BackupError {
     },
 
     /// Decrypting a backup file during migration failed.
-    #[error("decrypt {id} with current KEK: {source}")]
+    #[error("decrypt {id} with current KEK")]
     MigrationDecrypt {
         id: String,
         #[source]
@@ -450,7 +450,7 @@ pub enum BackupError {
     },
 
     /// Re-encrypting a backup file during migration failed.
-    #[error("re-encrypt {id} under DEK: {source}")]
+    #[error("re-encrypt {id} under DEK")]
     MigrationReEncrypt {
         id: String,
         #[source]
@@ -458,7 +458,7 @@ pub enum BackupError {
     },
 
     /// Staging (atomic write) a migrated file failed.
-    #[error("stage {path}: {source}")]
+    #[error("stage {path}")]
     MigrationStageFile {
         path: PathBuf,
         #[source]
@@ -466,7 +466,7 @@ pub enum BackupError {
     },
 
     /// Renaming a staged migrated file to its final location failed.
-    #[error("rename {src} -> {dst}: {source}")]
+    #[error("rename {src} -> {dst}")]
     MigrationRenameFile {
         src: PathBuf,
         dst: PathBuf,
@@ -475,7 +475,7 @@ pub enum BackupError {
     },
 
     /// The index could not be persisted during or after migration.
-    #[error("persist index after chain {chain_id}: {source}")]
+    #[error("persist index after chain {chain_id}")]
     MigrationPersistIndex {
         chain_id: String,
         #[source]
@@ -508,7 +508,7 @@ pub enum BackupError {
     MigrationV3HeaderMismatch { id: String },
 
     /// A v3 migration file rewrite failed.
-    #[error("rewrite {path} with header: {source}")]
+    #[error("rewrite {path} with header")]
     MigrationV3RewriteFile {
         path: PathBuf,
         #[source]
@@ -516,7 +516,7 @@ pub enum BackupError {
     },
 
     /// Persisting the index after v3 migration reconciliation failed.
-    #[error("persist index after reconciling metadata for {id}: {source}")]
+    #[error("persist index after reconciling metadata for {id}")]
     MigrationV3PersistReconciled {
         id: String,
         #[source]
@@ -524,7 +524,7 @@ pub enum BackupError {
     },
 
     /// Persisting the index after embedding a v3 header failed.
-    #[error("persist index after embedding header for {id}: {source}")]
+    #[error("persist index after embedding header for {id}")]
     MigrationV3PersistEmbedded {
         id: String,
         #[source]
@@ -536,16 +536,16 @@ pub enum BackupError {
     MigrationUnknownVersion { version: u32 },
 
     /// A v1->v2 migration step failed.
-    #[error("v1 -> v2 migration failed: {0}")]
+    #[error("v1 -> v2 migration failed")]
     MigrationV1ToV2(#[source] Box<BackupError>),
 
     /// A v2->v3 migration step failed.
-    #[error("v2 -> v3 migration failed: {0}")]
+    #[error("v2 -> v3 migration failed")]
     MigrationV2ToV3(#[source] Box<BackupError>),
 
     // ---- chain replay ----
     /// Reading the base backup file during chain replay failed.
-    #[error("failed to read base backup: {filename}: {source}")]
+    #[error("failed to read base backup: {filename}")]
     ReplayReadBase {
         filename: String,
         #[source]
@@ -553,7 +553,7 @@ pub enum BackupError {
     },
 
     /// Reading a diff backup file during chain replay failed.
-    #[error("failed to read diff backup: {filename}: {source}")]
+    #[error("failed to read diff backup: {filename}")]
     ReplayReadDiff {
         filename: String,
         #[source]

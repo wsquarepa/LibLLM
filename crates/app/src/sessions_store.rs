@@ -37,7 +37,7 @@ pub enum SessionStoreError {
     PersonaNotFound { slug: String },
     #[error("session {id} is a group chat, which one character would replace")]
     GroupSession { id: String },
-    #[error("session storage failed: {0}")]
+    #[error("session storage failed")]
     Storage(#[source] DbError),
 }
 

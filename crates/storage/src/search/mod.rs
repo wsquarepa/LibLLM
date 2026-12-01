@@ -25,7 +25,7 @@ pub struct SearchHit {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SearchError {
-    #[error("database error: {0}")]
+    #[error("database error")]
     Db(#[from] rusqlite::Error),
     #[error("invalid match expression: {0}")]
     InvalidMatch(String),

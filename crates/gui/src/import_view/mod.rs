@@ -17,6 +17,7 @@ use adamantine_app::import::{
     self, BatchEntry, CollisionChoice, CommitRow, ImportError, ImportItem, ImportKind, ParsedFile,
     Resolution, StoredNames,
 };
+use adamantine_core::text::error_chain;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, SharedString, Subscription, Task, Window,
 };
@@ -843,6 +844,6 @@ fn row_state(resolution: Option<&Resolution>, outcome: Option<&Outcome>) -> RowS
 fn unreadable_reason(error: &ImportError) -> String {
     match error {
         ImportError::KindNotDetected { .. } => NOT_RECOGNISED.to_owned(),
-        error => error.to_string(),
+        error => error_chain(error),
     }
 }

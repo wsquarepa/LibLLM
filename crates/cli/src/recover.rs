@@ -18,6 +18,7 @@ use adamantine_backup::index::{
 };
 use adamantine_backup::snapshot::rebuild_index;
 use adamantine_backup::verify::verify_chain_with_index;
+use adamantine_core::text::error_chain;
 
 use crate::cli::RecoverCommand;
 use crate::time::format_relative;
@@ -101,17 +102,17 @@ fn run_interactive_menu(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
         match index {
             0 => {
                 if let Err(err) = interactive_restore(data_dir, keys) {
-                    eprintln!("error: {err}");
+                    eprintln!("error: {err:#}");
                 }
             }
             1 | 2 => {
                 if let Err(err) = interactive_verify(data_dir, keys, index == 2) {
-                    eprintln!("error: {err}");
+                    eprintln!("error: {err:#}");
                 }
             }
             3 => {
                 if let Err(err) = cmd_rebuild_index(data_dir, keys, true) {
-                    eprintln!("error: {err}");
+                    eprintln!("error: {err:#}");
                 }
             }
             4 => {
@@ -252,7 +253,8 @@ fn restore_failure(error: RestoreError, id: &str) -> anyhow::Error {
     match error {
         refused @ (RestoreError::WouldDiscardNewerData { .. }
         | RestoreError::LiveDataUnreadable { .. }) => anyhow::anyhow!(
-            "{refused}; to restore it anyway, run `admc recover restore {id} --discard-newer-data`"
+            "{}; to restore it anyway, run `admc recover restore {id} --discard-newer-data`",
+            error_chain(&refused)
         ),
         failure => failure.into(),
     }

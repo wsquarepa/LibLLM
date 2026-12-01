@@ -19,14 +19,14 @@ pub enum DataDirMigrationError {
     /// Both the legacy and the current directory exist; neither was touched.
     #[error("both {} and {} exist; move or remove one of them", .old.display(), .new.display())]
     BothExist { old: PathBuf, new: PathBuf },
-    #[error("failed to {action} {}: {source}", .path.display())]
+    #[error("failed to {action} {}", .path.display())]
     Io {
         action: &'static str,
         path: PathBuf,
         #[source]
         source: io::Error,
     },
-    #[error("failed to rename {} to {}: {source}", .from.display(), .to.display())]
+    #[error("failed to rename {} to {}", .from.display(), .to.display())]
     Rename {
         from: PathBuf,
         to: PathBuf,
@@ -45,7 +45,7 @@ pub enum DataDirMigrationError {
     },
     /// The data was copied to `new` successfully but the original could not be deleted.
     #[error(
-        "moved {} to {} but could not delete the original: {source}; remove {} manually",
+        "moved {} to {} but could not delete the original; remove {} manually",
         .old.display(), .new.display(), .old.display()
     )]
     RemoveOld {
@@ -372,7 +372,10 @@ mod tests {
             &error,
             DataDirMigrationError::Rename { from, to, .. } if from == &old && to == &new
         ));
-        assert!(error.to_string().contains("boom"));
+        assert_eq!(
+            std::error::Error::source(&error).unwrap().to_string(),
+            "boom"
+        );
         assert!(old.join("config.toml").is_file());
         assert!(!new.exists());
     }

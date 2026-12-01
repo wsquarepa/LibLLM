@@ -19,6 +19,7 @@ use adamantine_core::preset::{InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
 use adamantine_core::session::{Message, Node, NodeId, Role, Session};
+use adamantine_core::text::error_chain;
 use adamantine_core::thought::{
     measured_thought_seconds, normalize_assistant_content, split_first_think_block,
 };
@@ -180,7 +181,7 @@ pub enum ChatError {
         node_id: NodeId,
         direction: Direction,
     },
-    #[error("chat storage failed: {0}")]
+    #[error("chat storage failed")]
     Storage(#[source] DbError),
 }
 
@@ -653,7 +654,7 @@ impl GenerationTask {
 enum StoreError {
     #[error(transparent)]
     Database(#[from] DbError),
-    #[error("the task storing the reply did not finish: {0}")]
+    #[error("the task storing the reply did not finish")]
     Interrupted(#[source] tokio::task::JoinError),
 }
 
@@ -671,7 +672,7 @@ async fn store_reply(storage: ReplyStorage, reply: &ReplyStream) -> Result<NodeI
 fn storage_failed(error: &StoreError) -> ChatEvent {
     tracing::error!(error = %error, "chat.store_reply");
     ChatEvent::StorageFailed {
-        message: error.to_string(),
+        message: error_chain(error),
     }
 }
 

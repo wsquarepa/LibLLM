@@ -34,7 +34,7 @@ const TEMP_LOG_PREFIX: &str = "adamantine-debug-";
 /// Errors from diagnostics initialization, log cleanup, log copying, and report writing.
 #[derive(Debug, thiserror::Error)]
 pub enum DiagnosticsError {
-    #[error("{context}: {source}")]
+    #[error("{context}")]
     Io {
         context: String,
         #[source]
@@ -50,7 +50,7 @@ pub enum DiagnosticsError {
     #[error("no debug log file is active (run with --debug or --timings to enable)")]
     NoDebugLog,
 
-    #[error("invalid filter directive: {directive}: {source}")]
+    #[error("invalid filter directive: {directive}")]
     InvalidFilter {
         directive: String,
         #[source]
@@ -58,7 +58,7 @@ pub enum DiagnosticsError {
     },
 
     /// Wraps an I/O error from writing a timings report or log file.
-    #[error("write failed: {0}")]
+    #[error("write failed")]
     Write(#[from] std::io::Error),
 }
 

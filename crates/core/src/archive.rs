@@ -12,7 +12,7 @@ const ZSTD_LEVEL: i32 = 3;
 /// Errors from creating a tar+zstd snapshot of a directory.
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveError {
-    #[error("failed to create snapshot file: {path}: {source}")]
+    #[error("failed to create snapshot file: {path}")]
     CreateFile {
         path: std::path::PathBuf,
         #[source]
@@ -25,21 +25,21 @@ pub enum ArchiveError {
     #[error("walkdir failed: {0}")]
     WalkDir(walkdir::Error),
 
-    #[error("failed to append dir to tar: {path}: {source}")]
+    #[error("failed to append dir to tar: {path}")]
     AppendDir {
         path: std::path::PathBuf,
         #[source]
         source: std::io::Error,
     },
 
-    #[error("failed to open file for snapshot: {path}: {source}")]
+    #[error("failed to open file for snapshot: {path}")]
     OpenFile {
         path: std::path::PathBuf,
         #[source]
         source: std::io::Error,
     },
 
-    #[error("failed to append file to tar: {path}: {source}")]
+    #[error("failed to append file to tar: {path}")]
     AppendFile {
         path: std::path::PathBuf,
         #[source]
@@ -55,7 +55,7 @@ pub enum ArchiveError {
     #[error("failed to flush snapshot file: {0}")]
     Flush(std::io::Error),
 
-    #[error("failed to stat snapshot file: {path}: {source}")]
+    #[error("failed to stat snapshot file: {path}")]
     StatFile {
         path: std::path::PathBuf,
         #[source]

@@ -17,7 +17,7 @@ pub enum CryptoError {
         actual: usize,
     },
     /// The salt file could not be read.
-    #[error("failed to read salt file {path}: {source}")]
+    #[error("failed to read salt file {path}")]
     ReadSaltFile {
         path: PathBuf,
         #[source]
@@ -33,14 +33,14 @@ pub enum CryptoError {
         salt_path: PathBuf,
     },
     /// The directory for the salt file could not be created.
-    #[error("failed to create directory for salt file {path}: {source}")]
+    #[error("failed to create directory for salt file {path}")]
     CreateSaltDir {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
     /// The salt file could not be written.
-    #[error("failed to write salt file {path}: {source}")]
+    #[error("failed to write salt file {path}")]
     WriteSaltFile {
         path: PathBuf,
         #[source]
@@ -59,14 +59,14 @@ pub enum CryptoError {
     #[error("path has no file name: {path}")]
     NoFileName { path: PathBuf },
     /// The temporary file for an atomic write could not be written.
-    #[error("failed to write temp file {path}: {source}")]
+    #[error("failed to write temp file {path}")]
     WriteTempFile {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
     /// The atomic rename of the temporary file over the target failed.
-    #[error("failed to replace file atomically {path}: {source}")]
+    #[error("failed to replace file atomically {path}")]
     AtomicRename {
         path: PathBuf,
         #[source]

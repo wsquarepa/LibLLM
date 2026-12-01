@@ -53,7 +53,7 @@ pub enum DataDirState {
 pub enum DataDirError {
     #[error(transparent)]
     Lock(#[from] WriterLockError),
-    #[error("failed to create data directory {}: {source}", .path.display())]
+    #[error("failed to create data directory {}", .path.display())]
     CreateDir {
         path: PathBuf,
         #[source]
@@ -64,7 +64,7 @@ pub enum DataDirError {
         .path.display()
     )]
     LegacyData { path: PathBuf, command: String },
-    #[error("failed to inspect {}: {source}", .path.display())]
+    #[error("failed to inspect {}", .path.display())]
     Inspect {
         path: PathBuf,
         #[source]
@@ -88,7 +88,7 @@ pub enum DataDirError {
     #[error(transparent)]
     PresetFiles(#[from] PresetScanError),
     #[error(
-        "the database in {} cannot be read as plaintext; if it is encrypted, its .salt file is missing: {source}",
+        "the database in {} cannot be read as plaintext; if it is encrypted, its .salt file is missing",
         .path.display()
     )]
     PlaintextUnreadable {
@@ -96,7 +96,7 @@ pub enum DataDirError {
         #[source]
         source: DbError,
     },
-    #[error("failed to open the database in {}: {source}", .path.display())]
+    #[error("failed to open the database in {}", .path.display())]
     Storage {
         path: PathBuf,
         #[source]
@@ -111,9 +111,9 @@ pub enum UnlockError {
     WrongPasskey,
     #[error(transparent)]
     Directory(#[from] DataDirError),
-    #[error("failed to derive the encryption keys: {0}")]
+    #[error("failed to derive the encryption keys")]
     KeyDerivation(#[source] CryptoError),
-    #[error("failed to open the database in {}: {source}", .path.display())]
+    #[error("failed to open the database in {}", .path.display())]
     Storage {
         path: PathBuf,
         #[source]

@@ -15,6 +15,7 @@ use adamantine_backup::verify::{
     VerifyError, check_point_file, check_point_replay, key_opens_chain,
 };
 use adamantine_core::crypto::CryptoError;
+use adamantine_core::text::error_chain;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -97,7 +98,7 @@ impl VerifyReport {
                     root.key_status_label()
                 )
             }))
-            .chain(self.errors.iter().map(ToString::to_string))
+            .chain(self.errors.iter().map(|error| error_chain(error)))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -114,9 +115,9 @@ pub enum ChainPasskeyError {
     WrongPasskey,
     #[error("The backup point {id} is no longer in the backup index.")]
     UnknownPoint { id: String },
-    #[error("The data directory's salt could not be read: {0}")]
+    #[error("The data directory's salt could not be read")]
     Salt(#[from] DataDirError),
-    #[error("The key could not be derived from the passkey: {0}")]
+    #[error("The key could not be derived from the passkey")]
     KeyDerivation(#[from] CryptoError),
     #[error(transparent)]
     Index(#[from] BackupError),

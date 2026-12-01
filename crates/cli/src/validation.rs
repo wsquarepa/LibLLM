@@ -12,6 +12,7 @@ use adamantine_app::passkey_sources::{key_sources, obtain_passkey};
 use adamantine_app::remembered_device::{self, CredentialStore};
 use adamantine_app::unlock::{KeySet, derive_key_set};
 use adamantine_core::crypto;
+use adamantine_core::text::error_chain;
 use anyhow::{Context, Result};
 use zeroize::Zeroizing;
 
@@ -97,7 +98,10 @@ fn remembered_keys(store: &dyn CredentialStore, data_dir: &Path) -> Option<KeySe
         Ok(config) if !config.unlock.remember_device => return None,
         Ok(_) => {}
         Err(error) => {
-            eprintln!("Warning: {error}; the remembered device was not consulted");
+            eprintln!(
+                "Warning: {}; the remembered device was not consulted",
+                error_chain(&error)
+            );
             return None;
         }
     }
@@ -107,7 +111,7 @@ fn remembered_keys(store: &dyn CredentialStore, data_dir: &Path) -> Option<KeySe
             Some(keys)
         }
         Err(error) => {
-            eprintln!("Warning: {error}");
+            eprintln!("Warning: {}", error_chain(&error));
             None
         }
     }

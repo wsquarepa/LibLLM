@@ -16,7 +16,7 @@ pub enum PictureError {
         #[source]
         source: ImageError,
     },
-    #[error("failed to encode PNG picture: {0}")]
+    #[error("failed to encode PNG picture")]
     Encode(#[source] ImageError),
     #[error(transparent)]
     Storage(#[from] SessionStoreError),

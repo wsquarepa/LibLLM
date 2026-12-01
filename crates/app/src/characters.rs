@@ -24,19 +24,19 @@ use crate::sessions_store::{SessionStoreError, open_session};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CharacterImportError {
-    #[error("failed to import character card {path}: {source}")]
+    #[error("failed to import character card {path}")]
     Card {
         path: PathBuf,
         #[source]
         source: CharacterError,
     },
-    #[error("failed to decode picture in character card {path}: {source}")]
+    #[error("failed to decode picture in character card {path}")]
     Picture {
         path: PathBuf,
         #[source]
         source: image::ImageError,
     },
-    #[error("failed to store character card {path}: {source}")]
+    #[error("failed to store character card {path}")]
     Storage {
         path: PathBuf,
         #[source]

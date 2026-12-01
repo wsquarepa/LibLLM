@@ -21,7 +21,7 @@ pub struct CommitRow {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CommitError {
-    #[error("The backup taken before replacing failed, so nothing was imported: {0}")]
+    #[error("The backup taken before replacing failed, so nothing was imported")]
     Backup(#[source] BackupError),
 }
 

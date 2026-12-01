@@ -1282,6 +1282,19 @@ async fn importing_preset_files_rewrites_the_config_and_names_the_unreadable_one
         stderr.contains(&broken.display().to_string()),
         "stderr: {stderr}"
     );
+    let warning = stderr
+        .lines()
+        .find(|line| line.contains("was not imported and stays on disk"))
+        .unwrap();
+    assert!(
+        warning.contains("the file is not a valid preset"),
+        "{warning}"
+    );
+    assert_eq!(
+        warning.matches("key must be a string").count(),
+        1,
+        "{warning}"
+    );
     assert!(broken.exists());
     assert!(
         !data

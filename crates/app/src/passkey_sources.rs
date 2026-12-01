@@ -8,6 +8,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use adamantine_core::text::error_chain;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -33,12 +34,12 @@ pub enum KeySource {
 pub enum AutomaticUnlockError {
     #[error(transparent)]
     Remembered(#[from] RememberedDeviceError),
-    #[error("Askpass program failed: {0}")]
+    #[error("Askpass program failed")]
     Askpass(#[from] AskpassError),
     #[error("Askpass passkey was wrong")]
     WrongPasskey,
-    #[error("Askpass passkey could not be used: {0}")]
-    Unlock(UnlockError),
+    #[error("Askpass passkey could not be used")]
+    Unlock(#[source] UnlockError),
 }
 
 /// Every source that was tried and failed, in the order tried, none having unlocked the
@@ -58,7 +59,7 @@ impl fmt::Display for AutomaticUnlockFailure {
             if index > 0 {
                 writeln!(f)?;
             }
-            write!(f, "{error}")?;
+            f.write_str(&error_chain(error))?;
         }
         Ok(())
     }

@@ -26,9 +26,9 @@ pub const PRE_REBUILD_COPY: &str = "index.json.pre-rebuild.bak";
 /// Why a rebuild could not run.
 #[derive(Debug, Error)]
 pub enum RebuildError {
-    #[error("The backup index {path} could not be read to copy it aside: {source}")]
+    #[error("The backup index {path} could not be read to copy it aside")]
     ReadOldIndex { path: PathBuf, source: io::Error },
-    #[error("The backup index could not be copied aside to {path}: {source}")]
+    #[error("The backup index could not be copied aside to {path}")]
     CopyAside { path: PathBuf, source: CryptoError },
     #[error(transparent)]
     Backup(#[from] BackupError),

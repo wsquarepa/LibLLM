@@ -167,43 +167,6 @@ pub fn config_path() -> PathBuf {
     data_dir().join("config.toml")
 }
 
-fn old_config_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("libllm").join("config.toml"))
-}
-
-pub fn migrate_config() {
-    let new_path = config_path();
-    if new_path.exists() {
-        tracing::info!(result = "skipped", reason = "already_exists", path = %new_path.display(), "config.migrate");
-        return;
-    }
-
-    let old_path = match old_config_path() {
-        Some(p) if p.exists() => p,
-        _ => {
-            tracing::info!(
-                result = "skipped",
-                reason = "no_legacy_config",
-                "config.migrate"
-            );
-            return;
-        }
-    };
-
-    if let Some(parent) = new_path.parent()
-        && let Err(e) = std::fs::create_dir_all(parent)
-    {
-        eprintln!("Warning: failed to create config directory: {e}");
-    }
-
-    if std::fs::rename(&old_path, &new_path).is_ok() {
-        tracing::info!(result = "ok", from = %old_path.display(), to = %new_path.display(), "config.migrate");
-        eprintln!("Config migrated to {}", new_path.display());
-    } else {
-        tracing::error!(result = "error", from = %old_path.display(), to = %new_path.display(), "config.migrate");
-    }
-}
-
 /// Reads and parses `config.toml` from the data directory.
 ///
 /// Returns defaults only when the file is missing. Returns a `ConfigError` for
@@ -214,23 +177,6 @@ pub fn load() -> Result<Config, ConfigError> {
 
 /// Loads the config at an explicit path with the same defaults and errors as [`load`].
 pub fn load_at(path: &Path) -> Result<Config, ConfigError> {
-    load_from_paths(path, None)
-}
-
-/// Reads config.toml from the data directory, or the legacy config location when
-/// the data-directory file is absent, without moving or creating files.
-///
-/// Errors exactly as [`load`] does, naming whichever file was read.
-pub fn load_read_only() -> Result<Config, ConfigError> {
-    load_from_paths(&config_path(), old_config_path().as_deref())
-}
-
-fn load_from_paths(path: &Path, legacy_path: Option<&Path>) -> Result<Config, ConfigError> {
-    let path = if path.exists() {
-        path
-    } else {
-        legacy_path.filter(|legacy| legacy.exists()).unwrap_or(path)
-    };
     let read_start = Instant::now();
     match std::fs::read_to_string(path) {
         Ok(contents) => {
@@ -518,7 +464,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
 
-        let config = load_from_paths(&path, None).unwrap();
+        let config = load_at(&path).unwrap();
 
         assert_eq!(
             toml::to_string(&config).unwrap(),
@@ -544,7 +490,7 @@ mod tests {
         ] {
             std::fs::write(&path, contents).unwrap();
 
-            let error = load_from_paths(&path, None).unwrap_err();
+            let error = load_at(&path).unwrap_err();
             let ConfigError::Parse {
                 path: error_path,
                 line,
@@ -597,7 +543,7 @@ mod tests {
         ] {
             std::fs::write(&path, contents).unwrap();
 
-            let error = load_from_paths(&path, None).unwrap_err();
+            let error = load_at(&path).unwrap_err();
             let ConfigError::RemovedKeys {
                 path: error_path,
                 keys: found,
@@ -621,7 +567,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "theme = \"dark\"\ntls_skip_verify = nope\n").unwrap();
 
-        let error = load_from_paths(&path, None).unwrap_err();
+        let error = load_at(&path).unwrap_err();
 
         assert!(
             matches!(error, ConfigError::Parse { line: 2, .. }),
@@ -639,7 +585,7 @@ mod tests {
         )
         .unwrap();
 
-        let config = load_from_paths(&path, None).unwrap();
+        let config = load_at(&path).unwrap();
 
         assert_eq!(
             config.appearance.theme_mode,
@@ -656,7 +602,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(&path, [0xff]).unwrap();
 
-        let error = load_from_paths(&path, None).unwrap_err();
+        let error = load_at(&path).unwrap_err();
         let ConfigError::Read {
             path: error_path,
             source,
@@ -672,58 +618,6 @@ mod tests {
                 .starts_with(&format!("failed to read config {}: ", path.display()))
         );
         assert_eq!(std::fs::read(&path).unwrap(), [0xff]);
-    }
-
-    #[test]
-    fn read_only_load_uses_legacy_without_moving_it() {
-        let root = tempfile::tempdir().unwrap();
-        let data_config = root.path().join("data/config.toml");
-        let legacy_config = root.path().join("legacy.toml");
-        let contents = r#"api_url = "http://legacy.test/v1""#;
-        std::fs::write(&legacy_config, contents).unwrap();
-
-        let config = load_from_paths(&data_config, Some(&legacy_config)).unwrap();
-
-        assert_eq!(config.api_url.as_deref(), Some("http://legacy.test/v1"));
-        assert_eq!(std::fs::read_to_string(&legacy_config).unwrap(), contents);
-        assert!(!data_config.parent().unwrap().exists());
-        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn read_only_load_prefers_data_directory_config() {
-        let root = tempfile::tempdir().unwrap();
-        let data_config = root.path().join("config.toml");
-        let legacy_config = root.path().join("legacy.toml");
-        std::fs::write(&data_config, r#"api_url = "http://current.test/v1""#).unwrap();
-        std::fs::write(&legacy_config, r#"api_url = "http://legacy.test/v1""#).unwrap();
-
-        let config = load_from_paths(&data_config, Some(&legacy_config)).unwrap();
-
-        assert_eq!(config.api_url.as_deref(), Some("http://current.test/v1"));
-        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
-    }
-
-    #[test]
-    fn read_only_load_rejects_malformed_legacy_config() {
-        let root = tempfile::tempdir().unwrap();
-        let data_config = root.path().join("data/config.toml");
-        let legacy_config = root.path().join("legacy.toml");
-        let contents = "tls_skip_verify = nope\n";
-        std::fs::write(&legacy_config, contents).unwrap();
-
-        let error = load_from_paths(&data_config, Some(&legacy_config)).unwrap_err();
-
-        let ConfigError::Parse {
-            path, line, column, ..
-        } = &error
-        else {
-            panic!("expected a parse error, got {error:?}");
-        };
-        assert_eq!(path, &legacy_config);
-        assert_eq!((*line, *column), (1, 19));
-        assert_eq!(std::fs::read_to_string(&legacy_config).unwrap(), contents);
-        assert!(!data_config.parent().unwrap().exists());
     }
 
     #[test]

@@ -176,7 +176,6 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     if writes_data {
-        adamantine_config::migrate_config();
         legacy_migration::check_and_run_migration(
             args.no_encrypt,
             passkey.as_deref().map(String::as_str),
@@ -197,11 +196,7 @@ pub async fn run() -> anyhow::Result<()> {
 
     let cfg = {
         let _span = tracing::info_span!("startup.phase", phase = "config_load").entered();
-        if writes_data {
-            adamantine_config::load()?
-        } else {
-            adamantine_config::load_read_only()?
-        }
+        adamantine_config::load()?
     };
 
     let Some(message) = args.message.as_ref() else {

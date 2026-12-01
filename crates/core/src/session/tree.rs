@@ -397,10 +397,11 @@ impl MessageTree {
     }
 
     /// Zero-based position of `id` among its siblings, and how many there are, itself included.
-    pub fn sibling_info(&self, id: NodeId) -> (usize, usize) {
+    /// Returns `None` if `id` does not belong to the tree.
+    pub fn sibling_info(&self, id: NodeId) -> Option<(usize, usize)> {
         let siblings = self.siblings_of(id);
-        let index = siblings.iter().position(|&c| c == id).unwrap_or(0);
-        (index, siblings.len())
+        let index = siblings.iter().position(|&sibling| sibling == id)?;
+        Some((index, siblings.len()))
     }
 
     pub fn switch_to(&mut self, id: NodeId) {
@@ -420,36 +421,19 @@ impl MessageTree {
     }
 
     pub fn switch_sibling(&mut self, offset: isize) {
-        if self.head.is_none() {
+        let branch = self.current_branch_ids().iter().rev().find_map(|&id| {
+            let siblings = self.siblings_of(id);
+            if siblings.len() <= 1 {
+                return None;
+            }
+            let index = siblings.iter().position(|&sibling| sibling == id)?;
+            Some((siblings, index))
+        });
+        let Some((siblings, index)) = branch else {
             return;
         };
-
-        let branch_node = self
-            .current_branch_ids()
-            .iter()
-            .rev()
-            .find(|&&id| {
-                let (_, total) = self.sibling_info(id);
-                total > 1
-            })
-            .copied();
-
-        let Some(node_id) = branch_node else { return };
-
-        let parent = self.nodes[node_id].parent;
-        let siblings = match parent {
-            Some(pid) => self.nodes[pid].children.clone(),
-            None => self
-                .nodes
-                .iter()
-                .filter(|n| n.parent.is_none())
-                .map(|n| n.id)
-                .collect(),
-        };
-
-        let current_idx = siblings.iter().position(|&c| c == node_id).unwrap_or(0);
-        let new_idx = (current_idx as isize + offset).rem_euclid(siblings.len() as isize) as usize;
-        let new_node = siblings[new_idx];
+        let step = offset.rem_euclid(siblings.len() as isize) as usize;
+        let new_node = siblings[(index + step) % siblings.len()];
 
         self.switch_to(new_node);
     }
@@ -479,7 +463,10 @@ impl MessageTree {
     /// Messages without a parent share the session's start, and every one of them counts, even
     /// one that was never answered and is not on the visible branch: no branch is ever dropped.
     pub fn siblings_of(&self, id: NodeId) -> Vec<NodeId> {
-        match self.nodes.get(id).and_then(|n| n.parent) {
+        let Some(node) = self.nodes.get(id) else {
+            return Vec::new();
+        };
+        match node.parent {
             Some(pid) => self.nodes[pid].children.clone(),
             None => self
                 .nodes
@@ -573,6 +560,15 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_node_does_not_have_root_siblings() {
+        let mut tree = MessageTree::default();
+        tree.push(None, Message::new(Role::User, "first root".into()));
+        tree.push(None, Message::new(Role::User, "second root".into()));
+
+        assert_eq!(tree.sibling_info(99), None);
+    }
+
+    #[test]
     fn a_first_message_nobody_answered_still_counts_as_a_sibling_after_switching_away() {
         let mut tree = MessageTree::new();
         let abandoned = tree.push(None, Message::new(Role::User, "abandoned".to_owned()));
@@ -582,8 +578,8 @@ mod tests {
             Message::new(Role::Assistant, "answer".to_owned()),
         );
 
-        assert_eq!(tree.sibling_info(abandoned), (0, 2));
-        assert_eq!(tree.sibling_info(kept), (1, 2));
+        assert_eq!(tree.sibling_info(abandoned), Some((0, 2)));
+        assert_eq!(tree.sibling_info(kept), Some((1, 2)));
         assert_eq!(tree.siblings_of(abandoned), vec![abandoned, kept]);
     }
 
@@ -634,7 +630,7 @@ mod tests {
         let summary_id =
             tree.splice_between(m1, Message::new(Role::Summary, "sole summary".to_owned()));
 
-        let (_, total) = tree.sibling_info(summary_id);
+        let (_, total) = tree.sibling_info(summary_id).expect("summary exists");
         assert_eq!(
             total, 1,
             "spliced summary must be the sole child of its parent"
@@ -865,9 +861,9 @@ mod tests {
         let assistant2 = tree.push(Some(user2), Message::new(Role::Assistant, "again".into()));
 
         assert_eq!(tree.current_branch_ids(), &[file, user2, assistant2]);
-        assert_eq!(tree.sibling_info(file), (0, 1));
-        assert_eq!(tree.sibling_info(user2), (1, 2));
-        assert_eq!(tree.sibling_info(assistant2), (0, 1));
+        assert_eq!(tree.sibling_info(file), Some((0, 1)));
+        assert_eq!(tree.sibling_info(user2), Some((1, 2)));
+        assert_eq!(tree.sibling_info(assistant2), Some((0, 1)));
     }
 
     #[test]

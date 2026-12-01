@@ -257,7 +257,10 @@ pub fn visible_messages(session: &Session, shown: Vec<ShownMessage>) -> Vec<Chat
                 .tree
                 .node(id)
                 .expect("the visible branch holds only messages of the tree");
-            let (sibling_index, sibling_count) = session.tree.sibling_info(id);
+            let (sibling_index, sibling_count) = session
+                .tree
+                .sibling_info(id)
+                .expect("the visible message belongs to its sibling list");
             ChatMessage {
                 node_id: Some(id),
                 role: node.message.role,

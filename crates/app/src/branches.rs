@@ -24,10 +24,10 @@ pub enum EditOutcome {
 /// Where `node_id` stands among its siblings as (zero-based index, how many there are, itself
 /// included). Errors with [`ChatError::NodeNotFound`] for an unknown message.
 pub fn siblings(session: &Session, node_id: NodeId) -> Result<(usize, usize), ChatError> {
-    if session.tree.node(node_id).is_none() {
-        return Err(ChatError::NodeNotFound { id: node_id });
-    }
-    Ok(session.tree.sibling_info(node_id))
+    session
+        .tree
+        .sibling_info(node_id)
+        .ok_or(ChatError::NodeNotFound { id: node_id })
 }
 
 /// Moves to the sibling of `node_id` in `direction` and makes the deepest descendant that

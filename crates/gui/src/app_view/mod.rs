@@ -196,6 +196,8 @@ pub struct AppView {
     remember_device: bool,
     /// Counts the unlock attempts started, so the result of one the user gave up on is ignored.
     unlock_attempt: u64,
+    /// How many results arrived for attempts the user had given up on, which nothing else shows.
+    dropped_unlock_results: u64,
     focus_handle: FocusHandle,
     /// The focus of the button that brings a collapsed sidebar back.
     expand_sidebar_focus: FocusHandle,
@@ -370,6 +372,7 @@ impl AppView {
             _new_chat_subscription: None,
             remember_device,
             unlock_attempt: 0,
+            dropped_unlock_results: 0,
             focus_handle,
             expand_sidebar_focus: cx.focus_handle().tab_stop(true),
             panes,

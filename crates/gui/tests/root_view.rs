@@ -6473,8 +6473,8 @@ fn hung_askpass(after: &str) -> (PathBuf, PathBuf, TempDir) {
 
 #[cfg(unix)]
 async fn type_instead_of_a_hung_askpass(late_result: &str, cx: &mut TestAppContext) {
-    // The askpass program finishes on the tokio runtime while the test sleeps, so the executor
-    // must expect a wake from another thread before it happens.
+    // The askpass program finishes on the tokio runtime, so the executor must expect a wake from
+    // another thread before it happens.
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (program, release, _tools) = hung_askpass(late_result);
@@ -6497,8 +6497,10 @@ async fn type_instead_of_a_hung_askpass(late_result: &str, cx: &mut TestAppConte
     assert!(visual.update(|window, _| focus.is_focused(window)));
 
     std::fs::write(&release, "").expect("the askpass program is released");
-    std::thread::sleep(Duration::from_millis(300));
-    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.dropped_unlock_results()) == 1
+    });
+    assert!(is_idle(&view, &mut visual));
     assert_eq!(
         unlock_error(&view, &visual),
         None,

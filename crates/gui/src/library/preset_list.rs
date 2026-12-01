@@ -199,18 +199,26 @@ impl Library {
             .filter(|_| self.presets.row_menu.read(cx).is_open())
     }
 
-    /// Shows the stored presets, or why they could not be read, and keeps the selection. Without
-    /// one that is still listed, the cursor goes to the first row.
+    /// Shows the stored presets, or why they could not be read, and keeps the selection. If the
+    /// selected preset was removed, the cursor stays at its former position, clamped to the list.
     pub(crate) fn show_presets(
         &mut self,
         listed: Result<Vec<SamplingPreset>, String>,
         cx: &mut Context<Self>,
     ) {
         let selected = self.selected_preset();
+        let previous_position = self.presets.cursor.unwrap_or(0);
         self.presets.listed = Some(listed);
         self.presets.refilter();
         let position = selected.and_then(|id| self.presets.position_of(id));
-        self.presets.cursor = position.or_else(|| self.presets.first());
+        self.presets.cursor = position.or_else(|| {
+            let last = self.presets.filtered.len().checked_sub(1)?;
+            if selected.is_some_and(|id| self.presets.get(id).is_none()) {
+                Some(previous_position.min(last))
+            } else {
+                Some(0)
+            }
+        });
         cx.notify();
     }
 

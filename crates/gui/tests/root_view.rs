@@ -15043,17 +15043,29 @@ async fn the_library_keeps_the_keyboard_after_the_detail_panel_deletes_a_preset(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    let (startup, _, creative) = startup_with_preset();
+    let db = stored_database();
+    let basic = sampling_presets::create(&db, "Basic", &SamplingParams::default())
+        .expect("the first preset is stored");
+    drop(db);
+    let (_, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_presets(&mut visual);
     click(&mut visual, preset_row(creative));
     click(&mut visual, PRESET_DELETE_SELECTOR);
 
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    press(&mut visual, "down");
 
+    assert_eq!(preset_names(&view, &visual), ["Basic", "Default"]);
     assert_eq!(
         selected_preset(&view, &visual),
         Some(DEFAULT_SAMPLING_PRESET_ID)
     );
+    press(&mut visual, "up");
+    assert_eq!(selected_preset(&view, &visual), Some(basic));
+    press(&mut visual, "down");
+    click(&mut visual, PRESET_EDIT_SELECTOR);
+    assert_eq!(editor_name(&view, &visual), "Default");
+    press(&mut visual, "escape");
     press(&mut visual, "escape");
     assert!(library_closed(&view, &visual));
 }

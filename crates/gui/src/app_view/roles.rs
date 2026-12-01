@@ -57,10 +57,10 @@ impl AppView {
         };
         match event {
             ChipEvent::Character(character) => {
-                self.set_session_role(&id, &RoleChange::Character(character), cx);
+                self.set_session_role(&id, RoleChange::Character(character), cx);
             }
             ChipEvent::Persona(persona) => {
-                self.set_session_role(&id, &RoleChange::Persona(persona), cx);
+                self.set_session_role(&id, RoleChange::Persona(persona), cx);
             }
             ChipEvent::SamplingPreset(preset) => self.set_session_sampling(&id, preset, cx),
             ChipEvent::EditSamplingPreset(preset) => {
@@ -76,35 +76,33 @@ impl AppView {
         }
     }
 
-    fn set_session_role(&mut self, id: &str, change: &RoleChange, cx: &mut Context<Self>) {
-        let saved = match adamantine_config::load() {
-            Ok(saved) => saved,
-            Err(error) => {
-                tracing::error!(error = %error_chain(&error), "app_view.roles_config");
-                return self.report_role_failure(error_chain(&error), cx);
-            }
-        };
-        let Some(db) = self.session.open.as_mut().map(|open| &mut open.database) else {
-            return;
-        };
-        let stored = match change {
-            RoleChange::Character(slug) => characters::context_preset(db, &saved)
-                .map_err(SessionStoreError::from)
-                .and_then(|template| {
-                    characters::set_session_character(db, id, slug.as_deref(), &template)
-                }),
-            RoleChange::Persona(slug) => characters::set_session_persona(db, id, slug.as_deref()),
-        };
-        match stored {
-            Ok(()) => self.refresh_open_session(cx),
-            Err(error) => {
-                tracing::error!(error = %error_chain(&error), "app_view.roles");
-                self.report_role_failure(error_chain(&error), cx);
-            }
-        }
+    /// Stores the open session's new character or persona off the foreground, with the context
+    /// preset of the saved config for a character's greeting, then shows the session again.
+    fn set_session_role(&mut self, id: &str, change: RoleChange, cx: &mut Context<Self>) {
+        let id = id.to_owned();
+        let config_path = adamantine_config::config_path();
+        self.write_sessions(
+            "set_role",
+            move |db| -> anyhow::Result<()> {
+                match change {
+                    RoleChange::Character(slug) => {
+                        let saved = adamantine_config::load_at(&config_path)?;
+                        let template = characters::context_preset(db, &saved)?;
+                        characters::set_session_character(db, &id, slug.as_deref(), &template)?;
+                    }
+                    RoleChange::Persona(slug) => {
+                        characters::set_session_persona(db, &id, slug.as_deref())?;
+                    }
+                }
+                Ok(())
+            },
+            |view, (), cx| view.refresh_open_session(cx),
+            Self::report_role_failure,
+            cx,
+        );
     }
 
-    fn report_role_failure(&mut self, message: String, cx: &mut Context<Self>) {
+    pub(super) fn report_role_failure(&mut self, message: String, cx: &mut Context<Self>) {
         self.composer_chips(cx)
             .update(cx, |chips, cx| chips.fail(message, cx));
     }

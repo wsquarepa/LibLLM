@@ -9,7 +9,7 @@ use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use chrono::{DateTime, Local, TimeZone};
 
-use crate::prompt::{character_display_name, persona_name};
+use crate::prompt::{RoleNames, character_display_name, persona_name};
 
 /// The name a message of `role` goes by when nobody is known to have written it: a message from
 /// a session's user who has no persona, a reply no character is known to have written, or a
@@ -87,6 +87,17 @@ impl MessageAuthors {
             character,
             speakers,
         })
+    }
+
+    /// The names that fill `{{char}}` and `{{user}}`, as [`RoleNames::of`] reads them, from the
+    /// names read here: `None` for a session with no character.
+    pub fn role_names(&self) -> Option<RoleNames> {
+        let character = self.character.as_ref()?;
+        let user = self
+            .persona
+            .as_ref()
+            .map_or(role_name(Role::User), |persona| persona.name.as_str());
+        Some(RoleNames::new(&character.name, user))
     }
 
     /// Who a message of `role` is from. `speaker` is the character a reply records as having

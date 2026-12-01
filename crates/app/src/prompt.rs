@@ -671,6 +671,48 @@ mod tests {
     }
 
     #[test]
+    fn the_message_authors_name_the_roles_as_role_names_does() {
+        let (_dir, db) = database();
+        db.insert_character(
+            "ada",
+            &CharacterCard {
+                name: "Ada Lovelace".to_owned(),
+                ..CharacterCard::default()
+            },
+        )
+        .expect("card is stored");
+        let named = adamantine_core::persona::PersonaFile {
+            name: "Charles".to_owned(),
+            persona: String::new(),
+        };
+        db.insert_persona("charles", &named)
+            .expect("persona is stored");
+        let unnamed = adamantine_core::persona::PersonaFile {
+            name: String::new(),
+            persona: String::new(),
+        };
+        db.insert_persona("blank", &unnamed)
+            .expect("persona is stored");
+
+        for session in [
+            Session::default(),
+            character_session("ada", None),
+            character_session("ada", Some("charles")),
+            character_session("ada", Some("blank")),
+            character_session("ghost", Some("nobody")),
+        ] {
+            let authors = crate::message_header::MessageAuthors::of(&session, Some(&db))
+                .expect("the authors are read");
+
+            assert_eq!(
+                authors.role_names(),
+                RoleNames::of(&session, Some(&db)).expect("the names are read"),
+                "{session:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_card_that_cannot_be_read_is_reported_instead_of_its_slug() {
         let (_dir, db) = database();
         db.insert_character(

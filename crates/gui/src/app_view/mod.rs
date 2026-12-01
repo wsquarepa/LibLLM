@@ -67,10 +67,10 @@ use self::presets::StoredLibrary;
 use self::rebuild_index::PendingRebuild;
 use self::restore::PendingDiscard;
 use self::row_operation::RunningRowOperation;
-use self::sessions::OpenSession;
+use self::sessions::{OpenSession, Opening, SessionsReading};
 use self::settings::ReturnFocus;
 use crate::chain_passkey_dialog::ChainPasskeyDialog;
-use crate::chat_view::{ChatView, ChatViewEvent};
+use crate::chat_view::{ChatView, ChatViewEvent, PendingWrite};
 use crate::composer_chips::{ChipEvent, ChipKind};
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
@@ -200,6 +200,15 @@ pub struct AppView {
     expand_sidebar_focus: FocusHandle,
     panes: Entity<ResizableState>,
     open: Option<OpenSession>,
+    /// The reading of the sessions whose result the panes will show, if one is under way.
+    sessions_reading: Option<SessionsReading>,
+    /// The session whose deletion was confirmed in the sidebar, until a listing without it is
+    /// shown.
+    deleted_row: Option<String>,
+    /// How many changes to the sessions are being stored.
+    session_writes: usize,
+    /// The latest change to the sessions, which the next one and every request wait for.
+    last_session_write: Option<PendingWrite>,
     /// Whether a fork is being stored.
     forking: bool,
     /// Whether the new-chat wizard's chat is being stored.
@@ -356,6 +365,10 @@ impl AppView {
             expand_sidebar_focus: cx.focus_handle().tab_stop(true),
             panes,
             open: None,
+            sessions_reading: None,
+            deleted_row: None,
+            session_writes: 0,
+            last_session_write: None,
             forking: false,
             creating_chat: false,
             preset_work_running: false,
@@ -523,11 +536,7 @@ impl AppView {
                 });
                 self.settings.flush();
             }
-            SidebarEvent::Open(id) => {
-                if let Some(sessions) = self.list_sessions(cx) {
-                    self.open_session(Some(id), sessions, cx);
-                }
-            }
+            SidebarEvent::Open(id) => self.show_sessions(Opening::Session(id), cx),
             SidebarEvent::Rename { id, name } => self.rename_session(&id, &name, cx),
             SidebarEvent::Delete(id) => self.delete_session(&id, cx),
         }

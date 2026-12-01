@@ -4,6 +4,7 @@
 )]
 
 use crate::common;
+use adamantine_app::data_dir_validation::DataDirContents;
 
 use std::process::Command;
 
@@ -223,16 +224,16 @@ fn validate_data_dir_creates_missing_dir() {
     let new_path = parent.path().join("brand_new");
     assert!(!new_path.exists());
 
-    let is_existing = validation::validate_data_dir(&new_path, false).unwrap();
-    assert!(!is_existing);
+    let contents = validation::validate_data_dir(&new_path, false).unwrap();
+    assert_eq!(contents, DataDirContents::Fresh);
     assert!(new_path.is_dir());
 }
 
 #[test]
 fn validate_data_dir_accepts_empty_dir() {
     let dir = common::temp_dir();
-    let is_existing = validation::validate_data_dir(dir.path(), false).unwrap();
-    assert!(!is_existing);
+    let contents = validation::validate_data_dir(dir.path(), false).unwrap();
+    assert_eq!(contents, DataDirContents::Fresh);
 }
 
 #[test]
@@ -253,8 +254,8 @@ fn validate_data_dir_accepts_encrypted_dir_with_salt_and_data_db() {
     std::fs::write(dir.path().join(".salt"), [0u8; 16]).unwrap();
     std::fs::write(dir.path().join("data.db"), "").unwrap();
 
-    let is_existing = validation::validate_data_dir(dir.path(), false).unwrap();
-    assert!(is_existing);
+    let contents = validation::validate_data_dir(dir.path(), false).unwrap();
+    assert_eq!(contents, DataDirContents::Existing);
 }
 
 #[test]
@@ -301,8 +302,8 @@ fn validate_data_dir_accepts_plaintext_dir_with_no_encrypt() {
     std::fs::write(dir.path().join("config.toml"), "").unwrap();
     std::fs::write(dir.path().join("data.db"), "").unwrap();
 
-    let is_existing = validation::validate_data_dir(dir.path(), true).unwrap();
-    assert!(is_existing);
+    let contents = validation::validate_data_dir(dir.path(), true).unwrap();
+    assert_eq!(contents, DataDirContents::Existing);
 }
 
 #[test]
@@ -310,8 +311,8 @@ fn validate_data_dir_accepts_data_db_only_with_no_encrypt() {
     let dir = common::temp_dir();
     std::fs::write(dir.path().join("data.db"), "").unwrap();
 
-    let is_existing = validation::validate_data_dir(dir.path(), true).unwrap();
-    assert!(is_existing);
+    let contents = validation::validate_data_dir(dir.path(), true).unwrap();
+    assert_eq!(contents, DataDirContents::Existing);
 }
 
 #[test]
@@ -321,8 +322,8 @@ fn validate_data_dir_accepts_legacy_sessions_directory() {
     std::fs::create_dir(&sessions_dir).unwrap();
     std::fs::write(sessions_dir.join("session.json"), "{}").unwrap();
 
-    let is_existing = validation::validate_data_dir(dir.path(), false).unwrap();
-    assert!(is_existing);
+    let contents = validation::validate_data_dir(dir.path(), false).unwrap();
+    assert_eq!(contents, DataDirContents::Existing);
 }
 
 #[test]
@@ -404,11 +405,23 @@ fn log_filter_with_debug_parses() {
 fn validate_data_dir_treats_regular_lock_and_pid_files_as_empty() {
     let dir = common::temp_dir();
     std::fs::write(dir.path().join(".lock.pid"), "1234\n").unwrap();
-    assert!(!validation::validate_data_dir(dir.path(), true).unwrap());
-    assert!(!validation::validate_data_dir(dir.path(), false).unwrap());
+    assert_eq!(
+        validation::validate_data_dir(dir.path(), true).unwrap(),
+        DataDirContents::Fresh
+    );
+    assert_eq!(
+        validation::validate_data_dir(dir.path(), false).unwrap(),
+        DataDirContents::Fresh
+    );
     std::fs::write(dir.path().join(".lock"), "").unwrap();
-    assert!(!validation::validate_data_dir(dir.path(), true).unwrap());
-    assert!(!validation::validate_data_dir(dir.path(), false).unwrap());
+    assert_eq!(
+        validation::validate_data_dir(dir.path(), true).unwrap(),
+        DataDirContents::Fresh
+    );
+    assert_eq!(
+        validation::validate_data_dir(dir.path(), false).unwrap(),
+        DataDirContents::Fresh
+    );
 
     std::fs::write(dir.path().join("unrelated.txt"), "unrelated data").unwrap();
     assert!(validation::validate_data_dir(dir.path(), true).is_err());

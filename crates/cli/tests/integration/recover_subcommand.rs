@@ -843,6 +843,7 @@ fn back_up_before_the_preset_import(data_dir: &Path) -> String {
         .expect("database opens")
         .execute_batch(
             "DELETE FROM schema_version WHERE version >= 16; \
+             DROP TRIGGER keep_default_sampling_preset; \
              DROP TABLE instruct_presets; \
              DROP TABLE context_presets; \
              DROP TABLE reasoning_presets;",

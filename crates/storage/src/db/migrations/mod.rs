@@ -15,6 +15,7 @@ mod v13;
 mod v14;
 mod v15;
 mod v16;
+mod v17;
 mod v2;
 mod v3;
 mod v4;
@@ -30,7 +31,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::error::{DbError, Result};
 
-pub const CURRENT_VERSION: i64 = v16::VERSION;
+pub const CURRENT_VERSION: i64 = v17::VERSION;
 
 /// The migration that creates the sampling preset table.
 pub const SAMPLING_PRESET_VERSION: i64 = v14::VERSION;
@@ -103,6 +104,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (v14::VERSION, v14::migrate),
     (v15::VERSION, |conn, _| v15::migrate(conn)),
     (v16::VERSION, v16::migrate),
+    (v17::VERSION, |conn, _| v17::migrate(conn)),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {
@@ -868,6 +870,30 @@ mod tests {
             columns.iter().rev().take(2).collect::<Vec<_>>(),
             ["picture_png", "picture_key"],
             "{columns:?}"
+        );
+    }
+
+    #[test]
+    fn v17_prevents_raw_deletion_of_the_default_sampling_preset() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations_through(&conn, 16);
+        run_migrations(&conn).unwrap();
+
+        let id = adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID.to_string();
+        let error = conn
+            .execute("DELETE FROM sampling_presets WHERE id = ?1", [&id])
+            .unwrap_err();
+        assert_eq!(
+            error.sqlite_error().unwrap().extended_code,
+            rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER
+        );
+        assert!(
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sampling_presets WHERE id = ?1)",
+                [&id],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
         );
     }
 

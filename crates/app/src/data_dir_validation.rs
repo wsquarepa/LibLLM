@@ -129,26 +129,37 @@ pub fn validate_before_lock(data_path: &Path, no_encrypt: bool) -> Result<(), Da
     inspect(data_path, no_encrypt).map(|_| ())
 }
 
+/// Whether the directory already contains Adamantine Chat data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DataDirContents {
+    /// The directory is missing or has no data.
+    Fresh,
+    /// The directory already contains data.
+    Existing,
+}
+
 /// Validates and prepares a `--data` directory, creating it when missing.
 ///
-/// Returns whether the directory already contained data (`true`) or was new or empty (`false`).
-pub fn validate_data_dir(data_path: &Path, no_encrypt: bool) -> Result<bool, DataDirCheckError> {
-    let is_existing = inspect(data_path, no_encrypt)?;
+pub fn validate_data_dir(
+    data_path: &Path,
+    no_encrypt: bool,
+) -> Result<DataDirContents, DataDirCheckError> {
+    let contents = inspect(data_path, no_encrypt)?;
     if !data_path.exists() {
         std::fs::create_dir_all(data_path).map_err(|source| DataDirCheckError::Create {
             path: data_path.to_path_buf(),
             source,
         })?;
     }
-    Ok(is_existing)
+    Ok(contents)
 }
 
-fn inspect(data_path: &Path, no_encrypt: bool) -> Result<bool, DataDirCheckError> {
+fn inspect(data_path: &Path, no_encrypt: bool) -> Result<DataDirContents, DataDirCheckError> {
     let path_str = data_path.display().to_string();
     adamantine_core::timed_result!(tracing::Level::INFO, "validation.data_dir", path = path_str.as_str(), no_encrypt = no_encrypt ; {
         if !data_path.exists() {
             tracing::info!(phase = "summary", result = "ok", existed = false, created = false, "validation.data_dir");
-            return Ok(false);
+            return Ok(DataDirContents::Fresh);
         }
         if !data_path.is_dir() {
             tracing::warn!(phase = "summary", result = "error", reason = "not_a_dir", path = %data_path.display(), "validation.data_dir");
@@ -183,7 +194,7 @@ fn inspect(data_path: &Path, no_encrypt: bool) -> Result<bool, DataDirCheckError
             return Err(DataDirCheckError::NotADataDirectory { path });
         }
         tracing::info!(phase = "summary", result = "ok", existed = true, is_empty = is_empty, is_adamantine_dir = is_adamantine, created = false, "validation.data_dir");
-        Ok(!is_empty)
+        Ok(if is_empty { DataDirContents::Fresh } else { DataDirContents::Existing })
     })
 }
 
@@ -191,7 +202,7 @@ fn inspect(data_path: &Path, no_encrypt: bool) -> Result<bool, DataDirCheckError
 mod tests {
     use std::fs;
 
-    use super::{DataDirCheckError, validate_before_lock, validate_data_dir};
+    use super::{DataDirCheckError, DataDirContents, validate_before_lock, validate_data_dir};
 
     #[test]
     fn pre_lock_validation_does_not_create_a_missing_directory() {
@@ -222,14 +233,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(".lock"), "").unwrap();
         fs::write(dir.path().join(".lock.pid"), "1\n").unwrap();
-        assert!(!validate_data_dir(dir.path(), true).unwrap());
+        assert_eq!(
+            validate_data_dir(dir.path(), true).unwrap(),
+            DataDirContents::Fresh
+        );
     }
 
     #[test]
     fn a_database_alone_is_plaintext_data_only_when_plaintext_is_allowed() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("data.db"), "").unwrap();
-        assert!(validate_data_dir(dir.path(), true).unwrap());
+        assert_eq!(
+            validate_data_dir(dir.path(), true).unwrap(),
+            DataDirContents::Existing
+        );
         assert!(matches!(
             validate_data_dir(dir.path(), false),
             Err(DataDirCheckError::DatabaseWithoutSalt { .. })
@@ -244,6 +261,9 @@ mod tests {
         fs::write(dir.path().join(".lock"), "").unwrap();
 
         validate_before_lock(dir.path(), false).unwrap();
-        assert!(!validate_data_dir(dir.path(), false).unwrap());
+        assert_eq!(
+            validate_data_dir(dir.path(), false).unwrap(),
+            DataDirContents::Fresh
+        );
     }
 }

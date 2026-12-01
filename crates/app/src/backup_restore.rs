@@ -222,6 +222,7 @@ mod tests {
         connection
             .execute_batch(&format!(
                 "DELETE FROM schema_version WHERE version > {version};
+                 DROP TRIGGER keep_default_sampling_preset;
                  DROP TABLE instruct_presets;
                  DROP TABLE context_presets;
                  DROP TABLE reasoning_presets;"
@@ -556,7 +557,7 @@ mod tests {
         assert!(
             matches!(
                 error,
-                RestoreError::Backup(BackupError::StagePreRestoreBackup(_))
+                RestoreError::Backup(BackupError::StagePreRestoreBackup { .. })
             ),
             "{error:?}"
         );

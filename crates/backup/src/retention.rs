@@ -7,7 +7,7 @@ use chrono::{Datelike, Duration, IsoWeek, Utc};
 
 use crate::BackupConfig;
 use crate::error::{BackupError, Result};
-use crate::index::{BackupEntry, BackupIndex, BackupType};
+use crate::index::{BackupEntry, BackupIndex, BackupType, save_index};
 
 /// Returns IDs of entries that should be pruned based on the thinning schedule.
 ///
@@ -114,58 +114,37 @@ pub fn compute_prunable_entries(index: &BackupIndex, config: &BackupConfig) -> V
     prunable.iter().map(|id| id.to_string()).collect()
 }
 
-/// Removes entries from the index and deletes their backing files from disk.
-///
-/// For each prunable entry, the disk file is deleted first. Only after the delete succeeds
-/// is the entry removed from the in-memory index, keeping the on-disk and in-memory views
-/// aligned. Missing files (NotFound) are treated as already deleted and the entry is still
-/// removed from the index.
-///
-/// On `Err`, the in-memory index reflects all deletions that completed before the failure.
-pub fn apply_prune(
-    index: &mut BackupIndex,
-    prunable_ids: &[String],
-    backups_dir: &Path,
-) -> Result<()> {
+/// Saves the index before unlinking files so an interrupted pass can only leave orphans.
+fn apply_prune(mut index: BackupIndex, prunable_ids: &[String], index_path: &Path) -> Result<()> {
     let id_set: HashSet<&str> = prunable_ids.iter().map(String::as_str).collect();
-    let prunable: Vec<(String, String)> = index
-        .entries
-        .iter()
-        .filter(|e| id_set.contains(e.id.as_str()))
-        .map(|e| (e.id.clone(), e.filename.clone()))
-        .collect();
-    let mut removed_ids: HashSet<String> = HashSet::new();
-    let mut failure = None;
-    for (id, filename) in prunable {
-        let file_path = backups_dir.join(&filename);
-        match std::fs::remove_file(&file_path) {
-            Ok(()) => {
-                removed_ids.insert(id);
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                removed_ids.insert(id);
-            }
-            Err(source) => {
-                failure = Some(BackupError::DeleteBackupFile {
-                    path: file_path,
-                    source,
-                });
-                break;
-            }
+    let mut prunable_files = Vec::new();
+    index.entries.retain(|entry| {
+        if id_set.contains(entry.id.as_str()) {
+            prunable_files.push(index_path.with_file_name(&entry.filename));
+            false
+        } else {
+            true
+        }
+    });
+    save_index(index_path, &index)?;
+
+    for path in prunable_files {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => return Err(BackupError::DeleteBackupFile { path, source }),
         }
     }
-    index.entries.retain(|e| !removed_ids.contains(&e.id));
-    failure.map_or(Ok(()), Err)
+    Ok(())
 }
 
-/// Computes prunable entries and removes them from the index and disk in one step.
-pub fn run_retention(
-    index: &mut BackupIndex,
+pub(crate) fn run_retention(
+    index: BackupIndex,
     config: &BackupConfig,
-    backups_dir: &Path,
+    index_path: &Path,
 ) -> Result<()> {
-    let prunable = compute_prunable_entries(index, config);
-    apply_prune(index, &prunable, backups_dir)
+    let prunable = compute_prunable_entries(&index, config);
+    apply_prune(index, &prunable, index_path)
 }
 
 #[cfg(test)]
@@ -173,6 +152,8 @@ mod tests {
     use super::*;
     use chrono::{DateTime, Duration, Utc};
     use tempfile::TempDir;
+
+    use crate::index::load_index;
 
     fn make_entry(
         id: &str,
@@ -431,7 +412,9 @@ mod tests {
             "new_base should survive (keep-all tier)"
         );
 
-        apply_prune(&mut index, &prunable, backups_dir).unwrap();
+        let index_path = backups_dir.join("index.json");
+        apply_prune(index, &prunable, &index_path).unwrap();
+        let index = load_index(&index_path).unwrap();
 
         assert!(
             !backups_dir.join("old_base-base.bak").exists(),
@@ -458,73 +441,31 @@ mod tests {
     }
 
     #[test]
-    fn apply_prune_partial_failure_removes_succeeded_entries_from_index() {
+    fn apply_prune_persists_index_before_trying_to_delete_files() {
         let dir = TempDir::new().unwrap();
-        let backups_dir = dir.path();
-        let now = Utc::now();
-        let old_time = now - Duration::days(200);
-
+        let index_path = dir.path().join("index.json");
         let mut index = BackupIndex::new();
-        index
-            .entries
-            .push(make_entry("first", BackupType::Base, None, old_time));
-        index.entries.push(make_entry(
-            "fails",
-            BackupType::Base,
-            None,
-            old_time + Duration::hours(1),
-        ));
-        index.entries.push(make_entry(
-            "third",
-            BackupType::Base,
-            None,
-            old_time + Duration::hours(2),
-        ));
+        for id in ["first", "fails", "third"] {
+            index
+                .entries
+                .push(make_entry(id, BackupType::Base, None, Utc::now()));
+        }
+        save_index(&index_path, &index).unwrap();
 
-        // Write "first" as a normal file that will be successfully deleted.
-        std::fs::write(backups_dir.join("first-base.bak"), b"data").unwrap();
-        // Write "fails" as a directory so remove_file returns EISDIR, not NotFound.
-        std::fs::create_dir(backups_dir.join("fails-base.bak")).unwrap();
-        // Write "third" as a normal file.
-        std::fs::write(backups_dir.join("third-base.bak"), b"data").unwrap();
+        let first = dir.path().join("first-base.bak");
+        let fails = dir.path().join("fails-base.bak");
+        let third = dir.path().join("third-base.bak");
+        std::fs::write(&first, b"data").unwrap();
+        std::fs::create_dir(&fails).unwrap();
+        std::fs::write(&third, b"data").unwrap();
 
-        let prunable = vec![
-            "first".to_string(),
-            "fails".to_string(),
-            "third".to_string(),
-        ];
+        let prunable = ["first", "fails", "third"].map(String::from);
+        let result = apply_prune(index, &prunable, &index_path);
 
-        let result = apply_prune(&mut index, &prunable, backups_dir);
-
-        assert!(
-            result.is_err(),
-            "apply_prune must return Err when a deletion fails"
-        );
-
-        // The first file was successfully deleted before the error.
-        assert!(
-            !backups_dir.join("first-base.bak").exists(),
-            "first file must be gone from disk"
-        );
-        // The in-memory index must not contain the entry whose file was already deleted.
-        let remaining_ids: Vec<&str> = index.entries.iter().map(|e| e.id.as_str()).collect();
-        assert!(
-            !remaining_ids.contains(&"first"),
-            "first entry must be removed from index after its file was deleted; remaining: {remaining_ids:?}"
-        );
-        // The entry that caused the error and anything after it must remain in the index.
-        assert!(
-            remaining_ids.contains(&"fails"),
-            "fails entry must remain in index; remaining: {remaining_ids:?}"
-        );
-        assert!(
-            remaining_ids.contains(&"third"),
-            "third entry must remain in index; remaining: {remaining_ids:?}"
-        );
-        assert!(
-            backups_dir.join("third-base.bak").exists(),
-            "third file must survive on disk after the failure stopped the pass"
-        );
+        assert!(matches!(result, Err(BackupError::DeleteBackupFile { path, .. }) if path == fails));
+        assert!(!first.exists());
+        assert!(third.exists());
+        assert!(load_index(&index_path).unwrap().entries.is_empty());
     }
 
     #[test]
@@ -574,7 +515,9 @@ mod tests {
         );
 
         // apply_prune must succeed even though old_base's backing file does not exist.
-        apply_prune(&mut index, &prunable, backups_dir).unwrap();
+        let index_path = backups_dir.join("index.json");
+        apply_prune(index, &prunable, &index_path).unwrap();
+        let index = load_index(&index_path).unwrap();
 
         // The surviving file remains intact.
         assert!(

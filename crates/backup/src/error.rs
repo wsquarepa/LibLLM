@@ -143,8 +143,12 @@ pub enum BackupError {
     CreatePreRestoreDir(#[source] std::io::Error),
 
     /// The pre-restore safety copy (copy step) failed.
-    #[error("stage pre-restore safety backup: {0}")]
-    StagePreRestoreBackup(#[source] std::io::Error),
+    #[error("stage pre-restore safety backup at {path}")]
+    StagePreRestoreBackup {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 
     /// The pre-restore safety copy (rename step) failed.
     #[error("commit pre-restore safety backup: {0}")]
@@ -175,7 +179,7 @@ pub enum BackupError {
     },
 
     /// A file of the earlier safety copy could not be removed after the new copy was written.
-    #[error("remove the earlier safety copy file {path}: {source}")]
+    #[error("remove the earlier safety copy file {path}")]
     RemoveEarlierSafetyCopy {
         path: PathBuf,
         #[source]

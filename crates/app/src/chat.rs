@@ -793,6 +793,7 @@ pub(crate) mod tests {
     use adamantine_core::persona::PersonaFile;
     use adamantine_core::preset::builtin_context_presets;
     use adamantine_core::regex_rules::{Scope, Target};
+    use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
     use adamantine_core::worldinfo::{Entry, WorldBook};
     use adamantine_protocol::tokenizer::{ServerTokenizeFlavor, ServerTokenizer};
     use serde_json::json;
@@ -805,7 +806,7 @@ pub(crate) mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::sessions_store;
+    use crate::sessions_store::{self, NewChat};
 
     const WAIT: Duration = Duration::from_secs(10);
 
@@ -1052,10 +1053,13 @@ pub(crate) mod tests {
             )
             .expect("persona is stored");
         let template = builtin_context_presets().remove(0).preset;
-        let session_id = sessions_store::create_session_with(
+        let session_id = sessions_store::create_chat(
             &mut store.reader,
-            Some("ada-lovelace"),
-            Some("charles"),
+            &NewChat {
+                character: "ada-lovelace",
+                persona: Some("charles"),
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
             &template,
         )
         .expect("session is created");
@@ -1111,10 +1115,13 @@ pub(crate) mod tests {
                 .expect("persona is stored");
         }
         let template = builtin_context_presets().remove(0).preset;
-        let session_id = sessions_store::create_session_with(
+        let session_id = sessions_store::create_chat(
             &mut store.reader,
-            Some("ada-lovelace"),
-            Some("charles"),
+            &NewChat {
+                character: "ada-lovelace",
+                persona: Some("charles"),
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
             &template,
         )
         .expect("session is created");
@@ -1170,10 +1177,13 @@ pub(crate) mod tests {
             .insert_character("ada-lovelace", card)
             .expect("card is stored");
         let template = builtin_context_presets().remove(0).preset;
-        sessions_store::create_session_with(
+        sessions_store::create_chat(
             &mut store.reader,
-            Some("ada-lovelace"),
-            None,
+            &NewChat {
+                character: "ada-lovelace",
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
             &template,
         )
         .expect("session is created")

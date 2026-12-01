@@ -237,35 +237,23 @@ pub fn create_session(db: &mut Database) -> Result<String, SessionStoreError> {
     Ok(id)
 }
 
-/// Stores a session and returns its id. With a character it starts from the card's greeting
-/// (stored as written; see [`crate::prompt::RoleNames`]), takes the card's system prompt through
-/// `template`, and is listed under the card's name. `character` and `persona` are slugs.
+/// Stores a blank session with an optional persona slug and returns its id.
 ///
-/// Errors with [`SessionStoreError::CharacterNotFound`] or [`SessionStoreError::PersonaNotFound`]
-/// for an unknown slug, in which case nothing is stored.
+/// Errors with [`SessionStoreError::PersonaNotFound`] for an unknown persona, or
+/// [`SessionStoreError::Storage`] if the session cannot be stored.
 pub fn create_session_with(
     db: &mut Database,
-    character: Option<&str>,
     persona: Option<&str>,
-    template: &ContextPreset,
 ) -> Result<String, SessionStoreError> {
     if let Some(slug) = persona {
         require_persona(db, slug)?;
     }
-    let card = character
-        .map(|slug| require_character(db, slug).map(|card| (slug, card)))
-        .transpose()?;
     let id = generate_session_id();
-    let Some((slug, card)) = card else {
-        let blank = Session {
-            persona: persona.map(str::to_owned),
-            ..Session::default()
-        };
-        db.insert_session(&id, &blank)?;
-        return Ok(id);
+    let session = Session {
+        persona: persona.map(str::to_owned),
+        ..Session::default()
     };
-    let session = character_session(slug, &card, persona, template);
-    db.insert_session_as(&id, &session, &card.name)?;
+    db.insert_session(&id, &session)?;
     Ok(id)
 }
 
@@ -277,8 +265,9 @@ pub struct NewChat<'a> {
     pub sampling_preset: Uuid,
 }
 
-/// Stores the session [`create_session_with`] makes for a character, linked to the chat's
-/// sampling preset in the same write, and returns its id.
+/// Stores a one-character session linked to its sampling preset and returns its id.
+/// It takes the card's system prompt through `template`, starts from its greeting as written,
+/// and is listed under the card's name.
 ///
 /// Errors with [`SessionStoreError::CharacterNotFound`] or [`SessionStoreError::PersonaNotFound`]
 /// for an unknown slug, and with [`SessionStoreError::Storage`] for an unknown sampling preset.
@@ -364,7 +353,7 @@ mod tests {
     use adamantine_core::preset::{
         DEEPSEEK_REASONING_PRESET_ID, builtin_context_presets, builtin_reasoning_presets,
     };
-    use adamantine_core::sampling::SamplingParams;
+    use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
     use adamantine_core::session::{Message, Role};
     use chrono::{MappedLocalTime, NaiveDate, NaiveDateTime};
     use tracing::{Event, Level, Subscriber};
@@ -396,8 +385,16 @@ mod tests {
         );
         let persona = import_persona(&db, "Charles", "A friend.");
 
-        let id = create_session_with(&mut db, Some(&slug), Some(&persona), &template())
-            .expect("session is created");
+        let id = create_chat(
+            &mut db,
+            &NewChat {
+                character: &slug,
+                persona: Some(&persona),
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+            &template(),
+        )
+        .expect("session is created");
 
         let stored = open_session(&db, &id).expect("session opens");
         let messages: Vec<(Role, String)> = stored
@@ -437,8 +434,16 @@ mod tests {
         let (_dir, mut db) = database();
         let slug = import_card(&db, "Ada", "", "Hello, {{user}}.");
 
-        let id = create_session_with(&mut db, Some(&slug), None, &template())
-            .expect("session is created");
+        let id = create_chat(
+            &mut db,
+            &NewChat {
+                character: &slug,
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+            &template(),
+        )
+        .expect("session is created");
 
         let stored = open_session(&db, &id).expect("session opens");
         assert_eq!(stored.persona, None);
@@ -453,8 +458,16 @@ mod tests {
         let (_dir, mut db) = database();
         let slug = import_card(&db, "Ada", "", "");
 
-        let id = create_session_with(&mut db, Some(&slug), None, &template())
-            .expect("session is created");
+        let id = create_chat(
+            &mut db,
+            &NewChat {
+                character: &slug,
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+            &template(),
+        )
+        .expect("session is created");
 
         assert_eq!(open_session(&db, &id).expect("opens").tree.node_count(), 0);
     }
@@ -463,7 +476,7 @@ mod tests {
     fn a_session_with_neither_character_nor_persona_is_blank() {
         let (_dir, mut db) = database();
 
-        let id = create_session_with(&mut db, None, None, &template()).expect("session is created");
+        let id = create_session_with(&mut db, None).expect("session is created");
 
         let stored = open_session(&db, &id).expect("session opens");
         assert_eq!(stored.tree.node_count(), 0);
@@ -479,10 +492,26 @@ mod tests {
         let (_dir, mut db) = database();
         let slug = import_card(&db, "Ada", "", "Hi");
 
-        let character = create_session_with(&mut db, Some("ghost"), None, &template())
-            .expect_err("an unknown card is refused");
-        let persona = create_session_with(&mut db, Some(&slug), Some("ghost"), &template())
-            .expect_err("an unknown persona is refused");
+        let character = create_chat(
+            &mut db,
+            &NewChat {
+                character: "ghost",
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+            &template(),
+        )
+        .expect_err("an unknown card is refused");
+        let persona = create_chat(
+            &mut db,
+            &NewChat {
+                character: &slug,
+                persona: Some("ghost"),
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+            &template(),
+        )
+        .expect_err("an unknown persona is refused");
 
         assert!(matches!(
             character,

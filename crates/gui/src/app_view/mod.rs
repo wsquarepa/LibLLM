@@ -789,12 +789,8 @@ impl AppView {
         let Some(db) = self.session.database.as_mut() else {
             return;
         };
-        let template = match characters::context_preset(db, &saved) {
-            Ok(template) => template,
-            Err(error) => return self.report_session_error("create", &error.into(), cx),
-        };
         let persona = saved.default_persona.as_deref();
-        match sessions_store::create_session_with(db, None, persona, &template) {
+        match sessions_store::create_session_with(db, persona) {
             Ok(id) => {
                 if let Some(sessions) = self.list_sessions(cx) {
                     self.open_session(Some(id), sessions, cx);

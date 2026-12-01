@@ -9958,6 +9958,31 @@ async fn a_streaming_reply_has_the_names_filled_in_like_a_stored_one(cx: &mut Te
     );
 }
 
+#[gpui::test]
+async fn a_message_being_sent_is_shown_with_the_display_rules_applied(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Noted"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        regex: vec![display_rule("colour", "color", RuleTarget::User)],
+        ..Config::default()
+    };
+    let (view, mut visual, id) = open_chat_configured(cx, config, &stream.api_url, &[]);
+
+    type_message(&mut visual, "My colour is red");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Noted");
+
+    assert_eq!(shown_texts(&view, &visual), ["My color is red"]);
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(
+        stored_messages(&id)[0],
+        (Role::User, "My colour is red".to_owned())
+    );
+}
+
 fn chat_note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     chat_value(view, visual, |chat, _| chat.note().map(str::to_owned))
 }

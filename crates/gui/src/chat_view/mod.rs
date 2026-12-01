@@ -213,15 +213,23 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
-    fn pending(role: Role, text: String) -> Self {
+    /// A message of `role` that is still being stored as `stored`, shown the way `display` and
+    /// `names` show it once it is stored.
+    fn pending(
+        role: Role,
+        stored: &str,
+        display: &DisplaySettings,
+        names: Option<&RoleNames>,
+    ) -> Self {
+        let shown = display.shown(role, stored, names);
         Self {
             node_id: None,
             role,
             speaker: None,
             sent_at: sent_label(&now_iso8601()),
-            stored_text: text.clone(),
-            text,
-            reasoning: None,
+            stored_text: stored.to_owned(),
+            text: shown.text,
+            reasoning: shown.reasoning,
             thought_seconds: None,
             sibling_index: 0,
             sibling_count: 1,
@@ -1124,11 +1132,12 @@ impl ChatView {
     }
 
     /// Shows what the request will leave on screen before it is stored: the messages it replaces
-    /// are gone, and a message that was edited is shown as typed.
+    /// are gone, and a message that was sent or edited is shown as it will be once stored.
     fn show_pending(&mut self, request: &Request) {
         let Some(shown) = self.shown.as_mut() else {
             return;
         };
+        let display = &self.display;
         let cut_before = |messages: &mut Vec<ChatMessage>, node_id: NodeId| {
             if let Some(position) = messages
                 .iter()
@@ -1149,9 +1158,8 @@ impl ChatView {
                 }
             }
             Request::Send(text) => {
-                shown
-                    .messages
-                    .push(ChatMessage::pending(Role::User, text.clone()));
+                let pending = ChatMessage::pending(Role::User, text, display, shown.names.as_ref());
+                shown.messages.push(pending);
             }
             Request::RetryReply(node_id) => cut_before(&mut shown.messages, *node_id),
             Request::Edit {
@@ -1161,9 +1169,8 @@ impl ChatView {
                 ..
             } => {
                 cut_before(&mut shown.messages, *node_id);
-                shown
-                    .messages
-                    .push(ChatMessage::pending(Role::User, text.clone()));
+                let pending = ChatMessage::pending(Role::User, text, display, shown.names.as_ref());
+                shown.messages.push(pending);
             }
             Request::Retry | Request::Edit { .. } => {}
         }
@@ -1944,7 +1951,7 @@ mod tests {
     fn stored(node_id: NodeId, role: Role, text: &str) -> ChatMessage {
         ChatMessage {
             node_id: Some(node_id),
-            ..ChatMessage::pending(role, text.to_owned())
+            ..ChatMessage::pending(role, text, &DisplaySettings::new(&[], None), None)
         }
     }
 

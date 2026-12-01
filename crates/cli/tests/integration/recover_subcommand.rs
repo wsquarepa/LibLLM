@@ -759,9 +759,12 @@ fn recover_restore_with_passkey_holds_writer_lock_and_removes_sidecars() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn recover_verify_asks_askpass_for_the_current_and_the_archived_passkey() {
+#[expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "a test helper fails the test when its archived backup fixture cannot be built"
+)]
+fn recover_directory_with_archived_backup() -> tempfile::TempDir {
     let dir_b = common::temp_dir();
     let data_dir_b = dir_b.path();
     let salt = adamantine_core::crypto::load_or_create_salt(&data_dir_b.join(".salt"))
@@ -785,6 +788,39 @@ fn recover_verify_asks_askpass_for_the_current_and_the_archived_passkey() {
         std::fs::copy(&src, backups_b.join(src.file_name().unwrap())).expect("copy backup file");
     }
 
+    dir_b
+}
+
+#[test]
+fn recover_verify_rejects_an_empty_archived_passkey() {
+    let dir = recover_directory_with_archived_backup();
+    let output = Command::new(client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .args([
+            "--passkey",
+            "pw-b",
+            "recover",
+            "verify",
+            "--full",
+            "--archived-passkey",
+            "",
+        ])
+        .env_remove("ADAMANTINE_ASKPASS")
+        .output()
+        .expect("spawn verify");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("no passkey provided"), "{stderr}");
+    assert!(output.stdout.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn recover_verify_asks_askpass_for_the_current_and_the_archived_passkey() {
+    let dir_b = recover_directory_with_archived_backup();
+    let data_dir_b = dir_b.path();
     let tools = common::temp_dir();
     let prompt_log = tools.path().join("prompts");
     let askpass = common::askpass_script(

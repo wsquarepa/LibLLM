@@ -1,5 +1,6 @@
 //! Application entry point and startup orchestration for the Adamantine Chat client.
 
+use adamantine_app::askpass;
 use adamantine_app::chat::one_shot::{OneShotError, OneShotRequest, send_one_shot};
 use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
 use adamantine_app::data_dir_migration::{self, MigrationOutcome};
@@ -20,16 +21,20 @@ use crate::legacy_migration;
 use crate::recover;
 use crate::sessionless;
 use crate::update;
-use crate::validation;
+use crate::validation::{self, KeyUse, ResolvedKeys};
 
 use std::io::{self, IsTerminal, Read, Write};
+#[cfg(all(windows, debug_assertions))]
+use std::os::windows::fs::FileTypeExt;
 use std::path::Path;
 
 use adamantine_app::unlock::KeySet;
 use anyhow::{Context, Result};
 #[cfg(debug_assertions)]
 use chrono::Utc;
-use clap::{CommandFactory, Parser};
+#[cfg(test)]
+use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use crossterm::execute;
 use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
 use zeroize::Zeroizing;
@@ -39,9 +44,13 @@ use session::SaveMode;
 
 pub async fn run() -> anyhow::Result<()> {
     adamantine_protocol::crypto_provider::install_default_crypto_provider();
-    let mut args = Args::parse();
-    validation::init_askpass_from_env();
-    let passkey = args.passkey.take().map(Zeroizing::new);
+    let mut matches = Args::command().get_matches();
+    let passkey_source = matches.value_source("passkey");
+    let mut args = Args::from_arg_matches_mut(&mut matches).unwrap_or_else(|error| error.exit());
+    let askpass_program = askpass::program_from_env();
+    let askpass_program = askpass_program.as_deref();
+    let mut passkey = validation::validate_passkey_argument(&mut args, passkey_source)
+        .unwrap_or_else(|error| error.exit());
     let archived_passkey = match args.command.as_mut() {
         Some(cli::Command::Recover {
             command:
@@ -101,7 +110,7 @@ pub async fn run() -> anyhow::Result<()> {
                 )),
                 ResetColor,
             )?;
-            std::process::exit(1);
+            std::process::exit(crate::exit::FAILURE);
         }
     }
 
@@ -110,11 +119,32 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     let writes_data = writes_data(&args, debug_action, crate::interactive::is_interactive());
-    let data_dir = args
-        .data
-        .clone()
-        .unwrap_or_else(adamantine_config::data_dir);
-    let _writer_lock = prepare_data_dir(&args, passkey.is_some(), &data_dir, writes_data)?;
+    let (data_dir, origin) = match &args.data {
+        Some(path) => (path.clone(), DataDirOrigin::Explicit),
+        None => (adamantine_config::data_dir(), DataDirOrigin::Default),
+    };
+    let inspects_database = match &args.command {
+        Some(cli::Command::Db { command }) => cli::db::is_read_only(command),
+        Some(cli::Command::Search { .. }) => true,
+        _ => false,
+    };
+    if inspects_database
+        && !data_dir
+            .try_exists()
+            .with_context(|| format!("failed to inspect {}", data_dir.display()))?
+    {
+        Database::require_existing(&data_dir.join("data.db"))?;
+    }
+    let _writer_lock = if writes_data {
+        Some(lock_data_dir(&data_dir, origin, args.no_encrypt)?)
+    } else {
+        None
+    };
+    if origin == DataDirOrigin::Explicit
+        && validation::validate_data_dir(&data_dir, args.no_encrypt)? == DataDirContents::Existing
+    {
+        validate_directory_encryption(&data_dir, args.no_encrypt, passkey.as_ref())?;
+    }
 
     let cli_args_joined = redact_cli_args(std::env::args().skip(1));
     let build = diagnostics::BuildInfo {
@@ -138,7 +168,7 @@ pub async fn run() -> anyhow::Result<()> {
         tracing::Level::INFO,
         "startup.phase",
         phase = "ensure_dirs" ;
-        { adamantine_config::ensure_dirs() }
+        { prepare_data_dir(&data_dir, origin) }
     )?;
 
     #[cfg(debug_assertions)]
@@ -157,12 +187,18 @@ pub async fn run() -> anyhow::Result<()> {
             .as_deref()
             .map(std::path::Path::to_path_buf)
             .unwrap_or_else(adamantine_config::data_dir);
-        let keys = resolve_recover_keys(&args, &data_dir, passkey)?;
-        return recover::run(&data_dir, keys.as_ref(), command.as_ref(), archived_passkey);
+        let keys = resolve_recover_keys(&args, &data_dir, passkey, askpass_program)?;
+        return recover::run(
+            &data_dir,
+            keys.as_ref(),
+            command.as_ref(),
+            archived_passkey,
+            askpass_program,
+        );
     }
 
     if let Some(cli::Command::Db { command }) = &args.command {
-        return cli::db::dispatch(&args, passkey, command);
+        return cli::db::dispatch(&args, passkey, askpass_program, command);
     }
 
     if let Some(cli::Command::Search {
@@ -172,26 +208,27 @@ pub async fn run() -> anyhow::Result<()> {
         full,
     }) = &args.command
     {
-        return cli::search::dispatch(&args, passkey, query, *limit, *json, *full);
+        return cli::search::dispatch(&args, passkey, askpass_program, query, *limit, *json, *full);
     }
 
     if writes_data {
         adamantine_config::migrate_config();
         legacy_migration::check_and_run_migration(
             args.no_encrypt,
-            passkey.as_deref().map(String::as_str),
+            &mut passkey,
+            askpass_program,
             environment.github_token(),
         )
         .await?;
     }
 
     if let Some(cli::Command::Import { files, kind }) = &args.command {
-        let db = resolve_edit_db(&args, passkey)?;
+        let db = resolve_edit_db(&args, passkey, askpass_program)?;
         return import::handle_import_command(files, kind.as_deref(), &db);
     }
 
     if let Some(cli::Command::Edit { kind, name }) = &args.command {
-        let mut db = resolve_edit_db(&args, passkey)?;
+        let mut db = resolve_edit_db(&args, passkey, askpass_program)?;
         return edit::handle_edit_command(kind, name, &mut db);
     }
 
@@ -225,14 +262,15 @@ pub async fn run() -> anyhow::Result<()> {
         tracing::Level::INFO,
         "startup.phase",
         phase = "open_turn_database" ;
-        { open_turn_database(&args, passkey) }
+        { open_turn_database(&args, passkey, askpass_program) }
     )?;
     let (presets, sessionless_sampling) = match db.as_ref() {
         Some(db) => (PresetLibrary::load(db)?, None),
         None => {
             // With --data, opening the database has already tried every key source.
             let default_directory = args.data.is_none().then_some(data_dir.as_path());
-            let sessionless = sessionless::resolve(&OsCredentialStore, default_directory, &cfg);
+            let sessionless =
+                sessionless::resolve(&OsCredentialStore, default_directory, &cfg, askpass_program);
             (sessionless.presets, Some(sessionless.sampling))
         }
     };
@@ -266,7 +304,7 @@ pub async fn run() -> anyhow::Result<()> {
         Ok(mode) => mode,
         Err(OneShotError::Group(error)) => {
             eprintln!("error: {error}");
-            std::process::exit(2);
+            std::process::exit(crate::exit::INVALID_REQUEST);
         }
         Err(error) => return Err(error.into()),
     };
@@ -338,41 +376,44 @@ fn migrate_default_data_dir() -> Result<()> {
     Ok(())
 }
 
-/// Only an explicit `--data` directory is validated; the default directory must stay
-/// reachable for writers and recovery even when it holds only partial state.
-fn prepare_data_dir(
-    args: &Args,
-    passkey_given: bool,
-    data_dir: &Path,
-    writes_data: bool,
-) -> Result<Option<WriterLock>> {
-    let writer_lock = if writes_data {
-        if let Some(data_path) = &args.data {
-            validation::validate_data_dir_before_lock(data_path, args.no_encrypt)?;
-        }
-        std::fs::create_dir_all(data_dir)
-            .with_context(|| format!("failed to create data directory: {}", data_dir.display()))?;
-        Some(WriterLock::acquire(data_dir)?)
-    } else {
-        None
-    };
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DataDirOrigin {
+    Default,
+    Explicit,
+}
 
-    if let Some(ref data_path) = args.data {
-        let contents = validation::validate_data_dir(data_path, args.no_encrypt)?;
-        adamantine_config::set_data_dir(data_path.clone())?;
-
-        if contents == DataDirContents::Existing {
-            let is_encrypted_dir = adamantine_config::salt_path().exists();
-            if is_encrypted_dir && args.no_encrypt {
-                anyhow::bail!("Data directory is encrypted; --no-encrypt cannot be used with it.");
-            }
-            if !is_encrypted_dir && passkey_given {
-                anyhow::bail!("Data directory is not encrypted; --passkey cannot be used with it.");
-            }
-        }
+fn prepare_data_dir(data_dir: &Path, origin: DataDirOrigin) -> Result<()> {
+    if origin == DataDirOrigin::Explicit {
+        adamantine_config::set_data_dir(data_dir.to_path_buf())?;
     }
+    adamantine_config::ensure_dirs()?;
+    Ok(())
+}
 
-    Ok(writer_lock)
+/// The default directory must stay reachable for writers and recovery even when it holds only
+/// partial state. Explicit directories are checked before the lock can create entries in them.
+fn lock_data_dir(data_dir: &Path, origin: DataDirOrigin, no_encrypt: bool) -> Result<WriterLock> {
+    if origin == DataDirOrigin::Explicit {
+        validation::validate_data_dir_before_lock(data_dir, no_encrypt)?;
+    }
+    std::fs::create_dir_all(data_dir)
+        .with_context(|| format!("failed to create data directory: {}", data_dir.display()))?;
+    Ok(WriterLock::acquire(data_dir)?)
+}
+
+fn validate_directory_encryption(
+    data_dir: &Path,
+    no_encrypt: bool,
+    passkey: Option<&Zeroizing<String>>,
+) -> Result<()> {
+    let is_encrypted_dir = data_dir.join(".salt").exists();
+    if is_encrypted_dir && no_encrypt {
+        anyhow::bail!("Data directory is encrypted; --no-encrypt cannot be used with it.");
+    }
+    if !is_encrypted_dir && passkey.is_some() {
+        anyhow::bail!("Data directory is not encrypted; --passkey cannot be used with it.");
+    }
+    Ok(())
 }
 
 fn writes_data(args: &Args, debug_action: bool, interactive: bool) -> bool {
@@ -415,30 +456,44 @@ fn infer_run_mode(args: &Args) -> &'static str {
     } else if args.message.is_some() {
         "single_message"
     } else {
-        "help"
+        "debug_destroy"
     }
 }
 
 type TurnDatabase = (SaveMode, Option<Database>, Option<KeySet>);
 
-fn open_turn_database(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<TurnDatabase> {
+fn open_turn_database(
+    args: &Args,
+    passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
+) -> Result<TurnDatabase> {
     if args.data.is_none() {
         return Ok((SaveMode::None, None, None));
     }
     let data_dir = adamantine_config::data_dir();
-    let keys = if args.no_encrypt {
+    let resolved = if args.no_encrypt {
         None
     } else if let Some(passkey) = passkey {
-        Some(validation::resolve_derived_key(
+        Some(ResolvedKeys {
+            keys: validation::derive_keys(&data_dir, passkey)?,
+            database: None,
+        })
+    } else {
+        validation::automatic_keys(
             &OsCredentialStore,
             &data_dir,
-            Some(passkey),
-        )?)
-    } else {
-        validation::automatic_keys(&OsCredentialStore, &data_dir)?
+            askpass_program,
+            KeyUse::WriteDatabase,
+        )?
     };
-    if args.no_encrypt || keys.is_some() {
-        let db = open_database(&data_dir, keys.as_ref().map(KeySet::db_key))?;
+    if args.no_encrypt || resolved.is_some() {
+        let (keys, opened_database) = resolved.map_or((None, None), |resolved| {
+            (Some(resolved.keys), resolved.database)
+        });
+        let db = match opened_database {
+            Some(database) => database,
+            None => open_database(&data_dir, keys.as_ref().map(KeySet::db_key))?,
+        };
         db.ensure_builtin_prompts()?;
         let id = args
             .continue_session
@@ -456,16 +511,13 @@ fn resolve_recover_keys(
     args: &Args,
     data_dir: &std::path::Path,
     passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
 ) -> Result<Option<KeySet>> {
     if args.no_encrypt {
         return Ok(None);
     }
     if let Some(passkey) = passkey {
-        return Ok(Some(validation::resolve_derived_key(
-            &OsCredentialStore,
-            data_dir,
-            Some(passkey),
-        )?));
+        return Ok(Some(validation::derive_keys(data_dir, passkey)?));
     }
     if !data_dir.join(".salt").exists() {
         if data_dir.join("data.db").exists() {
@@ -477,8 +529,13 @@ fn resolve_recover_keys(
         }
         return Ok(None);
     }
-    if let Some(keys) = validation::automatic_keys(&OsCredentialStore, data_dir)? {
-        return Ok(Some(keys));
+    if let Some(keys) = validation::automatic_keys(
+        &OsCredentialStore,
+        data_dir,
+        askpass_program,
+        KeyUse::KeysOnly,
+    )? {
+        return Ok(Some(keys.keys));
     }
     if !crate::interactive::is_interactive() {
         anyhow::bail!(
@@ -486,26 +543,35 @@ fn resolve_recover_keys(
              pass --passkey or set ADAMANTINE_PASSKEY or ADAMANTINE_ASKPASS"
         );
     }
-    let entered = validation::read_passkey(validation::PasskeyKind::Current)?;
+    let entered = validation::read_passkey(validation::PasskeyKind::Current, askpass_program)?;
     if entered.is_empty() {
         anyhow::bail!("no passkey provided");
     }
-    Ok(Some(validation::resolve_derived_key(
-        &OsCredentialStore,
-        data_dir,
-        Some(entered),
-    )?))
+    Ok(Some(validation::derive_keys(data_dir, entered)?))
 }
 
-fn resolve_edit_db(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Database> {
+fn resolve_edit_db(
+    args: &Args,
+    passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
+) -> Result<Database> {
     let data_dir = adamantine_config::data_dir();
 
     if args.no_encrypt {
         return Ok(open_database(&data_dir, None)?);
     }
 
-    let keys = validation::resolve_derived_key(&OsCredentialStore, &data_dir, passkey)?;
-    Ok(open_database(&data_dir, Some(keys.db_key()))?)
+    let resolved = validation::resolve_derived_key(
+        &OsCredentialStore,
+        &data_dir,
+        passkey,
+        askpass_program,
+        KeyUse::WriteDatabase,
+    )?;
+    match resolved.database {
+        Some(database) => Ok(database),
+        None => Ok(open_database(&data_dir, Some(resolved.keys.db_key()))?),
+    }
 }
 
 fn try_backup(
@@ -527,7 +593,29 @@ fn debug_trigger_destroy_all() -> Result<()> {
     ));
     adamantine_core::archive::snapshot_data_dir(&data_dir, &snapshot_path, "backups")
         .map_err(|e| anyhow::anyhow!("snapshot failed: {e}"))?;
-    std::fs::remove_dir_all(&data_dir).map_err(|e| anyhow::anyhow!("delete failed: {e}"))?;
+    let entries = std::fs::read_dir(&data_dir)
+        .with_context(|| format!("failed to list {}", data_dir.display()))?;
+    for entry in entries {
+        let entry = entry.with_context(|| format!("failed to list {}", data_dir.display()))?;
+        let name = entry.file_name();
+        if name == ".lock" || name == ".lock.pid" {
+            continue;
+        }
+        let path = entry.path();
+        let kind = entry
+            .file_type()
+            .with_context(|| format!("failed to inspect {}", path.display()))?;
+        #[cfg(windows)]
+        let is_directory = kind.is_dir() || kind.is_symlink_dir();
+        #[cfg(not(windows))]
+        let is_directory = kind.is_dir();
+        if is_directory {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        }
+        .with_context(|| format!("failed to delete {}", path.display()))?;
+    }
     eprintln!(
         "Adamantine Chat data destroyed. Snapshot saved to: {}",
         snapshot_path.display()
@@ -545,9 +633,12 @@ mod tests {
     fn check_ephemeral_default_directory(test_name: &str, with_plaintext_database: bool) {
         if std::env::var_os("ADAMANTINE_TEST_EPHEMERAL_CHILD").is_some() {
             let args = Args::parse_from(["admc", "-m", "hi"]);
-            let (save_mode, db, keys) =
-                open_turn_database(&args, Some(Zeroizing::new("unused-test-passkey".into())))
-                    .expect("ephemeral session must not attempt salt handling");
+            let (save_mode, db, keys) = open_turn_database(
+                &args,
+                Some(Zeroizing::new("unused-test-passkey".into())),
+                None,
+            )
+            .expect("ephemeral session must not attempt salt handling");
             assert!(matches!(save_mode, SaveMode::None));
             assert!(db.is_none());
             assert!(keys.is_none());
@@ -616,11 +707,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = "# retained after an interrupted first write\n";
         std::fs::write(dir.path().join("config.toml"), config).unwrap();
-        let args = Args::try_parse_from(["admc", "db", "sql", "--write", "SELECT 1;"]).unwrap();
-
-        let _guard = prepare_data_dir(&args, false, dir.path(), writes_data(&args, false, false))
-            .unwrap()
-            .expect("writer lock");
+        let _guard = lock_data_dir(dir.path(), DataDirOrigin::Default, false).unwrap();
 
         assert!(matches!(
             WriterLock::acquire(dir.path()),
@@ -643,15 +730,12 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir(dir.path().join("backups")).unwrap();
-        let args = Args::try_parse_from(["admc", "recover", "rebuild-index"]).unwrap();
-
-        let _guard = prepare_data_dir(&args, false, dir.path(), writes_data(&args, false, false))
-            .unwrap()
-            .expect("writer lock");
+        let _guard = lock_data_dir(dir.path(), DataDirOrigin::Default, false).unwrap();
         recover::run(
             dir.path(),
             Some(&keys),
             Some(&cli::RecoverCommand::RebuildIndex),
+            None,
             None,
         )
         .unwrap();

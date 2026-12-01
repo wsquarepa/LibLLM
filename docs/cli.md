@@ -11,7 +11,7 @@ Run `admc --help` for the exact help text for your installed version.
 | `-V`, `--version` | Print version and exit |
 | `-d`, `--data <PATH>` | Use a specific data directory |
 | `--continue <SESSION_ID>` | Continue a saved session by ID; requires `-m` and `-d` |
-| `--passkey <PASSKEY>` | Passkey for encrypted data; also supports `ADAMANTINE_PASSKEY` |
+| `--passkey <PASSKEY>` | Passkey for encrypted data, requires `-d`. The `ADAMANTINE_PASSKEY` environment variable is ignored without `-d`. |
 | `--no-encrypt` | Use plaintext local data; requires `-d` |
 | `-m`, `--message <TEXT>` | Send one message and exit; use `-` to read stdin |
 | `-r`, `--system-prompt <TEXT>` | Override the system prompt |
@@ -182,6 +182,8 @@ admc db import --yes edited.db
 ```
 
 `sql` and `shell` are read-only unless you pass `--write`. `dump` writes a decrypted SQLite copy. `import` replaces the live database from a plaintext SQLite file and creates a backup first, with your `[backup]` settings.
+
+Read-only database commands and `search` exit with code `1` on a missing database. Run a writing command or open the desktop app to create it first. An older schema exits with code `5`.
 
 `db shell` supports dot-commands such as `.help`, `.tables`, `.schema`, and `.read`.
 

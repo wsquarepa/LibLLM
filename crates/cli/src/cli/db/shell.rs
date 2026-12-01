@@ -19,7 +19,6 @@ use rustyline::error::ReadlineError;
 use super::DbContext;
 use super::format::{Format, RowFormatter};
 use super::parser::{is_statement_complete, touches_query_only_pragma};
-use crate::data_dir::open_database;
 
 const PROMPT_PRIMARY: &str = "admc> ";
 const PROMPT_CONTINUE: &str = "   ...> ";
@@ -44,14 +43,8 @@ enum DotCommandOutcome {
     Quit,
 }
 
-pub fn run(ctx: &DbContext, write: bool, private: bool) -> Result<()> {
-    let key = ctx.keys.as_ref().map(|keys| keys.db_key());
-    // Only --write holds the writer lock, which migrating the schema needs.
-    let db = if write {
-        open_database(&ctx.data_dir, key)?
-    } else {
-        Database::open_for_reading(&ctx.db_path, key)?
-    };
+pub fn run(ctx: &mut DbContext, write: bool, private: bool) -> Result<()> {
+    let db = ctx.open_database(write)?;
     db.execute_batch("PRAGMA query_only = ON;")
         .context("failed to engage query_only mode")?;
 

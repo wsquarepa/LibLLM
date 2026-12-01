@@ -1,17 +1,16 @@
-//! Subprocess test exercising the full Destroy All Data flow end-to-end:
-//! spawn the binary against a temp data dir, drive the typed-confirm dialog
-//! via the --debug-trigger-destroy-all flag, verify the snapshot exists and
-//! the data dir is removed.
+//! Subprocess test for the debug Destroy All Data action.
+
+#![cfg(all(debug_assertions, not(target_os = "windows")))]
 
 use crate::common;
 
 use std::process::Command;
 
+use adamantine_app::writer_lock::WriterLock;
 use adamantine_storage::db::Database;
 
-#[cfg(not(target_os = "windows"))]
 #[test]
-fn destroy_all_creates_snapshot_and_removes_data_dir() {
+fn destroy_all_creates_snapshot_and_preserves_lock_files() {
     let data_dir = tempfile::TempDir::new().unwrap();
     let snapshot_dir = tempfile::TempDir::new().unwrap();
 
@@ -47,5 +46,12 @@ fn destroy_all_creates_snapshot_and_removes_data_dir() {
         snaps.len()
     );
 
-    assert!(!data_dir.path().exists(), "data dir still present");
+    let mut remaining: Vec<_> = std::fs::read_dir(data_dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    remaining.sort_unstable();
+    assert_eq!(remaining, [".lock", ".lock.pid"]);
+    let _lock =
+        WriterLock::acquire(data_dir.path()).expect("the destroy process released its lock");
 }

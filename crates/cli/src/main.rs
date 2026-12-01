@@ -1,5 +1,5 @@
 use adamantine_app::writer_lock::WriterLockError;
-use adamantine_cli::cli::db::exit;
+use adamantine_cli::exit;
 use adamantine_storage::DbError;
 
 #[tokio::main]
@@ -16,6 +16,11 @@ async fn main() -> anyhow::Result<()> {
             Some(DbError::SchemaOutdated { .. })
         ) {
             Some(exit::SCHEMA_OUTDATED)
+        } else if matches!(
+            error.downcast_ref::<DbError>(),
+            Some(DbError::Missing { .. })
+        ) {
+            Some(exit::FAILURE)
         } else {
             None
         };

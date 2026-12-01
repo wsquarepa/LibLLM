@@ -4,6 +4,7 @@ pub mod app;
 pub mod cli;
 mod data_dir;
 pub mod edit;
+pub mod exit;
 pub mod import;
 pub mod interactive;
 pub mod legacy_migration;

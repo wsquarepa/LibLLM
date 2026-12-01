@@ -2,6 +2,7 @@
 
 use adamantine_app::remembered_device::OsCredentialStore;
 use std::io::{self, IsTerminal, Write};
+use std::path::Path;
 
 use adamantine_storage::db::Database;
 use adamantine_storage::search::{self, query as search_query, strip_terminal_controls};
@@ -10,7 +11,7 @@ use time::format_description::well_known::Rfc3339;
 use zeroize::Zeroizing;
 
 use crate::cli::Args;
-use crate::validation;
+use crate::validation::{self, KeyUse};
 
 const HIGHLIGHT_OPEN: char = '\u{1}';
 const HIGHLIGHT_CLOSE: char = '\u{2}';
@@ -18,18 +19,19 @@ const HIGHLIGHT_CLOSE: char = '\u{2}';
 pub fn dispatch(
     args: &Args,
     passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
     query: &str,
     limit: usize,
     json: bool,
     full: bool,
 ) -> Result<()> {
     adamantine_storage::db::suppress_sqlcipher_log();
-    let db = open_db(args, passkey)?;
+    let db = open_db(args, passkey, askpass_program)?;
     let compiled = match search_query::compile(query, &db) {
         Ok(c) => c,
         Err(err) => {
             eprintln!("{err}");
-            std::process::exit(2);
+            std::process::exit(crate::exit::INVALID_REQUEST);
         }
     };
     let hits = search::search(&db, &compiled, limit).context("search execution failed")?;
@@ -42,21 +44,33 @@ pub fn dispatch(
     Ok(())
 }
 
-fn open_db(args: &Args, passkey: Option<Zeroizing<String>>) -> Result<Database> {
+fn open_db(
+    args: &Args,
+    passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
+) -> Result<Database> {
     let data_dir = args
         .data
         .clone()
         .unwrap_or_else(adamantine_config::data_dir);
     let db_path = data_dir.join("data.db");
+    Database::require_existing(&db_path)?;
 
-    let key = if args.no_encrypt {
-        None
+    let db = if args.no_encrypt {
+        Database::open_for_reading(&db_path, None)?
     } else {
-        let key = validation::resolve_derived_key(&OsCredentialStore, &data_dir, passkey)?;
-        Some(key)
+        let resolved = validation::resolve_derived_key(
+            &OsCredentialStore,
+            &data_dir,
+            passkey,
+            askpass_program,
+            KeyUse::ReadDatabase,
+        )?;
+        match resolved.database {
+            Some(database) => database,
+            None => Database::open_for_reading(&db_path, Some(resolved.keys.db_key()))?,
+        }
     };
-
-    let db = Database::open_for_reading(&db_path, key.as_ref().map(|keys| keys.db_key()))?;
     db.execute_batch("PRAGMA query_only = ON;")
         .context("failed to engage query_only mode")?;
     Ok(db)

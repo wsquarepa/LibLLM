@@ -4,7 +4,6 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use adamantine_app::backup_restore::{NewerDataLoss, RestoreError, restore_backup};
-use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::unlock::KeySet;
 use anyhow::{Context, Result, bail};
 use clap::CommandFactory;
@@ -28,6 +27,7 @@ pub fn run(
     keys: Option<&KeySet>,
     command: Option<&RecoverCommand>,
     archived_passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
 ) -> Result<()> {
     let interactive = crate::interactive::is_interactive();
     let subcommand = match command {
@@ -43,7 +43,14 @@ pub fn run(
         Some(RecoverCommand::List) => cmd_list(data_dir, keys),
         Some(RecoverCommand::Verify { full, .. }) => {
             let index = open_read_only_recover_index(data_dir)?;
-            cmd_verify(data_dir, &index, keys, archived_passkey, *full)
+            cmd_verify(
+                data_dir,
+                &index,
+                keys,
+                archived_passkey,
+                askpass_program,
+                *full,
+            )
         }
         Some(RecoverCommand::Restore {
             id,
@@ -56,10 +63,18 @@ pub fn run(
             } else {
                 NewerDataLoss::Refuse
             };
-            cmd_restore(data_dir, keys, id, *yes, newer_data_loss, archived_passkey)
+            cmd_restore(
+                data_dir,
+                keys,
+                id,
+                *yes,
+                newer_data_loss,
+                archived_passkey,
+                askpass_program,
+            )
         }
         Some(RecoverCommand::RebuildIndex) => cmd_rebuild_index(data_dir, keys, interactive),
-        None if interactive => run_interactive_menu(data_dir, keys),
+        None if interactive => run_interactive_menu(data_dir, keys, askpass_program),
         None => print_recover_help(),
     }
 }
@@ -75,7 +90,11 @@ fn print_recover_help() -> Result<()> {
     Ok(())
 }
 
-fn run_interactive_menu(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
+fn run_interactive_menu(
+    data_dir: &Path,
+    keys: Option<&KeySet>,
+    askpass_program: Option<&Path>,
+) -> Result<()> {
     tracing::debug!(phase = "start", "recover.interactive");
     const ITEMS: &[&str] = &[
         "Restore from backup",
@@ -100,12 +119,12 @@ fn run_interactive_menu(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
 
         match index {
             0 => {
-                if let Err(err) = interactive_restore(data_dir, keys) {
+                if let Err(err) = interactive_restore(data_dir, keys, askpass_program) {
                     eprintln!("error: {err}");
                 }
             }
             1 | 2 => {
-                if let Err(err) = interactive_verify(data_dir, keys, index == 2) {
+                if let Err(err) = interactive_verify(data_dir, keys, askpass_program, index == 2) {
                     eprintln!("error: {err}");
                 }
             }
@@ -125,7 +144,11 @@ fn run_interactive_menu(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     }
 }
 
-fn interactive_restore(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
+fn interactive_restore(
+    data_dir: &Path,
+    keys: Option<&KeySet>,
+    askpass_program: Option<&Path>,
+) -> Result<()> {
     let index_path = data_dir.join("backups").join("index.json");
     let backup_key = adamantine_backup::crypto::resolve_backup_key(keys);
     let index = open_index(&index_path, backup_key)?;
@@ -212,7 +235,7 @@ fn interactive_restore(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
 
     let archived_keys = match status {
         KeyStatus::Archived(_) | KeyStatus::ArchivedUnknown => {
-            resolve_archived_keys(data_dir, None)?
+            resolve_archived_keys(data_dir, None, askpass_program)?
         }
         _ => None,
     };
@@ -325,10 +348,15 @@ fn cmd_list(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     Ok(())
 }
 
-fn interactive_verify(data_dir: &Path, keys: Option<&KeySet>, full: bool) -> Result<()> {
+fn interactive_verify(
+    data_dir: &Path,
+    keys: Option<&KeySet>,
+    askpass_program: Option<&Path>,
+    full: bool,
+) -> Result<()> {
     let kek = adamantine_backup::crypto::resolve_backup_key(keys);
     let index = open_index(&data_dir.join("backups/index.json"), kek)?;
-    cmd_verify(data_dir, &index, keys, None, full)
+    cmd_verify(data_dir, &index, keys, None, askpass_program, full)
 }
 
 fn cmd_verify(
@@ -336,10 +364,11 @@ fn cmd_verify(
     index: &BackupIndex,
     keys: Option<&KeySet>,
     archived_passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
     full: bool,
 ) -> Result<()> {
     let archived_keys = if full && needs_archived_keys(index, keys) {
-        resolve_archived_keys(data_dir, archived_passkey)?
+        resolve_archived_keys(data_dir, archived_passkey, askpass_program)?
     } else {
         drop(archived_passkey);
         None
@@ -382,6 +411,7 @@ fn cmd_restore(
     yes: bool,
     newer_data_loss: NewerDataLoss,
     archived_passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
 ) -> Result<()> {
     let index_path = data_dir.join("backups").join("index.json");
     let kek = adamantine_backup::crypto::resolve_backup_key(keys);
@@ -434,7 +464,7 @@ fn cmd_restore(
 
     let archived_keys = match key_status(root, current_fp.as_deref()) {
         KeyStatus::Archived(_) | KeyStatus::ArchivedUnknown => {
-            resolve_archived_keys(data_dir, archived_passkey)?
+            resolve_archived_keys(data_dir, archived_passkey, askpass_program)?
         }
         _ => {
             drop(archived_passkey);
@@ -560,19 +590,19 @@ fn needs_archived_keys(index: &BackupIndex, keys: Option<&KeySet>) -> bool {
 fn resolve_archived_keys(
     data_dir: &Path,
     passkey: Option<Zeroizing<String>>,
+    askpass_program: Option<&Path>,
 ) -> Result<Option<KeySet>> {
     let passkey = match passkey {
         Some(passkey) => passkey,
-        None if validation::askpass_configured() || crate::interactive::is_interactive() => {
-            validation::read_passkey(validation::PasskeyKind::Archived)?
+        None if askpass_program.is_some() || crate::interactive::is_interactive() => {
+            validation::read_passkey(validation::PasskeyKind::Archived, askpass_program)?
         }
         None => return Ok(None),
     };
-    Ok(Some(crate::validation::resolve_derived_key(
-        &OsCredentialStore,
-        data_dir,
-        Some(passkey),
-    )?))
+    if passkey.is_empty() {
+        bail!("no passkey provided");
+    }
+    Ok(Some(validation::derive_keys(data_dir, passkey)?))
 }
 
 #[cfg(test)]

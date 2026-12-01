@@ -164,9 +164,33 @@ fn parse_no_encrypt_without_data_errors() {
 }
 
 #[test]
-fn parse_passkey_without_data_errors() {
-    let result = Args::try_parse_from(["admc", "--passkey", "secret"]);
-    assert!(result.is_err(), "--passkey without -d should be rejected");
+fn explicit_passkey_without_data_is_rejected() {
+    let output = std::process::Command::new(common::client_bin())
+        .args(["--passkey", "secret", "-m", "hi"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("the following required arguments were not provided:\n  --data <DATA>"),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn environment_passkey_does_not_prevent_an_ephemeral_message() {
+    let home = common::temp_dir();
+    let mut command = default_directory_run(home.path());
+    command.env("ADAMANTINE_PASSKEY", "secret");
+
+    let (stderr, _) = send_one_message(command).await;
+
+    assert!(!stderr.contains("Session:"), "{stderr}");
+    let data_dir = home.path().join(adamantine_config::DATA_DIR_NAME);
+    assert!(!data_dir.join("data.db").exists());
+    assert!(!data_dir.join(".salt").exists());
 }
 
 #[test]
@@ -729,6 +753,121 @@ exit 7
         passkey == selected_passkey,
         "migration did not receive the selected passkey via its environment"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn legacy_migration_and_the_following_session_share_one_askpass_result() {
+    let sandbox = common::temp_dir();
+    let executable = sandbox.path().join("admc");
+    std::fs::copy(common::client_bin(), &executable).unwrap();
+    let seed = common::temp_dir();
+    let (opened, keys) = adamantine_app::data_dir::set_up_passkey(
+        seed.path(),
+        zeroize::Zeroizing::new("test-passkey".to_owned()),
+    )
+    .unwrap();
+    drop(opened);
+    let data = sandbox.path().join("data");
+    std::fs::create_dir_all(data.join("sessions")).unwrap();
+    std::fs::write(data.join("sessions/session.json"), "{}").unwrap();
+    std::fs::copy(seed.path().join(".salt"), data.join(".salt")).unwrap();
+
+    // Stand in for the 3.x utility. Enforce its input contract and install its expected output.
+    let migrate = sandbox.path().join("migrate");
+    std::fs::write(
+        &migrate,
+        r#"#!/bin/sh
+[ "$1" = "-d" ] && [ "$LIBLLM_PASSKEY" = "test-passkey" ] || exit 7
+cp "$MIGRATED_DATABASE" "$2/data.db"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&migrate, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let askpass = common::askpass_script(
+        sandbox.path(),
+        r#"echo invoked >> "$ASKPASS_LOG"
+echo test-passkey"#,
+    );
+    let log = sandbox.path().join("askpass.log");
+    let mut command = std::process::Command::new(executable);
+    command
+        .arg("-d")
+        .arg(&data)
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env("ADAMANTINE_ASKPASS", askpass)
+        .env("ASKPASS_LOG", &log)
+        .env("MIGRATED_DATABASE", seed.path().join("data.db"));
+
+    let (stderr, _) = send_one_message(command).await;
+
+    assert!(stderr.contains("Migration complete."), "{stderr}");
+    assert_eq!(std::fs::read_to_string(log).unwrap(), "invoked\n");
+    let db = Database::open_for_reading(&data.join("data.db"), Some(keys.db_key())).unwrap();
+    assert_eq!(db.list_sessions().unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn askpass_unlocks_an_encrypted_directory_and_saves_a_message() {
+    let dir = common::temp_dir();
+    let (opened, keys) = adamantine_app::data_dir::set_up_passkey(
+        dir.path(),
+        zeroize::Zeroizing::new("test-passkey".to_owned()),
+    )
+    .unwrap();
+    drop(opened);
+    let tools = common::temp_dir();
+    let askpass = common::askpass_script(tools.path(), "echo test-passkey");
+    let mut command = std::process::Command::new(common::client_bin());
+    command
+        .arg("-d")
+        .arg(dir.path())
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env("ADAMANTINE_ASKPASS", askpass);
+
+    let (stderr, _) = send_one_message(command).await;
+
+    let id = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("Session: "))
+        .expect("the command printed a saved session ID");
+    let db = Database::open_for_reading(&dir.path().join("data.db"), Some(keys.db_key())).unwrap();
+    assert_eq!(
+        db.load_session(id)
+            .expect("read saved session")
+            .tree
+            .node_count(),
+        2
+    );
+}
+
+#[test]
+fn a_missing_askpass_program_is_reported_for_a_saved_message() {
+    let dir = common::temp_dir();
+    adamantine_app::data_dir::set_up_passkey(
+        dir.path(),
+        zeroize::Zeroizing::new("test-passkey".to_owned()),
+    )
+    .unwrap();
+    let tools = common::temp_dir();
+    let missing = tools.path().join("missing-askpass");
+    let output = std::process::Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .args(["-m", "hi"])
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env("ADAMANTINE_ASKPASS", &missing)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!("{} could not be run", missing.display())),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty());
 }
 
 #[test]

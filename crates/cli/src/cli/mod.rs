@@ -271,13 +271,8 @@ pub struct Args {
     #[arg(long = "continue", requires = "data", requires = "message")]
     pub continue_session: Option<String>,
 
-    /// Passkey for session encryption (or set ADAMANTINE_PASSKEY env var, requires -d)
-    #[arg(
-        long,
-        env = "ADAMANTINE_PASSKEY",
-        hide_env_values = true,
-        requires = "data"
-    )]
+    /// Passkey for session encryption (requires -d, or set ADAMANTINE_PASSKEY)
+    #[arg(long, env = "ADAMANTINE_PASSKEY", hide_env_values = true)]
     pub passkey: Option<String>,
 
     /// Disable session encryption (requires -d)

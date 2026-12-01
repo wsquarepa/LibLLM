@@ -1,23 +1,41 @@
 //! Data-directory validation (shared with the desktop app, see
 //! [`adamantine_app::data_dir_validation`]) and key resolution.
 
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::path::Path;
 
 use adamantine_app::askpass::{self, ARCHIVED_PASSKEY_PROMPT, PASSKEY_PROMPT};
-use adamantine_app::data_dir::{DataDirState, classify};
+use adamantine_app::data_dir::{DataDirState, classify, read_salt};
 pub(crate) use adamantine_app::data_dir_validation::validate_before_lock as validate_data_dir_before_lock;
 pub use adamantine_app::data_dir_validation::{is_adamantine_data_dir, validate_data_dir};
 use adamantine_app::passkey_sources::{key_sources, obtain_passkey};
 use adamantine_app::remembered_device::{self, CredentialStore};
 use adamantine_app::unlock::{KeySet, derive_key_set};
 use adamantine_core::crypto;
+use adamantine_storage::DbError;
+use adamantine_storage::db::Database;
 use anyhow::{Context, Result};
+use clap::{CommandFactory, error::ErrorKind, parser::ValueSource};
 use zeroize::Zeroizing;
 
+use crate::cli::Args;
 use crate::data_dir::warn_rejected_presets;
 
-static ASKPASS_PROGRAM: OnceLock<Option<PathBuf>> = OnceLock::new();
+pub(crate) fn validate_passkey_argument(
+    args: &mut Args,
+    source: Option<ValueSource>,
+) -> Result<Option<Zeroizing<String>>, clap::Error> {
+    let passkey = args.passkey.take().map(Zeroizing::new);
+    if args.data.is_some() {
+        return Ok(passkey);
+    }
+    if source == Some(ValueSource::CommandLine) {
+        return Err(Args::command().error(
+            ErrorKind::MissingRequiredArgument,
+            "the following required arguments were not provided:\n  --data <DATA>",
+        ));
+    }
+    Ok(None)
+}
 
 /// Which passkey is wanted, which decides the prompt text.
 #[derive(Clone, Copy)]
@@ -42,27 +60,14 @@ impl PasskeyKind {
     }
 }
 
-/// Reads `ADAMANTINE_ASKPASS` once. Call at start-up, before any passkey is needed.
-pub(crate) fn init_askpass_from_env() {
-    ASKPASS_PROGRAM.get_or_init(askpass::program_from_env);
-}
-
-fn askpass_program() -> Option<&'static Path> {
-    ASKPASS_PROGRAM
-        .get_or_init(askpass::program_from_env)
-        .as_deref()
-}
-
-/// Whether an askpass program will supply passkeys, so the terminal is never prompted.
-pub(crate) fn askpass_configured() -> bool {
-    askpass_program().is_some()
-}
-
 /// Asks for a passkey nobody supplied: the askpass program when one is set, else the terminal.
 /// An askpass failure is an error; it never falls back to the terminal prompt.
-pub(crate) fn read_passkey(kind: PasskeyKind) -> Result<Zeroizing<String>> {
+pub(crate) fn read_passkey(
+    kind: PasskeyKind,
+    askpass_program: Option<&Path>,
+) -> Result<Zeroizing<String>> {
     if let Some(outcome) = obtain_passkey(
-        &key_sources(None, false, askpass_program()),
+        &key_sources(None, false, askpass_program),
         kind.askpass_prompt(),
     ) {
         return outcome.with_context(|| {
@@ -83,32 +88,81 @@ pub(crate) fn read_passkey(kind: PasskeyKind) -> Result<Zeroizing<String>> {
     )?))
 }
 
-/// The key set remembered for the encrypted directory `data_dir`, when the user enabled the
-/// remembered device for it (`[unlock] remember_device` in config.toml). Without that opt-in the
-/// credential store is never touched. The CLI only reads the remembered device. An entry that
-/// does not fit or is missing, a store that cannot be reached, and a config.toml that cannot be
-/// loaded are each reported on stderr and the next source is tried, so a broken config never
-/// blocks a user who did not opt in.
-fn remembered_keys(store: &dyn CredentialStore, data_dir: &Path) -> Option<KeySet> {
+#[derive(Clone, Copy)]
+pub(crate) enum KeyUse {
+    ReadDatabase,
+    WriteDatabase,
+    KeysOnly,
+}
+
+pub(crate) struct ResolvedKeys {
+    pub(crate) keys: KeySet,
+    pub(crate) database: Option<Database>,
+}
+
+/// Looks up a remembered entry only when the directory opts in. Broken config, an unavailable
+/// credential store, or a stale entry are reported on stderr before trying the next source.
+fn remembered_keys(
+    store: &dyn CredentialStore,
+    data_dir: &Path,
+    key_use: KeyUse,
+) -> Result<Option<ResolvedKeys>> {
     if !matches!(classify(data_dir), Ok(DataDirState::Encrypted)) {
-        return None;
+        return Ok(None);
     }
-    match adamantine_config::load() {
-        Ok(config) if !config.unlock.remember_device => return None,
+    match adamantine_config::load_at(&data_dir.join("config.toml")) {
+        Ok(config) if !config.unlock.remember_device => return Ok(None),
         Ok(_) => {}
         Err(error) => {
             eprintln!("Warning: {error}; the remembered device was not consulted");
-            return None;
+            return Ok(None);
         }
     }
-    match remembered_device::unlock(store, data_dir) {
-        Ok((opened, keys)) => {
-            warn_rejected_presets(&opened.rejected_presets);
-            Some(keys)
+    if matches!(key_use, KeyUse::WriteDatabase) {
+        return match remembered_device::unlock(store, data_dir) {
+            Ok((opened, keys)) => {
+                warn_rejected_presets(&opened.rejected_presets);
+                Ok(Some(ResolvedKeys {
+                    keys,
+                    database: Some(opened.database),
+                }))
+            }
+            Err(error) => {
+                eprintln!("Warning: {error}");
+                Ok(None)
+            }
+        };
+    }
+
+    let salt = match read_salt(data_dir) {
+        Ok(salt) => salt,
+        Err(error) => {
+            eprintln!("Warning: Remembered device not used: {error}");
+            return Ok(None);
+        }
+    };
+    let keys = match remembered_device::recall(store, data_dir, &salt) {
+        Ok(Some(keys)) => keys,
+        Ok(None) => {
+            eprintln!("Warning: Remembered device not used: no remembered entry found");
+            return Ok(None);
         }
         Err(error) => {
             eprintln!("Warning: {error}");
-            None
+            return Ok(None);
+        }
+    };
+    let path = data_dir.join("data.db");
+    let database = match key_use {
+        KeyUse::ReadDatabase => Database::open_for_reading(&path, Some(keys.db_key())).map(Some),
+        _ => Database::open_read_only_at_any_version(&path, Some(keys.db_key())).map(|_| None),
+    };
+    match database {
+        Ok(database) => Ok(Some(ResolvedKeys { keys, database })),
+        Err(error @ DbError::SchemaOutdated { .. }) => Err(error.into()),
+        Err(error) => {
+            eprintln!("Warning: Remembered device not used: {error}");
+            Ok(None)
         }
     }
 }
@@ -118,44 +172,56 @@ pub(crate) fn derive_keys(data_dir: &Path, passkey: Zeroizing<String>) -> Result
     Ok(derive_key_set(passkey, &salt)?)
 }
 
-/// The keys from a source that needs no typing: the remembered device, then the askpass
-/// program. `None` when neither is available. Errors when askpass fails or derivation fails.
+/// Resolves keys without a terminal prompt. Returns an open database when the remembered device
+/// already opened it for the requested use.
 pub(crate) fn automatic_keys(
     store: &dyn CredentialStore,
     data_dir: &Path,
-) -> Result<Option<KeySet>> {
-    if let Some(keys) = remembered_keys(store, data_dir) {
-        return Ok(Some(keys));
+    askpass_program: Option<&Path>,
+    key_use: KeyUse,
+) -> Result<Option<ResolvedKeys>> {
+    if let Some(resolved) = remembered_keys(store, data_dir, key_use)? {
+        return Ok(Some(resolved));
     }
-    if !askpass_configured() {
+    if askpass_program.is_none() {
         return Ok(None);
     }
-    derive_keys(data_dir, read_passkey(PasskeyKind::Current)?).map(Some)
+    let passkey = read_passkey(PasskeyKind::Current, askpass_program)?;
+    derive_keys(data_dir, passkey).map(|keys| {
+        Some(ResolvedKeys {
+            keys,
+            database: None,
+        })
+    })
 }
 
-/// Derives both data-directory keys from a supplied passkey; without one, takes the remembered
-/// device's keys, else obtains a passkey (askpass, else a prompt on stderr). Errors when no
-/// passkey can be obtained, the salt cannot be loaded, or derivation fails.
+/// Resolves a supplied passkey, a remembered device, askpass or a terminal prompt, in that order.
+/// Returns an open database when the remembered device already opened it for the requested use.
 pub(crate) fn resolve_derived_key(
     store: &dyn CredentialStore,
     data_dir: &Path,
     passkey: Option<Zeroizing<String>>,
-) -> Result<KeySet> {
+    askpass_program: Option<&Path>,
+    key_use: KeyUse,
+) -> Result<ResolvedKeys> {
     let passkey = match passkey {
         Some(passkey) => passkey,
-        None => match remembered_keys(store, data_dir) {
-            Some(keys) => return Ok(keys),
-            None => read_passkey(PasskeyKind::Current)?,
+        None => match remembered_keys(store, data_dir, key_use)? {
+            Some(resolved) => return Ok(resolved),
+            None => read_passkey(PasskeyKind::Current, askpass_program)?,
         },
     };
-    derive_keys(data_dir, passkey)
+    let keys = derive_keys(data_dir, passkey)?;
+    Ok(ResolvedKeys {
+        keys,
+        database: None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use adamantine_app::data_dir::set_up_passkey;
     use adamantine_app::remembered_device::InMemoryCredentialStore;
-    use adamantine_core::config::Config;
 
     use super::*;
 
@@ -166,7 +232,6 @@ mod tests {
         let (_database, keys) =
             set_up_passkey(dir.path(), Zeroizing::new(PASSKEY.to_owned())).unwrap();
         remembered_device::remember_directory(store, dir.path(), &keys).unwrap();
-        adamantine_config::set_data_dir(dir.path().to_path_buf()).unwrap();
         (dir, keys)
     }
 
@@ -174,22 +239,48 @@ mod tests {
     fn an_opted_in_directory_unlocks_from_the_injected_store_without_a_prompt() {
         let store = InMemoryCredentialStore::new();
         let (dir, keys) = remembered_directory(&store);
-        let mut config = Config::default();
-        config.unlock.remember_device = true;
-        adamantine_config::save(&config).unwrap();
+        let unrelated = tempfile::tempdir().unwrap();
+        adamantine_config::set_data_dir(unrelated.path().to_path_buf()).unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[unlock]\nremember_device = true\n",
+        )
+        .unwrap();
 
-        let unlocked = resolve_derived_key(&store, dir.path(), None).unwrap();
+        let unlocked =
+            resolve_derived_key(&store, dir.path(), None, None, KeyUse::WriteDatabase).unwrap();
 
-        assert_eq!(unlocked.to_bytes(), keys.to_bytes());
+        assert_eq!(unlocked.keys.to_bytes(), keys.to_bytes());
+        assert!(
+            unlocked
+                .database
+                .unwrap()
+                .list_sessions()
+                .unwrap()
+                .is_empty()
+        );
+        let unlocked =
+            resolve_derived_key(&store, dir.path(), None, None, KeyUse::ReadDatabase).unwrap();
+        assert!(
+            unlocked
+                .database
+                .unwrap()
+                .execute_batch("CREATE TABLE extra (value)")
+                .is_err()
+        );
     }
 
     #[test]
     fn a_config_that_does_not_load_skips_the_remembered_device_instead_of_failing() {
         let store = InMemoryCredentialStore::new();
         let (dir, _keys) = remembered_directory(&store);
-        std::fs::write(adamantine_config::config_path(), "not = = toml").unwrap();
+        std::fs::write(dir.path().join("config.toml"), "not = = toml").unwrap();
 
-        assert!(remembered_keys(&store, dir.path()).is_none());
+        assert!(
+            remembered_keys(&store, dir.path(), KeyUse::WriteDatabase)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -197,6 +288,10 @@ mod tests {
         let store = InMemoryCredentialStore::new();
         let (dir, _keys) = remembered_directory(&store);
 
-        assert!(remembered_keys(&store, dir.path()).is_none());
+        assert!(
+            remembered_keys(&store, dir.path(), KeyUse::WriteDatabase)
+                .unwrap()
+                .is_none()
+        );
     }
 }

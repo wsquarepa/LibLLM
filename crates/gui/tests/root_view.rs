@@ -6902,6 +6902,41 @@ async fn switching_sessions_mid_generation_keeps_the_partial_reply_in_the_first(
 }
 
 #[gpui::test]
+async fn showing_the_open_session_again_keeps_a_retried_reply_off_the_screen(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["New answer"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(
+        cx,
+        &stream.api_url,
+        &[(Role::User, "Question"), (Role::Assistant, "Old answer")],
+    );
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "r");
+    wait_for_draft(&view, &mut visual, "New answer");
+
+    click_row(&mut visual, &id);
+
+    assert_eq!(
+        shown_messages(&view, &visual),
+        [(Role::User, "Question".to_owned())],
+        "the reply being replaced stays off the screen"
+    );
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(
+        shown_messages(&view, &visual),
+        [
+            (Role::User, "Question".to_owned()),
+            (Role::Assistant, "New answer".to_owned())
+        ]
+    );
+}
+
+#[gpui::test]
 async fn a_message_is_stored_exactly_as_typed_including_its_outer_whitespace(
     cx: &mut TestAppContext,
 ) {

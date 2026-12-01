@@ -457,6 +457,8 @@ fn run_request(
 struct ActiveGeneration {
     stop: StopHandle,
     request: Request,
+    /// The messages shown before the request changed them, shown again if it is refused.
+    before: Vec<ChatMessage>,
     /// When the request was made, which the line over the composer counts from.
     started_at: Instant,
     _events: Task<()>,
@@ -866,9 +868,17 @@ impl ChatView {
     }
 
     /// Shows the open session, or none. Showing a different session than before ends a
-    /// generation in progress, which keeps what it had received.
+    /// generation in progress, which keeps what it had received. Showing the same session while
+    /// a request is pending keeps the messages that request shows, which are not all stored yet.
     pub fn show(&mut self, shown: Option<ShownSession>, cx: &mut Context<Self>) {
         let same_session = self.shown.as_ref().map(|s| &s.id) == shown.as_ref().map(|s| &s.id);
+        let shown = match (shown, self.shown.take()) {
+            (Some(mut incoming), Some(current)) if same_session && self.generation.is_some() => {
+                incoming.messages = current.messages;
+                Some(incoming)
+            }
+            (incoming, _) => incoming,
+        };
         let role_problem = shown.as_ref().and_then(|s| s.role_problem.as_ref());
         if !same_session || role_problem != self.dismissed_role_problem.as_ref() {
             self.dismissed_role_problem = None;
@@ -958,11 +968,6 @@ impl ChatView {
             return;
         }
         self.clear_composer(window, cx);
-        if let Some(shown) = self.shown.as_mut() {
-            shown
-                .messages
-                .push(ChatMessage::pending(Role::User, text.clone()));
-        }
         window.focus(&self.composer.read(cx).focus_handle(cx), cx);
         self.start(Request::Send(text), window, cx);
     }
@@ -1080,6 +1085,11 @@ impl ChatView {
                     self.draft = Some(original.stored_text);
                 }
             }
+            Request::Send(text) => {
+                shown
+                    .messages
+                    .push(ChatMessage::pending(Role::User, text.clone()));
+            }
             Request::RetryReply(node_id) => cut_before(&mut shown.messages, *node_id),
             Request::Edit {
                 node_id,
@@ -1092,7 +1102,7 @@ impl ChatView {
                     .messages
                     .push(ChatMessage::pending(Role::User, text.clone()));
             }
-            Request::Send(_) | Request::Retry | Request::Edit { .. } => {}
+            Request::Retry | Request::Edit { .. } => {}
         }
     }
 
@@ -1101,6 +1111,7 @@ impl ChatView {
             return;
         };
         let session_id = shown.id.clone();
+        let before = shown.messages.clone();
         self.error = None;
         self.retry = None;
         self.note = None;
@@ -1155,6 +1166,7 @@ impl ChatView {
         self.generation = Some(ActiveGeneration {
             stop,
             request,
+            before,
             started_at: cx.background_executor().now(),
             _events: events,
             _tick: tick,
@@ -1183,9 +1195,9 @@ impl ChatView {
         cx.notify();
     }
 
-    /// The request never reached storage, so there is no stored message to retry. A message that
-    /// was not stored goes back to the composer, and an edit back to the editor, instead of being
-    /// lost.
+    /// The request never reached storage, so there is no stored message to retry. The messages
+    /// are shown as they were before the request, a message that was not stored goes back to
+    /// the composer, and an edit back to the editor, instead of being lost.
     fn request_refused(
         &mut self,
         request: &Request,
@@ -1193,16 +1205,16 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Request::Send(text) = request {
-            if let Some(shown) = self.shown.as_mut() {
-                shown.messages.pop();
-            }
-            if self.composer.read(cx).value().is_empty() {
-                self.composer.update(cx, |composer, cx| {
-                    composer.set_value(text.clone(), window, cx)
-                });
-                self.draft_changed(cx);
-            }
+        if let (Some(shown), Some(generation)) = (self.shown.as_mut(), self.generation.as_mut()) {
+            shown.messages = std::mem::take(&mut generation.before);
+        }
+        if let Request::Send(text) = request
+            && self.composer.read(cx).value().is_empty()
+        {
+            self.composer.update(cx, |composer, cx| {
+                composer.set_value(text.clone(), window, cx)
+            });
+            self.draft_changed(cx);
         }
         if let Request::Edit {
             node_id,

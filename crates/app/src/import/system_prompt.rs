@@ -1,10 +1,11 @@
 //! The System prompt adapter: a text file whose stem names the prompt.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use adamantine_core::system_prompt::{BUILTIN_ASSISTANT, BUILTIN_ROLEPLAY, SystemPromptFile};
 use adamantine_storage::DbError;
-use adamantine_storage::db::Database;
+use adamantine_storage::db::{CharacterPresence, Database};
 
 use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem, slug_key};
 
@@ -42,6 +43,10 @@ pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbEr
     Ok(slug_key::find(KIND, stored(db)?, name))
 }
 
+pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
+    Ok(stored(db)?.into_iter().map(|(key, _)| key).collect())
+}
+
 pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
     Ok(stored(db)?.into_iter().map(|(_, name)| name).collect())
 }
@@ -52,8 +57,10 @@ pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
 /// `prompt::build_effective_system_prompt` picks them.
 pub(super) fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, DbError> {
     match stored.key() {
-        BUILTIN_ROLEPLAY => db.count_sessions_without_own_prompt(true),
-        BUILTIN_ASSISTANT => db.count_sessions_without_own_prompt(false),
+        BUILTIN_ROLEPLAY => db.count_sessions_without_own_prompt(CharacterPresence::WithCharacter),
+        BUILTIN_ASSISTANT => {
+            db.count_sessions_without_own_prompt(CharacterPresence::WithoutCharacter)
+        }
         _ => Ok(0),
     }
 }

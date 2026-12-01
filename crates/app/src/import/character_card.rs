@@ -1,5 +1,6 @@
 //! The Character card adapter: SillyTavern V1 and V2 cards from JSON or a PNG's `chara` chunk.
 
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::Path;
 
@@ -98,6 +99,14 @@ pub(super) fn name_key(name: &str) -> String {
 
 pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
     Ok(slug_key::find(KIND, db.list_characters()?, name))
+}
+
+pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
+    Ok(db
+        .list_characters()?
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect())
 }
 
 pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {

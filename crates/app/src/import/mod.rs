@@ -13,6 +13,7 @@ mod slug_key;
 mod system_prompt;
 mod world_book;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -645,6 +646,20 @@ pub fn list_names(db: &Database, kind: ImportKind) -> Result<Vec<String>, Import
         ImportKind::WorldBook => world_book::names(db),
         ImportKind::Persona => persona::names(db),
         ImportKind::SystemPrompt => system_prompt::names(db),
+    }
+    .map_err(|source| ImportError::Lookup { kind, source })
+}
+
+/// The comparison keys of every stored item of `kind`, as its adapter's "find by name" reads
+/// them.
+///
+/// Errors when the stored items cannot be listed.
+fn stored_keys(db: &Database, kind: ImportKind) -> Result<HashSet<String>, ImportError> {
+    match kind {
+        ImportKind::CharacterCard => character_card::keys(db),
+        ImportKind::WorldBook => world_book::keys(db),
+        ImportKind::Persona => persona::keys(db),
+        ImportKind::SystemPrompt => system_prompt::keys(db),
     }
     .map_err(|source| ImportError::Lookup { kind, source })
 }

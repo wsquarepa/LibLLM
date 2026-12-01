@@ -7,9 +7,9 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex};
 use gpui_kit_assets::IconName;
 
-use super::Library;
 use super::detail::marked;
 use super::preset_list::DEFAULT_PRESET_KEPT;
+use super::{Layout, Library};
 use crate::detail_panel::{self, section_label};
 use crate::dialog_controls::{CONTROL_SIZE, labelled_button};
 use crate::theme::type_scale::SUPPORTING_SIZE;
@@ -21,17 +21,18 @@ const ACTION_ICON_SIZE: Pixels = px(16.);
 
 impl Library {
     /// What the panel holds for the preset at the cursor: its details, and below them its
-    /// actions. `None` without a preset there. As a view of its own the details start with Back.
+    /// actions. `None` without a preset there. In the narrow layout, a view of its own, the
+    /// details start with Back.
     pub(super) fn preset_detail(
         &self,
-        own_view: bool,
+        layout: Layout,
         cx: &Context<Self>,
     ) -> Option<[AnyElement; 2]> {
         let preset = self.presets.selected()?;
         let id = preset.id;
         let is_default = id == DEFAULT_SAMPLING_PRESET_ID;
         let mut contents = Vec::new();
-        if own_view {
+        if layout == Layout::Narrow {
             contents.push(self.detail_back(cx).into_any_element());
         }
         contents.push(detail_panel::heading(&preset.name).into_any_element());

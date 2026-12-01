@@ -21,6 +21,15 @@ use crate::keyboard::{CARD_GRID_CONTEXT, PickCard};
 use crate::portrait_card::{self, CardState, portrait_card};
 use crate::theme;
 
+/// How a view lays out a list and the details of what it selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Layout {
+    /// The details stand beside the list.
+    Wide,
+    /// The details are a view of their own, shown in place of the list.
+    Narrow,
+}
+
 /// The inset the focus ring reserves on each side of the grid.
 pub(crate) const RING: Pixels = px(2.);
 
@@ -195,12 +204,12 @@ pub(crate) trait CardGridHost: Render {
 
     fn set_card_cursor(&mut self, cursor: Option<usize>, cx: &mut Context<Self>);
 
-    /// The user activated the card at `position`, with Enter or a click. `narrow` is whether
-    /// the grid was drawn in a narrow layout.
+    /// The user activated the card at `position`, with Enter or a click, in a grid drawn in
+    /// `layout`.
     fn open_card(
         &mut self,
         position: usize,
-        narrow: bool,
+        layout: Layout,
         window: &mut Window,
         cx: &mut Context<Self>,
     );
@@ -274,7 +283,7 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
     host: &H,
     cards: CardKind,
     width: Pixels,
-    narrow: bool,
+    layout: Layout,
     cx: &Context<H>,
 ) -> impl IntoElement + use<H> {
     let width = (width - RING * 2.).max(px(0.));
@@ -308,11 +317,11 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
         }))
         .on_action(cx.listener(move |host: &mut H, _: &OpenCard, window, cx| {
             let position = host.card_grid().cursor.unwrap_or(0);
-            host.open_card(position, narrow, window, cx);
+            host.open_card(position, layout, window, cx);
         }))
         .on_action(cx.listener(move |host: &mut H, _: &PickCard, window, cx| {
             if let Some(position) = host.card_grid().cursor {
-                host.open_card(position, narrow, window, cx);
+                host.open_card(position, layout, window, cx);
             } else {
                 move_cursor(host, CardMove::Down, columns, cx);
             }
@@ -353,7 +362,7 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
                             .h(row_height)
                             .children(
                                 (start..end)
-                                    .filter_map(|position| card(host, cards, position, narrow, cx)),
+                                    .filter_map(|position| card(host, cards, position, layout, cx)),
                             )
                     })
                     .collect()
@@ -378,7 +387,7 @@ fn card<H: CardGridHost>(
     host: &H,
     cards: CardKind,
     position: usize,
-    narrow: bool,
+    layout: Layout,
     cx: &Context<H>,
 ) -> Option<impl IntoElement + use<H>> {
     let grid = host.card_grid();
@@ -400,7 +409,7 @@ fn card<H: CardGridHost>(
             .aria_label(card_label(entry))
             .aria_selected(mark.unwrap_or(at_cursor))
             .on_click(cx.listener(move |host: &mut H, _, window, cx| {
-                host.open_card(position, narrow, window, cx);
+                host.open_card(position, layout, window, cx);
             })),
     )
 }

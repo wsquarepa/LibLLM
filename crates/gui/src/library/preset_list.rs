@@ -15,7 +15,7 @@ use gpui_component::{ActiveTheme as _, VirtualListScrollHandle, v_flex, v_virtua
 use uuid::Uuid;
 
 use super::{
-    DeleteItem, DuplicateItem, EMPTY_SELECTOR, Library, LibraryEvent, NewItem, OpenCard,
+    DeleteItem, DuplicateItem, EMPTY_SELECTOR, Layout, Library, LibraryEvent, NewItem, OpenCard,
     PresetRequest, RenameItem, ShowItemMenu,
 };
 use crate::composer_chips::sampling_summary;
@@ -256,19 +256,20 @@ impl Library {
 
     /// Enter on the list: the editor where the details are already on screen, and the details
     /// where they are not.
-    fn open_preset_row(&mut self, narrow: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_preset_row(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
         if self.presets.renaming.is_some() {
             return;
         }
         let Some(id) = self.selected_preset() else {
             return;
         };
-        if narrow {
-            self.detail_view = true;
-            window.focus(&self.back_focus, cx);
-            cx.notify();
-        } else {
-            self.edit_preset(id, window, cx);
+        match layout {
+            Layout::Narrow => {
+                self.detail_view = true;
+                window.focus(&self.back_focus, cx);
+                cx.notify();
+            }
+            Layout::Wide => self.edit_preset(id, window, cx),
         }
     }
 
@@ -276,7 +277,7 @@ impl Library {
         &mut self,
         id: Uuid,
         click_count: usize,
-        narrow: bool,
+        layout: Layout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -291,8 +292,8 @@ impl Library {
         self.presets.renaming = None;
         self.select_preset(id, cx);
         window.focus(&self.presets.focus, cx);
-        if narrow {
-            self.open_preset_row(narrow, window, cx);
+        if layout == Layout::Narrow {
+            self.open_preset_row(layout, window, cx);
         } else if click_count == 2 {
             self.edit_preset(id, window, cx);
         }
@@ -444,7 +445,7 @@ impl Library {
     pub(super) fn preset_list(
         &self,
         width: Pixels,
-        narrow: bool,
+        layout: Layout,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let count = self.presets.filtered.len();
@@ -466,7 +467,7 @@ impl Library {
                 library.move_preset_cursor(CursorDirection::Next, cx);
             }))
             .on_action(cx.listener(move |library, _: &OpenCard, window, cx| {
-                library.open_preset_row(narrow, window, cx);
+                library.open_preset_row(layout, window, cx);
             }))
             .on_action(cx.listener(|library, _: &RenameItem, window, cx| {
                 if let Some(id) = library.selected_preset() {
@@ -506,7 +507,7 @@ impl Library {
                 Rc::new(sizes),
                 move |library, visible, _, cx| {
                     visible
-                        .filter_map(|position| library.preset_row(position, narrow, cx))
+                        .filter_map(|position| library.preset_row(position, layout, cx))
                         .collect()
                 },
             )
@@ -527,7 +528,7 @@ impl Library {
     fn preset_row(
         &self,
         position: usize,
-        narrow: bool,
+        layout: Layout,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let preset = self.presets.at(position)?;
@@ -591,7 +592,7 @@ impl Library {
                     )
                 })
                 .on_click(cx.listener(move |library, event: &ClickEvent, window, cx| {
-                    library.click_preset(id, event.click_count(), narrow, window, cx);
+                    library.click_preset(id, event.click_count(), layout, window, cx);
                 }))
                 .on_mouse_down(
                     MouseButton::Right,

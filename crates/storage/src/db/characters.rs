@@ -53,7 +53,7 @@ pub fn insert_character(
                 serde_json::to_string(&card.alternate_greetings)
                     .map_err(|source| DbError::Json {
                         context: "failed to serialize alternate_greetings".to_owned(),
-                        source,
+                        source: source.into(),
                     })?;
             let (note_text, note_depth, note_at_top) = author_note_columns(card);
             let picture_key = picture_png.map(picture_key);
@@ -144,7 +144,7 @@ pub fn load_character(conn: &Connection, slug: &str) -> Result<CharacterCard> {
             serde_json::from_str(&alternate_greetings_json)
                 .map_err(|source| DbError::Json {
                     context: "failed to deserialize alternate_greetings".to_owned(),
-                    source,
+                    source: source.into(),
                 })?;
         let depth = u32::try_from(author_note_depth).unwrap_or_else(|_| {
             tracing::warn!(
@@ -251,7 +251,7 @@ pub fn update_character(conn: &Connection, slug: &str, card: &CharacterCard) -> 
                 serde_json::to_string(&card.alternate_greetings)
                     .map_err(|source| DbError::Json {
                         context: "failed to serialize alternate_greetings".to_owned(),
-                        source,
+                        source: source.into(),
                     })?;
             let (note_text, note_depth, note_at_top) = author_note_columns(card);
             let affected = conn

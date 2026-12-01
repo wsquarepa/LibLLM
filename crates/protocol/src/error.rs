@@ -1,5 +1,9 @@
 //! Typed error type for the protocol layer.
 
+use std::error::Error;
+
+use adamantine_core::text::error_chain;
+
 use crate::client::AuthError;
 
 /// All errors produced by the protocol layer (HTTP client, tokenizer, summarizer).
@@ -19,7 +23,11 @@ pub enum ApiError {
 
     /// The server returned a non-2xx HTTP status. `body` is at most a bounded excerpt of the
     /// response, ending in a bracketed note when it was cut, and empty for tokenizer requests.
-    #[error("API returned {status}: {body}")]
+    ///
+    /// `Display` names the status alone, because a server can echo the request (chat text, file
+    /// content) into its body and error chains reach log fields; [`user_text`] adds the body
+    /// where the user reads it.
+    #[error("API returned {status}")]
     HttpStatus { status: u16, body: String },
 
     /// A required field was absent from a successful server response.
@@ -41,6 +49,23 @@ pub enum ApiError {
 impl From<reqwest::Error> for ApiError {
     fn from(error: reqwest::Error) -> Self {
         ApiError::Request(crate::redact::redact_request_url(error))
+    }
+}
+
+/// `error` with its causes as [`error_chain`] renders them, followed by the server's body
+/// excerpt when a cause is [`ApiError::HttpStatus`] with a non-empty body. For text the user
+/// reads; a log field takes [`error_chain`], which leaves the body out.
+pub fn user_text(error: &(dyn Error + 'static)) -> String {
+    let chain = error_chain(error);
+    let body = std::iter::successors(Some(error), |&cause| cause.source()).find_map(|cause| {
+        match cause.downcast_ref::<ApiError>() {
+            Some(ApiError::HttpStatus { body, .. }) if !body.is_empty() => Some(body),
+            _ => None,
+        }
+    });
+    match body {
+        Some(body) => format!("{chain}: {body}"),
+        None => chain,
     }
 }
 

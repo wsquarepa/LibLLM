@@ -30,10 +30,11 @@ pub enum ConfigError {
         #[source]
         source: std::io::Error,
     },
-    /// The config file contains invalid TOML or config values.
+    /// The config file contains invalid TOML or config values. The message drops a value it
+    /// would quote, which can be a credential.
     #[error(
         "failed to parse {path} at line {line}, column {column}: {message}",
-        message = .parse_error.message()
+        message = adamantine_core::redact::serde_message(.parse_error.message())
     )]
     Parse {
         path: PathBuf,
@@ -534,12 +535,28 @@ mod tests {
                 format!(
                     "failed to parse {} at line {expected_line}, column {expected_column}: {}",
                     path.display(),
-                    parse_error.message()
+                    adamantine_core::redact::serde_message(parse_error.message())
                 )
             );
             assert_eq!(error_chain(&error), error.to_string());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
         }
+    }
+
+    #[test]
+    fn load_names_the_expected_type_of_a_wrongly_typed_value_without_quoting_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "tls_skip_verify = \"hunter2\"\n").unwrap();
+
+        let error = load_at(&path).unwrap_err();
+
+        let chain = error_chain(&error);
+        assert!(
+            chain.ends_with("invalid type, expected a boolean"),
+            "{chain}"
+        );
+        assert!(!chain.contains("hunter2"), "{chain}");
     }
 
     #[test]

@@ -29,10 +29,9 @@ mod base64_bytes {
                         .ok_or_else(|| D::Error::custom("blob array element is not a valid byte"))
                 })
                 .collect(),
-            other => Err(D::Error::custom(format!(
-                "blob must be a base64 string or byte array, got: {}",
-                other
-            ))),
+            _ => Err(D::Error::custom(
+                "blob must be a base64 string or byte array",
+            )),
         }
     }
 }
@@ -81,15 +80,15 @@ impl<'de> serde::Deserialize<'de> for FingerprintField {
                 return Err(serde::de::Error::custom("empty fingerprint hex"));
             }
             if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Err(serde::de::Error::custom(format!(
-                    "fingerprint contains non-hex characters: {hex}"
-                )));
+                return Err(serde::de::Error::custom(
+                    "fingerprint contains non-hex characters",
+                ));
             }
             return Ok(FingerprintField::Known(hex.to_string()));
         }
-        Err(serde::de::Error::custom(format!(
-            "invalid fingerprint field: {raw}"
-        )))
+        Err(serde::de::Error::custom(
+            "fingerprint field is neither `unknown` nor `known:<hex>`",
+        ))
     }
 }
 
@@ -387,7 +386,7 @@ pub fn load_index(path: &Path) -> Result<BackupIndex> {
     let index: BackupIndex =
         serde_json::from_slice(&data).map_err(|source| BackupError::IndexParse {
             path: path.to_owned(),
-            source,
+            source: source.into(),
         })?;
 
     index.validate_filenames()?;
@@ -428,7 +427,8 @@ pub fn open_index_read_only(path: &Path) -> Result<BackupIndex> {
 
 /// Persists a `BackupIndex` to the given path using an atomic write.
 pub fn save_index(path: &Path, index: &BackupIndex) -> Result<()> {
-    let data = serde_json::to_vec_pretty(index).map_err(BackupError::IndexSerialize)?;
+    let data = serde_json::to_vec_pretty(index)
+        .map_err(|source| BackupError::IndexSerialize(source.into()))?;
     adamantine_core::crypto::write_atomic(path, &data).map_err(|source| BackupError::IndexWrite {
         path: path.to_owned(),
         source,

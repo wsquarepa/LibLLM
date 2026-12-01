@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use adamantine_core::crypto::CryptoError;
+use adamantine_core::redact::JsonError;
 
 /// All errors produced by the backup crate.
 #[derive(Debug, thiserror::Error)]
@@ -21,12 +22,12 @@ pub enum BackupError {
     IndexParse {
         path: PathBuf,
         #[source]
-        source: serde_json::Error,
+        source: JsonError,
     },
 
     /// The index file could not be serialized.
     #[error("failed to serialize index")]
-    IndexSerialize(#[source] serde_json::Error),
+    IndexSerialize(#[source] JsonError),
 
     /// The index file could not be written to disk.
     #[error("failed to write index file {path}")]
@@ -352,7 +353,7 @@ pub enum BackupError {
 
     /// The rekey journal could not be serialized.
     #[error("serialize rekey journal")]
-    RekeyJournalSerialize(#[source] serde_json::Error),
+    RekeyJournalSerialize(#[source] JsonError),
 
     /// Atomic write of the rekey journal failed.
     #[error("atomic write of rekey journal")]
@@ -368,7 +369,7 @@ pub enum BackupError {
 
     /// Parsing the rekey journal failed.
     #[error("parse rekey journal")]
-    RekeyJournalParse(#[source] serde_json::Error),
+    RekeyJournalParse(#[source] JsonError),
 
     /// Removing a file during rekey cleanup/rollback failed.
     #[error("remove {path}")]

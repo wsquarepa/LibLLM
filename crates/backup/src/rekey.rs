@@ -26,7 +26,8 @@ pub fn sidecar_path(backups_dir: &Path) -> PathBuf {
 }
 
 pub fn write_journal(backups_dir: &Path, journal: &RekeyJournal) -> Result<()> {
-    let bytes = serde_json::to_vec_pretty(journal).map_err(BackupError::RekeyJournalSerialize)?;
+    let bytes = serde_json::to_vec_pretty(journal)
+        .map_err(|source| BackupError::RekeyJournalSerialize(source.into()))?;
     adamantine_core::crypto::write_atomic(&journal_path(backups_dir), &bytes)
         .map_err(BackupError::RekeyJournalWrite)
 }
@@ -40,7 +41,8 @@ pub fn read_journal(backups_dir: &Path) -> Result<Option<RekeyJournal>> {
         path: p.clone(),
         source,
     })?;
-    let j: RekeyJournal = serde_json::from_slice(&bytes).map_err(BackupError::RekeyJournalParse)?;
+    let j: RekeyJournal = serde_json::from_slice(&bytes)
+        .map_err(|source| BackupError::RekeyJournalParse(source.into()))?;
     Ok(Some(j))
 }
 

@@ -6,6 +6,7 @@ use adamantine_app::probes::{self, StartupEvent};
 use adamantine_app::settings::EffectiveConnectionConfig;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
+use adamantine_protocol::error::user_text;
 use adamantine_protocol::tokenizer::TokenCounter;
 use gpui::{Context, Task};
 use tokio::sync::mpsc;
@@ -152,7 +153,7 @@ impl AppView {
         match event {
             StartupEvent::ModelFetched(Ok(name)) => self.backend.model = ModelStatus::Ready(name),
             StartupEvent::ModelFetched(Err(error)) => {
-                self.fail_model_probe(error_chain(&error), cx);
+                self.fail_model_probe(user_text(&error), cx);
             }
             StartupEvent::ServerContextSize(size) => {
                 self.backend.context_size = Some(size);

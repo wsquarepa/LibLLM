@@ -1,24 +1,24 @@
 //! The sessions the sidebar lists and the one the chat pane shows: opening, creating, renaming,
 //! deleting and switching branches.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
 use adamantine_app::branches;
-use adamantine_app::characters;
 use adamantine_app::chat::Direction;
 use adamantine_app::display::{DisplaySettings, shown_branch};
 use adamantine_app::message_header::MessageAuthors;
 use adamantine_app::prompt::RoleNames;
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
 use adamantine_config::ConfigError;
-use adamantine_core::config::Config;
 use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use gpui::{AppContext as _, Context, Focusable as _, Task, Window};
 
 use super::AppView;
+use super::roles::{PictureOwner, StoredPicture};
 use super::worker::{read_database, run_blocking};
 use crate::chat_view::{ChatMessage, PendingWrite, ShownSession, visible_messages};
 use crate::composer_chips::Chosen;
@@ -101,23 +101,47 @@ impl Opening {
     }
 }
 
-/// The sessions as one read found them: the listing, and the session to open with the outcome of
-/// loading it. `open` is `None` when the reading opens no session.
+/// The sessions as one read found them: the listing, the pictures of their characters by
+/// session id, and the session to open with the outcome of loading it. `open` is `None` when the
+/// reading opens no session.
 struct SessionsRead {
     sessions: Vec<SessionSummary>,
+    pictures: Vec<StoredPicture>,
     open: Option<Result<OpenSession, SessionStoreError>>,
 }
 
+/// Reads the sessions, their characters' pictures as [`StoredPicture::read`] reads them for the
+/// keys in `live`, and the session `opening` asks for.
 fn read_sessions(
     db: &Database,
     opening: &Opening,
     display: &DisplaySettings,
+    live: &HashSet<String>,
 ) -> Result<SessionsRead, SessionStoreError> {
     let sessions = sessions_store::list_sessions(db, display)?;
+    let pictures = sessions
+        .iter()
+        .filter_map(|session| {
+            let slug = session.character_slug.as_deref()?;
+            let key = session.character_picture_key.clone()?;
+            Some(StoredPicture::read(
+                db,
+                PictureOwner::Character,
+                slug,
+                key,
+                session.id.clone(),
+                live,
+            ))
+        })
+        .collect();
     let open = opening
         .choose(&sessions)
         .map(|id| load_open_session(db, id, display));
-    Ok(SessionsRead { sessions, open })
+    Ok(SessionsRead {
+        sessions,
+        pictures,
+        open,
+    })
 }
 
 /// What the panes show when the sessions cannot be read again.
@@ -172,27 +196,26 @@ impl AppView {
         direction: Direction,
         cx: &mut Context<Self>,
     ) {
-        let (Some(id), Some(db)) = (
-            self.open_session_id().map(str::to_owned),
-            self.session.open.as_mut().map(|open| &mut open.database),
-        ) else {
+        let Some(id) = self.open_session_id().map(str::to_owned) else {
             return;
         };
-        match branches::switch_branch(db, &id, node_id, direction) {
-            Ok(_) => self.refresh_open_session(cx),
-            Err(error) => {
-                tracing::error!(error = %error_chain(&error), "app_view.switch_branch");
-                let message = error_chain(&error);
-                self.chat
+        self.write_sessions(
+            "switch_branch",
+            move |db| branches::switch_branch(db, &id, node_id, direction),
+            |view, _, cx| view.refresh_open_session(cx),
+            |view, message, cx| {
+                view.chat
                     .update(cx, |chat, cx| chat.show_error(message, cx));
-            }
-        }
+            },
+            cx,
+        );
     }
 
-    /// Whether the sessions are being read, or a change to them is being stored.
+    /// Whether the sessions or the characters and personas shown with them are being read, or a
+    /// change to the sessions is being stored.
     #[doc(hidden)]
     pub fn sessions_busy(&self) -> bool {
-        self.sessions_reading.is_some() || self.session_writes > 0
+        self.sessions_reading.is_some() || self.roles_reading.is_some() || self.session_writes > 0
     }
 
     /// What the panes open once the sessions are read again without asking for another session:
@@ -250,8 +273,9 @@ impl AppView {
         };
         let display = Arc::clone(&self.display);
         let read_opening = opening.clone();
+        let live = self.portraits.live_keys();
         let reading = read_database(cx, location, move |db| {
-            read_sessions(db, &read_opening, &display)
+            read_sessions(db, &read_opening, &display, &live)
         });
         let window = self.window;
         let task = cx.spawn(async move |this, cx| {
@@ -283,7 +307,11 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let SessionsRead { sessions, open } = match read {
+        let SessionsRead {
+            sessions,
+            pictures,
+            open,
+        } = match read {
             Ok(read) => read,
             Err(error) => {
                 match on_failure {
@@ -292,7 +320,7 @@ impl AppView {
                         .update(cx, |chat, cx| chat.reload_failed(window, cx)),
                     FailedListing::ShowsNone => {
                         self.open = None;
-                        self.show_in_sidebar(Vec::new(), cx);
+                        self.show_in_sidebar(Vec::new(), Vec::new(), cx);
                         self.chat.update(cx, |chat, cx| chat.show(None, window, cx));
                     }
                 }
@@ -321,7 +349,7 @@ impl AppView {
             }
         };
         self.settings.flush();
-        self.publish_sessions(sessions, window, cx);
+        self.publish_sessions(sessions, pictures, window, cx);
         if deleted_row_had_focus {
             window.focus(&sidebar_focus, cx);
         }
@@ -335,21 +363,6 @@ impl AppView {
     ) {
         tracing::error!(operation, error = %error_chain(error.as_ref()), "app_view.sessions");
         self.fail_in_sidebar(format!("{error:#}"), cx);
-    }
-
-    /// The saved config a new chat starts from. One that cannot be read refuses the chat and
-    /// says why.
-    pub(super) fn new_chat_config(&mut self, cx: &mut Context<Self>) -> Option<Config> {
-        match adamantine_config::load() {
-            Ok(saved) => Some(saved),
-            Err(error) => {
-                tracing::error!(error = %error_chain(&error), "app_view.new_chat_config");
-                let message = error_chain(&error);
-                self.sidebar
-                    .update(cx, |sidebar, cx| sidebar.fail(message, cx));
-                None
-            }
-        }
     }
 
     /// Stores `write` off the foreground on a connection of its own, once every session write
@@ -398,7 +411,7 @@ impl AppView {
         .detach();
     }
 
-    fn fail_in_sidebar(&mut self, message: String, cx: &mut Context<Self>) {
+    pub(super) fn fail_in_sidebar(&mut self, message: String, cx: &mut Context<Self>) {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.fail(message, cx));
     }
@@ -455,6 +468,7 @@ impl AppView {
     fn publish_sessions(
         &mut self,
         sessions: Vec<SessionSummary>,
+        pictures: Vec<StoredPicture>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -472,34 +486,23 @@ impl AppView {
                     role_problem: open.role_problem.clone().map(Into::into),
                 })
         });
-        self.show_in_sidebar(sessions, cx);
+        self.show_in_sidebar(sessions, pictures, cx);
         self.chat
             .update(cx, |chat, cx| chat.show(shown, window, cx));
         self.publish_roles(cx);
         self.publish_sampling_chip(cx);
     }
 
-    /// Lists `sessions` in the sidebar with their characters' current pictures.
-    pub(super) fn show_in_sidebar(
+    /// Lists `sessions` in the sidebar with their characters' `pictures`, by session id.
+    fn show_in_sidebar(
         &mut self,
         sessions: Vec<SessionSummary>,
+        pictures: Vec<StoredPicture>,
         cx: &mut Context<Self>,
     ) {
         let open_id = self.open.as_ref().map(|open| open.id.clone());
+        let pictures = self.cache_pictures(pictures);
         self.portraits.prune();
-        let database = self.session.open.as_ref().map(|open| &open.database);
-        let pictures = sessions
-            .iter()
-            .filter_map(|session| {
-                let db = database?;
-                let slug = session.character_slug.as_deref()?;
-                let key = session.character_picture_key.as_deref()?;
-                let image = self
-                    .portraits
-                    .get_or_load(key, || characters::character_picture_for_key(db, slug, key))?;
-                Some((session.id.clone(), image))
-            })
-            .collect();
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.show(sessions, open_id, pictures, cx)
         });

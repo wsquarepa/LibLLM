@@ -295,7 +295,7 @@ pub enum ImportError {
     InvalidJson {
         path: PathBuf,
         #[source]
-        source: serde_json::Error,
+        source: adamantine_core::redact::JsonError,
     },
 
     /// No signature matched, so the file's kind must be chosen. `candidates` lists the kinds
@@ -576,7 +576,7 @@ fn json_object(path: &Path, bytes: &[u8]) -> Result<Option<Map<String, Value>>, 
         Ok(_) => Ok(None),
         Err(source) => Err(ImportError::InvalidJson {
             path: path.to_owned(),
-            source,
+            source: source.into(),
         }),
     }
 }

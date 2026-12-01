@@ -213,6 +213,30 @@ impl AppView {
         self.publish_sampling_chip(cx);
     }
 
+    /// Lists the presets again in the wizard whose "+ New preset" opened the editor, and
+    /// chooses the one it saved under `id`. A listing that failed leaves the wizard's choice as
+    /// it was; the Library and the chip say why.
+    fn choose_for_wizard(
+        &mut self,
+        listed: &Listed,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(wizard) = self
+            .preset_for_wizard
+            .take()
+            .and_then(|wizard| wizard.upgrade())
+        else {
+            return;
+        };
+        if let Ok(presets) = listed {
+            wizard.update(cx, |wizard, cx| {
+                wizard.preset_saved(presets, id, window, cx)
+            });
+        }
+    }
+
     pub(super) fn library_preset_request(
         &mut self,
         library: &Entity<Library>,
@@ -250,6 +274,7 @@ impl AppView {
             },
             move |view, saved, window, cx| match saved {
                 Ok((id, listed)) => {
+                    view.choose_for_wizard(&listed, id, window, cx);
                     view.sampling_presets_changed(listed, window, cx);
                     library.update(cx, |library, cx| library.preset_saved(id, window, cx));
                 }

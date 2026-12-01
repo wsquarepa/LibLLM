@@ -50,6 +50,8 @@ pub const WIZARD_ERROR_SELECTOR: &str = "new-chat-error";
 pub const WIZARD_SUMMARY_SELECTOR: &str = "new-chat-summary";
 pub const WIZARD_FIRST_MESSAGE_SELECTOR: &str = "new-chat-first-message";
 pub const WIZARD_PRESET_SELECTOR: &str = "new-chat-preset";
+/// The preset select's last option, which opens the editor for a new preset.
+pub const WIZARD_NEW_PRESET_SELECTOR: &str = "new-chat-preset-option-new";
 
 /// The panel beside a step's grid.
 const DETAIL_WIDTH: Pixels = px(280.);
@@ -118,6 +120,8 @@ pub(crate) enum WizardEvent {
     LoadPictures(Vec<PictureRequest>),
     /// Answered by closing the wizard, or by [`NewChatWizard::fail`].
     Create(ChosenChat),
+    /// Answered by [`NewChatWizard::preset_saved`] once the editor saves a new preset.
+    NewSamplingPreset,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,6 +219,18 @@ impl NewChatWizard {
         self.offer = Some(offer.map_err(|error| format!("{error:#}")));
         self.refilter(cx);
         self.describe_persona(cx);
+    }
+
+    /// Lists `presets`, which the preset just saved under `id` is among, and chooses it.
+    pub(crate) fn preset_saved(
+        &mut self,
+        presets: &[SamplingPreset],
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.finalize.choose_saved(presets, id, window, cx);
+        cx.notify();
     }
 
     /// Why the last attempt to pick a card did nothing.

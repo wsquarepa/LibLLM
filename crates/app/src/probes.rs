@@ -1,9 +1,8 @@
 //! Backend discovery and ordered startup events delivered through the caller's bounded channel.
 
 use adamantine_core::preset::{InstructPreset, Stored};
-use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
-use adamantine_protocol::error::ApiError;
+use adamantine_protocol::error::{ApiError, user_text};
 use adamantine_protocol::tokenizer::TokenCounter;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -95,7 +94,7 @@ pub async fn test_connection(client: &ApiClient) -> ConnectionReport {
         Ok(model) => ConnectionReport::Reachable { model },
         Err(error) => ConnectionReport::Failed {
             url: format!("{}/models", client.base_url()),
-            reason: error_chain(&error),
+            reason: user_text(&error),
         },
     }
 }

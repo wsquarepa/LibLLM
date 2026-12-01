@@ -101,8 +101,9 @@ use adamantine_gui::new_chat::{
     NEW_CHAT_WIZARD_SELECTOR, NewChatWizard, PersonaPick, WIZARD_BACK_SELECTOR,
     WIZARD_CLOSE_SELECTOR, WIZARD_DETAIL_SELECTOR, WIZARD_ERROR_SELECTOR, WIZARD_FILTER_SELECTOR,
     WIZARD_FIRST_MESSAGE_SELECTOR, WIZARD_FOOTER_SELECTOR, WIZARD_HEADER_SELECTOR,
-    WIZARD_NEXT_SELECTOR, WIZARD_NOTE_SELECTOR, WIZARD_PRESET_SELECTOR, WIZARD_SUMMARY_SELECTOR,
-    new_chat_card_selector, new_chat_persona_selector, new_chat_preset_selector,
+    WIZARD_NEW_PRESET_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_NOTE_SELECTOR, WIZARD_PRESET_SELECTOR,
+    WIZARD_SUMMARY_SELECTOR, new_chat_card_selector, new_chat_persona_selector,
+    new_chat_preset_selector,
 };
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::passkey_dialog::{
@@ -2100,7 +2101,7 @@ async fn the_new_item_key_in_the_session_list_opens_the_new_chat_wizard(cx: &mut
 
     keys(&mut visual, NEW_ITEM_KEYS);
 
-    assert!(wizard_is_offered(&view, &visual));
+    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
     assert_eq!(stored_sessions().len(), 3, "nothing is stored yet");
 }
 
@@ -2115,7 +2116,7 @@ async fn the_new_item_key_in_an_empty_session_list_opens_the_new_chat_wizard(
 
     keys(&mut visual, NEW_ITEM_KEYS);
 
-    assert!(wizard_is_offered(&view, &visual));
+    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
 }
 
 #[gpui::test]
@@ -9253,6 +9254,60 @@ async fn after_switching_to_branch_1_of_2_the_next_message_sends_exactly_that_br
         shown_texts(&view, &visual),
         ["Opening question", "alpha", "Next question", "gamma"]
     );
+}
+
+#[gpui::test]
+async fn a_branch_switch_waits_for_the_write_lock_without_blocking_the_window(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha", "beta"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Opening question");
+    click(&mut visual, leak(retry_row_selector(1)));
+    wait_for_idle_chat(&view, &mut visual);
+    let (release, holder) = hold_write_lock();
+
+    // `click` would wait for the write, so the click is dispatched without it.
+    let previous = bounds_of(&mut visual, leak(previous_selector(1)));
+    visual.simulate_click(previous.center(), Modifiers::none());
+
+    assert!(view.read_with(&visual, |view, _| view.sessions_busy()));
+    assert_eq!(branch_labels(&view, &visual)[1], Some("2/2".to_owned()));
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(&mut visual, |visual| {
+        branch_labels(&view, visual)[1] == Some("1/2".to_owned())
+    });
+    assert_eq!(chat_error(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_branch_switch_that_cannot_be_stored_says_why_in_the_chat(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha", "beta"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Opening question");
+    click(&mut visual, leak(retry_row_selector(1)));
+    wait_for_idle_chat(&view, &mut visual);
+    {
+        let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+            .expect("the database opens");
+        sessions_store::delete_session(&db, &id).expect("session is deleted");
+    }
+
+    click(&mut visual, leak(previous_selector(1)));
+
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+    let error = chat_error(&view, &visual).expect("the chat says why");
+    assert!(error.contains(&id), "{error}");
+    assert_eq!(branch_labels(&view, &visual)[1], Some("2/2".to_owned()));
 }
 
 #[gpui::test]
@@ -16474,6 +16529,7 @@ fn open_wizard(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     activate_window(visual);
     allow_library_reads(visual);
     submit(visual, "/new");
+    wait_until(visual, |visual| wizard_is_open(view, visual));
     let wizard = wizard(view, visual);
     wait_until(visual, |visual| {
         wizard.read_with(visual, |wizard, _| wizard.is_loaded())
@@ -16723,6 +16779,54 @@ async fn the_wizard_is_finished_by_mouse(cx: &mut TestAppContext) {
         shown_messages(&view, &visual),
         [(Role::Assistant, "Good day. Shall we *compute*?".to_owned())]
     );
+}
+
+#[gpui::test]
+async fn new_preset_in_the_wizard_opens_the_editor_over_it_and_chooses_the_saved_preset(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, None);
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card_selector(ADA_SLUG)));
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    click(&mut visual, leak(new_chat_persona_selector(None)));
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+
+    pick(
+        &mut visual,
+        WIZARD_PRESET_SELECTOR,
+        WIZARD_NEW_PRESET_SELECTOR.to_owned(),
+    );
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / New preset")
+    );
+    assert!(wizard_is_open(&view, &visual));
+    assert_eq!(
+        wizard_value(&view, &visual, NewChatWizard::sampling_preset),
+        DEFAULT_SAMPLING_PRESET_ID
+    );
+    type_into_focus(&mut visual, "Terse");
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    wait_until(&mut visual, |visual| library_closed(&view, visual));
+    let terse = sampling_presets::list(&stored_database())
+        .expect("presets are listed")
+        .into_iter()
+        .find(|preset| preset.name == "Terse")
+        .expect("the new preset is stored")
+        .id;
+    assert!(wizard_is_open(&view, &visual));
+    assert_eq!(
+        wizard_value(&view, &visual, NewChatWizard::sampling_preset),
+        terse
+    );
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+
+    assert!(!wizard_is_open(&view, &visual));
+    let created = open_id(&view, &visual).expect("the new chat is open");
+    assert_eq!(linked_preset(&created), terse);
 }
 
 #[gpui::test]
@@ -17300,8 +17404,8 @@ async fn a_config_that_cannot_be_read_keeps_the_wizard_closed(cx: &mut TestAppCo
 
     submit(&mut visual, "/new");
 
+    wait_until(&mut visual, |visual| sidebar_error(&view, visual).is_some());
     assert!(!wizard_is_open(&view, &visual));
-    assert!(sidebar_error(&view, &visual).is_some());
 }
 
 const UNIMPORTABLE_PRESETS: [(&str, &str); 2] = [

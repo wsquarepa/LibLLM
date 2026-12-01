@@ -81,7 +81,7 @@ pub enum DbError {
     Json {
         context: String,
         #[source]
-        source: serde_json::Error,
+        source: adamantine_core::redact::JsonError,
     },
 
     /// System time is before the Unix epoch (should never happen on any reasonable system).

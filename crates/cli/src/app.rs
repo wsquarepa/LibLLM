@@ -6,6 +6,7 @@ use adamantine_app::data_dir_migration::{self, MigrationOutcome};
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::sampling_presets;
+use adamantine_app::settings::github_token_from_lookup;
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_core::character;
 use adamantine_core::session;
@@ -147,8 +148,10 @@ pub async fn run() -> anyhow::Result<()> {
         return debug_trigger_destroy_all();
     }
 
+    let read_update_token = || github_token_from_lookup(|name| std::env::var(name).ok());
     if let Some(cli::Command::Update { branch, yes }) = &args.command {
-        return update::run(branch.clone(), *yes).await;
+        let token = read_update_token();
+        return update::run(branch.clone(), *yes, token.as_deref()).await;
     }
 
     if let Some(cli::Command::Recover { command }) = &args.command {
@@ -177,9 +180,11 @@ pub async fn run() -> anyhow::Result<()> {
 
     if writes_data {
         adamantine_config::migrate_config();
+        let token = read_update_token();
         legacy_migration::check_and_run_migration(
             args.no_encrypt,
             passkey.as_deref().map(String::as_str),
+            token.as_deref(),
         )
         .await?;
     }

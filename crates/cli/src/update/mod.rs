@@ -44,7 +44,7 @@ pub const TARGET: &str = const {
     }
 };
 
-pub async fn run(branch: Option<String>, yes: bool) -> Result<()> {
+pub async fn run(branch: Option<String>, yes: bool, github_token: Option<&str>) -> Result<()> {
     if CHANNEL == "unknown" {
         tracing::warn!(
             phase = "start",
@@ -63,7 +63,7 @@ pub async fn run(branch: Option<String>, yes: bool) -> Result<()> {
         "update.run"
     );
 
-    let client = build_client()?;
+    let client = build_client(github_token)?;
 
     let resolved = match branch {
         Some(name) => Some(name),

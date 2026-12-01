@@ -85,14 +85,7 @@ pub fn compare_commit(running_commit: &str, release: &Release) -> CommitComparis
     }
 }
 
-fn github_token() -> Option<String> {
-    std::env::var("GITHUB_TOKEN")
-        .or_else(|_| std::env::var("GH_TOKEN"))
-        .ok()
-        .filter(|t| !t.is_empty())
-}
-
-pub fn build_client() -> Result<reqwest::Client> {
+pub fn build_client(token: Option<&str>) -> Result<reqwest::Client> {
     adamantine_protocol::crypto_provider::install_default_crypto_provider();
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
@@ -104,7 +97,7 @@ pub fn build_client() -> Result<reqwest::Client> {
         reqwest::header::HeaderValue::from_static(USER_AGENT),
     );
 
-    if let Some(token) = github_token() {
+    if let Some(token) = token {
         let value = format!("Bearer {token}");
         let mut value: reqwest::header::HeaderValue = value
             .parse()
@@ -201,9 +194,10 @@ async fn fetch_json<T: DeserializeOwned>(client: &reqwest::Client, url: &str) ->
 }
 
 /// The running build as the release lookup sees it, and where to look.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct UpdateCheck {
     pub api_base: String,
+    pub github_token: Option<String>,
     /// `stable`, `preview`, a branch name, or [`DEV_CHANNEL`] for a developer build.
     pub channel: String,
     /// Semantic version of the running build; compared against stable releases.
@@ -215,9 +209,10 @@ pub struct UpdateCheck {
 
 impl UpdateCheck {
     /// The check for this binary, against the production API.
-    pub fn for_this_build() -> Self {
+    pub fn for_this_build(github_token: Option<&str>) -> Self {
         Self {
             api_base: DEFAULT_API_BASE.to_owned(),
+            github_token: github_token.map(str::to_owned),
             channel: crate::build_info::CHANNEL.to_owned(),
             version: crate::build_info::VERSION.to_owned(),
             commit: crate::build_info::COMMIT.to_owned(),
@@ -291,7 +286,7 @@ pub async fn check_for_update(check: &UpdateCheck) -> Result<Option<NewerRelease
     if check.channel == DEV_CHANNEL {
         return Ok(None);
     }
-    let client = build_client()?;
+    let client = build_client(check.github_token.as_deref())?;
     let releases = fetch_releases(&client, &check.api_base).await?;
     if check.channel == STABLE_CHANNEL {
         newer_stable(&releases, &check.version)
@@ -342,7 +337,7 @@ fn newer_on_channel(
 mod tests {
     use super::*;
     use serde_json::{Value, json};
-    use wiremock::matchers::{method, path, query_param};
+    use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const MASTER: &str = "master";
@@ -385,10 +380,33 @@ mod tests {
     fn check(server: &MockServer, channel: &str, version: &str, commit: &str) -> UpdateCheck {
         UpdateCheck {
             api_base: server.uri(),
+            github_token: None,
             channel: channel.to_owned(),
             version: version.to_owned(),
             commit: commit.to_owned(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_supplied_token_authenticates_the_release_lookup() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{REPO}/releases")))
+            .and(header("authorization", "Bearer test-update-token"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(vec![release("v4.2.0", false, "")]),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let check = UpdateCheck {
+            github_token: Some("test-update-token".to_owned()),
+            ..check(&server, "stable", "4.1.0", "abc1234")
+        };
+
+        let newer = check_for_update(&check).await.unwrap().unwrap();
+
+        assert_eq!(newer.version, "4.2.0");
     }
 
     #[tokio::test]

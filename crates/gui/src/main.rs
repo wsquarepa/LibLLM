@@ -46,6 +46,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let askpass = askpass::program_from_env();
+    let environment = Environment::from_process();
     let failed = Rc::new(Cell::new(false));
     let launch_failed = Rc::clone(&failed);
     gpui_platform::application()
@@ -63,8 +64,8 @@ fn main() -> ExitCode {
                 cx,
                 launch.config,
                 launch.startup,
-                UpdateCheck::for_this_build(),
-                Environment::from_process(),
+                UpdateCheck::for_this_build(environment.github_token()),
+                environment,
             ) {
                 Ok(window) => window,
                 Err(error) => {

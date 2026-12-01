@@ -16,6 +16,7 @@ use super::{
 };
 use crate::detail_panel::{self, IdentityShape, section_label};
 use crate::dialog_controls::labelled_button;
+use crate::markdown::prepare;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
 
 const IDENTITY: IdentityShape = IdentityShape {
@@ -26,7 +27,8 @@ const IDENTITY: IdentityShape = IdentityShape {
 };
 pub(crate) const NO_DESCRIPTION: &str = "No description";
 
-/// The rendered markdown of the selected object, parsed when the selection changes.
+/// The rendered markdown of the selected object, parsed when the selection changes and prepared
+/// as a chat message is, so that a tag shown as written wraps in the narrow panel.
 #[derive(Default)]
 pub(crate) struct DetailText {
     pub(crate) about: Option<Entity<TextViewState>>,
@@ -40,7 +42,8 @@ impl DetailText {
         };
         let about = written(entry.about.as_deref()).map(str::to_owned);
         let first_message = written(entry.first_message.as_deref()).map(str::to_owned);
-        let mut markdown = |text: String| cx.new(|cx| TextViewState::markdown(&text, cx));
+        let mut markdown =
+            |text: String| cx.new(|cx| TextViewState::markdown(&prepare(&text).markdown, cx));
         Self {
             about: about.map(&mut markdown),
             first_message: first_message.map(&mut markdown),

@@ -552,7 +552,7 @@ impl Render for AppView {
                 .role(gpui::Role::Status)
                 .child("Opening the database…")
                 .into_any_element(),
-            Screen::Main => self.render_layout(cx),
+            Screen::Main => self.render_layout(window, cx),
         };
         let root_focus = self.focus_handle.clone();
         let ring = cx.theme().ring;

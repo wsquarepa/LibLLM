@@ -15,7 +15,17 @@ use crate::keyboard::Pane;
 use crate::panes::{CHAT_MIN_WIDTH, SIDEBAR_MIN_WIDTH};
 use crate::sidebar::{self, EXPAND_SIDEBAR_SELECTOR};
 
-const SIDEBAR_WIDTH_RANGE: Range<Pixels> = px(SIDEBAR_MIN_WIDTH)..px(480.);
+const SIDEBAR_MAX_WIDTH: Pixels = px(480.);
+
+/// The widths the sidebar may take in a window `window_width` wide: never so wide that the chat
+/// drops under its minimum, and never under its own minimum, which the window's minimum width
+/// leaves room for. The saved width is clamped into this range, not replaced, so it comes back
+/// once the window widens again.
+fn sidebar_width_range(window_width: Pixels) -> Range<Pixels> {
+    let widest =
+        (window_width - px(CHAT_MIN_WIDTH)).clamp(px(SIDEBAR_MIN_WIDTH), SIDEBAR_MAX_WIDTH);
+    px(SIDEBAR_MIN_WIDTH)..widest
+}
 
 /// The sidebar's position in the horizontal group of panes.
 const SIDEBAR_PANEL: usize = 0;
@@ -118,11 +128,12 @@ impl AppView {
             )
     }
 
-    pub(super) fn render_layout(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn render_layout(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let layout = self.settings.window();
+        let width_range = sidebar_width_range(window.viewport_size().width);
         let sidebar = resizable_panel()
-            .size(px(layout.sidebar_width))
-            .size_range(SIDEBAR_WIDTH_RANGE)
+            .size(px(layout.sidebar_width).clamp(width_range.start, width_range.end))
+            .size_range(width_range)
             .fixed()
             .visible(!layout.sidebar_collapsed)
             .child(self.sidebar.clone());
@@ -141,5 +152,27 @@ impl AppView {
             })
             .child(div().flex_1().min_w_0().h_full().child(panes))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sidebar_leaves_the_chat_its_minimum_width() {
+        let range = sidebar_width_range(px(SIDEBAR_MIN_WIDTH + CHAT_MIN_WIDTH + 30.));
+        assert_eq!(range.end, px(SIDEBAR_MIN_WIDTH + 30.));
+    }
+
+    #[test]
+    fn the_sidebar_never_drops_under_its_own_minimum() {
+        let range = sidebar_width_range(px(300.));
+        assert_eq!(range, px(SIDEBAR_MIN_WIDTH)..px(SIDEBAR_MIN_WIDTH));
+    }
+
+    #[test]
+    fn a_wide_window_caps_the_sidebar_at_its_maximum() {
+        assert_eq!(sidebar_width_range(px(4000.)).end, SIDEBAR_MAX_WIDTH);
     }
 }

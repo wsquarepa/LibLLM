@@ -263,7 +263,6 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
                     .device_remembered
                     .then_some(Row::RememberedDevice),
             )
-            // Export database… (v4-exports) goes directly after Replace database from file….
             .chain([
                 Row::BackUpNow,
                 Row::Verify,

@@ -582,7 +582,7 @@ impl ImportView {
                 )
             }
             Err(reason) => {
-                tracing::info!(path = %path.display(), reason = %reason, "import_view.unreadable");
+                tracing::debug!(path = %path.display(), reason = %reason, "import_view.unreadable");
                 Content::Unreadable(reason)
             }
         };

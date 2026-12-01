@@ -320,15 +320,10 @@ impl Database {
         sessions::insert_session(&mut self.conn, id, session)
     }
 
-    /// Stores the session under `display_name` instead of the name derived from its characters'
+    /// Stores the session under `name` instead of the name derived from its characters'
     /// slugs.
-    pub fn insert_session_as(
-        &mut self,
-        id: &str,
-        session: &Session,
-        display_name: &str,
-    ) -> Result<()> {
-        sessions::insert_session_as(&mut self.conn, id, session, display_name)
+    pub fn insert_session_as(&mut self, id: &str, session: &Session, name: &str) -> Result<()> {
+        sessions::insert_session_as(&mut self.conn, id, session, name)
     }
 
     /// Like [`Self::insert_session_as`], linked to the sampling preset `sampling_preset` in the
@@ -337,10 +332,10 @@ impl Database {
         &mut self,
         id: &str,
         session: &Session,
-        display_name: &str,
+        name: &str,
         sampling_preset: Uuid,
     ) -> Result<()> {
-        sessions::insert_session_linked(&mut self.conn, id, session, display_name, sampling_preset)
+        sessions::insert_session_linked(&mut self.conn, id, session, name, sampling_preset)
     }
 
     /// Binds the session to `binding`'s character, or to none, without touching its messages.
@@ -655,8 +650,8 @@ impl Database {
         session_usage::without_own_prompt(&self.conn, with_character)
     }
 
-    pub fn session_ids_matching_display_name(&self, substring: &str) -> Result<Vec<String>> {
-        sessions::ids_matching_display_name(&self.conn, substring)
+    pub fn session_ids_matching_name(&self, substring: &str) -> Result<Vec<String>> {
+        sessions::ids_matching_name(&self.conn, substring)
     }
 
     /// Execute a single SQL statement that returns rows.

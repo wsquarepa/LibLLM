@@ -837,7 +837,7 @@ mod tests {
         assert_eq!(custom, None);
         let listed = super::super::sessions::list_sessions(&conn).unwrap();
         assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].display_name, "Aria");
+        assert_eq!(listed[0].name, "Aria");
         assert_eq!(listed[0].character.as_deref(), Some("aria"));
     }
 

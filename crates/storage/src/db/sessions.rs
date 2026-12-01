@@ -25,7 +25,8 @@ type SessionRow = (
 
 pub struct SessionListEntry {
     pub id: String,
-    pub display_name: String,
+    /// The name the user chose, else the one derived from the session's characters.
+    pub name: String,
     /// Slug of the solo character; `None` for a session with no character or a group.
     pub character: Option<String>,
     /// Slug of the session's persona, if it has one.
@@ -47,7 +48,7 @@ pub struct LastMessage {
 
 const BLANK_SESSION_NAME: &str = "Assistant";
 
-fn display_name_for_session(session: &Session) -> String {
+fn derived_name(session: &Session) -> String {
     if session.characters.len() <= 1 {
         return compute_legacy_mirror(session).unwrap_or_else(|| BLANK_SESSION_NAME.to_owned());
     }
@@ -99,12 +100,7 @@ fn author_note_columns(session: &Session) -> (Option<&str>, i64, i64) {
     }
 }
 
-fn insert_session_row(
-    conn: &Connection,
-    id: &str,
-    session: &Session,
-    display_name: &str,
-) -> Result<()> {
+fn insert_session_row(conn: &Connection, id: &str, session: &Session, name: &str) -> Result<()> {
     let now = now_iso8601();
     let legacy_mirror = compute_legacy_mirror(session);
     let head_id = session.tree.head().map(|h| h as i64);
@@ -115,7 +111,7 @@ fn insert_session_row(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             id,
-            display_name,
+            name,
             session.model,
             session.template,
             session.system_prompt,
@@ -144,7 +140,7 @@ fn insert_session_row(
 fn upsert_session_row(conn: &Connection, id: &str, session: &Session) -> Result<()> {
     let now = now_iso8601();
     let legacy_mirror = compute_legacy_mirror(session);
-    let display_name = display_name_for_session(session);
+    let name = derived_name(session);
     let head_id = session.tree.head().map(|h| h as i64);
     let (note_text, note_depth, note_at_top) = author_note_columns(session);
 
@@ -167,7 +163,7 @@ fn upsert_session_row(conn: &Connection, id: &str, session: &Session) -> Result<
             author_note_at_top = excluded.author_note_at_top",
         params![
             id,
-            display_name,
+            name,
             session.model,
             session.template,
             session.system_prompt,
@@ -280,17 +276,17 @@ fn begin_write(conn: &mut Connection) -> Result<Transaction<'_>> {
 }
 
 pub fn insert_session(conn: &mut Connection, id: &str, session: &Session) -> Result<()> {
-    insert_session_as(conn, id, session, &display_name_for_session(session))
+    insert_session_as(conn, id, session, &derived_name(session))
 }
 
-/// Stores `session` under `display_name` instead of the name derived from its characters' slugs.
+/// Stores `session` under `name` instead of the name derived from its characters' slugs.
 pub fn insert_session_as(
     conn: &mut Connection,
     id: &str,
     session: &Session,
-    display_name: &str,
+    name: &str,
 ) -> Result<()> {
-    insert(conn, id, session, display_name, None)
+    insert(conn, id, session, name, None)
 }
 
 /// Like [`insert_session_as`], linked to the sampling preset `sampling_preset` instead of
@@ -299,17 +295,17 @@ pub fn insert_session_linked(
     conn: &mut Connection,
     id: &str,
     session: &Session,
-    display_name: &str,
+    name: &str,
     sampling_preset: Uuid,
 ) -> Result<()> {
-    insert(conn, id, session, display_name, Some(sampling_preset))
+    insert(conn, id, session, name, Some(sampling_preset))
 }
 
 fn insert(
     conn: &mut Connection,
     id: &str,
     session: &Session,
-    display_name: &str,
+    name: &str,
     sampling_preset: Option<Uuid>,
 ) -> Result<()> {
     let node_count = session.tree.node_count();
@@ -322,7 +318,7 @@ fn insert(
         worldbook_count = worldbook_count
         ; {
             let tx = begin_write(conn)?;
-            insert_session_row(&tx, id, session, display_name)?;
+            insert_session_row(&tx, id, session, name)?;
             write_messages_and_worldbooks(&tx, id, session)?;
             write_session_characters(&tx, id, session)?;
             if let Some(preset) = sampling_preset {
@@ -373,7 +369,7 @@ pub fn save_session(conn: &mut Connection, id: &str, session: &Session) -> Resul
     )
 }
 
-pub fn ids_matching_display_name(conn: &Connection, substring: &str) -> Result<Vec<String>> {
+pub fn ids_matching_name(conn: &Connection, substring: &str) -> Result<Vec<String>> {
     let escaped = substring
         .replace('\\', "\\\\")
         .replace('%', "\\%")
@@ -833,7 +829,7 @@ pub fn list_sessions(conn: &Connection) -> Result<Vec<SessionListEntry>> {
         let rows = stmt
             .query_map([], |row| {
                 let id: String = row.get(0)?;
-                let display_name: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+                let name: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
                 let updated_at: String = row.get(2)?;
                 let message_count: i64 = row.get(3)?;
                 let character: Option<String> = row.get(4)?;
@@ -841,7 +837,7 @@ pub fn list_sessions(conn: &Connection) -> Result<Vec<SessionListEntry>> {
                 let last_message = read_last_message(&id, row.get(6)?, row.get(7)?, row.get(8)?);
                 Ok(SessionListEntry {
                     id,
-                    display_name,
+                    name,
                     character,
                     persona,
                     message_count: message_count as usize,
@@ -905,7 +901,7 @@ pub fn delete_session(conn: &Connection, id: &str) -> Result<()> {
 }
 
 /// Sets the name the user chose for the session, which saves never overwrite and which takes
-/// the place of the derived display name in listings and searches. Leaves the activity time alone.
+/// the place of the derived name in listings and searches. Leaves the activity time alone.
 pub fn rename_session(conn: &Connection, id: &str, name: &str) -> Result<()> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.session.rename", session_id = id ; {
         let affected = conn
@@ -928,7 +924,7 @@ pub fn rename_session(conn: &Connection, id: &str, name: &str) -> Result<()> {
 pub struct CharacterBinding {
     pub slug: String,
     /// Shown in session listings until the user names the session.
-    pub display_name: String,
+    pub name: String,
     pub system_prompt: String,
 }
 
@@ -942,10 +938,10 @@ pub fn set_session_character(
 ) -> Result<()> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.session.set_character", session_id = id ; {
         let tx = begin_write(conn)?;
-        let (slug, display_name, system_prompt) = match binding {
+        let (slug, name, system_prompt) = match binding {
             Some(binding) => (
                 Some(binding.slug.as_str()),
-                binding.display_name.as_str(),
+                binding.name.as_str(),
                 Some(binding.system_prompt.as_str()),
             ),
             None => (None, BLANK_SESSION_NAME, None),
@@ -953,7 +949,7 @@ pub fn set_session_character(
         let affected = tx
             .execute(
                 "UPDATE sessions SET character = ?1, display_name = ?2, system_prompt = ?3 WHERE id = ?4",
-                params![slug, display_name, system_prompt, id],
+                params![slug, name, system_prompt, id],
             )
             .map_err(|source| DbError::Query {
                 context: "failed to set the session character".to_owned(),
@@ -1638,12 +1634,12 @@ mod tests {
 
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].id, "sess-2");
-        assert_eq!(entries[0].display_name, "Assistant");
+        assert_eq!(entries[0].name, "Assistant");
         assert_eq!(entries[0].message_count, 0);
         assert_eq!(entries[0].updated_at, "2026-01-02T00:00:00Z");
 
         assert_eq!(entries[1].id, "sess-1");
-        assert_eq!(entries[1].display_name, "TestChar");
+        assert_eq!(entries[1].name, "TestChar");
         assert_eq!(entries[1].message_count, 2);
         assert_eq!(entries[1].updated_at, "2026-01-01T00:00:00Z");
     }
@@ -1731,7 +1727,7 @@ mod tests {
         save_session(&mut conn, "sess", &session).unwrap();
 
         let entry = list_sessions(&conn).unwrap().remove(0);
-        assert_eq!(entry.display_name, "Planning");
+        assert_eq!(entry.name, "Planning");
         assert_eq!(entry.character.as_deref(), Some("OtherChar"));
     }
 
@@ -1744,7 +1740,7 @@ mod tests {
         session.character = Some("OtherChar".to_owned());
         save_session(&mut conn, "sess", &session).unwrap();
 
-        assert_eq!(list_sessions(&conn).unwrap()[0].display_name, "OtherChar");
+        assert_eq!(list_sessions(&conn).unwrap()[0].name, "OtherChar");
     }
 
     #[test]
@@ -1753,20 +1749,13 @@ mod tests {
         insert_session(&mut conn, "sess", &make_session_with_messages()).unwrap();
         rename_session(&conn, "sess", "Planning").unwrap();
 
-        assert_eq!(ids_matching_display_name(&conn, "plann").unwrap(), ["sess"]);
-        assert_eq!(
-            ids_matching_display_name(&conn, "testchar").unwrap(),
-            ["sess"]
-        );
-        assert!(
-            ids_matching_display_name(&conn, "nothing")
-                .unwrap()
-                .is_empty()
-        );
+        assert_eq!(ids_matching_name(&conn, "plann").unwrap(), ["sess"]);
+        assert_eq!(ids_matching_name(&conn, "testchar").unwrap(), ["sess"]);
+        assert!(ids_matching_name(&conn, "nothing").unwrap().is_empty());
     }
 
     #[test]
-    fn rename_session_sets_the_display_name_and_keeps_the_activity_time() {
+    fn rename_session_sets_the_name_and_keeps_the_activity_time() {
         let mut conn = setup_db();
         insert_session(&mut conn, "sess", &blank_session()).unwrap();
         conn.execute(
@@ -1778,7 +1767,7 @@ mod tests {
         rename_session(&conn, "sess", "Planning").unwrap();
 
         let entry = list_sessions(&conn).unwrap().remove(0);
-        assert_eq!(entry.display_name, "Planning");
+        assert_eq!(entry.name, "Planning");
         assert_eq!(entry.updated_at, "2026-01-01T00:00:00Z");
     }
 
@@ -1794,21 +1783,18 @@ mod tests {
     fn binding(slug: &str, name: &str) -> CharacterBinding {
         CharacterBinding {
             slug: slug.to_owned(),
-            display_name: name.to_owned(),
+            name: name.to_owned(),
             system_prompt: format!("You are {name}."),
         }
     }
 
     #[test]
-    fn insert_session_as_stores_the_given_display_name() {
+    fn insert_session_as_stores_the_given_name() {
         let mut conn = setup_db();
 
         insert_session_as(&mut conn, "sess", &blank_session(), "Ada Lovelace").unwrap();
 
-        assert_eq!(
-            list_sessions(&conn).unwrap()[0].display_name,
-            "Ada Lovelace"
-        );
+        assert_eq!(list_sessions(&conn).unwrap()[0].name, "Ada Lovelace");
     }
 
     #[test]
@@ -1825,7 +1811,7 @@ mod tests {
         assert_eq!(loaded.system_prompt.as_deref(), Some("You are Ada."));
         assert_eq!(loaded.tree.node_count(), 2);
         assert_eq!(loaded.tree.node(1).unwrap().message.content, "Hi there!");
-        assert_eq!(list_sessions(&conn).unwrap()[0].display_name, "Ada");
+        assert_eq!(list_sessions(&conn).unwrap()[0].name, "Ada");
     }
 
     #[test]
@@ -1854,7 +1840,7 @@ mod tests {
         assert_eq!(loaded.character, None);
         assert!(loaded.characters.is_empty());
         assert_eq!(loaded.system_prompt, None);
-        assert_eq!(list_sessions(&conn).unwrap()[0].display_name, "Assistant");
+        assert_eq!(list_sessions(&conn).unwrap()[0].name, "Assistant");
     }
 
     #[test]
@@ -1865,7 +1851,7 @@ mod tests {
 
         set_session_character(&mut conn, "sess", Some(&binding("ada", "Ada"))).unwrap();
 
-        assert_eq!(list_sessions(&conn).unwrap()[0].display_name, "Planning");
+        assert_eq!(list_sessions(&conn).unwrap()[0].name, "Planning");
     }
 
     #[test]

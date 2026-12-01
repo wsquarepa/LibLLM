@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::sampling_editor::{EditorEvent, PresetDraft, SamplingEditor};
 use super::{Kind, Library, LibraryEvent, PresetRequest, SaveDraft};
-use crate::app_view::CloseTarget;
+use crate::app_view::{CloseTarget, ReturnFocus};
 use crate::confirm::{self, UnsavedChoice};
 use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
 use crate::settings_modal::Section;
@@ -26,8 +26,8 @@ pub(crate) enum Leave {
     ToList,
     CloseLibrary,
     CloseWindow(CloseTarget),
-    /// Settings, which replaces every other dialog.
-    OpenSettings(Section),
+    /// Settings, which replaces every other dialog, handing the focus back as its caller asked.
+    OpenSettings(Section, ReturnFocus),
     /// The Import view, for files dropped on the Library or a finished commit's result.
     Import,
 }
@@ -276,9 +276,9 @@ impl Library {
                 window.focus(&self.presets.focus, cx);
                 cx.emit(LibraryEvent::CloseWindow(target));
             }
-            Leave::OpenSettings(section) => {
+            Leave::OpenSettings(section, return_focus) => {
                 window.focus(&self.presets.focus, cx);
-                cx.emit(LibraryEvent::OpenSettings(section));
+                cx.emit(LibraryEvent::OpenSettings(section, return_focus));
             }
             Leave::Import => self.import_held(window, cx),
         }

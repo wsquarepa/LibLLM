@@ -68,7 +68,7 @@ use self::rebuild_index::PendingRebuild;
 use self::restore::PendingDiscard;
 use self::row_operation::RunningRowOperation;
 use self::sessions::OpenSession;
-use self::settings::ReturnFocus;
+pub(crate) use self::settings::ReturnFocus;
 use crate::chain_passkey_dialog::ChainPasskeyDialog;
 use crate::chat_view::{ChatView, ChatViewEvent};
 use crate::composer_chips::{ChipEvent, ChipKind};

@@ -433,7 +433,7 @@ fn infer_run_mode(args: &Args) -> &'static str {
     } else if args.message.is_some() {
         "single_message"
     } else {
-        "help"
+        "debug_destroy"
     }
 }
 

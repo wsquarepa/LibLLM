@@ -1,0 +1,311 @@
+//! Drag and keyboard reordering for lists whose rows and order belong to a host view.
+
+use std::rc::Rc;
+
+use gpui::{
+    App, Context, CursorStyle, ElementId, Entity, EntityId, EventEmitter, FocusHandle, Render,
+    Role, SharedString, Window, div, prelude::*,
+};
+use gpui_component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit_assets::IconName;
+
+use crate::dialog_controls::{CONTROL_ICON_SIZE, CONTROL_SIZE};
+use crate::keyboard::{
+    CursorDirection, MoveRowDown, MoveRowUp, ORDERED_LIST_ROW_CONTEXT, cursor_index,
+};
+use crate::theme;
+
+/// The original and final indexes in the full list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowMoved(pub(crate) usize, pub(crate) usize);
+
+/// Whether the host's filter shows every row. Positions index the full list, so a filtered list
+/// cannot be reordered: a move between two visible neighbours would silently jump hidden rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Filtering {
+    ShowsAll,
+    HidesRows,
+}
+
+#[derive(Default)]
+pub(crate) struct OrderedList {
+    status: SharedString,
+}
+
+impl EventEmitter<RowMoved> for OrderedList {}
+
+struct DraggedRow {
+    list: EntityId,
+    row: ElementId,
+}
+
+struct DragPreview;
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        grip()
+    }
+}
+
+impl OrderedList {
+    /// Wraps the host's row content and renders the move announcement. Each row needs a distinct
+    /// focus handle that follows it through moves. Supply all rows in order unless the filter
+    /// hides some. The host applies each emitted move by inserting the removed row at its final
+    /// index.
+    pub(crate) fn render<E: IntoElement, R: IntoIterator<Item = (FocusHandle, E)>>(
+        list: &Entity<Self>,
+        rows: R,
+        filtering: Filtering,
+        cx: &App,
+    ) -> impl IntoElement + use<E, R> {
+        let rows: Vec<_> = rows.into_iter().collect();
+        let ids: Rc<[_]> = rows
+            .iter()
+            .map(|(focus, _)| ElementId::from(focus))
+            .collect();
+        let list_id = list.entity_id();
+        let items = rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, (focus, content))| {
+                let row_id = ElementId::from(&focus);
+                let row = h_flex()
+                    .id(row_id.clone())
+                    .track_focus(&focus.tab_stop(true))
+                    .role(Role::ListItem)
+                    .map(|row| theme::focus_ring(row, false, cx))
+                    .focus_visible(|style| theme::focus_ring(style, true, cx));
+                let row = row.when(filtering == Filtering::ShowsAll, |row| {
+                    let handle = grip()
+                        .id("drag-handle")
+                        .role(Role::Image)
+                        .aria_label("Reorder row")
+                        .cursor(CursorStyle::OpenHand)
+                        .on_drag(
+                            DraggedRow {
+                                list: list_id,
+                                row: row_id,
+                            },
+                            |_, _, _, cx| cx.new(|_| DragPreview),
+                        );
+                    #[cfg(test)]
+                    let handle = handle.debug_selector(|| format!("ordered-list-handle-{index}"));
+                    let list = list.clone();
+                    let ids = ids.clone();
+                    let len = ids.len();
+                    row.key_context(ORDERED_LIST_ROW_CONTEXT)
+                        .aria_keyshortcuts("Alt+ArrowUp Alt+ArrowDown")
+                        .child(handle)
+                        .on_action({
+                            let list = list.clone();
+                            move |_: &MoveRowUp, _, cx| {
+                                if let Some(to) =
+                                    adjacent_target(len, index, CursorDirection::Previous)
+                                {
+                                    report_move(&list, len, index, to, cx);
+                                }
+                            }
+                        })
+                        .on_action({
+                            let list = list.clone();
+                            move |_: &MoveRowDown, _, cx| {
+                                if let Some(to) = adjacent_target(len, index, CursorDirection::Next)
+                                {
+                                    report_move(&list, len, index, to, cx);
+                                }
+                            }
+                        })
+                        .on_drop(move |drag: &DraggedRow, _, cx| {
+                            if drag.list == list_id
+                                && let Some(from) = ids.iter().position(|id| *id == drag.row)
+                                && let Some(to) = drop_target(len, from, index)
+                            {
+                                report_move(&list, len, from, to, cx);
+                            }
+                        })
+                });
+                row.child(content)
+            });
+        let text = list.read(cx).status.clone();
+        let status = div().id("status").role(Role::Status);
+        #[cfg(test)]
+        let status = status.debug_selector(|| text.to_string());
+        v_flex()
+            .id(("ordered-list", list_id))
+            .child(v_flex().id("rows").role(Role::List).children(items))
+            .child(status.child(text))
+    }
+}
+
+fn grip() -> gpui::Div {
+    h_flex()
+        .size(CONTROL_SIZE)
+        .flex_shrink_0()
+        .justify_center()
+        .child(Icon::new(IconName::GripVertical).with_size(CONTROL_ICON_SIZE))
+}
+
+fn adjacent_target(len: usize, from: usize, direction: CursorDirection) -> Option<usize> {
+    if from >= len {
+        return None;
+    }
+    drop_target(len, from, cursor_index(Some(from), len, direction)?)
+}
+
+fn drop_target(len: usize, from: usize, to: usize) -> Option<usize> {
+    (from < len && to < len && from != to).then_some(to)
+}
+
+fn announcement(len: usize, to: usize) -> String {
+    format!("Moved to position {} of {len}", to + 1)
+}
+
+fn report_move(list: &Entity<OrderedList>, len: usize, from: usize, to: usize, cx: &mut App) {
+    list.update(cx, |list, cx| {
+        list.status = announcement(len, to).into();
+        cx.emit(RowMoved(from, to));
+        cx.notify();
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, MouseButton, Subscription, TestAppContext, point, px};
+
+    use super::*;
+    use crate::keyboard::{CursorDirection::*, bind_keys};
+
+    #[test]
+    fn a_move_requires_two_distinct_valid_positions() {
+        assert_eq!(adjacent_target(3, 1, Previous), Some(0));
+        assert_eq!(adjacent_target(3, 1, Next), Some(2));
+        assert_eq!(adjacent_target(3, 0, Previous), None);
+        assert_eq!(adjacent_target(3, 2, Next), None);
+        assert_eq!(adjacent_target(1, 0, Previous), None);
+        assert_eq!(adjacent_target(1, 0, Next), None);
+        assert_eq!(adjacent_target(0, 0, Next), None);
+        assert_eq!(drop_target(3, 0, 2), Some(2));
+        assert_eq!(drop_target(3, 1, 1), None);
+        assert_eq!(drop_target(3, 1, 3), None);
+        assert_eq!(drop_target(3, 3, 1), None);
+        assert_eq!(announcement(3, 1), "Moved to position 2 of 3");
+    }
+
+    struct Host {
+        list: Entity<OrderedList>,
+        rows: Vec<(FocusHandle, &'static str)>,
+        filtering: Filtering,
+        moves: Vec<RowMoved>,
+        _moves: Subscription,
+    }
+
+    impl Host {
+        fn new(filtering: Filtering, window: &mut Window, cx: &mut Context<Self>) -> Self {
+            let list = cx.new(|_| OrderedList::default());
+            let rows: Vec<_> = ["First", "Second", "Third"]
+                .into_iter()
+                .map(|name| (cx.focus_handle(), name))
+                .collect();
+            window.focus(&rows[0].0, cx);
+            let subscription = cx.subscribe(&list, |host, _, &RowMoved(from, to), cx| {
+                let row = host.rows.remove(from);
+                host.rows.insert(to, row);
+                host.moves.push(RowMoved(from, to));
+                cx.notify();
+            });
+            Self {
+                list,
+                rows,
+                filtering,
+                moves: Vec::new(),
+                _moves: subscription,
+            }
+        }
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let rows = self
+                .rows
+                .iter()
+                .filter(|(_, name)| self.filtering == Filtering::ShowsAll || *name != "Second")
+                .map(|(focus, name)| {
+                    (
+                        focus.clone(),
+                        div().debug_selector(|| name.to_string()).child(*name),
+                    )
+                });
+            OrderedList::render(&self.list, rows, self.filtering, cx)
+        }
+    }
+
+    fn init(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            bind_keys(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn alt_arrows_move_the_focused_row_and_announce_its_position(cx: &mut TestAppContext) {
+        init(cx);
+        let (host, visual) =
+            cx.add_window_view(|window, cx| Host::new(Filtering::ShowsAll, window, cx));
+        visual.simulate_keystrokes("alt-up");
+        assert!(host.read_with(visual, |host, _| host.moves.is_empty()));
+
+        visual.simulate_keystrokes("alt-down");
+
+        assert_eq!(
+            host.read_with(visual, |host, _| host.moves.clone()),
+            [RowMoved(0, 1)]
+        );
+        assert!(visual.debug_bounds("Moved to position 2 of 3").is_some());
+
+        visual.simulate_keystrokes("alt-up");
+
+        assert_eq!(
+            host.read_with(visual, |host, _| host.moves.clone()),
+            [RowMoved(0, 1), RowMoved(1, 0)]
+        );
+    }
+
+    #[gpui::test]
+    fn filtering_disables_keyboard_reordering_and_hides_handles(cx: &mut TestAppContext) {
+        init(cx);
+        let (host, visual) =
+            cx.add_window_view(|window, cx| Host::new(Filtering::HidesRows, window, cx));
+
+        visual.simulate_keystrokes("alt-down alt-up");
+
+        assert!(host.read_with(visual, |host, _| host.moves.is_empty()));
+        assert!(visual.debug_bounds("ordered-list-handle-0").is_none());
+    }
+
+    #[gpui::test]
+    fn dropping_the_drag_handle_on_another_row_moves_the_row(cx: &mut TestAppContext) {
+        init(cx);
+        let (host, visual) =
+            cx.add_window_view(|window, cx| Host::new(Filtering::ShowsAll, window, cx));
+        let start = visual
+            .debug_bounds("ordered-list-handle-0")
+            .unwrap()
+            .center();
+        let end = visual.debug_bounds("Third").unwrap().center();
+        let button = MouseButton::Left;
+        let modifiers = Modifiers::none();
+
+        visual.simulate_mouse_move(start, None, modifiers);
+        visual.simulate_mouse_down(start, button, modifiers);
+        visual.simulate_mouse_move(start + point(px(4.), px(0.)), button, modifiers);
+        visual.simulate_mouse_move(end, button, modifiers);
+        visual.simulate_mouse_up(end, button, modifiers);
+        visual.run_until_parked();
+
+        assert_eq!(
+            host.read_with(visual, |host, _| host.moves.clone()),
+            [RowMoved(0, 2)]
+        );
+        assert!(visual.debug_bounds("Moved to position 3 of 3").is_some());
+    }
+}

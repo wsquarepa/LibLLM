@@ -54,6 +54,8 @@ const STRIP_LINE_HEIGHT: Pixels = px(15.);
 const COMPOSER_GAP: Pixels = px(6.);
 
 const STATUS_STOP_LABEL: &str = "Stop (Esc)";
+/// Stands in the context strip for a count not known yet.
+const UNCOUNTED: &str = "\u{2026}";
 const STATUS_SEPARATOR: &str = "\u{b7}";
 const NO_SESSION_REASON: &str = "Open or start a chat to send a message.";
 /// Why Send is disabled while the chat has no connection and nothing says why.
@@ -83,10 +85,11 @@ fn thousands_separated(number: usize) -> String {
         .collect()
 }
 
-/// The token count the context strip shows: `tokens`, and `limit` after a slash when there is
-/// one. Both numbers have their thousands separated by commas.
-fn context_strip_label(tokens: usize, limit: Option<usize>) -> String {
-    let tokens = thousands_separated(tokens);
+/// The token count the context strip shows: `tokens`, or an ellipsis while they are not
+/// counted, and `limit` after a slash when there is one. Both numbers have their thousands
+/// separated by commas.
+fn context_strip_label(tokens: Option<usize>, limit: Option<usize>) -> String {
+    let tokens = tokens.map_or_else(|| UNCOUNTED.to_owned(), thousands_separated);
     match limit {
         Some(limit) => format!("{tokens} / {} tokens", thousands_separated(limit)),
         None => format!("{tokens} tokens"),
@@ -117,11 +120,12 @@ impl ChatView {
     /// The token count under the composer, as the context strip shows it: the next prompt's
     /// tokens against [`NextPrompt::context_limit`], the limit that prompt is trimmed to,
     /// which a server's report can only lower from the configured size. A prompt not yet
-    /// counted, and a chat with no session or no connection, counts as none, against no limit.
+    /// counted, as in a chat with no session or no connection, shows an ellipsis for its count
+    /// and no limit.
     ///
     /// [`NextPrompt::context_limit`]: adamantine_app::chat::NextPrompt::context_limit
     pub fn context_strip(&self) -> String {
-        context_strip_label(self.prompt_tokens.unwrap_or(0), self.context_limit)
+        context_strip_label(self.prompt_tokens, self.context_limit)
     }
 
     /// The hint under the composer that says which keys send.
@@ -443,15 +447,24 @@ mod tests {
     #[test]
     fn the_context_strip_separates_thousands_and_names_a_limit_only_when_there_is_one() {
         for (tokens, limit, expected) in [
-            (0, None, "0 tokens"),
-            (999, None, "999 tokens"),
-            (1000, None, "1,000 tokens"),
-            (1284, Some(8192), "1,284 / 8,192 tokens"),
-            (7, Some(512), "7 / 512 tokens"),
-            (100_005, Some(131_072), "100,005 / 131,072 tokens"),
-            (1_234_567, Some(2_000_000), "1,234,567 / 2,000,000 tokens"),
+            (Some(0), None, "0 tokens"),
+            (Some(999), None, "999 tokens"),
+            (Some(1000), None, "1,000 tokens"),
+            (Some(1284), Some(8192), "1,284 / 8,192 tokens"),
+            (Some(7), Some(512), "7 / 512 tokens"),
+            (Some(100_005), Some(131_072), "100,005 / 131,072 tokens"),
+            (
+                Some(1_234_567),
+                Some(2_000_000),
+                "1,234,567 / 2,000,000 tokens",
+            ),
         ] {
             assert_eq!(context_strip_label(tokens, limit), expected);
         }
+    }
+
+    #[test]
+    fn an_uncounted_prompt_reads_as_an_ellipsis_not_as_none() {
+        assert_eq!(context_strip_label(None, None), "\u{2026} tokens");
     }
 }

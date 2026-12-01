@@ -7318,15 +7318,26 @@ fn wait_for_strip_reading(view: &Entity<AppView>, visual: &mut VisualTestContext
     wait_for_strip(view, visual, |strip| strip == expected);
 }
 
-/// The count a context strip shows, without the context size or the unit.
-fn strip_count(strip: &str) -> usize {
+/// The count a context strip shows, without the context size or the unit. `None` while the
+/// strip shows that the prompt is not counted yet.
+fn strip_count(strip: &str) -> Option<usize> {
     strip
         .split(' ')
         .next()
         .expect("the strip starts with the count")
         .replace(',', "")
         .parse()
-        .expect("the count is a number")
+        .ok()
+}
+
+#[gpui::test]
+async fn a_prompt_that_cannot_be_counted_shows_an_ellipsis_for_its_count(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+
+    type_message(&mut visual, "Anyone home?");
+
+    assert_eq!(context_strip(&view, &visual), "\u{2026} tokens");
 }
 
 #[gpui::test]
@@ -7414,9 +7425,9 @@ async fn a_session_with_history_is_counted_before_typing_and_again_when_another_
 
     // The character estimate puts the 2600 characters of history above 700 tokens.
     wait_for_strip(&view, &mut visual, |strip| {
-        strip_count(strip) > 0 && strip.ends_with(DEFAULT_LIMIT_SUFFIX)
+        strip_count(strip).is_some_and(|count| count > 0) && strip.ends_with(DEFAULT_LIMIT_SUFFIX)
     });
-    let with_history = strip_count(&context_strip(&view, &visual));
+    let with_history = strip_count(&context_strip(&view, &visual)).expect("the prompt is counted");
     assert!(with_history > 700, "{with_history}");
 
     submit(&mut visual, "/clear");
@@ -7427,7 +7438,7 @@ async fn a_session_with_history_is_counted_before_typing_and_again_when_another_
     });
     // The new chat holds no history, only what every prompt starts with.
     wait_for_strip(&view, &mut visual, |strip| {
-        (1..700).contains(&strip_count(strip))
+        strip_count(strip).is_some_and(|count| (1..700).contains(&count))
     });
 }
 
@@ -7531,12 +7542,16 @@ async fn a_tokenizer_that_stops_answering_leaves_an_estimate_and_is_not_asked_ag
 
     answering.store(false, Ordering::SeqCst);
     type_message(&mut visual, "hello");
-    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) < 5000);
+    wait_for_strip(&view, &mut visual, |strip| {
+        strip_count(strip).is_some_and(|count| count < 5000)
+    });
     let asked = requests_to(&runtime, &server, "/tokenize");
-    let estimated = strip_count(&context_strip(&view, &visual));
+    let estimated = strip_count(&context_strip(&view, &visual)).expect("the prompt is counted");
 
     visual.simulate_input(&" and more".repeat(40));
-    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) > estimated);
+    wait_for_strip(&view, &mut visual, |strip| {
+        strip_count(strip).is_some_and(|count| count > estimated)
+    });
 
     assert_eq!(requests_to(&runtime, &server, "/tokenize"), asked);
 }
@@ -10958,7 +10973,9 @@ async fn the_prompt_is_counted_again_after_a_refused_passkey_change(cx: &mut Tes
     let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     new_blank_chat(&mut visual);
-    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) > 0);
+    wait_for_strip(&view, &mut visual, |strip| {
+        strip_count(strip).is_some_and(|count| count > 0)
+    });
     fill_passkey_dialog(
         &view,
         &mut visual,
@@ -10970,7 +10987,9 @@ async fn the_prompt_is_counted_again_after_a_refused_passkey_change(cx: &mut Tes
     submit_passkey_dialog(&view, &mut visual);
     click(&mut visual, CANCEL_PASSKEY_SELECTOR);
 
-    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) > 0);
+    wait_for_strip(&view, &mut visual, |strip| {
+        strip_count(strip).is_some_and(|count| count > 0)
+    });
 }
 
 #[gpui::test]

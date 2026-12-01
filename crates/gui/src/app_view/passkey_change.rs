@@ -15,6 +15,8 @@ pub(super) const NOT_ENCRYPTED_NOTE: &str =
     "This data directory is not encrypted, so there is no passkey to change.";
 const PASSKEY_WHILE_GENERATING_NOTE: &str =
     "Wait for the reply to finish before changing the passkey.";
+/// Why the chat cannot send or count while a passkey change has the database.
+const CHANGING_PASSKEY_REASON: &str = "The passkey is being changed.";
 
 /// What the worker thread of a passkey change hands back: the database and keys it was lent and
 /// how the change went.
@@ -145,8 +147,11 @@ impl AppView {
             self.session.open = Some(open);
             return;
         };
-        // Takes the chat's connection away while the database is gone.
-        self.connect_chat(cx);
+        // Takes the chat's connection away while the database is gone, so that no count holds a
+        // connection across the re-key. `finish_passkey_change` connects it again.
+        self.chat.update(cx, |chat, cx| {
+            chat.disconnect(CHANGING_PASSKEY_REASON.to_owned(), cx);
+        });
         // A count already reading the database still has it open under the old key.
         let reads = self.chat.update(cx, |chat, _| chat.take_prompt_reads());
         let store = self

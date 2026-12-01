@@ -10829,7 +10829,9 @@ fn submit_passkey_dialog(view: &Entity<AppView>, visual: &mut VisualTestContext)
 
 #[cfg(unix)]
 #[gpui::test]
-async fn a_passkey_change_waits_for_a_count_that_is_still_reading(cx: &mut TestAppContext) {
+async fn a_passkey_change_waits_for_a_count_that_is_still_reading_and_the_chat_says_why(
+    cx: &mut TestAppContext,
+) {
     /// Long enough for an unheld change, which takes well under a second here, to have taken its
     /// backup point.
     const HELD_FOR: Duration = Duration::from_secs(3);
@@ -10887,6 +10889,10 @@ async fn a_passkey_change_waits_for_a_count_that_is_still_reading(cx: &mut TestA
         !data_dir.path().join("backups").exists(),
         "the change has not started"
     );
+    let changing = chat_value(&view, &visual, |chat, _| {
+        chat.unavailable().map(str::to_owned)
+    });
+    assert_eq!(changing.as_deref(), Some("The passkey is being changed."));
 
     std::io::Write::write_all(&mut held_read, &config).expect("the count gets its config");
     drop(held_read);
@@ -10894,6 +10900,12 @@ async fn a_passkey_change_waits_for_a_count_that_is_still_reading(cx: &mut TestA
         view.read_with(visual, |view, _| view.passkey_dialog().is_none())
     });
     assert!(data_dir.path().join("backups").exists());
+    assert_eq!(
+        chat_value(&view, &visual, |chat, _| chat
+            .unavailable()
+            .map(str::to_owned)),
+        None
+    );
     close_app(window, view, visual, cx);
     assert!(adamantine_app::data_dir::unlock(data_dir.path(), passkey(NEW_PASSKEY)).is_ok());
 }

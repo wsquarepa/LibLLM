@@ -1,12 +1,11 @@
 use std::path::Path;
-use std::sync::Arc;
 
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::session_backup::{self, SessionBackup};
 use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
 use gpui_component::ActiveTheme as _;
 
-use super::{AppView, feedback};
+use super::{AppView, Screen, feedback};
 use crate::library::Leave;
 
 /// Where the backup taken when the window closes stands.
@@ -86,11 +85,18 @@ impl AppView {
             });
             return false;
         }
+        if let Some(availability) = &self.focus_availability {
+            availability.pause();
+        }
+        if matches!(self.screen, Screen::Opening) {
+            self.held_close = Some(self.held_close.map_or(request, |held| held.joined(request)));
+            return false;
+        }
         // A passkey change or a restore has the database on loan, so a running operation also
         // means the directory is unlocked.
-        let unlocked = self.session.database.is_some() || self.data_operations.running().is_some();
+        let unlocked = self.session.open.is_some() || self.data_operations.running().is_some();
         match self.close_backup {
-            CloseBackup::NotStarted if self.session.directory.is_some() && unlocked => {
+            CloseBackup::NotStarted if unlocked => {
                 self.start_close_backup(request, window, cx);
                 false
             }
@@ -188,19 +194,19 @@ impl AppView {
             request.finish(window, cx);
             return;
         }
-        let directory = self.session.directory.as_ref().map(Arc::clone);
-        let Some(directory) = directory.filter(|_| self.session.database.is_some()) else {
+        let Some(open) = self.session.open.take() else {
             tracing::info!(result = "skipped", "app_view.close_backup");
             self.close_backup = CloseBackup::Attempted;
             request.finish(window, cx);
             return;
         };
-        let data_dir = directory.path().to_path_buf();
+        let data_dir = open.directory.path().to_path_buf();
         self.back_up_in_background(
-            directory,
+            (open.directory.clone(), open.keys.clone()),
             operation,
             session_backup::snapshot_session,
             move |view, outcome, window, cx| {
+                view.session.open = Some(open);
                 view.finish_close_backup(request, &data_dir, outcome, window, cx);
             },
             window,
@@ -241,6 +247,9 @@ impl AppView {
             Err(error) => {
                 tracing::error!(data_dir = %data_dir.display(), error = %error, "app_view.close_backup");
                 if matches!(request, CloseRequest::Interactive { .. }) {
+                    if let Some(availability) = &self.focus_availability {
+                        availability.resume();
+                    }
                     feedback::show_report(
                         "The backup taken on closing failed",
                         format!("{error}\n\nClose the window again to quit without a backup.")

@@ -304,6 +304,10 @@ fn open_app_configured(
                 .expect("root hosts the app view")
         })
         .expect("window is open");
+    if view.read_with(cx, |view, _| matches!(view.screen(), Screen::Opening)) {
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        wait_until(&mut visual, |visual| is_idle(&view, visual));
+    }
     (window, view)
 }
 
@@ -994,18 +998,29 @@ async fn a_held_directory_shows_the_holder_and_a_retry_succeeds_once_released(
     );
     assert!(can_retry);
     screen.update(&mut visual, |_, cx| cx.emit(ScreenEvent::Retry));
-    visual.run_until_parked();
-    assert!(view.read_with(&visual, |view, _| matches!(view.screen(), Screen::Error(_))));
+    let next_screen = wait_for_retried_lock(&view, &mut visual, &screen);
 
     drop(holder);
-    let screen = view.read_with(&visual, |view, _| match view.screen() {
-        Screen::Error(screen) => screen.clone(),
-        _ => panic!("the error screen is not showing"),
+    next_screen.update(&mut visual, |_, cx| cx.emit(ScreenEvent::Retry));
+    wait_until(&mut visual, |visual| {
+        first_run_screen_is_showing(&view, visual)
     });
-    screen.update(&mut visual, |_, cx| cx.emit(ScreenEvent::Retry));
-    visual.run_until_parked();
+}
 
-    assert!(first_run_screen_is_showing(&view, &visual));
+fn wait_for_retried_lock(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    previous: &Entity<adamantine_gui::screens::ErrorScreen>,
+) -> Entity<adamantine_gui::screens::ErrorScreen> {
+    let mut next = None;
+    wait_until(visual, |visual| {
+        next = view.read_with(visual, |view, _| match view.screen() {
+            Screen::Error(screen) if screen != previous => Some(screen.clone()),
+            _ => None,
+        });
+        next.is_some()
+    });
+    next.expect("the retry showed a new error screen")
 }
 
 fn first_run_screen_is_showing(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
@@ -1027,40 +1042,22 @@ async fn a_view_without_the_lock_does_not_write_the_config(cx: &mut TestAppConte
     assert!(!adamantine_config::config_path().exists());
 }
 
-/// The focus requests are fed from the test thread, not from the real socket: a socket listener
-/// is an OS thread, and waking a task from it while GPUI's test executor does not allow parking
-/// panics as non-deterministic. The socket itself is covered by `single_instance` and `launch`.
 #[gpui::test]
 async fn a_second_launch_focus_request_activates_the_window(cx: &mut TestAppContext) {
-    // The listener thread wakes the view's task from outside the test executor, at a moment the
-    // test cannot predict.
-    cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let Startup::Ready(mut opened) =
-        launch::acquire(&Target::explicit(adamantine_config::data_dir()))
-    else {
-        panic!("the directory was not opened");
-    };
-    let (requests, receiver) = tokio::sync::mpsc::unbounded_channel();
-    opened.focus_requests = Some(receiver);
-    let (window, _view) = open_app_with(cx, Config::default(), Startup::Ready(opened));
+    let data_dir = isolated_data_dir();
+    let startup = launch::acquire(&Target::explicit(data_dir.path()));
+    let (window, _view) = open_app_with(cx, Config::default(), startup);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
     visual.deactivate_window();
     assert_eq!(visual.update(|_, cx| cx.active_window()), None);
-    // The running instance's thread wakes the window as soon as the request lands, which may be
-    // before `wait_until` would allow parking.
-    visual.executor().allow_parking();
 
-    requests
-        .send(())
-        .expect("the view listens for focus requests");
-    visual.run_until_parked();
-
-    assert_eq!(
-        visual.update(|_, cx| cx.active_window()),
-        Some(window.into())
-    );
+    assert!(matches!(
+        launch::acquire(&Target::explicit(data_dir.path())),
+        Startup::FocusedRunningInstance
+    ));
+    wait_until(&mut visual, |visual| {
+        visual.update(|_, cx| cx.active_window()) == Some(window.into())
+    });
 }
 
 /// Every entry under `dir` with its contents, to prove a refused directory was not touched.
@@ -2239,6 +2236,30 @@ async fn the_last_open_session_is_reopened_after_a_restart(cx: &mut TestAppConte
 
     assert_eq!(open_id(&view, &visual), Some(ids[0].clone()));
     assert_eq!(chat_shows(&view, &visual), Some(("Alpha".to_owned(), 3)));
+}
+
+#[gpui::test]
+async fn a_remembered_session_that_cannot_open_stays_in_the_config(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 1), ("Beta", 0)]);
+    std::fs::write(
+        adamantine_config::config_path(),
+        format!("[window]\nlast_session = \"{}\"\n", ids[0]),
+    )
+    .unwrap();
+    rusqlite::Connection::open(data_dir.path().join("data.db"))
+        .unwrap()
+        .execute("UPDATE sessions SET model = x'00' WHERE id = ?1", [&ids[0]])
+        .unwrap();
+
+    let (view, visual) = open_visual_app_with_config(cx, saved_config(), startup);
+
+    assert_eq!(listed_names(&view, &visual), ["Beta", "Alpha"]);
+    assert_eq!(open_id(&view, &visual), None);
+    assert_eq!(
+        saved_config().window.last_session.as_deref(),
+        Some(ids[0].as_str())
+    );
 }
 
 #[gpui::test]
@@ -4368,7 +4389,7 @@ impl CredentialStore for HeldDeleteStore {
 async fn a_passkey_changed_in_settings_cannot_be_abandoned_midway_and_returns_to_the_rows(
     cx: &mut TestAppContext,
 ) {
-    let _data_dir = isolated_data_dir();
+    let data_dir = isolated_data_dir();
     let (release, held) = std::sync::mpsc::channel();
     let store = Arc::new(HeldDeleteStore {
         release: std::sync::Mutex::new(held),
@@ -4408,11 +4429,64 @@ async fn a_passkey_changed_in_settings_cannot_be_abandoned_midway_and_returns_to
     visual.run_until_parked();
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
     assert!(row_shown(&mut visual, Row::Passkey));
-    assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.data_dir(), Some(data_dir.path()));
+        assert!(view.database().is_some());
+        assert!(view.keys().is_some());
+    });
     assert_eq!(
         view.read_with(&visual, |view, _| view.data_operations().running()),
         None
     );
+}
+
+#[derive(Debug)]
+struct PanickingDeleteStore;
+
+impl CredentialStore for PanickingDeleteStore {
+    fn get(&self, _account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, CredentialStoreError> {
+        Ok(None)
+    }
+
+    fn set(&self, _account: &str, _secret: &[u8]) -> Result<(), CredentialStoreError> {
+        Ok(())
+    }
+
+    fn delete(&self, _account: &str) -> Result<(), CredentialStoreError> {
+        panic!("simulated credential-store panic during a passkey change");
+    }
+}
+
+#[gpui::test]
+async fn a_passkey_change_worker_panic_shows_the_fatal_screen_and_releases_the_lock(
+    cx: &mut TestAppContext,
+) {
+    let data_dir = isolated_data_dir();
+    let (window, view) = open_app_configured(
+        cx,
+        remembering_config(),
+        encrypted_dir_startup(),
+        dev_update_check(),
+        None,
+        Environment::default(),
+        Some(Arc::new(PanickingDeleteStore)),
+    );
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
+    type_passkey_entries(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+    click(&mut visual, CHANGE_PASSKEY_SELECTOR);
+
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, cx| {
+            matches!(view.screen(), Screen::Error(screen)
+                if screen.read(cx).message().contains("The passkey change worker failed"))
+        })
+    });
+    assert!(!dialog_open(&mut visual));
+    WriterLock::acquire(data_dir.path()).expect("the failed worker released the writer lock");
 }
 
 #[gpui::test]
@@ -4621,6 +4695,34 @@ async fn closing_while_a_data_operation_runs_waits_for_it_and_then_takes_the_bac
     drop(rebuilding);
     wait_until(&mut visual, |_| index.exists());
     assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+#[gpui::test]
+async fn a_second_launch_while_close_waits_for_a_backup_is_offered_retry(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let running = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::Backup)
+        })
+        .expect("the backup slot is free");
+
+    assert!(
+        !visual.simulate_close(),
+        "close waits for the data operation"
+    );
+    let target = Target::explicit(data_dir.path());
+    assert!(matches!(
+        adamantine_gui::single_instance::request_focus(data_dir.path()),
+        Err(adamantine_gui::single_instance::FocusError::Refused { .. })
+    ));
+    let Startup::Failed(failure) = launch::acquire(&target) else {
+        panic!("the second launch did not report the held lock");
+    };
+    assert_eq!(failure.retry, Some(target));
+
+    drop(running);
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 }
 
 /// Long enough for the hourly backup to come due, with a tick to spare.
@@ -16132,6 +16234,42 @@ async fn a_remembered_device_unlock_names_the_preset_files_that_were_not_importe
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
 
     assert_unimported_presets_are_named(&mut visual, &feedback);
+}
+
+#[gpui::test]
+async fn plaintext_startup_shows_busy_until_the_database_opens(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    cx.executor().allow_parking();
+    let (window, view) = cx.update(|cx| {
+        init(cx).expect("GUI initialises");
+        let window = open_main_window(
+            cx,
+            Config::default(),
+            startup,
+            dev_update_check(),
+            ProcessInputs {
+                environment: Environment::default(),
+                askpass: None,
+                credential_store: None,
+            },
+        )
+        .expect("main window opens");
+        let view = window
+            .read(cx)
+            .expect("window is open")
+            .view()
+            .clone()
+            .downcast::<AppView>()
+            .expect("root hosts the app view");
+        assert!(view.read(cx).is_busy(cx));
+        assert!(view.read(cx).database().is_none());
+        (window, view)
+    });
+
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    assert!(view.read_with(&visual, |view, _| view.database().is_some()));
 }
 
 #[gpui::test]

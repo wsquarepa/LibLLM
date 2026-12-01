@@ -87,6 +87,7 @@ use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::Settings;
 use crate::settings_modal::{Section, SettingsModal};
 use crate::sidebar::{self, Sidebar, SidebarEvent};
+use crate::single_instance::FocusAvailability;
 use crate::slash_commands::{self, Action};
 use crate::startup::ProcessInputs;
 use crate::{theme, tokio_bridge};
@@ -230,11 +231,12 @@ pub enum UpdateStatus {
     Failed,
 }
 
-/// What the window shows. The first three come before the layout and need the user.
+/// What the window shows while opening the directory and after it opens.
 pub enum Screen {
     FirstRun(Entity<FirstRunScreen>),
     Unlock(Entity<UnlockScreen>),
     Error(Entity<ErrorScreen>),
+    Opening,
     Main,
 }
 
@@ -242,11 +244,22 @@ pub enum Screen {
 /// database and (for an encrypted directory) the keys. The lock is held as long as this lives.
 #[derive(Default)]
 struct Session {
-    directory: Option<Arc<OpenedDataDir>>,
-    database: Option<Database>,
-    keys: Option<KeySet>,
+    opening: Option<Arc<OpenedDataDir>>,
+    open: Option<OpenDirectory>,
     /// The instruct, context and reasoning presets of the database, set when it is.
     presets: Option<StoredLibrary>,
+}
+
+struct OpenDirectory {
+    directory: Arc<OpenedDataDir>,
+    database: Database,
+    keys: Option<KeySet>,
+}
+
+impl Session {
+    fn directory(&self) -> Option<&Arc<OpenedDataDir>> {
+        self.open.as_ref().map(|open| &open.directory)
+    }
 }
 
 /// The preset library, or why it could not be read. It is read once, as the database opens, so
@@ -360,7 +373,8 @@ pub struct AppView {
     _screen_subscription: Option<Subscription>,
     _settings_subscription: Option<Subscription>,
     _passkey_subscription: Option<Subscription>,
-    _focus_requests: Option<Task<()>>,
+    focus_availability: Option<FocusAvailability>,
+    focus_requests: Option<Task<()>>,
 }
 
 impl AppView {
@@ -492,7 +506,8 @@ impl AppView {
             _screen_subscription: None,
             _settings_subscription: None,
             _passkey_subscription: None,
-            _focus_requests: None,
+            focus_availability: None,
+            focus_requests: None,
         };
         view.start(startup, window, cx);
         view
@@ -504,12 +519,15 @@ impl AppView {
 
     /// The open database, once the directory is unlocked or was plaintext.
     pub fn database(&self) -> Option<&Database> {
-        self.session.database.as_ref()
+        self.session.open.as_ref().map(|open| &open.database)
     }
 
     /// The keys of an unlocked encrypted directory.
     pub fn keys(&self) -> Option<&KeySet> {
-        self.session.keys.as_ref()
+        self.session
+            .open
+            .as_ref()
+            .and_then(|open| open.keys.as_ref())
     }
 
     pub fn sidebar(&self) -> &Entity<Sidebar> {
@@ -526,7 +544,10 @@ impl AppView {
     }
 
     pub fn data_dir(&self) -> Option<&Path> {
-        self.session.directory.as_deref().map(OpenedDataDir::path)
+        self.session
+            .directory()
+            .or(self.session.opening.as_ref())
+            .map(|directory| directory.path())
     }
 
     /// Gives the chat pane its current connection settings. The chat resolves sampling when the
@@ -534,20 +555,19 @@ impl AppView {
     /// database, as while a passkey change re-keys it or a restore replaces it and nothing else
     /// may use it, the chat has no connection.
     fn connect_chat(&mut self, cx: &mut Context<Self>) {
-        let open_directory = self.session.database.as_ref();
         let context = match (
-            open_directory.and(self.session.directory.as_ref()),
+            self.session.open.as_ref(),
             self.client.clone(),
             self.session.presets.as_ref(),
         ) {
-            (Some(directory), Some(client), Some(presets)) => presets.as_ref().map(|presets| {
+            (Some(open), Some(client), Some(presets)) => presets.as_ref().map(|presets| {
                 Some(ChatContext::from_config(
                     &self.chat_config,
                     presets,
                     client,
                     self.flags.sampling.clone(),
-                    directory.database_path(),
-                    self.session.keys.as_ref().map(|keys| keys.db_key().clone()),
+                    open.directory.database_path(),
+                    open.keys.as_ref().map(|keys| keys.db_key().clone()),
                     ServerReports {
                         token_counter: self.token_counter.clone(),
                         context_size: self.backend.context_size,
@@ -674,7 +694,7 @@ impl AppView {
     fn switch_branch(&mut self, node_id: NodeId, direction: Direction, cx: &mut Context<Self>) {
         let (Some(id), Some(db)) = (
             self.open_session_id().map(str::to_owned),
-            self.session.database.as_mut(),
+            self.session.open.as_mut().map(|open| &mut open.database),
         ) else {
             return;
         };
@@ -712,7 +732,11 @@ impl AppView {
             .filter(|id| sessions.iter().any(|summary| summary.id == *id))
             .map(str::to_owned);
         let target = remembered.or_else(|| sessions.first().map(|summary| summary.id.clone()));
-        self.open_session(target, sessions, cx);
+        if target.is_some() {
+            self.open_session(target, sessions, cx);
+        } else {
+            self.publish_sessions(sessions, cx);
+        }
     }
 
     fn sidebar_event(&mut self, event: SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -743,7 +767,7 @@ impl AppView {
     }
 
     fn list_sessions(&mut self, cx: &mut Context<Self>) -> Option<Vec<SessionSummary>> {
-        let db = self.session.database.as_ref()?;
+        let db = self.database()?;
         match sessions_store::list_sessions(db, &self.display) {
             Ok(sessions) => Some(sessions),
             Err(error) => {
@@ -786,7 +810,7 @@ impl AppView {
         let Some(saved) = self.new_chat_config(cx) else {
             return;
         };
-        let Some(db) = self.session.database.as_mut() else {
+        let Some(db) = self.session.open.as_mut().map(|open| &mut open.database) else {
             return;
         };
         let persona = saved.default_persona.as_deref();
@@ -841,7 +865,7 @@ impl AppView {
                 return self.report_role_failure(error.to_string(), cx);
             }
         };
-        let Some(db) = self.session.database.as_mut() else {
+        let Some(db) = self.session.open.as_mut().map(|open| &mut open.database) else {
             return;
         };
         let stored = match change {
@@ -867,7 +891,7 @@ impl AppView {
     }
 
     fn rename_session(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
-        let Some(db) = self.session.database.as_ref() else {
+        let Some(db) = self.database() else {
             return;
         };
         match sessions_store::rename_session(db, id, name) {
@@ -884,7 +908,7 @@ impl AppView {
 
     /// Deleting the open session opens the most recent one that remains.
     fn delete_session(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(db) = self.session.database.as_ref() else {
+        let Some(db) = self.database() else {
             return;
         };
         if let Err(error) = sessions_store::delete_session(db, id) {
@@ -909,18 +933,23 @@ impl AppView {
         sessions: Vec<SessionSummary>,
         cx: &mut Context<Self>,
     ) {
-        self.open = match (id, self.session.database.as_ref()) {
+        self.open = match (id, self.database()) {
             (Some(id), Some(db)) => match load_open_session(db, id, &self.display) {
-                Ok(open) => Some(open),
+                Ok(open) => {
+                    self.settings.set_last_session(Some(&open.id));
+                    Some(open)
+                }
                 Err(error) => {
                     self.report_session_error("open", &error, cx);
                     None
                 }
             },
-            _ => None,
+            (None, _) => {
+                self.settings.set_last_session(None);
+                None
+            }
+            (Some(_), None) => None,
         };
-        let remembered = self.open.as_ref().map(|open| open.id.clone());
-        self.settings.set_last_session(remembered.as_deref());
         self.settings.flush();
         self.publish_sessions(sessions, cx);
     }
@@ -950,10 +979,11 @@ impl AppView {
     fn show_in_sidebar(&mut self, sessions: Vec<SessionSummary>, cx: &mut Context<Self>) {
         let open_id = self.open.as_ref().map(|open| open.id.clone());
         self.portraits.prune();
+        let database = self.session.open.as_ref().map(|open| &open.database);
         let pictures = sessions
             .iter()
             .filter_map(|session| {
-                let db = self.session.database.as_ref()?;
+                let db = database?;
                 let slug = session.character_slug.as_deref()?;
                 let key = session.character_picture_key.as_deref()?;
                 let image = self
@@ -978,9 +1008,10 @@ impl AppView {
         cards: &[CharacterEntry],
         personas: &[PersonaEntry],
     ) -> RolePictures {
-        let Some(db) = self.session.database.as_ref() else {
+        let Some(open) = &self.session.open else {
             return RolePictures::default();
         };
+        let db = &open.database;
         let portraits = &mut self.portraits;
         RolePictures {
             characters: pictures_by_slug(
@@ -1001,7 +1032,7 @@ impl AppView {
     /// Gives the composer's chips the stored characters and personas, and the open session's
     /// choice.
     fn publish_roles(&mut self, cx: &mut Context<Self>) {
-        let Some(db) = self.session.database.as_ref() else {
+        let Some(db) = self.database() else {
             return;
         };
         let listed = characters::list_characters(db)
@@ -1228,6 +1259,15 @@ impl Render for AppView {
             Screen::FirstRun(screen) => screen.clone().into_any_element(),
             Screen::Unlock(screen) => screen.clone().into_any_element(),
             Screen::Error(screen) => screen.clone().into_any_element(),
+            Screen::Opening => div()
+                .id("opening")
+                .flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .role(gpui::Role::Status)
+                .child("Opening the database…")
+                .into_any_element(),
             Screen::Main => self.render_layout(cx),
         };
         let root_focus = self.focus_handle.clone();

@@ -1,14 +1,11 @@
-use std::path::Path;
-
-use adamantine_app::data_dir::Database;
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::passkey_change::{self, CleanupFailure, PasskeyChange, PasskeyChangeError};
 use adamantine_app::remembered_device;
-use adamantine_app::unlock::KeySet;
 use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 
-use super::{AppView, feedback};
+use super::{AppView, OpenDirectory, feedback};
+use crate::launch::Failure;
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
 use crate::settings_modal::INDEX_UNAVAILABLE_NOTE;
 use crate::tokio_bridge::{self, TokioBridgeError};
@@ -20,7 +17,7 @@ const PASSKEY_WHILE_GENERATING_NOTE: &str =
 
 /// What the worker thread of a passkey change hands back: the database and keys it was lent and
 /// how the change went.
-type PasskeyOutcome = (Database, KeySet, Result<PasskeyChange, PasskeyChangeError>);
+type PasskeyOutcome = (OpenDirectory, Result<PasskeyChange, PasskeyChangeError>);
 
 impl AppView {
     /// The change-passkey form, while it is open in its own dialog or in Settings.
@@ -33,7 +30,7 @@ impl AppView {
         if self.passkey_dialog.is_some() {
             return;
         }
-        let refusal = if self.session.keys.is_none() {
+        let refusal = if self.keys().is_none() {
             Some(NOT_ENCRYPTED_NOTE)
         } else if self.backup_index_unavailable() {
             Some(INDEX_UNAVAILABLE_NOTE)
@@ -114,9 +111,6 @@ impl AppView {
         let Some(form) = self.passkey_dialog.clone() else {
             return;
         };
-        let Some(path) = self.data_dir().map(Path::to_path_buf) else {
-            return;
-        };
         // The database is re-keyed in place, so nothing else may write to the directory meanwhile.
         let operation = match self.data_operations.begin(DataOperation::PasskeyChange) {
             Ok(operation) => operation,
@@ -134,16 +128,19 @@ impl AppView {
                 return;
             }
         };
+        let Some(keys) = self.keys().cloned() else {
+            form.update(cx, |form, cx| {
+                form.fail("An encrypted data directory must be open.", window, cx);
+            });
+            return;
+        };
+        let Some(open) = self.session.open.take() else {
+            return;
+        };
         let Some((current_passkey, new_passkey)) =
             form.update(cx, |form, cx| form.take_entries(window, cx))
         else {
-            return;
-        };
-        let (Some(database), Some(keys)) = (self.session.database.take(), self.session.keys.take())
-        else {
-            form.update(cx, |form, cx| {
-                form.fail("The data directory is not open.", window, cx);
-            });
+            self.session.open = Some(open);
             return;
         };
         // Takes the chat's connection away while the database is gone.
@@ -154,19 +151,21 @@ impl AppView {
             .as_ref()
             .filter(|_| self.remember_device)
             .cloned();
+        let directory_lock = open.directory.clone();
         let work = tokio_bridge::spawn_blocking(cx, move || {
-            let outcome = passkey_change::verify_current_passkey(&path, &keys, current_passkey)
+            let path = open.directory.path();
+            let outcome = passkey_change::verify_current_passkey(path, &keys, current_passkey)
                 .and_then(|()| {
                     passkey_change::change_passkey(
-                        &path,
-                        &database,
+                        path,
+                        &open.database,
                         &keys,
                         new_passkey,
                         &backup,
                         store.as_deref(),
                     )
                 });
-            (database, keys, outcome)
+            (open, outcome)
         });
         cx.spawn_in(window, async move |this, cx| {
             let joined = work.await;
@@ -175,6 +174,7 @@ impl AppView {
                 // start in between.
                 drop(operation);
                 view.finish_passkey_change(joined, window, cx);
+                drop(directory_lock);
             })
             .ok();
         })
@@ -187,25 +187,32 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (database, old_keys, outcome) = match joined {
+        let (mut open, outcome) = match joined {
             Ok(returned) => returned,
             Err(error) => {
                 tracing::error!(error = %error, "app_view.passkey_change");
-                self.fail_passkey_dialog(
-                    format!("The passkey change did not finish ({error}). Restart the app."),
+                self.settings.disallow_writes();
+                self.hourly_backup = None;
+                self.focus_availability = None;
+                self.focus_requests = None;
+                self.close_every_dialog(window, cx);
+                self.show_failure(
+                    Failure::fatal(format!(
+                        "The passkey change worker failed ({error}). Restart the app."
+                    )),
                     window,
                     cx,
                 );
                 return;
             }
         };
-        self.session.database = Some(database);
         match outcome {
             Ok(PasskeyChange {
                 keys,
                 cleanup_failures,
             }) => {
-                self.session.keys = Some(keys);
+                open.keys = Some(keys);
+                self.session.open = Some(open);
                 self.connect_chat(cx);
                 let problems = self.finish_passkey_cleanup(&cleanup_failures);
                 self.publish_security(cx);
@@ -228,7 +235,7 @@ impl AppView {
                 }
             }
             Err(error) => {
-                self.session.keys = Some(old_keys);
+                self.session.open = Some(open);
                 self.connect_chat(cx);
                 tracing::warn!(error = %error, "app_view.passkey_change");
                 self.fail_passkey_dialog(error.to_string(), window, cx);

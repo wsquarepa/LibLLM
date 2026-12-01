@@ -141,7 +141,7 @@ impl AppView {
     /// Shows the open Settings whether there is a passkey to change and a device to forget.
     pub(super) fn publish_security(&mut self, cx: &mut Context<Self>) {
         let remembered = self.remember_device;
-        let passkey_locked = self.session.keys.is_none().then_some(NOT_ENCRYPTED_NOTE);
+        let passkey_locked = self.keys().is_none().then_some(NOT_ENCRYPTED_NOTE);
         if let Some(modal) = &self.settings_modal {
             modal.update(cx, |modal, cx| {
                 modal.show_security(remembered, passkey_locked, cx);

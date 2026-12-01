@@ -45,7 +45,7 @@ impl AppView {
     /// Rebuilds the backup index from the backup files, off the foreground. Nothing starts
     /// while another data operation runs; the Rebuild index row already says what it waits for.
     pub(super) fn rebuild_index(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(directory) = self.session.directory.clone() else {
+        let Some(directory) = self.session.directory().cloned() else {
             return;
         };
         let operation = match self.data_operations.begin(DataOperation::RebuildIndex) {
@@ -58,7 +58,7 @@ impl AppView {
         if let Some(modal) = &self.settings_modal {
             modal.update(cx, |modal, cx| modal.begin_rebuild(cx));
         }
-        let keys = self.session.keys.clone();
+        let keys = self.keys().cloned();
         self.run_row_operation(
             Row::RebuildIndex,
             REBUILD_PROGRESS,

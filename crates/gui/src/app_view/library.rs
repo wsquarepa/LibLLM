@@ -133,8 +133,8 @@ impl AppView {
     }
 
     pub(super) fn database_location(&self) -> Option<DatabaseLocation> {
-        let directory = self.session.directory.as_ref()?;
-        let key = self.session.keys.as_ref().map(|keys| keys.db_key().clone());
+        let directory = self.session.directory()?;
+        let key = self.keys().map(|keys| keys.db_key().clone());
         Some((directory.database_path(), key))
     }
 

@@ -85,7 +85,7 @@ impl AppView {
         preset_id: Uuid,
         cx: &mut Context<Self>,
     ) {
-        let Some(db) = self.session.database.as_ref() else {
+        let Some(db) = self.database() else {
             return;
         };
         // Stored on the foreground, so that no request can start before the link it resolves is

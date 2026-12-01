@@ -264,7 +264,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let (Some((path, key)), Some(directory)) =
-            (self.database_location(), self.session.directory.clone())
+            (self.database_location(), self.session.directory().cloned())
         else {
             return;
         };
@@ -299,7 +299,7 @@ impl AppView {
         } else {
             BackupConfig::default()
         };
-        let keys = self.session.keys.clone();
+        let keys = self.keys().cloned();
         let (ids, rows): (Vec<ItemId>, Vec<_>) = items
             .into_iter()
             .map(|CommitItem { id, row }| (id, row))

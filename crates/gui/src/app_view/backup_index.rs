@@ -30,7 +30,7 @@ impl AppView {
                 .begin_when_free(DataOperation::BackupIndexRead)
                 .await;
             let started = this.update(cx, |view, cx| {
-                let directory = view.session.directory.clone()?;
+                let directory = view.session.directory().cloned()?;
                 Some(view.read_backup_points(directory, operation, cx))
             });
             let Ok(Some(work)) = started else {

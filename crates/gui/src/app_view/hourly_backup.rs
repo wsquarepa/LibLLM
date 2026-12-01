@@ -64,9 +64,10 @@ impl AppView {
     /// retention settings `config.toml` holds now. A failure is a toast with Details; either
     /// way the next attempt is an hour later.
     fn take_hourly_backup(&mut self, now: Instant, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(directory), Some(timer)) =
-            (self.session.directory.clone(), self.hourly_backup.as_mut())
-        else {
+        let (Some(directory), Some(timer)) = (
+            self.session.directory().cloned(),
+            self.hourly_backup.as_mut(),
+        ) else {
             return;
         };
         let operation = match self.data_operations.begin(DataOperation::Backup) {
@@ -78,7 +79,7 @@ impl AppView {
         };
         timer.last_attempt = now;
         self.back_up_in_background(
-            directory,
+            (directory, self.keys().cloned()),
             operation,
             backup_schedule::take_hourly_backup,
             Self::finish_hourly_backup,

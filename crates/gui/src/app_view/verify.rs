@@ -43,7 +43,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(directory) = self.session.directory.clone() else {
+        let Some(directory) = self.session.directory().cloned() else {
             return;
         };
         let operation = match self.data_operations.begin(DataOperation::Verify) {
@@ -54,7 +54,7 @@ impl AppView {
             }
         };
         self.begin_verify(cx);
-        let keys = self.session.keys.clone();
+        let keys = self.keys().cloned();
         self.run_row_operation(
             Row::Verify,
             VERIFY_PROGRESS,
@@ -124,7 +124,7 @@ impl AppView {
     fn submit_chain_passkey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(form), Some(directory)) = (
             self.chain_passkey_dialog.clone(),
-            self.session.directory.clone(),
+            self.session.directory().cloned(),
         ) else {
             return;
         };
@@ -140,7 +140,7 @@ impl AppView {
         };
         self.redraw_settings(cx);
         let point_id = form.read(cx).point_id().to_owned();
-        let keys = self.session.keys.clone();
+        let keys = self.keys().cloned();
         let work = tokio_bridge::spawn_blocking(cx, move || {
             let checked = archived_chain_keys(directory.path(), keys.as_ref(), &point_id, passkey);
             (operation, checked)
@@ -190,11 +190,11 @@ impl AppView {
         let point_id = form.read(cx).point_id().to_owned();
         self.forget_chain_passkey_form();
         window.close_dialog(cx);
-        let Some(directory) = self.session.directory.clone() else {
+        let Some(directory) = self.session.directory().cloned() else {
             return;
         };
         self.begin_verify(cx);
-        let keys = self.session.keys.clone();
+        let keys = self.keys().cloned();
         self.run_row_operation(
             Row::Verify,
             CHAIN_PROGRESS,

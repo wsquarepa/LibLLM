@@ -38,6 +38,11 @@ impl Settings {
         self.writes_allowed = true;
     }
 
+    /// Stops config writes when this window gives up its writer lock.
+    pub fn disallow_writes(&mut self) {
+        self.writes_allowed = false;
+    }
+
     pub fn window(&self) -> &WindowConfig {
         &self.window
     }

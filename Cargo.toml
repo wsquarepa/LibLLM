@@ -67,7 +67,9 @@ tar = "0.4"
 tempfile = "3"
 thiserror = "2"
 time = { version = "0.3", features = ["formatting", "local-offset", "macros", "parsing"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+# interprocess's tokio feature calls AsyncFd::register_with_interest, added in tokio 1.53, but
+# interprocess declares only 1.36.
+tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "time"] }
 toml = "1.1.0"
 toml_edit = "0.25"
 tracing = "0.1"
@@ -75,6 +77,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["r
 unicode-normalization = "0.1"
 uuid = { version = "1.23.0", features = ["v4"] }
 walkdir = "2"
+widestring = "1"
 wiremock = "0.6"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 zeroize = "1.8.2"

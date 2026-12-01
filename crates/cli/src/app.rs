@@ -100,7 +100,7 @@ pub async fn run() -> anyhow::Result<()> {
                 )),
                 ResetColor,
             )?;
-            std::process::exit(1);
+            std::process::exit(crate::exit::FAILURE);
         }
     }
 
@@ -265,7 +265,7 @@ pub async fn run() -> anyhow::Result<()> {
         Ok(mode) => mode,
         Err(OneShotError::Group(error)) => {
             eprintln!("error: {error}");
-            std::process::exit(2);
+            std::process::exit(crate::exit::INVALID_REQUEST);
         }
         Err(error) => return Err(error.into()),
     };

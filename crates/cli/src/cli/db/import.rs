@@ -8,8 +8,8 @@ use adamantine_app::database_replace::{self, DatabaseReplaceError};
 use adamantine_core::config::BackupConfig;
 use anyhow::{Context, Result};
 
-use super::exit;
 use super::{DbContext, confirm_yes};
+use crate::exit;
 
 pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
     if !path.exists() {

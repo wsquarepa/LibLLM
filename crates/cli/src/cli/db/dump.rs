@@ -6,8 +6,8 @@ use adamantine_core::crypto::chmod_0600;
 use adamantine_storage::db::Database;
 use anyhow::{Context, Result};
 
-use super::exit;
 use super::{DbContext, confirm_yes};
+use crate::exit;
 use crate::paths::append_suffix;
 
 pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {

@@ -29,7 +29,7 @@ pub fn dispatch(
         Ok(c) => c,
         Err(err) => {
             eprintln!("{err}");
-            std::process::exit(2);
+            std::process::exit(crate::exit::INVALID_REQUEST);
         }
     };
     let hits = search::search(&db, &compiled, limit).context("search execution failed")?;

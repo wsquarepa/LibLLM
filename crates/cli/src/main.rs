@@ -1,5 +1,5 @@
 use adamantine_app::writer_lock::WriterLockError;
-use adamantine_cli::cli::db::exit;
+use adamantine_cli::exit;
 use adamantine_storage::DbError;
 
 #[tokio::main]

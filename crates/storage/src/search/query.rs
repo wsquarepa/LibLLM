@@ -1,3 +1,4 @@
+use adamantine_core::text::error_chain;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
@@ -251,7 +252,9 @@ pub fn compile(raw: &str, db: &Database) -> Result<CompiledQuery, QueryError> {
         Some(substring) => {
             let ids = db
                 .session_ids_matching_display_name(substring)
-                .map_err(|e| QueryError::BadFilter(format!("session lookup failed: {e}")))?;
+                .map_err(|e| {
+                    QueryError::BadFilter(format!("session lookup failed: {}", error_chain(&e)))
+                })?;
             if ids.is_empty() {
                 return Err(QueryError::UnknownSession(substring.to_owned()));
             }

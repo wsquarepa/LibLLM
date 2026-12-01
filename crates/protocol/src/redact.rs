@@ -27,6 +27,23 @@ pub fn redact_error_text(s: &str) -> String {
     out
 }
 
+/// `error` with the URL it carries redacted as in [`redact_error_text`], or removed when the
+/// redacted form no longer parses as a URL.
+pub(crate) fn redact_request_url(mut error: reqwest::Error) -> reqwest::Error {
+    let Some(url) = error.url_mut() else {
+        return error;
+    };
+    // The whole URL is redacted at once: the text scan would end it early at a character a URL
+    // may hold, such as `)` in a password.
+    match reqwest::Url::parse(&redact_url(url.as_str())) {
+        Ok(redacted) => {
+            *url = redacted;
+            error
+        }
+        Err(_) => error.without_url(),
+    }
+}
+
 fn scheme_prefix_len(s: &str) -> Option<usize> {
     if s.starts_with("https://") {
         Some("https://".len())

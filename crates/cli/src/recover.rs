@@ -258,10 +258,22 @@ fn restore_failure(error: RestoreError, id: &str) -> anyhow::Error {
     }
 }
 
+/// Opens the backup index without writing it, for `list` and `verify`.
+///
+/// # Errors
+///
+/// Refuses with the maintenance message when a re-key journal is pending or the
+/// index format is older than this build: only the writing open, which the app
+/// runs after unlock, resolves either. Other index errors pass through.
 fn open_read_only_recover_index(data_dir: &Path) -> Result<BackupIndex> {
     match open_index_read_only(&data_dir.join("backups/index.json")) {
-        Err(BackupError::IndexOutdated { .. } | BackupError::RekeyJournalPending { .. }) => {
-            bail!("The backup index needs maintenance; close Adamantine Chat and run it again")
+        Err(
+            refusal @ (BackupError::IndexOutdated { .. } | BackupError::RekeyJournalPending { .. }),
+        ) => {
+            tracing::warn!(error = %refusal, "recover.maintenance_refused");
+            bail!(
+                "The backup index needs maintenance; unlock this data directory in Adamantine Chat, then run this again"
+            )
         }
         result => Ok(result?),
     }

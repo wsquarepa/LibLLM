@@ -117,7 +117,7 @@ admc recover rebuild-index
 
 Use `ADAMANTINE_ARCHIVED_PASSKEY` or `--archived-passkey` when verifying or restoring archived encrypted backups that were created with a different passkey.
 
-`list` and `verify` do not take the writer lock, so they run while the desktop app is open, and they never write the backup index. When the index needs maintenance first, a passkey change left unfinished or an index format older than this build, they print `The backup index needs maintenance; close Adamantine Chat and run it again` and exit non-zero. The desktop app does that maintenance when it unlocks the directory, and so do `restore` and the interactive menu.
+`list` and `verify` do not take the writer lock, so they run while the desktop app is open, and they never write the backup index. When the index needs maintenance first, a passkey change left unfinished or an index format older than this build, they print `The backup index needs maintenance; unlock this data directory in Adamantine Chat, then run this again` and exit non-zero. The desktop app does that maintenance when it unlocks the directory, and so do `restore` and the interactive menu.
 
 `rebuild-index` reconstructs `backups/index.json` from the backup files and warns about each file it cannot use. A chain made under a passkey other than the current one is kept as archived with an unknown key; it records no content hash, so its replay is checked only by its encryption, and it restores with `--archived-passkey`.
 

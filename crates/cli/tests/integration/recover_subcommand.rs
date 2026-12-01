@@ -161,8 +161,7 @@ fn read_only_recover_refuses_pending_rekey_without_writing() {
     reason = "test fixtures contain readable backup files and subprocesses must run"
 )]
 fn assert_read_only_recover_refuses_maintenance(data_dir: &Path, encryption_args: &[&str]) {
-    const MESSAGE: &str =
-        "The backup index needs maintenance; close Adamantine Chat and run it again";
+    const MESSAGE: &str = "The backup index needs maintenance; unlock this data directory in Adamantine Chat, then run this again";
 
     let _writer_lock = WriterLock::acquire(data_dir).expect("hold app writer lock");
     let backups_dir = data_dir.join("backups");

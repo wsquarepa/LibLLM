@@ -127,6 +127,7 @@ impl AppView {
     fn close_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.library.take().is_some() {
             self._library_subscription = None;
+            self.preset_for_wizard = None;
             window.close_dialog(cx);
         }
     }
@@ -194,6 +195,7 @@ impl AppView {
                         .update(cx, |view, _| {
                             view.library = None;
                             view._library_subscription = None;
+                            view.preset_for_wizard = None;
                         })
                         .ok();
                 })

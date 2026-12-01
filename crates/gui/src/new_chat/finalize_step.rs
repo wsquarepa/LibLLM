@@ -13,12 +13,16 @@ use gpui_component::{ActiveTheme as _, Icon, Sizable as _, v_flex};
 use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
-use super::{NewChatWizard, WIZARD_PRESET_SELECTOR, new_chat_preset_selector};
+use super::{
+    NewChatWizard, WIZARD_NEW_PRESET_SELECTOR, WIZARD_PRESET_SELECTOR, WizardEvent,
+    new_chat_preset_selector,
+};
 use crate::detail_panel::section_label;
 use crate::dialog_controls::{CONTROL_ICON_SIZE, CONTROL_SIZE};
 use crate::settings_modal::choices::{Choice, ChoiceSelect, choice_select, show_choice};
 
 const PRESET_LABEL: &str = "Sampling preset";
+const NEW_PRESET_LABEL: &str = "+ New preset";
 const PADDING: Pixels = px(20.);
 const LABEL_GAP: Pixels = px(8.);
 const SELECT_WIDTH: Pixels = px(240.);
@@ -79,8 +83,15 @@ pub(super) fn styled_summary(character: &str, persona: Option<&str>, cx: &App) -
     StyledText::new(text).with_highlights(highlights)
 }
 
+/// An option of the preset select: a stored preset, or the editor for a new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PresetOption {
+    Preset(Uuid),
+    New,
+}
+
 pub(super) struct FinalizeStep {
-    select: ChoiceSelect<Uuid>,
+    select: ChoiceSelect<PresetOption>,
     chosen: Uuid,
     _select_subscription: Subscription,
 }
@@ -88,8 +99,16 @@ pub(super) struct FinalizeStep {
 impl FinalizeStep {
     pub(super) fn new(window: &mut Window, cx: &mut Context<NewChatWizard>) -> Self {
         let (select, subscription) =
-            choice_select(Vec::new(), window, cx, |wizard, preset, _, cx| {
-                wizard.finalize.chosen = preset;
+            choice_select(Vec::new(), window, cx, |wizard, option, window, cx| {
+                match option {
+                    PresetOption::Preset(preset) => wizard.finalize.chosen = preset,
+                    PresetOption::New => {
+                        // The select keeps showing the chosen preset until a new one is saved.
+                        let chosen = PresetOption::Preset(wizard.finalize.chosen);
+                        show_choice(&wizard.finalize.select, &chosen, window, cx);
+                        cx.emit(WizardEvent::NewSamplingPreset);
+                    }
+                }
                 cx.notify();
             });
         Self {
@@ -99,20 +118,39 @@ impl FinalizeStep {
         }
     }
 
+    /// Lists `presets` followed by the option that opens the editor for a new one, and shows the
+    /// chosen preset.
     pub(super) fn load(&mut self, presets: &[SamplingPreset], window: &mut Window, cx: &mut App) {
         let options: Vec<_> = presets
             .iter()
             .map(|preset| {
                 Choice::new(
-                    preset.id,
+                    PresetOption::Preset(preset.id),
                     preset.name.clone(),
                     new_chat_preset_selector(preset.id),
                 )
             })
+            .chain([Choice::new(
+                PresetOption::New,
+                NEW_PRESET_LABEL,
+                WIZARD_NEW_PRESET_SELECTOR,
+            )])
             .collect();
         self.select
             .update(cx, |select, cx| select.set_items(options, window, cx));
-        show_choice(&self.select, &self.chosen, window, cx);
+        show_choice(&self.select, &PresetOption::Preset(self.chosen), window, cx);
+    }
+
+    /// Lists `presets` again with `id`, a preset just saved, as the chosen one.
+    pub(super) fn choose_saved(
+        &mut self,
+        presets: &[SamplingPreset],
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.chosen = id;
+        self.load(presets, window, cx);
     }
 
     pub(super) fn focus(&self, cx: &App) -> FocusHandle {

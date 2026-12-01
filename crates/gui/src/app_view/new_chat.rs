@@ -16,6 +16,7 @@ use super::roles::{PictureOwner, read_pictures};
 use super::sessions::Opening;
 use super::worker::{read_database, run_blocking};
 use crate::dialog_controls::modal_frame;
+use crate::library::{EditorStart, PresetDraft};
 use crate::new_chat::{ChosenChat, DIALOG_WIDTH, NewChatOffer, NewChatWizard, WizardEvent};
 
 fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
@@ -107,6 +108,11 @@ impl AppView {
                 }
                 WizardEvent::Create(chosen) => {
                     view.create_chosen_chat(wizard, chosen, window, cx);
+                }
+                WizardEvent::NewSamplingPreset => {
+                    view.preset_for_wizard = Some(wizard.downgrade());
+                    let blank = EditorStart::Unsaved(PresetDraft::default());
+                    view.open_preset_editor(blank, window, cx);
                 }
             },
         ));

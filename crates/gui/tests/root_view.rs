@@ -101,8 +101,9 @@ use adamantine_gui::new_chat::{
     NEW_CHAT_WIZARD_SELECTOR, NewChatWizard, PersonaPick, WIZARD_BACK_SELECTOR,
     WIZARD_CLOSE_SELECTOR, WIZARD_DETAIL_SELECTOR, WIZARD_ERROR_SELECTOR, WIZARD_FILTER_SELECTOR,
     WIZARD_FIRST_MESSAGE_SELECTOR, WIZARD_FOOTER_SELECTOR, WIZARD_HEADER_SELECTOR,
-    WIZARD_NEXT_SELECTOR, WIZARD_NOTE_SELECTOR, WIZARD_PRESET_SELECTOR, WIZARD_SUMMARY_SELECTOR,
-    new_chat_card_selector, new_chat_persona_selector, new_chat_preset_selector,
+    WIZARD_NEW_PRESET_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_NOTE_SELECTOR, WIZARD_PRESET_SELECTOR,
+    WIZARD_SUMMARY_SELECTOR, new_chat_card_selector, new_chat_persona_selector,
+    new_chat_preset_selector,
 };
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::passkey_dialog::{
@@ -16720,6 +16721,54 @@ async fn the_wizard_is_finished_by_mouse(cx: &mut TestAppContext) {
         shown_messages(&view, &visual),
         [(Role::Assistant, "Good day. Shall we *compute*?".to_owned())]
     );
+}
+
+#[gpui::test]
+async fn new_preset_in_the_wizard_opens_the_editor_over_it_and_chooses_the_saved_preset(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, None);
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card_selector(ADA_SLUG)));
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    click(&mut visual, leak(new_chat_persona_selector(None)));
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+
+    pick(
+        &mut visual,
+        WIZARD_PRESET_SELECTOR,
+        WIZARD_NEW_PRESET_SELECTOR.to_owned(),
+    );
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / New preset")
+    );
+    assert!(wizard_is_open(&view, &visual));
+    assert_eq!(
+        wizard_value(&view, &visual, NewChatWizard::sampling_preset),
+        DEFAULT_SAMPLING_PRESET_ID
+    );
+    type_into_focus(&mut visual, "Terse");
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    wait_until(&mut visual, |visual| library_closed(&view, visual));
+    let terse = sampling_presets::list(&stored_database())
+        .expect("presets are listed")
+        .into_iter()
+        .find(|preset| preset.name == "Terse")
+        .expect("the new preset is stored")
+        .id;
+    assert!(wizard_is_open(&view, &visual));
+    assert_eq!(
+        wizard_value(&view, &visual, NewChatWizard::sampling_preset),
+        terse
+    );
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+
+    assert!(!wizard_is_open(&view, &visual));
+    let created = open_id(&view, &visual).expect("the new chat is open");
+    assert_eq!(linked_preset(&created), terse);
 }
 
 #[gpui::test]

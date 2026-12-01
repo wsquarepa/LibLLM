@@ -12,8 +12,10 @@ use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{App, AppContext as _, Context, Entity, Window};
 
+use super::presets::StoredLibrary;
+use super::presets::read_library;
 use super::remembered_device::{NO_STORE, Remembering, remember_if_asked};
-use super::{AppView, OpenDirectory, Screen, StoredLibrary, feedback, read_library};
+use super::{AppView, OpenDirectory, Screen, feedback};
 use crate::launch::{self, Failure, Opened, Startup};
 use crate::screens::{
     ErrorScreen, FirstRunScreen, ScreenEvent, UnlockScreen, WRONG_PASSKEY_MESSAGE,

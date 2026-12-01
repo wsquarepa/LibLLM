@@ -20,7 +20,8 @@ use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
 use thiserror::Error;
 
-use super::{AppView, OpenDirectory, RejectedPresetFile, StoredLibrary, feedback, read_library};
+use super::presets::{StoredLibrary, read_library};
+use super::{AppView, OpenDirectory, RejectedPresetFile, feedback};
 use crate::launch::Failure;
 use crate::tokio_bridge::{self, TokioBridgeError};
 

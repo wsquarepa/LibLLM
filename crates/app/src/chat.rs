@@ -30,7 +30,6 @@ use adamantine_storage::db::Database;
 use thiserror::Error;
 use tokio::sync::{Notify, mpsc};
 
-use crate::branches::Direction;
 use crate::presets::PresetLibrary;
 use crate::prompt::TurnPrompt;
 use crate::sampling_presets;
@@ -147,6 +146,13 @@ pub enum ChatEvent {
     Stopped { node_id: Option<NodeId> },
     /// A reply could not be stored. What had streamed so far is not saved.
     StorageFailed { message: String },
+}
+
+/// Which neighbour of a message to move to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Previous,
+    Next,
 }
 
 #[derive(Debug, Error)]

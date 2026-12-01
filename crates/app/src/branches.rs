@@ -9,16 +9,9 @@ use adamantine_core::session::{Message, NodeId, Role, Session, now_iso8601};
 use adamantine_storage::db::Database;
 
 use crate::chat::{
-    ChatContext, ChatError, Generation, ReplyTarget, StopHandle, append_message, load_existing,
-    open_session, start_generation,
+    ChatContext, ChatError, Direction, Generation, ReplyTarget, StopHandle, append_message,
+    load_existing, open_session, start_generation,
 };
-
-/// Which neighbour of a message to move to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Direction {
-    Previous,
-    Next,
-}
 
 /// What an edit produced.
 pub enum EditOutcome {

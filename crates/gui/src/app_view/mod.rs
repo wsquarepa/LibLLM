@@ -30,9 +30,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use adamantine_app::backup_points::IndexUnavailable;
-use adamantine_app::branches::{self, Direction};
+use adamantine_app::branches;
 use adamantine_app::characters::{self, CharacterEntry, PersonaEntry};
-use adamantine_app::chat::{ChatContext, ServerReports};
+use adamantine_app::chat::{ChatContext, Direction, ServerReports};
 use adamantine_app::data_dir::{Database, OpenedDataDir, RejectedPresetFile};
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::display::{DisplaySettings, shown_branch};

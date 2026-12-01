@@ -10,9 +10,10 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use adamantine_app::branches::{self, Direction, EditOutcome};
+use adamantine_app::branches::{self, EditOutcome};
 use adamantine_app::chat::{
-    self, ChatContext, ChatError, ChatEvent, Generation, NextPrompt, StopHandle, TokenizerState,
+    self, ChatContext, ChatError, ChatEvent, Direction, Generation, NextPrompt, StopHandle,
+    TokenizerState,
 };
 use adamantine_app::display::{DisplaySettings, ShownMessage};
 use adamantine_app::message_header::{MessageAuthors, PortraitOf, sent_label};

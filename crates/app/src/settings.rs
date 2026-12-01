@@ -165,12 +165,15 @@ impl EffectiveSettings {
     }
 }
 
-fn saved_secret(auth: &Auth) -> String {
+fn has_saved_secret(auth: &Auth) -> bool {
     match auth {
-        Auth::None => String::new(),
-        Auth::Basic { password, .. } => password.clone(),
-        Auth::Bearer { token } => token.clone(),
-        Auth::Header { value, .. } | Auth::Query { value, .. } => value.clone(),
+        Auth::None => false,
+        Auth::Basic {
+            password: secret, ..
+        }
+        | Auth::Bearer { token: secret }
+        | Auth::Header { value: secret, .. }
+        | Auth::Query { value: secret, .. } => !secret.is_empty(),
     }
 }
 
@@ -314,7 +317,7 @@ pub fn effective_settings(
         ),
         auth: auth_settings(&connection, cli, env),
         connection,
-        saved_secret: !saved_secret(&file.auth).is_empty(),
+        saved_secret: has_saved_secret(&file.auth),
     }
 }
 

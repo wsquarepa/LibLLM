@@ -221,8 +221,41 @@ fn migration_command(path: &Path, default: &Path) -> String {
     if path == default {
         "admc".to_owned()
     } else {
-        format!("admc --data {}", path.display())
+        format!(
+            "admc --data {}",
+            quote_migration_path(&path.to_string_lossy())
+        )
     }
+}
+
+#[cfg(not(windows))]
+fn quote_migration_path(path: &str) -> String {
+    format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+#[cfg(windows)]
+fn quote_migration_path(path: &str) -> String {
+    // Windows argv parsing doubles backslashes before a literal or closing quote.
+    let mut quoted = String::from("\"");
+    let mut backslashes = 0;
+    for ch in path.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            ch => {
+                let escapes = if ch == '"' {
+                    2 * backslashes + 1
+                } else {
+                    backslashes
+                };
+                quoted.extend(std::iter::repeat_n('\\', escapes));
+                quoted.push(ch);
+                backslashes = 0;
+            }
+        }
+    }
+    quoted.extend(std::iter::repeat_n('\\', 2 * backslashes));
+    quoted.push('"');
+    quoted
 }
 
 fn require_state(path: &Path, expected: DataDirState) -> Result<(), DataDirError> {
@@ -505,6 +538,7 @@ fn discard_partial_setup(path: &Path) {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
 
     use zeroize::Zeroizing;
 
@@ -529,12 +563,28 @@ mod tests {
 
     #[test]
     fn the_migration_command_names_the_directory_unless_it_is_the_default() {
-        let default = std::path::Path::new("/data/adamantine");
+        let default = Path::new("/data/adamantine");
         assert_eq!(migration_command(default, default), "admc");
-        assert_eq!(
-            migration_command(std::path::Path::new("/elsewhere/chat"), default),
-            "admc --data /elsewhere/chat"
-        );
+
+        #[cfg(not(windows))]
+        let examples = [
+            (
+                "/elsewhere/chat files",
+                "admc --data '/elsewhere/chat files'",
+            ),
+            (
+                "/elsewhere/ada's chat",
+                r"admc --data '/elsewhere/ada'\''s chat'",
+            ),
+        ];
+        #[cfg(windows)]
+        let examples = [
+            (r"C:\chat files\", r#"admc --data "C:\chat files\\""#),
+            (r#"C:\ada"chat"#, r#"admc --data "C:\ada\"chat""#),
+        ];
+        for (path, command) in examples {
+            assert_eq!(migration_command(Path::new(path), default), command);
+        }
     }
 
     #[test]
@@ -551,7 +601,10 @@ mod tests {
             "{message}"
         );
         assert!(
-            message.contains(&format!("admc --data {}", dir.path().display())),
+            message.contains(&migration_command(
+                dir.path(),
+                &adamantine_config::default_data_dir()
+            )),
             "{message}"
         );
     }

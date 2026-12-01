@@ -165,10 +165,12 @@ impl Scan {
         self.previous_blank = line.is_blank();
 
         if let Some(fence) = self.fence {
+            // A deeper quote marker inside the fence is code text, which never closes it.
+            if line.quote_depth == fence.quote_depth && closes_fence(line.content, fence) {
+                self.fence = None;
+                return false;
+            }
             if line.quote_depth >= fence.quote_depth {
-                if closes_fence(line.content, fence) {
-                    self.fence = None;
-                }
                 return false;
             }
             self.fence = None;
@@ -177,7 +179,7 @@ impl Scan {
             return false;
         }
         let indent = line.indent();
-        if previous_blank {
+        if previous_blank || (indent == 0 && interrupts_lists(line.content)) {
             self.leave_lists_left_of(indent);
         }
         let item_column = self.list_columns.last().copied().unwrap_or(0);
@@ -287,6 +289,12 @@ fn is_thematic_break(trimmed: &str) -> bool {
         }
     }
     count >= MIN_THEMATIC_BREAK_LEN
+}
+
+/// Whether `content`, starting in column 0, is a block that ends every open list item instead
+/// of continuing its paragraph lazily.
+fn interrupts_lists(content: &str) -> bool {
+    is_atx_heading(content) || is_thematic_break(content) || opens_fence(content, 0).is_some()
 }
 
 fn is_atx_heading(trimmed: &str) -> bool {
@@ -512,6 +520,22 @@ mod tests {
             kept("- item\n  ```\n  code a\n  code b\n  ```\n  after\n  more"),
             "- item\n  ```\n  code a\n  code b\n  ```\n  after  \n  more"
         );
+    }
+
+    #[test]
+    fn a_quoted_fence_line_inside_an_unquoted_fence_is_code() {
+        assert_eq!(
+            kept("```\n> ```\nstill code\nmore code\n```\nafter\nmore"),
+            "```\n> ```\nstill code\nmore code\n```\nafter  \nmore"
+        );
+    }
+
+    #[test]
+    fn a_column_0_heading_rule_or_fence_ends_the_list_before_it() {
+        for opener in ["# Heading", "***", "```\ncode\n```"] {
+            let text = format!("- item\n{opener}\n\n    code a\n    code b");
+            assert_eq!(kept(&text), text, "{opener:?}");
+        }
     }
 
     #[test]

@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::writer_lock::{WriterLock, WriterLockError};
+
 const STAGING_SUFFIX: &str = ".migrating";
 
 #[derive(Debug, Error)]
@@ -32,6 +34,12 @@ pub enum DataDirMigrationError {
         to: PathBuf,
         #[source]
         source: io::Error,
+    },
+    #[error("failed to lock the legacy data directory {}", .old.display())]
+    LockOld {
+        old: PathBuf,
+        #[source]
+        source: WriterLockError,
     },
     /// The copy differs from its source at `path` (relative to both roots).
     #[error(
@@ -79,16 +87,13 @@ pub fn decide(old_exists: bool, new_exists: bool) -> Plan {
 
 /// Move `old` to `new` when only `old` exists.
 ///
-/// The move is a single `rename`, whose atomicity arbitrates between concurrent first
-/// runs; no writer lock is taken because 3.x processes never take it and Windows refuses
-/// to rename a directory containing an open lock file. When the rename fails, the
-/// filesystem is inspected again (see `after_failed_rename`): a concurrent process having
-/// moved the directory is success, both directories existing is `BothExist`, and a rename
-/// that crosses filesystems falls back to copying the tree to `<new>.migrating`, verifying
-/// it, renaming it into place, and only then deleting `old`. Any failure before that
-/// deletion removes the partial copy and leaves `old` intact.
+/// A single rename handles the normal case, including concurrent first runs. When the
+/// rename crosses filesystems or the source is busy, the legacy writer lock protects the
+/// staging copy until it has been verified and installed. Only then is the old data removed.
+/// An empty legacy directory holds no data and counts as absent, so a mount point that cannot
+/// be removed after its contents moved is left empty and ignored from then on.
 pub fn migrate(old: &Path, new: &Path) -> Result<MigrationOutcome, DataDirMigrationError> {
-    match decide(exists(old)?, exists(new)?) {
+    match migration_plan(old, new)? {
         Plan::Skip => Ok(MigrationOutcome::NotNeeded),
         Plan::Conflict => Err(both_exist(old, new)),
         Plan::Move => match fs::rename(old, new) {
@@ -96,6 +101,18 @@ pub fn migrate(old: &Path, new: &Path) -> Result<MigrationOutcome, DataDirMigrat
             Err(source) => after_failed_rename(old, new, source),
         },
     }
+}
+
+fn migration_plan(old: &Path, new: &Path) -> Result<Plan, DataDirMigrationError> {
+    let old_holds_data = exists(old)? && !is_empty_dir(old)?;
+    Ok(decide(old_holds_data, exists(new)?))
+}
+
+fn is_empty_dir(path: &Path) -> Result<bool, DataDirMigrationError> {
+    Ok(fs::read_dir(path)
+        .map_err(io_error("read", path))?
+        .next()
+        .is_none())
 }
 
 fn both_exist(old: &Path, new: &Path) -> DataDirMigrationError {
@@ -119,11 +136,16 @@ fn after_failed_rename(
     new: &Path,
     source: io::Error,
 ) -> Result<MigrationOutcome, DataDirMigrationError> {
-    match decide(exists(old)?, exists(new)?) {
+    match migration_plan(old, new)? {
         Plan::Skip => Ok(MigrationOutcome::NotNeeded),
         Plan::Conflict => Err(both_exist(old, new)),
-        Plan::Move if source.kind() == io::ErrorKind::CrossesDevices => {
-            move_across_devices(old, new).map(|()| MigrationOutcome::Moved)
+        Plan::Move
+            if matches!(
+                source.kind(),
+                io::ErrorKind::CrossesDevices | io::ErrorKind::ResourceBusy
+            ) =>
+        {
+            move_across_devices(old, new)
         }
         Plan::Move => Err(DataDirMigrationError::Rename {
             from: old.to_path_buf(),
@@ -148,7 +170,27 @@ fn io_error(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> Data
     }
 }
 
-fn move_across_devices(old: &Path, new: &Path) -> Result<(), DataDirMigrationError> {
+fn move_across_devices(old: &Path, new: &Path) -> Result<MigrationOutcome, DataDirMigrationError> {
+    let lock = match WriterLock::acquire(old) {
+        Ok(lock) => lock,
+        Err(WriterLockError::Io { source, .. })
+            if source.kind() == io::ErrorKind::NotFound && !exists(old)? =>
+        {
+            return Ok(MigrationOutcome::NotNeeded);
+        }
+        Err(source) => {
+            return Err(DataDirMigrationError::LockOld {
+                old: old.to_path_buf(),
+                source,
+            });
+        }
+    };
+    match migration_plan(old, new)? {
+        Plan::Skip => return Ok(MigrationOutcome::NotNeeded),
+        Plan::Conflict => return Err(both_exist(old, new)),
+        Plan::Move => {}
+    }
+
     let staging = staging_path(new);
     if exists(&staging)? {
         fs::remove_dir_all(&staging)
@@ -163,11 +205,30 @@ fn move_across_devices(old: &Path, new: &Path) -> Result<(), DataDirMigrationErr
             })
         })
         .inspect_err(|_| discard_staging(&staging))?;
-    fs::remove_dir_all(old).map_err(|source| DataDirMigrationError::RemoveOld {
-        old: old.to_path_buf(),
-        new: new.to_path_buf(),
-        source,
-    })
+    // Windows may prevent removal of the source while its lock file is open.
+    drop(lock);
+    finish_removal(old, new, fs::remove_dir_all(old))?;
+    Ok(MigrationOutcome::Moved)
+}
+
+fn finish_removal(
+    old: &Path,
+    new: &Path,
+    removal: io::Result<()>,
+) -> Result<(), DataDirMigrationError> {
+    match removal {
+        Ok(()) => Ok(()),
+        Err(source) => {
+            if source.kind() == io::ErrorKind::ResourceBusy && is_empty_dir(old)? {
+                return Ok(());
+            }
+            Err(DataDirMigrationError::RemoveOld {
+                old: old.to_path_buf(),
+                new: new.to_path_buf(),
+                source,
+            })
+        }
+    }
 }
 
 fn discard_staging(staging: &Path) {
@@ -280,7 +341,7 @@ mod tests {
 
     use super::{
         DataDirMigrationError, MigrationOutcome, Plan, after_failed_rename, copy_verified, decide,
-        migrate, move_across_devices, verify_tree,
+        finish_removal, migrate, move_across_devices, verify_tree,
     };
     fn seed(root: &Path) {
         fs::create_dir_all(root.join("presets/instruct")).unwrap();
@@ -387,6 +448,61 @@ mod tests {
         assert_eq!(outcome.unwrap(), MigrationOutcome::Moved);
         assert!(!old.exists());
         assert_eq!(fs::read(new.join("data.db")).unwrap(), [0u8, 1, 2, 255]);
+    }
+
+    #[test]
+    fn busy_source_falls_back_to_copy() {
+        let base = tempfile::tempdir().unwrap();
+        let (old, new) = (base.path().join("libllm"), base.path().join("adamantine"));
+        seed(&old);
+
+        let outcome = after_failed_rename(&old, &new, io::Error::from(io::ErrorKind::ResourceBusy));
+
+        assert_eq!(outcome.unwrap(), MigrationOutcome::Moved);
+        assert!(!old.exists());
+        assert_eq!(fs::read(new.join("data.db")).unwrap(), [0u8, 1, 2, 255]);
+    }
+
+    #[test]
+    fn an_emptied_mount_point_does_not_conflict_unless_it_holds_data_again() {
+        let base = tempfile::tempdir().unwrap();
+        let (old, new) = (base.path().join("libllm"), base.path().join("adamantine"));
+        fs::create_dir(&old).unwrap();
+        seed(&new);
+        finish_removal(&old, &new, Err(io::ErrorKind::ResourceBusy.into())).unwrap();
+
+        assert_eq!(migrate(&old, &new).unwrap(), MigrationOutcome::NotNeeded);
+        seed(&old);
+        assert!(matches!(
+            migrate(&old, &new),
+            Err(DataDirMigrationError::BothExist { .. })
+        ));
+    }
+
+    #[test]
+    fn a_contending_copy_cannot_delete_the_lock_holders_staging_directory() {
+        let base = tempfile::tempdir().unwrap();
+        let (old, new) = (base.path().join("libllm"), base.path().join("adamantine"));
+        seed(&old);
+        let _lock = crate::writer_lock::WriterLock::acquire(&old).unwrap();
+        let staging = base.path().join("adamantine.migrating");
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join("copy-in-progress"), "preserve").unwrap();
+
+        let result =
+            after_failed_rename(&old, &new, io::Error::from(io::ErrorKind::CrossesDevices));
+
+        assert!(matches!(
+            result,
+            Err(DataDirMigrationError::LockOld {
+                source: crate::writer_lock::WriterLockError::Held { .. },
+                ..
+            })
+        ));
+        assert_eq!(
+            fs::read(staging.join("copy-in-progress")).unwrap(),
+            b"preserve"
+        );
     }
 
     #[test]

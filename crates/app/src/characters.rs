@@ -11,6 +11,7 @@ use adamantine_core::config::Config;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::ContextPreset;
 use adamantine_core::session::{Message, Role};
+use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{CharacterBinding, Database};
 use image::{ImageFormat, ImageReader};
@@ -208,7 +209,7 @@ pub fn list_characters(db: &Database) -> Result<Vec<CharacterEntry>, SessionStor
                 CharacterEntry {
                     name,
                     slug,
-                    problem: Some(error.to_string()),
+                    problem: Some(error_chain(&error)),
                 }
             }
         })
@@ -232,7 +233,7 @@ pub fn list_personas(db: &Database) -> Result<Vec<PersonaEntry>, SessionStoreErr
                 PersonaEntry {
                     name,
                     slug,
-                    problem: Some(error.to_string()),
+                    problem: Some(error_chain(&error)),
                 }
             }
         })

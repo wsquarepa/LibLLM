@@ -347,7 +347,7 @@ pub enum ImportError {
         item: ImportKind,
     },
 
-    #[error("failed to store {kind} \"{name}\": {source}")]
+    #[error("failed to store {kind} \"{name}\"")]
     Storage {
         kind: ImportKind,
         name: String,
@@ -355,7 +355,7 @@ pub enum ImportError {
         source: DbError,
     },
 
-    #[error("failed to count the sessions that use the {kind} \"{name}\": {source}")]
+    #[error("failed to count the sessions that use the {kind} \"{name}\"")]
     SessionCount {
         kind: ImportKind,
         name: String,

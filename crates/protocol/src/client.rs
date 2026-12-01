@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 
 use adamantine_core::config::{Auth, AuthKind};
 use adamantine_core::sampling::SamplingParams;
+use adamantine_core::text::error_chain;
 
 /// Maximum accepted body size for `GET /props`. Real props payloads are a few KB;
 /// 1 MiB bounds hostile servers while remaining well above legitimate templates.
@@ -222,7 +223,7 @@ impl ApiClient {
             ),
         }
 
-        result.map_err(|e| e.to_string())
+        result.map_err(|e| error_chain(&e))
     }
 
     /// Streams a completion request, writing each token to `writer` as it arrives.
@@ -265,7 +266,7 @@ impl ApiClient {
                 let _ = sender.send(StreamToken::Done(full)).await;
             }
             Err(e) => {
-                let _ = sender.send(StreamToken::Error(e.to_string())).await;
+                let _ = sender.send(StreamToken::Error(error_chain(&e))).await;
             }
         }
     }

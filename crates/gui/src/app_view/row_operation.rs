@@ -5,6 +5,7 @@
 
 use adamantine_app::data_operation::DataOperationGuard;
 use adamantine_app::operation_progress::OperationProgress;
+use adamantine_core::text::error_chain;
 use gpui::{Context, Task, Window};
 
 use super::AppView;
@@ -67,7 +68,7 @@ impl AppView {
         });
         self.show_row_operation(cx);
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = work.await.map_err(|error| error.to_string());
+            let outcome = work.await.map_err(|error| error_chain(&error));
             this.update_in(cx, |view, window, cx| {
                 // The work may have ended its operation well before this runs, and another row
                 // operation may have begun since; that one stays shown.

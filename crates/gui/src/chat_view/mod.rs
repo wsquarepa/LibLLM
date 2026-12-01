@@ -20,6 +20,7 @@ use adamantine_app::message_header::{MessageAuthors, PortraitOf, sent_label};
 use adamantine_app::prompt::RoleNames;
 use adamantine_core::commands::{self, CommandInfo, Input};
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
+use adamantine_core::text::error_chain;
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
     Image, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, ScrollEvent,
@@ -1123,8 +1124,8 @@ impl ChatView {
         let events = cx.spawn_in(window, async move |this, cx| {
             let started = match started.await {
                 Ok(Ok(started)) => Ok(started),
-                Ok(Err(error)) => Err(error.to_string()),
-                Err(error) => Err(error.to_string()),
+                Ok(Err(error)) => Err(error_chain(&error)),
+                Err(error) => Err(error_chain(&error)),
             };
             let mut generation = match started {
                 Ok(Started::Generating(generation)) => generation,

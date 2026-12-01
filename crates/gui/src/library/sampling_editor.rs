@@ -3,6 +3,7 @@
 
 use adamantine_app::sampling_parameters::{Parameter, parameters_changed, read_parameters};
 use adamantine_core::sampling::{SamplingParams, SamplingPreset};
+use adamantine_core::text::error_chain;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Pixels, Role,
     SharedString, Subscription, Window, div, prelude::*, px,
@@ -188,7 +189,7 @@ impl SamplingEditor {
     /// What the form spells, or why its numbers cannot be saved.
     pub(super) fn draft(&self, cx: &App) -> Result<PresetDraft, String> {
         let params = read_parameters(&self.original.params, &self.texts(cx))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error_chain(&error))?;
         Ok(PresetDraft {
             id: self.original.id,
             name: self.name(cx),

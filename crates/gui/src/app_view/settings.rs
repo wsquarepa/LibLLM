@@ -1,6 +1,7 @@
 use adamantine_app::probes::{self, ConnectionReport};
 use adamantine_app::settings::{self, SettingChange};
 use adamantine_core::config::{Config, ThemeMode};
+use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
 use gpui::{AppContext as _, Context, Entity, Window, prelude::*, px};
 use gpui_component::dialog::DialogEntrance;
@@ -75,9 +76,9 @@ impl AppView {
                 tracing::error!(error = %error, "app_view.settings_load");
                 if self.client.is_none() {
                     self.chat
-                        .update(cx, |chat, cx| chat.disconnect(error.to_string(), cx));
+                        .update(cx, |chat, cx| chat.disconnect(error_chain(&error), cx));
                 }
-                self.show_settings_error(error.to_string(), cx);
+                self.show_settings_error(error_chain(&error), cx);
             }
         }
     }
@@ -172,7 +173,7 @@ impl AppView {
         self.refresh_effective_settings(window, cx);
         if let Err(error) = outcome {
             tracing::warn!(error = %error, "app_view.settings_write");
-            self.show_settings_error(error.to_string(), cx);
+            self.show_settings_error(error_chain(&error), cx);
         }
     }
 
@@ -322,7 +323,7 @@ impl AppView {
         cx.spawn_in(window, async move |_, cx| {
             let report = work.await.unwrap_or_else(|error| ConnectionReport::Failed {
                 url,
-                reason: error.to_string(),
+                reason: error_chain(&error),
             });
             modal.update(cx, |modal, cx| modal.finish_connection_test(report, cx));
         })

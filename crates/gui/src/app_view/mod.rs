@@ -47,6 +47,7 @@ use adamantine_app::update_check::{NewerRelease, UpdateCheck};
 use adamantine_core::commands::CommandInfo;
 use adamantine_core::config::{CliOverrides, Config};
 use adamantine_core::session::NodeId;
+use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::tokenizer::TokenCounter;
 use gpui::{
@@ -144,7 +145,10 @@ fn load_open_session(
             tracing::error!(session_id = %id, error = %error, "app_view.session_names");
             (
                 None,
-                Some(format!("The names in this chat could not be read: {error}")),
+                Some(format!(
+                    "The names in this chat could not be read: {}",
+                    error_chain(&error)
+                )),
             )
         }
     };
@@ -154,7 +158,10 @@ fn load_open_session(
             tracing::error!(session_id = %id, error = %error, "app_view.message_authors");
             (
                 MessageAuthors::default(),
-                Some(format!("The names in this chat could not be read: {error}")),
+                Some(format!(
+                    "The names in this chat could not be read: {}",
+                    error_chain(&error)
+                )),
             )
         }
     };
@@ -271,7 +278,7 @@ type StoredLibrary = Result<Arc<PresetLibrary>, String>;
 fn read_library(db: &Database) -> StoredLibrary {
     PresetLibrary::load(db)
         .map(Arc::new)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error_chain(&error))
 }
 
 /// The session the chat pane shows.
@@ -702,7 +709,7 @@ impl AppView {
             Ok(_) => self.refresh_open_session(cx),
             Err(error) => {
                 tracing::error!(error = %error, "app_view.switch_branch");
-                let message = error.to_string();
+                let message = error_chain(&error);
                 self.chat
                     .update(cx, |chat, cx| chat.show_error(message, cx));
             }
@@ -784,7 +791,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         tracing::error!(operation, error = %error, "app_view.sessions");
-        let message = error.to_string();
+        let message = error_chain(error);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.fail(message, cx));
     }
@@ -796,7 +803,7 @@ impl AppView {
             Ok(saved) => Some(saved),
             Err(error) => {
                 tracing::error!(error = %error, "app_view.new_chat_config");
-                let message = error.to_string();
+                let message = error_chain(&error);
                 self.sidebar
                     .update(cx, |sidebar, cx| sidebar.fail(message, cx));
                 None
@@ -862,7 +869,7 @@ impl AppView {
             Ok(saved) => saved,
             Err(error) => {
                 tracing::error!(error = %error, "app_view.roles_config");
-                return self.report_role_failure(error.to_string(), cx);
+                return self.report_role_failure(error_chain(&error), cx);
             }
         };
         let Some(db) = self.session.open.as_mut().map(|open| &mut open.database) else {
@@ -880,7 +887,7 @@ impl AppView {
             Ok(()) => self.refresh_open_session(cx),
             Err(error) => {
                 tracing::error!(error = %error, "app_view.roles");
-                self.report_role_failure(error.to_string(), cx);
+                self.report_role_failure(error_chain(&error), cx);
             }
         }
     }
@@ -1042,7 +1049,10 @@ impl AppView {
             Ok(listed) => listed,
             Err(error) => {
                 tracing::error!(error = %error, "app_view.list_roles");
-                let message = format!("The characters and personas cannot be listed: {error}");
+                let message = format!(
+                    "The characters and personas cannot be listed: {}",
+                    error_chain(&error)
+                );
                 self.composer_chips(cx)
                     .update(cx, |chips, cx| chips.show_unavailable(chosen, message, cx));
                 return;
@@ -1164,7 +1174,7 @@ impl AppView {
         cx.spawn(async move |this, cx| {
             if let Err(error) = launched.await {
                 tracing::error!(error = %error, "app_view.probe_launch");
-                let reason = error.to_string();
+                let reason = error_chain(&error);
                 this.update(cx, |view, cx| {
                     view.backend.model = ModelStatus::Failed(reason);
                     cx.notify();

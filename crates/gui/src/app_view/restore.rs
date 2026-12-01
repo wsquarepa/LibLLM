@@ -12,6 +12,7 @@ use adamantine_app::backup_restore::{NewerDataLoss, PredatedRows, RestoreError, 
 use adamantine_app::backup_verify::{ChainPasskeyError, archived_chain_keys};
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::unlock::KeySet;
+use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 
@@ -209,12 +210,12 @@ impl AppView {
             Ok((operation, Ok(archived))) => (operation, archived),
             Ok((_, Err(error))) => {
                 tracing::info!(error = %error, "app_view.restore_passkey");
-                form.update(cx, |form, cx| form.fail(error.to_string(), window, cx));
+                form.update(cx, |form, cx| form.fail(error_chain(&error), window, cx));
                 return;
             }
             Err(error) => {
                 tracing::error!(error = %error, "app_view.restore_passkey");
-                form.update(cx, |form, cx| form.fail(error.to_string(), window, cx));
+                form.update(cx, |form, cx| form.fail(error_chain(&error), window, cx));
                 return;
             }
         };
@@ -268,11 +269,12 @@ impl AppView {
             }
             Err(RestoreError::WouldDiscardNewerData { predated }) => discarded_rows(&predated),
             Err(RestoreError::LiveDataUnreadable { labels, source }) => {
-                unreadable_rows(&labels, &source.to_string())
+                unreadable_rows(&labels, &error_chain(&source))
             }
             Err(error) => {
                 tracing::error!(point_id = %point_id, error = %error, "app_view.restore");
-                self.report_restore_problem(format!("The restore failed: {error}"), window, cx);
+                let message = format!("The restore failed: {}", error_chain(&error));
+                self.report_restore_problem(message, window, cx);
                 return;
             }
         };

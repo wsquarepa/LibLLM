@@ -1,7 +1,7 @@
 //! Taking a backup off the foreground thread, Back up now, and the backup point list of
 //! Settings › Data & security.
 
-use std::fmt::Display;
+use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -10,6 +10,7 @@ use adamantine_app::data_dir::OpenedDataDir;
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard, DataOperations};
 use adamantine_app::unlock::KeySet;
 use adamantine_core::config::BackupConfig;
+use adamantine_core::text::error_chain;
 use gpui::{Context, Task, Window};
 
 use super::{AppView, feedback};
@@ -85,7 +86,7 @@ impl AppView {
             }
             Err(error) => {
                 tracing::error!(error = %error, "app_view.backup_points");
-                Err(error.to_string())
+                Err(error_chain(&error))
             }
         };
         if let Some(modal) = &self.settings_modal {
@@ -146,20 +147,20 @@ impl AppView {
         cx: &mut Context<Self>,
     ) where
         T: Send + 'static,
-        E: Display,
+        E: Error,
     {
         let settings = match adamantine_config::load() {
             Ok(config) => config.backup,
             Err(error) => {
                 drop(operation);
-                finish(self, Err(error.to_string()), window, cx);
+                finish(self, Err(error_chain(&error)), window, cx);
                 return;
             }
         };
         let work = cx.background_executor().spawn(async move {
             let outcome = backup(directory.path(), keys.as_ref(), &settings);
             drop(operation);
-            outcome.map_err(|error| error.to_string())
+            outcome.map_err(|error| error_chain(&error))
         });
         cx.spawn_in(window, async move |this, cx| {
             let outcome = work.await;

@@ -356,7 +356,10 @@ pub fn rebuild_index_stepwise<B>(
         let file_bytes = match std::fs::read(&file_path) {
             Ok(b) => b,
             Err(e) => {
-                let msg = format!("skipping {filename}: failed to read file: {e}");
+                let msg = format!(
+                    "skipping {filename}: failed to read file: {}",
+                    error_chain(&e)
+                );
                 tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.read_failed");
                 warnings.push(msg);
                 continue;
@@ -517,7 +520,8 @@ pub fn rebuild_index_stepwise<B>(
                                 Ok(blob) => blob,
                                 Err(e) => {
                                     let msg = format!(
-                                        "skipping {filename}: failed to encode base header: {e}"
+                                        "skipping {filename}: failed to encode base header: {}",
+                                        error_chain(&e)
                                     );
                                     tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.encode_failed");
                                     warnings.push(msg);
@@ -528,7 +532,8 @@ pub fn rebuild_index_stepwise<B>(
                                 adamantine_core::crypto::write_atomic(&file_path, &new_blob)
                             {
                                 let msg = format!(
-                                    "skipping {filename}: failed to persist re-encrypted file: {e}"
+                                    "skipping {filename}: failed to persist re-encrypted file: {}",
+                                    error_chain(&e)
                                 );
                                 tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.write_failed");
                                 warnings.push(msg);
@@ -648,7 +653,8 @@ pub fn rebuild_index_stepwise<B>(
                             Ok(d) => d,
                             Err(e) => {
                                 let msg = format!(
-                                    "skipping {filename}: chain DEK unavailable for rekey: {e}"
+                                    "skipping {filename}: chain DEK unavailable for rekey: {}",
+                                    error_chain(&e)
                                 );
                                 tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.chain_dek_unavailable");
                                 warnings.push(msg);
@@ -682,7 +688,8 @@ pub fn rebuild_index_stepwise<B>(
                                     Ok(b) => b,
                                     Err(e) => {
                                         let msg = format!(
-                                            "skipping {filename}: re-encryption failed: {e}"
+                                            "skipping {filename}: re-encryption failed: {}",
+                                            error_chain(&e)
                                         );
                                         tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.reencrypt_failed");
                                         warnings.push(msg);
@@ -693,7 +700,8 @@ pub fn rebuild_index_stepwise<B>(
                                     adamantine_core::crypto::write_atomic(&file_path, &new_blob)
                                 {
                                     let msg = format!(
-                                        "skipping {filename}: failed to persist re-encrypted file: {e}"
+                                        "skipping {filename}: failed to persist re-encrypted file: {}",
+                                        error_chain(&e)
                                     );
                                     tracing::warn!(result = "error", filename = %filename, error = %e, "backup.rebuild_index.write_failed");
                                     warnings.push(msg);

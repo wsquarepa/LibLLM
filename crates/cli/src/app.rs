@@ -299,7 +299,7 @@ pub async fn run() -> anyhow::Result<()> {
     let save_mode = match send_one_shot(request, db.as_mut(), &mut stdout).await {
         Ok(mode) => mode,
         Err(OneShotError::Group(error)) => {
-            eprintln!("error: {error}");
+            eprintln!("error: {}", error_chain(&error));
             std::process::exit(crate::exit::INVALID_REQUEST);
         }
         Err(error) => return Err(error.into()),

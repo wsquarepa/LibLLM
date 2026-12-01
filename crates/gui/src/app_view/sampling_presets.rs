@@ -1,10 +1,11 @@
 //! The database work behind the Sampling preset chip and the Library's sampling presets.
 
-use std::fmt::Display;
+use std::error::Error;
 
 use adamantine_app::data_dir::Database;
 use adamantine_app::sampling_presets;
 use adamantine_core::sampling::SamplingPreset;
+use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, Window};
 use uuid::Uuid;
 
@@ -32,17 +33,17 @@ type Listed = Result<Vec<SamplingPreset>, String>;
 fn list_presets(db: &Database) -> Listed {
     sampling_presets::list(db).map_err(|error| {
         tracing::error!(error = %error, "app_view.list_sampling_presets");
-        error.to_string()
+        error_chain(&error)
     })
 }
 
 /// What the chip offers: every preset, and the one `session_id` is linked to.
 fn read_choices(db: &Database, session_id: Option<&str>) -> Result<SamplingChoices, String> {
-    let presets = sampling_presets::list(db).map_err(|error| error.to_string())?;
+    let presets = sampling_presets::list(db).map_err(|error| error_chain(&error))?;
     let active = session_id
         .map(|id| sampling_presets::for_session(db, id))
         .transpose()
-        .map_err(|error| error.to_string())?
+        .map_err(|error| error_chain(&error))?
         .map(|preset| preset.id);
     Ok(SamplingChoices { presets, active })
 }
@@ -57,13 +58,13 @@ impl AppView {
         let session = self.open_session_id().map(str::to_owned);
         let reading = tokio_bridge::spawn_blocking(cx, move || {
             let db = Database::open_for_reading(&path, key.as_ref())
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| error_chain(&error))?;
             read_choices(&db, session.as_deref())
         });
         self.sampling_chip_reading = Some(cx.spawn(async move |this, cx| {
             let listed = match reading.await {
                 Ok(listed) => listed,
-                Err(error) => Err(error.to_string()),
+                Err(error) => Err(error_chain(&error)),
             };
             let listed = listed.map_err(|error| {
                 tracing::error!(error = %error, "app_view.list_sampling_presets");
@@ -94,7 +95,7 @@ impl AppView {
             Ok(()) => self.refresh_open_session(cx),
             Err(error) => {
                 tracing::error!(error = %error, "app_view.session_sampling");
-                let message = error.to_string();
+                let message = error_chain(&error);
                 self.composer_chips(cx)
                     .update(cx, |chips, cx| chips.fail(message, cx));
             }
@@ -104,7 +105,7 @@ impl AppView {
     /// Runs `work` off the foreground on a connection of its own, then gives `done` what came of
     /// it. A request made while another is running is dropped, so a repeated key stores one
     /// change and asks one question.
-    fn request_preset_work<T: Send + 'static, E: Display>(
+    fn request_preset_work<T: Send + 'static, E: Error>(
         &mut self,
         work: impl FnOnce(&mut Database) -> Result<T, E> + Send + 'static,
         done: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<Self>) + 'static,
@@ -121,13 +122,13 @@ impl AppView {
         self.preset_work_running = true;
         let working = tokio_bridge::spawn_blocking(cx, move || {
             let mut db =
-                Database::open_current(&path, key.as_ref()).map_err(|error| error.to_string())?;
-            work(&mut db).map_err(|error| error.to_string())
+                Database::open_current(&path, key.as_ref()).map_err(|error| error_chain(&error))?;
+            work(&mut db).map_err(|error| error_chain(&error))
         });
         cx.spawn_in(window, async move |this, cx| {
             let outcome = match working.await {
                 Ok(outcome) => outcome,
-                Err(error) => Err(error.to_string()),
+                Err(error) => Err(error_chain(&error)),
             };
             this.update_in(cx, |view, window, cx| {
                 view.preset_work_running = false;
@@ -155,14 +156,14 @@ impl AppView {
         };
         let reading = tokio_bridge::spawn_blocking(cx, move || {
             let db = Database::open_for_reading(&path, key.as_ref())
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| error_chain(&error))?;
             list_presets(&db)
         });
         let library = library.downgrade();
         self.library_presets_reading = Some(cx.spawn_in(window, async move |this, cx| {
             let listed = match reading.await {
                 Ok(listed) => listed,
-                Err(error) => Err(error.to_string()),
+                Err(error) => Err(error_chain(&error)),
             };
             this.update_in(cx, |view, window, cx| {
                 library

@@ -1,9 +1,10 @@
-use std::fmt::Display;
+use std::error::Error;
 use std::path::Path;
 
 use adamantine_app::remembered_device::{self, CredentialStore, RememberedDeviceError};
 use adamantine_app::unlock::KeySet;
 use adamantine_config::ConfigError;
+use adamantine_core::text::error_chain;
 use gpui::{Context, Window};
 
 use super::{AppView, feedback};
@@ -58,8 +59,11 @@ impl ForgetProblem {
     }
 }
 
-fn still_stored_report(reason: impl Display) -> String {
-    format!("Could not forget this device, its entry is still in the credential store. {reason}")
+fn still_stored_report(reason: &dyn Error) -> String {
+    format!(
+        "Could not forget this device, its entry is still in the credential store. {}",
+        error_chain(reason)
+    )
 }
 
 /// How forgetting went when the credential store could not be reached to delete the entry.
@@ -79,8 +83,9 @@ fn unreachable_store_problem(message: String, recorded: Result<(), ConfigError>)
         Err(error) => {
             let unavailable = RememberedDeviceError::Unavailable { message };
             ForgetProblem::could_not_forget(format!(
-                "{} The setting was not updated either. {error}",
-                still_stored_report(unavailable)
+                "{} The setting was not updated either. {}",
+                still_stored_report(&unavailable),
+                error_chain(&error)
             ))
         }
     }
@@ -126,8 +131,8 @@ impl AppView {
         cx.spawn_in(window, async move |this, cx| {
             let deleted = match work.await {
                 Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) => Err(error.to_string()),
-                Err(error) => Err(error.to_string()),
+                Ok(Err(error)) => Err(error_chain(&error)),
+                Err(error) => Err(error_chain(&error)),
             };
             this.update_in(cx, |_, window, cx| {
                 feedback::failure(
@@ -184,7 +189,7 @@ impl AppView {
             Ok(()) => feedback::success(FORGOTTEN_WITHOUT_STORE, window, cx),
             Err(error) => feedback::failure(
                 COULD_NOT_FORGET,
-                format!("The setting could not be updated. {error}"),
+                format!("The setting could not be updated. {}", error_chain(&error)),
                 window,
                 cx,
             ),
@@ -210,15 +215,16 @@ impl AppView {
             Ok(Ok(())) => self.stop_remembering().map_err(|error| {
                 ForgetProblem::could_not_forget(format!(
                     "The entry was removed from the credential store but the setting was not \
-                     updated, so the passkey is still needed to unlock. {error}"
+                     updated, so the passkey is still needed to unlock. {}",
+                    error_chain(&error)
                 ))
             }),
             Ok(Err(RememberedDeviceError::Unavailable { message })) => {
                 let recorded = self.stop_remembering();
                 Err(unreachable_store_problem(message, recorded))
             }
-            Ok(Err(error)) => Err(ForgetProblem::could_not_forget(still_stored_report(error))),
-            Err(error) => Err(ForgetProblem::could_not_forget(still_stored_report(error))),
+            Ok(Err(error)) => Err(ForgetProblem::could_not_forget(still_stored_report(&error))),
+            Err(error) => Err(ForgetProblem::could_not_forget(still_stored_report(&error))),
         }
     }
 }

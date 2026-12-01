@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
+use adamantine_core::text::error_chain;
 use time::macros::format_description;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
@@ -90,7 +91,10 @@ impl Drop for DiagnosticsGuard {
         if let Some(finalize) = state.timing_layer_finalizer.as_ref()
             && let Err(err) = finalize()
         {
-            eprintln!("Warning: failed to write timings report: {err}");
+            eprintln!(
+                "Warning: failed to write timings report: {}",
+                error_chain(&err)
+            );
         }
     }
 }

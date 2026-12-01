@@ -15,6 +15,7 @@ use adamantine_backup::BackupError;
 use adamantine_backup::index::{BackupIndex, load_index, save_index};
 use adamantine_backup::snapshot::rebuild_index_stepwise;
 use adamantine_core::crypto::{CryptoError, KeySet, write_atomic};
+use adamantine_core::text::error_chain;
 use thiserror::Error;
 
 use crate::operation_progress::OperationProgress;
@@ -91,7 +92,10 @@ impl RebuildReport {
                     .map(|copy| format!("The old index was copied to {}.", copy.display())),
             )
             .chain(self.unreadable.iter().map(|why| {
-                format!("The old index could not be read, so its points were not counted: {why}")
+                format!(
+                    "The old index could not be read, so its points were not counted: {}",
+                    error_chain(why)
+                )
             }))
             .chain(self.warnings.iter().cloned())
             .collect::<Vec<_>>()

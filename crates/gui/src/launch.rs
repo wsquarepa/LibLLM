@@ -13,6 +13,7 @@ use adamantine_app::data_dir_validation::{validate_before_lock, validate_data_di
 use adamantine_app::writer_lock::WriterLockError;
 use adamantine_config::ConfigError;
 use adamantine_core::config::Config;
+use adamantine_core::text::error_chain;
 use clap::Parser;
 
 use crate::single_instance::{self, FocusRequests};
@@ -101,7 +102,7 @@ pub fn acquire(target: &Target) -> Startup {
     if target.explicit
         && let Err(error) = validate_before_lock(&target.dir, true)
     {
-        return Startup::Failed(Failure::fatal(error.to_string()));
+        return Startup::Failed(Failure::fatal(error_chain(&error)));
     }
     match data_dir::open_data_dir(&target.dir) {
         Ok(directory) => {
@@ -110,7 +111,7 @@ pub fn acquire(target: &Target) -> Startup {
             if target.explicit
                 && let Err(error) = validate_data_dir(&target.dir, true)
             {
-                return Startup::Failed(Failure::fatal(error.to_string()));
+                return Startup::Failed(Failure::fatal(error_chain(&error)));
             }
             Startup::Ready(Opened {
                 focus_requests: listen_for_focus_requests(directory.path()),
@@ -128,7 +129,7 @@ pub fn acquire(target: &Target) -> Startup {
             }
             let retry = matches!(error, DataDirError::Lock(_)).then(|| target.clone());
             Startup::Failed(Failure {
-                message: error.to_string(),
+                message: error_chain(&error),
                 retry,
             })
         }
@@ -178,7 +179,8 @@ fn config_failure(error: &ConfigError) -> Failure {
     };
     tracing::error!(error = %error, "launch.config");
     Failure::fatal(format!(
-        "{error}\n\n{fix} The app has not changed the file."
+        "{}\n\n{fix} The app has not changed the file.",
+        error_chain(error)
     ))
 }
 
@@ -207,14 +209,14 @@ pub fn prepare(
             // Checked before the config is read so a foreign directory's own `config.toml`
             // is never parsed; `acquire` checks again under the lock.
             if let Err(error) = validate_before_lock(dir, true) {
-                return Ok(failed_launch(Failure::fatal(error.to_string())));
+                return Ok(failed_launch(Failure::fatal(error_chain(&error))));
             }
             adamantine_config::set_data_dir(dir.clone())?;
             Target::explicit(dir.clone())
         }
         None => {
             if let Err(error) = migrate_default_data_dir() {
-                return Ok(failed_launch(Failure::fatal(error.to_string())));
+                return Ok(failed_launch(Failure::fatal(error_chain(&error))));
             }
             Target::platform_default(adamantine_config::data_dir())
         }

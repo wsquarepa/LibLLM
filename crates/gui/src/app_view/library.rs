@@ -7,6 +7,7 @@ use adamantine_app::characters::{self, PictureError};
 use adamantine_app::data_dir::Database;
 use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::crypto::DerivedKey;
+use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
@@ -78,9 +79,10 @@ fn replace_picture(
         || file.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let bytes = std::fs::read(file).map_err(|error| format!("Could not read {name}: {error}"))?;
-    let failed = |error: &dyn std::fmt::Display| format!("Could not use {name}: {error}");
-    let db = Database::open(&path, key.as_ref()).map_err(|error| failed(&error))?;
+    let bytes = std::fs::read(file)
+        .map_err(|error| format!("Could not read {name}: {}", error_chain(&error)))?;
+    let failed = |reason: String| format!("Could not use {name}: {reason}");
+    let db = Database::open(&path, key.as_ref()).map_err(|error| failed(error_chain(&error)))?;
     let slug = &target.slug;
     match target.kind {
         CardKind::Character => characters::set_character_picture(&db, slug, &bytes),
@@ -90,15 +92,22 @@ fn replace_picture(
         // The text shown leaves out the detected format and the decoder's own error.
         tracing::warn!(slug = %slug, error = ?error, "app_view.picture_rejected");
         match error {
-            PictureError::UnsupportedFormat { .. } => format!("{}.", failed(&error)),
+            PictureError::UnsupportedFormat { .. } => format!("{}.", failed(error.to_string())),
             PictureError::Decode { .. } => {
-                format!("{}. Choose a PNG, JPEG, or WebP picture.", failed(&error))
+                format!(
+                    "{}. Choose a PNG, JPEG, or WebP picture.",
+                    failed(error.to_string())
+                )
             }
-            error => failed(&error),
+            error => failed(error_chain(&error)),
         }
     })?;
-    read_stored(&db, target)
-        .map_err(|error| format!("{name} was stored but could not be shown: {error}"))
+    read_stored(&db, target).map_err(|error| {
+        format!(
+            "{name} was stored but could not be shown: {}",
+            error_chain(&error)
+        )
+    })
 }
 
 impl AppView {
@@ -234,8 +243,8 @@ impl AppView {
         let loading = library.downgrade();
         cx.spawn(async move |_, cx| {
             let entries = match listing.await {
-                Ok(listed) => listed.map_err(|error| error.to_string()),
-                Err(error) => Err(error.to_string()),
+                Ok(listed) => listed.map_err(|error| error_chain(&error)),
+                Err(error) => Err(error_chain(&error)),
             };
             if let Err(error) = &entries {
                 tracing::error!(error = %error, "app_view.library_list");
@@ -324,8 +333,8 @@ impl AppView {
         });
         cx.spawn_in(window, async move |this, cx| {
             let chosen = match chosen.await {
-                Ok(chosen) => chosen.map_err(|error| error.to_string()),
-                Err(error) => Err(error.to_string()),
+                Ok(chosen) => chosen.map_err(|error| format!("{error:#}")),
+                Err(error) => Err(error_chain(&error)),
             };
             let outcome = match chosen {
                 Ok(paths) => match paths.and_then(|paths| paths.into_iter().next()) {
@@ -342,7 +351,7 @@ impl AppView {
                         match storing {
                             Ok(Some(storing)) => storing
                                 .await
-                                .map_err(|error| error.to_string())
+                                .map_err(|error| error_chain(&error))
                                 .and_then(|stored| stored)
                                 .map(Some),
                             Ok(None) => Err("The data directory is not open.".to_owned()),

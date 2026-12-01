@@ -11,6 +11,7 @@ use adamantine_app::backup_verify::{
 };
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::unlock::KeySet;
+use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 
@@ -61,7 +62,7 @@ impl AppView {
             operation,
             move |progress, _operation| {
                 backup_verify::verify_backups(directory.path(), keys.as_ref(), scope, progress)
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| error_chain(&error))
             },
             |view, outcome, window, cx| view.finish_verify(outcome.and_then(|r| r), window, cx),
             window,
@@ -178,12 +179,12 @@ impl AppView {
             Ok((operation, Ok(archived))) => (operation, archived),
             Ok((_, Err(error))) => {
                 tracing::info!(error = %error, "app_view.chain_passkey");
-                form.update(cx, |form, cx| form.fail(error.to_string(), window, cx));
+                form.update(cx, |form, cx| form.fail(error_chain(&error), window, cx));
                 return;
             }
             Err(error) => {
                 tracing::error!(error = %error, "app_view.chain_passkey");
-                form.update(cx, |form, cx| form.fail(error.to_string(), window, cx));
+                form.update(cx, |form, cx| form.fail(error_chain(&error), window, cx));
                 return;
             }
         };
@@ -207,7 +208,7 @@ impl AppView {
                     &archived,
                     progress,
                 )
-                .map_err(|error| error.to_string())
+                .map_err(|error| error_chain(&error))
             },
             |view, outcome, window, cx| view.finish_verify(outcome.and_then(|r| r), window, cx),
             window,

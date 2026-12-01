@@ -265,6 +265,7 @@ fn after_restore(migrated: Result<()>, restored: Result<()>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use adamantine_core::text::error_chain;
     use rusqlite::Connection;
 
     use super::run_migrations;
@@ -291,7 +292,7 @@ mod tests {
         let reported = |migrated, restored| {
             super::after_restore(migrated, restored)
                 .err()
-                .map(|error| error.to_string())
+                .map(|error| error_chain(&error))
         };
 
         let migration = Some("migration: Query is not read-only".to_owned());

@@ -9,6 +9,7 @@ use adamantine_app::data_dir::{
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
 use adamantine_app::remembered_device;
 use adamantine_app::unlock::KeySet;
+use adamantine_core::text::error_chain;
 use gpui::{App, AppContext as _, Context, Entity, Window};
 
 use super::remembered_device::{NO_STORE, Remembering, remember_if_asked};
@@ -31,7 +32,7 @@ struct Unlocked {
 
 fn remembered_device_problem(errors: &[AutomaticUnlockError]) -> Option<String> {
     errors.iter().find_map(|error| match error {
-        AutomaticUnlockError::Remembered(error) => Some(error.to_string()),
+        AutomaticUnlockError::Remembered(error) => Some(error_chain(error)),
         _ => None,
     })
 }
@@ -146,8 +147,8 @@ impl AppView {
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = match work.await {
-                Ok(result) => result.map_err(|error| error.to_string()),
-                Err(error) => Err(error.to_string()),
+                Ok(result) => result.map_err(|error| error_chain(&error)),
+                Err(error) => Err(error_chain(&error)),
             };
             this.update_in(cx, |view, window, cx| {
                 match result {
@@ -237,7 +238,7 @@ impl AppView {
         cx.spawn_in(window, async move |this, cx| {
             let startup = match work.await {
                 Ok(startup) => startup,
-                Err(error) => Startup::Failed(Failure::fatal(error.to_string())),
+                Err(error) => Startup::Failed(Failure::fatal(error_chain(&error))),
             };
             this.update_in(cx, |view, window, cx| view.start(startup, window, cx))
                 .ok();
@@ -281,8 +282,8 @@ impl AppView {
                 let result = match work.await {
                     Ok(Ok(unlocked)) => Ok(unlocked),
                     Ok(Err(UnlockError::WrongPasskey)) => Err(WRONG_PASSKEY_MESSAGE.to_owned()),
-                    Ok(Err(error)) => Err(error.to_string()),
-                    Err(error) => Err(error.to_string()),
+                    Ok(Err(error)) => Err(error_chain(&error)),
+                    Err(error) => Err(error_chain(&error)),
                 };
                 (result, None)
             },
@@ -326,10 +327,10 @@ impl AppView {
                         remembered_device_problem(&unlocked.skipped),
                     ),
                     Ok(Err(failure)) => (
-                        Err(failure.to_string()),
+                        Err(error_chain(&failure)),
                         remembered_device_problem(failure.errors()),
                     ),
-                    Err(error) => (Err(error.to_string()), None),
+                    Err(error) => (Err(error_chain(&error)), None),
                 }
             },
             window,
@@ -400,14 +401,14 @@ impl AppView {
             Remembering::Failed(error) => {
                 feedback::failure(
                     "Could not remember this device",
-                    error.to_string(),
+                    error_chain(&error),
                     window,
                     cx,
                 );
             }
             Remembering::Stored => match remembered_device::set_enabled(true) {
                 Ok(()) => self.remember_device = true,
-                Err(error) => self.take_back_remembered_keys(error.to_string(), window, cx),
+                Err(error) => self.take_back_remembered_keys(error_chain(&error), window, cx),
             },
         }
         cx.notify();
@@ -460,8 +461,8 @@ impl AppView {
         let screen = screen.downgrade();
         cx.spawn_in(window, async move |this, cx| {
             let outcome = match work.await {
-                Ok(result) => result.map_err(|error: DataDirError| error.to_string()),
-                Err(error) => Err(error.to_string()),
+                Ok(result) => result.map_err(|error: DataDirError| error_chain(&error)),
+                Err(error) => Err(error_chain(&error)),
             };
             this.update_in(cx, |view, window, cx| match outcome {
                 Ok(unlocked) => view.open_unlocked(unlocked, window, cx),
@@ -493,7 +494,7 @@ impl AppView {
                 self.show_layout(opened, presets, None, window, cx);
             }
             Err(error) => screen.update(cx, |screen, cx| {
-                screen.fail(error.to_string(), window, cx);
+                screen.fail(error_chain(&error), window, cx);
             }),
         }
     }

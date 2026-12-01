@@ -195,6 +195,7 @@ mod tests {
     use adamantine_backup::BackupConfig;
     use adamantine_backup::snapshot::create_snapshot;
     use adamantine_backup::verify::verify_chain;
+    use adamantine_core::text::error_chain;
 
     use super::{CleanupFailure, PasskeyChangeError, change_passkey, verify_current_passkey};
     use crate::data_dir::{self, UnlockError, set_up_passkey, set_up_plaintext};
@@ -357,7 +358,7 @@ mod tests {
 
         assert!(matches!(error, PasskeyChangeError::Backup(_)), "{error}");
         assert!(
-            error.to_string().starts_with(
+            error_chain(&error).starts_with(
                 "The backup taken before changing the passkey failed, so nothing was changed: "
             ),
             "{error}"

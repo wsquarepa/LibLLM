@@ -8,7 +8,7 @@ use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use image::{ImageFormat, ImageReader};
 
-use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem, first_line, slug_key};
+use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem, slug_key};
 
 const KIND: ImportKind = ImportKind::CharacterCard;
 
@@ -75,9 +75,17 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
     })
 }
 
-/// The first line of the card's description.
+/// The card's greeting count: its first message and every alternate greeting that is not
+/// empty, as "0 greetings", "1 greeting" or "3 greetings".
 pub(super) fn preview(card: &CharacterCard) -> String {
-    first_line(&card.description)
+    let greetings = std::iter::once(&card.first_mes)
+        .chain(&card.alternate_greetings)
+        .filter(|greeting| !greeting.is_empty())
+        .count();
+    match greetings {
+        1 => "1 greeting".to_owned(),
+        count => format!("{count} greetings"),
+    }
 }
 
 pub(super) fn validate_name(path: &Path, name: &str) -> Result<(), ImportError> {

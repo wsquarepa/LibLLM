@@ -215,6 +215,41 @@ fn a_forced_kind_still_needs_an_extension_it_reads() {
 }
 
 #[test]
+fn a_cards_preview_counts_its_greetings_and_a_world_books_its_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let previews = [
+        (
+            "none.json",
+            r#"{"spec": "chara_card_v2", "data": {"name": "None", "description": "d"}}"#,
+            "0 greetings",
+        ),
+        (
+            "one.json",
+            r#"{"spec": "chara_card_v2", "data": {"name": "One", "first_mes": "Hi"}}"#,
+            "1 greeting",
+        ),
+        (
+            "three.json",
+            r#"{"spec": "chara_card_v2", "data": {"name": "Three", "first_mes": "Hi",
+                "alternate_greetings": ["Hello", "Hey"]}}"#,
+            "3 greetings",
+        ),
+        (
+            "lore.json",
+            r#"{"name": "Lore", "entries": {"0": {"key": ["k"], "content": "c"},
+                "1": {"key": ["l"], "content": "d"}}}"#,
+            "2 entries",
+        ),
+    ];
+
+    for (file_name, contents, preview) in previews {
+        let parsed = read_file(&write(&dir, file_name, contents.as_bytes()), None).unwrap();
+
+        assert_eq!(parsed.items()[0].preview(), preview, "{file_name}");
+    }
+}
+
+#[test]
 fn a_persona_and_a_system_prompt_take_the_trimmed_stem_verbatim() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(&dir, "  Dr. Who? (v2)  .txt", b"Line one\nLine two");

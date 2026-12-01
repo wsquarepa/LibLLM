@@ -5,14 +5,16 @@
 //! line and exits. If nothing answers, the holder is not the app (a CLI writer) or has died, and
 //! the second launch reports the held lock instead.
 
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
 use interprocess::local_socket::prelude::*;
+use interprocess::local_socket::tokio::{Listener as TokioListener, prelude::*};
 use interprocess::local_socket::{ListenerOptions, Name, Stream};
 use thiserror::Error;
+use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
 use tokio::sync::mpsc;
 
 #[cfg(unix)]
@@ -27,6 +29,8 @@ const FOCUS_REQUEST: &str = "focus\n";
 /// A request is one short line; reading stops here so a stray client cannot make the listener
 /// buffer without bound.
 const MAX_REQUEST_BYTES: u64 = 64;
+
+const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Pause after a failed accept so a persistent error cannot spin the listener thread.
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
@@ -45,6 +49,8 @@ pub enum FocusError {
         #[source]
         source: io::Error,
     },
+    #[error("cannot start the single-instance listener runtime")]
+    Runtime(#[source] io::Error),
     #[error("cannot start the single-instance listener thread: {0}")]
     Thread(#[source] io::Error),
     #[error("no running instance answers for {}: {source}", .data_dir.display())]
@@ -78,52 +84,72 @@ fn socket_name(data_dir: &Path) -> io::Result<Name<'static>> {
 /// Starts listening for second launches on `data_dir` and returns a channel that yields one
 /// item per focus request. The caller must hold the directory's writer lock, which is what makes
 /// removing a leftover socket from a previous run safe. The listener thread runs until the
-/// process exits or the receiver is dropped and one more request arrives.
+/// process exits or the receiver is dropped.
 pub fn listen(data_dir: &Path) -> Result<mpsc::UnboundedReceiver<()>, FocusError> {
     let name = socket_name(data_dir).map_err(|source| FocusError::Name {
         data_dir: data_dir.to_path_buf(),
         source,
     })?;
-    let listener = ListenerOptions::new()
-        .name(name)
-        .try_overwrite(true)
-        .create_sync()
-        .map_err(|source| FocusError::Listen {
-            data_dir: data_dir.to_path_buf(),
-            source,
-        })?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(FocusError::Runtime)?;
+    let listener = {
+        let _entered = runtime.enter();
+        ListenerOptions::new()
+            .name(name)
+            .try_overwrite(true)
+            .create_tokio()
+            .map_err(|source| FocusError::Listen {
+                data_dir: data_dir.to_path_buf(),
+                source,
+            })?
+    };
     let (requests, receiver) = mpsc::unbounded_channel();
     thread::Builder::new()
         .name("adamantine-single-instance".to_owned())
-        .spawn(move || {
-            for connection in listener.incoming() {
-                match connection {
-                    Ok(connection) => {
-                        if is_focus_request(connection) && requests.send(()).is_err() {
-                            return;
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(error = %error, "single_instance.accept");
-                        thread::sleep(ACCEPT_RETRY_DELAY);
-                    }
-                }
-            }
-        })
+        .spawn(move || runtime.block_on(accept_requests(listener, requests)))
         .map_err(FocusError::Thread)?;
     Ok(receiver)
 }
 
-fn is_focus_request(connection: impl Read) -> bool {
+async fn accept_requests(listener: TokioListener, requests: mpsc::UnboundedSender<()>) {
+    loop {
+        tokio::select! {
+            () = requests.closed() => return,
+            connection = listener.accept() => match connection {
+                Ok(connection) => {
+                    let requests = requests.clone();
+                    tokio::spawn(async move {
+                        if is_focus_request(connection).await && requests.send(()).is_err() {
+                            tracing::debug!("single_instance.receiver_closed");
+                        }
+                    });
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "single_instance.accept");
+                    tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
+                }
+            }
+        }
+    }
+}
+
+async fn is_focus_request(connection: impl AsyncRead + Unpin) -> bool {
     let mut line = String::new();
-    match BufReader::new(connection.take(MAX_REQUEST_BYTES)).read_line(&mut line) {
-        Ok(_) if line == FOCUS_REQUEST => true,
-        Ok(_) => {
-            tracing::debug!(request = line.trim_end(), "single_instance.unknown_request");
+    let mut reader = BufReader::new(connection.take(MAX_REQUEST_BYTES));
+    match tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_line(&mut line)).await {
+        Ok(Ok(_)) if line == FOCUS_REQUEST => true,
+        Ok(Ok(_)) => {
+            tracing::debug!("single_instance.unknown_request");
+            false
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(error = %error, "single_instance.read");
             false
         }
         Err(error) => {
-            tracing::warn!(error = %error, "single_instance.read");
+            tracing::debug!(error = %error, "single_instance.read_timeout");
             false
         }
     }
@@ -182,6 +208,17 @@ mod tests {
         request_focus(dir.path()).unwrap();
 
         assert_eq!(next_request(&mut requests), Some(()));
+        assert_eq!(next_request(&mut requests), Some(()));
+    }
+
+    #[test]
+    fn an_idle_client_does_not_block_a_later_focus_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut requests = listen(dir.path()).unwrap();
+        let _idle = Stream::connect(socket_name(dir.path()).unwrap()).unwrap();
+
+        request_focus(dir.path()).unwrap();
+
         assert_eq!(next_request(&mut requests), Some(()));
     }
 

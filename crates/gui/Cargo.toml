@@ -20,7 +20,7 @@ blake3.workspace = true
 clap.workspace = true
 gpui-component.workspace = true
 gpui-kit-assets.workspace = true
-interprocess.workspace = true
+interprocess = { workspace = true, features = ["tokio"] }
 markdown.workspace = true
 gpui-pre.workspace = true
 gpui-pre-platform.workspace = true

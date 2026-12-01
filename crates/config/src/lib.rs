@@ -30,13 +30,17 @@ pub enum ConfigError {
         source: std::io::Error,
     },
     /// The config file contains invalid TOML or config values.
-    #[error("failed to parse {path} at line {line}, column {column}: {message}", message = .source.message())]
+    #[error(
+        "failed to parse {path} at line {line}, column {column}: {message}",
+        message = .parse_error.message()
+    )]
     Parse {
         path: PathBuf,
         line: usize,
         column: usize,
-        #[source]
-        source: Box<toml::de::Error>,
+        /// Not a [`std::error::Error::source`]: the message already gives its reason, and its
+        /// `Display` repeats that beside an excerpt of the file, which can hold credentials.
+        parse_error: Box<toml::de::Error>,
     },
     /// The config file still has a setting that was removed in 4.0.
     #[error("{}", removed_keys_message(path, keys))]
@@ -206,7 +210,7 @@ pub fn load_at(path: &Path) -> Result<Config, ConfigError> {
                         path: path.to_path_buf(),
                         line,
                         column,
-                        source: Box::new(e),
+                        parse_error: Box::new(e),
                     })
                 }
             }
@@ -257,7 +261,7 @@ fn save_at(path: &Path, cfg: &Config) -> Result<(), ConfigError> {
                         path: path.to_path_buf(),
                         line,
                         column,
-                        source: Box::new(source),
+                        parse_error: Box::new(source),
                     }
                 })?;
             let old = toml::Table::try_from(previous).map_err(ConfigError::Serialize)?;
@@ -409,6 +413,8 @@ pub fn replace_string(
 
 #[cfg(test)]
 mod tests {
+    use adamantine_core::text::error_chain;
+
     use super::*;
 
     #[test]
@@ -495,7 +501,7 @@ mod tests {
                 path: error_path,
                 line,
                 column,
-                source,
+                parse_error,
             } = &error
             else {
                 panic!("expected a parse error, got {error:?}");
@@ -506,15 +512,16 @@ mod tests {
                 (expected_line, expected_column),
                 "{contents:?}: {error:?}"
             );
-            assert!(!source.message().is_empty());
+            assert!(!parse_error.message().is_empty());
             assert_eq!(
                 error.to_string(),
                 format!(
                     "failed to parse {} at line {expected_line}, column {expected_column}: {}",
                     path.display(),
-                    source.message()
+                    parse_error.message()
                 )
             );
+            assert_eq!(error_chain(&error), error.to_string());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
         }
     }
@@ -613,9 +620,7 @@ mod tests {
         assert_eq!(error_path, &path);
         assert_eq!(source.kind(), std::io::ErrorKind::InvalidData);
         assert!(
-            error
-                .to_string()
-                .starts_with(&format!("failed to read config {}: ", path.display()))
+            error_chain(&error).starts_with(&format!("failed to read config {}: ", path.display()))
         );
         assert_eq!(std::fs::read(&path).unwrap(), [0xff]);
     }

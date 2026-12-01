@@ -6,11 +6,13 @@ use std::collections::HashMap;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::preset::ContextPreset;
-use adamantine_core::session::{NodeId, Session, generate_session_id};
+use adamantine_core::session::{NodeId, Role, Session, generate_session_id};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, LastMessage};
 use chrono::{DateTime, FixedOffset, Local, TimeZone};
+use markdown::mdast::Node;
+use markdown::{ParseOptions, to_mdast};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -23,6 +25,11 @@ use crate::prompt::{RoleNames, persona_name};
 /// The most of a preview that is kept, which is more than a row can show and spares it laying
 /// out a long unbroken reply.
 const PREVIEW_CHARS: usize = 200;
+
+/// Who a preview names as the speaker of the user's messages.
+const USER_SPEAKER: &str = "You";
+/// Who a preview names as the speaker of a reply in a session without a character.
+const ASSISTANT_SPEAKER: &str = "Assistant";
 
 #[derive(Debug, Error)]
 pub enum SessionStoreError {
@@ -72,8 +79,9 @@ pub struct SessionSummary {
     pub character_slug: Option<String>,
     /// A content key for the solo character's picture, if present.
     pub character_picture_key: Option<String>,
-    /// The first line of the last message as the chat shows it. `None` for a session with no
-    /// message, or one whose last message shows no text.
+    /// Who sent the last message and the first line of its text as the chat shows it, without
+    /// the Markdown formatting marks: `Mira: The lamp flickers.` or `You: Then I flip the
+    /// table.` `None` for a session with no message, or one whose last message shows no text.
     pub preview: Option<String>,
     /// RFC 3339 timestamp of the last message, if the session has one.
     pub last_message_at: Option<String>,
@@ -120,12 +128,85 @@ fn preview_line(text: &str) -> Option<String> {
     Some(line.chars().take(PREVIEW_CHARS).collect())
 }
 
+/// `text` read as GitHub-flavoured Markdown, as the chat reads it, with the formatting marks
+/// dropped and each block on a line of its own. Text the parser cannot read is logged and kept
+/// as written, as the chat shows it.
+fn without_markdown(text: &str) -> String {
+    let parsed = std::panic::catch_unwind(|| to_mdast(text, &ParseOptions::gfm()));
+    match parsed {
+        Ok(Ok(root)) => {
+            let mut plain = String::new();
+            push_blocks(&root, &mut plain);
+            plain
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(rule_id = %error.rule_id, "sessions_store.preview_unparsed");
+            text.to_owned()
+        }
+        Err(_) => {
+            tracing::warn!(failure = "panic", "sessions_store.preview_unparsed");
+            text.to_owned()
+        }
+    }
+}
+
+/// Appends the text of each block under `container`, each followed by a line break.
+fn push_blocks(container: &Node, plain: &mut String) {
+    for block in container.children().into_iter().flatten() {
+        match block {
+            Node::Blockquote(_) | Node::List(_) | Node::ListItem(_) | Node::Table(_) => {
+                push_blocks(block, plain);
+            }
+            _ => {
+                push_inline(block, plain);
+                plain.push('\n');
+            }
+        }
+    }
+}
+
+/// Appends the text `node` shows, without its formatting marks.
+fn push_inline(node: &Node, plain: &mut String) {
+    match node {
+        Node::Text(text) => plain.push_str(&text.value),
+        Node::InlineCode(code) => plain.push_str(&code.value),
+        Node::Code(code) => plain.push_str(&code.value),
+        Node::InlineMath(math) => plain.push_str(&math.value),
+        Node::Math(math) => plain.push_str(&math.value),
+        Node::Html(html) => plain.push_str(&html.value),
+        Node::Image(image) => plain.push_str(&image.alt),
+        Node::Break(_) => plain.push('\n'),
+        Node::TableCell(_) => {
+            push_children(node, plain);
+            plain.push(' ');
+        }
+        _ => push_children(node, plain),
+    }
+}
+
+fn push_children(node: &Node, plain: &mut String) {
+    for child in node.children().into_iter().flatten() {
+        push_inline(child, plain);
+    }
+}
+
+/// The preview of `message`, said by `character` when it is a reply. `character` is the
+/// session's character name, if it has one.
 fn preview_of(
     message: &LastMessage,
+    character: Option<&str>,
     names: Option<&RoleNames>,
     display: &DisplaySettings,
 ) -> Option<String> {
-    preview_line(&display.shown(message.role, &message.content, names).text)
+    let shown = display.shown(message.role, &message.content, names).text;
+    let line = preview_line(&without_markdown(&shown))?;
+    let speaker = match message.role {
+        Role::User => USER_SPEAKER,
+        Role::Assistant => character.unwrap_or(ASSISTANT_SPEAKER),
+        Role::System => "System",
+        Role::Summary => "Summary",
+    };
+    Some(format!("{speaker}: {line}"))
 }
 
 /// What the session list takes from one character card.
@@ -202,7 +283,8 @@ pub fn list_sessions(
                         .or_insert_with_key(|slug| user_name(db, slug.as_deref()));
                     Some(RoleNames::new(&card.name, user.as_deref()?))
                 });
-                preview_of(message, names.as_ref(), display)
+                let character = card.map(|card| card.name.as_str());
+                preview_of(message, character, names.as_ref(), display)
             });
             let last_message_at = entry.last_message.map(|message| message.timestamp);
             let timestamp = last_message_at.as_deref().unwrap_or(&entry.updated_at);
@@ -752,7 +834,7 @@ mod tests {
 
         assert_eq!(
             listed[0].preview.as_deref(),
-            Some("Of course, Charles. I am Ada.")
+            Some("Ada: Of course, Charles. I am Ada.")
         );
         assert_eq!(listed[0].last_message_at.as_deref(), Some(sent_at.as_str()));
     }
@@ -793,8 +875,8 @@ mod tests {
         assert_eq!(
             rows,
             [
-                (Some("ada"), None, Some("I am {{char}}, {{user}}.")),
-                (Some("ghost"), None, Some("I am ghost, User.")),
+                (Some("ada"), None, Some("ada: I am {{char}}, {{user}}.")),
+                (Some("ghost"), None, Some("ghost: I am ghost, User.")),
             ]
         );
     }
@@ -813,6 +895,72 @@ mod tests {
         let listed = list_sessions(&db, &plain()).expect("listing works");
 
         assert!(listed.iter().all(|row| row.preview.is_none()), "{listed:?}");
+    }
+
+    #[test]
+    fn a_preview_names_its_speaker_and_drops_the_markdown_marks() {
+        let (_dir, mut db) = database();
+        let slug = import_card(&db, "Mira", "", "");
+        let mut replied = Session {
+            character: Some(slug),
+            ..Session::default()
+        };
+        replied.tree.push(
+            None,
+            Message::new(
+                Role::Assistant,
+                "*She stares at the **empty** room.*\nThe lamp flickers.".to_owned(),
+            ),
+        );
+        let mut answered = Session::default();
+        answered.tree.push(
+            None,
+            Message::new(
+                Role::User,
+                "> Then I flip the `table`, [loudly](https://example.com).".to_owned(),
+            ),
+        );
+        db.insert_session("replied", &replied)
+            .expect("the session is stored");
+        db.insert_session("answered", &answered)
+            .expect("the session is stored");
+
+        let mut listed = list_sessions(&db, &plain()).expect("listing works");
+        listed.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let previews: Vec<_> = listed.iter().map(|row| row.preview.as_deref()).collect();
+        assert_eq!(
+            previews,
+            [
+                Some("You: Then I flip the table, loudly."),
+                Some("Mira: She stares at the empty room."),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reply_without_a_character_is_the_assistants() {
+        let message = LastMessage {
+            role: Role::Assistant,
+            content: "# Hello\n\nthere".to_owned(),
+            timestamp: String::new(),
+        };
+
+        assert_eq!(
+            preview_of(&message, None, None, &plain()).as_deref(),
+            Some("Assistant: Hello")
+        );
+    }
+
+    #[test]
+    fn a_message_of_only_formatting_marks_has_no_preview() {
+        let message = LastMessage {
+            role: Role::User,
+            content: "***\n\n**  **".to_owned(),
+            timestamp: String::new(),
+        };
+
+        assert_eq!(preview_of(&message, None, None, &plain()), None);
     }
 
     #[test]

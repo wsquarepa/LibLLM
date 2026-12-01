@@ -1574,7 +1574,7 @@ async fn a_row_shows_its_portrait_title_last_message_and_age(cx: &mut TestAppCon
         shown,
         [
             (None, "now".to_owned()),
-            (Some("message 1".to_owned()), "now".to_owned())
+            (Some("You: message 1".to_owned()), "now".to_owned())
         ]
     );
 }
@@ -1613,7 +1613,7 @@ async fn a_rows_preview_follows_the_reply_that_arrives(cx: &mut TestAppContext) 
     let preview = view.read_with(&visual, |view, cx| {
         view.sidebar().read(cx).sessions()[0].preview.clone()
     });
-    assert_eq!(preview.as_deref(), Some("ok"));
+    assert_eq!(preview.as_deref(), Some("Assistant: ok"));
 }
 
 #[gpui::test]

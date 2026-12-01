@@ -87,7 +87,7 @@ fn write_text(hits: &[search::SearchHit], full: bool) -> Result<()> {
     let tty = handle.is_terminal();
 
     for hit in hits {
-        let name = strip_terminal_controls(&hit.session_display_name);
+        let name = strip_terminal_controls(&hit.session_name);
         writeln!(
             handle,
             "[{} | {} | {}]",
@@ -142,7 +142,7 @@ fn write_json(hits: &[search::SearchHit]) -> Result<()> {
         .map(|h| {
             serde_json::json!({
                 "session_id": h.session_id,
-                "session_display_name": h.session_display_name,
+                "session_display_name": h.session_name,
                 "message_id": h.message_id,
                 "role": h.role.to_string(),
                 "timestamp": h.timestamp.format(&Rfc3339).expect("RFC 3339 format"),

@@ -217,7 +217,7 @@ pub fn list_sessions(
                 .ok();
             SessionSummary {
                 id: entry.id,
-                name: entry.display_name,
+                name: entry.name,
                 character: card.map(|card| card.name.clone()),
                 character_picture_key: card.and_then(|card| card.picture_key.clone()),
                 character_slug: entry.character,

@@ -13,7 +13,7 @@ use std::path::Path;
 
 use adamantine_app::data_dir::{self, DataDirError};
 use adamantine_app::data_operation::{DataOperationBusy, DataOperationGuard};
-use adamantine_app::unlock::KeySet;
+use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Role, Window, div, prelude::*, px};
 use gpui_component::WindowExt as _;

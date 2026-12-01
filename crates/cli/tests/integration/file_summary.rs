@@ -286,7 +286,7 @@ async fn fresh_encrypted_session_schedules_after_unlock_save() {
 
     let mut config = adamantine_core::config::Config::default();
     config.summarization.api_url = Some(mock.uri());
-    let cli_overrides = adamantine_cli::cli::CliOverrides::default();
+    let cli_overrides = adamantine_core::config::CliOverrides::default();
     let (tx, mut rx) = mpsc::unbounded_channel();
     let summarizer = adamantine_app::file_summarizer::build_file_summarizer(
         &db_path,
@@ -323,7 +323,7 @@ fn build_file_summarizer_opens_encrypted_db() {
 
     let (tx, _rx) = mpsc::unbounded_channel();
     let config = adamantine_core::config::Config::default();
-    let cli_overrides = adamantine_cli::cli::CliOverrides::default();
+    let cli_overrides = adamantine_core::config::CliOverrides::default();
 
     let summarizer = adamantine_app::file_summarizer::build_file_summarizer(
         &db_path,

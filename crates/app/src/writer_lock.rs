@@ -26,10 +26,13 @@ pub enum WriterLockError {
 
 pub type Result<T> = std::result::Result<T, WriterLockError>;
 
-/// Holds the OS lock until dropped. The lock file remains for subsequent writers.
+/// Holds the OS lock until dropped. The lock file remains for subsequent writers, unless the
+/// holder refuses the directory with [`WriterLock::discard`].
 #[derive(Debug)]
 pub struct WriterLock {
     _file: File,
+    /// The lock files that did not exist before this acquisition, in the order to remove them.
+    created: Vec<PathBuf>,
 }
 
 impl WriterLock {
@@ -45,48 +48,140 @@ impl WriterLock {
             path: path.clone(),
             source,
         };
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(io_error)?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                let pid = match fs::read_to_string(&pid_path) {
-                    Ok(contents) => contents.trim().parse().ok(),
-                    Err(source)
-                        if matches!(
-                            source.kind(),
-                            io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-                        ) =>
-                    {
-                        None
-                    }
-                    Err(source) => {
-                        return Err(WriterLockError::Io {
-                            path: pid_path,
-                            source,
-                        });
-                    }
-                };
-                return Err(WriterLockError::Held {
-                    data_dir: data_dir.to_path_buf(),
-                    pid,
-                });
+        let (file, created_lock) = loop {
+            let (file, created) = open_lock_file(&path).map_err(io_error)?;
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => return Err(held(data_dir, pid_path)),
+                Err(TryLockError::Error(source)) => return Err(io_error(source)),
             }
-            Err(TryLockError::Error(source)) => return Err(io_error(source)),
-        }
+            // A holder that refused the directory may have removed the file between the open
+            // and the lock, which would leave this lock excluding nobody.
+            if is_still_at(&file, &path).map_err(io_error)? {
+                break (file, created);
+            }
+        };
+        let pid_existed = pid_path
+            .try_exists()
+            .map_err(|source| WriterLockError::Io {
+                path: pid_path.clone(),
+                source,
+            })?;
         file.set_len(0).map_err(io_error)?;
         write_atomic(&pid_path, format!("{}\n", std::process::id()).as_bytes()).map_err(
             |source| WriterLockError::Io {
-                path: pid_path,
+                path: pid_path.clone(),
                 source: io::Error::other(source),
             },
         )?;
-        Ok(Self { _file: file })
+        let created = [(!pid_existed, pid_path), (created_lock, path)]
+            .into_iter()
+            .filter_map(|(is_new, file)| is_new.then_some(file))
+            .collect();
+        Ok(Self {
+            _file: file,
+            created,
+        })
+    }
+
+    /// Removes the lock files this acquisition created, then releases the lock: for a holder that
+    /// refuses the directory and must leave it as it found it. A file that cannot be removed is
+    /// logged and stays, where it does not stop a later writer.
+    pub fn discard(self) {
+        // Removed while the lock is still held, so no other writer can hold it meanwhile.
+        for path in &self.created {
+            if let Err(error) = fs::remove_file(path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                tracing::warn!(path = %path.display(), error = %error, "writer_lock.discard");
+            }
+        }
+    }
+}
+
+/// Opens the lock file, creating it when missing, and says whether this call created it.
+fn open_lock_file(path: &Path) -> io::Result<(File, bool)> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    match options.clone().create_new(true).open(path) {
+        Ok(file) => Ok((file, true)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => options
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map(|file| (file, false)),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `path` still names the open `file`.
+#[cfg(unix)]
+fn is_still_at(file: &File, path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let locked = file.metadata()?;
+    match fs::metadata(path) {
+        Ok(current) => Ok((current.dev(), current.ino()) == (locked.dev(), locked.ino())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Always true: stable `std` exposes no file identity here. The ceiling is a writer that opens
+/// the lock file just before a refusing holder removes it, in a directory being refused; compare
+/// file identities here too once `std` or a dependency offers them.
+#[cfg(not(unix))]
+fn is_still_at(_file: &File, _path: &Path) -> io::Result<bool> {
+    Ok(true)
+}
+
+/// The refusal for a lock another handle holds, naming the pid its holder published.
+fn held(data_dir: &Path, pid_path: PathBuf) -> WriterLockError {
+    let pid = match fs::read_to_string(&pid_path) {
+        Ok(contents) => contents.trim().parse().ok(),
+        Err(source)
+            if matches!(
+                source.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            ) =>
+        {
+            None
+        }
+        Err(source) => {
+            return WriterLockError::Io {
+                path: pid_path,
+                source,
+            };
+        }
+    };
+    WriterLockError::Held {
+        data_dir: data_dir.to_path_buf(),
+        pid,
+    }
+}
+
+/// Whether another handle holds the writer lock of `data_dir`. Creates and writes nothing, so a
+/// directory without a regular lock file is not held. Errors with [`WriterLockError::Io`] when
+/// the lock file cannot be opened or probed.
+pub(crate) fn is_held(data_dir: &Path) -> Result<bool> {
+    let path = data_dir.join(".lock");
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let io_error = |source| WriterLockError::Io {
+        path: path.clone(),
+        source,
+    };
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(io_error(error)),
+    };
+    // A shared probe, so that two probes never take each other for a writer.
+    match file.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(source)) => Err(io_error(source)),
     }
 }
 
@@ -95,6 +190,53 @@ mod tests {
     use std::fs;
 
     use super::{WriterLock, WriterLockError};
+
+    #[test]
+    fn discarding_removes_the_lock_files_the_acquisition_created() {
+        let dir = tempfile::tempdir().unwrap();
+
+        WriterLock::acquire(dir.path()).unwrap().discard();
+
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        let _guard = WriterLock::acquire(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn discarding_keeps_the_lock_files_that_were_already_there() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(WriterLock::acquire(dir.path()).unwrap());
+
+        WriterLock::acquire(dir.path()).unwrap().discard();
+
+        assert!(dir.path().join(".lock").is_file());
+        assert!(dir.path().join(".lock.pid").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_removed_or_replaced_lock_file_no_longer_names_the_open_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".lock");
+        let open = fs::File::create(&path).unwrap();
+        assert!(super::is_still_at(&open, &path).unwrap());
+
+        fs::remove_file(&path).unwrap();
+        assert!(!super::is_still_at(&open, &path).unwrap());
+        fs::File::create(&path).unwrap();
+        assert!(!super::is_still_at(&open, &path).unwrap());
+    }
+
+    #[test]
+    fn probing_reports_a_held_lock_and_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!super::is_held(dir.path()).unwrap());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        let guard = WriterLock::acquire(dir.path()).unwrap();
+        assert!(super::is_held(dir.path()).unwrap());
+        drop(guard);
+        assert!(!super::is_held(dir.path()).unwrap());
+    }
 
     #[test]
     fn acquire_records_holder_pid() {

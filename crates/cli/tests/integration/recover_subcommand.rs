@@ -138,10 +138,10 @@ fn read_only_recover_refuses_pending_rekey_without_writing() {
     let salt =
         adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
     let old_keys =
-        adamantine_app::unlock::derive_key_set(zeroize::Zeroizing::new("old".into()), &salt)
+        adamantine_core::crypto::derive_key_set(zeroize::Zeroizing::new("old".into()), &salt)
             .expect("derive old keys");
     let new_keys =
-        adamantine_app::unlock::derive_key_set(zeroize::Zeroizing::new("new".into()), &salt)
+        adamantine_core::crypto::derive_key_set(zeroize::Zeroizing::new("new".into()), &salt)
             .expect("derive new keys");
     let db_path = data_dir.join("data.db");
     drop(Database::open(&db_path, Some(old_keys.db_key())).expect("create encrypted database"));
@@ -438,7 +438,7 @@ fn recover_list_labels_archived_chain() {
     let salt_a = adamantine_core::crypto::load_or_create_salt(&data_dir_a.join(".salt"))
         .expect("create dir_a salt");
     let key_a =
-        adamantine_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw-a".into()), &salt_a)
+        adamantine_core::crypto::derive_key_set(zeroize::Zeroizing::new("pw-a".into()), &salt_a)
             .expect("derive dir_a key");
     let db_path_a = data_dir_a.join("data.db");
     {
@@ -540,7 +540,7 @@ fn recover_rebuild_index_refuses_regression_and_backs_up() {
     // Build an encrypted backup so the index has one base entry.
     let salt =
         adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
-    let key = adamantine_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
+    let key = adamantine_core::crypto::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
         .expect("derive key");
     {
         let db =
@@ -606,7 +606,7 @@ fn recover_rebuild_index_recovers_encrypted_backup_end_to_end() {
 
     let salt =
         adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
-    let key = adamantine_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
+    let key = adamantine_core::crypto::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
         .expect("derive key");
     {
         let db =
@@ -658,7 +658,7 @@ fn recover_restore_with_passkey_holds_writer_lock_and_removes_sidecars() {
     let shm_path = data_dir.join("data.db-shm");
     let salt =
         adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
-    let keys = adamantine_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
+    let keys = adamantine_core::crypto::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
         .expect("derive key set");
     {
         let db = Database::open(&db_path, Some(keys.db_key())).expect("open encrypted db");
@@ -776,7 +776,7 @@ fn recover_directory_with_archived_backup() -> tempfile::TempDir {
     let dir_a = common::temp_dir();
     let data_dir_a = dir_a.path();
     let key_a =
-        adamantine_app::unlock::derive_key_set(zeroize::Zeroizing::new("pw-a".into()), &salt)
+        adamantine_core::crypto::derive_key_set(zeroize::Zeroizing::new("pw-a".into()), &salt)
             .expect("derive dir_a key");
     drop(Database::open(&data_dir_a.join("data.db"), Some(key_a.db_key())).expect("open dir_a db"));
     create_snapshot(data_dir_a, Some(&key_a), &BackupConfig::default()).expect("snapshot dir_a");

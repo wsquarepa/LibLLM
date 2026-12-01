@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 use crate::askpass::{self, AskpassError};
 use crate::data_dir::{self, MainDatabase, UnlockError};
 use crate::remembered_device::{self, CredentialStore, RememberedDeviceError};
-use crate::unlock::KeySet;
+use adamantine_core::crypto::KeySet;
 
 #[derive(Clone, Debug)]
 pub enum KeySource {

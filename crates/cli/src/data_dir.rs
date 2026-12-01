@@ -2,9 +2,11 @@
 
 use std::path::Path;
 
-use adamantine_app::data_dir::{DataDirError, Database, RejectedPresetFile};
+use adamantine_app::data_dir::DataDirError;
 use adamantine_core::crypto::DerivedKey;
+use adamantine_core::preset::RejectedPresetFile;
 use adamantine_core::text::error_chain;
+use adamantine_storage::db::Database;
 
 /// Opens the database of `data_dir` as [`adamantine_app::data_dir::open_database`] does, and
 /// names each preset file the import left on disk.

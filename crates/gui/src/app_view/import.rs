@@ -3,11 +3,11 @@
 
 use std::path::PathBuf;
 
-use adamantine_app::data_dir::Database;
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::import::{self, ImportError, ImportKind, StoredNames};
 use adamantine_core::config::BackupConfig;
 use adamantine_core::text::error_chain;
+use adamantine_storage::db::Database;
 use gpui::{
     App, AppContext as _, Context, Entity, ExternalPaths, PathPromptOptions, SharedString, Window,
 };

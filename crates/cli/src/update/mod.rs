@@ -1,16 +1,14 @@
 //! Self-update mechanism via GitHub release downloads.
 //!
-//! Entry point is [`run`]. [`build_client`] and [`fetch_release`] (from the application
-//! crate's release lookup) are also used by the legacy-migration path.
+//! Entry point is [`run`].
 
 mod github;
 mod install;
 mod version;
 
-pub use adamantine_app::update_check::{Asset, REPO, Release, build_client, fetch_release};
 pub use github::{BranchEntry, build_branch_list};
 
-use adamantine_app::update_check::UpdateCheckError;
+use adamantine_app::update_check::{UpdateCheckError, build_client};
 use anyhow::Result;
 
 use install::{confirm_channel_switch, confirm_downgrade, update_stable, update_to_tag};

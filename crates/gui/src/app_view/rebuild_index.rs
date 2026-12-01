@@ -12,7 +12,7 @@ use std::path::Path;
 use adamantine_app::backup_rebuild::{self, Rebuild, RebuildEnd, RebuildReport, RebuiltIndex};
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::operation_progress::OperationProgress;
-use adamantine_app::unlock::KeySet;
+use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Window};
 use gpui_component::WindowExt as _;

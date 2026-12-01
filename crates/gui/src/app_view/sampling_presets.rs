@@ -2,10 +2,10 @@
 
 use std::error::Error;
 
-use adamantine_app::data_dir::Database;
 use adamantine_app::sampling_presets;
 use adamantine_core::sampling::SamplingPreset;
 use adamantine_core::text::error_chain;
+use adamantine_storage::db::Database;
 use gpui::{Context, Entity, Window};
 use uuid::Uuid;
 

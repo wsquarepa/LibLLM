@@ -250,11 +250,9 @@ pub fn compile(raw: &str, db: &Database) -> Result<CompiledQuery, QueryError> {
     let session_ids = match parsed.session_substring.as_deref() {
         None => None,
         Some(substring) => {
-            let ids = db
-                .session_ids_matching_display_name(substring)
-                .map_err(|e| {
-                    QueryError::BadFilter(format!("session lookup failed: {}", error_chain(&e)))
-                })?;
+            let ids = db.session_ids_matching_name(substring).map_err(|e| {
+                QueryError::BadFilter(format!("session lookup failed: {}", error_chain(&e)))
+            })?;
             if ids.is_empty() {
                 return Err(QueryError::UnknownSession(substring.to_owned()));
             }

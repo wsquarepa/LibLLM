@@ -11,7 +11,7 @@ use adamantine_app::backup_points::BackupPoint;
 use adamantine_app::backup_restore::{NewerDataLoss, PredatedRows, RestoreError, restore_backup};
 use adamantine_app::backup_verify::{ChainPasskeyError, archived_chain_keys};
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
-use adamantine_app::unlock::KeySet;
+use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;

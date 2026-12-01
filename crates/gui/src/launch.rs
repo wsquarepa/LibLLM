@@ -8,7 +8,7 @@ use adamantine_app::build_info;
 use adamantine_app::data_dir::{
     self, DEV_DEFAULT_DATA_DIR_ENV, DataDirError, OpenedDataDir, dev_build_refuses_default_data_dir,
 };
-use adamantine_app::data_dir_migration;
+use adamantine_app::data_dir_migration::migrate_default_data_dir;
 use adamantine_app::data_dir_validation::{validate_before_lock, validate_data_dir};
 use adamantine_app::writer_lock::WriterLockError;
 use adamantine_config::ConfigError;
@@ -28,7 +28,7 @@ pub struct Args {
 
 /// The data directory to open and whether the user chose it with `--data`. An explicit directory
 /// is checked before and under the lock for being empty or recognisably ours, so the app never
-/// writes into a foreign directory; the platform default is exempt, as it is for the CLI.
+/// leaves anything in a foreign directory; the platform default is exempt, as it is for the CLI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub dir: PathBuf,
@@ -111,6 +111,7 @@ pub fn acquire(target: &Target) -> Startup {
             if target.explicit
                 && let Err(error) = validate_data_dir(&target.dir, true)
             {
+                directory.discard();
                 return Startup::Failed(Failure::fatal(error_chain(&error)));
             }
             Startup::Ready(Opened {
@@ -152,14 +153,6 @@ fn dev_gate_failure() -> Failure {
         ),
         retry: None,
     }
-}
-
-fn migrate_default_data_dir() -> Result<(), data_dir_migration::DataDirMigrationError> {
-    data_dir_migration::migrate(
-        &adamantine_config::legacy_default_data_dir(),
-        &adamantine_config::default_data_dir(),
-    )
-    .map(|_| ())
 }
 
 /// The error screen for a `config.toml` that `adamantine_config::load` refused: the error names
@@ -215,8 +208,14 @@ pub fn prepare(
             Target::explicit(dir.clone())
         }
         None => {
-            if let Err(error) = migrate_default_data_dir() {
-                return Ok(failed_launch(Failure::fatal(error_chain(&error))));
+            match migrate_default_data_dir() {
+                Ok(Some(moved)) => tracing::info!(
+                    from = %moved.from.display(),
+                    to = %moved.to.display(),
+                    "launch.data_dir_moved"
+                ),
+                Ok(None) => {}
+                Err(error) => return Ok(failed_launch(Failure::fatal(error_chain(&error)))),
             }
             Target::platform_default(adamantine_config::data_dir())
         }
@@ -238,7 +237,7 @@ pub fn prepare_from_environment(args: &Args) -> Result<Launch, ConfigError> {
 
 #[cfg(test)]
 mod tests {
-    use adamantine_app::data_dir::DataDirState;
+    use adamantine_app::data_dir::{DataDirState, set_up_plaintext};
     use adamantine_app::writer_lock::WriterLock;
 
     use super::{Args, Startup, Target, acquire, prepare};
@@ -274,10 +273,12 @@ mod tests {
         assert_eq!(opened.directory.state(), DataDirState::FirstRun);
     }
 
-    /// A directory a first launch has set up and released again.
+    /// A directory a first launch has created a database in and released again.
     fn set_up_directory() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        drop(prepare(&explicit(&dir), "unknown", None).unwrap());
+        let launch = prepare(&explicit(&dir), "unknown", None).unwrap();
+        drop(set_up_plaintext(dir.path()).unwrap());
+        drop(launch);
         dir
     }
 
@@ -340,6 +341,41 @@ mod tests {
             "{}",
             failure.message
         );
+    }
+
+    #[test]
+    fn a_foreign_directory_with_a_lock_file_is_refused_without_writing_into_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".lock"), "theirs").unwrap();
+        std::fs::write(dir.path().join("config.toml"), "theirs").unwrap();
+
+        let launch = prepare(&explicit(&dir), "unknown", None).unwrap();
+
+        assert!(matches!(launch.startup, Startup::Failed(_)));
+        assert!(!dir.path().join(".lock.pid").exists());
+        for name in [".lock", "config.toml"] {
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join(name)).unwrap(),
+                "theirs"
+            );
+        }
+    }
+
+    #[test]
+    fn a_directory_refused_after_locking_is_left_without_lock_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        std::fs::write(sessions.join("one.json"), "{}").unwrap();
+
+        let Startup::Failed(failure) = acquire(&Target::explicit(dir.path())) else {
+            panic!("a directory of 3.x files was opened");
+        };
+
+        assert!(failure.message.contains("admc"), "{}", failure.message);
+        for name in [".lock", ".lock.pid"] {
+            assert!(!dir.path().join(name).exists(), "{name} was left behind");
+        }
     }
 
     #[test]

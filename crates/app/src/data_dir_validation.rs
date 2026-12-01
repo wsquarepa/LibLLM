@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::data_dir::DATABASE_FILE;
+use crate::writer_lock::{self, WriterLockError};
 
 const SALT_FILE: &str = ".salt";
 
@@ -54,6 +55,8 @@ pub enum DataDirCheckError {
         .path.display()
     )]
     NotADataDirectory { path: PathBuf },
+    #[error(transparent)]
+    Lock(#[from] WriterLockError),
 }
 
 fn legacy_dir_populated(data_dir: &Path, dir: &str) -> bool {
@@ -92,41 +95,30 @@ pub fn is_adamantine_data_dir(path: &Path, no_encrypt: bool) -> bool {
     }
 }
 
-/// Checks a candidate directory without creating files or directories.
+/// Checks a candidate directory before its writer lock is taken, creating and writing nothing,
+/// so a directory that [`validate_data_dir`] refuses never receives lock files.
 ///
-/// A directory that holds only a lock file and initialization markers is accepted: a competing
-/// writer may not have created its database yet. That includes the UUID-named staging file used by
-/// atomic PID publication. The full check runs again once the lock is held.
+/// The exception is a directory whose writer lock another process holds, which passes: its writer
+/// may not have created the database yet, and a refused acquisition writes nothing, so acquiring
+/// is left to report the holder. The caller runs the full check again once it holds the lock.
+///
+/// Errors as [`validate_data_dir`] does, and with [`DataDirCheckError::Lock`] when the lock of a
+/// directory it would refuse cannot be probed.
 pub fn validate_before_lock(data_path: &Path, no_encrypt: bool) -> Result<(), DataDirCheckError> {
-    if data_path.is_dir() && data_path.join(".lock").is_file() {
-        let initializing = std::fs::read_dir(data_path)
-            .and_then(|mut entries| {
-                entries.try_fold(true, |initializing, entry| {
-                    let entry = entry?;
-                    let name = entry.file_name();
-                    let name = name.to_str();
-                    let staging_pid = name
-                        .and_then(|name| name.strip_prefix("..lock.pid."))
-                        .and_then(|name| name.strip_suffix(".tmp"))
-                        .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok());
-                    Ok(initializing
-                        && (name == Some(GUI_SOCKET)
-                            || (matches!(
-                                name,
-                                Some(".lock" | ".lock.pid" | ".salt" | "config.toml")
-                            ) || staging_pid)
-                                && entry.file_type()?.is_file()))
-                })
-            })
-            .map_err(|source| DataDirCheckError::Read {
-                path: data_path.to_path_buf(),
-                source,
-            })?;
-        if initializing {
-            return Ok(());
-        }
+    let Err(refusal) = inspect(data_path, no_encrypt) else {
+        return Ok(());
+    };
+    if writer_lock::is_held(data_path)? {
+        tracing::debug!(
+            phase = "pre_lock",
+            result = "deferred_to_holder",
+            path = %data_path.display(),
+            "validation.data_dir"
+        );
+        Ok(())
+    } else {
+        Err(refusal)
     }
-    inspect(data_path, no_encrypt).map(|_| ())
 }
 
 /// Whether the directory already contains Adamantine Chat data.
@@ -203,6 +195,7 @@ mod tests {
     use std::fs;
 
     use super::{DataDirCheckError, DataDirContents, validate_before_lock, validate_data_dir};
+    use crate::writer_lock::WriterLock;
 
     #[test]
     fn pre_lock_validation_does_not_create_a_missing_directory() {
@@ -226,6 +219,37 @@ mod tests {
                 Err(DataDirCheckError::NotADataDirectory { .. })
             ));
         }
+    }
+
+    #[test]
+    fn an_unheld_lock_file_does_not_excuse_a_foreign_directory_before_locking() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(".lock"), "").unwrap();
+        fs::write(dir.path().join("config.toml"), "").unwrap();
+
+        for no_encrypt in [false, true] {
+            assert!(matches!(
+                validate_before_lock(dir.path(), no_encrypt),
+                Err(DataDirCheckError::NotADataDirectory { .. })
+            ));
+        }
+        assert!(!dir.path().join(".lock.pid").exists());
+    }
+
+    #[test]
+    fn a_directory_still_being_initialised_by_its_lock_holder_passes_before_locking() {
+        let dir = tempfile::tempdir().unwrap();
+        let holder = WriterLock::acquire(dir.path()).unwrap();
+        for name in [".salt", "config.toml", "any-staging-name"] {
+            fs::write(dir.path().join(name), "").unwrap();
+        }
+
+        validate_before_lock(dir.path(), false).unwrap();
+        validate_before_lock(dir.path(), true).unwrap();
+
+        drop(holder);
+        assert!(validate_before_lock(dir.path(), false).is_err());
+        assert!(validate_before_lock(dir.path(), true).is_err());
     }
 
     #[test]

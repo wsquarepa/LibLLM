@@ -3,8 +3,10 @@
 use adamantine_app::askpass;
 use adamantine_app::chat::one_shot::{OneShotError, OneShotRequest, send_one_shot};
 use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
-use adamantine_app::data_dir_migration::{self, MigrationOutcome};
-use adamantine_app::data_dir_validation::DataDirContents;
+use adamantine_app::data_dir_migration::migrate_default_data_dir;
+use adamantine_app::data_dir_validation::{
+    DataDirContents, validate_before_lock, validate_data_dir,
+};
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::settings::Environment;
@@ -29,7 +31,7 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::os::windows::fs::FileTypeExt;
 use std::path::Path;
 
-use adamantine_app::unlock::KeySet;
+use adamantine_core::crypto::KeySet;
 use anyhow::{Context, Result};
 #[cfg(debug_assertions)]
 use chrono::Utc;
@@ -115,8 +117,14 @@ pub async fn run() -> anyhow::Result<()> {
         }
     }
 
-    if args.data.is_none() {
-        migrate_default_data_dir()?;
+    if args.data.is_none()
+        && let Some(moved) = migrate_default_data_dir()?
+    {
+        eprintln!(
+            "Moved data directory from {} to {}",
+            moved.from.display(),
+            moved.to.display()
+        );
     }
 
     let writes_data = writes_data(&args, debug_action, crate::interactive::is_interactive());
@@ -142,7 +150,7 @@ pub async fn run() -> anyhow::Result<()> {
         None
     };
     if origin == DataDirOrigin::Explicit
-        && validation::validate_data_dir(&data_dir, args.no_encrypt)? == DataDirContents::Existing
+        && validate_data_dir(&data_dir, args.no_encrypt)? == DataDirContents::Existing
     {
         validate_directory_encryption(&data_dir, args.no_encrypt, passkey.as_ref())?;
     }
@@ -357,21 +365,6 @@ fn redact_cli_args(args: impl IntoIterator<Item = String>) -> String {
         .join(" ")
 }
 
-/// Moves the 3.x default data directory to its 4.x name. Must run before anything else
-/// reads the default data directory.
-fn migrate_default_data_dir() -> Result<()> {
-    let old = adamantine_config::legacy_default_data_dir();
-    let new = adamantine_config::default_data_dir();
-    if data_dir_migration::migrate(&old, &new)? == MigrationOutcome::Moved {
-        eprintln!(
-            "Moved data directory from {} to {}",
-            old.display(),
-            new.display()
-        );
-    }
-    Ok(())
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DataDirOrigin {
     Default,
@@ -390,7 +383,7 @@ fn prepare_data_dir(data_dir: &Path, origin: DataDirOrigin) -> Result<()> {
 /// partial state. Explicit directories are checked before the lock can create entries in them.
 fn lock_data_dir(data_dir: &Path, origin: DataDirOrigin, no_encrypt: bool) -> Result<WriterLock> {
     if origin == DataDirOrigin::Explicit {
-        validation::validate_data_dir_before_lock(data_dir, no_encrypt)?;
+        validate_before_lock(data_dir, no_encrypt)?;
     }
     std::fs::create_dir_all(data_dir)
         .with_context(|| format!("failed to create data directory: {}", data_dir.display()))?;
@@ -720,7 +713,7 @@ mod tests {
     fn default_data_directory_rebuilds_index_when_database_is_lost() {
         let dir = tempfile::tempdir().unwrap();
         let salt = adamantine_core::crypto::load_or_create_salt(&dir.path().join(".salt")).unwrap();
-        let keys = adamantine_app::unlock::derive_key_set(
+        let keys = adamantine_core::crypto::derive_key_set(
             Zeroizing::new("test-passkey".to_owned()),
             &salt,
         )

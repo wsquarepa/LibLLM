@@ -14,7 +14,7 @@ pub const DEFAULT_MAX_HITS: usize = 200;
 #[derive(Debug, Clone)]
 pub struct SearchHit {
     pub session_id: String,
-    pub session_display_name: String,
+    pub session_name: String,
     pub message_id: i64,
     pub role: Role,
     pub timestamp: OffsetDateTime,
@@ -113,7 +113,7 @@ fn run(
             let timestamp_str: String = row.get(4)?;
             Ok(RawHit {
                 session_id: row.get(0)?,
-                session_display_name: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                session_name: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
                 message_id: row.get(2)?,
                 role_raw: role_str,
                 timestamp_raw: timestamp_str,
@@ -135,7 +135,7 @@ fn run(
         })?;
         hits.push(SearchHit {
             session_id: raw.session_id,
-            session_display_name: raw.session_display_name,
+            session_name: raw.session_name,
             message_id: raw.message_id,
             role,
             timestamp,
@@ -149,7 +149,7 @@ fn run(
 
 struct RawHit {
     session_id: String,
-    session_display_name: String,
+    session_name: String,
     message_id: i64,
     role_raw: String,
     timestamp_raw: String,
@@ -246,10 +246,7 @@ mod executor_tests {
         let hits = search(&db, &by_custom, DEFAULT_MAX_HITS).unwrap();
         assert!(!hits.is_empty());
         assert!(hits.iter().all(|h| h.session_id == "s1"));
-        assert!(
-            hits.iter()
-                .all(|h| h.session_display_name == "Quarterly review")
-        );
+        assert!(hits.iter().all(|h| h.session_name == "Quarterly review"));
 
         let by_derived = query::compile("session:feature redact", &db).unwrap();
         assert_eq!(search(&db, &by_derived, DEFAULT_MAX_HITS).unwrap().len(), 2);

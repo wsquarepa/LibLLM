@@ -321,7 +321,7 @@ pub(crate) fn binding_for(
 ) -> CharacterBinding {
     CharacterBinding {
         slug: slug.to_owned(),
-        display_name: card.name.clone(),
+        name: card.name.clone(),
         system_prompt: build_system_prompt(card, Some(template)),
     }
 }

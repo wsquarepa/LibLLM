@@ -16,7 +16,8 @@ pub enum ApiError {
     #[error(transparent)]
     Auth(#[from] AuthError),
 
-    /// The server returned a non-2xx HTTP status.
+    /// The server returned a non-2xx HTTP status. `body` is at most a bounded excerpt of the
+    /// response, ending in a bracketed note when it was cut, and empty for tokenizer requests.
     #[error("API returned {status}: {body}")]
     HttpStatus { status: u16, body: String },
 

@@ -13,20 +13,19 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use adamantine_config::ConfigError;
-use adamantine_core::crypto::{self, CryptoError, DerivedKey, KeySet, SALT_LEN};
-pub use adamantine_core::preset::RejectedPresetFile;
-use adamantine_core::preset::{PRESET_FOLDERS, PresetScan, PresetScanError, scan_preset_files};
+use adamantine_core::crypto::{self, CryptoError, DerivedKey, KeySet, SALT_LEN, derive_key_set};
+use adamantine_core::preset::{
+    PRESET_FOLDERS, PresetScan, PresetScanError, RejectedPresetFile, scan_preset_files,
+};
 use adamantine_core::sampling::SamplingParams;
 use adamantine_storage::DbError;
-pub use adamantine_storage::db::Database;
-use adamantine_storage::db::{MigrationInputs, PRESET_IMPORT_VERSION};
+use adamantine_storage::db::{Database, MigrationInputs, PRESET_IMPORT_VERSION};
 use rusqlite::ErrorCode;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::data_dir_validation::has_legacy_data;
 use crate::presets::PresetLibrary;
-use crate::unlock::derive_key_set;
 use crate::writer_lock::{WriterLock, WriterLockError};
 
 pub(crate) const DATABASE_FILE: &str = "data.db";
@@ -140,7 +139,7 @@ struct Opening {
 pub struct OpenedDataDir {
     path: PathBuf,
     state: DataDirState,
-    _lock: WriterLock,
+    lock: WriterLock,
 }
 
 impl OpenedDataDir {
@@ -155,6 +154,12 @@ impl OpenedDataDir {
     /// The database file inside the directory.
     pub fn database_path(&self) -> PathBuf {
         self.path.join(DATABASE_FILE)
+    }
+
+    /// Refuses the directory after all: releases the writer lock and removes the lock files
+    /// that taking it created.
+    pub fn discard(self) {
+        self.lock.discard();
     }
 }
 
@@ -172,19 +177,25 @@ pub fn dev_build_refuses_default_data_dir(
 /// Creates `path` when missing, takes its writer lock and classifies it.
 ///
 /// Errors with `Lock(Held { pid, .. })` while another process writes to the directory, and with
-/// [`DataDirError::SaltWithoutDatabase`] for a half-finished set-up.
+/// [`DataDirError::SaltWithoutDatabase`] for a half-finished set-up. A directory refused after
+/// the lock is taken is left without the lock files that taking it created.
 pub fn open_data_dir(path: &Path) -> Result<OpenedDataDir, DataDirError> {
     std::fs::create_dir_all(path).map_err(|source| DataDirError::CreateDir {
         path: path.to_path_buf(),
         source,
     })?;
     let lock = WriterLock::acquire(path)?;
-    let state = classify(path)?;
-    Ok(OpenedDataDir {
-        path: path.to_path_buf(),
-        state,
-        _lock: lock,
-    })
+    match classify(path) {
+        Ok(state) => Ok(OpenedDataDir {
+            path: path.to_path_buf(),
+            state,
+            lock,
+        }),
+        Err(error) => {
+            lock.discard();
+            Err(error)
+        }
+    }
 }
 
 /// Reads the marker files of `path`.
@@ -640,6 +651,8 @@ mod tests {
             open_data_dir(dir.path()),
             Err(DataDirError::LegacyData { .. })
         ));
+        assert!(!dir.path().join(".lock").exists());
+        assert!(!dir.path().join(".lock.pid").exists());
         WriterLock::acquire(dir.path()).unwrap();
         assert!(!dir.path().join("data.db").exists());
     }

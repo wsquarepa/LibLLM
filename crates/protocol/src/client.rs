@@ -18,6 +18,9 @@ use adamantine_core::text::error_chain;
 /// 1 MiB bounds hostile servers while remaining well above legitimate templates.
 const MAX_PROPS_BODY_BYTES: usize = 1_048_576;
 
+/// How much of a non-2xx response body is read into [`ApiError::HttpStatus`].
+const MAX_ERROR_BODY_BYTES: usize = 4096;
+
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
     #[error("auth {variant}: {field} is required")]
@@ -191,7 +194,7 @@ impl ApiClient {
             if !resp.status().is_success() {
                 return Err(ApiError::HttpStatus {
                     status: resp.status().as_u16(),
-                    body: resp.text().await.unwrap_or_default(),
+                    body: read_error_body(resp).await,
                 });
             }
             let body: serde_json::Value = resp.json().await?;
@@ -437,14 +440,14 @@ impl ApiClient {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = read_error_body(resp).await;
             let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
             tracing::error!(
                 phase = "done",
                 result = "error",
                 elapsed_ms = elapsed_ms,
                 status = status.as_u16(),
-                body_bytes = text.len(),
+                body_excerpt_bytes = text.len(),
                 "client.complete"
             );
             return Err(ApiError::HttpStatus {
@@ -781,12 +784,12 @@ impl ApiClient {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = read_error_body(resp).await;
             tracing::error!(
                 phase = "start",
                 result = "error",
                 status = status.as_u16(),
-                body_bytes = text.len(),
+                body_excerpt_bytes = text.len(),
                 "client.stream"
             );
             return Err(ApiError::HttpStatus {
@@ -797,6 +800,40 @@ impl ApiClient {
 
         Ok(resp)
     }
+}
+
+/// The first [`MAX_ERROR_BODY_BYTES`] of a non-2xx response body as text, reading no further. A
+/// bracketed note ends it when the body was longer, or when reading it failed part-way.
+async fn read_error_body(mut response: reqwest::Response) -> String {
+    let mut excerpt = Vec::new();
+    let note = loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let room = MAX_ERROR_BODY_BYTES - excerpt.len();
+                excerpt.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                if chunk.len() > room {
+                    break Some(format!("[body cut after {MAX_ERROR_BODY_BYTES} bytes]"));
+                }
+            }
+            Ok(None) => break None,
+            Err(error) => {
+                break Some(format!(
+                    "[reading the body failed: {}]",
+                    ApiError::from(error)
+                ));
+            }
+        }
+    };
+    let Some(note) = note else {
+        return String::from_utf8_lossy(&excerpt).into_owned();
+    };
+    // An excerpt that stops inside a character drops the part of it that was read.
+    if let Err(error) = std::str::from_utf8(&excerpt)
+        && error.error_len().is_none()
+    {
+        excerpt.truncate(error.valid_up_to());
+    }
+    format!("{} {note}", String::from_utf8_lossy(&excerpt))
 }
 
 async fn consume_completion_stream<F>(resp: reqwest::Response, mut on_token: F) -> Result<()>
@@ -1017,6 +1054,83 @@ mod tests {
 
         assert!(client.fetch_server_chat_template().await.is_none());
         assert!(client.fetch_server_context_size().await.is_none());
+    }
+
+    /// The body of the error each request that reads one returns when the server answers 500
+    /// with `body`.
+    async fn error_bodies(body: &str) -> [String; 2] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(ResponseTemplate::new(500).set_body_string(body))
+            .mount(&server)
+            .await;
+        let base = format!("{}/v1", server.uri());
+        let client = ApiClient::new(&base, false, Auth::None);
+        let sampling = SamplingParams::default();
+
+        let complete = client.complete("hi", &[], &sampling).await;
+        let stream = client
+            .stream_completion("hi", &[], &sampling, &mut Vec::new())
+            .await;
+
+        [complete, stream].map(|result| match result {
+            Err(ApiError::HttpStatus { status: 500, body }) => body,
+            other => panic!("expected the HTTP status error, got {other:?}"),
+        })
+    }
+
+    #[tokio::test]
+    async fn an_error_body_up_to_the_limit_is_kept_whole() {
+        let body = "a".repeat(MAX_ERROR_BODY_BYTES);
+
+        for read in error_bodies(&body).await {
+            assert_eq!(read, body);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_longer_error_body_is_cut_at_the_limit_and_says_so() {
+        let body = "a".repeat(MAX_ERROR_BODY_BYTES * 64);
+
+        for read in error_bodies(&body).await {
+            assert_eq!(
+                read,
+                format!(
+                    "{} [body cut after 4096 bytes]",
+                    "a".repeat(MAX_ERROR_BODY_BYTES)
+                )
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cut_inside_a_character_drops_that_character() {
+        let kept = "a".repeat(MAX_ERROR_BODY_BYTES - 1);
+        let body = format!("{kept}\u{e9} and more");
+
+        for read in error_bodies(&body).await {
+            assert_eq!(read, format!("{kept} [body cut after 4096 bytes]"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_model_lookup_error_carries_only_the_excerpt() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(
+                ResponseTemplate::new(503).set_body_string("m".repeat(MAX_ERROR_BODY_BYTES * 2)),
+            )
+            .mount(&server)
+            .await;
+        let base = format!("{}/v1", server.uri());
+        let client = ApiClient::new(&base, false, Auth::None);
+
+        let error = client.fetch_model_name().await.unwrap_err();
+
+        assert!(error.ends_with("[body cut after 4096 bytes]"), "{error}");
+        assert_eq!(error.matches('m').count(), MAX_ERROR_BODY_BYTES);
     }
 
     fn test_client() -> reqwest::Client {

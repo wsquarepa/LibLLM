@@ -1,9 +1,9 @@
 //! Forking the open session at one of its messages.
 
-use adamantine_app::data_dir::Database;
 use adamantine_app::sessions_store::{self, SessionStoreError};
 use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
+use adamantine_storage::db::Database;
 use gpui::{Context, Focusable as _, Window};
 
 use super::AppView;

@@ -3,6 +3,7 @@
 use crate::update;
 use crate::validation::{self, PasskeyKind};
 use adamantine_app::data_dir_validation::legacy_dir_count;
+use adamantine_app::update_check::{REPO, build_client, fetch_release};
 use anyhow::{Context, Result};
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
@@ -109,7 +110,7 @@ pub async fn check_and_run_migration(
                 "Legacy data directory needs migration but no '{}' binary found.\n\
                  Download it from: https://github.com/{}/releases/tag/legacy-migrate",
                 migrate_name,
-                update::REPO,
+                REPO,
             );
         }
 
@@ -118,7 +119,7 @@ pub async fn check_and_run_migration(
             anyhow::bail!(
                 "Legacy data directory needs migration. Download the migration utility from\n\
                  https://github.com/{}/releases/tag/legacy-migrate or run in an interactive terminal.",
-                update::REPO,
+                REPO,
             );
         }
 
@@ -197,13 +198,13 @@ pub async fn check_and_run_migration(
 
 async fn download_migrate_binary(dest: &std::path::Path, github_token: Option<&str>) -> Result<()> {
     let start = std::time::Instant::now();
-    let client = update::build_client(github_token)?;
+    let client = build_client(github_token)?;
 
     let url = format!(
         "https://api.github.com/repos/{}/releases/tags/legacy-migrate",
-        update::REPO,
+        REPO,
     );
-    let release = update::fetch_release(&client, &url).await?;
+    let release = fetch_release(&client, &url).await?;
 
     let expected_name = if cfg!(target_os = "windows") {
         format!("migrate-{}.exe", update::TARGET)

@@ -1,8 +1,8 @@
 //! One-time move of the default data directory from its 3.x name to its 4.x name.
 //!
-//! [`decide`] is the pure policy over which of the two directories exist; [`migrate`]
-//! performs the I/O. Only the platform default directory is ever migrated, never a
-//! `--data` path.
+//! [`decide`] is the pure policy over which of the two directories exist;
+//! [`migrate_default_data_dir`] performs the move for both binaries. Only the platform default
+//! directory is ever migrated, never a `--data` path.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -72,9 +72,31 @@ pub enum Plan {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum MigrationOutcome {
+enum MigrationOutcome {
     NotNeeded,
     Moved,
+}
+
+/// A default data directory that was moved, for the caller to report.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DataDirMove {
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
+/// Moves the 3.x default data directory to its current name when only the old one holds data,
+/// and returns the move, or `None` when there was nothing to do. Call it before anything else
+/// reads the default data directory.
+///
+/// Errors with [`DataDirMigrationError`] when both directories exist, which touches neither, or
+/// when the data cannot be moved.
+pub fn migrate_default_data_dir() -> Result<Option<DataDirMove>, DataDirMigrationError> {
+    let from = adamantine_config::legacy_default_data_dir();
+    let to = adamantine_config::default_data_dir();
+    Ok(match migrate(&from, &to)? {
+        MigrationOutcome::NotNeeded => None,
+        MigrationOutcome::Moved => Some(DataDirMove { from, to }),
+    })
 }
 
 pub fn decide(old_exists: bool, new_exists: bool) -> Plan {
@@ -92,7 +114,7 @@ pub fn decide(old_exists: bool, new_exists: bool) -> Plan {
 /// staging copy until it has been verified and installed. Only then is the old data removed.
 /// An empty legacy directory holds no data and counts as absent, so a mount point that cannot
 /// be removed after its contents moved is left empty and ignored from then on.
-pub fn migrate(old: &Path, new: &Path) -> Result<MigrationOutcome, DataDirMigrationError> {
+fn migrate(old: &Path, new: &Path) -> Result<MigrationOutcome, DataDirMigrationError> {
     match migration_plan(old, new)? {
         Plan::Skip => Ok(MigrationOutcome::NotNeeded),
         Plan::Conflict => Err(both_exist(old, new)),

@@ -15644,6 +15644,35 @@ async fn the_persona_step_shows_cards_with_a_search_and_a_description(cx: &mut T
 }
 
 #[gpui::test]
+async fn space_places_the_persona_cursor_before_picking_a_card(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, Some(CHARLES_SLUG));
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card_selector(ADA_SLUG)));
+    keys(&mut visual, primary_enter());
+    let card = bounds_of(&mut visual, leak(new_chat_persona_selector(None)));
+    let below_the_cards = point(card.center().x, card.bottom() + px(60.));
+    visual.simulate_click(below_the_cards, Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(
+        wizard_value(&view, &visual, NewChatWizard::about).as_deref(),
+        Some("An inventor of engines.")
+    );
+
+    keys(&mut visual, "space");
+
+    assert_eq!(wizard_value(&view, &visual, NewChatWizard::about), None);
+    assert_eq!(
+        chosen_persona(&view, &visual),
+        PersonaPick::Persona(CHARLES_SLUG.to_owned())
+    );
+
+    keys(&mut visual, "space");
+
+    assert_eq!(chosen_persona(&view, &visual), PersonaPick::Without);
+}
+
+#[gpui::test]
 async fn finalize_for_one_character_holds_the_sampling_preset_alone(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) = open_wizard_app(cx, Some(CHARLES_SLUG));

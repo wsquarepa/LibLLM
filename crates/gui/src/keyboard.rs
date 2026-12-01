@@ -89,6 +89,7 @@ actions!(
         PreviousItem,
         NextItem,
         ActivateItem,
+        PickCard,
         RenameSession,
         DeleteSession,
         PreviousBranch,
@@ -187,7 +188,7 @@ fn bind_new_chat_keys(cx: &mut App) {
     // A closed select takes Ctrl/Cmd+Enter to open itself, and only a binding at its own depth
     // outranks that one.
     let over_select = format!("{NEW_CHAT_CONTEXT} > Select");
-    // The wizard picks apart from the cursor, so Space picks the card at the cursor.
+    // The wizard picks apart from the cursor, so Space can pick the card at the cursor.
     let over_grid = format!("{NEW_CHAT_CONTEXT} > {CARD_GRID_CONTEXT}");
     cx.bind_keys([
         // As in the Library, Enter belongs to the focused control and confirms nothing.
@@ -195,7 +196,7 @@ fn bind_new_chat_keys(cx: &mut App) {
         KeyBinding::new(NEXT_STEP_KEYS, NextStep, Some(NEW_CHAT_CONTEXT)),
         KeyBinding::new(NEXT_STEP_KEYS, NextStep, Some(&over_select)),
         KeyBinding::new(FILTER_KEYS, FocusFilter, Some(NEW_CHAT_CONTEXT)),
-        KeyBinding::new("space", OpenCard, Some(&over_grid)),
+        KeyBinding::new("space", PickCard, Some(&over_grid)),
     ]);
 }
 

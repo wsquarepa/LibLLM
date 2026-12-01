@@ -11,7 +11,7 @@ use gpui::{App, AppContext as _, Context, Entity, Window};
 use tokio::sync::mpsc;
 
 use super::remembered_device::{NO_STORE, Remembering, remember_if_asked};
-use super::{AppView, Screen, StoredLibrary, feedback, read_library};
+use super::{AppView, OpenDirectory, Screen, StoredLibrary, feedback, read_library};
 use crate::launch::{self, Failure, Opened, Startup};
 use crate::screens::{
     ErrorScreen, FirstRunScreen, ScreenEvent, UnlockScreen, WRONG_PASSKEY_MESSAGE,
@@ -72,7 +72,7 @@ impl AppView {
         } = opened;
         let state = directory.state();
         let path = directory.path().to_path_buf();
-        self.session.directory = Some(Arc::new(directory));
+        self.session.opening = Some(Arc::new(directory));
         if let Some(requests) = focus_requests {
             self.serve_focus_requests(requests, window, cx);
         }
@@ -161,9 +161,15 @@ impl AppView {
             rejected_presets,
         } = opened;
         self.rejected_presets.extend(rejected_presets);
-        self.session.database = Some(database);
+        let Some(directory) = self.session.opening.take() else {
+            return;
+        };
+        self.session.open = Some(OpenDirectory {
+            directory,
+            database,
+            keys,
+        });
         self.session.presets = Some(presets);
-        self.session.keys = keys;
         self.settings.allow_writes();
         self.settings.flush();
         self.load_display(cx);

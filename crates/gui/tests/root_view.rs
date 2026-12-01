@@ -4365,7 +4365,7 @@ impl CredentialStore for HeldDeleteStore {
 async fn a_passkey_changed_in_settings_cannot_be_abandoned_midway_and_returns_to_the_rows(
     cx: &mut TestAppContext,
 ) {
-    let _data_dir = isolated_data_dir();
+    let data_dir = isolated_data_dir();
     let (release, held) = std::sync::mpsc::channel();
     let store = Arc::new(HeldDeleteStore {
         release: std::sync::Mutex::new(held),
@@ -4405,7 +4405,11 @@ async fn a_passkey_changed_in_settings_cannot_be_abandoned_midway_and_returns_to
     visual.run_until_parked();
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
     assert!(row_shown(&mut visual, Row::Passkey));
-    assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.data_dir(), Some(data_dir.path()));
+        assert!(view.database().is_some());
+        assert!(view.keys().is_some());
+    });
     assert_eq!(
         view.read_with(&visual, |view, _| view.data_operations().running()),
         None

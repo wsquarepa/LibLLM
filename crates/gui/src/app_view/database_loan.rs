@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use adamantine_app::data_dir::{self, DataDirError, MainDatabase};
+use adamantine_app::data_dir::{self, DataDirError};
 use adamantine_app::data_operation::{DataOperationBusy, DataOperationGuard};
 use adamantine_app::unlock::KeySet;
 use gpui::{Context, Role, Window, div, prelude::*, px};
@@ -19,7 +19,7 @@ use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
 use thiserror::Error;
 
-use super::{AppView, StoredLibrary, feedback, read_library};
+use super::{AppView, OpenDirectory, RejectedPresetFile, StoredLibrary, feedback, read_library};
 use crate::launch::Failure;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
@@ -35,8 +35,7 @@ pub(super) struct NothingToLend;
 /// What the worker hands back: the keys it was lent, the database reopened after the work with
 /// its preset library, and the work's outcome.
 struct Returned<T> {
-    keys: Option<KeySet>,
-    reopened: Result<(MainDatabase, StoredLibrary), DataDirError>,
+    reopened: Result<(OpenDirectory, StoredLibrary, Vec<RejectedPresetFile>), DataDirError>,
     outcome: T,
 }
 
@@ -92,9 +91,11 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), NothingToLend> {
-        let directory = self.session.directory.clone().ok_or(NothingToLend)?;
-        let database = self.session.database.take().ok_or(NothingToLend)?;
-        let keys = self.session.keys.take();
+        let OpenDirectory {
+            directory,
+            database,
+            keys,
+        } = self.session.open.take().ok_or(NothingToLend)?;
         // Takes the chat's connection away while the database is gone.
         self.connect_chat(cx);
         self.block_input(progress, window, cx);
@@ -105,13 +106,14 @@ impl AppView {
             let reopened =
                 data_dir::open_database(path, keys.as_ref().map(KeySet::db_key)).map(|opened| {
                     let presets = read_library(&opened.database);
-                    (opened, presets)
+                    let open = OpenDirectory {
+                        directory,
+                        database: opened.database,
+                        keys,
+                    };
+                    (open, presets, opened.rejected_presets)
                 });
-            Returned {
-                keys,
-                reopened,
-                outcome,
-            }
+            Returned { reopened, outcome }
         });
         cx.spawn_in(window, async move |this, cx| {
             let returned = worker.await;
@@ -168,14 +170,12 @@ impl AppView {
         window.close_dialog(cx);
         let failure = match returned {
             Ok(Returned {
-                keys,
-                reopened: Ok((opened, presets)),
+                reopened: Ok((open, presets, rejected_presets)),
                 outcome,
             }) => {
-                self.session.keys = keys;
-                self.session.database = Some(opened.database);
+                self.session.open = Some(open);
                 self.session.presets = Some(presets);
-                self.rejected_presets.extend(opened.rejected_presets);
+                self.rejected_presets.extend(rejected_presets);
                 self.reload_after_loan(window, cx);
                 return Some(outcome);
             }

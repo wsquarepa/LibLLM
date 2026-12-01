@@ -150,9 +150,10 @@ impl AppView {
     /// passkey off the foreground when the point's chain is archived. A refusal or a passkey
     /// that does not open the chain is reported in the form, and nothing is restored.
     fn submit_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(form), Some(directory)) =
-            (self.restore_dialog.clone(), self.session.directory.clone())
-        else {
+        let (Some(form), Some(directory)) = (
+            self.restore_dialog.clone(),
+            self.session.directory().cloned(),
+        ) else {
             return;
         };
         if self.chat.read(cx).is_generating() {
@@ -176,7 +177,7 @@ impl AppView {
             return;
         };
         self.redraw_settings(cx);
-        let keys = self.session.keys.clone();
+        let keys = self.keys().cloned();
         let work = tokio_bridge::spawn_blocking(cx, move || {
             let checked = archived_chain_keys(directory.path(), keys.as_ref(), &point_id, passkey);
             (operation, checked)

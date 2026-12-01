@@ -29,9 +29,10 @@ impl AppView {
     /// again once it ends. A newer read replaces the task of the one before, so an older list
     /// never overwrites a newer one.
     pub(super) fn load_backup_points(&mut self, cx: &mut Context<Self>) {
-        let (Some(modal), Some(directory)) =
-            (self.settings_modal.clone(), self.session.directory.clone())
-        else {
+        let (Some(modal), Some(directory)) = (
+            self.settings_modal.clone(),
+            self.session.directory().cloned(),
+        ) else {
             return;
         };
         let operation = match self.data_operations.begin(DataOperation::BackupIndexRead) {
@@ -61,7 +62,7 @@ impl AppView {
         operation: DataOperationGuard,
         cx: &Context<Self>,
     ) -> Task<(PointsRead, DataOperationGuard)> {
-        let keys = self.session.keys.clone();
+        let keys = self.keys().cloned();
         cx.background_executor().spawn(async move {
             let points = backup_points::list_backup_points(directory.path(), keys.as_ref());
             (points, operation)
@@ -96,7 +97,7 @@ impl AppView {
     /// settings `config.toml` holds now. It runs as the backup data operation, so nothing starts
     /// while another data operation runs; the Back up now row already says what it waits for.
     pub(super) fn back_up_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(directory) = self.session.directory.clone() else {
+        let Some(directory) = self.session.directory().cloned() else {
             return;
         };
         let operation = match self.data_operations.begin(DataOperation::Backup) {
@@ -110,7 +111,7 @@ impl AppView {
             modal.update(cx, |modal, cx| modal.begin_backup(cx));
         }
         self.back_up_in_background(
-            directory,
+            (directory, self.keys().cloned()),
             operation,
             backup_points::back_up_now,
             Self::finish_back_up_now,
@@ -137,7 +138,7 @@ impl AppView {
     /// lock for as long as it can write to the directory.
     pub(super) fn back_up_in_background<T, E>(
         &mut self,
-        directory: Arc<OpenedDataDir>,
+        (directory, keys): (Arc<OpenedDataDir>, Option<KeySet>),
         operation: DataOperationGuard,
         backup: impl FnOnce(&Path, Option<&KeySet>, &BackupConfig) -> Result<T, E> + Send + 'static,
         finish: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<Self>) + 'static,
@@ -155,7 +156,6 @@ impl AppView {
                 return;
             }
         };
-        let keys = self.session.keys.clone();
         let work = cx.background_executor().spawn(async move {
             let outcome = backup(directory.path(), keys.as_ref(), &settings);
             drop(operation);

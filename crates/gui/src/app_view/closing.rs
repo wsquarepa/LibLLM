@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::sync::Arc;
 
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::session_backup::{self, SessionBackup};
@@ -88,9 +87,9 @@ impl AppView {
         }
         // A passkey change or a restore has the database on loan, so a running operation also
         // means the directory is unlocked.
-        let unlocked = self.session.database.is_some() || self.data_operations.running().is_some();
+        let unlocked = self.session.open.is_some() || self.data_operations.running().is_some();
         match self.close_backup {
-            CloseBackup::NotStarted if self.session.directory.is_some() && unlocked => {
+            CloseBackup::NotStarted if unlocked => {
                 self.start_close_backup(request, window, cx);
                 false
             }
@@ -188,19 +187,19 @@ impl AppView {
             request.finish(window, cx);
             return;
         }
-        let directory = self.session.directory.as_ref().map(Arc::clone);
-        let Some(directory) = directory.filter(|_| self.session.database.is_some()) else {
+        let Some(open) = self.session.open.take() else {
             tracing::info!(result = "skipped", "app_view.close_backup");
             self.close_backup = CloseBackup::Attempted;
             request.finish(window, cx);
             return;
         };
-        let data_dir = directory.path().to_path_buf();
+        let data_dir = open.directory.path().to_path_buf();
         self.back_up_in_background(
-            directory,
+            (open.directory.clone(), open.keys.clone()),
             operation,
             session_backup::snapshot_session,
             move |view, outcome, window, cx| {
+                view.session.open = Some(open);
                 view.finish_close_backup(request, &data_dir, outcome, window, cx);
             },
             window,

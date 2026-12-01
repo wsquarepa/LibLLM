@@ -242,11 +242,22 @@ pub enum Screen {
 /// database and (for an encrypted directory) the keys. The lock is held as long as this lives.
 #[derive(Default)]
 struct Session {
-    directory: Option<Arc<OpenedDataDir>>,
-    database: Option<Database>,
-    keys: Option<KeySet>,
+    opening: Option<Arc<OpenedDataDir>>,
+    open: Option<OpenDirectory>,
     /// The instruct, context and reasoning presets of the database, set when it is.
     presets: Option<StoredLibrary>,
+}
+
+struct OpenDirectory {
+    directory: Arc<OpenedDataDir>,
+    database: Database,
+    keys: Option<KeySet>,
+}
+
+impl Session {
+    fn directory(&self) -> Option<&Arc<OpenedDataDir>> {
+        self.open.as_ref().map(|open| &open.directory)
+    }
 }
 
 /// The preset library, or why it could not be read. It is read once, as the database opens, so
@@ -504,12 +515,15 @@ impl AppView {
 
     /// The open database, once the directory is unlocked or was plaintext.
     pub fn database(&self) -> Option<&Database> {
-        self.session.database.as_ref()
+        self.session.open.as_ref().map(|open| &open.database)
     }
 
     /// The keys of an unlocked encrypted directory.
     pub fn keys(&self) -> Option<&KeySet> {
-        self.session.keys.as_ref()
+        self.session
+            .open
+            .as_ref()
+            .and_then(|open| open.keys.as_ref())
     }
 
     pub fn sidebar(&self) -> &Entity<Sidebar> {
@@ -526,7 +540,10 @@ impl AppView {
     }
 
     pub fn data_dir(&self) -> Option<&Path> {
-        self.session.directory.as_deref().map(OpenedDataDir::path)
+        self.session
+            .directory()
+            .or(self.session.opening.as_ref())
+            .map(|directory| directory.path())
     }
 
     /// Gives the chat pane its current connection settings. The chat resolves sampling when the
@@ -534,20 +551,19 @@ impl AppView {
     /// database, as while a passkey change re-keys it or a restore replaces it and nothing else
     /// may use it, the chat has no connection.
     fn connect_chat(&mut self, cx: &mut Context<Self>) {
-        let open_directory = self.session.database.as_ref();
         let context = match (
-            open_directory.and(self.session.directory.as_ref()),
+            self.session.open.as_ref(),
             self.client.clone(),
             self.session.presets.as_ref(),
         ) {
-            (Some(directory), Some(client), Some(presets)) => presets.as_ref().map(|presets| {
+            (Some(open), Some(client), Some(presets)) => presets.as_ref().map(|presets| {
                 Some(ChatContext::from_config(
                     &self.chat_config,
                     presets,
                     client,
                     self.flags.sampling.clone(),
-                    directory.database_path(),
-                    self.session.keys.as_ref().map(|keys| keys.db_key().clone()),
+                    open.directory.database_path(),
+                    open.keys.as_ref().map(|keys| keys.db_key().clone()),
                     ServerReports {
                         token_counter: self.token_counter.clone(),
                         context_size: self.backend.context_size,
@@ -674,7 +690,7 @@ impl AppView {
     fn switch_branch(&mut self, node_id: NodeId, direction: Direction, cx: &mut Context<Self>) {
         let (Some(id), Some(db)) = (
             self.open_session_id().map(str::to_owned),
-            self.session.database.as_mut(),
+            self.session.open.as_mut().map(|open| &mut open.database),
         ) else {
             return;
         };
@@ -743,7 +759,7 @@ impl AppView {
     }
 
     fn list_sessions(&mut self, cx: &mut Context<Self>) -> Option<Vec<SessionSummary>> {
-        let db = self.session.database.as_ref()?;
+        let db = self.database()?;
         match sessions_store::list_sessions(db, &self.display) {
             Ok(sessions) => Some(sessions),
             Err(error) => {
@@ -786,7 +802,7 @@ impl AppView {
         let Some(saved) = self.new_chat_config(cx) else {
             return;
         };
-        let Some(db) = self.session.database.as_mut() else {
+        let Some(db) = self.session.open.as_mut().map(|open| &mut open.database) else {
             return;
         };
         let template = match characters::context_preset(db, &saved) {
@@ -845,7 +861,7 @@ impl AppView {
                 return self.report_role_failure(error.to_string(), cx);
             }
         };
-        let Some(db) = self.session.database.as_mut() else {
+        let Some(db) = self.session.open.as_mut().map(|open| &mut open.database) else {
             return;
         };
         let stored = match change {
@@ -871,7 +887,7 @@ impl AppView {
     }
 
     fn rename_session(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
-        let Some(db) = self.session.database.as_ref() else {
+        let Some(db) = self.database() else {
             return;
         };
         match sessions_store::rename_session(db, id, name) {
@@ -888,7 +904,7 @@ impl AppView {
 
     /// Deleting the open session opens the most recent one that remains.
     fn delete_session(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(db) = self.session.database.as_ref() else {
+        let Some(db) = self.database() else {
             return;
         };
         if let Err(error) = sessions_store::delete_session(db, id) {
@@ -913,7 +929,7 @@ impl AppView {
         sessions: Vec<SessionSummary>,
         cx: &mut Context<Self>,
     ) {
-        self.open = match (id, self.session.database.as_ref()) {
+        self.open = match (id, self.database()) {
             (Some(id), Some(db)) => match load_open_session(db, id, &self.display) {
                 Ok(open) => Some(open),
                 Err(error) => {
@@ -957,7 +973,7 @@ impl AppView {
         let pictures = sessions
             .iter()
             .filter_map(|session| {
-                let db = self.session.database.as_ref()?;
+                let db = self.database()?;
                 let slug = session.character_slug.as_deref()?;
                 let key = session.character_picture_key.as_deref()?;
                 let image = self
@@ -982,7 +998,7 @@ impl AppView {
         cards: &[CharacterEntry],
         personas: &[PersonaEntry],
     ) -> RolePictures {
-        let Some(db) = self.session.database.as_ref() else {
+        let Some(db) = self.database() else {
             return RolePictures::default();
         };
         let portraits = &mut self.portraits;
@@ -1005,7 +1021,7 @@ impl AppView {
     /// Gives the composer's chips the stored characters and personas, and the open session's
     /// choice.
     fn publish_roles(&mut self, cx: &mut Context<Self>) {
-        let Some(db) = self.session.database.as_ref() else {
+        let Some(db) = self.database() else {
             return;
         };
         let listed = characters::list_characters(db)

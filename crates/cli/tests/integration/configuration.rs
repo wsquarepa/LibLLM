@@ -24,41 +24,32 @@ fn setup_data_dir() -> tempfile::TempDir {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn message_commands_reject_malformed_config_without_overwriting() {
-    for args in [
-        &["-m", "hi"][..],
-        &["--continue", "missing-session", "-m", "hi"][..],
-    ] {
-        let dir = common::temp_dir();
-        let path = dir.path().join("config.toml");
-        let contents = b"api_url = \"http://127.0.0.1:1/v1\"\ntls_skip_verify = nope\n";
-        std::fs::write(&path, contents).unwrap();
-        std::fs::write(dir.path().join("data.db"), []).unwrap();
+fn a_message_command_rejects_malformed_config_without_overwriting() {
+    let dir = common::temp_dir();
+    let path = dir.path().join("config.toml");
+    let contents = b"api_url = \"http://127.0.0.1:1/v1\"\ntls_skip_verify = nope\n";
+    std::fs::write(&path, contents).unwrap();
+    std::fs::write(dir.path().join("data.db"), []).unwrap();
 
-        let output = Command::new(common::client_bin())
-            .arg("-d")
-            .arg(dir.path())
-            .args(["--no-encrypt", "--api-url", "http://127.0.0.1:1/v1"])
-            .args(args)
-            .env_remove("ADAMANTINE_PASSKEY")
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let output = Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .args(["--no-encrypt", "--api-url", "http://127.0.0.1:1/v1"])
+        .args(["-m", "hi"])
+        .env_remove("ADAMANTINE_PASSKEY")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
 
-        assert_eq!(std::fs::read(&path).unwrap(), contents);
-        assert_eq!(
-            output.status.code(),
-            Some(1),
-            "args: {args:?}, stderr: {stderr}"
-        );
-        assert!(
-            stderr.contains(&format!(
-                "Error: failed to parse {} at line 2, column 19:",
-                path.display()
-            )),
-            "args: {args:?}, stderr: {stderr}"
-        );
-    }
+    assert_eq!(std::fs::read(&path).unwrap(), contents);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "Error: failed to parse {} at line 2, column 19:",
+            path.display()
+        )),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]

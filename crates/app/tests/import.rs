@@ -18,6 +18,7 @@ use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::preset::ContextPreset;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::{Session, generate_session_id};
+use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use tempfile::TempDir;
 
@@ -199,7 +200,7 @@ fn a_forced_kind_reports_the_parsers_reason_when_the_file_does_not_parse() {
     let error = read_file(&card, Some(ImportKind::WorldBook)).unwrap_err();
 
     assert!(matches!(error, ImportError::WorldBook { .. }), "{error:?}");
-    assert!(error.to_string().contains("entries"), "{error}");
+    assert!(error_chain(&error).contains("entries"), "{error:?}");
 }
 
 #[test]
@@ -1044,8 +1045,7 @@ fn a_failed_backup_aborts_the_commit_before_any_row_is_stored() {
     let error = committed.unwrap_err();
     assert!(matches!(error, CommitError::Backup(_)), "{error:?}");
     assert!(
-        error
-            .to_string()
+        error_chain(&error)
             .starts_with("The backup taken before replacing failed, so nothing was imported: "),
         "{error}"
     );

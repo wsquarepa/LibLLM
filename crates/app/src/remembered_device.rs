@@ -27,6 +27,7 @@ use std::sync::Mutex;
 
 use adamantine_config::ConfigError;
 use adamantine_core::crypto::{CryptoError, KEY_SET_BYTES, KeySet, SALT_LEN};
+use adamantine_core::text::error_chain;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -179,7 +180,7 @@ fn decode(
             "the data directory's salt changed after the device was remembered",
         ));
     }
-    KeySet::from_bytes(keys).map_err(|error: CryptoError| stale(error.to_string()))
+    KeySet::from_bytes(keys).map_err(|error: CryptoError| stale(error_chain(&error)))
 }
 
 /// Stores `keys` for `data_dir`, whose salt is `salt`, replacing any entry already there.

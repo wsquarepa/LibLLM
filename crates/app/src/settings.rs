@@ -10,6 +10,7 @@ use adamantine_config::ConfigError;
 use adamantine_core::config::{
     Auth, AuthKind, AuthOverrides, BackupConfig, CliOverrides, Config, resolve_auth,
 };
+use adamantine_core::text::error_chain;
 use adamantine_protocol::client::{ApiClient, validate_header_name};
 use thiserror::Error;
 use uuid::Uuid;
@@ -504,7 +505,7 @@ fn set_auth_field(auth: &mut Auth, change: SettingChange) -> Result<(), Settings
             if !v.is_empty() {
                 validate_header_name(&v).map_err(|error| SettingsWriteError::Invalid {
                     field,
-                    reason: error.to_string(),
+                    reason: error_chain(&error),
                 })?;
             }
             *name = v;

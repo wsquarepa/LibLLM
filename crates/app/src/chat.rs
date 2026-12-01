@@ -640,7 +640,7 @@ impl GenerationTask {
     fn failure_event(&self, error: &ApiError) -> ChatEvent {
         let (status, body) = match error {
             ApiError::HttpStatus { status, body } => (Some(*status), body.clone()),
-            other => (None, other.to_string()),
+            other => (None, error_chain(other)),
         };
         ChatEvent::Failed {
             url: self.client.completions_url(),

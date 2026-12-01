@@ -242,10 +242,9 @@ async fn startup_probes_preserve_event_order_and_wrapped_channel_backpressure() 
         false,
         adamantine_core::config::Auth::None,
     );
-    let (token_tx, _token_rx) = tokio::sync::mpsc::channel(8);
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     tx.send(ProbeMessage::Busy).await.unwrap();
-    probes::spawn_startup_probes(client, token_tx, tx, None);
+    probes::spawn_startup_probes(client, tx, None);
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
         model_requested.notified(),

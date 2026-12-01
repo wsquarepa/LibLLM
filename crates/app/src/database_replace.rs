@@ -14,6 +14,7 @@ use adamantine_storage::db::CURRENT_VERSION;
 use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
+use crate::backup_points::IndexUnavailable;
 use crate::data_dir::{DATABASE_FILE, sidecar_paths, with_suffix};
 
 const REPLACEMENT_SUFFIX: &str = ".import.tmp";
@@ -33,6 +34,8 @@ pub enum DatabaseReplaceError {
     SchemaMismatch { found: i64, expected: i64 },
     #[error("the mandatory backup failed")]
     Backup(#[source] BackupError),
+    #[error("the mandatory backup could not run")]
+    IndexUnavailable(#[source] IndexUnavailable),
     #[error("failed to remove the stale file {}", .path.display())]
     RemoveStale {
         path: PathBuf,
@@ -100,11 +103,12 @@ pub fn check_copy_version(copy: &Path) -> Result<(), DatabaseReplaceError> {
 /// no connection to the database open.
 ///
 /// In order: the copy's schema version is checked ([`check_copy_version`]); a backup of the live
-/// database is taken with `backup_config`, whatever its `enabled` says (ADR-0003); the copy is
-/// exported into a new file beside the live database; the live database's WAL and SHM files
-/// are removed; and the new file is renamed over the live one. An error at any step before the
-/// rename leaves the live database as it was, the WAL and SHM aside, which hold nothing the
-/// backup does not.
+/// database is taken with `backup_config`, whatever its `enabled` says (ADR-0003), which fails
+/// with [`DatabaseReplaceError::IndexUnavailable`] when a journal that matches neither passkey
+/// keeps the backup index from opening; the copy is exported into a new file beside the live
+/// database; the live database's WAL and SHM files are removed; and the new file is renamed over
+/// the live one. An error at any step before the rename leaves the live database as it was, the
+/// WAL and SHM aside, which hold nothing the backup does not.
 pub fn replace_database(
     data_dir: &Path,
     keys: Option<&KeySet>,
@@ -114,7 +118,12 @@ pub fn replace_database(
     check_copy_version(copy)?;
     let live = data_dir.join(DATABASE_FILE);
     if live.exists() {
-        create_snapshot(data_dir, keys, backup_config).map_err(DatabaseReplaceError::Backup)?;
+        create_snapshot(data_dir, keys, backup_config).map_err(|error| {
+            match IndexUnavailable::from_backup_error(error) {
+                Ok(unavailable) => DatabaseReplaceError::IndexUnavailable(unavailable),
+                Err(other) => DatabaseReplaceError::Backup(other),
+            }
+        })?;
     }
     let replacement = with_suffix(&live, REPLACEMENT_SUFFIX);
     database_files(&replacement).try_for_each(|path| remove_if_present(&path))?;

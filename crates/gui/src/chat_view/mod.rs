@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use adamantine_app::branches::{self, EditOutcome};
 use adamantine_app::chat::{
     self, ChatConnection, ChatContext, ChatError, ChatEvent, Direction, Generation, NextPrompt,
-    StopHandle, TokenizerState,
+    StopHandle, TokenizerState, UnsavedReply,
 };
 use adamantine_app::display::{DisplaySettings, ShownMessage};
 use adamantine_app::message_header::{MessageAuthors, PortraitOf, sent_label};
@@ -79,6 +79,7 @@ pub const STATUS_STOP_SELECTOR: &str = "chat-writing-status-stop";
 pub const DRAFT_BODY_SELECTOR: &str = "chat-draft-body";
 /// Names the mark on a reply that arrived but could not be stored.
 pub const UNSAVED_DRAFT_SELECTOR: &str = "chat-draft-unsaved";
+pub const SAVE_UNSAVED_SELECTOR: &str = "chat-draft-save";
 pub const DRAFT_REASONING_TOGGLE_SELECTOR: &str = "chat-draft-reasoning";
 pub const DRAFT_REASONING_BODY_SELECTOR: &str = "chat-draft-reasoning-body";
 pub const EDITOR_SELECTOR: &str = "chat-edit-editor";
@@ -311,6 +312,13 @@ pub enum ChatViewEvent {
     },
     /// The user asked for a new session that holds the conversation up to this message.
     Fork { node_id: NodeId },
+    /// A count starts while the server cannot count, so it estimates. The owner probes the
+    /// server again, which reconnects the chat with a new counter once the server answers.
+    TokenizerFailed,
+    /// A turn read `config.toml` and the chat now shows messages the way that read says, so a
+    /// hand edit to the regex rules or the reasoning preset shows from the turn that uses it.
+    /// The owner shows the sessions it lists and opens the same way.
+    DisplayRead,
 }
 
 /// The header over one message row.
@@ -556,9 +564,11 @@ pub struct ChatView {
     connection: Option<ChatConnection>,
     generation: Option<ActiveGeneration>,
     draft: Option<String>,
-    /// Whether `draft` is a reply that arrived in full but could not be stored. It stays on
-    /// screen, so the user keeps what they read, until the next request or session.
-    draft_unsaved: bool,
+    /// The reply `draft` shows when it arrived but could not be stored. It stays on screen, so
+    /// the user keeps what they read, until it is saved, or the next request or session.
+    unsaved_reply: Option<UnsavedReply>,
+    /// Saving `unsaved_reply`, while that runs.
+    reply_save: Option<Task<()>>,
     reasoning: String,
     error: Option<SharedString>,
     /// Why nothing can be sent, while the settings the chat needs are not loaded.
@@ -675,7 +685,8 @@ impl ChatView {
             connection: None,
             generation: None,
             draft: None,
-            draft_unsaved: false,
+            unsaved_reply: None,
+            reply_save: None,
             reasoning: String::new(),
             error: None,
             unavailable: None,
@@ -738,6 +749,17 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Shows messages the way the turn just started reads `config.toml`, and tells the owner.
+    fn adopt_turn_display(&mut self, display: Arc<DisplaySettings>, cx: &mut Context<Self>) {
+        self.set_display(display, cx);
+        cx.emit(ChatViewEvent::DisplayRead);
+    }
+
+    /// How messages are shown now.
+    pub(crate) fn display(&self) -> Arc<DisplaySettings> {
+        self.display.clone()
+    }
+
     pub fn shown(&self) -> Option<&ShownSession> {
         self.shown.as_ref()
     }
@@ -755,7 +777,60 @@ impl ChatView {
 
     /// Whether the reply on screen arrived but could not be stored.
     pub fn is_draft_unsaved(&self) -> bool {
-        self.draft_unsaved
+        self.unsaved_reply.is_some()
+    }
+
+    /// Stores the reply that arrived but could not be stored, as it arrived, off the foreground.
+    /// Once it is stored the owner shows it with the session; a reply that still cannot be
+    /// stored stays on screen and says why.
+    pub fn save_unsaved_reply(&mut self, cx: &mut Context<Self>) {
+        let (Some(reply), Some(connection), None) = (
+            self.unsaved_reply.clone(),
+            self.connection.clone(),
+            self.reply_save.as_ref(),
+        ) else {
+            return;
+        };
+        let saving = reply.clone();
+        let saved = tokio_bridge::spawn_blocking(cx, move || {
+            let context = connection.read_context()?;
+            chat::store_unsaved_reply(&context, &saving)
+        });
+        self.reply_save = Some(cx.spawn(async move |this, cx| {
+            let saved = match saved.await {
+                Ok(saved) => saved.map_err(anyhow::Error::from),
+                Err(error) => Err(anyhow::Error::from(error)),
+            };
+            this.update(cx, |view, cx| view.finish_reply_save(&reply, saved, cx))
+                .ok();
+        }));
+        cx.notify();
+    }
+
+    fn finish_reply_save(
+        &mut self,
+        reply: &UnsavedReply,
+        saved: anyhow::Result<NodeId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reply_save = None;
+        let still_shown = self.unsaved_reply.as_ref() == Some(reply);
+        match saved {
+            Ok(_) if still_shown => {
+                self.forget_draft();
+                self.error = None;
+                self.retry = None;
+                cx.emit(ChatViewEvent::Settled);
+            }
+            Ok(_) => cx.emit(ChatViewEvent::Settled),
+            Err(error) => {
+                tracing::error!(error = %error_chain(error.as_ref()), "chat_view.save_unsaved_reply");
+                if still_shown {
+                    self.error = Some(format!("The reply could not be saved: {error:#}").into());
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// The model's thinking received so far in the current reply, shown collapsed above it.
@@ -963,6 +1038,12 @@ impl ChatView {
         self.tokenizer_state = TokenizerState::default();
     }
 
+    /// Counts by estimate until [`ChatView::forget_tokenizer_failure`], for when the server could
+    /// not be probed for a counter.
+    pub(crate) fn tokenizer_failed(&mut self) {
+        self.tokenizer_state = TokenizerState::Failed;
+    }
+
     /// Shows the open session, or none. Showing a different session than before ends a
     /// generation in progress, which keeps what it had received. Showing the same session while
     /// a request is pending keeps the messages that request shows, which are not all stored yet.
@@ -1027,7 +1108,7 @@ impl ChatView {
     /// it streamed unless it could not be stored. Returns whether there was such a wait.
     fn end_awaited_reload(&mut self) -> bool {
         let awaited = std::mem::take(&mut self.awaiting_reload);
-        if awaited && !self.draft_unsaved {
+        if awaited && self.unsaved_reply.is_none() {
             self.forget_draft();
         }
         awaited
@@ -1060,7 +1141,7 @@ impl ChatView {
 
     fn forget_draft(&mut self) {
         self.draft = None;
-        self.draft_unsaved = false;
+        self.unsaved_reply = None;
         self.reasoning.clear();
         self.draft_reasoning = DraftReasoning::Thinking;
     }
@@ -1280,7 +1361,9 @@ impl ChatView {
                 write.wait();
             }
             let context = connection.read_context()?;
+            let display = Arc::new(DisplaySettings::of_turn(&context));
             run_request(&context, &session_id, &sent, blocking_stop)
+                .map(|started| (display, started))
         });
         let refused = request.clone();
         let events = cx.spawn_in(window, async move |this, cx| {
@@ -1288,6 +1371,11 @@ impl ChatView {
                 Ok(started) => started.map_err(anyhow::Error::from),
                 Err(error) => Err(anyhow::Error::from(error)),
             };
+            let started = started.map(|(display, started)| {
+                this.update(cx, |view, cx| view.adopt_turn_display(display, cx))
+                    .ok();
+                started
+            });
             let mut generation = match started {
                 Ok(Started::Generating(generation)) => generation,
                 Ok(Started::Stored) => {
@@ -1420,8 +1508,8 @@ impl ChatView {
             ChatEvent::EmptyReply => {
                 self.generation_failed("The model returned an empty reply", cx);
             }
-            ChatEvent::StorageFailed { message } => {
-                self.draft_unsaved = self.draft.is_some();
+            ChatEvent::StorageFailed { message, reply } => {
+                self.unsaved_reply = self.draft.is_some().then_some(reply);
                 self.generation_failed(format!("The reply could not be saved: {message}"), cx);
             }
         }
@@ -1687,15 +1775,18 @@ impl ChatView {
     /// [`COUNT_DEBOUNCE`]. The count shown stays until the new one is known.
     ///
     /// Each count reads the session and `config.toml` again, so it cannot drift from what sending
-    /// reads. It is not told of Library edits to the session's card, persona or world books, nor
-    /// of edits to the file, which it picks up at the next change of the draft, the session or
-    /// the connection.
-    fn recount_prompt(&mut self, cx: &mut Context<Self>) {
+    /// reads. Its owner asks again after the Library stores what a prompt may name; edits to the
+    /// file are picked up at the next change of the draft, the session or the connection. While
+    /// the server cannot count, each count asks the owner to probe it again.
+    pub(crate) fn recount_prompt(&mut self, cx: &mut Context<Self>) {
         if self.connection.is_none() || self.shown.is_none() {
             self.count_task = None;
             self.prompt_tokens = None;
             self.context_limit = None;
             return;
+        }
+        if self.tokenizer_state == TokenizerState::Failed {
+            cx.emit(ChatViewEvent::TokenizerFailed);
         }
         self.count_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COUNT_DEBOUNCE).await;

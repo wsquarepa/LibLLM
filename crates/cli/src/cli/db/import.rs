@@ -5,7 +5,6 @@
 use std::path::Path;
 
 use adamantine_app::database_replace::{self, DatabaseReplaceError};
-use adamantine_core::config::BackupConfig;
 use anyhow::{Context, Result};
 
 use super::{DbContext, confirm_yes};
@@ -38,14 +37,9 @@ pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
         }
     }
 
-    // Read only when there is a database to back up, so a missing database never needs it.
-    let backup_config = if ctx.db_path.exists() {
-        adamantine_config::load()
-            .context("the [backup] settings for the pre-import backup could not be read")?
-            .backup
-    } else {
-        BackupConfig::default()
-    };
+    let backup_config = adamantine_config::load()
+        .context("the [backup] settings for the pre-import backup could not be read")?
+        .backup;
     database_replace::replace_database(&ctx.data_dir, ctx.keys.as_ref(), path, &backup_config)?;
 
     eprintln!("Imported {} into {}", path.display(), ctx.db_path.display());

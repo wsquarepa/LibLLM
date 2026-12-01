@@ -335,8 +335,12 @@ pub fn rebuild_index_stepwise<B>(
 
     // A base before a diff of the same id: second-resolution ids could give a base and its
     // first diff the same one.
-    file_entries.sort_by_key(|(time, _, id, entry_type)| {
-        (*time, id.clone(), *entry_type == BackupType::Diff)
+    file_entries.sort_by(|(a_time, _, a_id, a_type), (b_time, _, b_id, b_type)| {
+        (a_time, a_id, *a_type == BackupType::Diff).cmp(&(
+            b_time,
+            b_id,
+            *b_type == BackupType::Diff,
+        ))
     });
 
     let mut index = BackupIndex::new();

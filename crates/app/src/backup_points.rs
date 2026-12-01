@@ -122,6 +122,19 @@ pub struct IndexUnavailable {
 }
 
 impl IndexUnavailable {
+    /// `error` as the index being unavailable when it reports a journal that matches neither
+    /// passkey, or `error` unchanged when it reports anything else.
+    pub(crate) fn from_backup_error(error: BackupError) -> Result<Self, BackupError> {
+        match error {
+            BackupError::RekeyJournalUnresolvable(unresolvable) => Ok(Self {
+                sidecar: unresolvable.sidecar,
+                index: unresolvable.index,
+                journal: unresolvable.journal,
+            }),
+            other => Err(other),
+        }
+    }
+
     /// The manual recovery the backup crate's error names, as numbered lines.
     pub fn recovery_steps(&self) -> String {
         format!(
@@ -146,15 +159,9 @@ pub enum ListBackupPointsError {
 
 impl From<BackupError> for ListBackupPointsError {
     fn from(error: BackupError) -> Self {
-        match error {
-            BackupError::RekeyJournalUnresolvable(unresolvable) => {
-                Self::IndexUnavailable(IndexUnavailable {
-                    sidecar: unresolvable.sidecar,
-                    index: unresolvable.index,
-                    journal: unresolvable.journal,
-                })
-            }
-            other => Self::Index(other),
+        match IndexUnavailable::from_backup_error(error) {
+            Ok(unavailable) => Self::IndexUnavailable(unavailable),
+            Err(other) => Self::Index(other),
         }
     }
 }

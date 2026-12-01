@@ -15,8 +15,6 @@ use crate::tokio_bridge;
 
 const PROBE_EVENT_CAPACITY: usize = 16;
 
-const TOKENIZER_UPDATE_CAPACITY: usize = 1;
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ModelStatus {
     #[default]
@@ -90,47 +88,60 @@ impl AppView {
         cx.notify();
     }
 
+    /// Probes the latest probed connection again, unless that probe is still under way. A probe
+    /// whose tokenize requests fail settles on the character estimate, which cannot fail, so a
+    /// server without a tokenize endpoint is not probed again until the connection changes.
+    pub(super) fn reprobe_backend(&mut self, cx: &mut Context<Self>) {
+        let probing =
+            self.token_counter.is_none() && !matches!(self.backend.model, ModelStatus::Failed(_));
+        if probing {
+            return;
+        }
+        if let (Some(connection), Some(client)) =
+            (self.probed_connection.take(), self.client.clone())
+        {
+            self.probe_new_connection(&connection, client, cx);
+        }
+    }
+
+    /// Records a probe that could not ask for the model, so the chat estimates its counts and
+    /// asks for another probe at the next.
+    fn fail_model_probe(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.backend.model = ModelStatus::Failed(reason);
+        self.chat.update(cx, |chat, _| chat.tokenizer_failed());
+    }
+
     fn set_token_counter(&mut self, counter: Option<TokenCounter>, cx: &mut Context<Self>) {
         self.token_counter = counter;
         self.chat
             .update(cx, |chat, _| chat.forget_tokenizer_failure());
     }
 
-    /// Runs the application crate's startup probes against `client` on the tokio runtime, folds
-    /// each event into the view as it arrives, and then keeps applying the counts the reported
-    /// token counter refreshes in the background. The task ends once that counter is dropped.
+    /// Runs the application crate's startup probes against `client` on the tokio runtime and
+    /// folds each event into the view as it arrives. The task ends once the probes finish.
     fn probe_backend(&mut self, client: ApiClient, cx: &mut Context<Self>) -> Task<()> {
         let (events_tx, mut events_rx) = mpsc::channel(PROBE_EVENT_CAPACITY);
-        let (tokenizer_tx, mut tokenizer_rx) = mpsc::channel(TOKENIZER_UPDATE_CAPACITY);
         // The probes call `tokio::spawn`, so they must be started from inside the runtime.
         // No template candidates are passed because the root view does not offer to switch presets.
         let launched = tokio_bridge::spawn(cx, async move {
-            probes::spawn_startup_probes(client, tokenizer_tx, events_tx, None);
+            probes::spawn_startup_probes(client, events_tx, None);
         });
         cx.spawn(async move |this, cx| {
             if let Err(error) = launched.await {
                 tracing::error!(error = %error_chain(&error), "app_view.probe_launch");
                 let reason = error_chain(&error);
                 this.update(cx, |view, cx| {
-                    view.backend.model = ModelStatus::Failed(reason);
+                    view.fail_model_probe(reason, cx);
                     cx.notify();
                 })
                 .ok();
                 return;
             }
-            loop {
-                let applied = tokio::select! {
-                    Some(event) = events_rx.recv() => {
-                        this.update(cx, |view, cx| view.apply_startup_event(event, cx))
-                    }
-                    Some(update) = tokenizer_rx.recv() => this.update(cx, |view, _| {
-                        if let Some(counter) = &view.token_counter {
-                            counter.apply_update(update);
-                        }
-                    }),
-                    else => return,
-                };
-                if applied.is_err() {
+            while let Some(event) = events_rx.recv().await {
+                if this
+                    .update(cx, |view, cx| view.apply_startup_event(event, cx))
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -141,7 +152,7 @@ impl AppView {
         match event {
             StartupEvent::ModelFetched(Ok(name)) => self.backend.model = ModelStatus::Ready(name),
             StartupEvent::ModelFetched(Err(error)) => {
-                self.backend.model = ModelStatus::Failed(error_chain(&error));
+                self.fail_model_probe(error_chain(&error), cx);
             }
             StartupEvent::ServerContextSize(size) => {
                 self.backend.context_size = Some(size);

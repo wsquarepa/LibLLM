@@ -261,6 +261,38 @@ struct ShownPasskeyForm {
     _redraw: Subscription,
 }
 
+/// The input of each retention number.
+struct RetentionInputs {
+    keep_all_days: CommitInput,
+    keep_daily_days: CommitInput,
+    keep_weekly_days: CommitInput,
+    rebase_threshold_percent: CommitInput,
+    rebase_hard_ceiling: CommitInput,
+}
+
+impl RetentionInputs {
+    /// The input `input` makes for each number.
+    fn new(mut input: impl FnMut(RetentionNumber) -> CommitInput) -> Self {
+        Self {
+            keep_all_days: input(RetentionNumber::KeepAllDays),
+            keep_daily_days: input(RetentionNumber::KeepDailyDays),
+            keep_weekly_days: input(RetentionNumber::KeepWeeklyDays),
+            rebase_threshold_percent: input(RetentionNumber::RebaseThresholdPercent),
+            rebase_hard_ceiling: input(RetentionNumber::RebaseHardCeiling),
+        }
+    }
+
+    fn get(&self, number: RetentionNumber) -> &CommitInput {
+        match number {
+            RetentionNumber::KeepAllDays => &self.keep_all_days,
+            RetentionNumber::KeepDailyDays => &self.keep_daily_days,
+            RetentionNumber::KeepWeeklyDays => &self.keep_weekly_days,
+            RetentionNumber::RebaseThresholdPercent => &self.rebase_threshold_percent,
+            RetentionNumber::RebaseHardCeiling => &self.rebase_hard_ceiling,
+        }
+    }
+}
+
 pub struct SettingsModal {
     section: Section,
     search: Entity<InputState>,
@@ -288,8 +320,7 @@ pub struct SettingsModal {
     operation: Option<RowOperation>,
     /// The `[backup]` settings as saved.
     backup: BackupConfig,
-    /// An input per retention number, in the order of [`RetentionNumber::ALL`].
-    retention: [CommitInput; RetentionNumber::ALL.len()],
+    retention: RetentionInputs,
     focus: FocusHandle,
     rail_focus: FocusHandle,
     scroll: ScrollHandle,
@@ -320,7 +351,7 @@ impl SettingsModal {
             }
         });
         let inputs = Inputs::new(window, cx, Self::commit);
-        let retention = RetentionNumber::ALL.map(|number| {
+        let retention = RetentionInputs::new(|number| {
             CommitInput::new(false, window, cx, move |view: &mut Self, text, _, cx| {
                 view.commit_retention(number, text, cx);
             })
@@ -528,8 +559,7 @@ impl SettingsModal {
     }
 
     fn retention_input(&self, number: RetentionNumber) -> &CommitInput {
-        // `RetentionNumber::ALL` lists the variants in declaration order.
-        &self.retention[number as usize]
+        self.retention.get(number)
     }
 
     /// Why the control of `row` cannot be used, such as "Set by ADAMANTINE_API_URL".

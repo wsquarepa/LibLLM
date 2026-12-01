@@ -120,6 +120,15 @@ fn read_sessions(
     Ok(SessionsRead { sessions, open })
 }
 
+/// What the panes show when the sessions cannot be read again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FailedListing {
+    /// What they showed, which is still the open database's.
+    KeepsShown,
+    /// No session, because what they showed came from a database that was replaced.
+    ShowsNone,
+}
+
 /// The reading of the sessions under way: what it opens, and the task that shows it. Replacing
 /// it drops what it would still have shown, so an older listing never replaces a newer one.
 pub(super) struct SessionsReading {
@@ -207,7 +216,14 @@ impl AppView {
 
     /// Lists the sessions again, keeping the open one if it is still there.
     pub(super) fn relist_sessions(&mut self, cx: &mut Context<Self>) {
-        self.show_sessions(self.current_opening(), cx);
+        self.read_and_show_sessions(self.current_opening(), FailedListing::KeepsShown, cx);
+    }
+
+    /// Lists the sessions of a database reopened after a loan and reopens the session that was
+    /// open if it is still listed. A listing that cannot be read shows none of the sessions the
+    /// panes held, which belonged to the database that was replaced.
+    pub(super) fn relist_sessions_after_loan(&mut self, cx: &mut Context<Self>) {
+        self.read_and_show_sessions(self.current_opening(), FailedListing::ShowsNone, cx);
     }
 
     /// Opens the session remembered in the settings if it still exists, otherwise the most
@@ -220,6 +236,15 @@ impl AppView {
     /// Reads the sessions off the foreground, then lists them and opens what `opening` asks
     /// for. A reading that a later one overtakes is dropped.
     pub(super) fn show_sessions(&mut self, opening: Opening, cx: &mut Context<Self>) {
+        self.read_and_show_sessions(opening, FailedListing::KeepsShown, cx);
+    }
+
+    fn read_and_show_sessions(
+        &mut self,
+        opening: Opening,
+        on_failure: FailedListing,
+        cx: &mut Context<Self>,
+    ) {
         let Some(location) = self.database_location() else {
             return;
         };
@@ -234,7 +259,7 @@ impl AppView {
             cx.update_window(window, |_, window, cx| {
                 this.update(cx, |view, cx| {
                     view.sessions_reading = None;
-                    view.sessions_read(read, window, cx);
+                    view.sessions_read(read, on_failure, window, cx);
                 })
                 .ok();
             })
@@ -247,21 +272,31 @@ impl AppView {
     }
 
     /// Makes the session the reading loaded the open one (or none), remembers it, and refreshes
-    /// both panes. A listing that could not be read leaves the panes as they are and says why.
+    /// both panes. A listing that could not be read leaves the panes as `on_failure` says and
+    /// says why.
     /// The focus a deleted row had, which the delete dialog gave back to it, moves to the
     /// sidebar once the row is gone.
     fn sessions_read(
         &mut self,
         read: anyhow::Result<SessionsRead>,
+        on_failure: FailedListing,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let SessionsRead { sessions, open } = match read {
             Ok(read) => read,
             Err(error) => {
+                match on_failure {
+                    FailedListing::KeepsShown => self
+                        .chat
+                        .update(cx, |chat, cx| chat.reload_failed(window, cx)),
+                    FailedListing::ShowsNone => {
+                        self.open = None;
+                        self.show_in_sidebar(Vec::new(), cx);
+                        self.chat.update(cx, |chat, cx| chat.show(None, window, cx));
+                    }
+                }
                 self.report_read_failure("list", &error, cx);
-                self.chat
-                    .update(cx, |chat, cx| chat.reload_failed(window, cx));
                 return;
             }
         };

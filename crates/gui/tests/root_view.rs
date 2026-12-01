@@ -57,10 +57,10 @@ use adamantine_gui::chat_view::{
     CONTEXT_STRIP_SELECTOR, ChatView, DOCKED_BANNER_SELECTOR, DRAFT_BODY_SELECTOR,
     DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR,
     EDIT_SAVE_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR, MessageHeader, RETRY_SELECTOR,
-    REVIEW_SESSION_ROLES_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR,
-    STOP_SELECTOR, UNAVAILABLE_SELECTOR, UNSAVED_DRAFT_SELECTOR, WRITING_STATUS_SELECTOR,
-    author_selector, body_selector, branch_indicator_selector, copy_selector,
-    drawer_category_selector, drawer_row_selector, edit_selector, fork_selector,
+    REVIEW_SESSION_ROLES_SELECTOR, SAVE_UNSAVED_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR,
+    STATUS_STOP_SELECTOR, STOP_SELECTOR, UNAVAILABLE_SELECTOR, UNSAVED_DRAFT_SELECTOR,
+    WRITING_STATUS_SELECTOR, author_selector, body_selector, branch_indicator_selector,
+    copy_selector, drawer_category_selector, drawer_row_selector, edit_selector, fork_selector,
     header_portrait_selector, message_selector, next_selector, previous_selector, raw_selector,
     raw_toggle_selector, reasoning_body_selector, reasoning_toggle_selector, retry_row_selector,
     shown_actions_selector, thought_brain_selector, thought_chevron_selector, timestamp_selector,
@@ -5294,6 +5294,147 @@ async fn while_the_backup_index_cannot_open_the_hourly_and_closing_backups_are_s
     assert!(rekey_journal_path().exists());
 }
 
+/// Interrupts a passkey change from [`PASSKEY`] in the open directory with a journal that matches
+/// neither passkey, as [`unresolvable_passkey_change_startup`] leaves one before launch.
+fn strand_a_passkey_change() {
+    let dir = adamantine_config::data_dir();
+    adamantine_backup::rekey::prepare_rekey(
+        &dir,
+        &derived_keys(PASSKEY),
+        &derived_keys(NEW_PASSKEY),
+    )
+    .expect("the change begins");
+    let fingerprint = |text: &str| {
+        adamantine_backup::crypto::compute_kek_fingerprint(derived_keys(text).backup_key())
+    };
+    adamantine_backup::rekey::write_journal(
+        &dir.join("backups"),
+        &adamantine_backup::rekey::RekeyJournal {
+            old_fp: fingerprint(ARCHIVED_PASSKEY),
+            new_fp: fingerprint(NEW_PASSKEY),
+        },
+    )
+    .expect("the journal is rewritten");
+}
+
+/// Unlocks a directory whose interrupted passkey change the unlock resolves, so the backup
+/// index opens.
+fn unlock_with_a_backup_index_that_opens(
+    cx: &mut TestAppContext,
+) -> (Entity<AppView>, VisualTestContext) {
+    let (view, mut visual) = open_visual_app_with(cx, interrupted_passkey_change_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    wait_until(&mut visual, |_| !rekey_journal_path().exists());
+    (view, visual)
+}
+
+fn backup_points_status(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    settings_modal(view, visual)
+        .read_with(visual, |settings, _| settings.backup_points_status())
+        .map(|status| status.to_string())
+}
+
+#[gpui::test]
+async fn a_settings_read_that_newly_finds_the_backup_index_unable_to_open_raises_the_toast(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_a_backup_index_that_opens(cx);
+    strand_a_passkey_change();
+
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    wait_until(&mut visual, |visual| toast_count(visual) == 1);
+    assert_toast_text(&feedback, BACKUP_INDEX_UNAVAILABLE_TOAST);
+    let steps = backup_points_status(&view, &visual).expect("the steps are shown");
+    assert!(
+        steps.ends_with("Then close and reopen Settings."),
+        "{steps}"
+    );
+}
+
+#[gpui::test]
+async fn a_backup_index_that_then_fails_for_another_reason_shows_that_failure_and_drops_the_toast(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_an_unresolvable_passkey_change(cx);
+    std::fs::remove_file(rekey_journal_path()).expect("the journal is removed");
+    std::fs::write(backup_index_path(), "not an index").expect("the index is damaged");
+
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        backup_points_status(&view, visual)
+            .is_some_and(|status| status.starts_with("The backup points could not be read: "))
+    });
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+
+    assert_eq!(toast_count(&mut visual), 0, "the toast is withdrawn");
+}
+
+#[gpui::test]
+async fn replacing_the_database_while_the_backup_index_cannot_open_says_so_and_raises_the_toast(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_a_backup_index_that_opens(cx);
+    let id = adamantine_core::session::generate_session_id();
+    let (_copy_dir, copy) = plaintext_copy_with_session(&id, "From the file");
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        listed_points(&view, visual).len() == 1
+    });
+    strand_a_passkey_change();
+
+    ask_to_replace_with(&mut visual, &copy);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    let error = settings_error(&view, &visual).expect("the failure is shown");
+    assert_eq!(
+        error,
+        "The database was not replaced: the mandatory backup could not run: An interrupted \
+         passkey change left a journal that matches neither the current passkey nor the one \
+         before it, so the backup index cannot open."
+    );
+    wait_until(&mut visual, |visual| toast_count(visual) == 1);
+    assert_eq!(
+        backup_actions_locked(&view, &visual),
+        vec![Some(INDEX_UNAVAILABLE_NOTE.to_owned()); BACKUP_ACTION_ROWS.len()]
+    );
+}
+
+#[gpui::test]
+async fn an_import_replace_while_the_backup_index_cannot_open_says_so_in_its_status(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_an_unresolvable_passkey_change(cx);
+    visual.update(|window, cx| window.clear_notifications(cx));
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    commit_import(&view, &mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    choose_replace(&mut visual, 0, 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    commit_import(&view, &mut visual);
+
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some(
+            "The backup taken before replacing could not run, so nothing was imported: An \
+             interrupted passkey change left a journal that matches neither the current \
+             passkey nor the one before it, so the backup index cannot open."
+        )
+    );
+}
+
 /// What the Verify row shows of its last result, once there is one.
 fn verify_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     settings_modal(view, visual).read_with(visual, |settings, _| settings.verify_result())
@@ -5885,12 +6026,13 @@ async fn a_smaller_rebuild_asks_first_and_cancel_keeps_the_old_index(cx: &mut Te
     );
     assert_eq!(
         wait_for_rebuild_result(&view, &mut visual),
-        format!(
-            "Kept the old index of 3 backup points; the rebuild found 2.\n{}",
-            copied_aside_line()
-        )
+        "Kept the old index of 3 backup points; the rebuild found 2."
     );
     assert_eq!(backup_index_bytes(), old);
+    assert!(
+        !pre_rebuild_copy().exists(),
+        "only a save copies the index aside"
+    );
     assert_eq!(
         view.read_with(&visual, |view, _| view.data_operations().running()),
         None
@@ -5965,12 +6107,13 @@ async fn cancelling_a_rebuild_saves_nothing(cx: &mut TestAppContext) {
 
     assert_eq!(
         wait_for_rebuild_result(&view, &mut visual),
-        format!(
-            "Rebuild index was cancelled. The index was not changed.\n{}",
-            copied_aside_line()
-        )
+        "Rebuild index was cancelled. The index was not changed."
     );
     assert_eq!(backup_index_bytes(), old);
+    assert!(
+        !pre_rebuild_copy().exists(),
+        "only a save copies the index aside"
+    );
     assert_eq!(operation_progress(&view, &visual), None);
     assert_eq!(
         view.read_with(&visual, |view, _| view.data_operations().running()),
@@ -6046,12 +6189,49 @@ async fn closing_the_window_cancels_a_running_rebuild_and_takes_the_closing_back
         "the old index is kept and the closing backup is taken"
     );
     assert!(
-        shown
-            .borrow()
-            .contains(&FeedbackText::Toast("Rebuild index was cancelled".into())),
+        shown.borrow().contains(&FeedbackText::Toast(
+            "Rebuild index was cancelled. The index was not changed.".into()
+        )),
         "{:?}",
         shown.borrow()
     );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_closing_backup_that_fails_with_settings_open_settles_its_point_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(2);
+    let mut held = HeldFile::new(point_file(1));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click(&mut visual, REBUILD_INDEX_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        operation_progress(&view, visual).as_deref() == Some("Rebuilding the index… 1 of 2")
+    });
+    keys(&mut visual, "escape");
+    open_settings_at(&mut visual, Section::DataSecurity);
+    assert_eq!(
+        backup_points_status(&view, &visual).as_deref(),
+        Some("Reading the backup points…"),
+        "the read waits for the rebuild"
+    );
+    // A damaged index makes the closing backup fail.
+    std::fs::write(backup_index_path(), "not an index").expect("the index is damaged");
+
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    held.release();
+
+    wait_until(&mut visual, |visual| {
+        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
+    });
+    wait_until(&mut visual, |visual| {
+        backup_points_status(&view, visual)
+            .is_some_and(|status| status.starts_with("The backup points could not be read: "))
+    });
 }
 
 #[gpui::test]
@@ -7651,7 +7831,7 @@ async fn a_setting_that_leaves_the_connection_alone_does_not_probe_again(cx: &mu
 }
 
 #[gpui::test]
-async fn a_tokenizer_that_stops_answering_leaves_an_estimate_and_is_not_asked_again(
+async fn a_tokenizer_that_stops_answering_leaves_an_estimate_until_a_probe_finds_it_again(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -7681,15 +7861,49 @@ async fn a_tokenizer_that_stops_answering_leaves_an_estimate_and_is_not_asked_ag
     wait_for_strip(&view, &mut visual, |strip| {
         strip_count(strip).is_some_and(|count| count < 5000)
     });
-    let asked = requests_to(&runtime, &server, "/tokenize");
-    let estimated = strip_count(&context_strip(&view, &visual)).expect("the prompt is counted");
+    let probes = requests_to(&runtime, &server, "/v1/models");
 
-    visual.simulate_input(&" and more".repeat(40));
-    wait_for_strip(&view, &mut visual, |strip| {
-        strip_count(strip).is_some_and(|count| count > estimated)
+    answering.store(true, Ordering::SeqCst);
+    visual.simulate_input(" again");
+
+    wait_for_strip_reading(&view, &mut visual, "5,000 / 131,072 tokens");
+    assert_eq!(requests_to(&runtime, &server, "/v1/models"), probes + 1);
+}
+
+#[gpui::test]
+async fn a_server_down_at_startup_is_probed_again_at_the_next_count(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    let up = Arc::new(AtomicBool::new(false));
+    let still_up = up.clone();
+    runtime.block_on(
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(move |_: &wiremock::Request| {
+                if still_up.load(Ordering::SeqCst) {
+                    models_response()
+                } else {
+                    ResponseTemplate::new(503)
+                }
+            })
+            .mount(&server),
+    );
+    mock_props_and_tokenizer(&runtime, &server, PROBED_CONTEXT_SIZE, 11);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
+    wait_until(&mut visual, |visual| {
+        matches!(backend(&view, visual).model, ModelStatus::Failed(_))
     });
 
-    assert_eq!(requests_to(&runtime, &server, "/tokenize"), asked);
+    up.store(true, Ordering::SeqCst);
+    type_message(&mut visual, "hello");
+
+    wait_for_strip_reading(&view, &mut visual, "11 / 8,192 tokens");
+    assert_eq!(
+        backend(&view, &visual).model,
+        ModelStatus::Ready(MOCK_MODEL.to_owned())
+    );
 }
 
 const ADA_CARD: &str = r#"{
@@ -9429,6 +9643,42 @@ async fn a_streaming_reply_is_shown_through_the_display_rules(cx: &mut TestAppCo
     wait_for_idle_chat(&view, &mut visual);
 }
 
+#[gpui::test]
+async fn a_display_rule_added_by_hand_shows_from_the_next_turn(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["the colour red"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        api_url: Some(stream.api_url.clone()),
+        ..Config::default()
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with_config(cx, config.clone(), startup);
+    let edited = Config {
+        regex: vec![display_rule("colour", "color", RuleTarget::Assistant)],
+        ..config
+    };
+    adamantine_config::save(&edited).expect("config is saved");
+
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "the colour red");
+    visual.run_until_parked();
+
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.rendered_draft_text(cx))
+            .as_deref()
+            .map(str::trim_end),
+        Some("the color red")
+    );
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+    let stored = rendered_text(&view, &visual, 1).expect("the reply is rendered");
+    assert_eq!(stored.trim_end(), "the color red");
+}
+
 const RAW_REPLY: &str = "# Title\n\n- first\n- second  \n\n  indented *line*  \n";
 
 fn raw_text(view: &Entity<AppView>, visual: &VisualTestContext, index: usize) -> Option<String> {
@@ -10893,7 +11143,9 @@ fn submit_passkey_dialog(view: &Entity<AppView>, visual: &mut VisualTestContext)
 
 #[cfg(unix)]
 #[gpui::test]
-async fn a_passkey_change_waits_for_a_count_that_is_still_reading(cx: &mut TestAppContext) {
+async fn a_passkey_change_waits_for_a_count_that_is_still_reading_and_the_chat_says_why(
+    cx: &mut TestAppContext,
+) {
     /// Long enough for an unheld change, which takes well under a second here, to have taken its
     /// backup point.
     const HELD_FOR: Duration = Duration::from_secs(3);
@@ -10951,6 +11203,10 @@ async fn a_passkey_change_waits_for_a_count_that_is_still_reading(cx: &mut TestA
         !data_dir.path().join("backups").exists(),
         "the change has not started"
     );
+    let changing = chat_value(&view, &visual, |chat, _| {
+        chat.unavailable().map(str::to_owned)
+    });
+    assert_eq!(changing.as_deref(), Some("The passkey is being changed."));
 
     std::io::Write::write_all(&mut held_read, &config).expect("the count gets its config");
     drop(held_read);
@@ -10958,6 +11214,12 @@ async fn a_passkey_change_waits_for_a_count_that_is_still_reading(cx: &mut TestA
         view.read_with(visual, |view, _| view.passkey_dialog().is_none())
     });
     assert!(data_dir.path().join("backups").exists());
+    assert_eq!(
+        chat_value(&view, &visual, |chat, _| chat
+            .unavailable()
+            .map(str::to_owned)),
+        None
+    );
     close_app(window, view, visual, cx);
     assert!(adamantine_app::data_dir::unlock(data_dir.path(), passkey(NEW_PASSKEY)).is_ok());
 }
@@ -12515,6 +12777,59 @@ async fn a_reply_that_cannot_be_stored_stays_on_screen_marked_unsaved_with_retry
             (Role::Assistant, "A stored answer".to_owned())
         ]
     );
+}
+
+#[gpui::test]
+async fn a_reply_that_cannot_be_stored_is_saved_as_it_was_read_with_save(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["Words already read"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    db.execute_batch(
+        "CREATE TRIGGER refuse_replies BEFORE INSERT ON messages WHEN NEW.role = 'assistant'
+         BEGIN SELECT RAISE(ABORT, 'injected reply failure'); END;",
+    )
+    .expect("the trigger is created");
+    send_message(&view, &mut visual, "Hello");
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_draft_unsaved()));
+
+    let first_error = chat_error(&view, &visual);
+    click(&mut visual, SAVE_UNSAVED_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        chat_error(&view, visual) != first_error
+    });
+    let error = chat_error(&view, &visual).expect("the failed save is shown");
+    assert!(error.starts_with("The reply could not be saved"), "{error}");
+    assert!(error.contains("injected reply failure"), "{error}");
+    assert_eq!(draft(&view, &visual).as_deref(), Some("Words already read"));
+    assert!(rendered(&mut visual, SAVE_UNSAVED_SELECTOR).is_some());
+
+    db.execute_batch("DROP TRIGGER refuse_replies;")
+        .expect("the trigger is dropped");
+    click(&mut visual, SAVE_UNSAVED_SELECTOR);
+    wait_until(&mut visual, |visual| draft(&view, visual).is_none());
+
+    let stored = [
+        (Role::User, "Hello".to_owned()),
+        (Role::Assistant, "Words already read".to_owned()),
+    ];
+    assert_eq!(stored_messages(&id), stored);
+    wait_until(&mut visual, |visual| {
+        shown_messages(&view, visual) == stored
+    });
+    assert_eq!(chat_error(&view, &visual), None);
+    assert_eq!(rendered(&mut visual, UNSAVED_DRAFT_SELECTOR), None);
+    let completions = runtime
+        .block_on(server.received_requests())
+        .expect("requests are recorded")
+        .iter()
+        .filter(|request| request.url.path() == "/v1/completions")
+        .count();
+    assert_eq!(completions, 1, "the model is not asked again");
 }
 
 #[gpui::test]
@@ -14855,6 +15170,47 @@ async fn the_sampling_chip_shows_each_sessions_own_preset(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn the_sampling_chip_never_shows_the_last_sessions_preset_for_the_next(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, first, creative) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    pick(
+        &mut visual,
+        SAMPLING_CHIP_SELECTOR,
+        sampling_option_selector(creative),
+    );
+    new_blank_chat(&mut visual);
+    let second = open_id(&view, &visual).expect("the new chat is open");
+    let labels = Rc::new(RefCell::new(Vec::new()));
+    let seen = labels.clone();
+    let chips = composer_chips(&view, &visual);
+    let opened = view.clone();
+    let _observed = visual.update(|_, cx| {
+        cx.observe(&chips, move |chips, cx| {
+            let open = opened.read(cx).open_session_id().map(str::to_owned);
+            let label = chips.read(cx).label(ChipKind::Sampling).to_string();
+            seen.borrow_mut().push((open, label));
+        })
+    });
+
+    click_row(&mut visual, &first);
+    click_row(&mut visual, &second);
+
+    let labels = labels.borrow();
+    assert!(
+        !labels.contains(&(Some(first.clone()), "Default".to_owned()))
+            && !labels.contains(&(Some(second.clone()), "Creative".to_owned())),
+        "{labels:?}"
+    );
+    assert_eq!(
+        labels.last(),
+        Some(&(Some(second.clone()), "Default".to_owned()))
+    );
+}
+
+#[gpui::test]
 async fn the_composer_controls_stay_inside_the_chat_at_the_minimum_window_width(
     cx: &mut TestAppContext,
 ) {
@@ -15615,6 +15971,61 @@ async fn a_duplicate_asked_for_again_before_it_is_stored_makes_one_copy(cx: &mut
     assert_eq!(
         preset_names(&view, &visual),
         ["Creative", "Creative copy", "Default"]
+    );
+}
+
+const PRESET_WORK_BUSY: &str =
+    "Another change to the sampling presets is under way. Try again once it ends.";
+
+/// Presses `keystrokes` without waiting for the preset work they start.
+fn press_unsettled(visual: &mut VisualTestContext, keystrokes: &str) {
+    visual.simulate_keystrokes(keystrokes);
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_rename_or_save_asked_for_while_a_duplicate_is_stored_says_it_must_wait(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    click(&mut visual, preset_row(creative));
+    let (release, holder) = hold_write_lock();
+    press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
+    assert!(view.read_with(&visual, |view, _| view.sampling_presets_busy()));
+
+    press_unsettled(&mut visual, "f2 ctrl-a");
+    type_into_focus(&mut visual, "Warm");
+    press_unsettled(&mut visual, "enter");
+    let refusal = library(&view, &visual).read_with(&visual, |library, _| {
+        library.rename_error().map(str::to_owned)
+    });
+    assert_eq!(refusal.as_deref(), Some(PRESET_WORK_BUSY));
+    press_unsettled(&mut visual, "escape enter");
+    assert_eq!(editor_name(&view, &visual), "Creative");
+    press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(
+        editor_error(&view, &visual).as_deref(),
+        Some(PRESET_WORK_BUSY)
+    );
+
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+    assert_eq!(
+        stored_preset_names(),
+        ["Creative", "Creative copy", "Default"]
+    );
+    assert_eq!(
+        editor_name(&view, &visual),
+        "Creative",
+        "the editor stays open"
+    );
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual),
+        None,
+        "a save once it ends goes through"
     );
 }
 
@@ -18245,6 +18656,61 @@ async fn a_confirmed_replace_backs_up_then_overwrites_the_stored_item_in_place(
     assert_eq!(stored_roles(&ada_session).0.as_deref(), Some(ADA_SLUG));
 }
 
+/// A plaintext start-up whose one session is Ada's with the persona Charles.
+fn startup_with_ada_and_charles() -> Startup {
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
+    import_card(&db, ANNOTATED_ADA_CARD);
+    import_persona(&db, "Charles", "An inventor of engines.");
+    sessions_store::create_chat(
+        &mut db,
+        &NewChat {
+            character: ADA_SLUG,
+            persona: Some(CHARLES_SLUG),
+            sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+        },
+        &adamantine_core::preset::ContextPreset::default(),
+    )
+    .expect("a session is created");
+    drop(db);
+    launch::acquire(&Target::explicit(&dir))
+}
+
+#[gpui::test]
+async fn replacing_the_open_chats_persona_recounts_its_prompt(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, 10);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_chatting_configured(
+        cx,
+        Config::default(),
+        &mock_backend_url(&server),
+        startup_with_ada_and_charles(),
+    );
+    allow_library_reads(&visual);
+    wait_for_strip_reading(&view, &mut visual, "10 / 8,192 tokens");
+    type_message(&mut visual, "Hello.");
+    wait_for_strip_reading(&view, &mut visual, "10 / 8,192 tokens");
+    let (_files, paths) = files_to_import(&[("Charles.txt", "A zebra and a zebra.")]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    pick(
+        &mut visual,
+        leak(kind_select_selector(0)),
+        kind_option_selector(0, ImportKind::Persona),
+    );
+    import_rows(&view, &mut visual);
+    choose_replace(&mut visual, 0, 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    commit_import(&view, &mut visual);
+
+    wait_for_strip_reading(&view, &mut visual, "12 / 8,192 tokens");
+}
+
 #[gpui::test]
 async fn a_failed_backup_before_a_replace_stores_nothing_says_why_and_can_be_retried(
     cx: &mut TestAppContext,
@@ -19116,6 +19582,30 @@ async fn replacing_a_plaintext_directory_keeps_it_plaintext(cx: &mut TestAppCont
     assert_eq!(names, ["From the file"], "it opens without a key");
     assert_eq!(open_session_names(&view, &visual), ["From the file"]);
     assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+#[gpui::test]
+async fn a_replace_whose_sessions_cannot_be_listed_says_so_and_lists_none_of_the_old_ones(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("kept", 1)]);
+    let (_copy_dir, copy) = plaintext_copy_with_session(&ids[0], "From the file");
+    Database::open(&copy, None)
+        .expect("the copy opens")
+        .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE sessions;")
+        .expect("the copy loses its sessions table");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    ask_to_replace_with(&mut visual, &copy);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    let error = sidebar_error(&view, &visual).expect("the sidebar says why");
+    assert!(error.contains("sessions"), "{error}");
+    assert_eq!(sidebar_session_ids(&view, &visual), Vec::<String>::new());
+    assert_eq!(open_id(&view, &visual), None);
 }
 
 #[gpui::test]

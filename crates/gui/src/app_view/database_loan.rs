@@ -213,7 +213,7 @@ impl AppView {
     fn reload_after_loan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_display(cx);
         self.connect_chat(cx);
-        self.relist_sessions(cx);
+        self.relist_sessions_after_loan(cx);
         if let Some(modal) = self.settings_modal.clone() {
             self.publish_presets(&modal, window, cx);
         }

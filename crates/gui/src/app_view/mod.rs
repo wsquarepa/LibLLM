@@ -67,6 +67,7 @@ use self::presets::StoredLibrary;
 use self::rebuild_index::PendingRebuild;
 use self::restore::PendingDiscard;
 use self::row_operation::RunningRowOperation;
+use self::sampling_presets::PresetWork;
 use self::sessions::{OpenSession, Opening, SessionsReading};
 pub(crate) use self::settings::ReturnFocus;
 use crate::chain_passkey_dialog::ChainPasskeyDialog;
@@ -74,7 +75,7 @@ use crate::chat_view::{ChatView, ChatViewEvent, PendingWrite};
 use crate::composer_chips::{ChipEvent, ChipKind};
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
-use crate::library::Library;
+use crate::library::{EditorStart, Library};
 use crate::new_chat::NewChatWizard;
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
@@ -213,12 +214,16 @@ pub struct AppView {
     forking: bool,
     /// Whether the new-chat wizard's chat is being stored.
     creating_chat: bool,
-    /// Whether a change to the sampling presets, or a question about one, is under way.
-    preset_work_running: bool,
+    /// The change to the sampling presets, or the question about one, that is under way.
+    preset_work: Option<PresetWork>,
     /// The latest readings for the Sampling preset chip and the Library's presets. Replacing one
     /// drops what it would still have shown.
     sampling_chip_reading: Option<Task<()>>,
     library_presets_reading: Option<Task<()>>,
+    /// The session whose preset the Sampling preset chip was last asked to show.
+    sampling_chip_session: Option<String>,
+    /// The editor the Library opens once its presets are listed, by whichever listing lands.
+    pending_preset_editor: Option<EditorStart>,
     /// `config.toml` as Settings last read it: what Settings shows, how messages are shown and
     /// whether hourly backups run. A turn reads the file itself, through its `ChatConnection`.
     saved_config: Config,
@@ -235,9 +240,11 @@ pub struct AppView {
     /// Shows the latest read of the backup points in Settings. Replacing it drops what the
     /// read before would still have shown.
     backup_points_reading: Option<Task<()>>,
-    /// Why the backup index cannot open, from the last open that failed so, until one succeeds.
+    /// Why the backup index cannot open, from the last open that failed so, until an open
+    /// succeeds or fails for another reason.
     backup_index_unavailable: Option<IndexUnavailable>,
-    /// The window this view fills, for feedback withdrawn from where no `Window` is at hand.
+    /// The window this view fills, for feedback raised or withdrawn from where no `Window` is at
+    /// hand.
     window: AnyWindowHandle,
     /// Runs the hourly backup while the directory is unlocked.
     hourly_backup: Option<HourlyBackupTimer>,
@@ -330,6 +337,8 @@ impl AppView {
                 }
                 ChatViewEvent::Fork { node_id } => view.fork_session(node_id, window, cx),
                 ChatViewEvent::Command(command) => view.run_command(command, window, cx),
+                ChatViewEvent::TokenizerFailed => view.reprobe_backend(cx),
+                ChatViewEvent::DisplayRead => view.display = view.chat.read(cx).display(),
             },
         ));
         let focus_handle = cx.focus_handle();
@@ -371,9 +380,11 @@ impl AppView {
             last_session_write: None,
             forking: false,
             creating_chat: false,
-            preset_work_running: false,
+            preset_work: None,
             sampling_chip_reading: None,
             library_presets_reading: None,
+            sampling_chip_session: None,
+            pending_preset_editor: None,
             sidebar,
             portraits: PortraitCache::default(),
             chat,

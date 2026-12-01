@@ -54,6 +54,12 @@ pub struct ContentTable {
 
 /// Every content table a backup can predate. Restoring such a backup discards the table's rows,
 /// so the migration that creates a content table adds its row here.
+///
+/// The restore guard counts a live row as the user's when no row of a freshly created database
+/// equals it, column for column. A migration that seeds rows into a content table must therefore
+/// seed them identically every time, with fixed ids and timestamps and no random or clock-derived
+/// values: a seeded row that differs between two databases is counted as the user's, and the
+/// guard refuses a restore that would discard nothing.
 pub const CONTENT_TABLES: &[ContentTable] = &[
     ContentTable {
         added_in: SAMPLING_PRESET_VERSION,

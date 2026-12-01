@@ -12,8 +12,8 @@ use zeroize::Zeroizing;
 use adamantine_app::backup_points::format_size;
 use adamantine_backup::error::BackupError;
 use adamantine_backup::index::{
-    BackupIndex, BackupType, KeyStatus, chain_root, key_status, load_index, open_index,
-    open_index_read_only,
+    BackupEntry, BackupIndex, BackupType, KeyStatus, chain_root, key_status, known_plaintext_size,
+    load_index, open_index, open_index_read_only,
 };
 use adamantine_backup::snapshot::rebuild_index;
 use adamantine_backup::verify::verify_chain_with_index;
@@ -172,11 +172,11 @@ fn interactive_restore(
                 adamantine_backup::index::BackupType::Base => "Base",
                 adamantine_backup::index::BackupType::Diff => "Diff",
             };
-            let size_col = format!("{:>8}", format_size(entry.plaintext_size));
+            let root = chain_root(&index, entry);
+            let size_col = format!("{:>8}", plain_size(root, entry));
             let status_col = if backup_key.is_none() {
                 String::new()
             } else {
-                let root = chain_root(&index, entry);
                 match key_status(root, current_fp.as_deref()) {
                     KeyStatus::Current => "current".to_string(),
                     KeyStatus::Archived(fp) => {
@@ -216,7 +216,7 @@ fn interactive_restore(
     println!("Backup ID:        {}", entry.id);
     println!("Chain root:       {}", root.id);
     println!("Type:             {:?}", entry.entry_type);
-    println!("Plaintext size:   {}", format_size(entry.plaintext_size));
+    println!("Plaintext size:   {}", plain_size(root, entry));
     println!("Stored size:      {}", format_size(entry.stored_size));
     println!(
         "Created at (UTC): {}",
@@ -304,6 +304,12 @@ fn open_read_only_recover_index(data_dir: &Path) -> Result<BackupIndex> {
     }
 }
 
+/// The size of the database `entry` restores to, or "unknown" for a point Rebuild index could
+/// not read.
+fn plain_size(root: &BackupEntry, entry: &BackupEntry) -> String {
+    known_plaintext_size(root, entry).map_or_else(|| "unknown".to_owned(), format_size)
+}
+
 fn cmd_list(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     let index = open_read_only_recover_index(data_dir)?;
     let kek = adamantine_backup::crypto::resolve_backup_key(keys);
@@ -339,7 +345,7 @@ fn cmd_list(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
             "{:<20} {:<6} {:<12} {:<12} {:<10} {:<26} {}",
             entry.id,
             entry.entry_type,
-            format_size(entry.plaintext_size),
+            plain_size(root, entry),
             format_size(entry.stored_size),
             if entry.encrypted { "yes" } else { "no" },
             entry.created_at.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
@@ -436,7 +442,7 @@ fn cmd_restore(
     println!("Restore target:");
     println!("  ID:          {}", entry.id);
     println!("  Type:        {}", entry.entry_type);
-    println!("  Plain size:  {}", format_size(entry.plaintext_size));
+    println!("  Plain size:  {}", plain_size(root, entry));
     println!(
         "  Created:     {}",
         entry.created_at.format("%Y-%m-%d %H:%M:%S UTC")

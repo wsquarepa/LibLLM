@@ -15,6 +15,19 @@ use crate::confirm;
 use crate::library::{EditorStart, Library, PresetDraft, PresetRequest};
 
 const DATABASE_CLOSED: &str = "The data directory is not open.";
+const PRESET_WORK_BUSY: &str =
+    "Another change to the sampling presets is under way. Try again once it ends.";
+
+/// A change to the sampling presets, or a question about one, with what it was asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum PresetWork {
+    Save(PresetDraft),
+    Rename { id: Uuid, name: String },
+    Duplicate(Uuid),
+    EditCopy(Uuid),
+    AskDelete(Uuid),
+    Delete(Uuid),
+}
 
 /// What a delete confirmation says: the preset, and what happens to the sessions that use it.
 fn deletion_consequence(name: &str, sessions: usize) -> String {
@@ -47,12 +60,18 @@ fn read_choices(db: &Database, session_id: Option<&str>) -> Result<SamplingChoic
 
 impl AppView {
     /// Gives the Sampling preset chip the stored presets and the open session's link, read off
-    /// the foreground. A reading that a later one overtakes is dropped.
+    /// the foreground. A reading that a later one overtakes is dropped. Until the reading for
+    /// another session lands, the chip shows no preset as that session's.
     pub(super) fn publish_sampling_chip(&mut self, cx: &mut Context<Self>) {
         let Some(location) = self.database_location() else {
             return;
         };
         let session = self.open_session_id().map(str::to_owned);
+        if self.sampling_chip_session != session {
+            self.sampling_chip_session = session.clone();
+            self.composer_chips(cx)
+                .update(cx, |chips, cx| chips.forget_active_sampling(cx));
+        }
         let reading = read_database(cx, location, move |db| read_choices(db, session.as_deref()));
         self.sampling_chip_reading = Some(cx.spawn(async move |this, cx| {
             let listed = reading.await.map_err(|error| {
@@ -85,24 +104,29 @@ impl AppView {
         );
     }
 
-    /// Runs `work` off the foreground on a connection of its own, then gives `done` what came of
-    /// it. A request made while another is running is dropped, so a repeated key stores one
-    /// change and asks one question.
+    /// Runs `work`, which `asked` names, off the foreground on a connection of its own, then
+    /// gives `done` what came of it. A request equal to the one running is dropped, since the
+    /// running one answers it, so a repeated key stores one change and asks one question. Any
+    /// other request made meanwhile gets [`PRESET_WORK_BUSY`] at once.
     fn request_preset_work<T: Send + 'static, E: Into<anyhow::Error>>(
         &mut self,
+        asked: PresetWork,
         work: impl FnOnce(&mut Database) -> Result<T, E> + Send + 'static,
         done: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.preset_work_running {
+        if let Some(running) = &self.preset_work {
+            if *running != asked {
+                done(self, Err(anyhow::Error::msg(PRESET_WORK_BUSY)), window, cx);
+            }
             return;
         }
         let Some((path, key)) = self.database_location() else {
             done(self, Err(anyhow::Error::msg(DATABASE_CLOSED)), window, cx);
             return;
         };
-        self.preset_work_running = true;
+        self.preset_work = Some(asked);
         let working = run_blocking(cx, move || -> anyhow::Result<T> {
             let mut db = Database::open_current(&path, key.as_ref())?;
             work(&mut db).map_err(Into::into)
@@ -110,7 +134,7 @@ impl AppView {
         cx.spawn_in(window, async move |this, cx| {
             let outcome = working.await;
             this.update_in(cx, |view, window, cx| {
-                view.preset_work_running = false;
+                view.preset_work = None;
                 done(view, outcome, window, cx);
             })
             .ok();
@@ -119,7 +143,8 @@ impl AppView {
     }
 
     /// Lists the stored presets in the Library, read off the foreground, then opens the editor
-    /// on `edit`, which may name one of them.
+    /// on `edit`, which may name one of them. A change that lands first lists the presets and
+    /// opens the editor in its place.
     pub(super) fn show_library_presets(
         &mut self,
         library: &Entity<Library>,
@@ -133,41 +158,57 @@ impl AppView {
             });
             return;
         };
+        self.pending_preset_editor = edit;
         let reading = read_database(cx, location, list_presets);
         let library = library.downgrade();
         self.library_presets_reading = Some(cx.spawn_in(window, async move |this, cx| {
             let listed = reading.await;
             this.update_in(cx, |view, window, cx| {
-                library
-                    .update(cx, |library, cx| {
-                        library.show_presets(listed, cx);
-                        if let Some(start) = edit {
-                            library.edit_preset_from_outside(start, window, cx);
-                        }
-                    })
-                    .ok();
+                if let Some(library) = library.upgrade() {
+                    view.show_listed_presets(&library, listed, window, cx);
+                }
                 view.library_presets_reading = None;
             })
             .ok();
         }));
     }
 
+    /// Shows `listed` in the Library, then opens the editor the listing was waited for.
+    fn show_listed_presets(
+        &mut self,
+        library: &Entity<Library>,
+        listed: anyhow::Result<Vec<SamplingPreset>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let edit = self.pending_preset_editor.take();
+        library.update(cx, |library, cx| {
+            library.show_presets(listed, cx);
+            if let Some(start) = edit {
+                library.edit_preset_from_outside(start, window, cx);
+            }
+        });
+    }
+
     /// Whether the sampling presets are still being read or changed.
     #[doc(hidden)]
     pub fn sampling_presets_busy(&self) -> bool {
-        self.preset_work_running
+        self.preset_work.is_some()
             || self.sampling_chip_reading.is_some()
             || self.library_presets_reading.is_some()
     }
 
     /// Shows the presets as a change left them wherever they are listed.
-    fn sampling_presets_changed(&mut self, listed: Listed, cx: &mut Context<Self>) {
+    fn sampling_presets_changed(
+        &mut self,
+        listed: Listed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A reading still under way may predate the change.
         self.library_presets_reading = None;
-        if let Some(library) = &self.library {
-            library.update(cx, |library, cx| {
-                library.show_presets(listed.map_err(Into::into), cx);
-            });
+        if let Some(library) = self.library.clone() {
+            self.show_listed_presets(&library, listed.map_err(Into::into), window, cx);
         }
         self.publish_sampling_chip(cx);
     }
@@ -199,6 +240,7 @@ impl AppView {
         let PresetDraft { id, name, params } = draft.clone();
         let library = library.clone();
         self.request_preset_work(
+            PresetWork::Save(draft.clone()),
             move |db| {
                 let saved = match id {
                     Some(id) => sampling_presets::save(db, id, &name, &params).map(|()| id),
@@ -208,7 +250,7 @@ impl AppView {
             },
             move |view, saved, window, cx| match saved {
                 Ok((id, listed)) => {
-                    view.sampling_presets_changed(listed, cx);
+                    view.sampling_presets_changed(listed, window, cx);
                     library.update(cx, |library, cx| library.preset_saved(id, window, cx));
                 }
                 Err(error) => {
@@ -233,10 +275,14 @@ impl AppView {
     ) {
         let library = library.clone();
         self.request_preset_work(
+            PresetWork::Rename {
+                id,
+                name: name.clone(),
+            },
             move |db| sampling_presets::rename(db, id, &name).map(|()| list_presets(db)),
             move |view, renamed, window, cx| match renamed {
                 Ok(listed) => {
-                    view.sampling_presets_changed(listed, cx);
+                    view.sampling_presets_changed(listed, window, cx);
                     library.update(cx, |library, cx| {
                         library.finish_rename(window, cx);
                         library.select_preset(id, cx);
@@ -263,12 +309,13 @@ impl AppView {
     ) {
         let library = library.clone();
         self.request_preset_work(
+            PresetWork::Duplicate(id),
             move |db| {
                 sampling_presets::duplicate_as_copy(db, id).map(|copy| (copy, list_presets(db)))
             },
             move |view, duplicated, window, cx| match duplicated {
                 Ok((copy, listed)) => {
-                    view.sampling_presets_changed(listed, cx);
+                    view.sampling_presets_changed(listed, window, cx);
                     library.update(cx, |library, cx| library.select_preset(copy, cx));
                 }
                 Err(error) => duplicate_failed(&error, window, cx),
@@ -286,6 +333,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.request_preset_work(
+            PresetWork::EditCopy(id),
             move |db| sampling_presets::copy_of(db, id),
             |view, copied, window, cx| match copied {
                 Ok((name, params)) => {
@@ -306,6 +354,7 @@ impl AppView {
     /// Asks before deleting, naming how many sessions would move to Default.
     fn confirm_preset_deletion(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         self.request_preset_work(
+            PresetWork::AskDelete(id),
             move |db| {
                 sampling_presets::get(db, id).and_then(|preset| {
                     sampling_presets::session_count(db, id)
@@ -336,11 +385,12 @@ impl AppView {
 
     fn delete_preset(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         self.request_preset_work(
+            PresetWork::Delete(id),
             move |db| sampling_presets::delete(db, id).map(|moved| (moved, list_presets(db))),
             move |view, deleted, window, cx| match deleted {
                 Ok((moved, listed)) => {
                     tracing::info!(preset = %id, moved, "app_view.sampling_preset_delete");
-                    view.sampling_presets_changed(listed, cx);
+                    view.sampling_presets_changed(listed, window, cx);
                 }
                 Err(error) => deletion_failed(&error, window, cx),
             },

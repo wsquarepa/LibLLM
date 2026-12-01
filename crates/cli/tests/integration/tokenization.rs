@@ -26,8 +26,7 @@ async fn count_authoritative_calls_server_on_miss_and_caches_on_hit() {
 
     let base = format!("{}/v1", server.uri());
     let client = ApiClient::new(&base, false, adamantine_core::config::Auth::None);
-    let (tx, _rx) = tokio::sync::mpsc::channel(8);
-    let counter = TokenCounter::new(client, tx).await;
+    let counter = TokenCounter::new(client).await;
     let hits_after_probe = hits.load(Ordering::SeqCst);
 
     let n = counter.count_authoritative("same text").await.unwrap();

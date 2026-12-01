@@ -335,11 +335,9 @@ mod tests {
     #[tokio::test]
     async fn shed_to_fit_trims_until_prompt_under_budget() {
         use crate::tokenizer::{HeuristicTokenizer, TokenCounter, TokenizerBackend};
-        let (tx, _rx) = tokio::sync::mpsc::channel(8);
-        let counter = TokenCounter::new_with_backend(
-            TokenizerBackend::Heuristic(HeuristicTokenizer::standard()),
-            tx,
-        );
+        let counter = TokenCounter::new_with_backend(TokenizerBackend::Heuristic(
+            HeuristicTokenizer::standard(),
+        ));
 
         let m1 = Message::new(Role::User, "a".repeat(400));
         let m2 = Message::new(Role::Assistant, "b".repeat(400));
@@ -480,18 +478,12 @@ mod tests {
         assert!(!prompt.contains("Scenario:"));
     }
 
-    fn heuristic_token_counter() -> (
-        crate::tokenizer::TokenCounter,
-        tokio::sync::mpsc::Receiver<crate::tokenizer::TokenCountUpdate>,
-    ) {
-        let (tx, rx) = tokio::sync::mpsc::channel(8);
-        let counter = crate::tokenizer::TokenCounter::new_with_backend(
+    fn heuristic_token_counter() -> crate::tokenizer::TokenCounter {
+        crate::tokenizer::TokenCounter::new_with_backend(
             crate::tokenizer::TokenizerBackend::Heuristic(
                 crate::tokenizer::HeuristicTokenizer::standard(),
             ),
-            tx,
-        );
-        (counter, rx)
+        )
     }
 
     fn small_file(body: &str) -> adamantine_core::files::ResolvedFile {
@@ -506,7 +498,7 @@ mod tests {
 
     #[tokio::test]
     async fn check_file_fits_accepts_small_file() {
-        let (counter, _rx) = heuristic_token_counter();
+        let counter = heuristic_token_counter();
         let file = small_file("hello world");
         let result = check_file_fits(&counter, &file, "Summarize this file.", 4096).await;
         assert!(result.is_ok(), "expected small file to fit, got {result:?}");
@@ -514,7 +506,7 @@ mod tests {
 
     #[tokio::test]
     async fn check_file_fits_rejects_when_prompt_exceeds_limit() {
-        let (counter, _rx) = heuristic_token_counter();
+        let counter = heuristic_token_counter();
         let file = small_file(&"a".repeat(100_000));
         let result = check_file_fits(&counter, &file, "Summarize this file.", 4096).await;
         let err = result.expect_err("expected TooLargeForSummary");
@@ -531,7 +523,7 @@ mod tests {
 
     #[tokio::test]
     async fn check_file_fits_uses_instruction_length_dynamically() {
-        let (counter, _rx) = heuristic_token_counter();
+        let counter = heuristic_token_counter();
         let file = small_file(&"a".repeat(12_000));
         let short = check_file_fits(&counter, &file, "Summarize.", 4096).await;
         assert!(
@@ -545,7 +537,7 @@ mod tests {
 
     #[tokio::test]
     async fn check_file_fits_rejects_when_context_size_below_response_reserve() {
-        let (counter, _rx) = heuristic_token_counter();
+        let counter = heuristic_token_counter();
         let file = small_file("tiny");
         let result = check_file_fits(&counter, &file, "Summarize.", 100).await;
         match result {

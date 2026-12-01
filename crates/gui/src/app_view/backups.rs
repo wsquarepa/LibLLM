@@ -78,7 +78,12 @@ impl AppView {
                 tracing::warn!(error = %error_chain(unavailable), "app_view.backup_points");
                 self.set_backup_index_unavailable(Some(unavailable.clone()), cx);
             }
-            Err(error) => tracing::error!(error = %error_chain(error), "app_view.backup_points"),
+            Err(error) => {
+                tracing::error!(error = %error_chain(error), "app_view.backup_points");
+                // An open that gets past the journal and fails for another reason is the newest
+                // word on the index, so Settings shows that failure in place of the steps.
+                self.set_backup_index_unavailable(None, cx);
+            }
         }
         if let Some(modal) = &self.settings_modal {
             modal.update(cx, |modal, cx| modal.show_backup_points(points, cx));

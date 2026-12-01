@@ -60,7 +60,8 @@ impl AppView {
     /// closes at once, so a slow backup never holds the app open.
     ///
     /// The close backup is a backup data operation: while another data operation runs it waits
-    /// for that one to end, with the window open, and a further request closes at once. While
+    /// for that one to end, with the window open, and a further request closes at once. No
+    /// other operation can begin while it waits, so the wait ends with the one that runs. While
     /// the database is lent to a worker that replaces it (see [`AppView::lend_database`]),
     /// every further request is held instead, signals included, because closing mid-swap could
     /// leave no database behind: it is answered once the database is back.
@@ -269,6 +270,8 @@ impl AppView {
                     if let Some(availability) = &self.focus_availability {
                         availability.resume();
                     }
+                    // A Settings opened while the close waited left the point list unread.
+                    self.load_backup_points(cx);
                     feedback::show_report(
                         "The backup taken on closing failed",
                         format!("{error:#}\n\nClose the window again to quit without a backup.")

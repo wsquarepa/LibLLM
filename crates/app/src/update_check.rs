@@ -141,13 +141,12 @@ pub async fn fetch_release(client: &reqwest::Client, url: &str) -> Result<Releas
 pub async fn fetch_releases(client: &reqwest::Client, api_base: &str) -> Result<Vec<Release>> {
     let url = format!("{api_base}/repos/{REPO}/releases?per_page={RELEASES_PER_PAGE}");
     let releases = fetch_json::<Vec<Release>>(client, &url).await;
-    match &releases {
-        Ok(releases) => tracing::info!(
+    if let Ok(releases) = &releases {
+        tracing::info!(
             release_count = releases.len(),
             result = "ok",
             "update.fetch_releases"
-        ),
-        Err(error) => tracing::warn!(result = "error", error = %error, "update.fetch_releases"),
+        );
     }
     releases
 }
@@ -286,6 +285,19 @@ pub async fn check_for_update(check: &UpdateCheck) -> Result<Option<NewerRelease
     if check.channel == DEV_CHANNEL {
         return Ok(None);
     }
+    let outcome = lookup_update(check).await;
+    if let Err(error) = &outcome {
+        tracing::warn!(
+            api_base = %check.api_base,
+            channel = %check.channel,
+            error = %error,
+            "update.check_failed"
+        );
+    }
+    outcome
+}
+
+async fn lookup_update(check: &UpdateCheck) -> Result<Option<NewerRelease>> {
     let client = build_client(check.github_token.as_deref())?;
     let releases = fetch_releases(&client, &check.api_base).await?;
     if check.channel == STABLE_CHANNEL {

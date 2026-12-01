@@ -115,6 +115,7 @@ dependencies = [
 name = "adamantine-backup"
 version = "3.1.5"
 dependencies = [
+ "adamantine-backup",
  "adamantine-core",
  "base64",
  "blake3",

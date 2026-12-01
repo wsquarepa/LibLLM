@@ -10,7 +10,7 @@ use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 
 use crate::error::{BackupError, Result};
-use crate::index::{BackupEntry, BackupIndex, FingerprintField, open_index};
+use crate::index::{BackupEntry, BackupIndex, FingerprintField};
 
 /// Summary of a backup verification run: how many entries were checked and any errors found.
 pub struct VerifyResult {
@@ -146,10 +146,13 @@ pub fn key_opens_chain(backups_dir: &Path, root: &BackupEntry, kek: &[u8; 32]) -
     }
 }
 
-/// Opens the index for writing and verifies the backup chains it lists.
+/// Opens the index for writing and verifies the backup chains it lists, so a test checks a data
+/// directory in one call. Test support only: callers outside tests open the index themselves
+/// and call [`verify_chain_with_index`].
 ///
 /// The caller must hold the writer lock for `data_dir`. Index loading and maintenance
 /// failures return an error. See [`verify_chain_with_index`] for the verification result.
+#[cfg(any(test, feature = "test-support"))]
 pub fn verify_chain(
     data_dir: &Path,
     keys: Option<&KeySet>,
@@ -158,7 +161,7 @@ pub fn verify_chain(
 ) -> Result<VerifyResult> {
     let backups_dir = data_dir.join("backups");
     let index_path = backups_dir.join("index.json");
-    let index = open_index(&index_path, crate::crypto::resolve_backup_key(keys))?;
+    let index = crate::index::open_index(&index_path, crate::crypto::resolve_backup_key(keys))?;
     verify_chain_with_index(&backups_dir, &index, keys, archived_keys, full_replay)
 }
 

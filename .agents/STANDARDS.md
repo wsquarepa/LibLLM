@@ -102,8 +102,8 @@ Member crates inherit workspace metadata and dependency versions. They declare
 only crate-specific features, targets, and dependencies.
 
 There is no `test-support` crate. Test support is a cargo *feature*
-(`test-support`) on `adamantine-core` and `adamantine-config`. There is no proc-macro
-crate.
+(`test-support`) on `adamantine-core`, `adamantine-config` and
+`adamantine-backup`. There is no proc-macro crate.
 
 ## Crate Boundaries
 

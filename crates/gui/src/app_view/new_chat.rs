@@ -9,12 +9,12 @@ use adamantine_app::sessions_store::{self, NewChat, SessionStoreError};
 use adamantine_core::config::Config;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{Context, Entity, Image, Window, prelude::*, px};
+use gpui::{Context, Entity, Image, Window, prelude::*};
 use gpui_component::WindowExt as _;
-use gpui_component::dialog::DialogEntrance;
 
 use super::AppView;
 use super::worker::{read_database, run_blocking};
+use crate::dialog_controls::modal_frame;
 use crate::new_chat::{ChosenChat, DIALOG_WIDTH, NewChatOffer, NewChatWizard, WizardEvent};
 
 fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
@@ -110,21 +110,10 @@ impl AppView {
         let content = wizard.clone();
         let this = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
-            let content = content.clone();
             let closed = this.clone();
-            dialog
-                .w(DIALOG_WIDTH)
-                .p(px(0.))
-                .centered()
-                .entrance(DialogEntrance::None)
-                .overlay_closable(false)
-                .close_button(false)
-                // Enter activates the focused control and never closes the wizard.
-                .on_ok(|_, _, _| false)
-                .content(move |body, _, _| body.child(content.clone()))
-                .on_close(move |_, _, cx| {
-                    closed.update(cx, |view, _| view.forget_new_chat()).ok();
-                })
+            modal_frame(dialog, DIALOG_WIDTH, content.clone()).on_close(move |_, _, cx| {
+                closed.update(cx, |view, _| view.forget_new_chat()).ok();
+            })
         });
         window.focus(&wizard.read(cx).step_focus(cx), cx);
         let loading = wizard.downgrade();

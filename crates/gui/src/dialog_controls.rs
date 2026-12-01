@@ -1,7 +1,9 @@
-//! The 32 px controls in the bars and panels of the Library, Settings and the new-chat wizard.
+//! The modal frame of the Library, Settings and the new-chat wizard, and the 32 px controls in
+//! their bars and panels.
 
 use gpui::{App, ElementId, Entity, Hsla, Pixels, Styled, div, prelude::*, px};
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::dialog::{Dialog, DialogEntrance};
 use gpui_component::input::{Input, InputState};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex};
 use gpui_kit_assets::IconName;
@@ -11,6 +13,21 @@ pub(crate) const CONTROL_ICON_SIZE: Pixels = px(14.);
 const CLOSE_ICON_SIZE: Pixels = px(16.);
 const BUTTON_PADDING: Pixels = px(12.);
 const BUTTON_GAP: Pixels = px(6.);
+
+/// Makes `dialog` the frame of a modal view of its own, `content`: `width` wide, unpadded and
+/// centred, shown at once, with no close button of its own, never closed by a click outside it,
+/// and leaving Enter to the focused control instead of closing.
+pub(crate) fn modal_frame<V: Render>(dialog: Dialog, width: Pixels, content: Entity<V>) -> Dialog {
+    dialog
+        .w(width)
+        .p(px(0.))
+        .centered()
+        .entrance(DialogEntrance::None)
+        .overlay_closable(false)
+        .close_button(false)
+        .on_ok(|_, _, _| false)
+        .content(move |body, _, _| body.child(content.clone()))
+}
 
 /// A button with its label between an optional icon on either side. The icons take the label's
 /// colour.

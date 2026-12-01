@@ -3,12 +3,12 @@ use adamantine_app::settings::{self, SettingChange};
 use adamantine_core::config::{Config, ThemeMode};
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
-use gpui::{AppContext as _, Context, Entity, Window, prelude::*, px};
-use gpui_component::dialog::DialogEntrance;
+use gpui::{AppContext as _, Context, Entity, Window, prelude::*};
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::{AppView, Screen};
+use crate::dialog_controls::modal_frame;
 use crate::library::Leave;
 use crate::settings_modal::{About, DIALOG_WIDTH, Section, SettingsEvent, SettingsModal};
 use crate::{theme, tokio_bridge};
@@ -235,20 +235,10 @@ impl AppView {
         let content = modal.clone();
         let this = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, cx| {
-            let content = content.clone();
             let changing = content.clone();
             let closed = this.clone();
-            dialog
-                .w(DIALOG_WIDTH)
-                .p(px(0.))
+            modal_frame(dialog, DIALOG_WIDTH, content.clone())
                 .bg(cx.theme().popover)
-                .centered()
-                .entrance(DialogEntrance::None)
-                .overlay_closable(false)
-                .close_button(false)
-                // Enter activates the focused control and never closes Settings.
-                .on_ok(|_, _, _| false)
-                .content(move |body, _, _| body.child(content.clone()))
                 .on_cancel(move |_, _, cx| !changing.read(cx).is_changing_passkey(cx))
                 .on_close(move |_, window, cx| {
                     closed

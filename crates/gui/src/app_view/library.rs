@@ -8,13 +8,13 @@ use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use anyhow::Context as _;
-use gpui::{Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*, px};
+use gpui::{Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*};
 use gpui_component::WindowExt as _;
-use gpui_component::dialog::DialogEntrance;
 
 use super::settings::ReturnFocus;
 use super::worker::{DatabaseLocation, read_database, run_blocking};
 use super::{AppView, feedback};
+use crate::dialog_controls::modal_frame;
 use crate::library::{
     Arrival, CardGridHost, CardKind, DIALOG_WIDTH, EditorStart, Library, LibraryEvent,
     PictureRequest, PictureTarget,
@@ -183,24 +183,14 @@ impl AppView {
         let leaving = library.downgrade();
         let this = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
-            let content = content.clone();
             let closed = this.clone();
             let leaving = leaving.clone();
-            dialog
-                .w(DIALOG_WIDTH)
-                .p(px(0.))
-                .centered()
-                .entrance(DialogEntrance::None)
-                .overlay_closable(false)
-                .close_button(false)
-                // Enter activates the focused control and never closes the Library.
-                .on_ok(|_, _, _| false)
+            modal_frame(dialog, DIALOG_WIDTH, content.clone())
                 .on_cancel(move |_, window, cx| {
                     leaving
                         .update(cx, |library, cx| library.dismissed(window, cx))
                         .unwrap_or(true)
                 })
-                .content(move |body, _, _| body.child(content.clone()))
                 .on_close(move |_, _, cx| {
                     closed
                         .update(cx, |view, _| {

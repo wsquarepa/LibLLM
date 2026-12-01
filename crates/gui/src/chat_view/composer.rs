@@ -160,17 +160,28 @@ impl ChatView {
         self.action_focus.is_focused(window)
     }
 
-    /// Makes the composer's placeholder name the character of the session now shown.
-    pub(super) fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Makes the composer's placeholder name the character of the session now shown, once the
+    /// update under way has ended, because the text area takes a placeholder only with its
+    /// window.
+    pub(super) fn sync_placeholder(&self, cx: &mut Context<Self>) {
         let character = self.shown.as_ref().and_then(|shown| {
             let author = shown.authors.author(Role::Assistant, None);
             author.portrait.map(|_| author.name)
         });
         let placeholder = placeholder_for(character);
-        self.composer.update(cx, |composer, cx| {
-            if *composer.presentation().placeholder() != placeholder {
-                composer.set_placeholder(placeholder, window, cx);
-            }
+        if *self.composer.read(cx).presentation().placeholder() == placeholder {
+            return;
+        }
+        let (composer, window) = (self.composer.clone(), self.window);
+        cx.defer(move |cx| {
+            // A window that has closed has no composer left to update.
+            window
+                .update(cx, |_, window, cx| {
+                    composer.update(cx, |composer, cx| {
+                        composer.set_placeholder(placeholder, window, cx);
+                    });
+                })
+                .ok();
         });
     }
 

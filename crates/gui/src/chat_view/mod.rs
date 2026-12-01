@@ -21,10 +21,10 @@ use adamantine_core::commands::{self, CommandInfo, Input};
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
 use adamantine_core::text::error_chain;
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    Image, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, ScrollEvent,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, Image, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Enter, Escape, InputEvent, Position, TextareaState};
 use gpui_component::text::TextViewState;
@@ -523,6 +523,8 @@ impl RowBody {
 }
 
 pub struct ChatView {
+    /// The window the chat is in, through which the composer's placeholder is set.
+    window: AnyWindowHandle,
     display: Arc<DisplaySettings>,
     /// The rendered markdown of each message row, by position, kept in step with the messages as
     /// the view renders.
@@ -637,6 +639,7 @@ impl ChatView {
         );
         let draft_body = RowBody::new(cx);
         Self {
+            window: window.window_handle(),
             display,
             bodies: Vec::new(),
             draft_body,
@@ -964,6 +967,7 @@ impl ChatView {
             self.context_limit = None;
         }
         self.shown = shown;
+        self.sync_placeholder(cx);
         let editing_is_shown = self.editing.as_ref().is_none_or(|editing| {
             self.messages()
                 .iter()
@@ -1853,7 +1857,6 @@ impl Render for ChatView {
             self.scroll.scroll_to_bottom();
         }
         self.sync_markdown(cx);
-        self.sync_placeholder(window, cx);
         let row_count = self.messages().len() + usize::from(self.draft.is_some());
         self.size_message_focus(row_count, window, cx);
         let rows: Vec<_> = self

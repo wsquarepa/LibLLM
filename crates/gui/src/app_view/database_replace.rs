@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::database_replace::{self, DatabaseReplaceError};
+use adamantine_core::text::error_chain;
 use gpui::{Context, PathPromptOptions, Window};
 
 use super::closing::CloseBackup;
@@ -44,7 +45,10 @@ fn refusal(error: &DatabaseReplaceError) -> String {
             "That copy has schema version {found}, and this version of the app uses {expected}. \
              Only a copy of the same version can replace the database."
         ),
-        other => format!("That file cannot replace the database: {other}"),
+        other => format!(
+            "That file cannot replace the database: {}",
+            error_chain(other)
+        ),
     }
 }
 
@@ -69,8 +73,8 @@ impl AppView {
         cx.spawn_in(window, async move |this, cx| {
             let chosen = match chosen.await {
                 Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.into_iter().next())),
-                Ok(Err(error)) => Err(error.to_string()),
-                Err(error) => Err(error.to_string()),
+                Ok(Err(error)) => Err(format!("{error:#}")),
+                Err(error) => Err(error_chain(&error)),
             };
             this.update_in(cx, |view, window, cx| match chosen {
                 Ok(Some(copy)) => view.check_replacement(copy, window, cx),
@@ -116,7 +120,10 @@ impl AppView {
         let problem = match checked {
             Ok(Ok(())) => None,
             Ok(Err(error)) => Some(refusal(&error)),
-            Err(error) => Some(format!("The file could not be checked: {error}")),
+            Err(error) => Some(format!(
+                "The file could not be checked: {}",
+                error_chain(&error)
+            )),
         };
         if let Some(problem) = problem {
             tracing::info!(copy = %copy.display(), problem = %problem, result = "refused", "app_view.replace_database");
@@ -158,8 +165,8 @@ impl AppView {
             Err(error) => {
                 drop(operation);
                 let message = format!(
-                    "The backup settings could not be read, so the database was not replaced: \
-                     {error}"
+                    "The backup settings could not be read, so the database was not replaced: {}",
+                    error_chain(&error)
                 );
                 self.report_loan_problem(PROBLEM_TITLE, message, window, cx);
                 return;
@@ -194,7 +201,7 @@ impl AppView {
             }
             Err(error) => {
                 tracing::error!(error = %error, "app_view.replace_database");
-                let message = format!("The database was not replaced: {error}");
+                let message = format!("The database was not replaced: {}", error_chain(&error));
                 self.report_loan_problem(PROBLEM_TITLE, message, window, cx);
             }
         }

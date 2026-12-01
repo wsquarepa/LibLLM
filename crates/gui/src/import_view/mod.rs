@@ -536,7 +536,7 @@ impl ImportView {
             let read = match reading.await {
                 Ok(Ok(parsed)) => Ok(parsed),
                 Ok(Err(error)) => Err(unreadable_reason(&error)),
-                Err(error) => Err(error.to_string()),
+                Err(error) => Err(error_chain(&error)),
             };
             view.update_in(cx, |view, window, cx| {
                 view.show_read(index, read, window, cx)

@@ -13,6 +13,7 @@ use adamantine_app::backup_rebuild::{self, Rebuild, RebuildEnd, RebuildReport, R
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::operation_progress::OperationProgress;
 use adamantine_app::unlock::KeySet;
+use adamantine_core::text::error_chain;
 use gpui::{Context, Window};
 use gpui_component::WindowExt as _;
 
@@ -130,14 +131,14 @@ impl AppView {
             return;
         };
         let work = tokio_bridge::spawn_blocking(cx, move || {
-            let saved = rebuilt.save().map_err(|error| error.to_string());
+            let saved = rebuilt.save().map_err(|error| error_chain(&error));
             drop(operation);
             saved
         });
         cx.spawn_in(window, async move |this, cx| {
             let outcome = work
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| error_chain(&error))
                 .and_then(|saved| saved);
             this.update_in(cx, |view, window, cx| {
                 view.load_backup_points(cx);
@@ -225,9 +226,9 @@ fn rebuild(
         Ok(Rebuild::Ready(rebuilt)) if rebuilt.shrinks() => {
             return Rebuilt::Smaller(rebuilt, operation);
         }
-        Ok(Rebuild::Ready(rebuilt)) => rebuilt.save().map_err(|error| error.to_string()),
+        Ok(Rebuild::Ready(rebuilt)) => rebuilt.save().map_err(|error| error_chain(&error)),
         Ok(Rebuild::Cancelled(report)) => Ok(report),
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(error_chain(&error)),
     };
     drop(operation);
     Rebuilt::Ended(saved)

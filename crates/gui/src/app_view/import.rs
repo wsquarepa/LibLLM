@@ -7,6 +7,7 @@ use adamantine_app::data_dir::Database;
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::import::{self, ImportError, ImportKind, StoredNames};
 use adamantine_core::config::BackupConfig;
+use adamantine_core::text::error_chain;
 use gpui::{
     App, AppContext as _, Context, Entity, ExternalPaths, PathPromptOptions, SharedString, Window,
 };
@@ -175,14 +176,15 @@ impl AppView {
             },
         ));
         let reading = tokio_bridge::spawn_blocking(cx, move || {
-            let db = Database::open_for_reading(&path, key.as_ref()).map_err(|e| e.to_string())?;
-            StoredNames::read(&db).map_err(|error| error.to_string())
+            let db = Database::open_for_reading(&path, key.as_ref())
+                .map_err(|error| error_chain(&error))?;
+            StoredNames::read(&db).map_err(|error| error_chain(&error))
         });
         let showing = import.downgrade();
         cx.spawn_in(window, async move |_, cx| {
             let stored = reading
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| error_chain(&error))
                 .and_then(|stored| stored);
             if let Err(error) = &stored {
                 tracing::error!(error = %error, "app_view.import_names");
@@ -215,19 +217,20 @@ impl AppView {
             return;
         };
         let reading = tokio_bridge::spawn_blocking(cx, move || {
-            let db = Database::open_for_reading(&path, key.as_ref()).map_err(|e| e.to_string())?;
+            let db = Database::open_for_reading(&path, key.as_ref())
+                .map_err(|error| error_chain(&error))?;
             let read = || -> Result<(String, usize), ImportError> {
                 let stored = import::find_by_name(&db, kind, &name)?
                     .ok_or(ImportError::ReplacedItemGone { kind, name })?;
                 let sessions = import::session_count(&db, &stored)?;
                 Ok((stored.name().to_owned(), sessions))
             };
-            read().map_err(|error| error.to_string())
+            read().map_err(|error| error_chain(&error))
         });
         cx.spawn_in(window, async move |_, cx| {
             let read = reading
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| error_chain(&error))
                 .and_then(|read| read);
             cx.update(|window, cx| match read {
                 Ok((stored, sessions)) => {
@@ -290,7 +293,8 @@ impl AppView {
                 Err(error) => {
                     drop(operation);
                     let reason = format!(
-                        "The backup settings could not be read, so nothing was imported: {error}"
+                        "The backup settings could not be read, so nothing was imported: {}",
+                        error_chain(&error)
                     );
                     self.finish_import_commit(import, CommitEnd::Aborted(reason), window, cx);
                     return;
@@ -316,12 +320,15 @@ impl AppView {
                     |position, stored| {
                         // The view may be gone; the remaining rows are stored all the same.
                         sender
-                            .send((ids[position], stored.map_err(|error| error.to_string())))
+                            .send((ids[position], stored.map_err(|error| error_chain(&error))))
                             .ok();
                     },
                 )
-                .map_err(|error| error.to_string()),
-                Err(error) => Err(format!("The database could not be opened: {error}")),
+                .map_err(|error| error_chain(&error)),
+                Err(error) => Err(format!(
+                    "The database could not be opened: {}",
+                    error_chain(&error)
+                )),
             };
             // The operation ends with the work, whether or not anything waits for its outcome.
             drop(operation);
@@ -334,7 +341,7 @@ impl AppView {
             let end = match work.await {
                 Ok(Ok(())) => CommitEnd::Finished,
                 Ok(Err(reason)) => CommitEnd::Aborted(reason),
-                Err(error) => CommitEnd::Stopped(error.to_string()),
+                Err(error) => CommitEnd::Stopped(error_chain(&error)),
             };
             this.update_in(cx, |view, window, cx| {
                 view.finish_import_commit(import, end, window, cx);

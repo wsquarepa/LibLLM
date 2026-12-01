@@ -8,6 +8,7 @@ use adamantine_app::data_dir::Database;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self, NewChat, SessionStoreError};
 use adamantine_core::config::Config;
+use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, Image, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
@@ -131,8 +132,8 @@ impl AppView {
         self.new_chat = Some(wizard);
         cx.spawn_in(window, async move |this, cx| {
             let read = match reading.await {
-                Ok(read) => read.map_err(|error| error.to_string()),
-                Err(error) => Err(error.to_string()),
+                Ok(read) => read.map_err(|error| error_chain(&error)),
+                Err(error) => Err(error_chain(&error)),
             };
             if let Err(error) = &read {
                 tracing::error!(error = %error, "app_view.new_chat_offer");
@@ -190,7 +191,7 @@ impl AppView {
         }
         let saved = match adamantine_config::load() {
             Ok(saved) => saved,
-            Err(error) => return fail_new_chat(wizard, error.to_string(), cx),
+            Err(error) => return fail_new_chat(wizard, error_chain(&error), cx),
         };
         let Some((path, key)) = self.database_location() else {
             return fail_new_chat(wizard, "The data directory is not open.".to_owned(), cx);
@@ -204,8 +205,8 @@ impl AppView {
         let wizard = wizard.clone();
         cx.spawn_in(window, async move |this, cx| {
             let stored = match storing.await {
-                Ok(stored) => stored.map_err(|error| error.to_string()),
-                Err(error) => Err(error.to_string()),
+                Ok(stored) => stored.map_err(|error| error_chain(&error)),
+                Err(error) => Err(error_chain(&error)),
             };
             this.update_in(cx, |view, window, cx| {
                 view.creating_chat = false;

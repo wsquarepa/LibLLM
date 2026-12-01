@@ -14,6 +14,7 @@ use std::path::Path;
 use adamantine_app::data_dir::{self, DataDirError};
 use adamantine_app::data_operation::{DataOperationBusy, DataOperationGuard};
 use adamantine_app::unlock::KeySet;
+use adamantine_core::text::error_chain;
 use gpui::{Context, Role, Window, div, prelude::*, px};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
@@ -182,8 +183,14 @@ impl AppView {
             Ok(Returned {
                 reopened: Err(error),
                 ..
-            }) => format!("The database could not be opened again: {error}"),
-            Err(error) => format!("The database was not handed back ({error}). Restart the app."),
+            }) => format!(
+                "The database could not be opened again: {}",
+                error_chain(&error)
+            ),
+            Err(error) => format!(
+                "The database was not handed back ({}). Restart the app.",
+                error_chain(&error)
+            ),
         };
         tracing::error!(error = %failure, "app_view.database_loan");
         self.hourly_backup = None;

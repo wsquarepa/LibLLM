@@ -3,6 +3,7 @@
 use adamantine_app::data_dir::Database;
 use adamantine_app::sessions_store::{self, SessionStoreError};
 use adamantine_core::session::NodeId;
+use adamantine_core::text::error_chain;
 use gpui::{Context, Focusable as _, Window};
 
 use super::AppView;
@@ -34,8 +35,8 @@ impl AppView {
         });
         cx.spawn_in(window, async move |this, cx| {
             let stored = match storing.await {
-                Ok(stored) => stored.map_err(|error| error.to_string()),
-                Err(error) => Err(error.to_string()),
+                Ok(stored) => stored.map_err(|error| error_chain(&error)),
+                Err(error) => Err(error_chain(&error)),
             };
             this.update_in(cx, |view, window, cx| {
                 view.forking = false;

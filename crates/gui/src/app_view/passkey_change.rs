@@ -1,6 +1,7 @@
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::passkey_change::{self, CleanupFailure, PasskeyChange, PasskeyChangeError};
 use adamantine_app::remembered_device;
+use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 
@@ -124,7 +125,7 @@ impl AppView {
         let backup = match adamantine_config::load() {
             Ok(config) => config.backup,
             Err(error) => {
-                form.update(cx, |form, cx| form.fail(error.to_string(), window, cx));
+                form.update(cx, |form, cx| form.fail(error_chain(&error), window, cx));
                 return;
             }
         };
@@ -198,7 +199,8 @@ impl AppView {
                 self.close_every_dialog(window, cx);
                 self.show_failure(
                     Failure::fatal(format!(
-                        "The passkey change worker failed ({error}). Restart the app."
+                        "The passkey change worker failed ({}). Restart the app.",
+                        error_chain(&error)
                     )),
                     window,
                     cx,
@@ -238,7 +240,7 @@ impl AppView {
                 self.session.open = Some(open);
                 self.connect_chat(cx);
                 tracing::warn!(error = %error, "app_view.passkey_change");
-                self.fail_passkey_dialog(error.to_string(), window, cx);
+                self.fail_passkey_dialog(error_chain(&error), window, cx);
             }
         }
     }
@@ -256,12 +258,16 @@ impl AppView {
 
     /// Turns the remembered device off and returns any cleanup problems.
     fn finish_passkey_cleanup(&mut self, cleanup_failures: &[CleanupFailure]) -> Vec<String> {
-        let mut problems: Vec<String> = cleanup_failures.iter().map(ToString::to_string).collect();
+        let mut problems: Vec<String> = cleanup_failures
+            .iter()
+            .map(|failure| error_chain(failure))
+            .collect();
         if self.remember_device {
             match remembered_device::set_enabled(false) {
                 Ok(()) => self.remember_device = false,
                 Err(error) => problems.push(format!(
-                    "The remembered device could not be switched off in config.toml: {error}"
+                    "The remembered device could not be switched off in config.toml: {}",
+                    error_chain(&error)
                 )),
             }
         }

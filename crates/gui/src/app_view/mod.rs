@@ -321,6 +321,7 @@ impl AppView {
                 }
                 ChatViewEvent::Fork { node_id } => view.fork_session(node_id, window, cx),
                 ChatViewEvent::Command(command) => view.run_command(command, window, cx),
+                ChatViewEvent::TokenizerFailed => view.reprobe_backend(cx),
             },
         ));
         let focus_handle = cx.focus_handle();

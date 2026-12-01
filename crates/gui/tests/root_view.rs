@@ -7591,7 +7591,7 @@ async fn a_setting_that_leaves_the_connection_alone_does_not_probe_again(cx: &mu
 }
 
 #[gpui::test]
-async fn a_tokenizer_that_stops_answering_leaves_an_estimate_and_is_not_asked_again(
+async fn a_tokenizer_that_stops_answering_leaves_an_estimate_until_a_probe_finds_it_again(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -7621,15 +7621,49 @@ async fn a_tokenizer_that_stops_answering_leaves_an_estimate_and_is_not_asked_ag
     wait_for_strip(&view, &mut visual, |strip| {
         strip_count(strip).is_some_and(|count| count < 5000)
     });
-    let asked = requests_to(&runtime, &server, "/tokenize");
-    let estimated = strip_count(&context_strip(&view, &visual)).expect("the prompt is counted");
+    let probes = requests_to(&runtime, &server, "/v1/models");
 
-    visual.simulate_input(&" and more".repeat(40));
-    wait_for_strip(&view, &mut visual, |strip| {
-        strip_count(strip).is_some_and(|count| count > estimated)
+    answering.store(true, Ordering::SeqCst);
+    visual.simulate_input(" again");
+
+    wait_for_strip_reading(&view, &mut visual, "5,000 / 131,072 tokens");
+    assert_eq!(requests_to(&runtime, &server, "/v1/models"), probes + 1);
+}
+
+#[gpui::test]
+async fn a_server_down_at_startup_is_probed_again_at_the_next_count(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    let up = Arc::new(AtomicBool::new(false));
+    let still_up = up.clone();
+    runtime.block_on(
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(move |_: &wiremock::Request| {
+                if still_up.load(Ordering::SeqCst) {
+                    models_response()
+                } else {
+                    ResponseTemplate::new(503)
+                }
+            })
+            .mount(&server),
+    );
+    mock_props_and_tokenizer(&runtime, &server, PROBED_CONTEXT_SIZE, 11);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
+    wait_until(&mut visual, |visual| {
+        matches!(backend(&view, visual).model, ModelStatus::Failed(_))
     });
 
-    assert_eq!(requests_to(&runtime, &server, "/tokenize"), asked);
+    up.store(true, Ordering::SeqCst);
+    type_message(&mut visual, "hello");
+
+    wait_for_strip_reading(&view, &mut visual, "11 / 8,192 tokens");
+    assert_eq!(
+        backend(&view, &visual).model,
+        ModelStatus::Ready(MOCK_MODEL.to_owned())
+    );
 }
 
 const ADA_CARD: &str = r#"{
@@ -18026,6 +18060,61 @@ async fn a_confirmed_replace_backs_up_then_overwrites_the_stored_item_in_place(
         .expect("Ada keeps her key");
     assert_eq!(ada.description, "Another Ada.");
     assert_eq!(stored_roles(&ada_session).0.as_deref(), Some(ADA_SLUG));
+}
+
+/// A plaintext start-up whose one session is Ada's with the persona Charles.
+fn startup_with_ada_and_charles() -> Startup {
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
+    import_card(&db, ANNOTATED_ADA_CARD);
+    import_persona(&db, "Charles", "An inventor of engines.");
+    sessions_store::create_chat(
+        &mut db,
+        &NewChat {
+            character: ADA_SLUG,
+            persona: Some(CHARLES_SLUG),
+            sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+        },
+        &adamantine_core::preset::ContextPreset::default(),
+    )
+    .expect("a session is created");
+    drop(db);
+    launch::acquire(&Target::explicit(&dir))
+}
+
+#[gpui::test]
+async fn replacing_the_open_chats_persona_recounts_its_prompt(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, 10);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_chatting_configured(
+        cx,
+        Config::default(),
+        &mock_backend_url(&server),
+        startup_with_ada_and_charles(),
+    );
+    allow_library_reads(&visual);
+    wait_for_strip_reading(&view, &mut visual, "10 / 8,192 tokens");
+    type_message(&mut visual, "Hello.");
+    wait_for_strip_reading(&view, &mut visual, "10 / 8,192 tokens");
+    let (_files, paths) = files_to_import(&[("Charles.txt", "A zebra and a zebra.")]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    pick(
+        &mut visual,
+        leak(kind_select_selector(0)),
+        kind_option_selector(0, ImportKind::Persona),
+    );
+    import_rows(&view, &mut visual);
+    choose_replace(&mut visual, 0, 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    commit_import(&view, &mut visual);
+
+    wait_for_strip_reading(&view, &mut visual, "12 / 8,192 tokens");
 }
 
 #[gpui::test]

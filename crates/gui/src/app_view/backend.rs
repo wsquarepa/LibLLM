@@ -88,6 +88,29 @@ impl AppView {
         cx.notify();
     }
 
+    /// Probes the latest probed connection again, unless that probe is still under way. A probe
+    /// whose tokenize requests fail settles on the character estimate, which cannot fail, so a
+    /// server without a tokenize endpoint is not probed again until the connection changes.
+    pub(super) fn reprobe_backend(&mut self, cx: &mut Context<Self>) {
+        let probing =
+            self.token_counter.is_none() && !matches!(self.backend.model, ModelStatus::Failed(_));
+        if probing {
+            return;
+        }
+        if let (Some(connection), Some(client)) =
+            (self.probed_connection.take(), self.client.clone())
+        {
+            self.probe_new_connection(&connection, client, cx);
+        }
+    }
+
+    /// Records a probe that could not ask for the model, so the chat estimates its counts and
+    /// asks for another probe at the next.
+    fn fail_model_probe(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.backend.model = ModelStatus::Failed(reason);
+        self.chat.update(cx, |chat, _| chat.tokenizer_failed());
+    }
+
     fn set_token_counter(&mut self, counter: Option<TokenCounter>, cx: &mut Context<Self>) {
         self.token_counter = counter;
         self.chat
@@ -108,7 +131,7 @@ impl AppView {
                 tracing::error!(error = %error_chain(&error), "app_view.probe_launch");
                 let reason = error_chain(&error);
                 this.update(cx, |view, cx| {
-                    view.backend.model = ModelStatus::Failed(reason);
+                    view.fail_model_probe(reason, cx);
                     cx.notify();
                 })
                 .ok();
@@ -129,7 +152,7 @@ impl AppView {
         match event {
             StartupEvent::ModelFetched(Ok(name)) => self.backend.model = ModelStatus::Ready(name),
             StartupEvent::ModelFetched(Err(error)) => {
-                self.backend.model = ModelStatus::Failed(error_chain(&error));
+                self.fail_model_probe(error_chain(&error), cx);
             }
             StartupEvent::ServerContextSize(size) => {
                 self.backend.context_size = Some(size);

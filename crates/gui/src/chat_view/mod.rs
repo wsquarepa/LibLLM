@@ -309,6 +309,9 @@ pub enum ChatViewEvent {
     },
     /// The user asked for a new session that holds the conversation up to this message.
     Fork { node_id: NodeId },
+    /// A count starts while the server cannot count, so it estimates. The owner probes the
+    /// server again, which reconnects the chat with a new counter once the server answers.
+    TokenizerFailed,
 }
 
 /// The header over one message row.
@@ -940,6 +943,12 @@ impl ChatView {
     /// replaced.
     pub(crate) fn forget_tokenizer_failure(&mut self) {
         self.tokenizer = TokenizerState::default();
+    }
+
+    /// Counts by estimate until [`ChatView::forget_tokenizer_failure`], for when the server could
+    /// not be probed for a counter.
+    pub(crate) fn tokenizer_failed(&mut self) {
+        self.tokenizer = TokenizerState::Failed;
     }
 
     /// Shows the open session, or none. Showing a different session than before ends a
@@ -1632,15 +1641,18 @@ impl ChatView {
     /// [`COUNT_DEBOUNCE`]. The count shown stays until the new one is known.
     ///
     /// Each count reads the session and `config.toml` again, so it cannot drift from what sending
-    /// reads. It is not told of Library edits to the session's card, persona or world books, nor
-    /// of edits to the file, which it picks up at the next change of the draft, the session or
-    /// the connection.
-    fn recount_prompt(&mut self, cx: &mut Context<Self>) {
+    /// reads. Its owner asks again after the Library stores what a prompt may name; edits to the
+    /// file are picked up at the next change of the draft, the session or the connection. While
+    /// the server cannot count, each count asks the owner to probe it again.
+    pub(crate) fn recount_prompt(&mut self, cx: &mut Context<Self>) {
         if self.connection.is_none() || self.shown.is_none() {
             self.count_task = None;
             self.prompt_tokens = None;
             self.context_limit = None;
             return;
+        }
+        if self.tokenizer == TokenizerState::Failed {
+            cx.emit(ChatViewEvent::TokenizerFailed);
         }
         self.count_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COUNT_DEBOUNCE).await;

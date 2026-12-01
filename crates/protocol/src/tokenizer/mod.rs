@@ -12,7 +12,21 @@ use tokio::time::timeout;
 
 use crate::client::ApiClient;
 
-const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long one tokenize request, a probe's or a count's, may take before it counts as failed.
+pub const TOKENIZE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Awaits `count`, failing with [`ApiError::Timeout`] naming `request` once
+/// [`TOKENIZE_TIMEOUT`] passes.
+async fn within_tokenize_timeout(
+    count: impl Future<Output = Result<usize>>,
+    request: &str,
+) -> Result<usize> {
+    timeout(TOKENIZE_TIMEOUT, count).await.unwrap_or_else(|_| {
+        Err(ApiError::Timeout(format!(
+            "{request} timed out after {TOKENIZE_TIMEOUT:?}"
+        )))
+    })
+}
 
 /// Identifies which backend a `TokenCounter` is using. Exposed for UI prefix logic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,12 +182,8 @@ impl TokenCounter {
     /// this counter.
     pub async fn new(client: ApiClient) -> Self {
         let llama = ServerTokenizer::new(client.clone(), ServerTokenizeFlavor::LlamaCpp);
-        let llama_probe = match timeout(PROBE_TIMEOUT, llama.count("probe")).await {
-            Ok(result) => result,
-            Err(_) => Err(ApiError::Timeout(format!(
-                "llama.cpp /tokenize probe timed out after {PROBE_TIMEOUT:?}"
-            ))),
-        };
+        let llama_probe =
+            within_tokenize_timeout(llama.count("probe"), "llama.cpp /tokenize probe").await;
         let backend = match llama_probe {
             Ok(_) => {
                 tracing::info!(
@@ -187,12 +197,11 @@ impl TokenCounter {
             }
             Err(llama_err) => {
                 let kobold = ServerTokenizer::new(client, ServerTokenizeFlavor::KoboldCpp);
-                let kobold_probe = match timeout(PROBE_TIMEOUT, kobold.count("probe")).await {
-                    Ok(result) => result,
-                    Err(_) => Err(ApiError::Timeout(format!(
-                        "KoboldCPP /api/extra/tokencount probe timed out after {PROBE_TIMEOUT:?}"
-                    ))),
-                };
+                let kobold_probe = within_tokenize_timeout(
+                    kobold.count("probe"),
+                    "KoboldCPP /api/extra/tokencount probe",
+                )
+                .await;
                 match kobold_probe {
                     Ok(_) => {
                         tracing::info!(
@@ -249,13 +258,15 @@ impl TokenCounter {
         xxhash_rust::xxh3::xxh3_64(text.as_bytes())
     }
 
-    /// Async read used by pre-send. Awaits the backend directly on a miss, writes result to cache.
+    /// Counts `text`, from the cache when it was counted before and otherwise with the backend.
+    /// Fails with the backend's error, or with [`ApiError::Timeout`] when the backend has not
+    /// answered within [`TOKENIZE_TIMEOUT`]; a failed count is not cached.
     pub async fn count_authoritative(&self, text: &str) -> Result<usize> {
         let key = Self::hash_key(text);
         if let Some(&n) = lock(&self.cache).get(&key) {
             return Ok(n);
         }
-        let n = self.backend.count(text).await?;
+        let n = within_tokenize_timeout(self.backend.count(text), "tokenize request").await?;
         lock(&self.cache).put(key, n);
         Ok(n)
     }
@@ -339,6 +350,32 @@ mod tests {
             counter.server_flavor(),
             Some(ServerTokenizeFlavor::KoboldCpp)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_count_the_server_does_not_answer_times_out() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(3600)))
+            .mount(&server)
+            .await;
+        let client = ApiClient::new(
+            &format!("{}/v1", server.uri()),
+            false,
+            adamantine_core::config::Auth::None,
+        );
+        let counter = TokenCounter::new_with_backend(TokenizerBackend::Server(
+            ServerTokenizer::new(client, ServerTokenizeFlavor::LlamaCpp),
+        ));
+
+        // Paused time jumps to the next timer whenever the runtime waits on the server, so the
+        // count's own limit must fire before this longer one does.
+        let counted = timeout(TOKENIZE_TIMEOUT * 2, counter.count_authoritative("text"))
+            .await
+            .expect("the count gives up within its own limit");
+
+        assert!(matches!(counted, Err(ApiError::Timeout(_))), "{counted:?}");
     }
 
     #[tokio::test]

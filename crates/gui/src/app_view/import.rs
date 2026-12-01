@@ -346,8 +346,9 @@ impl AppView {
     }
 
     /// Shows what the commit stored: the Library's lists and the composer's choices take the new
-    /// items. When the Library no longer shows the Import view, because it was closed during the
-    /// commit, a toast reports the result, or why the commit was aborted, and reopens it.
+    /// items, and the open chat's prompt is counted again. When the Library no longer shows the
+    /// Import view, because it was closed during the commit, a toast reports the result, or why
+    /// the commit was aborted, and reopens it.
     fn finish_import_commit(
         &mut self,
         import: Entity<ImportView>,
@@ -377,6 +378,8 @@ impl AppView {
         let (imported, _, total) = import.read(cx).commit_counts();
         tracing::info!(imported, total, "app_view.import_commit");
         self.publish_roles(cx);
+        // A replaced persona or world book can be one the open chat's prompt reads.
+        self.chat.update(cx, |chat, cx| chat.recount_prompt(cx));
         let library = self.library.clone();
         if let Some(library) = &library {
             self.reload_library_entries(library, cx);

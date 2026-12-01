@@ -3,7 +3,7 @@
 use adamantine_app::askpass;
 use adamantine_app::chat::one_shot::{OneShotError, OneShotRequest, send_one_shot};
 use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
-use adamantine_app::data_dir_migration::{self, MigrationOutcome};
+use adamantine_app::data_dir_migration::migrate_default_data_dir;
 use adamantine_app::data_dir_validation::{
     DataDirContents, validate_before_lock, validate_data_dir,
 };
@@ -117,8 +117,14 @@ pub async fn run() -> anyhow::Result<()> {
         }
     }
 
-    if args.data.is_none() {
-        migrate_default_data_dir()?;
+    if args.data.is_none()
+        && let Some(moved) = migrate_default_data_dir()?
+    {
+        eprintln!(
+            "Moved data directory from {} to {}",
+            moved.from.display(),
+            moved.to.display()
+        );
     }
 
     let writes_data = writes_data(&args, debug_action, crate::interactive::is_interactive());
@@ -357,21 +363,6 @@ fn redact_cli_args(args: impl IntoIterator<Item = String>) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// Moves the 3.x default data directory to its 4.x name. Must run before anything else
-/// reads the default data directory.
-fn migrate_default_data_dir() -> Result<()> {
-    let old = adamantine_config::legacy_default_data_dir();
-    let new = adamantine_config::default_data_dir();
-    if data_dir_migration::migrate(&old, &new)? == MigrationOutcome::Moved {
-        eprintln!(
-            "Moved data directory from {} to {}",
-            old.display(),
-            new.display()
-        );
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

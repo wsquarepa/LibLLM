@@ -8,7 +8,7 @@ use adamantine_app::build_info;
 use adamantine_app::data_dir::{
     self, DEV_DEFAULT_DATA_DIR_ENV, DataDirError, OpenedDataDir, dev_build_refuses_default_data_dir,
 };
-use adamantine_app::data_dir_migration;
+use adamantine_app::data_dir_migration::migrate_default_data_dir;
 use adamantine_app::data_dir_validation::{validate_before_lock, validate_data_dir};
 use adamantine_app::writer_lock::WriterLockError;
 use adamantine_config::ConfigError;
@@ -155,14 +155,6 @@ fn dev_gate_failure() -> Failure {
     }
 }
 
-fn migrate_default_data_dir() -> Result<(), data_dir_migration::DataDirMigrationError> {
-    data_dir_migration::migrate(
-        &adamantine_config::legacy_default_data_dir(),
-        &adamantine_config::default_data_dir(),
-    )
-    .map(|_| ())
-}
-
 /// The error screen for a `config.toml` that `adamantine_config::load` refused: the error names
 /// the file, and the fix is added.
 fn config_failure(error: &ConfigError) -> Failure {
@@ -216,8 +208,14 @@ pub fn prepare(
             Target::explicit(dir.clone())
         }
         None => {
-            if let Err(error) = migrate_default_data_dir() {
-                return Ok(failed_launch(Failure::fatal(error_chain(&error))));
+            match migrate_default_data_dir() {
+                Ok(Some(moved)) => tracing::info!(
+                    from = %moved.from.display(),
+                    to = %moved.to.display(),
+                    "launch.data_dir_moved"
+                ),
+                Ok(None) => {}
+                Err(error) => return Ok(failed_launch(Failure::fatal(error_chain(&error)))),
             }
             Target::platform_default(adamantine_config::data_dir())
         }

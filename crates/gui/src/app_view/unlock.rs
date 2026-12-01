@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::vec::IntoIter;
 
 use adamantine_app::data_dir::{self, DataDirError, DataDirState, MainDatabase, UnlockError};
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
@@ -108,8 +109,9 @@ impl AppView {
                     },
                 ));
                 self.screen = Screen::Unlock(screen.clone());
-                if !sources.is_empty() {
-                    self.unlock_automatically(&screen, path, sources, window, cx);
+                let mut sources = sources.into_iter();
+                if let Some(first) = sources.next() {
+                    self.unlock_automatically(&screen, path, first, sources, window, cx);
                 }
             }
             DataDirState::Plaintext => match data_dir::open_plaintext(&path) {
@@ -248,24 +250,25 @@ impl AppView {
         &mut self,
         screen: &Entity<UnlockScreen>,
         path: PathBuf,
-        sources: Vec<KeySource>,
+        first: KeySource,
+        remaining: IntoIter<KeySource>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         screen.update(cx, |screen, cx| screen.begin_automatic_unlock(cx));
         let work = tokio_bridge::spawn_blocking(cx, move || {
-            passkey_sources::unlock_automatically(&path, &sources).map(|outcome| {
-                outcome.map(|unlocked| {
+            first
+                .unlock_with_fallbacks(&path, remaining.as_slice())
+                .map(|unlocked| {
                     let presets = read_library(&unlocked.database.database);
                     (unlocked, presets)
                 })
-            })
         });
         self.finish_unlock(
             screen,
             async move {
                 match work.await {
-                    Ok(Some(Ok((unlocked, presets)))) => (
+                    Ok(Ok((unlocked, presets))) => (
                         Ok(Unlocked {
                             opened: unlocked.database,
                             presets,
@@ -274,11 +277,10 @@ impl AppView {
                         }),
                         remembered_device_problem(&unlocked.skipped),
                     ),
-                    Ok(Some(Err(failure))) => (
+                    Ok(Err(failure)) => (
                         Err(failure.to_string()),
                         remembered_device_problem(failure.errors()),
                     ),
-                    Ok(None) => (Err("no passkey source is configured".to_owned()), None),
                     Err(error) => (Err(error.to_string()), None),
                 }
             },

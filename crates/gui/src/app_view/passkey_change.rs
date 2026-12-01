@@ -126,18 +126,19 @@ impl AppView {
                 return;
             }
         };
-        let Some((current_passkey, new_passkey)) =
-            form.update(cx, |form, cx| form.take_entries(window, cx))
-        else {
-            return;
-        };
-        // The backup taken first uses the retention settings `config.toml` holds now.
+        // The backup taken first uses the retention settings `config.toml` holds now. They are
+        // read before the entries are taken, so a config that cannot be read keeps what was typed.
         let backup = match adamantine_config::load() {
             Ok(config) => config.backup,
             Err(error) => {
                 form.update(cx, |form, cx| form.fail(error.to_string(), window, cx));
                 return;
             }
+        };
+        let Some((current_passkey, new_passkey)) =
+            form.update(cx, |form, cx| form.take_entries(window, cx))
+        else {
+            return;
         };
         let (Some(database), Some(keys)) = (self.session.database.take(), self.session.keys.take())
         else {

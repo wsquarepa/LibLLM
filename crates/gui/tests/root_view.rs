@@ -10334,6 +10334,28 @@ async fn a_passkey_change_takes_a_backup_point_first_even_with_automatic_backups
 }
 
 #[gpui::test]
+async fn an_unreadable_config_refuses_the_passkey_change_and_keeps_what_was_typed(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    std::fs::write(adamantine_config::config_path(), "[backup\n").expect("config is written");
+    fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+
+    submit_passkey_dialog(&view, &mut visual);
+
+    let error = passkey_dialog_error(&view, &visual).expect("the failure is reported");
+    assert!(error.contains("config.toml"), "{error}");
+    std::fs::remove_file(adamantine_config::config_path()).expect("config is removed");
+    submit_passkey_dialog(&view, &mut visual);
+    assert!(
+        view.read_with(&visual, |view, _| view.passkey_dialog().is_none()),
+        "the entries typed before change the passkey"
+    );
+}
+
+#[gpui::test]
 async fn a_failed_backup_aborts_the_passkey_change_with_a_report_in_the_dialog(
     cx: &mut TestAppContext,
 ) {

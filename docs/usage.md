@@ -173,8 +173,8 @@ the others are always taken.
   next restore. A point older than data you have now (such as presets you made) asks again,
   naming what would be discarded.
 - **Verify** checks that every point's file is intact. With **Full check** it also replays
-  every chain made under the current passkey; a chain made under an earlier one is listed as
-  "Not replayed: needs the passkey it was made with". **Check with its passkey…** on such a
+  every unencrypted chain and every chain made under the current passkey; a chain made under an
+  earlier passkey is listed as "Not replayed: needs the passkey it was made with". **Check with its passkey…** on such a
   point replays that chain with the passkey you type.
 - **Rebuild index** reconstructs the backup index from the backup files, after copying it to
   `backups/index.json.pre-rebuild.bak`. A rebuild that finds fewer points than the index lists

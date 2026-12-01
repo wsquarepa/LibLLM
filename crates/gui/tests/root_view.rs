@@ -5593,7 +5593,15 @@ async fn closing_settings_leaves_verify_running_behind_a_gear_spinner_and_ends_i
 
     held.release();
     wait_until(&mut visual, |_| !shown.borrow().is_empty());
-    assert_toast_text(&shown, "Checked 2 backup points. No errors found.");
+    assert_toast_text(&shown, "The backup check finished");
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_report_text(
+        &shown,
+        "The backup check finished",
+        &["Checked 2 backup points. No errors found."],
+    );
+    keys(&mut visual, "escape");
     assert_eq!(rendered(&mut visual, SETTINGS_SPINNER_SELECTOR), None);
     assert_eq!(
         view.read_with(&visual, |view, _| view.data_operations().running()),
@@ -5638,7 +5646,7 @@ async fn closing_the_window_cancels_a_running_verify_and_takes_the_closing_backu
     );
     assert!(
         shown.borrow().contains(&FeedbackText::Toast(
-            "Cancelled after checking 2 of 3 backup points. No errors found.".into()
+            "The backup check was cancelled".into()
         )),
         "{:?}",
         shown.borrow()

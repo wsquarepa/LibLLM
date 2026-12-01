@@ -514,9 +514,17 @@ impl Library {
         cx.notify();
     }
 
+    /// The focus of what the kind's entries are shown in: the card grid, or the preset list.
+    fn items_focus(&self) -> &FocusHandle {
+        match self.kind.cards() {
+            Some(_) => self.grid.focus(),
+            None => &self.presets.focus,
+        }
+    }
+
     fn close_detail_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.detail_view = false;
-        window.focus(self.grid.focus(), cx);
+        window.focus(self.items_focus(), cx);
         cx.notify();
     }
 
@@ -527,7 +535,7 @@ impl Library {
                 self.detail_view = true;
             }
         } else if std::mem::take(&mut self.detail_view) && self.back_focus.is_focused(window) {
-            window.focus(self.grid.focus(), cx);
+            window.focus(self.items_focus(), cx);
         }
     }
 

@@ -16434,6 +16434,57 @@ async fn a_narrow_library_shows_a_presets_details_before_its_editor(cx: &mut Tes
     assert_eq!(editor_name(&view, &visual), "Creative");
 }
 
+#[gpui::test]
+async fn going_back_from_a_presets_details_returns_the_focus_to_the_preset_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, NARROW_WINDOW);
+
+    for way in ["enter", "click", "escape"] {
+        click(&mut visual, preset_row(creative));
+        assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_some());
+        match way {
+            "enter" => activate_focused(&mut visual),
+            "click" => click(&mut visual, LIBRARY_BACK_SELECTOR),
+            _ => press(&mut visual, "escape"),
+        }
+        assert_eq!(
+            rendered(&mut visual, LIBRARY_DETAIL_SELECTOR),
+            None,
+            "{way}"
+        );
+
+        press(&mut visual, "down");
+
+        assert_eq!(
+            selected_preset(&view, &visual),
+            Some(DEFAULT_SAMPLING_PRESET_ID),
+            "after {way} the arrows move through the presets"
+        );
+    }
+}
+
+#[gpui::test]
+async fn widening_a_presets_details_with_back_focused_returns_the_focus_to_the_preset_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (window, view, mut visual) = open_library(cx, startup, NARROW_WINDOW);
+    show_presets(&mut visual);
+    click(&mut visual, preset_row(creative));
+
+    visual.simulate_window_resize(window.into(), size(px(WIDE_WINDOW), px(720.)));
+    visual.run_until_parked();
+    press(&mut visual, "down");
+
+    assert_eq!(
+        selected_preset(&view, &visual),
+        Some(DEFAULT_SAMPLING_PRESET_ID)
+    );
+}
+
 /// Opens the Sampling preset chip's menu and clicks `selector` in it.
 fn from_sampling_menu(visual: &mut VisualTestContext, selector: String) {
     allow_library_reads(visual);

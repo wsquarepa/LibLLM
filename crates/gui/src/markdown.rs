@@ -1,5 +1,6 @@
 //! Read-only Markdown shared by the chat, Library, and new-chat wizard.
 
+use std::ops::Range;
 use std::panic::catch_unwind;
 use std::sync::LazyLock;
 
@@ -67,6 +68,10 @@ const NATIVE_HTML_BLOCK_ELEMENTS: &[&str] = &[
     "ul",
 ];
 
+/// The inline elements gpui-base 0.11 draws as formatting when their tags pair up.
+const TOOLKIT_INLINE_MARKS: &[&str] =
+    &["b", "del", "em", "i", "mark", "s", "strike", "strong", "u"];
+
 static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
     MarkdownExtensions::default()
         .plugin(LiteralInlineHtml)
@@ -133,13 +138,73 @@ pub(crate) struct PreparedMarkdown {
     pub(crate) has_table: bool,
 }
 
-/// Prepares `text` for the renderer from one parse of it.
+/// Prepares `text` for the renderer from one parse of it. An inline tag that is shown as
+/// written is escaped into ordinary text, which wraps in a narrow column where the toolkit would
+/// shrink a kept tag to fit.
 pub(crate) fn prepare(text: &str) -> PreparedMarkdown {
     let root = parse(text, "message_preparation");
+    let mut literal = Vec::new();
+    if let Some(root) = &root {
+        collect_literal_inline_html(root, &mut literal);
+    }
     PreparedMarkdown {
-        markdown: keep_line_breaks(text, root.as_ref()).into_owned(),
+        markdown: keep_line_breaks(text, root.as_ref(), &literal).into_owned(),
         has_table: root.as_ref().is_some_and(contains_table),
     }
+}
+
+/// Adds the spans of the inline tags under `node` that are shown as written, in order.
+fn collect_literal_inline_html(node: &Node, spans: &mut Vec<Range<usize>>) {
+    match node {
+        // An HTML block is the toolkit's, or drawn as written by `literal_html_block`.
+        Node::Html(_) => {}
+        Node::Paragraph(_) | Node::Heading(_) | Node::TableCell(_) => {
+            collect_inline_html(node, spans);
+        }
+        _ => {
+            for child in node.children().into_iter().flatten() {
+                collect_literal_inline_html(child, spans);
+            }
+        }
+    }
+}
+
+fn collect_inline_html(node: &Node, spans: &mut Vec<Range<usize>>) {
+    match node {
+        Node::Html(html) => {
+            if let Some(position) = &html.position
+                && is_inline_tag_drawn_as_written(&html.value)
+                && !is_toolkit_inline_mark(&html.value)
+            {
+                spans.push(position.start.offset..position.end.offset);
+            }
+        }
+        _ => {
+            for child in node.children().into_iter().flatten() {
+                collect_inline_html(child, spans);
+            }
+        }
+    }
+}
+
+/// Whether an inline `html` tag is shown as written. The toolkit draws a break or an image,
+/// and hides a comment, a processing instruction or a declaration.
+fn is_inline_tag_drawn_as_written(html: &str) -> bool {
+    element_name(html).is_some_and(|name| {
+        !(name.eq_ignore_ascii_case("br")
+            || (name.eq_ignore_ascii_case("img") && !html.starts_with("</")))
+    })
+}
+
+/// Whether `html` is a tag of a formatting element that the toolkit pairs with its closing tag
+/// and draws as formatting. Such a tag is left to it, and an unpaired one to
+/// [`LiteralInlineHtml`].
+fn is_toolkit_inline_mark(html: &str) -> bool {
+    element_name(html).is_some_and(|name| {
+        TOOLKIT_INLINE_MARKS
+            .iter()
+            .any(|mark| name.eq_ignore_ascii_case(mark))
+    })
 }
 
 fn contains_table(node: &Node) -> bool {
@@ -166,17 +231,11 @@ impl MarkdownPlugin for LiteralInlineHtml {
         let Node::Html(html) = node else {
             return None;
         };
-        let name = element_name(&html.value)?;
-
-        // The toolkit has already consumed paired formatting tags. Its standalone inline
-        // HTML renderer handles breaks and images. Comments, processing instructions and
-        // declarations are deliberately left to the toolkit, which hides them.
-        if name.eq_ignore_ascii_case("br")
-            || (name.eq_ignore_ascii_case("img") && !html.value.starts_with("</"))
-        {
-            return None;
-        }
-        Some(MarkdownNode::new(self.name(), ()).text(html.value.clone()))
+        // The toolkit has already consumed paired formatting tags. A chat message's other
+        // kept tags are escaped by `prepare` and arrive here as text; this keeps the rest, as
+        // in the Library, as one item that cannot wrap.
+        is_inline_tag_drawn_as_written(&html.value)
+            .then(|| MarkdownNode::new(self.name(), ()).text(html.value.clone()))
     }
 
     fn render_inline(
@@ -291,6 +350,23 @@ fn after_tag(tag: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{literal_markdown, parse, prepare};
+
+    #[test]
+    fn a_tag_shown_as_written_is_escaped_into_text_and_formatting_is_left_alone() {
+        for (text, expected) in [
+            ("a <x-y z=\"*q*\"> b", "a \\<x\\-y z\\=\\\"\\*q\\*\\\"\\> b"),
+            ("a </span> b", "a \\<\\/span\\> b"),
+            (
+                "<b>bold</b> and <br> and <img src=x>",
+                "<b>bold</b> and <br> and <img src=x>",
+            ),
+            ("a <!-- note --> b", "a <!-- note --> b"),
+            ("> quoted <x\n> y=1> b", "> quoted \\<x  \n> y\\=1\\> b"),
+            ("<div>\n<x>\n</div>", "<div>\n<x>\n</div>"),
+        ] {
+            assert_eq!(prepare(text).markdown, expected, "{text:?}");
+        }
+    }
 
     fn holds_table(text: &str) -> bool {
         prepare(text).has_table

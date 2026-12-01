@@ -9145,6 +9145,39 @@ async fn a_reply_is_rendered_as_markdown(cx: &mut TestAppContext) {
     );
 }
 
+/// A tag kept as written wraps like the same characters written as text, where the toolkit
+/// would shrink a kept tag to the width of a narrow column.
+#[gpui::test]
+async fn a_long_tag_kept_as_written_wraps_in_the_narrowest_chat(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let tag = r#"<custom-element data-attribute="a-rather-long-attribute-value">"#;
+    let tagged = format!("Before {tag} after");
+    let as_text = format!("Before {} after", tag.replace('<', "&lt;"));
+    let (view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[
+            (Role::Assistant, tagged.as_str()),
+            (Role::Assistant, as_text.as_str()),
+        ],
+    );
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+
+    let kept = body_text_bounds(&mut visual, 0);
+    let written = body_text_bounds(&mut visual, 1);
+
+    assert_eq!(
+        rendered_text(&view, &visual, 0),
+        rendered_text(&view, &visual, 1)
+    );
+    assert_near(
+        kept.size.height,
+        written.size.height.as_f32(),
+        "the tag wraps",
+    );
+}
+
 #[gpui::test]
 async fn a_user_message_is_rendered_as_markdown_too(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");

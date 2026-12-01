@@ -18,6 +18,8 @@ use std::ops::Range;
 
 use markdown::mdast::Node;
 
+use crate::markdown::literal_markdown;
+
 const HARD_BREAK: &str = "  ";
 const INDENTED_CODE_COLUMNS: usize = 4;
 const TAB_COLUMNS: usize = 4;
@@ -34,9 +36,15 @@ const MAX_MARKER_PADDING: usize = 4;
 /// table rows keep their lines. A line that already ends in a hard break is not given another.
 ///
 /// `root` is the syntax tree of `text` that `markdown::parse` reads, or `None` when it could
-/// not be parsed, which leaves HTML blocks to the line scanner.
-pub fn keep_line_breaks<'a>(text: &'a str, root: Option<&Node>) -> Cow<'a, str> {
-    if !text.contains('\n') {
+/// not be parsed, which leaves HTML blocks to the line scanner. `literal` holds byte ranges of
+/// `text`, in order and apart, whose ASCII punctuation is escaped so that they render as
+/// written. The block quote markers that start a line inside a range are left as they are.
+pub fn keep_line_breaks<'a>(
+    text: &'a str,
+    root: Option<&Node>,
+    literal: &[Range<usize>],
+) -> Cow<'a, str> {
+    if !text.contains('\n') && literal.is_empty() {
         return Cow::Borrowed(text);
     }
     let lines: Vec<Line<'_>> = text
@@ -48,13 +56,16 @@ pub fn keep_line_breaks<'a>(text: &'a str, root: Option<&Node>) -> Cow<'a, str> 
         .match_indices('\n')
         .map(|(offset, _)| text[..offset].strip_suffix('\r').map_or(offset, str::len))
         .chain(iter::once(text.len()));
+    let line_starts = iter::once(0).chain(text.match_indices('\n').map(|(offset, _)| offset + 1));
     let mut output = String::with_capacity(text.len() + lines.len() * HARD_BREAK.len());
     let mut scan = Scan::default();
-    for (index, (line, line_end)) in lines.iter().zip(line_ends).enumerate() {
+    for (index, ((line, line_start), line_end)) in
+        lines.iter().zip(line_starts).zip(line_ends).enumerate()
+    {
         if index > 0 {
             output.push('\n');
         }
-        output.push_str(line.whole);
+        push_line(&mut output, line, line_start, literal);
         while html_blocks.peek().is_some_and(|block| block.end < line_end) {
             html_blocks.next();
         }
@@ -66,6 +77,25 @@ pub fn keep_line_breaks<'a>(text: &'a str, root: Option<&Node>) -> Cow<'a, str> 
         }
     }
     Cow::Owned(output)
+}
+
+/// Writes `line`, which starts at byte `start` of the text, escaping what of it falls inside
+/// `literal` after its block quote markers.
+fn push_line(output: &mut String, line: &Line<'_>, start: usize, literal: &[Range<usize>]) {
+    let content_start = start + line.whole.len() - line.content.len();
+    let end = start + line.whole.len();
+    let mut written = start;
+    for span in literal {
+        let from = span.start.max(content_start).max(written);
+        let to = span.end.min(end);
+        if from >= to {
+            continue;
+        }
+        output.push_str(&line.whole[written - start..from - start]);
+        output.push_str(&literal_markdown(&line.whole[from - start..to - start]));
+        written = to;
+    }
+    output.push_str(&line.whole[written - start..]);
 }
 
 fn html_block_ranges(root: Option<&Node>) -> Vec<Range<usize>> {
@@ -341,7 +371,7 @@ mod tests {
     use crate::markdown::parse;
 
     fn kept(text: &str) -> String {
-        keep_line_breaks(text, parse(text, "test").as_ref()).into_owned()
+        keep_line_breaks(text, parse(text, "test").as_ref(), &[]).into_owned()
     }
 
     #[test]
@@ -352,7 +382,7 @@ mod tests {
     #[test]
     fn text_without_a_newline_is_returned_as_it_is() {
         assert!(matches!(
-            keep_line_breaks("just one line", None),
+            keep_line_breaks("just one line", None, &[]),
             Cow::Borrowed(_)
         ));
     }

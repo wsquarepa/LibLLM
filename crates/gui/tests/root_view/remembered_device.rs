@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_app::remembered_device::{self, CredentialStore, InMemoryCredentialStore};
+use adamantine_app::settings::RetentionNumber;
 use adamantine_core::config::Config;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
@@ -16,7 +17,9 @@ use adamantine_gui::screens::{
     REMEMBER_NOTE, REMEMBER_NOTE_SELECTOR, REMEMBER_SELECTOR, UNLOCK_ERROR_SELECTOR,
     UNLOCK_SELECTOR,
 };
-use adamantine_gui::settings_modal::{FORGET_DEVICE_SELECTOR, SETTINGS_SELECTOR, Section};
+use adamantine_gui::settings_modal::{
+    FORGET_DEVICE_SELECTOR, SETTINGS_SELECTOR, Section, retention_selector,
+};
 use gpui::{TestAppContext, VisualTestContext, px};
 use gpui_component::Theme;
 use tokio::runtime::Runtime;
@@ -667,4 +670,28 @@ async fn forgetting_without_a_credential_store_turns_remembering_off_for_good(
         rendered(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR),
         None
     );
+}
+
+#[gpui::test]
+async fn forget_this_device_keeps_a_retention_number_still_being_typed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let (_window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_remembering(&view, &mut visual);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    type_without_leaving(
+        &mut visual,
+        retention_selector(RetentionNumber::KeepAllDays),
+        "3",
+    );
+
+    click_in_settings(&mut visual, FORGET_DEVICE_SELECTOR);
+    wait_until(&mut visual, |visual| toast_count(visual) == 1);
+    keys(&mut visual, "escape");
+
+    assert!(!dialog_open(&mut visual));
+    assert!(!remembered_entry_exists(&store));
+    assert!(!saved_config().unlock.remember_device);
+    assert_eq!(saved_config().backup.keep_all_days, 3);
 }

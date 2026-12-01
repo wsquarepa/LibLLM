@@ -6,6 +6,7 @@ use std::time::Duration;
 use adamantine_app::backup_points::back_up_now;
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::settings::RetentionNumber;
+use adamantine_backup::index::BackupType;
 use adamantine_core::config::BackupConfig;
 use adamantine_gui::app_view::{
     AppView, BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR,
@@ -821,4 +822,120 @@ async fn a_backup_that_fails_on_closing_is_reported_and_the_next_close_goes_thro
         visual.simulate_close(),
         "asking again closes without a backup"
     );
+}
+
+/// Opens Data & security of a plaintext directory and takes a first backup point there.
+fn data_and_security_with_one_point(
+    cx: &mut TestAppContext,
+) -> (Entity<AppView>, VisualTestContext) {
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click_in_settings(&mut visual, BACK_UP_NOW_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+    (view, visual)
+}
+
+#[gpui::test]
+async fn back_up_now_uses_the_retention_number_still_being_typed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = data_and_security_with_one_point(cx);
+    type_a_rebase_ceiling_of_zero_without_leaving(&mut visual);
+
+    click_in_settings(&mut visual, BACK_UP_NOW_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    assert_eq!(saved_config().backup.rebase_hard_ceiling, 0);
+    assert_eq!(
+        indexed_point_types_newest_first(),
+        [BackupType::Base, BackupType::Base]
+    );
+}
+
+#[gpui::test]
+async fn back_up_now_takes_no_point_when_the_number_being_typed_is_refused(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = data_and_security_with_one_point(cx);
+    type_without_leaving(
+        &mut visual,
+        retention_selector(RetentionNumber::RebaseHardCeiling),
+        "none",
+    );
+
+    click_in_settings(&mut visual, BACK_UP_NOW_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    let error = settings_error(&view, &visual).expect("the refusal is shown");
+    assert!(error.contains("backup.rebase_hard_ceiling"), "{error}");
+    assert_eq!(indexed_point_types_newest_first(), [BackupType::Base]);
+}
+
+#[gpui::test]
+async fn replacing_the_database_backs_up_with_the_retention_number_still_being_typed(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = data_and_security_with_one_point(cx);
+    let id = adamantine_core::session::generate_session_id();
+    let (_copy_dir, copy) = plaintext_copy_with_session(&id, "From the file");
+    type_a_rebase_ceiling_of_zero_without_leaving(&mut visual);
+
+    click_in_settings(&mut visual, REPLACE_DATABASE_SELECTOR);
+    visual.simulate_path_prompt_response(|_| Some(vec![copy.clone()]));
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    assert_eq!(saved_config().backup.rebase_hard_ceiling, 0);
+    assert_eq!(
+        indexed_point_types_newest_first(),
+        [BackupType::Base, BackupType::Base]
+    );
+}
+
+#[gpui::test]
+async fn verify_keeps_a_retention_number_still_being_typed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = data_and_security_with_one_point(cx);
+    type_a_rebase_ceiling_of_zero_without_leaving(&mut visual);
+
+    click_in_settings(&mut visual, VERIFY_SELECTOR);
+    wait_for_verify_result(&view, &mut visual);
+    wait_for_restore(&view, &mut visual);
+    keys(&mut visual, "escape");
+
+    assert!(!dialog_open(&mut visual));
+    assert_eq!(saved_config().backup.rebase_hard_ceiling, 0);
+}
+
+#[gpui::test]
+async fn rebuild_index_keeps_a_retention_number_still_being_typed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = data_and_security_with_one_point(cx);
+    type_a_rebase_ceiling_of_zero_without_leaving(&mut visual);
+
+    click_in_settings(&mut visual, REBUILD_INDEX_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rebuild_result(&view, visual).is_some()
+    });
+    wait_for_restore(&view, &mut visual);
+    keys(&mut visual, "escape");
+
+    assert!(!dialog_open(&mut visual));
+    assert_eq!(saved_config().backup.rebase_hard_ceiling, 0);
+}
+
+#[gpui::test]
+async fn the_backup_switch_keeps_a_retention_number_still_being_typed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = data_and_security_with_one_point(cx);
+    type_a_rebase_ceiling_of_zero_without_leaving(&mut visual);
+
+    click_in_settings(&mut visual, BACKUPS_ENABLED_SELECTOR);
+
+    assert!(!saved_config().backup.enabled);
+    assert_eq!(saved_config().backup.rebase_hard_ceiling, 0);
 }

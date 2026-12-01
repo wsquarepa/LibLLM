@@ -1196,3 +1196,23 @@ async fn an_invalid_header_name_is_refused_inline_and_not_saved(cx: &mut TestApp
     assert!(error.contains("auth.header_name"), "{error}");
     assert_eq!(saved_config_text(), before);
 }
+
+#[gpui::test]
+async fn the_tls_switch_keeps_an_api_url_still_being_typed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    type_without_leaving(
+        &mut visual,
+        Field::ApiUrl.selector(),
+        "http://typed.test/v1",
+    );
+
+    click(&mut visual, TLS_SELECTOR);
+
+    assert!(saved_config().tls_skip_verify);
+    assert_eq!(
+        saved_config().api_url.as_deref(),
+        Some("http://typed.test/v1")
+    );
+}

@@ -43,5 +43,8 @@ tempfile.workspace = true
 toml.workspace = true
 wiremock.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { workspace = true, features = ["pty"] }
+
 [lints]
 workspace = true

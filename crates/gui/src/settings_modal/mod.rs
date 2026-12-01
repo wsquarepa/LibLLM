@@ -685,25 +685,18 @@ impl SettingsModal {
 
     /// The changes typed into the inputs on offer but not yet committed.
     pub(crate) fn uncommitted_changes(&self, cx: &App) -> Vec<SettingChange> {
-        let retention = RetentionNumber::ALL.into_iter().filter_map(|number| {
-            self.retention_edit(number, self.retention_input(number).text(cx))
-        });
-        self.uncommitted_fields(cx)
-            .into_iter()
-            .chain(retention)
-            .collect()
-    }
-
-    /// The changes typed into the connection fields on offer but not yet committed.
-    pub(crate) fn uncommitted_fields(&self, cx: &App) -> Vec<SettingChange> {
         let Some(settings) = &self.effective else {
             return Vec::new();
         };
         let kind = settings.auth.kind.value;
+        let retention = RetentionNumber::ALL.into_iter().filter_map(|number| {
+            self.retention_edit(number, self.retention_input(number).text(cx))
+        });
         Field::ALL
             .into_iter()
             .filter(|field| *field == Field::ApiUrl || field.belongs_to(kind))
             .filter_map(|field| field.edit(self.inputs.get(field).text(cx), settings))
+            .chain(retention)
             .collect()
     }
 

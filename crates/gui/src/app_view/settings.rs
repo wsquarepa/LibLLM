@@ -290,7 +290,11 @@ impl AppView {
             SettingsEvent::TestConnection => self.test_connection(window, cx),
             SettingsEvent::ChangePasskey => self.open_passkey_dialog(window, cx),
             SettingsEvent::ForgetThisDevice => self.forget_this_device(window, cx),
-            SettingsEvent::BackUpNow => self.back_up_now(window, cx),
+            SettingsEvent::BackUpNow => {
+                if self.commit_typed_inputs(window, cx) {
+                    self.back_up_now(window, cx);
+                }
+            }
             SettingsEvent::Verify(scope) => self.verify_backups(scope, window, cx),
             SettingsEvent::RebuildIndex => self.rebuild_index(window, cx),
             SettingsEvent::ReplaceDatabase => self.choose_replacement_database(window, cx),
@@ -301,19 +305,31 @@ impl AppView {
         }
     }
 
-    /// Saves what the connection fields hold, probes the backend with the saved settings on the
-    /// tokio runtime and shows the report in Settings. A field that cannot be saved is reported
+    /// Saves what the open Settings' inputs hold, for a button that acts on the saved settings:
+    /// a press on a button does not move the focus, so the input being typed in has not
+    /// committed its text by being left. Returns whether everything was written; a refusal is
+    /// shown in Settings, and the button should then do nothing.
+    fn commit_typed_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(modal) = &self.settings_modal else {
+            return true;
+        };
+        for change in modal.read(cx).uncommitted_changes(cx) {
+            if !self.apply_setting(change, window, cx) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Saves what the inputs hold, probes the backend with the saved settings on the tokio
+    /// runtime and shows the report in Settings. An input that cannot be saved is reported
     /// instead, and nothing is probed.
     fn test_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(modal) = self.settings_modal.clone() else {
             return;
         };
-        // A press on a button does not move the focus, so the field being typed in has not
-        // committed its text by being left.
-        for change in modal.read(cx).uncommitted_fields(cx) {
-            if !self.apply_setting(change, window, cx) {
-                return;
-            }
+        if !self.commit_typed_inputs(window, cx) {
+            return;
         }
         let Some(client) = self.client.clone() else {
             return;

@@ -11,6 +11,7 @@ use adamantine_app::remembered_device::{CredentialStore, CredentialStoreError};
 use adamantine_app::sessions_store::{self};
 use adamantine_app::settings::Environment;
 use adamantine_app::writer_lock::WriterLock;
+use adamantine_backup::index::BackupType;
 use adamantine_core::config::{BackupConfig, Config};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, Screen};
@@ -22,8 +23,8 @@ use adamantine_gui::passkey_dialog::{
 };
 use adamantine_gui::screens::{UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE};
 use adamantine_gui::settings_modal::{
-    CLOSE_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, Row, SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR,
-    Section,
+    BACK_UP_NOW_SELECTOR, CLOSE_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, Row,
+    SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR, Section,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
@@ -774,4 +775,28 @@ async fn changing_the_passkey_without_a_remembered_device_never_asks_the_credent
     );
     assert_eq!(rendered(&mut visual, FEEDBACK_DETAILS_SELECTOR), None);
     assert_eq!(store.calls.load(Ordering::SeqCst), 0);
+}
+
+#[gpui::test]
+async fn changing_the_passkey_backs_up_with_the_retention_number_still_being_typed(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click_in_settings(&mut visual, BACK_UP_NOW_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+    type_a_rebase_ceiling_of_zero_without_leaving(&mut visual);
+
+    click_in_settings(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
+    type_passkey_entries(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+    submit_passkey_dialog(&view, &mut visual);
+
+    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert_eq!(saved_config().backup.rebase_hard_ceiling, 0);
+    assert_eq!(
+        indexed_point_types_newest_first(),
+        [BackupType::Base, BackupType::Base]
+    );
 }

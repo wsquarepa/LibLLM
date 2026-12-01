@@ -6,9 +6,7 @@ use std::sync::Arc;
 
 use adamantine_app::settings::Environment;
 use adamantine_core::config::{Config, ThemeMode};
-use adamantine_gui::app_view::{
-    AppView, BackendState, ModelStatus, TOGGLE_SIDEBAR_KEYS, ToggleSidebar,
-};
+use adamantine_gui::app_view::{BackendState, ModelStatus, TOGGLE_SIDEBAR_KEYS, ToggleSidebar};
 use adamantine_gui::chat_view::SEND_SELECTOR;
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
@@ -16,11 +14,8 @@ use adamantine_gui::startup::{
     APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_TITLE, answer_quit_signal, init,
     window_options,
 };
-use gpui::{
-    Entity, Focusable as _, Modifiers, MouseButton, TestAppContext, VisualTestContext,
-    WindowHandle, point, px, size,
-};
-use gpui_component::{Root, Theme, ThemeMode as ToolkitThemeMode};
+use gpui::{Focusable as _, Modifiers, MouseButton, TestAppContext, point, px, size};
+use gpui_component::{Theme, ThemeMode as ToolkitThemeMode};
 use tokio::runtime::Runtime;
 use wiremock::MockServer;
 
@@ -116,16 +111,6 @@ fn text_at_weights_400_500_600_and_700_is_shaped_by_four_different_bundled_faces
         shaped.windows(2).all(|pair| pair[0].1 < pair[1].1),
         "{shaped:?}"
     );
-}
-
-fn open_visual_app(
-    cx: &mut TestAppContext,
-    config: Config,
-) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
-    let (window, view) = open_app(cx, config);
-    let visual = VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    (window, view, visual)
 }
 
 #[gpui::test]
@@ -236,9 +221,7 @@ async fn resizing_the_window_saves_the_geometry_once_it_settles(cx: &mut TestApp
 #[gpui::test]
 async fn dragging_a_divider_saves_the_pane_width(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (window, _view) = open_app(cx, Config::default());
-    let mut cx = VisualTestContext::from_window(window.into(), cx);
-    cx.run_until_parked();
+    let (_, _view, mut cx) = open_visual_app(cx, Config::default());
     let divider = point(px(260.), px(300.));
 
     cx.simulate_mouse_down(divider, MouseButton::Left, Modifiers::none());

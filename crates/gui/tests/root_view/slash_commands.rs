@@ -468,9 +468,7 @@ async fn slash_character_and_slash_persona_open_their_chip_menus_to_choose_from(
 #[gpui::test]
 async fn slash_quit_closes_the_window_and_saves_the_settings(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (window, view) = open_app(cx, Config::default());
-    let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
+    let (_, view, mut visual) = open_visual_app(cx, Config::default());
     view.update(&mut visual, |view, cx| view.toggle_sidebar(cx));
     assert!(cx.update(|cx| !cx.windows().is_empty()));
 

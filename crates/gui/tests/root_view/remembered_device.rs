@@ -616,9 +616,7 @@ async fn forgetting_without_a_credential_store_says_there_is_nothing_to_forget(
 ) {
     let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
-    let (window, _) = open_app(cx, Config::default());
-    let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
+    let (_, _, mut visual) = open_visual_app(cx, Config::default());
 
     visual.dispatch_action(ForgetThisDevice);
     advance_feedback_clock(&visual, Duration::from_secs(1));

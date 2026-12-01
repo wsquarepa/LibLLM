@@ -267,6 +267,16 @@ pub(crate) fn saved_config() -> Config {
     adamantine_config::load().expect("saved config loads")
 }
 
+pub(crate) fn open_visual_app(
+    cx: &mut TestAppContext,
+    config: Config,
+) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
+    let (window, view) = open_app(cx, config);
+    let visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    (window, view, visual)
+}
+
 pub(crate) fn draw_again(visual: &mut VisualTestContext) {
     visual.update(|window, _| window.refresh());
     visual.run_until_parked();

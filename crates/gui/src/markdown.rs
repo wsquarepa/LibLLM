@@ -193,7 +193,8 @@ fn literal_html_block(node: &Node, _: &MarkdownParseContext<'_>) -> Option<Markd
         .then(|| MarkdownNode::new("literal-html-block", ()).text(html.value.clone()))
 }
 
-/// Whether `html` has the start tag of a `table` element outside comments and attribute values.
+/// Whether `html` has the start tag of a `table` element outside comments and attribute values,
+/// where comments are read as the toolkit's HTML parser reads them.
 ///
 /// Ceiling: this reads tags only, so a `<table>` inside the raw text of a nested `script`,
 /// `style` or `textarea` element counts as one. Reading the toolkit's parsed HTML tree, should
@@ -203,7 +204,13 @@ fn has_table_element(html: &str) -> bool {
     while let Some(start) = rest.find('<') {
         rest = &rest[start..];
         if let Some(comment) = rest.strip_prefix("<!--") {
-            rest = comment.split_once("-->").map_or("", |(_, after)| after);
+            rest = after_comment(comment);
+            continue;
+        }
+        // HTML reads a CDATA section, a processing instruction or a declaration outside SVG
+        // and MathML as a comment that ends at the first `>`.
+        if rest.starts_with("<!") || rest.starts_with("<?") {
+            rest = rest.split_once('>').map_or("", |(_, after)| after);
             continue;
         }
         let name = element_name(rest);
@@ -217,6 +224,16 @@ fn has_table_element(html: &str) -> bool {
         };
     }
     false
+}
+
+/// What follows the comment whose text, after its `<!--`, is `comment`. HTML ends `<!-->` and
+/// `<!--->` at their first `>`, and any other comment at the first `-->`. Empty when the comment
+/// never ends.
+fn after_comment(comment: &str) -> &str {
+    comment
+        .strip_prefix('>')
+        .or_else(|| comment.strip_prefix("->"))
+        .unwrap_or_else(|| comment.split_once("-->").map_or("", |(_, after)| after))
 }
 
 /// What follows the `>` that ends the tag `tag` starts with, where a `>` inside a quoted
@@ -291,8 +308,18 @@ mod tests {
             "<div>\n<!-- <table> -->\n</div>",
             "<div title=\"<table>\">text</div>",
             "<div>\n</table>\n</div>",
+            "<div>\n<![CDATA[<table>]]>\n</div>",
+            "<div>\n<?pi <table> ?>\n</div>",
         ] {
             assert!(!holds_table(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_comment_closed_at_once_hides_nothing_after_it() {
+        for comment in ["<!-->", "<!--->"] {
+            let text = format!("<div>\n{comment}\n<table><tr><td>cell</td></tr></table>\n</div>");
+            assert!(holds_table(&text), "{text:?}");
         }
     }
 }

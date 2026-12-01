@@ -459,11 +459,11 @@ impl ImportView {
     /// Shows the stored names the collision rules compare against, or why they are missing.
     pub(crate) fn show_stored_names(
         &mut self,
-        stored: Result<StoredNames, String>,
+        stored: anyhow::Result<StoredNames>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.stored = Some(stored.map(Arc::new));
+        self.stored = Some(stored.map(Arc::new).map_err(|error| format!("{error:#}")));
         self.sync_choices(window, cx);
         cx.notify();
     }

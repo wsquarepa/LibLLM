@@ -13,6 +13,7 @@ use gpui::{
 };
 use gpui_component::WindowExt as _;
 
+use super::worker::read_database;
 use super::{AppView, Screen, feedback};
 use crate::confirm;
 use crate::import_view::{CommitItem, ImportView, ImportViewEvent, ItemId};
@@ -152,7 +153,7 @@ impl AppView {
             tracing::info!(running = %running, result = "ignored", "app_view.import");
             return;
         }
-        let Some((path, key)) = self.database_location() else {
+        let Some(location) = self.database_location() else {
             return;
         };
         if self.library.is_none() {
@@ -185,19 +186,15 @@ impl AppView {
                 }
             },
         ));
-        let reading = tokio_bridge::spawn_blocking(cx, move || {
-            let db = Database::open_for_reading(&path, key.as_ref())
-                .map_err(|error| error_chain(&error))?;
-            StoredNames::read(&db).map_err(|error| error_chain(&error))
+        // The open failure has no `ImportError` of its own, so it is shown as it is.
+        let reading = read_database(cx, location, |db| {
+            Ok::<_, anyhow::Error>(StoredNames::read(db)?)
         });
         let showing = import.downgrade();
         cx.spawn_in(window, async move |_, cx| {
-            let stored = reading
-                .await
-                .map_err(|error| error_chain(&error))
-                .and_then(|stored| stored);
+            let stored = reading.await;
             if let Err(error) = &stored {
-                tracing::error!(error = %error, "app_view.import_names");
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.import_names");
             }
             showing
                 .update_in(cx, |import, window, cx| {
@@ -223,25 +220,17 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((path, key)) = self.database_location() else {
+        let Some(location) = self.database_location() else {
             return;
         };
-        let reading = tokio_bridge::spawn_blocking(cx, move || {
-            let db = Database::open_for_reading(&path, key.as_ref())
-                .map_err(|error| error_chain(&error))?;
-            let read = || -> Result<(String, usize), ImportError> {
-                let stored = import::find_by_name(&db, kind, &name)?
-                    .ok_or(ImportError::ReplacedItemGone { kind, name })?;
-                let sessions = import::session_count(&db, &stored)?;
-                Ok((stored.name().to_owned(), sessions))
-            };
-            read().map_err(|error| error_chain(&error))
+        let reading = read_database(cx, location, move |db| {
+            let stored = import::find_by_name(db, kind, &name)?
+                .ok_or(ImportError::ReplacedItemGone { kind, name })?;
+            let sessions = import::session_count(db, &stored)?;
+            Ok::<_, anyhow::Error>((stored.name().to_owned(), sessions))
         });
         cx.spawn_in(window, async move |_, cx| {
-            let read = reading
-                .await
-                .map_err(|error| error_chain(&error))
-                .and_then(|read| read);
+            let read = reading.await;
             cx.update(|window, cx| match read {
                 Ok((stored, sessions)) => {
                     tracing::info!(kind = %kind, sessions, "app_view.import_replace");
@@ -257,8 +246,8 @@ impl AppView {
                     );
                 }
                 Err(error) => {
-                    tracing::warn!(error = %error, "app_view.import_replace");
-                    feedback::failure("Could not choose Replace", error, window, cx);
+                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.import_replace");
+                    feedback::failure("Could not choose Replace", format!("{error:#}"), window, cx);
                 }
             })
             .ok();

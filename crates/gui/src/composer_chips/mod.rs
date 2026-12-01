@@ -344,14 +344,14 @@ impl ComposerChips {
     /// Replaces the sampling presets on offer, or shows why they could not be listed.
     pub fn show_sampling(
         &mut self,
-        listed: Result<SamplingChoices, String>,
+        listed: anyhow::Result<SamplingChoices>,
         cx: &mut Context<Self>,
     ) {
         match listed {
             Ok(choices) => self.sampling = Some(choices),
-            Err(message) => {
+            Err(error) => {
                 self.sampling = None;
-                self.error = Some(message.into());
+                self.error = Some(format!("{error:#}").into());
             }
         }
         self.close_disabled_menu();

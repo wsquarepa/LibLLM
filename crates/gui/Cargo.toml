@@ -17,6 +17,7 @@ adamantine-config.workspace = true
 adamantine-core.workspace = true
 adamantine-protocol.workspace = true
 adamantine-storage.workspace = true
+anyhow.workspace = true
 blake3.workspace = true
 clap.workspace = true
 gpui-component.workspace = true

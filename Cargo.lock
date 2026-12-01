@@ -237,6 +237,7 @@ dependencies = [
  "adamantine-core",
  "adamantine-protocol",
  "adamantine-storage",
+ "anyhow",
  "blake3",
  "clap",
  "gpui-component",

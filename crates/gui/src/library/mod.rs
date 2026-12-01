@@ -345,8 +345,8 @@ impl Library {
     }
 
     /// Shows the stored objects, or why they could not be read.
-    pub(crate) fn load(&mut self, entries: Result<LibraryEntries, String>, cx: &mut Context<Self>) {
-        self.entries = Some(entries);
+    pub(crate) fn load(&mut self, entries: anyhow::Result<LibraryEntries>, cx: &mut Context<Self>) {
+        self.entries = Some(entries.map_err(|error| format!("{error:#}")));
         // The presets do not wait for these, so a selection among them is left alone.
         match self.kind.cards() {
             Some(_) => self.refilter(cx),

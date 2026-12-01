@@ -203,12 +203,12 @@ impl Library {
     /// selected preset was removed, the cursor stays at its former position, clamped to the list.
     pub(crate) fn show_presets(
         &mut self,
-        listed: Result<Vec<SamplingPreset>, String>,
+        listed: anyhow::Result<Vec<SamplingPreset>>,
         cx: &mut Context<Self>,
     ) {
         let selected = self.selected_preset();
         let previous_position = self.presets.cursor.unwrap_or(0);
-        self.presets.listed = Some(listed);
+        self.presets.listed = Some(listed.map_err(|error| format!("{error:#}")));
         self.presets.refilter();
         let position = selected.and_then(|id| self.presets.position_of(id));
         self.presets.cursor = position.or_else(|| {

@@ -28,6 +28,7 @@ mod unlock;
 mod updates;
 mod verify;
 mod window_geometry;
+mod worker;
 
 use std::path::Path;
 use std::sync::Arc;

@@ -14,6 +14,7 @@ use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
 
 use super::AppView;
+use super::worker::read_database;
 use crate::new_chat::{ChosenChat, DIALOG_WIDTH, NewChatOffer, NewChatWizard, WizardEvent};
 use crate::tokio_bridge;
 
@@ -81,16 +82,15 @@ impl AppView {
         if self.new_chat.is_some() {
             return;
         }
-        let Some((path, key)) = self.database_location() else {
+        let Some(location) = self.database_location() else {
             return;
         };
         let Some(saved) = self.new_chat_config(cx) else {
             return;
         };
-        let reading = tokio_bridge::spawn_blocking(cx, move || {
-            let db = Database::open_for_reading(&path, key.as_ref())?;
-            let offer = read_offer(&db)?;
-            let pictures = read_persona_pictures(&db, &offer.personas);
+        let reading = read_database(cx, location, |db| {
+            let offer = read_offer(db)?;
+            let pictures = read_persona_pictures(db, &offer.personas);
             Ok::<_, SessionStoreError>((offer, pictures))
         });
 
@@ -131,12 +131,9 @@ impl AppView {
         let loading = wizard.downgrade();
         self.new_chat = Some(wizard);
         cx.spawn_in(window, async move |this, cx| {
-            let read = match reading.await {
-                Ok(read) => read.map_err(|error| error_chain(&error)),
-                Err(error) => Err(error_chain(&error)),
-            };
+            let read = reading.await;
             if let Err(error) = &read {
-                tracing::error!(error = %error, "app_view.new_chat_offer");
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_offer");
             }
             this.update_in(cx, |view, window, cx| {
                 let (offer, pictures) = match read {

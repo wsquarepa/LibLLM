@@ -205,7 +205,7 @@ impl NewChatWizard {
     /// Shows what was read, or why it could not be. `persona_pictures` is by slug.
     pub(crate) fn load(
         &mut self,
-        offer: Result<NewChatOffer, String>,
+        offer: anyhow::Result<NewChatOffer>,
         persona_pictures: HashMap<String, Arc<Image>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -214,7 +214,7 @@ impl NewChatWizard {
             self.persona.load(&offer.personas, persona_pictures);
             self.finalize.load(&offer.presets, window, cx);
         }
-        self.offer = Some(offer);
+        self.offer = Some(offer.map_err(|error| format!("{error:#}")));
         self.refilter(cx);
         self.describe_persona(cx);
     }

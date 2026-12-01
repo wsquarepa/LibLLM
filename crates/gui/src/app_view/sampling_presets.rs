@@ -1,19 +1,18 @@
 //! The database work behind the Sampling preset chip and the Library's sampling presets.
 
-use std::error::Error;
-
 use adamantine_app::sampling_presets;
 use adamantine_core::sampling::SamplingPreset;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
+use adamantine_storage::error::DbError;
 use gpui::{Context, Entity, Window};
 use uuid::Uuid;
 
+use super::worker::{read_database, run_blocking};
 use super::{AppView, feedback};
 use crate::composer_chips::SamplingChoices;
 use crate::confirm;
 use crate::library::{EditorStart, Library, PresetDraft, PresetRequest};
-use crate::tokio_bridge;
 
 const DATABASE_CLOSED: &str = "The data directory is not open.";
 
@@ -28,22 +27,20 @@ fn deletion_consequence(name: &str, sessions: usize) -> String {
 }
 
 /// The stored presets, or why they could not be listed.
-type Listed = Result<Vec<SamplingPreset>, String>;
+type Listed = Result<Vec<SamplingPreset>, DbError>;
 
 fn list_presets(db: &Database) -> Listed {
-    sampling_presets::list(db).map_err(|error| {
-        tracing::error!(error = %error_chain(&error), "app_view.list_sampling_presets");
-        error_chain(&error)
+    sampling_presets::list(db).inspect_err(|error| {
+        tracing::error!(error = %error_chain(error), "app_view.list_sampling_presets");
     })
 }
 
 /// What the chip offers: every preset, and the one `session_id` is linked to.
-fn read_choices(db: &Database, session_id: Option<&str>) -> Result<SamplingChoices, String> {
-    let presets = sampling_presets::list(db).map_err(|error| error_chain(&error))?;
+fn read_choices(db: &Database, session_id: Option<&str>) -> Result<SamplingChoices, DbError> {
+    let presets = sampling_presets::list(db)?;
     let active = session_id
         .map(|id| sampling_presets::for_session(db, id))
-        .transpose()
-        .map_err(|error| error_chain(&error))?
+        .transpose()?
         .map(|preset| preset.id);
     Ok(SamplingChoices { presets, active })
 }
@@ -52,23 +49,15 @@ impl AppView {
     /// Gives the Sampling preset chip the stored presets and the open session's link, read off
     /// the foreground. A reading that a later one overtakes is dropped.
     pub(super) fn publish_sampling_chip(&mut self, cx: &mut Context<Self>) {
-        let Some((path, key)) = self.database_location() else {
+        let Some(location) = self.database_location() else {
             return;
         };
         let session = self.open_session_id().map(str::to_owned);
-        let reading = tokio_bridge::spawn_blocking(cx, move || {
-            let db = Database::open_for_reading(&path, key.as_ref())
-                .map_err(|error| error_chain(&error))?;
-            read_choices(&db, session.as_deref())
-        });
+        let reading = read_database(cx, location, move |db| read_choices(db, session.as_deref()));
         self.sampling_chip_reading = Some(cx.spawn(async move |this, cx| {
-            let listed = match reading.await {
-                Ok(listed) => listed,
-                Err(error) => Err(error_chain(&error)),
-            };
-            let listed = listed.map_err(|error| {
-                tracing::error!(error = %error, "app_view.list_sampling_presets");
-                format!("The sampling presets cannot be listed: {error}")
+            let listed = reading.await.map_err(|error| {
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.list_sampling_presets");
+                error.context("The sampling presets cannot be listed")
             });
             this.update(cx, |view, cx| {
                 view.composer_chips(cx)
@@ -105,10 +94,10 @@ impl AppView {
     /// Runs `work` off the foreground on a connection of its own, then gives `done` what came of
     /// it. A request made while another is running is dropped, so a repeated key stores one
     /// change and asks one question.
-    fn request_preset_work<T: Send + 'static, E: Error>(
+    fn request_preset_work<T: Send + 'static, E: Into<anyhow::Error>>(
         &mut self,
         work: impl FnOnce(&mut Database) -> Result<T, E> + Send + 'static,
-        done: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -116,20 +105,16 @@ impl AppView {
             return;
         }
         let Some((path, key)) = self.database_location() else {
-            done(self, Err(DATABASE_CLOSED.to_owned()), window, cx);
+            done(self, Err(anyhow::Error::msg(DATABASE_CLOSED)), window, cx);
             return;
         };
         self.preset_work_running = true;
-        let working = tokio_bridge::spawn_blocking(cx, move || {
-            let mut db =
-                Database::open_current(&path, key.as_ref()).map_err(|error| error_chain(&error))?;
-            work(&mut db).map_err(|error| error_chain(&error))
+        let working = run_blocking(cx, move || -> anyhow::Result<T> {
+            let mut db = Database::open_current(&path, key.as_ref())?;
+            work(&mut db).map_err(Into::into)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = match working.await {
-                Ok(outcome) => outcome,
-                Err(error) => Err(error_chain(&error)),
-            };
+            let outcome = working.await;
             this.update_in(cx, |view, window, cx| {
                 view.preset_work_running = false;
                 done(view, outcome, window, cx);
@@ -148,23 +133,16 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((path, key)) = self.database_location() else {
+        let Some(location) = self.database_location() else {
             library.update(cx, |library, cx| {
-                library.show_presets(Err(DATABASE_CLOSED.to_owned()), cx);
+                library.show_presets(Err(anyhow::Error::msg(DATABASE_CLOSED)), cx);
             });
             return;
         };
-        let reading = tokio_bridge::spawn_blocking(cx, move || {
-            let db = Database::open_for_reading(&path, key.as_ref())
-                .map_err(|error| error_chain(&error))?;
-            list_presets(&db)
-        });
+        let reading = read_database(cx, location, list_presets);
         let library = library.downgrade();
         self.library_presets_reading = Some(cx.spawn_in(window, async move |this, cx| {
-            let listed = match reading.await {
-                Ok(listed) => listed,
-                Err(error) => Err(error_chain(&error)),
-            };
+            let listed = reading.await;
             this.update_in(cx, |view, window, cx| {
                 library
                     .update(cx, |library, cx| {
@@ -193,7 +171,9 @@ impl AppView {
         // A reading still under way may predate the change.
         self.library_presets_reading = None;
         if let Some(library) = &self.library {
-            library.update(cx, |library, cx| library.show_presets(listed, cx));
+            library.update(cx, |library, cx| {
+                library.show_presets(listed.map_err(Into::into), cx);
+            });
         }
         self.publish_sampling_chip(cx);
     }
@@ -238,8 +218,10 @@ impl AppView {
                     library.update(cx, |library, cx| library.preset_saved(id, window, cx));
                 }
                 Err(error) => {
-                    tracing::warn!(error = %error, "app_view.sampling_preset_save");
-                    library.update(cx, |library, cx| library.preset_save_failed(error, cx));
+                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.sampling_preset_save");
+                    library.update(cx, |library, cx| {
+                        library.preset_save_failed(format!("{error:#}"), cx);
+                    });
                 }
             },
             window,
@@ -267,8 +249,10 @@ impl AppView {
                     });
                 }
                 Err(error) => {
-                    tracing::warn!(error = %error, "app_view.sampling_preset_rename");
-                    library.update(cx, |library, cx| library.fail_rename(error, cx));
+                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.sampling_preset_rename");
+                    library.update(cx, |library, cx| {
+                        library.fail_rename(format!("{error:#}"), cx);
+                    });
                 }
             },
             window,
@@ -372,19 +356,24 @@ impl AppView {
     }
 }
 
-fn duplicate_failed(error: &dyn std::fmt::Display, window: &mut Window, cx: &mut Context<AppView>) {
-    tracing::warn!(error = %error, "app_view.sampling_preset_duplicate");
+fn duplicate_failed(error: &anyhow::Error, window: &mut Window, cx: &mut Context<AppView>) {
+    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.sampling_preset_duplicate");
     feedback::failure(
         "Could not duplicate the preset",
-        error.to_string(),
+        format!("{error:#}"),
         window,
         cx,
     );
 }
 
-fn deletion_failed(error: &dyn std::fmt::Display, window: &mut Window, cx: &mut Context<AppView>) {
-    tracing::warn!(error = %error, "app_view.sampling_preset_delete");
-    feedback::failure("Could not delete the preset", error.to_string(), window, cx);
+fn deletion_failed(error: &anyhow::Error, window: &mut Window, cx: &mut Context<AppView>) {
+    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.sampling_preset_delete");
+    feedback::failure(
+        "Could not delete the preset",
+        format!("{error:#}"),
+        window,
+        cx,
+    );
 }
 
 #[cfg(test)]

@@ -1,11 +1,10 @@
 //! Opening the Library, and the database work behind what it asks for.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use adamantine_app::characters::{self, PictureError};
 use adamantine_app::sessions_store::SessionStoreError;
-use adamantine_core::crypto::DerivedKey;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use gpui::{Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*, px};
@@ -13,6 +12,7 @@ use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
 
 use super::settings::ReturnFocus;
+use super::worker::{DatabaseLocation, read_database};
 use super::{AppView, feedback};
 use crate::library::{
     Arrival, CardGridHost, CardKind, DIALOG_WIDTH, EditorStart, Library, LibraryEvent,
@@ -30,9 +30,6 @@ fn show_loaded_picture<H: CardGridHost>(
         cx.notify();
     }
 }
-
-/// Where a worker thread opens its own connection, with the key of an encrypted directory.
-type DatabaseLocation = (PathBuf, Option<DerivedKey>);
 
 /// A picture as stored after a change, with its new content key.
 struct StoredPicture {
@@ -141,12 +138,6 @@ impl AppView {
         }
     }
 
-    pub(super) fn database_location(&self) -> Option<DatabaseLocation> {
-        let directory = self.session.directory()?;
-        let key = self.keys().map(|keys| keys.db_key().clone());
-        Some((directory.database_path(), key))
-    }
-
     pub(super) fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_library_editing(None, window, cx);
     }
@@ -233,21 +224,15 @@ impl AppView {
 
     /// Reads the characters and personas the Library lists, off the foreground thread.
     pub(super) fn reload_library_entries(&self, library: &Entity<Library>, cx: &mut Context<Self>) {
-        let Some((path, key)) = self.database_location() else {
+        let Some(location) = self.database_location() else {
             return;
         };
-        let listing = tokio_bridge::spawn_blocking(cx, move || {
-            let db = Database::open_for_reading(&path, key.as_ref())?;
-            characters::list_library(&db)
-        });
+        let listing = read_database(cx, location, characters::list_library);
         let loading = library.downgrade();
         cx.spawn(async move |_, cx| {
-            let entries = match listing.await {
-                Ok(listed) => listed.map_err(|error| error_chain(&error)),
-                Err(error) => Err(error_chain(&error)),
-            };
+            let entries = listing.await;
             if let Err(error) = &entries {
-                tracing::error!(error = %error, "app_view.library_list");
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.library_list");
             }
             loading
                 .update(cx, |library, cx| library.load(entries, cx))
@@ -276,16 +261,15 @@ impl AppView {
         if unread.is_empty() {
             return Task::ready(());
         }
-        let Some((path, key)) = self.database_location() else {
+        let Some(location) = self.database_location() else {
             return Task::ready(());
         };
-        let reading = tokio_bridge::spawn_blocking(cx, move || {
-            let db = Database::open_for_reading(&path, key.as_ref())?;
+        let reading = read_database(cx, location, move |db| {
             Ok::<_, SessionStoreError>(
                 unread
                     .into_iter()
                     .map(|request| {
-                        let png = read_picture(&db, &request);
+                        let png = read_picture(db, &request);
                         (request, png)
                     })
                     .collect::<Vec<_>>(),
@@ -294,13 +278,9 @@ impl AppView {
         let host = host.downgrade();
         cx.spawn(async move |this, cx| {
             let read = match reading.await {
-                Ok(Ok(read)) => read,
-                Ok(Err(error)) => {
-                    tracing::warn!(error = %error_chain(&error), "app_view.library_pictures");
-                    return;
-                }
+                Ok(read) => read,
                 Err(error) => {
-                    tracing::warn!(error = %error_chain(&error), "app_view.library_pictures");
+                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.library_pictures");
                     return;
                 }
             };

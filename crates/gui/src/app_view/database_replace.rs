@@ -200,6 +200,9 @@ impl AppView {
             }
             Err(error) => {
                 tracing::error!(error = %error_chain(&error), "app_view.replace_database");
+                if let DatabaseReplaceError::IndexUnavailable(unavailable) = &error {
+                    self.set_backup_index_unavailable(Some(unavailable.clone()), cx);
+                }
                 let message = format!("The database was not replaced: {}", error_chain(&error));
                 self.report_loan_problem(PROBLEM_TITLE, message, window, cx);
             }

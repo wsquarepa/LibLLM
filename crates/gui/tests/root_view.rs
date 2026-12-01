@@ -5236,6 +5236,147 @@ async fn while_the_backup_index_cannot_open_the_hourly_and_closing_backups_are_s
     assert!(rekey_journal_path().exists());
 }
 
+/// Interrupts a passkey change from [`PASSKEY`] in the open directory with a journal that matches
+/// neither passkey, as [`unresolvable_passkey_change_startup`] leaves one before launch.
+fn strand_a_passkey_change() {
+    let dir = adamantine_config::data_dir();
+    adamantine_backup::rekey::prepare_rekey(
+        &dir,
+        &derived_keys(PASSKEY),
+        &derived_keys(NEW_PASSKEY),
+    )
+    .expect("the change begins");
+    let fingerprint = |text: &str| {
+        adamantine_backup::crypto::compute_kek_fingerprint(derived_keys(text).backup_key())
+    };
+    adamantine_backup::rekey::write_journal(
+        &dir.join("backups"),
+        &adamantine_backup::rekey::RekeyJournal {
+            old_fp: fingerprint(ARCHIVED_PASSKEY),
+            new_fp: fingerprint(NEW_PASSKEY),
+        },
+    )
+    .expect("the journal is rewritten");
+}
+
+/// Unlocks a directory whose interrupted passkey change the unlock resolves, so the backup
+/// index opens.
+fn unlock_with_a_backup_index_that_opens(
+    cx: &mut TestAppContext,
+) -> (Entity<AppView>, VisualTestContext) {
+    let (view, mut visual) = open_visual_app_with(cx, interrupted_passkey_change_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    wait_until(&mut visual, |_| !rekey_journal_path().exists());
+    (view, visual)
+}
+
+fn backup_points_status(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    settings_modal(view, visual)
+        .read_with(visual, |settings, _| settings.backup_points_status())
+        .map(|status| status.to_string())
+}
+
+#[gpui::test]
+async fn a_settings_read_that_newly_finds_the_backup_index_unable_to_open_raises_the_toast(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_a_backup_index_that_opens(cx);
+    strand_a_passkey_change();
+
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    wait_until(&mut visual, |visual| toast_count(visual) == 1);
+    assert_toast_text(&feedback, BACKUP_INDEX_UNAVAILABLE_TOAST);
+    let steps = backup_points_status(&view, &visual).expect("the steps are shown");
+    assert!(
+        steps.ends_with("Then close and reopen Settings."),
+        "{steps}"
+    );
+}
+
+#[gpui::test]
+async fn a_backup_index_that_then_fails_for_another_reason_shows_that_failure_and_drops_the_toast(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_an_unresolvable_passkey_change(cx);
+    std::fs::remove_file(rekey_journal_path()).expect("the journal is removed");
+    std::fs::write(backup_index_path(), "not an index").expect("the index is damaged");
+
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        backup_points_status(&view, visual)
+            .is_some_and(|status| status.starts_with("The backup points could not be read: "))
+    });
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+
+    assert_eq!(toast_count(&mut visual), 0, "the toast is withdrawn");
+}
+
+#[gpui::test]
+async fn replacing_the_database_while_the_backup_index_cannot_open_says_so_and_raises_the_toast(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_a_backup_index_that_opens(cx);
+    let id = adamantine_core::session::generate_session_id();
+    let (_copy_dir, copy) = plaintext_copy_with_session(&id, "From the file");
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        listed_points(&view, visual).len() == 1
+    });
+    strand_a_passkey_change();
+
+    ask_to_replace_with(&mut visual, &copy);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    let error = settings_error(&view, &visual).expect("the failure is shown");
+    assert_eq!(
+        error,
+        "The database was not replaced: the mandatory backup could not run: An interrupted \
+         passkey change left a journal that matches neither the current passkey nor the one \
+         before it, so the backup index cannot open."
+    );
+    wait_until(&mut visual, |visual| toast_count(visual) == 1);
+    assert_eq!(
+        backup_actions_locked(&view, &visual),
+        vec![Some(INDEX_UNAVAILABLE_NOTE.to_owned()); BACKUP_ACTION_ROWS.len()]
+    );
+}
+
+#[gpui::test]
+async fn an_import_replace_while_the_backup_index_cannot_open_says_so_in_its_status(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_an_unresolvable_passkey_change(cx);
+    visual.update(|window, cx| window.clear_notifications(cx));
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    commit_import(&view, &mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    choose_replace(&mut visual, 0, 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    commit_import(&view, &mut visual);
+
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some(
+            "The backup taken before replacing could not run, so nothing was imported: An \
+             interrupted passkey change left a journal that matches neither the current \
+             passkey nor the one before it, so the backup index cannot open."
+        )
+    );
+}
+
 /// What the Verify row shows of its last result, once there is one.
 fn verify_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     settings_modal(view, visual).read_with(visual, |settings, _| settings.verify_result())

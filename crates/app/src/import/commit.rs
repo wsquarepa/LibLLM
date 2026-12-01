@@ -9,7 +9,7 @@ use adamantine_core::crypto::KeySet;
 use adamantine_storage::db::Database;
 
 use super::{ImportError, ImportItem, find_by_name, insert, replace};
-use crate::backup_points;
+use crate::backup_points::{self, IndexUnavailable};
 
 /// One row of a commit: an item, already under the name it is stored as.
 #[derive(Debug)]
@@ -23,6 +23,17 @@ pub struct CommitRow {
 pub enum CommitError {
     #[error("The backup taken before replacing failed, so nothing was imported")]
     Backup(#[source] BackupError),
+    #[error("The backup taken before replacing could not run, so nothing was imported")]
+    IndexUnavailable(#[source] IndexUnavailable),
+}
+
+impl From<BackupError> for CommitError {
+    fn from(error: BackupError) -> Self {
+        match IndexUnavailable::from_backup_error(error) {
+            Ok(unavailable) => Self::IndexUnavailable(unavailable),
+            Err(other) => Self::Backup(other),
+        }
+    }
 }
 
 /// Stores `rows` in order into `db`, the database of `data_dir`, and reports each row's outcome
@@ -33,7 +44,9 @@ pub enum CommitError {
 /// says. A replacing row whose stored item is gone fails with
 /// [`ImportError::ReplacedItemGone`].
 ///
-/// Errors with [`CommitError::Backup`] when that backup fails; no row is stored or reported then.
+/// Errors with [`CommitError::IndexUnavailable`] when that backup cannot open the backup index
+/// for a journal that matches neither passkey, and with [`CommitError::Backup`] when it fails
+/// otherwise; no row is stored or reported then.
 pub fn commit(
     data_dir: &Path,
     keys: Option<&KeySet>,
@@ -43,7 +56,7 @@ pub fn commit(
     mut stored: impl FnMut(usize, Result<(), ImportError>),
 ) -> Result<(), CommitError> {
     if rows.iter().any(|row| row.replaces) {
-        backup_points::back_up_now(data_dir, keys, backup).map_err(CommitError::Backup)?;
+        backup_points::back_up_now(data_dir, keys, backup)?;
     }
     for (position, row) in rows.into_iter().enumerate() {
         let outcome = if row.replaces {

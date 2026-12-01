@@ -231,9 +231,11 @@ pub struct AppView {
     /// Shows the latest read of the backup points in Settings. Replacing it drops what the
     /// read before would still have shown.
     backup_points_reading: Option<Task<()>>,
-    /// Why the backup index cannot open, from the last open that failed so, until one succeeds.
+    /// Why the backup index cannot open, from the last open that failed so, until an open
+    /// succeeds or fails for another reason.
     backup_index_unavailable: Option<IndexUnavailable>,
-    /// The window this view fills, for feedback withdrawn from where no `Window` is at hand.
+    /// The window this view fills, for feedback raised or withdrawn from where no `Window` is at
+    /// hand.
     window: AnyWindowHandle,
     /// Runs the hourly backup while the directory is unlocked.
     hourly_backup: Option<HourlyBackupTimer>,

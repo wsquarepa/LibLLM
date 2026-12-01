@@ -4,7 +4,7 @@ use adamantine_core::preset::RejectedPresetFile;
 use adamantine_core::text::error_chain;
 use gpui::{
     Anchor, AnyWindowHandle, App, Context, Global, InteractiveElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
 };
 use gpui_component::button::Button;
 use gpui_component::notification::Notification;
@@ -234,6 +234,23 @@ pub(super) fn backup_index_unavailable(window: &mut Window, cx: &mut Context<App
         window,
         cx,
     );
+}
+
+/// Raises the toast of [`backup_index_unavailable`] in `window` once the update of `view` that
+/// asks has ended, as [`withdraw_backup_index_unavailable`] withdraws it.
+pub(super) fn raise_backup_index_unavailable(
+    window: AnyWindowHandle,
+    view: WeakEntity<AppView>,
+    cx: &mut App,
+) {
+    cx.defer(move |cx| {
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |_, cx| backup_index_unavailable(window, cx))
+                    .ok();
+            })
+            .ok();
+    });
 }
 
 /// Withdraws the toast of [`backup_index_unavailable`] from `window`, if it is shown. The view

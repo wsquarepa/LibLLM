@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use adamantine_app::data_operation::DataOperation;
-use adamantine_app::import::{self, ImportError, ImportKind, StoredNames};
+use adamantine_app::import::{self, CommitError, ImportError, ImportKind, StoredNames};
 use adamantine_core::config::BackupConfig;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
@@ -360,6 +360,11 @@ impl AppView {
             CommitEnd::Aborted(reason) => Some(SharedString::from(format!("{reason:#}"))),
             CommitEnd::Finished | CommitEnd::Stopped(_) => None,
         };
+        if let CommitEnd::Aborted(reason) = &end
+            && let Some(CommitError::IndexUnavailable(unavailable)) = reason.downcast_ref()
+        {
+            self.set_backup_index_unavailable(Some(unavailable.clone()), cx);
+        }
         import.update(cx, |import, cx| match end {
             CommitEnd::Finished => import.finish_commit(None, cx),
             CommitEnd::Aborted(reason) => {

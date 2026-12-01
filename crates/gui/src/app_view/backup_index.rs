@@ -3,17 +3,16 @@
 //!
 //! An interrupted passkey change leaves a re-key journal that the next writing open of the index
 //! resolves, so the app opens the index once after unlock instead of leaving that to the closing
-//! backup. A journal that matches neither passkey leaves the index unable to open: a sticky toast
-//! leads to Data & security, which shows the manual steps and disables every backup action, and
-//! the hourly and closing backups skip, until an open succeeds. Settings opens the index each
-//! time it lists the backup points, so a fix made by hand is picked up there without a restart,
-//! and the toast is withdrawn.
+//! backup. A journal that matches neither passkey leaves the index unable to open, whichever open
+//! finds it: a sticky toast leads to Data & security, which shows the manual steps and disables
+//! every backup action, and the hourly and closing backups skip, until an open succeeds or fails
+//! for another reason. Settings opens the index each time it lists the backup points, so a fix
+//! made by hand is picked up there without a restart, and the toast is withdrawn.
 
-use adamantine_app::backup_points::{IndexUnavailable, ListBackupPointsError};
+use adamantine_app::backup_points::IndexUnavailable;
 use adamantine_app::data_operation::DataOperation;
 use gpui::{Context, Window};
 
-use super::backups::PointsRead;
 use super::{AppView, feedback};
 
 impl AppView {
@@ -37,29 +36,11 @@ impl AppView {
                 return;
             };
             let (points, operation) = work.await;
-            this.update_in(cx, |view, window, cx| {
-                view.finish_backup_index_open(points, window, cx);
-            })
-            .ok();
+            this.update(cx, |view, cx| view.finish_backup_points_read(points, cx))
+                .ok();
             drop(operation);
         })
         .detach();
-    }
-
-    /// Takes in the open after unlock like any read of the backup points, and raises the sticky
-    /// toast when it found the index unable to open. It runs once per unlock, so the toast is
-    /// raised once.
-    fn finish_backup_index_open(
-        &mut self,
-        points: PointsRead,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let unavailable = matches!(points, Err(ListBackupPointsError::IndexUnavailable(_)));
-        self.finish_backup_points_read(points, cx);
-        if unavailable {
-            feedback::backup_index_unavailable(window, cx);
-        }
     }
 
     /// Whether the last open of the backup index found it unable to open, which every backup
@@ -69,7 +50,8 @@ impl AppView {
     }
 
     /// Records why the backup index cannot open, or that it opened, and shows it in Settings.
-    /// An open that succeeds after one that could not withdraws the sticky toast.
+    /// The first open that finds the index unable to open raises the sticky toast, and one that
+    /// finds otherwise after it withdraws the toast.
     pub(super) fn set_backup_index_unavailable(
         &mut self,
         unavailable: Option<IndexUnavailable>,
@@ -78,8 +60,12 @@ impl AppView {
         if self.backup_index_unavailable == unavailable {
             return;
         }
-        if unavailable.is_none() {
-            feedback::withdraw_backup_index_unavailable(self.window, cx);
+        match (&self.backup_index_unavailable, &unavailable) {
+            (None, Some(_)) => {
+                feedback::raise_backup_index_unavailable(self.window, cx.weak_entity(), cx);
+            }
+            (Some(_), None) => feedback::withdraw_backup_index_unavailable(self.window, cx),
+            (Some(_), Some(_)) | (None, None) => {}
         }
         self.backup_index_unavailable = unavailable;
         self.publish_backup_index(cx);

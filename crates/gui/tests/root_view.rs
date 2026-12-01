@@ -827,19 +827,39 @@ async fn a_wrong_passkey_is_refused_inline_and_a_retry_unlocks(cx: &mut TestAppC
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
 }
 
+/// Writes an executable `/bin/sh` askpass program that runs `body` into `dir`.
+///
+/// A child process does the writing. Were this process to hold a writable descriptor to the
+/// script, a test forking on another thread would inherit it, and executing the script would
+/// fail with "Text file busy" until that fork had run its own program.
+#[cfg(unix)]
+fn askpass_script(dir: &Path, body: &str) -> PathBuf {
+    let program = dir.join("askpass");
+    let output = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#,
+            "sh",
+        ])
+        .arg(&program)
+        .arg(body)
+        .output()
+        .expect("the script writer runs");
+    assert!(
+        output.status.success(),
+        "askpass script is not written: {output:?}"
+    );
+    program
+}
+
 /// Opens an encrypted directory with an askpass program that runs the shell `body`.
 #[cfg(unix)]
 fn open_with_askpass_script(
     cx: &mut TestAppContext,
     body: &str,
 ) -> (Entity<AppView>, VisualTestContext, TempDir) {
-    use std::os::unix::fs::PermissionsExt;
-
     let tools = tempfile::tempdir().expect("askpass dir");
-    let program = tools.path().join("askpass");
-    std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).expect("askpass script is written");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-        .expect("askpass script is executable");
+    let program = askpass_script(tools.path(), body);
     let (window, view) = open_app_with_askpass(
         cx,
         Config::default(),
@@ -6453,21 +6473,15 @@ async fn forgetting_without_a_credential_store_turns_remembering_off_for_good(
 /// An askpass program that waits for `release` to exist, then runs the shell `after`.
 #[cfg(unix)]
 fn hung_askpass(after: &str) -> (PathBuf, PathBuf, TempDir) {
-    use std::os::unix::fs::PermissionsExt;
-
     let tools = tempfile::tempdir().expect("askpass dir");
-    let program = tools.path().join("askpass");
     let release = tools.path().join("release");
-    std::fs::write(
-        &program,
-        format!(
-            "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.02; done\n{after}\n",
+    let program = askpass_script(
+        tools.path(),
+        &format!(
+            "while [ ! -e '{}' ]; do sleep 0.02; done\n{after}",
             release.display()
         ),
-    )
-    .expect("askpass script is written");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-        .expect("askpass script is executable");
+    );
     (program, release, tools)
 }
 
@@ -6532,15 +6546,10 @@ async fn a_hung_askpass_that_answers_after_the_user_typed_instead_does_not_unloc
 async fn a_stale_entry_is_reported_in_the_layout_when_askpass_unlocks_anyway(
     cx: &mut TestAppContext,
 ) {
-    use std::os::unix::fs::PermissionsExt;
-
     let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let tools = tempfile::tempdir().expect("askpass dir");
-    let program = tools.path().join("askpass");
-    std::fs::write(&program, format!("#!/bin/sh\necho '{PASSKEY}'\n")).expect("script written");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-        .expect("script is executable");
+    let program = askpass_script(tools.path(), &format!("echo '{PASSKEY}'"));
     let store = in_memory_store();
     let startup = encrypted_dir_startup();
     store

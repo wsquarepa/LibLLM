@@ -807,6 +807,69 @@ echo test-passkey"#,
     assert_eq!(db.list_sessions().unwrap().len(), 1);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn askpass_unlocks_an_encrypted_directory_and_saves_a_message() {
+    let dir = common::temp_dir();
+    let (opened, keys) = adamantine_app::data_dir::set_up_passkey(
+        dir.path(),
+        zeroize::Zeroizing::new("test-passkey".to_owned()),
+    )
+    .unwrap();
+    drop(opened);
+    let tools = common::temp_dir();
+    let askpass = common::askpass_script(tools.path(), "echo test-passkey");
+    let mut command = std::process::Command::new(common::client_bin());
+    command
+        .arg("-d")
+        .arg(dir.path())
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env("ADAMANTINE_ASKPASS", askpass);
+
+    let (stderr, _) = send_one_message(command).await;
+
+    let id = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("Session: "))
+        .expect("the command printed a saved session ID");
+    let db = Database::open_for_reading(&dir.path().join("data.db"), Some(keys.db_key())).unwrap();
+    assert_eq!(
+        db.load_session(id)
+            .expect("read saved session")
+            .tree
+            .node_count(),
+        2
+    );
+}
+
+#[test]
+fn a_missing_askpass_program_is_reported_for_a_saved_message() {
+    let dir = common::temp_dir();
+    adamantine_app::data_dir::set_up_passkey(
+        dir.path(),
+        zeroize::Zeroizing::new("test-passkey".to_owned()),
+    )
+    .unwrap();
+    let tools = common::temp_dir();
+    let missing = tools.path().join("missing-askpass");
+    let output = std::process::Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .args(["-m", "hi"])
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env("ADAMANTINE_ASKPASS", &missing)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!("{} could not be run", missing.display())),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty());
+}
+
 #[test]
 fn passkey_is_rejected_for_plaintext_data_directory() {
     let dir = common::temp_dir();

@@ -559,7 +559,12 @@ impl SettingsModal {
     /// Why the control of `row` cannot be used, such as "Set by ADAMANTINE_API_URL".
     pub fn locked_reason(&self, row: Row) -> Option<String> {
         match row {
-            Row::Passkey => return self.passkey_locked.map(str::to_owned),
+            Row::Passkey => {
+                return self
+                    .passkey_locked
+                    .map(str::to_owned)
+                    .or_else(|| self.backups.index_unavailable_note());
+            }
             Row::BackUpNow | Row::Verify | Row::RebuildIndex | Row::ReplaceDatabase => {
                 return self.backups.index_unavailable_note();
             }

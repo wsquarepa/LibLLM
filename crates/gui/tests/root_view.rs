@@ -4920,6 +4920,49 @@ async fn a_passkey_change_matching_neither_passkey_is_a_sticky_toast_opening_the
 }
 
 #[gpui::test]
+async fn while_the_backup_index_cannot_open_change_passkey_is_locked_and_the_toast_goes_once_it_opens(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_an_unresolvable_passkey_change(cx);
+
+    submit(&mut visual, "/passkey");
+
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some(INDEX_UNAVAILABLE_NOTE)
+    );
+    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    open_settings_at(&mut visual, Section::DataSecurity);
+    let passkey_locked = settings_modal(&view, &visual)
+        .read_with(&visual, |settings, _| settings.locked_reason(Row::Passkey));
+    assert_eq!(passkey_locked.as_deref(), Some(INDEX_UNAVAILABLE_NOTE));
+    let steps = settings_modal(&view, &visual)
+        .read_with(&visual, |settings, _| settings.backup_points_status())
+        .expect("the steps are shown in place of the points");
+    assert!(
+        steps.ends_with("Then close and reopen Settings."),
+        "{steps}"
+    );
+    assert_eq!(toast_count(&mut visual), 1);
+
+    std::fs::rename(pre_rekey_sidecar_path(), backup_index_path()).expect("step 1 is done");
+    std::fs::remove_file(rekey_journal_path()).expect("step 2 is done");
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        listed_points(&view, visual).len() == 1
+    });
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+
+    assert_eq!(toast_count(&mut visual), 0, "the toast is withdrawn");
+    let passkey_locked = settings_modal(&view, &visual)
+        .read_with(&visual, |settings, _| settings.locked_reason(Row::Passkey));
+    assert_eq!(passkey_locked, None);
+}
+
+#[gpui::test]
 async fn while_the_backup_index_cannot_open_the_hourly_and_closing_backups_are_skipped(
     cx: &mut TestAppContext,
 ) {

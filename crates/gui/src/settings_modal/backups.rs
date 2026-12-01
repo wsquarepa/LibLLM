@@ -198,7 +198,7 @@ impl Backups {
         if let Some(unavailable) = &self.unavailable {
             return Some(
                 format!(
-                    "{unavailable}\nTo fix it by hand:\n{}\nThen open Settings again.",
+                    "{unavailable}\nTo fix it by hand:\n{}\nThen close and reopen Settings.",
                     unavailable.recovery_steps()
                 )
                 .into(),

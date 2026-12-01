@@ -51,8 +51,9 @@ use adamantine_core::session::NodeId;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::tokenizer::TokenCounter;
 use gpui::{
-    AnyElement, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable as _, Image,
-    IntoElement, Pixels, Render, Subscription, Task, Window, actions, div, prelude::*, px,
+    AnyElement, AnyWindowHandle, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle,
+    Focusable as _, Image, IntoElement, Pixels, Render, Subscription, Task, Window, actions, div,
+    prelude::*, px,
 };
 use gpui_component::input::Escape;
 use gpui_component::resizable::{
@@ -338,6 +339,8 @@ pub struct AppView {
     backup_points_reading: Option<Task<()>>,
     /// Why the backup index cannot open, from the last open that failed so, until one succeeds.
     backup_index_unavailable: Option<IndexUnavailable>,
+    /// The window this view fills, for feedback withdrawn from where no `Window` is at hand.
+    window: AnyWindowHandle,
     /// Runs the hourly backup while the directory is unlocked.
     hourly_backup: Option<HourlyBackupTimer>,
     /// The long data operation that runs from a row of Settings, if any.
@@ -475,6 +478,7 @@ impl AppView {
             data_operations: DataOperations::default(),
             backup_points_reading: None,
             backup_index_unavailable: None,
+            window: window.window_handle(),
             hourly_backup: None,
             row_operation: None,
             pending_rebuild: None,

@@ -6,7 +6,8 @@
 //! backup. A journal that matches neither passkey leaves the index unable to open: a sticky toast
 //! leads to Data & security, which shows the manual steps and disables every backup action, and
 //! the hourly and closing backups skip, until an open succeeds. Settings opens the index each
-//! time it lists the backup points, so a fix made by hand is picked up there without a restart.
+//! time it lists the backup points, so a fix made by hand is picked up there without a restart,
+//! and the toast is withdrawn.
 
 use adamantine_app::backup_points::{IndexUnavailable, ListBackupPointsError};
 use adamantine_app::data_operation::DataOperation;
@@ -68,6 +69,7 @@ impl AppView {
     }
 
     /// Records why the backup index cannot open, or that it opened, and shows it in Settings.
+    /// An open that succeeds after one that could not withdraws the sticky toast.
     pub(super) fn set_backup_index_unavailable(
         &mut self,
         unavailable: Option<IndexUnavailable>,
@@ -75,6 +77,9 @@ impl AppView {
     ) {
         if self.backup_index_unavailable == unavailable {
             return;
+        }
+        if unavailable.is_none() {
+            feedback::withdraw_backup_index_unavailable(self.window, cx);
         }
         self.backup_index_unavailable = unavailable;
         self.publish_backup_index(cx);

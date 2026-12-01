@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use adamantine_app::data_dir::RejectedPresetFile;
 use gpui::{
-    Anchor, App, Context, Global, InteractiveElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Anchor, AnyWindowHandle, App, Context, Global, InteractiveElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::button::Button;
 use gpui_component::notification::Notification;
@@ -210,35 +210,56 @@ pub(super) fn remembered_device_problem(
     window: &mut Window,
     cx: &mut Context<AppView>,
 ) {
+    let message = SharedString::from(message);
     data_security_condition(
-        message.into(),
+        Notification::warning(message.clone()),
+        message,
         REMEMBERED_DEVICE_SETTINGS_SELECTOR,
         window,
         cx,
     );
 }
 
+/// Names the toast of [`backup_index_unavailable`], so it can be withdrawn.
+struct BackupIndexUnavailableToast;
+
 /// The sticky toast for a backup index that cannot open, leading to the steps that fix it.
 pub(super) fn backup_index_unavailable(window: &mut Window, cx: &mut Context<AppView>) {
+    let message = SharedString::from(BACKUP_INDEX_UNAVAILABLE);
     data_security_condition(
-        BACKUP_INDEX_UNAVAILABLE.into(),
+        Notification::warning(message.clone()).id::<BackupIndexUnavailableToast>(),
+        message,
         BACKUP_INDEX_SETTINGS_SELECTOR,
         window,
         cx,
     );
 }
 
+/// Withdraws the toast of [`backup_index_unavailable`] from `window`, if it is shown. The view
+/// asking holds `window` while it updates, so the toast goes once that update ends; a window
+/// closed by then has no toast left to withdraw.
+pub(super) fn withdraw_backup_index_unavailable(window: AnyWindowHandle, cx: &mut App) {
+    cx.defer(move |cx| {
+        window
+            .update(cx, |_, window, cx| {
+                window.remove_notification::<BackupIndexUnavailableToast>(cx);
+            })
+            .ok();
+    });
+}
+
 /// A sticky toast for an app-level condition that is fixed in Data & security, which its Open
 /// Settings action, named `selector`, opens (ADR-0012).
 fn data_security_condition(
+    notification: Notification,
     message: SharedString,
     selector: &'static str,
     window: &mut Window,
     cx: &mut Context<AppView>,
 ) {
-    observe(cx, || FeedbackText::Toast(message.clone()));
+    observe(cx, || FeedbackText::Toast(message));
     let view = cx.weak_entity();
-    let notification = Notification::warning(message).action(move |_, _, _| {
+    let notification = notification.action(move |_, _, _| {
         let view = view.clone();
         Button::new(selector)
             .debug_selector(move || selector.to_owned())

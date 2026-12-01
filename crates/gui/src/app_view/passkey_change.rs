@@ -11,6 +11,7 @@ use gpui_component::WindowExt as _;
 use super::remembered_device::credential_store;
 use super::{AppView, feedback};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
+use crate::settings_modal::INDEX_UNAVAILABLE_NOTE;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 pub(super) const NOT_ENCRYPTED_NOTE: &str =
@@ -35,6 +36,8 @@ impl AppView {
         }
         let refusal = if self.session.keys.is_none() {
             Some(NOT_ENCRYPTED_NOTE)
+        } else if self.backup_index_unavailable() {
+            Some(INDEX_UNAVAILABLE_NOTE)
         } else if self.chat.read(cx).is_generating() {
             Some(PASSKEY_WHILE_GENERATING_NOTE)
         } else {

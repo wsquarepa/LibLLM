@@ -150,6 +150,36 @@ fn a_txt_file_needs_its_kind_chosen() {
 }
 
 #[test]
+fn a_missing_file_says_it_is_missing_whatever_its_extension() {
+    let dir = tempfile::tempdir().unwrap();
+
+    for name in ["gone.txt", "gone.json", "gone"] {
+        let error = read_file(&dir.path().join(name), None).unwrap_err();
+
+        assert!(
+            matches!(error, ImportError::NotFound { .. }),
+            "{name}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_folder_says_it_is_not_a_file_whatever_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["folder", "folder.json"] {
+        let folder = dir.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+
+        let error = read_file(&folder, None).unwrap_err();
+
+        assert!(
+            matches!(error, ImportError::NotRegularFile { .. }),
+            "{name}: {error:?}"
+        );
+    }
+}
+
+#[test]
 fn a_forced_kind_skips_the_signature_check() {
     let dir = tempfile::tempdir().unwrap();
     let named_object = write(&dir, "odd.json", br#"{"name": "Odd", "kind": "text"}"#);

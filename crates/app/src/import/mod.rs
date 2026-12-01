@@ -381,6 +381,7 @@ fn kind_list(kinds: &[ImportKind]) -> String {
 
 /// Reads and parses one file, detecting its kind by signature unless `forced` names it.
 ///
+/// The file is opened first, so a missing file or a folder says so whatever its name.
 /// Detection tries the kinds that read the file's extension in the fixed detection order and
 /// takes the first whose signature matches. A forced kind skips the signature check, so the
 /// parser's own reason is reported when the file is not of that kind. The file's length is
@@ -391,6 +392,7 @@ fn kind_list(kinds: &[ImportKind]) -> String {
 /// the forced kind, it exceeds the cap, no signature matches, it does not parse, or an item's
 /// name is empty or not one its adapter can store.
 pub fn read_file(path: &Path, forced: Option<ImportKind>) -> Result<ParsedFile, ImportError> {
+    let opened = open_regular_file(path)?;
     let extension = lowercase_extension(path);
     let candidates = candidate_kinds(path, &extension, forced)?;
     let not_detected = || ImportError::KindNotDetected {
@@ -405,7 +407,7 @@ pub fn read_file(path: &Path, forced: Option<ImportKind>) -> Result<ParsedFile, 
         .map(|kind| kind.size_cap(&extension))
         .max()
         .unwrap_or_default();
-    let bytes = read_capped(path, limit)?;
+    let bytes = read_capped(path, opened, limit)?;
     let json_object = if extension == "json" {
         json_object(path, &bytes)?
     } else {
@@ -499,10 +501,14 @@ fn kinds_reading(extension: &str) -> Vec<ImportKind> {
         .collect()
 }
 
-/// Reads at most `limit` bytes of a regular file, failing before the read when its length
-/// already exceeds the limit and after it when the file grew past the limit meanwhile.
-fn read_capped(path: &Path, limit: u64) -> Result<Vec<u8>, ImportError> {
-    let read_error = |source: std::io::Error| match source.kind() {
+/// A regular file opened for reading, with its length when it was opened.
+struct OpenedFile {
+    file: std::fs::File,
+    length: u64,
+}
+
+fn read_error(path: &Path, source: std::io::Error) -> ImportError {
+    match source.kind() {
         std::io::ErrorKind::NotFound => ImportError::NotFound {
             path: path.to_owned(),
         },
@@ -510,26 +516,42 @@ fn read_capped(path: &Path, limit: u64) -> Result<Vec<u8>, ImportError> {
             path: path.to_owned(),
             source,
         },
-    };
-    let file = std::fs::File::open(path).map_err(read_error)?;
-    let metadata = file.metadata().map_err(read_error)?;
+    }
+}
+
+/// Opens `path`, erroring with [`ImportError::NotFound`] when it is missing and
+/// [`ImportError::NotRegularFile`] when it is a folder or another non-file.
+fn open_regular_file(path: &Path) -> Result<OpenedFile, ImportError> {
+    let file = std::fs::File::open(path).map_err(|source| read_error(path, source))?;
+    let metadata = file.metadata().map_err(|source| read_error(path, source))?;
     if !metadata.is_file() {
         return Err(ImportError::NotRegularFile {
             path: path.to_owned(),
         });
     }
+    Ok(OpenedFile {
+        file,
+        length: metadata.len(),
+    })
+}
+
+/// Reads at most `limit` bytes of `opened`, failing before the read when its length already
+/// exceeds the limit and after it when the file grew past the limit meanwhile.
+fn read_capped(path: &Path, opened: OpenedFile, limit: u64) -> Result<Vec<u8>, ImportError> {
     let too_large = |bytes: u64| ImportError::TooLarge {
         path: path.to_owned(),
         bytes,
         limit,
     };
-    if metadata.len() > limit {
-        return Err(too_large(metadata.len()));
+    if opened.length > limit {
+        return Err(too_large(opened.length));
     }
     let mut bytes = Vec::new();
-    file.take(limit + 1)
+    opened
+        .file
+        .take(limit + 1)
         .read_to_end(&mut bytes)
-        .map_err(read_error)?;
+        .map_err(|source| read_error(path, source))?;
     let read = bytes.len() as u64;
     if read > limit {
         return Err(too_large(read));

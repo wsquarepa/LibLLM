@@ -68,7 +68,7 @@ fn legacy_v4_solo_session_loads_with_v5_backfill() {
     let db = adamantine_storage::db::Database::open(&db_path, None).unwrap();
 
     // Insert a solo session using only the legacy columns. No session_characters row is
-    // written — this emulates a session written by an older binary before migrations ran.
+    // written, which emulates a session written by an older binary before migrations ran.
     db.execute_statement(
         "INSERT INTO sessions (id, character, created_at, updated_at) \
          VALUES ('legacy-solo', 'alice', 'now', 'now')",

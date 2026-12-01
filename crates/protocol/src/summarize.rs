@@ -9,7 +9,7 @@ use adamantine_core::files::{FileError, ResolvedFile};
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, Role};
 
-/// Matches `run_summary_task`'s `SamplingParams.max_tokens` — the reserved space for
+/// Matches `run_summary_task`'s `SamplingParams.max_tokens`: the reserved space for
 /// the response in the file-summary completion call.
 pub const MAX_SUMMARY_RESPONSE_TOKENS: usize = 512;
 

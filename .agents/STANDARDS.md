@@ -40,8 +40,8 @@ boundaries. A contributor should be able to answer these questions quickly:
 Code is organized around stable concepts, not incidental technical tasks.
 The crates are a domain crate, a storage crate, a protocol crate, a config
 crate, a diagnostics crate, a headless application crate, a CLI
-crate, a GUI crate, and a backup crate. A broad `utils`, `common`, `helpers`, or `misc` crate or module is not
-acceptable.
+crate, a GUI crate, and a backup crate. A broad `utils`, `common`,
+`helpers`, or `misc` crate or module is not acceptable.
 
 Default to private implementation details. Expose only the smallest API needed
 by the next layer. Use `pub(crate)` (or `pub(super)`) for
@@ -71,7 +71,6 @@ Actual layout:
 ├── .agents/
 │   ├── RULES.md        # agent operational guide (authoritative for build/test)
 │   └── STANDARDS.md    # this document
-├── assets/
 ├── docs/               # user docs (cli, configuration, install, troubleshooting, usage), releasing, adr/, agents/
 ├── crates/
 │   ├── core/           # adamantine-core
@@ -398,8 +397,8 @@ diagnostic mode requires it.
 Unsafe code is forbidden workspace-wide (`[workspace.lints.rust] unsafe_code =
 "forbid"`). Do not introduce it. If a future need is genuinely unavoidable, it
 requires loosening the workspace lint deliberately and isolating the unsafe
-code behind a safe, documented wrapper — a decision for a human maintainer,
-not something to do in passing.
+code behind a safe, documented wrapper, which makes it a decision for a human
+maintainer and not something to do in passing.
 
 ## Formatting and Lints
 
@@ -418,8 +417,8 @@ Rules:
   not honor is worse than none.
 - Clippy warnings are defects: the CI gate is `-D warnings` across the
   workspace and all targets.
-- Never suppress warnings with `#[allow(...)]` — `clippy::allow_attributes`
-  is denied workspace-wide. Fix the code instead. The only sanctioned
+- Never suppress warnings with `#[allow(...)]`, because `clippy::allow_attributes`
+  is denied workspace-wide. Instead, fix the code. The only sanctioned
   mechanism for a documented structural false-positive is
   `#[expect(lint, reason = "...")]`, which self-verifies: if the warning stops
   firing, `expect` itself warns. Dead code is deleted, unused imports and
@@ -506,7 +505,7 @@ Rules:
 - Examples explain why an API is useful, not merely restate its syntax.
 - Separate architecture documents (RULES.md, this file) describe durable
   boundaries, invariants, and workflows that cannot be expressed clearly in
-  code — and must be corrected in the same change that invalidates them.
+  code, so they must be corrected in the same change that invalidates them.
   A stated contract the code does not honor is worse than no contract.
 - Do not duplicate detail across README, rustdoc, RULES.md, and this file;
   cross-reference instead.

@@ -762,7 +762,7 @@ fn dump_handles_output_path_with_tmp_extension() {
     let db_path = data_dir.join("data.db");
     common::seed_persona_db(&db_path);
 
-    // Output path that ends in `.tmp` — would collide with the internal
+    // Output path that ends in `.tmp`, which would collide with the internal
     // tmp-file name if the dump computed it via `with_extension`.
     let out = dir.path().join("backup.tmp");
 

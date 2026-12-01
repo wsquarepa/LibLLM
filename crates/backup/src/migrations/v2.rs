@@ -111,8 +111,8 @@ fn migrate_encrypted(index: &mut BackupIndex, backups_dir: &Path, kek: &[u8; 32]
 fn migrate_unencrypted(index: &mut BackupIndex) -> Result<()> {
     // Unencrypted payloads need no re-encryption; only the SCHEMA_VERSION
     // stamp changes, which run_migrations handles after this returns. But if
-    // the index contains encrypted entries, the caller failed to supply a KEK
-    // — refuse rather than silently stamp a half-migrated index.
+    // the index contains encrypted entries, the caller failed to supply a KEK,
+    // so refuse rather than silently stamp a half-migrated index.
     if index.entries.iter().any(|e| e.encrypted) {
         return Err(BackupError::MigrationEncryptedNoKek);
     }

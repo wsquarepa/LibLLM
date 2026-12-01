@@ -5,7 +5,7 @@
 //! # Turn order
 //!
 //! Each character has a `talkativeness` value (treated as SPD) and an `action_points`
-//! value (the field name is historical; semantically it is an *action value* — time
+//! value (the field name is historical; semantically it is an *action value*: time
 //! until the character's next turn). At each iteration of the cascade:
 //!
 //! 1. The character with the lowest `action_points` among those that haven't yet
@@ -18,7 +18,7 @@
 //! Characters who haven't spoken this round carry their reduced AVs into the next
 //! iteration; characters who already spoke have `spoke_this_round = true` and are
 //! filtered out until the user sends another message (which clears the flags and
-//! renormalizes AVs so the minimum is zero — this prevents long-term drift in
+//! renormalizes AVs so the minimum is zero, which prevents long-term drift in
 //! magnitude).
 
 use serde::{Deserialize, Serialize};
@@ -47,7 +47,7 @@ pub struct CharacterAttachment {
     /// upgrade, so any old AP-threshold values do not contaminate the new ordering.
     pub action_points: f32,
     /// Transient: set when this character has already spoken since the most recent user
-    /// message. Cleared in `push_user_segments`. Not persisted across session reload —
+    /// message. Cleared in `push_user_segments`. Not persisted across session reload, so
     /// reopening a chat starts a fresh round.
     #[serde(default, skip)]
     pub spoke_this_round: bool,
@@ -306,8 +306,9 @@ pub fn build_turn_prompt(inputs: TurnPromptInputs<'_>) -> Result<TurnPrompt, Bui
     let active_name = active_card.name.as_str();
 
     // Joins each member's card fields with a `[<Label> for <Name>]` header so the model
-    // knows which trait belongs to which character. mes_example is joined raw — character-name
-    // prefixing inside dialogue lines is the card author's responsibility per TavernAI v2.
+    // knows which trait belongs to which character. mes_example is joined raw because
+    // character-name prefixing inside dialogue lines is the card author's responsibility per
+    // TavernAI v2.
     let description = join_field_labeled(&live, "Description", |c| c.description.as_str());
     let personality = join_field_labeled(&live, "Personality", |c| c.personality.as_str());
     let scenario = match inputs.session.scenario.as_deref() {
@@ -455,7 +456,7 @@ pub struct TurnDecision {
 ///   round, ignoring action values entirely. `time_budget` is ignored.
 /// - `WeightedRandom`: picks uniformly-weighted by `talkativeness` among all eligible
 ///   characters. `time_budget` is ignored.
-/// - `Directed`: always returns `None` — the user drives all turns explicitly.
+/// - `Directed`: always returns `None` because the user drives all turns explicitly.
 ///
 /// Returns `None` when every attached character has already spoken this round (cascade
 /// complete) or the cascade should yield per the budget check above.

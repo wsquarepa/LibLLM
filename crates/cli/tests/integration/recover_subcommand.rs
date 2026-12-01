@@ -626,7 +626,7 @@ fn recover_rebuild_index_recovers_encrypted_backup_end_to_end() {
     let before = load_index(&backups_dir.join("index.json")).expect("load index");
     assert_eq!(before.entries.len(), 1, "snapshot produced one entry");
 
-    // Lose the index entirely — the wrapped DEK now survives only in the base
+    // Lose the index entirely, so the wrapped DEK now survives only in the base
     // file's self-describing header.
     std::fs::remove_file(backups_dir.join("index.json")).unwrap();
 

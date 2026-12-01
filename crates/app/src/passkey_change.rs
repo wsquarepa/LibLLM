@@ -16,11 +16,11 @@
 //!    journal is written (inside the first part of this step) leaves some backup headers wrapped
 //!    under the new key while the index is still the old one. That is not rolled back; it is
 //!    safe because the restore and retry paths fall back to the index wrap when a header does
-//!    not open with the key at hand, so every backup still opens with the old key set. The database is
-//!    untouched and the old passkey opens it. A crash after the journal is written but before
-//!    step 4 commits is rolled back by the next backup operation with the old key set, which
-//!    finds the journal (or an orphan sidecar), and a retry of this operation resumes from
-//!    either state.
+//!    not open with the key at hand, so every backup still opens with the old key set. The
+//!    database is untouched and the old passkey opens it. A crash after the journal is written
+//!    but before step 4 commits is rolled back by the next backup operation with the old key
+//!    set, which finds the journal (or an orphan sidecar), and a retry of this operation
+//!    resumes from either state.
 //! 4. Re-key the database (`PRAGMA rekey`, one SQLCipher write transaction). It either commits
 //!    or leaves the old key in place, so the old passkey opens the directory until it commits.
 //!    If it fails the backup chain is rolled back and the error is returned.

@@ -9,6 +9,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: read
+
 jobs:
   linux:
     runs-on: ubuntu-latest
@@ -41,6 +44,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run the full suite
         run: cargo xtask ci
+      - name: Check the Linux tarball installer
+        run: packaging/linux/test-install.sh
 
   macos:
     runs-on: macos-latest

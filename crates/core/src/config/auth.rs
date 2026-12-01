@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Config;
 
-/// Discriminator for `Auth` — used for labels and UI state.
+/// Discriminator for `Auth`, used for labels and UI state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthKind {
     None,

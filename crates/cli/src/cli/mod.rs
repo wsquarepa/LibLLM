@@ -295,7 +295,7 @@ pub struct Args {
     #[arg(long)]
     pub note: Option<String>,
 
-    /// Author's note depth — messages from end to inject at (requires --note)
+    /// Author's note depth: messages from end to inject at (requires --note)
     #[arg(long, requires = "note")]
     pub note_depth: Option<u32>,
 

@@ -6,6 +6,10 @@
 #
 # Binaries go to ~/.local/bin. The desktop entry and icons go under $XDG_DATA_HOME (default
 # ~/.local/share).
+#
+# Each installed path is recorded in a manifest, and --uninstall removes only those paths. The
+# manifest holds no checksums, because `admc update` replaces admc in place: a recorded file is
+# removed even if something else has overwritten it since.
 set -eu
 
 APP_ID=dev.wsquarepa.Adamantine
@@ -26,6 +30,16 @@ resolve_dirs() {
     esac
     DESKTOP_FILE="$DATA_DIR/applications/$APP_ID.desktop"
     FONT_LICENSE="$DATA_DIR/licenses/adamantine-chat/NotoSans-OFL.txt"
+    MANIFEST="$DATA_DIR/adamantine-chat/install-manifest"
+}
+
+record_installed() {
+    grep -qxF -e "$1" "$MANIFEST" || printf '%s\n' "$1" >>"$MANIFEST"
+}
+
+install_file() {
+    install -m "$1" "$2" "$3"
+    record_installed "$3"
 }
 
 icon_file() {
@@ -78,6 +92,12 @@ write_desktop_entry() {
     done <"$SRC/share/applications/$APP_ID.desktop" >"$DESKTOP_FILE"
 }
 
+rmdir_if_empty() {
+    if [ -d "$1" ] && [ -z "$(ls -A "$1")" ]; then
+        rmdir "$1"
+    fi
+}
+
 refresh_caches() {
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database "$DATA_DIR/applications" ||
@@ -91,16 +111,19 @@ refresh_caches() {
 
 install_all() {
     require_source_files
-    mkdir -p "$BIN_DIR"
+    mkdir -p "$BIN_DIR" "$(dirname "$MANIFEST")"
+    # Entries from an earlier install are kept, so files a newer package no longer ships stay removable.
+    touch "$MANIFEST"
     for binary in $BINARIES; do
-        install -m 755 "$SRC/$binary" "$BIN_DIR/$binary"
+        install_file 755 "$SRC/$binary" "$BIN_DIR/$binary"
     done
     write_desktop_entry
+    record_installed "$DESKTOP_FILE"
     mkdir -p "$(dirname "$FONT_LICENSE")"
-    install -m 644 "$SRC/NotoSans-OFL.txt" "$FONT_LICENSE"
+    install_file 644 "$SRC/NotoSans-OFL.txt" "$FONT_LICENSE"
     for size in $ICON_SIZES; do
         mkdir -p "$(dirname "$(icon_file "$size")")"
-        install -m 644 "$(source_icon "$size")" "$(icon_file "$size")"
+        install_file 644 "$(source_icon "$size")" "$(icon_file "$size")"
     done
     refresh_caches
     echo "Installed admc and adamantine to $BIN_DIR"
@@ -112,15 +135,25 @@ install_all() {
 }
 
 uninstall_all() {
-    for binary in $BINARIES; do
-        rm -f "$BIN_DIR/$binary"
-    done
-    rm -f "$DESKTOP_FILE" "$FONT_LICENSE"
-    for size in $ICON_SIZES; do
-        rm -f "$(icon_file "$size")"
-    done
+    if [ ! -f "$MANIFEST" ]; then
+        echo "Nothing removed: no install manifest at $MANIFEST"
+        echo "If this installer was run with a different XDG_DATA_HOME, set it to the same value."
+        return
+    fi
+    while IFS= read -r path; do
+        case "$path" in
+            /*) rm -f -- "$path" ;;
+            *)
+                echo "error: $MANIFEST has an entry that is not an absolute path: $path" >&2
+                exit 1
+                ;;
+        esac
+    done <"$MANIFEST"
+    rm -f "$MANIFEST"
+    rmdir_if_empty "$(dirname "$MANIFEST")"
+    rmdir_if_empty "$(dirname "$FONT_LICENSE")"
     refresh_caches
-    echo "Removed admc, adamantine, the desktop entry and the icons"
+    echo "Removed admc, adamantine, the desktop entry, the icons and the Noto Sans license"
 }
 
 resolve_dirs

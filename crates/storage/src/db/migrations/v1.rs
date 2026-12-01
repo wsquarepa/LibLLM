@@ -1,4 +1,4 @@
-//! v1: initial schema — sessions, messages, characters, worldbooks, prompts, personas.
+//! v1: initial schema (sessions, messages, characters, worldbooks, prompts, personas).
 
 use rusqlite::Connection;
 

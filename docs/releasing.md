@@ -29,17 +29,17 @@ Every target builds both binaries (`admc`, the CLI, and `adamantine`, the deskto
 
 The `admc-<target>` names are load-bearing: `admc update` (`crates/cli/src/update/install.rs`) and the repository-root `install.sh` download them. Never rename them.
 
-- The Linux tarball holds both binaries, the desktop entry, the icons, `LICENSE`, `README.md` and `install.sh`, a user-level installer (see [install](install.md)). It is assembled by `packaging/linux/make-tarball.sh`.
-- The AppImage is assembled by `packaging/appimage/make-appdir.sh` and packed with `appimagetool` downloaded from its `continuous` GitHub release during the job.
-- The dmg holds `Adamantine Chat.app` and `admc`, assembled by `packaging/macos/make-dmg.sh`. The bundle's `Info.plist` is `packaging/macos/Info.plist` with `@VERSION@` replaced by the workspace version; the `.icns` is generated from the committed PNG with `sips` and `iconutil`.
-- The Windows zip holds `adamantine.exe`, `admc.exe`, `LICENSE` and `README.md`.
+- The Linux tarball holds both binaries, the desktop entry, the icons, `LICENSE`, `NotoSans-OFL.txt` (the licence of the bundled Noto Sans font), `README.md` and `install.sh`, a user-level installer (see [install](install.md)). It is assembled by `packaging/linux/make-tarball.sh`.
+- The AppImage holds the desktop app, the desktop entry, the icons and `usr/share/licenses/adamantine-chat/NotoSans-OFL.txt`. It is assembled by `packaging/appimage/make-appdir.sh` and packed with `appimagetool` downloaded from its `continuous` GitHub release during the job.
+- The dmg holds `Adamantine Chat.app`, with `NotoSans-OFL.txt` in its `Contents/Resources`, and `admc`, assembled by `packaging/macos/make-dmg.sh`. The bundle's `Info.plist` is `packaging/macos/Info.plist` with `@VERSION@` replaced by the workspace version; the `.icns` is generated from the committed PNG with `sips` and `iconutil`.
+- The Windows zip holds `adamantine.exe`, `admc.exe`, `LICENSE`, `NotoSans-OFL.txt` and `README.md`.
 - Nothing is signed or notarized.
 
 The icon sources are in `packaging/icons/`. The 256 and 512 pixel PNGs are committed renditions of the SVG; regenerate them only when the SVG changes: `rsvg-convert -w 256 -h 256 dev.wsquarepa.Adamantine.svg -o dev.wsquarepa.Adamantine-256.png` (and 512).
 
 ### Checking the installer locally
 
-`packaging/linux/test-install.sh` builds the tarball from stub binaries and exercises the installer, the `XDG_DATA_HOME` handling and `--uninstall` in a throwaway `HOME`. Run it after changing anything under `packaging/linux/`; it is not part of `cargo xtask ci`.
+`packaging/linux/test-install.sh` builds the tarball from stub binaries and exercises the installer, the `XDG_DATA_HOME` handling and `--uninstall` in a throwaway `HOME`. Run it after changing anything under `packaging/linux/`. It is not part of `cargo xtask ci`; the Linux job of `.github/workflows/check.yml` runs it after the suite.
 
 ## AUR package
 

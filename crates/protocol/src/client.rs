@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::time::Instant;
 
-use crate::error::{ApiError, Result};
+use crate::error::{ApiError, Result, user_text};
 use futures_util::StreamExt;
 use reqwest::header::{HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue};
 use serde::Deserialize;
@@ -271,7 +271,7 @@ impl ApiClient {
                 let _ = sender.send(StreamToken::Done(full)).await;
             }
             Err(e) => {
-                let _ = sender.send(StreamToken::Error(error_chain(&e))).await;
+                let _ = sender.send(StreamToken::Error(user_text(&e))).await;
             }
         }
     }
@@ -892,6 +892,13 @@ fn parse_token_line(line_bytes: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use tracing::field::{Field, Visit};
+    use tracing::{Event, Subscriber};
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+    use tracing_subscriber::registry;
+
     use super::*;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1128,10 +1135,81 @@ mod tests {
         let base = format!("{}/v1", server.uri());
         let client = ApiClient::new(&base, false, Auth::None);
 
-        let error = error_chain(&client.fetch_model_name().await.unwrap_err());
+        let error = user_text(&client.fetch_model_name().await.unwrap_err());
 
         assert!(error.ends_with("[body cut after 4096 bytes]"), "{error}");
         assert_eq!(error.matches('m').count(), MAX_ERROR_BODY_BYTES);
+    }
+
+    /// Every event's fields, as they would be written to a log.
+    #[derive(Clone, Default)]
+    struct CapturedLog(Arc<Mutex<String>>);
+
+    impl CapturedLog {
+        fn text(&self) -> String {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl<S: Subscriber> Layer<S> for CapturedLog {
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+            let mut text = self.0.lock().unwrap();
+            event.record(&mut FieldText(&mut text));
+            text.push('\n');
+        }
+    }
+
+    struct FieldText<'a>(&'a mut String);
+
+    impl Visit for FieldText<'_> {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0.push_str(&format!("{}={value:?} ", field.name()));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_logs_its_status_but_not_a_body_echoing_the_prompt() {
+        const PROMPT: &str = "the user's private chat text";
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(
+                ResponseTemplate::new(500).set_body_string(format!("cannot answer: {PROMPT}")),
+            )
+            .mount(&server)
+            .await;
+        let client = ApiClient::new(&format!("{}/v1", server.uri()), false, Auth::None);
+        let sampling = SamplingParams::default();
+        let log = CapturedLog::default();
+        let _guard = tracing::subscriber::set_default(registry().with(log.clone()));
+
+        let (sender, _receiver) = mpsc::channel(8);
+        let streamed = client
+            .stream_completion_tokens(PROMPT, &[], &sampling, &sender)
+            .await
+            .unwrap_err();
+        client.complete(PROMPT, &[], &sampling).await.unwrap_err();
+        crate::summarize::Summarizer::new(client, PROMPT.to_owned())
+            .summarize(
+                None,
+                &[],
+                4096,
+                &crate::tokenizer::TokenCounter::new_with_backend(
+                    crate::tokenizer::TokenizerBackend::Heuristic(
+                        crate::tokenizer::HeuristicTokenizer::standard(),
+                    ),
+                ),
+                &adamantine_core::files::NullFileSummaryLookup,
+            )
+            .await
+            .unwrap_err();
+
+        let logged = log.text();
+        assert!(logged.contains("client.stream"), "{logged}");
+        assert!(logged.contains("summarize.run"), "{logged}");
+        assert!(logged.contains("API returned 500"), "{logged}");
+        assert!(!logged.contains(PROMPT), "{logged}");
+        assert!(user_text(&streamed).ends_with(&format!("cannot answer: {PROMPT}")));
     }
 
     fn test_client() -> reqwest::Client {

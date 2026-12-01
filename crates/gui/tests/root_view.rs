@@ -304,6 +304,10 @@ fn open_app_configured(
                 .expect("root hosts the app view")
         })
         .expect("window is open");
+    if view.read_with(cx, |view, _| matches!(view.screen(), Screen::Opening)) {
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        wait_until(&mut visual, |visual| is_idle(&view, visual));
+    }
     (window, view)
 }
 
@@ -16159,6 +16163,42 @@ async fn a_remembered_device_unlock_names_the_preset_files_that_were_not_importe
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
 
     assert_unimported_presets_are_named(&mut visual, &feedback);
+}
+
+#[gpui::test]
+async fn plaintext_startup_shows_busy_until_the_database_opens(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    cx.executor().allow_parking();
+    let (window, view) = cx.update(|cx| {
+        init(cx).expect("GUI initialises");
+        let window = open_main_window(
+            cx,
+            Config::default(),
+            startup,
+            dev_update_check(),
+            ProcessInputs {
+                environment: Environment::default(),
+                askpass: None,
+                credential_store: None,
+            },
+        )
+        .expect("main window opens");
+        let view = window
+            .read(cx)
+            .expect("window is open")
+            .view()
+            .clone()
+            .downcast::<AppView>()
+            .expect("root hosts the app view");
+        assert!(view.read(cx).is_busy(cx));
+        assert!(view.read(cx).database().is_none());
+        (window, view)
+    });
+
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    assert!(view.read_with(&visual, |view, _| view.database().is_some()));
 }
 
 #[gpui::test]

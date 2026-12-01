@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::vec::IntoIter;
 
-use adamantine_app::data_dir::{self, DataDirError, DataDirState, MainDatabase, UnlockError};
+use adamantine_app::data_dir::{
+    self, DataDirError, DataDirState, MainDatabase, OpenedDataDir, UnlockError,
+};
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
 use adamantine_app::remembered_device;
 use adamantine_app::unlock::KeySet;
@@ -71,8 +73,8 @@ impl AppView {
             focus_requests,
         } = opened;
         let state = directory.state();
-        let path = directory.path().to_path_buf();
-        self.session.opening = Some(Arc::new(directory));
+        let directory = Arc::new(directory);
+        self.session.opening = Some(directory.clone());
         if let Some(requests) = focus_requests {
             self.serve_focus_requests(requests, window, cx);
         }
@@ -111,19 +113,46 @@ impl AppView {
                 self.screen = Screen::Unlock(screen.clone());
                 let mut sources = sources.into_iter();
                 if let Some(first) = sources.next() {
-                    self.unlock_automatically(&screen, path, first, sources, window, cx);
+                    self.unlock_automatically(
+                        &screen,
+                        directory.path().to_path_buf(),
+                        first,
+                        sources,
+                        window,
+                        cx,
+                    );
                 }
             }
-            DataDirState::Plaintext => match data_dir::open_plaintext(&path) {
-                Ok(opened) => {
-                    // A plaintext directory is opened on the foreground, migrations and all.
-                    let presets = read_library(&opened.database);
-                    self.show_layout(opened, presets, None, window, cx);
-                }
-                Err(error) => self.show_failure(Failure::fatal(error.to_string()), window, cx),
-            },
+            DataDirState::Plaintext => self.open_plaintext(directory, window, cx),
         }
         cx.notify();
+    }
+
+    fn open_plaintext(
+        &mut self,
+        directory: Arc<OpenedDataDir>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.screen = Screen::Opening;
+        let work = tokio_bridge::spawn_blocking(cx, move || {
+            data_dir::open_plaintext(directory.path()).map(|opened| {
+                let presets = read_library(&opened.database);
+                (opened, presets)
+            })
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match work.await {
+                Ok(result) => result.map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            this.update_in(cx, |view, window, cx| match result {
+                Ok((opened, presets)) => view.show_layout(opened, presets, None, window, cx),
+                Err(message) => view.show_failure(Failure::fatal(message), window, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(super) fn show_failure(
@@ -178,9 +207,7 @@ impl AppView {
         self.screen = Screen::Main;
         self.reopen_remembered_session(cx);
         window.focus(&self.focus_handle, cx);
-        // A plaintext directory opens while the window is still being built, before there is
-        // anywhere to put a toast.
-        cx.defer_in(window, Self::report_rejected_presets);
+        self.report_rejected_presets(window, cx);
         self.check_for_update(cx);
         self.open_backup_index_after_unlock(window, cx);
         self.start_hourly_backups(window, cx);
@@ -461,6 +488,7 @@ impl AppView {
         match &self.screen {
             Screen::FirstRun(screen) => screen.read(cx).is_busy(),
             Screen::Unlock(screen) => screen.read(cx).is_busy(),
+            Screen::Opening => true,
             Screen::Error(_) | Screen::Main => false,
         }
     }

@@ -230,11 +230,12 @@ pub enum UpdateStatus {
     Failed,
 }
 
-/// What the window shows. The first three come before the layout and need the user.
+/// What the window shows while opening the directory and after it opens.
 pub enum Screen {
     FirstRun(Entity<FirstRunScreen>),
     Unlock(Entity<UnlockScreen>),
     Error(Entity<ErrorScreen>),
+    Opening,
     Main,
 }
 
@@ -1248,6 +1249,14 @@ impl Render for AppView {
             Screen::FirstRun(screen) => screen.clone().into_any_element(),
             Screen::Unlock(screen) => screen.clone().into_any_element(),
             Screen::Error(screen) => screen.clone().into_any_element(),
+            Screen::Opening => div()
+                .flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .role(gpui::Role::Status)
+                .child("Opening the database…")
+                .into_any_element(),
             Screen::Main => self.render_layout(cx),
         };
         let root_focus = self.focus_handle.clone();

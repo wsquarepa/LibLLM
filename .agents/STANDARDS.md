@@ -40,8 +40,8 @@ boundaries. A contributor should be able to answer these questions quickly:
 Code is organized around stable concepts, not incidental technical tasks.
 The crates are a domain crate, a storage crate, a protocol crate, a config
 crate, a diagnostics crate, a headless application crate, a CLI
-crate, a GUI crate, and a backup crate. A broad `utils`, `common`, `helpers`, or `misc` crate or module is not
-acceptable.
+crate, a GUI crate, and a backup crate. A broad `utils`, `common`,
+`helpers`, or `misc` crate or module is not acceptable.
 
 Default to private implementation details. Expose only the smallest API needed
 by the next layer. Use `pub(crate)` (or `pub(super)`) for

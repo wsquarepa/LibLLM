@@ -7,18 +7,18 @@ use adamantine_app::characters::{self, PictureError};
 use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
+use anyhow::Context as _;
 use gpui::{Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
 
 use super::settings::ReturnFocus;
-use super::worker::{DatabaseLocation, read_database};
+use super::worker::{DatabaseLocation, read_database, run_blocking};
 use super::{AppView, feedback};
 use crate::library::{
     Arrival, CardGridHost, CardKind, DIALOG_WIDTH, EditorStart, Library, LibraryEvent,
     PictureRequest, PictureTarget,
 };
-use crate::tokio_bridge;
 
 fn show_loaded_picture<H: CardGridHost>(
     host: &mut H,
@@ -65,46 +65,40 @@ fn read_stored(
     Ok(StoredPicture { key, png })
 }
 
-/// Stores the picture in `file` for `target` and reads it back. The error is the text the
-/// detail panel shows, which names the file.
+/// Stores the picture in `file` for `target` and reads it back. Every error names the file, as
+/// the detail panel shows it.
 fn replace_picture(
     (path, key): DatabaseLocation,
     target: &PictureTarget,
     file: &Path,
-) -> Result<StoredPicture, String> {
+) -> anyhow::Result<StoredPicture> {
     let name = file.file_name().map_or_else(
         || file.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let bytes = std::fs::read(file)
-        .map_err(|error| format!("Could not read {name}: {}", error_chain(&error)))?;
-    let failed = |reason: String| format!("Could not use {name}: {reason}");
-    let db = Database::open(&path, key.as_ref()).map_err(|error| failed(error_chain(&error)))?;
+    let bytes = std::fs::read(file).with_context(|| format!("Could not read {name}"))?;
+    let db =
+        Database::open(&path, key.as_ref()).with_context(|| format!("Could not use {name}"))?;
     let slug = &target.slug;
     match target.kind {
         CardKind::Character => characters::set_character_picture(&db, slug, &bytes),
         CardKind::Persona => characters::set_persona_picture(&db, slug, &bytes),
     }
     .map_err(|error| {
-        // The text shown leaves out the detected format and the decoder's own error.
+        // The text shown leaves out the detected format and the decoder's own error, so these
+        // two keep only the picture error's own message.
         tracing::warn!(slug = %slug, error = ?error, "app_view.picture_rejected");
         match error {
-            PictureError::UnsupportedFormat { .. } => format!("{}.", failed(error.to_string())),
-            PictureError::Decode { .. } => {
-                format!(
-                    "{}. Choose a PNG, JPEG, or WebP picture.",
-                    failed(error.to_string())
-                )
+            PictureError::UnsupportedFormat { .. } => {
+                anyhow::Error::msg(format!("Could not use {name}: {error}."))
             }
-            error => failed(error_chain(&error)),
+            PictureError::Decode { .. } => anyhow::Error::msg(format!(
+                "Could not use {name}: {error}. Choose a PNG, JPEG, or WebP picture."
+            )),
+            error => anyhow::Error::new(error).context(format!("Could not use {name}")),
         }
     })?;
-    read_stored(&db, target).map_err(|error| {
-        format!(
-            "{name} was stored but could not be shown: {}",
-            error_chain(&error)
-        )
-    })
+    read_stored(&db, target).with_context(|| format!("{name} was stored but could not be shown"))
 }
 
 impl AppView {
@@ -313,8 +307,8 @@ impl AppView {
         });
         cx.spawn_in(window, async move |this, cx| {
             let chosen = match chosen.await {
-                Ok(chosen) => chosen.map_err(|error| format!("{error:#}")),
-                Err(error) => Err(error_chain(&error)),
+                Ok(chosen) => chosen,
+                Err(error) => Err(error.into()),
             };
             let outcome = match chosen {
                 Ok(paths) => match paths.and_then(|paths| paths.into_iter().next()) {
@@ -324,23 +318,19 @@ impl AppView {
                         let storing = this.update(cx, |view, cx| {
                             let location = view.database_location()?;
                             let target = target.clone();
-                            Some(tokio_bridge::spawn_blocking(cx, move || {
+                            Some(run_blocking(cx, move || {
                                 replace_picture(location, &target, &file)
                             }))
                         });
                         match storing {
-                            Ok(Some(storing)) => storing
-                                .await
-                                .map_err(|error| error_chain(&error))
-                                .and_then(|stored| stored)
-                                .map(Some),
-                            Ok(None) => Err("The data directory is not open.".to_owned()),
+                            Ok(Some(storing)) => storing.await.map(Some),
+                            Ok(None) => Err(anyhow::Error::msg("The data directory is not open.")),
                             Err(_) => return,
                         }
                     }
                     None => Ok(None),
                 },
-                Err(error) => Err(format!("The file dialog could not be opened: {error}")),
+                Err(error) => Err(error.context("The file dialog could not be opened")),
             };
             this.update_in(cx, |view, window, cx| {
                 view.finish_picture_change(target, outcome, window, cx)
@@ -354,7 +344,7 @@ impl AppView {
     fn finish_picture_change(
         &mut self,
         target: PictureTarget,
-        outcome: Result<Option<StoredPicture>, String>,
+        outcome: anyhow::Result<Option<StoredPicture>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -377,12 +367,13 @@ impl AppView {
                     library.update(cx, |library, cx| library.cancel_picture_change(cx));
                 }
             }
-            Err(message) => {
+            Err(error) => {
                 tracing::warn!(
                     slug = %target.slug,
-                    error = %message,
+                    error = %error_chain(error.as_ref()),
                     "app_view.change_picture"
                 );
+                let message = format!("{error:#}");
                 match library {
                     Some(library) => library.update(cx, |library, cx| {
                         library.fail_picture_change(target, message, cx);

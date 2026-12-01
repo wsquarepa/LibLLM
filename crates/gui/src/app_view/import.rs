@@ -18,7 +18,7 @@ use super::{AppView, Screen, feedback};
 use crate::confirm;
 use crate::import_view::{CommitItem, ImportView, ImportViewEvent, ItemId};
 use crate::library::Arrival;
-use crate::tokio_bridge;
+use crate::tokio_bridge::{self, TokioBridgeError};
 
 /// What the Replace confirmation says: the stored item and the sessions that use it.
 fn replace_consequence(kind: ImportKind, name: &str, sessions: usize) -> String {
@@ -39,9 +39,9 @@ enum CommitEnd {
     /// Every row was tried.
     Finished,
     /// Nothing was stored, for this reason.
-    Aborted(String),
-    /// The commit stopped partway, for this reason.
-    Stopped(String),
+    Aborted(anyhow::Error),
+    /// The commit stopped partway, because its worker did not return.
+    Stopped(TokioBridgeError),
 }
 
 impl AppView {
@@ -291,10 +291,8 @@ impl AppView {
                 Ok(config) => config.backup,
                 Err(error) => {
                     drop(operation);
-                    let reason = format!(
-                        "The backup settings could not be read, so nothing was imported: {}",
-                        error_chain(&error)
-                    );
+                    let reason = anyhow::Error::new(error)
+                        .context("The backup settings could not be read, so nothing was imported");
                     self.finish_import_commit(import, CommitEnd::Aborted(reason), window, cx);
                     return;
                 }
@@ -318,16 +316,13 @@ impl AppView {
                     rows,
                     |position, stored| {
                         // The view may be gone; the remaining rows are stored all the same.
-                        sender
-                            .send((ids[position], stored.map_err(|error| error_chain(&error))))
-                            .ok();
+                        sender.send((ids[position], stored)).ok();
                     },
                 )
-                .map_err(|error| error_chain(&error)),
-                Err(error) => Err(format!(
-                    "The database could not be opened: {}",
-                    error_chain(&error)
-                )),
+                .map_err(anyhow::Error::from),
+                Err(error) => {
+                    Err(anyhow::Error::new(error).context("The database could not be opened"))
+                }
             };
             // The operation ends with the work, whether or not anything waits for its outcome.
             drop(operation);
@@ -340,7 +335,7 @@ impl AppView {
             let end = match work.await {
                 Ok(Ok(())) => CommitEnd::Finished,
                 Ok(Err(reason)) => CommitEnd::Aborted(reason),
-                Err(error) => CommitEnd::Stopped(error_chain(&error)),
+                Err(error) => CommitEnd::Stopped(error),
             };
             this.update_in(cx, |view, window, cx| {
                 view.finish_import_commit(import, end, window, cx);
@@ -361,18 +356,22 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let aborted = match &end {
-            CommitEnd::Aborted(reason) => Some(SharedString::from(reason.clone())),
+            CommitEnd::Aborted(reason) => Some(SharedString::from(format!("{reason:#}"))),
             CommitEnd::Finished | CommitEnd::Stopped(_) => None,
         };
         import.update(cx, |import, cx| match end {
             CommitEnd::Finished => import.finish_commit(None, cx),
             CommitEnd::Aborted(reason) => {
-                tracing::error!(error = %reason, result = "aborted", "app_view.import_commit");
-                import.abort_commit(reason, cx);
+                tracing::error!(
+                    error = %error_chain(reason.as_ref()),
+                    result = "aborted",
+                    "app_view.import_commit"
+                );
+                import.abort_commit(&reason, cx);
             }
-            CommitEnd::Stopped(reason) => {
-                tracing::error!(error = %reason, "app_view.import_commit");
-                import.finish_commit(Some(reason), cx);
+            CommitEnd::Stopped(error) => {
+                tracing::error!(error = %error_chain(&error), "app_view.import_commit");
+                import.finish_commit(Some(error), cx);
             }
         });
         let (imported, _, total) = import.read(cx).commit_counts();

@@ -14,9 +14,8 @@ use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
 
 use super::AppView;
-use super::worker::read_database;
+use super::worker::{read_database, run_blocking};
 use crate::new_chat::{ChosenChat, DIALOG_WIDTH, NewChatOffer, NewChatWizard, WizardEvent};
-use crate::tokio_bridge;
 
 fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
     let library = characters::list_library(db)?;
@@ -188,28 +187,26 @@ impl AppView {
         }
         let saved = match adamantine_config::load() {
             Ok(saved) => saved,
-            Err(error) => return fail_new_chat(wizard, error_chain(&error), cx),
+            Err(error) => return fail_new_chat(wizard, &error.into(), cx),
         };
         let Some((path, key)) = self.database_location() else {
-            return fail_new_chat(wizard, "The data directory is not open.".to_owned(), cx);
+            let closed = anyhow::Error::msg("The data directory is not open.");
+            return fail_new_chat(wizard, &closed, cx);
         };
         self.creating_chat = true;
         let chosen = chosen.clone();
-        let storing = tokio_bridge::spawn_blocking(cx, move || -> Result<_, SessionStoreError> {
+        let storing = run_blocking(cx, move || -> Result<_, SessionStoreError> {
             let mut db = Database::open_current(&path, key.as_ref())?;
             store_chat(&mut db, &saved, &chosen)
         });
         let wizard = wizard.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let stored = match storing.await {
-                Ok(stored) => stored.map_err(|error| error_chain(&error)),
-                Err(error) => Err(error_chain(&error)),
-            };
+            let stored = storing.await;
             this.update_in(cx, |view, window, cx| {
                 view.creating_chat = false;
                 match stored {
                     Ok(id) => view.open_new_chat_stored(&wizard, id, window, cx),
-                    Err(message) => fail_new_chat(&wizard, message, cx),
+                    Err(error) => fail_new_chat(&wizard, &error, cx),
                 }
             })
             .ok();
@@ -236,7 +233,7 @@ impl AppView {
     }
 }
 
-fn fail_new_chat(wizard: &Entity<NewChatWizard>, message: String, cx: &mut Context<AppView>) {
-    tracing::error!(error = %message, "app_view.new_chat");
-    wizard.update(cx, |wizard, cx| wizard.fail(message, cx));
+fn fail_new_chat(wizard: &Entity<NewChatWizard>, error: &anyhow::Error, cx: &mut Context<AppView>) {
+    tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat");
+    wizard.update(cx, |wizard, cx| wizard.fail(format!("{error:#}"), cx));
 }

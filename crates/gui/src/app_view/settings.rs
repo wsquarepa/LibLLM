@@ -129,8 +129,8 @@ impl AppView {
         modal.update(cx, |modal, cx| match library {
             Ok(library) => modal.show_presets(library, &self.saved_config, window, cx),
             Err(error) => {
-                tracing::error!(error = %error, "app_view.settings_presets");
-                modal.fail(error.clone(), cx);
+                tracing::error!(error = %error_chain(&**error), "app_view.settings_presets");
+                modal.fail(error_chain(&**error), cx);
             }
         });
     }

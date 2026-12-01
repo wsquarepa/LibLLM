@@ -3,18 +3,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::vec::IntoIter;
 
-use adamantine_app::data_dir::{
-    self, DataDirError, DataDirState, MainDatabase, OpenedDataDir, UnlockError,
-};
+use adamantine_app::data_dir::{self, DataDirState, MainDatabase, OpenedDataDir, UnlockError};
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
 use adamantine_app::remembered_device;
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{App, AppContext as _, Context, Entity, Window};
 
-use super::presets::StoredLibrary;
-use super::presets::read_library;
+use super::presets::{StoredLibrary, read_library};
 use super::remembered_device::{NO_STORE, Remembering, remember_if_asked};
+use super::worker::run_blocking;
 use super::{AppView, OpenDirectory, Screen, feedback};
 use crate::launch::{self, Failure, Opened, Startup};
 use crate::screens::{
@@ -141,21 +139,20 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.screen = Screen::Opening;
-        let work = tokio_bridge::spawn_blocking(cx, move || {
+        let work = run_blocking(cx, move || {
             data_dir::open_plaintext(directory.path()).map(|opened| {
                 let presets = read_library(&opened.database);
                 (opened, presets)
             })
         });
         cx.spawn_in(window, async move |this, cx| {
-            let result = match work.await {
-                Ok(result) => result.map_err(|error| error_chain(&error)),
-                Err(error) => Err(error_chain(&error)),
-            };
+            let result = work.await;
             this.update_in(cx, |view, window, cx| {
                 match result {
                     Ok((opened, presets)) => view.show_layout(opened, presets, None, window, cx),
-                    Err(message) => view.show_failure(Failure::fatal(message), window, cx),
+                    Err(error) => {
+                        view.show_failure(Failure::fatal(format!("{error:#}")), window, cx);
+                    }
                 }
                 view.release_held_close(window, cx);
             })
@@ -283,9 +280,11 @@ impl AppView {
             async move {
                 let result = match work.await {
                     Ok(Ok(unlocked)) => Ok(unlocked),
-                    Ok(Err(UnlockError::WrongPasskey)) => Err(WRONG_PASSKEY_MESSAGE.to_owned()),
-                    Ok(Err(error)) => Err(error_chain(&error)),
-                    Err(error) => Err(error_chain(&error)),
+                    Ok(Err(UnlockError::WrongPasskey)) => {
+                        Err(anyhow::Error::msg(WRONG_PASSKEY_MESSAGE))
+                    }
+                    Ok(Err(error)) => Err(error.into()),
+                    Err(error) => Err(error.into()),
                 };
                 (result, None)
             },
@@ -328,11 +327,11 @@ impl AppView {
                         }),
                         remembered_device_problem(&unlocked.skipped),
                     ),
-                    Ok(Err(failure)) => (
-                        Err(error_chain(&failure)),
-                        remembered_device_problem(failure.errors()),
-                    ),
-                    Err(error) => (Err(error_chain(&error)), None),
+                    Ok(Err(failure)) => {
+                        let problem = remembered_device_problem(failure.errors());
+                        (Err(failure.into()), problem)
+                    }
+                    Err(error) => (Err(error.into()), None),
                 }
             },
             window,
@@ -346,7 +345,7 @@ impl AppView {
     fn finish_unlock(
         &mut self,
         screen: &Entity<UnlockScreen>,
-        outcome: impl Future<Output = (Result<Unlocked, String>, Option<String>)> + 'static,
+        outcome: impl Future<Output = (anyhow::Result<Unlocked>, Option<String>)> + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -373,9 +372,11 @@ impl AppView {
                 }
                 match outcome {
                     Ok(unlocked) => view.open_unlocked(unlocked, window, cx),
-                    Err(message) => {
+                    Err(error) => {
                         screen
-                            .update(cx, |screen, cx| screen.fail(message, window, cx))
+                            .update(cx, |screen, cx| {
+                                screen.fail(format!("{error:#}"), window, cx);
+                            })
                             .ok();
                     }
                 }
@@ -410,7 +411,7 @@ impl AppView {
             }
             Remembering::Stored => match remembered_device::set_enabled(true) {
                 Ok(()) => self.remember_device = true,
-                Err(error) => self.take_back_remembered_keys(error_chain(&error), window, cx),
+                Err(error) => self.take_back_remembered_keys(error, window, cx),
             },
         }
         cx.notify();
@@ -449,7 +450,7 @@ impl AppView {
         else {
             return;
         };
-        let work = tokio_bridge::spawn_blocking(cx, move || {
+        let work = run_blocking(cx, move || {
             data_dir::set_up_passkey(&path, passkey).map(|(opened, keys)| {
                 let remembering = remember_if_asked(store.as_deref(), &path, &keys);
                 Unlocked {
@@ -462,15 +463,14 @@ impl AppView {
         });
         let screen = screen.downgrade();
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = match work.await {
-                Ok(result) => result.map_err(|error: DataDirError| error_chain(&error)),
-                Err(error) => Err(error_chain(&error)),
-            };
+            let outcome = work.await;
             this.update_in(cx, |view, window, cx| match outcome {
                 Ok(unlocked) => view.open_unlocked(unlocked, window, cx),
-                Err(message) => {
+                Err(error) => {
                     screen
-                        .update(cx, |screen, cx| screen.fail(message, window, cx))
+                        .update(cx, |screen, cx| {
+                            screen.fail(format!("{error:#}"), window, cx)
+                        })
                         .ok();
                 }
             })

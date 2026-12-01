@@ -7,6 +7,7 @@ use adamantine_app::display::DisplaySettings;
 use adamantine_app::presets::PresetLibrary;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
+use adamantine_storage::error::DbError;
 use gpui::Context;
 
 use super::AppView;
@@ -14,13 +15,12 @@ use super::AppView;
 /// The preset library, or why it could not be read. It is read once, as the database opens, so
 /// the foreground never queries it. That holds while nothing can edit these presets as the app
 /// runs: the app has no editor for them, and the writer lock keeps `admc` from writing. An editor
-/// for them has to read the library again off the foreground after each change.
-pub(super) type StoredLibrary = Result<Arc<PresetLibrary>, String>;
+/// for them has to read the library again off the foreground after each change. The error is
+/// shared, as the chat, the sidebar and Settings each show it.
+pub(super) type StoredLibrary = Result<Arc<PresetLibrary>, Arc<DbError>>;
 
 pub(super) fn read_library(db: &Database) -> StoredLibrary {
-    PresetLibrary::load(db)
-        .map(Arc::new)
-        .map_err(|error| error_chain(&error))
+    PresetLibrary::load(db).map(Arc::new).map_err(Arc::new)
 }
 
 impl AppView {
@@ -45,9 +45,9 @@ impl AppView {
                     .update(cx, |chat, cx| chat.set_display(display, cx));
             }
             Err(error) => {
-                tracing::error!(error = %error, "app_view.display_presets");
+                tracing::error!(error = %error_chain(&*error), "app_view.display_presets");
                 self.sidebar
-                    .update(cx, |sidebar, cx| sidebar.fail(error, cx));
+                    .update(cx, |sidebar, cx| sidebar.fail(error_chain(&*error), cx));
             }
         }
     }

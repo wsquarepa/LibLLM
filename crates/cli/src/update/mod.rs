@@ -10,6 +10,7 @@ mod version;
 pub use adamantine_app::update_check::{Asset, REPO, Release, build_client, fetch_release};
 pub use github::{BranchEntry, build_branch_list};
 
+use adamantine_app::update_check::UpdateCheckError;
 use anyhow::Result;
 
 use install::{confirm_channel_switch, confirm_downgrade, update_stable, update_to_tag};
@@ -44,7 +45,41 @@ pub const TARGET: &str = const {
     }
 };
 
+/// GitHub answers 404 rather than 403 for a private repository the request may not see.
+const ACCESS_DENIED_STATUSES: [u16; 2] = [401, 404];
+
+/// Updates this binary to the release `branch` names, or the newest stable release. A lookup
+/// GitHub refuses gains a hint about `GITHUB_TOKEN`/`GH_TOKEN`, worded by whether a token was
+/// sent.
 pub async fn run(branch: Option<String>, yes: bool, github_token: Option<&str>) -> Result<()> {
+    perform_update(branch, yes, github_token)
+        .await
+        .map_err(|error| with_access_hint(error, github_token.is_some()))
+}
+
+fn with_access_hint(error: anyhow::Error, token_sent: bool) -> anyhow::Error {
+    let refused = error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<UpdateCheckError>(),
+            Some(UpdateCheckError::HttpStatus { status, .. })
+                if ACCESS_DENIED_STATUSES.contains(&status.as_u16())
+        )
+    });
+    if !refused {
+        return error;
+    }
+    error.context(if token_sent {
+        "GitHub refused the release lookup; check that your token has repository access"
+    } else {
+        "GitHub refused the release lookup; if the repository is private, set GITHUB_TOKEN or GH_TOKEN"
+    })
+}
+
+async fn perform_update(
+    branch: Option<String>,
+    yes: bool,
+    github_token: Option<&str>,
+) -> Result<()> {
     if CHANNEL == "unknown" {
         tracing::warn!(
             phase = "start",
@@ -108,5 +143,52 @@ pub async fn run(branch: Option<String>, yes: bool, github_token: Option<&str>) 
         update_stable(&client).await
     } else {
         update_to_tag(&client, &target).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use reqwest::StatusCode;
+
+    use super::*;
+
+    fn refused(status: StatusCode) -> anyhow::Error {
+        anyhow::Error::new(UpdateCheckError::HttpStatus {
+            url: "https://api.github.com/repos/x/y/releases".to_owned(),
+            status,
+            body_excerpt: String::new(),
+            source: None,
+        })
+    }
+
+    #[test]
+    fn a_refused_lookup_without_a_token_suggests_setting_one() {
+        let message = format!(
+            "{:#}",
+            with_access_hint(refused(StatusCode::NOT_FOUND), false)
+        );
+        assert!(
+            message.contains("set GITHUB_TOKEN or GH_TOKEN"),
+            "{message}"
+        );
+        assert!(message.contains("returned 404"), "{message}");
+    }
+
+    #[test]
+    fn a_refused_lookup_with_a_token_suggests_checking_its_access() {
+        let message = format!(
+            "{:#}",
+            with_access_hint(refused(StatusCode::UNAUTHORIZED), true)
+        );
+        assert!(message.contains("token has repository access"), "{message}");
+    }
+
+    #[test]
+    fn other_failures_get_no_token_hint() {
+        let message = format!(
+            "{:#}",
+            with_access_hint(refused(StatusCode::INTERNAL_SERVER_ERROR), false)
+        );
+        assert!(!message.contains("GITHUB_TOKEN"), "{message}");
     }
 }

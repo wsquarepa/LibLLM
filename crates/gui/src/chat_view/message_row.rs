@@ -255,6 +255,9 @@ impl ChatView {
                 v_flex()
                     .flex_1()
                     .min_w_0()
+                    // The user's text hangs from the right, so it stays clear of the column
+                    // where the replies' portraits stand.
+                    .when(mirrored, |column| column.pl(PORTRAIT_WIDTH + PORTRAIT_GAP))
                     .line_height(relative(NORMAL_LINE_HEIGHT))
                     .child(
                         v_flex()

@@ -1320,6 +1320,41 @@ async fn a_system_prompt_editor_asked_for_while_the_library_edits_says_why_it_di
 }
 
 #[gpui::test]
+async fn a_system_prompt_editor_asked_for_a_deleted_prompt_says_it_no_longer_exists(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (window, view) = open_app_with(cx, Config::default(), startup);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    allow_library_reads(&visual);
+    visual.run_until_parked();
+    let shown = capture_feedback(cx);
+    let open_stale = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.open_system_prompt_editor(
+                    SystemPromptEditorStart::Stored(Uuid::new_v4()),
+                    Box::new(|_, _, _| panic!("nothing is saved")),
+                    window,
+                    cx,
+                );
+            });
+        });
+    };
+
+    open_stale(&mut visual);
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
+    assert_toast_text(&shown, "The system prompt no longer exists");
+
+    shown.borrow_mut().clear();
+    open_stale(&mut visual);
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
+    assert_toast_text(&shown, "The system prompt no longer exists");
+    assert!(rendered(&mut visual, PROMPT_EDITOR).is_none());
+}
+
+#[gpui::test]
 async fn a_system_prompt_copy_opened_from_chat_returns_its_new_id_after_save(
     cx: &mut TestAppContext,
 ) {

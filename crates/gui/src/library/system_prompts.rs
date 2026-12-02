@@ -177,7 +177,8 @@ impl Library {
             None,
             window,
             cx,
-        );
+        )
+        .ok();
     }
 
     fn edit_system_prompt(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
@@ -187,7 +188,8 @@ impl Library {
             None,
             window,
             cx,
-        );
+        )
+        .ok();
     }
 
     fn rename_system_prompt(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
@@ -207,7 +209,8 @@ impl Library {
             None,
             window,
             cx,
-        );
+        )
+        .ok();
     }
 
     fn delete_system_prompt(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {

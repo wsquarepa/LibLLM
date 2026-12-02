@@ -66,6 +66,15 @@ pub(crate) enum EditorStart {
     Unsaved(PresetDraft),
 }
 
+/// Why an editor asked for from outside the Library did not open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EditorRefused {
+    /// The Library holds an editor, an import or a delete that the request must not replace.
+    Busy,
+    /// The object the request names is no longer stored.
+    NotStored,
+}
+
 /// What an editor's form asks of the Library.
 pub(super) enum EditorEvent {
     Save,
@@ -330,9 +339,9 @@ impl Library {
         on_saved: SystemPromptSaved,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Result<(), EditorRefused> {
         if self.holds_editor_or_import() {
-            return false;
+            return Err(EditorRefused::Busy);
         }
         self.switch_kind(Kind::SystemPrompt, window, cx);
         self.open_system_prompt_draft(start, Arrival::FromOutside, Some(on_saved), window, cx)
@@ -345,13 +354,14 @@ impl Library {
         on_prompt_saved: Option<SystemPromptSaved>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Result<(), EditorRefused> {
         if self.editor.is_some() || self.system_prompts.deleting {
-            return false;
+            return Err(EditorRefused::Busy);
         }
-        let Some(draft) = self.system_prompts.editor_draft(start) else {
-            return false;
-        };
+        let draft = self
+            .system_prompts
+            .editor_draft(start)
+            .ok_or(EditorRefused::NotStored)?;
         self.system_prompts.rows.close_menu(cx);
         let form = cx.new(|cx| SystemPromptEditor::new(draft, window, cx));
         let subscription = self.subscribe_to_form(&form, window, cx);
@@ -363,7 +373,7 @@ impl Library {
             window,
             cx,
         );
-        true
+        Ok(())
     }
 
     /// Carries out what a form asks for, as Save or Cancel.

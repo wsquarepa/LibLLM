@@ -55,7 +55,7 @@ pub use self::colour_field::{
 };
 pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, written};
 use self::editing::OpenEditor;
-pub(crate) use self::editing::{Arrival, EditorStart, Leave};
+pub(crate) use self::editing::{Arrival, EditorRefused, EditorStart, Leave};
 pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
 pub(crate) use self::grid::{
     CardGrid, CardGridHost, CardMove, Layout, RING as GRID_RING, column_count, matching_positions,

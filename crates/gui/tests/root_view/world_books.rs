@@ -450,13 +450,12 @@ async fn deleting_a_book_asks_with_its_counts_and_removes_it_from_every_chat_and
 }
 
 #[gpui::test]
-async fn a_configuration_left_unwritten_by_a_delete_is_reported_in_the_confirmation(
+async fn a_configuration_that_cannot_be_read_after_a_delete_is_reported_in_the_confirmation(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
     let shown = capture_feedback(cx);
     let (startup, books) = world_books_startup();
-    attach_to_every_chat(&[books.alpha]);
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     show_world_books(&mut visual);
     click(&mut visual, book_row(books.alpha));
@@ -476,8 +475,8 @@ async fn a_configuration_left_unwritten_by_a_delete_is_reported_in_the_confirmat
     assert_eq!(title, "Delete World book");
     assert!(
         body.starts_with(
-            "the World book was deleted, but config.toml still lists it as attached to every \
-             chat, where it is skipped: failed to parse"
+            "the World book was deleted, but config.toml could not be checked or updated to \
+             stop attaching it to every chat: failed to parse"
         ),
         "{body}"
     );

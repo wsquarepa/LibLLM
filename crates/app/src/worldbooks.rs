@@ -65,8 +65,8 @@ pub enum DeleteError {
     #[error(transparent)]
     Database(#[from] DbError),
     #[error(
-        "the World book was deleted, but config.toml still lists it as attached to every chat, \
-         where it is skipped"
+        "the World book was deleted, but config.toml could not be checked or updated to stop \
+         attaching it to every chat"
     )]
     Config(#[source] ConfigError),
 }

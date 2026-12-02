@@ -198,6 +198,7 @@ mod tests {
     use adamantine_backup::index::load_index;
     use adamantine_backup::snapshot::create_snapshot;
     use adamantine_core::config::BackupConfig;
+    use adamantine_core::regex_rules::{RegexRule, Scope, Target};
     use adamantine_core::sampling::{
         DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingParams,
     };
@@ -207,13 +208,16 @@ mod tests {
 
     use super::*;
     use crate::data_dir::set_up_passkey;
+    use crate::regex_rules;
 
     /// The last schema with no sampling presets in the database.
     const BEFORE_SAMPLING_PRESETS: i64 = 13;
     /// The last schema with sampling presets as the only presets in the database.
     const BEFORE_THE_PRESET_IMPORT: i64 = 15;
+    /// The last schema with no regex rules in the database.
+    const BEFORE_REGEX_RULES: i64 = 17;
 
-    /// Rewinds a current database to `version`, one of the two schemas above.
+    /// Rewinds a current database to one of the schemas above.
     fn rewind(database: &Path, key: Option<&DerivedKey>, version: i64) {
         let connection = Connection::open(database).unwrap();
         if let Some(key) = key {
@@ -222,13 +226,19 @@ mod tests {
         connection
             .execute_batch(&format!(
                 "DELETE FROM schema_version WHERE version > {version};
-                 DROP TABLE regex_rules;
-                 DROP TRIGGER keep_default_sampling_preset;
-                 DROP TABLE instruct_presets;
-                 DROP TABLE context_presets;
-                 DROP TABLE reasoning_presets;"
+                 DROP TABLE regex_rules;"
             ))
             .unwrap();
+        if version <= BEFORE_THE_PRESET_IMPORT {
+            connection
+                .execute_batch(
+                    "DROP TRIGGER keep_default_sampling_preset;
+                     DROP TABLE instruct_presets;
+                     DROP TABLE context_presets;
+                     DROP TABLE reasoning_presets;",
+                )
+                .unwrap();
+        }
         if version == BEFORE_SAMPLING_PRESETS {
             connection
                 .execute_batch(
@@ -262,13 +272,14 @@ mod tests {
         }
     }
 
-    /// Every preset table, with the count of sampling presets `sampling` and no other.
+    /// Every predated table, with the count of sampling presets `sampling` and no other.
     fn only_sampling(sampling: usize) -> Vec<(&'static str, usize)> {
         vec![
             ("sampling presets", sampling),
             ("instruct presets", 0),
             ("context presets", 0),
             ("reasoning presets", 0),
+            ("regex rules", 0),
         ]
     }
 
@@ -329,7 +340,7 @@ mod tests {
             matches!(
                 error,
                 RestoreError::LiveDataUnreadable { ref labels, .. }
-                    if labels == &["instruct presets", "context presets", "reasoning presets"]
+                    if labels == &["instruct presets", "context presets", "reasoning presets", "regex rules"]
             ),
             "{error:?}"
         );
@@ -366,6 +377,42 @@ mod tests {
         let (_, version) =
             Database::open_read_only_at_any_version(&path, Some(keys.db_key())).unwrap();
         assert_eq!(version, BEFORE_THE_PRESET_IMPORT);
+    }
+
+    #[test]
+    fn a_backup_from_before_regex_rules_requires_accepting_the_loss_of_every_rule() {
+        let (dir, id, live) = upgraded_directory_with_a_backup_at(BEFORE_REGEX_RULES);
+        let rule = RegexRule {
+            name: "Redact".to_owned(),
+            pattern: "private".to_owned(),
+            replacement: "[redacted]".to_owned(),
+            scopes: [Scope::Display].into(),
+            targets: [Target::Assistant].into(),
+            enabled: true,
+        };
+        regex_rules::create(&live, &rule).unwrap();
+        regex_rules::create(
+            &live,
+            &RegexRule {
+                enabled: false,
+                ..rule
+            },
+        )
+        .unwrap();
+        drop(live);
+
+        let error = restore_refusing(dir.path(), &id).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "this backup predates data in the database that restoring it would discard \
+             (regex rules: 2)"
+        );
+        restore_backup(dir.path(), &id, None, None, NewerDataLoss::Accept).unwrap();
+
+        let (_, version) =
+            Database::open_read_only_at_any_version(&dir.path().join("data.db"), None).unwrap();
+        assert_eq!(version, BEFORE_REGEX_RULES);
     }
 
     #[test]
@@ -459,6 +506,7 @@ mod tests {
                 ("instruct presets", 0),
                 ("context presets", 1),
                 ("reasoning presets", 1),
+                ("regex rules", 0),
             ]
         );
         assert_eq!(std::fs::read(&database).unwrap(), before);

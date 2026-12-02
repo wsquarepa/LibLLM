@@ -947,7 +947,7 @@ fn restoring_a_backup_from_before_the_preset_import_is_refused() {
     assert!(
         stderr.contains(
             "this backup predates data in the database that restoring it would discard \
-             (instruct presets: 1, context presets: 0, reasoning presets: 1)"
+             (instruct presets: 1, context presets: 0, reasoning presets: 1, regex rules: 0)"
         ),
         "stderr: {stderr}"
     );
@@ -1001,7 +1001,8 @@ fn a_backup_from_before_sampling_presets_is_refused_for_the_sampling_presets_alo
     assert!(
         stderr.contains(
             "this backup predates data in the database that restoring it would discard \
-             (sampling presets: 5, instruct presets: 0, context presets: 0, reasoning presets: 0)"
+             (sampling presets: 5, instruct presets: 0, context presets: 0, reasoning presets: 0, \
+             regex rules: 0)"
         ),
         "stderr: {stderr}"
     );

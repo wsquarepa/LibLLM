@@ -83,6 +83,11 @@ pub const CONTENT_TABLES: &[ContentTable] = &[
         table: "reasoning_presets",
         label: "reasoning presets",
     },
+    ContentTable {
+        added_in: v18::VERSION,
+        table: "regex_rules",
+        label: "regex rules",
+    },
 ];
 
 /// What the migrations take from outside the database. Every migration is handed all of it.

@@ -1550,3 +1550,27 @@ async fn a_viewer_that_cannot_read_the_settings_says_so_and_offers_no_summary_ac
     );
     assert_eq!(file_summary_requests(&runtime, &server), 0);
 }
+
+#[gpui::test]
+async fn summarize_now_after_condensing_was_turned_off_asks_for_nothing_and_drops_the_section(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id, server) =
+        open_chat_over_stored_file(cx, &runtime, Config::default());
+    file_summaries(&runtime, &server, file_summary_reply(FIRST_SUMMARY), None);
+    open_stored_viewer(&view, &mut visual);
+    wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
+    let mut config = saved_config();
+    config.summarization.enabled = false;
+    adamantine_config::save(&config).expect("config is saved");
+
+    click(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
+
+    wait_until(&mut visual, |visual| {
+        summary_shown(&view, visual) == (None, None)
+    });
+    assert!(rendered(&mut visual, ATTACHMENT_VIEWER_SUMMARY_SELECTOR).is_none());
+    assert_eq!(file_summary_requests(&runtime, &server), 0);
+}

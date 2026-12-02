@@ -25,7 +25,7 @@ use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, v
 use super::ChatView;
 use super::attach::{NOT_CONNECTED, read_context};
 use super::file_rows::{AttachedFile, sized, token_count};
-use super::viewer_summary::{self, SummaryState, SummaryTarget};
+use super::viewer_summary::{self, Requested, SummaryState, SummaryTarget};
 use crate::theme::type_scale::SECONDARY_SIZE;
 use crate::tokio_bridge;
 
@@ -201,15 +201,16 @@ impl AttachmentViewer {
         cx.notify();
     }
 
-    fn summary_requested(&mut self, outcome: Result<Regeneration, String>, cx: &mut Context<Self>) {
+    fn summary_requested(&mut self, outcome: Result<Requested, String>, cx: &mut Context<Self>) {
         self.regenerating = false;
         match outcome {
-            Ok(regeneration) => {
+            Ok(Requested::Made(regeneration)) => {
                 if let Regeneration::KeptPrevious(reason) = regeneration {
                     self.kept_failure = Some(reason);
                 }
                 self.follow_summary(cx);
             }
+            Ok(Requested::CondensingOff) => self.summary_is(SummaryState::Absent, cx),
             Err(reason) => {
                 tracing::warn!(reason = %reason, "chat_view.viewer_summary_request");
                 if matches!(self.summary, SummaryState::Done(_)) {

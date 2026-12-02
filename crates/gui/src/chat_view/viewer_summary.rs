@@ -167,21 +167,37 @@ pub(super) async fn follow(
     }
 }
 
-/// Asks for a new summary of `target`'s file, and ends once the outcome is stored, or, for a
-/// summary that was kept, once the failure is known. Returns the reason when the summary could
-/// not be asked for or stored at all.
+/// What a request for a summary came to.
+#[derive(Debug)]
+pub(super) enum Requested {
+    Made(Regeneration),
+    /// Condensing was turned off since the viewer read the summary, so no summary was asked for.
+    CondensingOff,
+}
+
+/// Asks for a new summary of `target`'s file, unless condensing is now off, and ends once the
+/// outcome is stored, or, for a summary that was kept, once the failure is known. Returns the
+/// reason when the summary could not be asked for or stored at all.
 pub(super) async fn request(
     connection: ChatConnection,
     target: SummaryTarget,
-) -> Result<Regeneration, String> {
-    let mut summarizer = tokio::task::spawn_blocking(move || {
+) -> Result<Requested, String> {
+    let opened = tokio::task::spawn_blocking(move || {
         let context = connection
             .read_context()
             .map_err(|error| error_chain(&error))?;
-        FileSummarizer::open(&context).map_err(|error| user_text(&error))
+        if !context.summarization.enabled {
+            return Ok(None);
+        }
+        FileSummarizer::open(&context)
+            .map(Some)
+            .map_err(|error| user_text(&error))
     })
     .await
     .map_err(|error| error_chain(&error))??;
+    let Some(mut summarizer) = opened else {
+        return Ok(Requested::CondensingOff);
+    };
     let made = summarizer
         .regenerate(&target.session_id, &target.file)
         .await;
@@ -191,5 +207,5 @@ pub(super) async fn request(
             .await
             .map_err(|discard| user_text(&discard))?;
     }
-    made.map_err(|error| user_text(&error))
+    made.map(Requested::Made).map_err(|error| user_text(&error))
 }

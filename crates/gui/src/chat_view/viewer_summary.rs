@@ -20,6 +20,7 @@ pub(super) const SUMMARIZING: &str = "Summarizing\u{2026}";
 pub(super) const SUMMARIZE_NOW: &str = "Summarize now";
 pub(super) const REGENERATE: &str = "Regenerate";
 const FAILED_PREFIX: &str = "Summary failed: ";
+const UNREADABLE_PREFIX: &str = "Couldn't read the summary: ";
 /// How often a summary being made elsewhere is looked at again.
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -37,6 +38,9 @@ pub(super) enum SummaryState {
     Summarizing,
     Done(String),
     Failed(String),
+    /// The settings or the stored row could not be read, for the reason given: nothing is known
+    /// of the summary.
+    Unreadable(String),
 }
 
 impl SummaryState {
@@ -48,17 +52,18 @@ impl SummaryState {
             Self::Summarizing => Some(SUMMARIZING.to_owned()),
             Self::Done(summary) => Some(summary.clone()),
             Self::Failed(reason) => Some(failure_text(reason)),
+            Self::Unreadable(reason) => Some(format!("{UNREADABLE_PREFIX}{reason}")),
         }
     }
 
     /// The label of the action that asks for a summary: Summarize now while there is no
-    /// summary, Regenerate once there is one, and none while one is being made. The caller
-    /// withholds it for a file that is in no Session.
+    /// summary, Regenerate once there is one, and none while one is being made or the state is
+    /// unknown. The caller withholds it for a file that is in no Session.
     pub(super) fn action(&self) -> Option<&'static str> {
         match self {
             Self::NotYet | Self::Failed(_) => Some(SUMMARIZE_NOW),
             Self::Done(_) => Some(REGENERATE),
-            Self::Absent | Self::Summarizing => None,
+            Self::Absent | Self::Summarizing | Self::Unreadable(_) => None,
         }
     }
 }
@@ -107,7 +112,7 @@ fn read_state(reader: &FileSummarizer, target: Option<&SummaryTarget>) -> Summar
         Ok(SummaryProgress::InProgress) => SummaryState::Summarizing,
         Ok(SummaryProgress::Done(summary)) => SummaryState::Done(summary),
         Ok(SummaryProgress::Failed(reason)) => SummaryState::Failed(reason),
-        Err(error) => SummaryState::Failed(user_text(&error)),
+        Err(error) => SummaryState::Unreadable(user_text(&error)),
     }
 }
 
@@ -127,11 +132,13 @@ pub(super) async fn follow(
             return;
         }
         Ok(Err(reason)) => {
-            states.send(SummaryState::Failed(reason)).ok();
+            states.send(SummaryState::Unreadable(reason)).ok();
             return;
         }
         Err(error) => {
-            states.send(SummaryState::Failed(error_chain(&error))).ok();
+            states
+                .send(SummaryState::Unreadable(error_chain(&error)))
+                .ok();
             return;
         }
     };
@@ -145,7 +152,9 @@ pub(super) async fn follow(
         let (returned, state) = match read {
             Ok(read) => read,
             Err(error) => {
-                states.send(SummaryState::Failed(error_chain(&error))).ok();
+                states
+                    .send(SummaryState::Unreadable(error_chain(&error)))
+                    .ok();
                 return;
             }
         };

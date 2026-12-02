@@ -1520,3 +1520,33 @@ async fn switching_sessions_closes_the_question_and_leaves_the_keyboard_where_it
         "a session switch from the sidebar keeps the keyboard there"
     );
 }
+
+#[gpui::test]
+async fn a_viewer_that_cannot_read_the_settings_says_so_and_offers_no_summary_action(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id, server) =
+        open_chat_over_stored_file(cx, &runtime, Config::default());
+    std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
+        .expect("config.toml is writable");
+
+    open_stored_viewer(&view, &mut visual);
+    wait_until(&mut visual, |visual| {
+        summary_shown(&view, visual)
+            .0
+            .is_some_and(|text| text.starts_with("Couldn't read the summary: "))
+    });
+
+    let (shown, action) = summary_shown(&view, &visual);
+    assert!(
+        shown.as_deref().is_some_and(|text| text.contains("config")),
+        "the reason names what could not be read: {shown:?}"
+    );
+    assert_eq!(
+        action, None,
+        "nothing is offered while the state is unknown"
+    );
+    assert_eq!(file_summary_requests(&runtime, &server), 0);
+}

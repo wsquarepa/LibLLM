@@ -208,12 +208,14 @@ fn announced(role: Role, header: Option<&MessageHeader>) -> Option<String> {
 
 impl ChatView {
     /// What a screen reader announces for row `index`: "Summary", "File", "System message", or
-    /// the role and author of any other message.
+    /// the role and author of any other message, the reply streaming in after the last message
+    /// included. A row that is none of these has no label.
     pub fn row_label(&self, index: usize, cx: &App) -> Option<String> {
         let role = match self.messages().get(index) {
             Some(message) if message.is_file_row() => return Some(FILE_ROW_LABEL.to_owned()),
             Some(message) => message.role,
-            None => Role::Assistant,
+            None if self.draft.is_some() && index == self.messages().len() => Role::Assistant,
+            None => return None,
         };
         announced(role, self.message_header(index, cx).as_ref())
     }

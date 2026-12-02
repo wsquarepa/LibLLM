@@ -54,18 +54,13 @@ pub enum CondenseError {
     NoSummaryRange { session_id: String, node_id: NodeId },
     #[error("message {node_id} of session {session_id} changed before the summary could be saved")]
     BranchChanged { session_id: String, node_id: NodeId },
-    #[error("the summary could not be stored")]
-    Storage(#[source] DbError),
+    /// The database failed a read or a write, as the Summary is planned or stored.
+    #[error("the conversation's database could not be read or written")]
+    Storage(#[from] DbError),
     #[error("the summaries of the attached files could not be made")]
     FileSummaries(#[source] FileSummaryError),
     #[error("the condensing task did not finish")]
     Interrupted(#[source] tokio::task::JoinError),
-}
-
-impl From<DbError> for CondenseError {
-    fn from(error: DbError) -> Self {
-        Self::Read(ChatError::from(error))
-    }
 }
 
 /// Replaces the text of Summary `node_id` in `session_id` without changing its branch links.

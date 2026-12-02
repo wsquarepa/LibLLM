@@ -151,8 +151,8 @@ impl AppView {
     /// at once; every other change arrives through [`Self::watch_themes`], which also reports
     /// this one again a moment later. It moves the refresh generation on as it is asked for,
     /// before the folder is read, so a watcher listing read before it cannot land after it and
-    /// bring back what it replaced; its own listing is likewise dropped when a newer refresh
-    /// overtakes it, and `then` runs all the same.
+    /// bring back what it replaced. A newer refresh that overtakes it drops its listing, and the
+    /// folder is read again, so `then` never runs over a list older than one already asked for.
     fn reload_themes_then(&mut self, then: ThemeStep, window: &mut Window, cx: &mut Context<Self>) {
         self.theme_generation += 1;
         let generation = self.theme_generation;
@@ -167,7 +167,7 @@ impl AppView {
                     Ok(listing) if view.theme_generation == generation => {
                         view.show_listed_themes(listing, window, cx);
                     }
-                    Ok(_) => {}
+                    Ok(_) => return view.reload_themes_then(then, window, cx),
                     Err(error) => tracing::error!(error = %error_chain(&error), "theme.list"),
                 }
                 then(view, window, cx);

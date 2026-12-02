@@ -71,6 +71,10 @@ pub enum DeleteError {
     Config(#[source] ConfigError),
 }
 
+/// The summary of the book `listing` names. This reads and parses the book's whole entry list to
+/// count its entries, and every list and chip refresh summarizes every book, so a library of
+/// many large books makes each refresh slower. Counting in one aggregate query over the stored
+/// JSON, returned with the listing, removes that cost.
 fn summarize(
     db: &Database,
     listing: WorldBookListing,

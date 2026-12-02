@@ -6,20 +6,22 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use adamantine_app::data_dir::{DataDirError, UnlockError, read_salt, set_up_passkey};
 use adamantine_app::os_reauth::{OsAuthenticator, OsReauthError, ScriptedAuthenticator};
 use adamantine_app::passkey_sources::{AutomaticUnlockError, key_sources, unlock_automatically};
 use adamantine_app::remembered_device::{
-    CredentialStore, CredentialStoreError, Gate, InMemoryCredentialStore, RememberedDeviceError,
-    account, forget, recall, remember, remember_directory, set_enabled, unlock,
+    CredentialStore, CredentialStoreError, Gate, GateChangeError, InMemoryCredentialStore,
+    RememberedDeviceError, account, forget, recall, remember, remember_directory,
+    remember_directory_keeping_gate, remembered_gate, set_enabled, set_gate, unlock,
 };
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 use zeroize::Zeroizing;
 
 const PASSKEY: &str = "correct horse battery staple";
@@ -769,4 +771,200 @@ fn recalling_a_gated_entry_runs_the_os_check_and_an_ungated_one_does_not() {
         keys.to_bytes().as_slice(),
         directory.keys.to_bytes().as_slice()
     );
+}
+
+#[test]
+fn the_gate_of_a_remembered_entry_reads_without_the_os_check() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    assert_eq!(remembered_gate(&store, directory.path()).unwrap(), None);
+
+    remembered_with(&store, &directory, Gate::Gated);
+    assert_eq!(
+        remembered_gate(&store, directory.path()).unwrap(),
+        Some(Gate::Gated)
+    );
+
+    remembered_with(&store, &directory, Gate::Ungated);
+    assert_eq!(
+        remembered_gate(&store, directory.path()).unwrap(),
+        Some(Gate::Ungated)
+    );
+}
+
+#[test]
+fn turning_the_gate_on_runs_the_os_check_once_and_a_failed_check_leaves_it_off() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    remembered_with(&store, &directory, Gate::Ungated);
+    let cancelled = ScriptedAuthenticator::failing(OsReauthError::Cancelled);
+
+    let refused = set_gate(
+        &store,
+        &cancelled,
+        directory.path(),
+        &directory.keys,
+        Gate::Gated,
+    );
+
+    assert!(
+        matches!(
+            refused,
+            Err(GateChangeError::Reauth(OsReauthError::Cancelled))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(cancelled.checks(), 1);
+    assert_eq!(stored_entry(&store, &directory)[1], 0);
+
+    let passing = ScriptedAuthenticator::passing();
+    set_gate(
+        &store,
+        &passing,
+        directory.path(),
+        &directory.keys,
+        Gate::Gated,
+    )
+    .unwrap();
+    assert_eq!(passing.checks(), 1);
+    assert_eq!(stored_entry(&store, &directory)[1], GATED_FLAG);
+}
+
+#[test]
+fn turning_the_gate_off_rewrites_the_entry_without_the_os_check() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    remembered_with(&store, &directory, Gate::Gated);
+    let denied = ScriptedAuthenticator::failing(OsReauthError::Denied);
+
+    set_gate(
+        &store,
+        &denied,
+        directory.path(),
+        &directory.keys,
+        Gate::Ungated,
+    )
+    .unwrap();
+
+    assert_eq!(denied.checks(), 0);
+    assert_eq!(stored_entry(&store, &directory)[1], 0);
+}
+
+#[test]
+fn a_gate_change_the_store_refuses_is_reported_as_a_store_failure() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::unavailable("keychain locked");
+    let passing = ScriptedAuthenticator::passing();
+
+    let refused = set_gate(
+        &store,
+        &passing,
+        directory.path(),
+        &directory.keys,
+        Gate::Gated,
+    );
+
+    assert!(
+        matches!(
+            &refused,
+            Err(GateChangeError::Remember(RememberedDeviceError::Unavailable { message }))
+                if message == "keychain locked"
+        ),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn remembering_again_keeps_a_gated_entry_gated() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    remembered_with(&store, &directory, Gate::Gated);
+
+    remember_directory_keeping_gate(&store, directory.path(), &directory.keys).unwrap();
+
+    assert_eq!(stored_entry(&store, &directory)[1], GATED_FLAG);
+}
+
+#[test]
+fn remembering_a_directory_for_the_first_time_leaves_it_ungated() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+
+    remember_directory_keeping_gate(&store, directory.path(), &directory.keys).unwrap();
+
+    assert_eq!(stored_entry(&store, &directory)[1], 0);
+}
+
+/// The fields of every event the remembered-device module logs, as `name=value` text.
+#[derive(Clone, Default)]
+struct RecordedFields(Arc<Mutex<Vec<String>>>);
+
+impl RecordedFields {
+    fn all(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl tracing::field::Visit for RecordedFields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{}={value:?}", field.name()));
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{}={value}", field.name()));
+    }
+}
+
+impl<S: tracing::Subscriber> Layer<S> for RecordedFields {
+    fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+        if event.metadata().target() == "adamantine_app::remembered_device" {
+            event.record(&mut self.clone());
+        }
+    }
+}
+
+#[test]
+fn each_os_check_is_logged_with_its_mechanism_outcome_and_reason_and_no_key() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    remembered_with(&store, &directory, Gate::Gated);
+    let salt = read_salt(directory.path()).unwrap();
+    let recorded = RecordedFields::default();
+    let subscriber = tracing_subscriber::registry().with(recorded.clone());
+    let unavailable = ScriptedAuthenticator::failing(OsReauthError::Unavailable {
+        reason: "no polkit agent".to_owned(),
+    });
+
+    tracing::subscriber::with_default(subscriber, || {
+        assert!(recall(&store, &unavailable, directory.path(), &salt).is_err());
+    });
+
+    let fields = recorded.all();
+    assert!(
+        fields.contains(&"mechanism=scripted".to_owned()),
+        "{fields:?}"
+    );
+    assert!(
+        fields.contains(&"outcome=unavailable".to_owned()),
+        "{fields:?}"
+    );
+    assert!(
+        fields.contains(&"reason=no polkit agent".to_owned()),
+        "{fields:?}"
+    );
+    let key = hex(directory.keys.to_bytes().as_slice());
+    assert!(
+        fields.iter().all(|field| !field.contains(&key)),
+        "{fields:?}"
+    );
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

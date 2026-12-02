@@ -305,15 +305,51 @@ pub fn recall(
     data_dir: &Path,
     salt: &[u8; SALT_LEN],
 ) -> Result<Option<KeySet>, RememberedDeviceError> {
-    let binding = Binding::of(data_dir)?;
+    let Some((keys, gate)) = read(store, &Binding::of(data_dir)?, salt)? else {
+        return Ok(None);
+    };
+    if gate == Gate::Gated {
+        reauthenticate(authenticator)?;
+    }
+    Ok(Some(keys))
+}
+
+/// The decoded entry bound to `binding`, or `None` when there is none.
+fn read(
+    store: &dyn CredentialStore,
+    binding: &Binding,
+    salt: &[u8; SALT_LEN],
+) -> Result<Option<(KeySet, Gate)>, RememberedDeviceError> {
     let Some(bytes) = store.get(&binding.account).map_err(unavailable)? else {
         return Ok(None);
     };
-    let (keys, gate) = decode(&bytes, &binding, salt)?;
-    if gate == Gate::Gated {
-        authenticator.authenticate()?;
+    decode(&bytes, binding, salt).map(Some)
+}
+
+/// Runs the OS check and logs its outcome, the one place both front ends' checks pass.
+fn reauthenticate(authenticator: &dyn OsAuthenticator) -> Result<(), OsReauthError> {
+    let result = authenticator.authenticate();
+    let mechanism = authenticator.mechanism();
+    match &result {
+        Ok(()) => tracing::info!(mechanism, outcome = "passed", "remembered_device.os_reauth"),
+        Err(OsReauthError::Cancelled) => {
+            tracing::info!(
+                mechanism,
+                outcome = "cancelled",
+                "remembered_device.os_reauth"
+            );
+        }
+        Err(OsReauthError::Denied) => {
+            tracing::warn!(mechanism, outcome = "denied", "remembered_device.os_reauth");
+        }
+        Err(OsReauthError::Unavailable { reason }) => tracing::warn!(
+            mechanism,
+            outcome = "unavailable",
+            reason = reason.as_str(),
+            "remembered_device.os_reauth"
+        ),
     }
-    Ok(Some(keys))
+    result
 }
 
 fn salt_of(path: &Path) -> Result<[u8; SALT_LEN], RememberedDeviceError> {
@@ -328,6 +364,72 @@ pub fn remember_directory(
     gate: Gate,
 ) -> Result<(), RememberedDeviceError> {
     remember(store, path, &salt_of(path)?, keys, gate)
+}
+
+/// The gate of the entry remembered for the encrypted directory `path`, or `None` when nothing
+/// is remembered. Never runs the OS check. Blocks on the credential store, so call it off the UI
+/// thread.
+///
+/// Errors as [`recall`] does before its check: [`RememberedDeviceError::Stale`] for an entry that
+/// does not fit the directory, [`RememberedDeviceError::Unavailable`] when the store cannot be
+/// read, and [`RememberedDeviceError::Salt`] when the directory's salt cannot be read.
+pub fn remembered_gate(
+    store: &dyn CredentialStore,
+    path: &Path,
+) -> Result<Option<Gate>, RememberedDeviceError> {
+    let entry = read(store, &Binding::of(path)?, &salt_of(path)?)?;
+    Ok(entry.map(|(_, gate)| gate))
+}
+
+/// Why the gate of an entry was not changed. The message is shown to the user.
+#[derive(Debug, Error)]
+pub enum GateChangeError {
+    /// The OS check that turning the gate on runs did not pass.
+    #[error(transparent)]
+    Reauth(#[from] OsReauthError),
+    /// The entry could not be rewritten.
+    #[error(transparent)]
+    Remember(#[from] RememberedDeviceError),
+}
+
+/// Rewrites the entry of the unlocked encrypted directory `path` from `keys` with `gate`.
+/// Turning the gate on runs `authenticator` once first, so the user proves the check works for
+/// them before it guards the next launch; turning it off runs no check. Blocks on the credential
+/// store and the authenticator, so call it off the UI thread.
+///
+/// Errors with [`GateChangeError::Reauth`] when the check does not pass, leaving the entry as it
+/// was, and with [`GateChangeError::Remember`] when the entry cannot be rewritten (see
+/// [`remember_directory`]).
+pub fn set_gate(
+    store: &dyn CredentialStore,
+    authenticator: &dyn OsAuthenticator,
+    path: &Path,
+    keys: &KeySet,
+    gate: Gate,
+) -> Result<(), GateChangeError> {
+    if gate == Gate::Gated {
+        reauthenticate(authenticator)?;
+    }
+    Ok(remember_directory(store, path, keys, gate)?)
+}
+
+/// [`remember_directory`] with the gate of the entry already remembered for `path`, so that
+/// remembering again never turns OS re-authentication off. An entry that is missing or does not
+/// fit the directory leaves the new one ungated.
+///
+/// Errors as [`remember_directory`] does, and with [`RememberedDeviceError::Unavailable`] when
+/// the store cannot be read.
+pub fn remember_directory_keeping_gate(
+    store: &dyn CredentialStore,
+    path: &Path,
+    keys: &KeySet,
+) -> Result<(), RememberedDeviceError> {
+    let gate = match remembered_gate(store, path) {
+        Ok(gate) => gate.unwrap_or(Gate::Ungated),
+        Err(RememberedDeviceError::Stale { .. }) => Gate::Ungated,
+        Err(error) => return Err(error),
+    };
+    remember_directory(store, path, keys, gate)
 }
 
 /// Opens the encrypted directory `path` with the remembered key set, with no Argon2. Call it only

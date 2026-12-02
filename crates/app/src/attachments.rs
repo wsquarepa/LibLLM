@@ -3,9 +3,11 @@
 
 use std::path::Path;
 
-use adamantine_core::files::{ExtractedFile, FileError, extract_file, extract_stdin};
+use adamantine_core::files::{ExtractedFile, FileError, STDIN_NAME, extract_file, extract_stdin};
 use adamantine_core::text::error_chain;
 use adamantine_protocol::tokenizer::TokenCounter;
+use thiserror::Error;
+use tokio::task::JoinError;
 
 /// What a single file may be. A file exactly at a limit is accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,8 +20,8 @@ pub struct AttachmentLimits {
 
 /// A file accepted as an attachment: the text its file snapshot stores, counted by the server's
 /// tokenizer within the context limit, or, for a file an edit keeps from a stored message, with
-/// no count when none could be had. Only [`read_attachment`], [`read_stdin_attachment`] and
-/// [`stored_attachment`] make one.
+/// no count when none could be had. Only [`read_attachment`], [`read_stdin_attachment`],
+/// [`stored_attachment`] and [`kept_attachment`] make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attachment {
     basename: String,
@@ -51,31 +53,60 @@ impl Attachment {
     }
 }
 
-/// Reads the file at `path` as an attachment.
+/// Why a file was not attached.
+#[derive(Debug, Error)]
+pub enum AttachmentError {
+    /// The file is refused, for the reason given.
+    #[error(transparent)]
+    Refused(#[from] FileError),
+    /// The blocking read of the file panicked or was cancelled.
+    #[error("the read of {name} did not finish")]
+    Interrupted {
+        name: String,
+        #[source]
+        source: JoinError,
+    },
+}
+
+/// Reads the file at `path` as an attachment. The file is read and its text extracted on the
+/// runtime's blocking pool.
 ///
-/// Refuses it, as a [`FileError`] that names it, for every reason
-/// `adamantine_core::files::extract_file` gives, when its text counts more than
+/// Refuses it, as [`AttachmentError::Refused`] with a [`FileError`] that names it, for every
+/// reason `adamantine_core::files::extract_file` gives, when its text counts more than
 /// `limits.context_tokens`, or when `counter` cannot count it with the server's tokenizer,
-/// including when the counter only estimates. Blocks on the file and on PDF extraction before
-/// it awaits the tokenizer, so a user interface calls it off its UI thread.
+/// including when the counter only estimates. Errors with [`AttachmentError::Interrupted`] when
+/// the blocking read does not finish.
 pub async fn read_attachment(
     path: &Path,
     limits: AttachmentLimits,
     counter: &TokenCounter,
-) -> Result<Attachment, FileError> {
-    let extracted = extract_file(path, limits.per_file_bytes)?;
-    count(extracted, limits.context_tokens, counter).await
+) -> Result<Attachment, AttachmentError> {
+    let owned = path.to_owned();
+    let extracted =
+        tokio::task::spawn_blocking(move || extract_file(&owned, limits.per_file_bytes))
+            .await
+            .map_err(|source| AttachmentError::Interrupted {
+                name: path.display().to_string(),
+                source,
+            })??;
+    Ok(count(extracted, limits.context_tokens, counter).await?)
 }
 
-/// Reads bytes piped to stdin as an attachment named `stdin`, refused for the same reasons as
-/// [`read_attachment`].
+/// Reads bytes piped to stdin as an attachment named `stdin`, extracted on the runtime's
+/// blocking pool, refused for the same reasons as [`read_attachment`].
 pub async fn read_stdin_attachment(
     bytes: Vec<u8>,
     limits: AttachmentLimits,
     counter: &TokenCounter,
-) -> Result<Attachment, FileError> {
-    let extracted = extract_stdin(&bytes, limits.per_file_bytes)?;
-    count(extracted, limits.context_tokens, counter).await
+) -> Result<Attachment, AttachmentError> {
+    let extracted =
+        tokio::task::spawn_blocking(move || extract_stdin(&bytes, limits.per_file_bytes))
+            .await
+            .map_err(|source| AttachmentError::Interrupted {
+                name: STDIN_NAME.to_owned(),
+                source,
+            })??;
+    Ok(count(extracted, limits.context_tokens, counter).await?)
 }
 
 /// The attachment a file snapshot stores, named `basename` and holding `text`, as an edit of its
@@ -107,18 +138,26 @@ pub async fn stored_attachment(
             }
         },
     };
-    if let Some(tokens) = tokens.filter(|&tokens| tokens > context_tokens) {
-        return Err(FileError::OverContext {
-            name: basename,
+    within_context(
+        Attachment {
+            basename,
+            text,
             tokens,
-            limit: context_tokens,
-        });
-    }
-    Ok(Attachment {
+        },
+        context_tokens,
+    )
+}
+
+/// The attachment a file snapshot stores, named `basename` and holding `text`, as an edit of its
+/// message keeps it while there is no server: its count is `known_tokens`, and without a server
+/// there is no context limit to hold it to. The file was accepted when it was sent, so it is
+/// never refused.
+pub fn kept_attachment(basename: String, text: String, known_tokens: Option<usize>) -> Attachment {
+    Attachment {
         basename,
         text,
-        tokens,
-    })
+        tokens: known_tokens,
+    }
 }
 
 async fn count(
@@ -134,18 +173,27 @@ async fn count(
             name: basename.clone(),
             reason: error_chain(&error),
         })?;
-    if tokens > context_tokens {
-        return Err(FileError::OverContext {
-            name: basename,
+    within_context(
+        Attachment {
+            basename,
+            text,
+            tokens: Some(tokens),
+        },
+        context_tokens,
+    )
+}
+
+/// `attachment`, refused as [`FileError::OverContext`] when its count is known and over
+/// `context_tokens`.
+fn within_context(attachment: Attachment, context_tokens: usize) -> Result<Attachment, FileError> {
+    match attachment.tokens {
+        Some(tokens) if tokens > context_tokens => Err(FileError::OverContext {
+            name: attachment.basename,
             tokens,
             limit: context_tokens,
-        });
+        }),
+        _ => Ok(attachment),
     }
-    Ok(Attachment {
-        basename,
-        text,
-        tokens: Some(tokens),
-    })
 }
 
 #[cfg(test)]

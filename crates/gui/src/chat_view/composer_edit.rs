@@ -93,9 +93,7 @@ impl ChatView {
         };
         let (text, files) = (message.stored_text.clone(), message.attachments.clone());
         self.begin_composer_edit(node_id, text, window, cx);
-        for file in &files {
-            self.keep_stored_file(file, cx);
-        }
+        self.keep_stored_files(files, cx);
     }
 
     /// Opens again an edit that was refused, with the text and the files it was sent with.

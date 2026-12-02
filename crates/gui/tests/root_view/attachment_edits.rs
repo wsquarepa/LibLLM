@@ -2,6 +2,7 @@
 //! thumbnails, an edit that keeps them branches under the same file snapshots, one that changes
 //! them branches above them, and Branch navigation walks every version of the message.
 
+use adamantine_core::config::Config;
 use adamantine_core::files::build_snapshot_body;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
@@ -12,7 +13,7 @@ use adamantine_gui::chat_view::{
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
@@ -316,19 +317,21 @@ async fn the_estimate_of_an_edit_counts_the_new_version_in_place_of_the_message(
     wait_for_strip_reading(&view, &mut visual, &composed);
 }
 
-#[gpui::test]
-async fn a_kept_file_the_tokenizer_cannot_count_stays_and_the_edit_branches_under_it(
+/// Opens a chat configured with `config` on a server that replies "Read it again.", whose
+/// branch is the file `notes.md` stored as "NOTES TEXT" by an earlier session, with no count,
+/// then the user message "Summarise it" and the reply "Read it.".
+fn open_chat_with_sent_file(
     cx: &mut TestAppContext,
-) {
-    let runtime = Runtime::new().expect("test runtime starts");
-    let _data_dir = isolated_data_dir();
-    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
-    mount_replies(&runtime, &server, &["Read it again."]);
+    runtime: &Runtime,
+    config: Config,
+) -> (Entity<AppView>, VisualTestContext, String, MockServer) {
+    let server = probed_server(runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
+    mount_replies(runtime, &server, &["Read it again."]);
     cx.executor().allow_parking();
-    // A file stored by an earlier session has no count until something counts it.
     let snapshot = build_snapshot_body("notes.md", "NOTES TEXT");
-    let (view, mut visual, id) = open_chat(
+    let (view, visual, id) = open_chat_configured(
         cx,
+        config,
         &mock_backend_url(&server),
         &[
             (Role::System, &snapshot),
@@ -336,6 +339,57 @@ async fn a_kept_file_the_tokenizer_cannot_count_stays_and_the_edit_branches_unde
             (Role::Assistant, "Read it."),
         ],
     );
+    (view, visual, id, server)
+}
+
+/// Asserts that the edit of the first message, sent with its file kept, is a sibling under the
+/// file snapshot and sent the snapshot's stored text.
+fn assert_sent_under_the_kept_file(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+    id: &str,
+    runtime: &Runtime,
+    server: &MockServer,
+) {
+    assert_eq!(
+        rows(view, visual)[0],
+        (
+            "Summarise it briefly".to_owned(),
+            vec!["notes.md".to_owned()]
+        )
+    );
+    let session = stored_session(id);
+    assert_eq!(
+        session.tree.node_count(),
+        5,
+        "no new file snapshot is stored"
+    );
+    let edited = session.tree.current_branch_ids()[1];
+    assert_eq!(
+        session.tree.node(edited).and_then(|node| node.parent),
+        Some(0),
+        "the edit is a sibling under the file snapshot"
+    );
+    let prompt = &completion_prompts(runtime, server)[0];
+    assert!(prompt.contains("NOTES TEXT"), "{prompt}");
+}
+
+/// Waits until no thumbnail of the composer is still being read.
+fn wait_for_read_thumbnails(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    wait_until(visual, |visual| {
+        thumbnails(view, visual)
+            .iter()
+            .all(|label| !label.ends_with("Reading\u{2026}"))
+    });
+}
+
+#[gpui::test]
+async fn a_kept_file_the_tokenizer_cannot_count_stays_and_the_edit_branches_under_it(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id, server) = open_chat_with_sent_file(cx, &runtime, Config::default());
     runtime.block_on(
         Mock::given(method("POST"))
             .and(path("/tokenize"))
@@ -346,7 +400,7 @@ async fn a_kept_file_the_tokenizer_cannot_count_stays_and_the_edit_branches_unde
 
     click(&mut visual, leak(edit_selector(0)));
     wait_until(&mut visual, |visual| {
-        thumbnails(&view, visual) == ["notes.md \u{b7} 10 B \u{b7} tokens not counted"]
+        thumbnails(&view, visual) == [UNCOUNTED_NOTES]
     });
     assert!(
         chat_value(&view, &visual, |chat, _| chat.context_strip()).contains("1 file not counted"),
@@ -354,24 +408,31 @@ async fn a_kept_file_the_tokenizer_cannot_count_stays_and_the_edit_branches_unde
     );
     send_edit(&view, &mut visual, " briefly");
 
+    assert_sent_under_the_kept_file(&view, &visual, &id, &runtime, &server);
+}
+
+/// The thumbnail of the kept `notes.md` while it has no count.
+const UNCOUNTED_NOTES: &str = "notes.md \u{b7} 10 B \u{b7} tokens not counted";
+
+#[gpui::test]
+async fn with_attachments_turned_off_an_edit_keeps_its_files_and_branches_under_them(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.files.enabled = false;
+    let (view, mut visual, id, server) = open_chat_with_sent_file(cx, &runtime, config);
+
+    click(&mut visual, leak(edit_selector(0)));
+    wait_for_read_thumbnails(&view, &mut visual);
+
     assert_eq!(
-        rows(&view, &visual)[0],
-        (
-            "Summarise it briefly".to_owned(),
-            vec!["notes.md".to_owned()]
-        )
+        thumbnails(&view, &visual),
+        ["notes.md \u{b7} 10 B \u{b7} 7 tokens"],
+        "a kept file is not attached anew, so turning attachments off never refuses it"
     );
-    let session = stored_session(&id);
-    assert_eq!(
-        session.tree.node_count(),
-        5,
-        "no new file snapshot is stored"
-    );
-    let edited = session.tree.current_branch_ids()[1];
-    assert_eq!(
-        session.tree.node(edited).and_then(|node| node.parent),
-        Some(0)
-    );
-    let prompt = &completion_prompts(&runtime, &server)[0];
-    assert!(prompt.contains("NOTES TEXT"), "{prompt}");
+    send_edit(&view, &mut visual, " briefly");
+
+    assert_sent_under_the_kept_file(&view, &visual, &id, &runtime, &server);
 }

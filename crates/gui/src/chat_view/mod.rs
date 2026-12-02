@@ -2518,6 +2518,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_edit_opened_without_a_connection_keeps_its_files_uncounted(cx: &mut TestAppContext) {
+        let notes = AttachedFile {
+            name: "notes.md".to_owned(),
+            size: 10,
+            text: "NOTES TEXT".into(),
+            tokens: None,
+        };
+        let question = ChatMessage {
+            attachments: vec![notes],
+            ..stored(1, Role::User, "Summarise it")
+        };
+        let (chat, visual) = chat_showing(vec![question], cx);
+
+        chat.update_in(visual, |chat, window, cx| chat.open_editor(0, window, cx));
+
+        let (thumbnails, refusals) = chat.read_with(visual, |chat, _| {
+            (chat.thumbnails(), chat.attach_refusals())
+        });
+        assert_eq!(
+            thumbnails,
+            ["notes.md \u{b7} 10 B \u{b7} tokens not counted"],
+            "a kept file needs no server to be kept, only to be counted"
+        );
+        assert_eq!(refusals, Vec::<String>::new());
+    }
+
+    #[gpui::test]
     fn send_is_unavailable_with_a_draft_but_no_connection(cx: &mut TestAppContext) {
         let (chat, visual) = chat_showing(Vec::new(), cx);
 

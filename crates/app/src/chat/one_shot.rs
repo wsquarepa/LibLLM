@@ -8,9 +8,7 @@ use adamantine_core::character::{self, CharacterCard};
 use adamantine_core::config::{CliOverrides, Config};
 use adamantine_core::context::ContextManager;
 use adamantine_core::crypto::DerivedKey;
-use adamantine_core::files::{
-    FileError, STDIN_NAME, check_message_total, expand_path, file_reference_ranges,
-};
+use adamantine_core::files::{STDIN_NAME, check_message_total, expand_path, file_reference_ranges};
 use adamantine_core::group_chat::{
     CharacterAttachment, GroupChatValidationError, validate_group_chat_args,
 };
@@ -26,7 +24,9 @@ use adamantine_storage::db::{Database, save_session_for_mode};
 use adamantine_storage::error::optional;
 use thiserror::Error;
 
-use crate::attachments::{Attachment, AttachmentLimits, read_attachment, read_stdin_attachment};
+use crate::attachments::{
+    Attachment, AttachmentError, AttachmentLimits, read_attachment, read_stdin_attachment,
+};
 use crate::characters::{CharacterImportError, import_character, read_character_card};
 use crate::chat::{ChatContext, StopHandle, estimating_token_counter, system_clock};
 use crate::condensing::{self, Condensed};
@@ -81,7 +81,7 @@ pub enum OneShotError {
     #[error(transparent)]
     Preset(#[from] UnknownInstructPreset),
     #[error(transparent)]
-    Attachment(#[from] FileError),
+    Attachment(#[from] AttachmentError),
     #[error(transparent)]
     Storage(#[from] DbError),
     #[error("progress could not be written")]
@@ -324,7 +324,7 @@ async fn read_attachments(
     limits: AttachmentLimits,
     per_message_bytes: usize,
     counter: &TokenCounter,
-) -> Result<Vec<Attachment>, FileError> {
+) -> Result<Vec<Attachment>, AttachmentError> {
     let mut attachments = Vec::new();
     if let Some(bytes) = stdin {
         attachments.push(read_stdin_attachment(bytes, limits, counter).await?);

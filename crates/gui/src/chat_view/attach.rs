@@ -4,8 +4,10 @@
 
 use std::path::{Path, PathBuf};
 
-use adamantine_app::attachments::{AttachmentLimits, read_attachment, stored_attachment};
-use adamantine_app::chat::ChatConnection;
+use adamantine_app::attachments::{
+    AttachmentLimits, kept_attachment, read_attachment, stored_attachment,
+};
+use adamantine_app::chat::{ChatConnection, ChatContext};
 use adamantine_core::config::FilesConfig;
 use adamantine_core::text::error_chain;
 use gpui::{
@@ -51,44 +53,41 @@ pub(super) fn basename(path: &Path) -> String {
     )
 }
 
+/// The settings `connection` reads now, read on the runtime's blocking pool.
+async fn read_context(connection: ChatConnection) -> Result<ChatContext, String> {
+    tokio::task::spawn_blocking(move || connection.read_context())
+        .await
+        .map_err(|error| error_chain(&error))?
+        .map_err(|error| error_chain(&error))
+}
+
 /// Reads the file at `path` as an attachment under the size and context limits `connection`
-/// reads now, with the connection's tokenizer. Blocks on the settings, the file and the count,
-/// so it runs off the UI thread, inside the GUI's tokio runtime.
-fn read_file(connection: &ChatConnection, path: &Path) -> ReadOutcome {
-    let context = connection
-        .read_context()
-        .map_err(|error| error_chain(&error))?;
+/// reads now, with the connection's tokenizer. Runs inside the GUI's tokio runtime.
+async fn read_file(connection: ChatConnection, path: PathBuf) -> ReadOutcome {
+    let context = read_context(connection).await?;
     let limits = AttachmentLimits {
         per_file_bytes: context.files.per_file_bytes,
         context_tokens: context.context_limit,
     };
-    tokio::runtime::Handle::current()
-        .block_on(read_attachment(path, limits, &context.token_counter))
-        .map_err(|error| error.to_string())
+    read_attachment(&path, limits, &context.token_counter)
+        .await
+        .map_err(|error| error_chain(&error))
 }
 
-/// The attachment `name` holding `text`, as a file snapshot stored it, with `tokens` as its
-/// count when that is known and otherwise counted with the connection's tokenizer, under the
-/// context limit it reads now (see [`stored_attachment`]). Blocks on the settings and the count,
-/// so it runs off the UI thread, inside the GUI's tokio runtime.
-fn keep_stored(
-    connection: &ChatConnection,
-    name: String,
-    text: String,
-    tokens: Option<usize>,
-) -> ReadOutcome {
-    let context = connection
-        .read_context()
-        .map_err(|error| error_chain(&error))?;
-    tokio::runtime::Handle::current()
-        .block_on(stored_attachment(
-            name,
-            text,
-            tokens,
-            context.context_limit,
-            &context.token_counter,
-        ))
-        .map_err(|error| error.to_string())
+/// The attachment `file` holds, as a file snapshot stored it, with its count when that is known
+/// and otherwise counted with the connection's tokenizer, under the context limit it reads now
+/// (see [`stored_attachment`]). Runs inside the GUI's tokio runtime.
+async fn keep_stored(connection: ChatConnection, file: AttachedFile) -> ReadOutcome {
+    let context = read_context(connection).await?;
+    stored_attachment(
+        file.name,
+        file.text.to_string(),
+        file.tokens,
+        context.context_limit,
+        &context.token_counter,
+    )
+    .await
+    .map_err(|error| error_chain(&error))
 }
 
 impl ChatView {
@@ -181,56 +180,81 @@ impl ChatView {
     }
 
     fn read_into_thumbnail(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.start_read(
-            basename(&path),
-            move |connection| read_file(connection, &path),
-            cx,
-        );
-    }
-
-    /// Adds a thumbnail for the file kept from a stored message, holding `file`'s stored text,
-    /// which is counted again but never read from disk.
-    pub(super) fn keep_stored_file(&mut self, file: &AttachedFile, cx: &mut Context<Self>) {
-        let (name, text, tokens) = (file.name.clone(), file.text.to_string(), file.tokens);
-        self.start_read(
-            file.name.clone(),
-            move |connection| keep_stored(connection, name, text, tokens),
-            cx,
-        );
-    }
-
-    /// Adds a thumbnail for the file `name` after the others, while `read` makes its attachment
-    /// off the UI thread, inside the GUI's tokio runtime.
-    fn start_read(
-        &mut self,
-        name: String,
-        read: impl FnOnce(&ChatConnection) -> ReadOutcome + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
+        let name = basename(&path);
         let Some(connection) = self.connection.clone() else {
             self.attachments
                 .refuse(format!("{name} can't be tokenized: {NOT_CONNECTED}"));
             return;
         };
+        self.start_read(
+            name,
+            read_file(connection, path),
+            Self::finish_attached_read,
+            cx,
+        );
+    }
+
+    /// Adds a thumbnail for each of `files`, kept from a stored message with its stored text,
+    /// which is never read from disk. Keeping a file is not attaching one, so neither `[files]
+    /// enabled` nor the connection refuses it: with a connection its text is counted again,
+    /// and without one it keeps the count it had, if any.
+    pub(super) fn keep_stored_files(&mut self, files: Vec<AttachedFile>, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone() else {
+            let kept = files
+                .into_iter()
+                .map(|file| kept_attachment(file.name, file.text.to_string(), file.tokens))
+                .collect();
+            self.attachments.restore(
+                kept,
+                || cx.focus_handle().tab_stop(true),
+                self.files.per_message_bytes,
+            );
+            return;
+        };
+        for file in files {
+            let name = file.name.clone();
+            self.start_read(
+                name,
+                keep_stored(connection.clone(), file),
+                Self::finish_read,
+                cx,
+            );
+        }
+    }
+
+    /// Adds a thumbnail for the file `name` after the others, while `read` makes its attachment
+    /// inside the GUI's tokio runtime, and `finish` ends the read.
+    fn start_read(
+        &mut self,
+        name: String,
+        read: impl Future<Output = ReadOutcome> + Send + 'static,
+        finish: fn(&mut Self, EntryId, ReadOutcome, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
         let id = self.attachments.new_id();
-        let read = tokio_bridge::spawn_blocking(cx, move || read(&connection));
+        let read = tokio_bridge::spawn(cx, read);
         let task = cx.spawn(async move |this, cx| {
             let outcome = read.await.unwrap_or_else(|error| Err(error_chain(&error)));
-            this.update(cx, |view, cx| view.finish_read(id, outcome, cx))
+            this.update(cx, |view, cx| finish(view, id, outcome, cx))
                 .ok();
         });
         self.attachments
             .push_reading(id, name, cx.focus_handle().tab_stop(true), task);
     }
 
-    /// Ends the read of thumbnail `id` under the `[files]` settings as they are now, so a file
-    /// read after attachments were turned off is refused.
-    fn finish_read(&mut self, id: EntryId, outcome: ReadOutcome, cx: &mut Context<Self>) {
+    /// Ends the read of attached file `id` under the `[files]` settings as they are now, so a
+    /// file read after attachments were turned off is refused.
+    fn finish_attached_read(&mut self, id: EntryId, outcome: ReadOutcome, cx: &mut Context<Self>) {
         let outcome = if self.files.enabled {
             outcome
         } else {
             Err(ATTACHMENTS_OFF.to_owned())
         };
+        self.finish_read(id, outcome, cx);
+    }
+
+    /// Ends the read of thumbnail `id` with `outcome`.
+    fn finish_read(&mut self, id: EntryId, outcome: ReadOutcome, cx: &mut Context<Self>) {
         let per_message_bytes = self.files.per_message_bytes;
         // A draft set aside by an edit keeps reading its files meanwhile.
         match self.composer_edit.as_mut() {

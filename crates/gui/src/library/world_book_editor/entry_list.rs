@@ -1,6 +1,6 @@
 //! The entry column: the Name field, the filter, the ordered list of entries and "+ New entry".
 
-use gpui::{ElementId, Pixels, Role, Window, div, prelude::*, px};
+use gpui::{ElementId, Pixels, Role, SharedString, Window, div, prelude::*, px};
 use gpui_component::button::Button;
 use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
@@ -57,13 +57,6 @@ impl WorldBookEditor {
         let selected = self.selected == Some(index);
         let selector = entry_row_selector(index);
         let muted = cx.theme().muted_foreground;
-        let marker = |text: &'static str| {
-            div()
-                .flex_shrink_0()
-                .text_xs()
-                .text_color(muted)
-                .child(text)
-        };
         h_flex()
             .id(ElementId::from(("entry", index)))
             .debug_selector(move || selector)
@@ -88,11 +81,11 @@ impl WorldBookEditor {
                     .truncate()
                     .child(entry_name(&entry.title, &entry.keys)),
             )
-            .when(!entry.enabled, |row| row.child(marker("disabled")))
+            .when(!entry.enabled, |row| row.child(marker("disabled", muted)))
             .when(entry.never_activates(), |row| {
-                row.child(marker("Never activates"))
+                row.child(marker("Never activates", muted))
             })
-            .child(marker_text(entry.order.to_string(), muted))
+            .child(marker(entry.order.to_string(), muted))
     }
 
     /// The Name field, the filter, the entries and the button that adds one.
@@ -214,10 +207,11 @@ fn after_form(id: &'static str) -> gpui::Stateful<gpui::Div> {
         .tab_stop(false)
 }
 
-fn marker_text(text: String, color: gpui::Hsla) -> impl IntoElement {
+/// Small text at the end of an entry's row: a marker, or the entry's Order.
+fn marker(text: impl Into<SharedString>, color: gpui::Hsla) -> impl IntoElement {
     div()
         .flex_shrink_0()
         .text_xs()
         .text_color(color)
-        .child(text)
+        .child(text.into())
 }

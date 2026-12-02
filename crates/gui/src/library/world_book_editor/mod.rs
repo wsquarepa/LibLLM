@@ -8,6 +8,8 @@
 mod entry_form;
 mod entry_list;
 
+use std::str::FromStr;
+
 use adamantine_core::worldinfo::Entry;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, SharedString,
@@ -176,12 +178,20 @@ impl WorldBookEditor {
             }),
             cx.subscribe(&form.depth, |editor, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    editor.depth_changed(cx);
+                    editor.number_changed(
+                        DraftError::Depth,
+                        |entry, depth| entry.depth = depth,
+                        cx,
+                    );
                 }
             }),
             cx.subscribe(&form.order, |editor, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    editor.order_changed(cx);
+                    editor.number_changed(
+                        DraftError::Order,
+                        |entry, order| entry.order = order,
+                        cx,
+                    );
                 }
             }),
             cx.subscribe(&form.keys, |editor, _, _: &ChipsChanged, cx| {
@@ -508,31 +518,26 @@ impl WorldBookEditor {
         cx.notify();
     }
 
-    fn depth_changed(&mut self, cx: &mut Context<Self>) {
-        let text = self.form.depth.read(cx).value().to_string();
-        match text.trim().parse::<usize>() {
-            Ok(depth) => {
-                self.form.depth_error = None;
-                if let Some(entry) = self.selected_data_mut() {
-                    entry.depth = depth;
-                }
-            }
-            Err(_) => self.form.depth_error = Some(DraftError::Depth),
+    /// Writes the number typed into the field whose error is `field` into the selected entry
+    /// with `set`, or keeps the entry's last number and shows `field` under the form.
+    fn number_changed<T: FromStr>(
+        &mut self,
+        field: DraftError,
+        set: impl FnOnce(&mut Entry, T),
+        cx: &mut Context<Self>,
+    ) {
+        let input = match field {
+            DraftError::Depth => &self.form.depth,
+            DraftError::Order => &self.form.order,
+        };
+        let parsed = input.read(cx).value().trim().parse::<T>();
+        let error = parsed.is_err().then_some(field);
+        match field {
+            DraftError::Depth => self.form.depth_error = error,
+            DraftError::Order => self.form.order_error = error,
         }
-        self.clear_error(cx);
-        cx.notify();
-    }
-
-    fn order_changed(&mut self, cx: &mut Context<Self>) {
-        let text = self.form.order.read(cx).value().to_string();
-        match text.trim().parse::<i64>() {
-            Ok(order) => {
-                self.form.order_error = None;
-                if let Some(entry) = self.selected_data_mut() {
-                    entry.order = order;
-                }
-            }
-            Err(_) => self.form.order_error = Some(DraftError::Order),
+        if let (Ok(number), Some(entry)) = (parsed, self.selected_data_mut()) {
+            set(entry, number);
         }
         self.clear_error(cx);
         cx.notify();

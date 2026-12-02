@@ -266,8 +266,12 @@ fn import_system_prompt_alias_names_by_trimmed_stem_and_fails_a_taken_name() {
     assert!(stderr.contains("already exists"), "stderr: {stderr}");
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
     assert_eq!(
-        prompt_contents(&db).last(),
-        Some(&("Muse".to_owned(), "Be poetic.".to_owned()))
+        prompt_contents(&db),
+        [
+            ("Assistant".to_owned(), String::new()),
+            ("Roleplay".to_owned(), String::new()),
+            ("Muse".to_owned(), "Be poetic.".to_owned()),
+        ]
     );
 }
 

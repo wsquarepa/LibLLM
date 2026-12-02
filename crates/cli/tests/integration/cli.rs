@@ -479,7 +479,7 @@ fn note_placement_flags_require_note_text() {
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{stderr}");
-        assert!(stderr.contains("  --note <NOTE>"), "{stderr}");
+        assert!(stderr.contains("--note <NOTE>"), "{stderr}");
     }
 }
 
@@ -1578,6 +1578,45 @@ async fn a_run_note_at_the_cards_depth_follows_the_card_note_and_preserves_the_s
     assert_eq!(
         db.load_session("existing").unwrap().author_note,
         Some(saved_note)
+    );
+}
+
+#[tokio::test]
+async fn a_stored_session_note_at_the_cards_depth_follows_the_card_note() {
+    let data = tempfile::tempdir().unwrap();
+    let mut db = Database::open(&data.path().join("data.db"), None).unwrap();
+    let mut card = common::simple_character("Ada", "Counts numbers.");
+    card.author_note = Some(AuthorNote {
+        text: "Card note.".to_owned(),
+        depth: 1,
+        at_top: false,
+    });
+    db.insert_character("ada", &card).unwrap();
+    let mut session = Session {
+        character: Some("ada".to_owned()),
+        author_note: Some(AuthorNote {
+            text: "Saved note.".to_owned(),
+            depth: 1,
+            at_top: false,
+        }),
+        ..Session::default()
+    };
+    session
+        .tree
+        .push(None, Message::new(Role::Assistant, "Welcome.".to_owned()));
+    db.insert_session("existing", &session).unwrap();
+    drop(db);
+
+    let (prompt, _) = sent_prompt(data.path(), &["--continue", "existing", "-t", "ChatML"]).await;
+
+    assert!(
+        prompt.ends_with(
+            "<|im_start|>assistant\nWelcome.<|im_end|>\n\
+             <|im_start|>system\nCard note.<|im_end|>\n\
+             <|im_start|>system\nSaved note.<|im_end|>\n\
+             <|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n"
+        ),
+        "{prompt}"
     );
 }
 

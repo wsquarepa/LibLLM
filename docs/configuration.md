@@ -308,7 +308,7 @@ A remembered device can also require OS sign-in: turn on **Require OS sign-in to
 - The AppImage carries no separate copy of the policy file. To install it by hand, take `packaging/linux/dev.wsquarepa.Adamantine.policy` from the source of your version and run the same `sudo install` command. Deleting the AppImage leaves the installed file in place; the same `sudo rm` command removes it.
 - An administrator can change who may pass the check with a polkit rules file.
 
-**macOS: LocalAuthentication.** The app asks macOS to confirm the Mac's owner, so the system prompt accepts Touch ID, a paired Apple Watch, or your account password, and a Mac without Touch ID asks for the password. It never asks for Touch ID alone, which would lock those Macs out. Release builds are not code signed and the check does not need them to be: if macOS will not run it for the app or for `admc`, that front end reports the check unavailable with the reason macOS gave, and the Settings row is locked with it.
+**macOS: LocalAuthentication.** The app asks macOS to confirm the Mac's owner, so the system prompt accepts Touch ID, a paired Apple Watch, or your account password, and a Mac without Touch ID asks for the password. It never asks for Touch ID alone, which would lock those Macs out. Release builds are not code signed and the check does not need them to be: if macOS will not run it for the app or for `admc`, that front end reports the check unavailable with the reason and LocalAuthentication's error code, and the Settings row is locked with it.
 
 Windows builds have no check yet, so the row is locked there with its reason.
 

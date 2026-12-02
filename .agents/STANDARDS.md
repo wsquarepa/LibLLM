@@ -399,14 +399,16 @@ diagnostic mode requires it.
 ## Unsafe Code
 
 Unsafe code is denied workspace-wide (`[workspace.lints.rust] unsafe_code =
-"deny"`). Do not introduce it. The one sanctioned exception is
-`crates/app/src/os_reauth/local_authentication.rs`, the macOS
-LocalAuthentication shell: its binding (`objc2-local-authentication`) exposes
-only `unsafe fn`s, so the module declaration carries
-`#[expect(unsafe_code, reason = "...")]`, every `unsafe` block states its
-invariant in a `// SAFETY:` comment, and the module exposes only the safe
-`OsAuthenticator` trait. Any other unsafe code is a deliberate maintainer
-decision, isolated the same way, never something to do in passing.
+"deny"`). Do not introduce it. The sanctioned exception is a platform OS
+re-authentication shell under `crates/app/src/os_reauth/` whose binding exposes
+only `unsafe fn`s (today `local_authentication.rs`, the macOS
+LocalAuthentication shell over `objc2-local-authentication`): its cfg-gated
+module declaration carries `#[expect(unsafe_code, reason = "...")]`, every
+`unsafe` block states its invariant in a `// SAFETY:` comment, the module
+exposes only an `OsAuthenticator` implementation, and the mapping of the OS's
+answer lives in a safe sibling module tested on every platform. Any other
+unsafe code is a deliberate maintainer decision, never something to do in
+passing.
 
 ## Formatting and Lints
 

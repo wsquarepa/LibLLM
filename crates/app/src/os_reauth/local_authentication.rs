@@ -17,7 +17,7 @@ use super::la_error::{self, ReportedError};
 use super::{Availability, OsAuthenticator, OsReauthError};
 
 /// What the prompt says the check is for, after the name of the app asking.
-const LOCALIZED_REASON: &str = "unlock Adamantine Chat";
+const LOCALIZED_REASON: &str = "use the remembered key to open your chats";
 const NO_REPLY_REASON: &str = "LocalAuthentication ended without an answer";
 
 /// A fresh context, one per check, so no earlier evaluation is reused.

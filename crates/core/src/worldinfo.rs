@@ -260,6 +260,8 @@ pub fn serialize_worldbook_json(book: &WorldBook) -> Result<String, serde_json::
 
 /// A worldbook entry whose keywords matched the recent message window.
 pub struct ActivatedEntry {
+    /// The entry's position in its book's list, disabled entries included.
+    pub index: usize,
     pub content: String,
     pub depth: usize,
     pub order: i64,
@@ -273,6 +275,7 @@ pub struct RuntimeWorldBook {
 
 #[derive(Clone)]
 struct RuntimeEntry {
+    index: usize,
     primary_keys: Vec<String>,
     secondary_keys: Vec<String>,
     content: String,
@@ -289,8 +292,10 @@ impl RuntimeWorldBook {
         let entries: Vec<RuntimeEntry> = worldbook
             .entries
             .iter()
-            .filter(|entry| entry.enabled)
-            .map(|entry| RuntimeEntry {
+            .enumerate()
+            .filter(|(_, entry)| entry.enabled)
+            .map(|(index, entry)| RuntimeEntry {
+                index,
                 primary_keys: if entry.case_sensitive {
                     entry.keys.clone()
                 } else {
@@ -354,6 +359,7 @@ pub fn scan_runtime_entries(
     for entry in &worldbook.entries {
         if entry.constant {
             activated.push(ActivatedEntry {
+                index: entry.index,
                 content: entry.content.clone(),
                 depth: entry.depth,
                 order: entry.order,
@@ -396,6 +402,7 @@ pub fn scan_runtime_entries(
         }
 
         activated.push(ActivatedEntry {
+            index: entry.index,
             content: entry.content.clone(),
             depth: entry.depth,
             order: entry.order,

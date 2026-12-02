@@ -2,7 +2,8 @@
 //! announces it.
 //!
 //! [`send`] stores the user message, then streams the reply on the caller's tokio runtime and
-//! reports it as [`ChatEvent`]s. Each generation ends with exactly one terminal event
+//! reports it as [`ChatEvent`]s. A generation that sends its prompt first reports
+//! [`ChatEvent::PromptSent`]. Each generation ends with exactly one terminal event
 //! ([`ChatEvent::Finished`], [`ChatEvent::Failed`], [`ChatEvent::EmptyReply`],
 //! [`ChatEvent::Stopped`] or [`ChatEvent::StorageFailed`]) and then the channel closes.
 
@@ -33,7 +34,7 @@ use thiserror::Error;
 use tokio::sync::{Notify, mpsc};
 
 use crate::presets::PresetLibrary;
-use crate::prompt::{TurnPrompt, global_worldbook_ids};
+use crate::prompt::{Activation, TurnPrompt, global_worldbook_ids};
 use crate::sampling_presets;
 
 const EVENT_BUFFER: usize = 64;
@@ -155,6 +156,9 @@ pub(crate) fn estimating_token_counter() -> TokenCounter {
 /// What a generation reports, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatEvent {
+    /// The prompt, fitted to the context, is being sent. `activations` are its Active entries,
+    /// in injection order.
+    PromptSent { activations: Vec<Activation> },
     /// A fragment of the reply.
     Token(String),
     /// A fragment of the model's thinking, split from the reply by the reasoning preset.
@@ -413,7 +417,7 @@ impl NextPrompt {
         PromptTokens {
             count: self
                 .token_counter
-                .heuristic_count(&self.prompt.render(0), 1),
+                .heuristic_count(&self.prompt.render(0).text, 1),
             state: TokenizerState::Failed,
             dropped: 0,
         }
@@ -427,7 +431,7 @@ impl NextPrompt {
             .await?;
         let count = self
             .token_counter
-            .count_authoritative(&self.prompt.render(dropped))
+            .count_authoritative(&self.prompt.render(dropped).text)
             .await?;
         Ok((count, dropped))
     }
@@ -693,10 +697,23 @@ impl GenerationTask {
             .prompt
             .fitted(&self.token_counter, self.context_limit)
             .await;
-        let sampling = self.sampling.clone();
-        let request = client.stream_completion_tokens(&prompt, &stop_refs, &sampling, &token_tx);
-        tokio::pin!(request);
         let stop = self.stop.0.clone();
+        // A stop asked for before the prompt goes out sends nothing, so it reports no prompt.
+        tokio::select! {
+            biased;
+            () = stop.notified() => return Outcome::Stopped,
+            () = std::future::ready(()) => {}
+        }
+        let sent = ChatEvent::PromptSent {
+            activations: prompt.activations,
+        };
+        if self.events.send(sent).await.is_err() {
+            return Outcome::Stopped;
+        }
+        let sampling = self.sampling.clone();
+        let request =
+            client.stream_completion_tokens(&prompt.text, &stop_refs, &sampling, &token_tx);
+        tokio::pin!(request);
         let outcome = loop {
             tokio::select! {
                 biased;
@@ -989,10 +1006,16 @@ pub(crate) mod tests {
         format!("{}/v1", server.uri())
     }
 
+    /// The next event about the reply, past the report that the prompt was sent.
     async fn next_event(generation: &mut Generation) -> Option<ChatEvent> {
-        timeout(WAIT, generation.events.recv())
-            .await
-            .expect("an event arrives in time")
+        loop {
+            let event = timeout(WAIT, generation.events.recv())
+                .await
+                .expect("an event arrives in time");
+            if !matches!(event, Some(ChatEvent::PromptSent { .. })) {
+                return event;
+            }
+        }
     }
 
     pub(crate) async fn all_events(generation: &mut Generation) -> Vec<ChatEvent> {
@@ -1430,6 +1453,75 @@ pub(crate) mod tests {
         assert!(!prompt.contains("an old reply"), "prompt: {prompt}");
     }
 
+    fn keyed_entry(title: &str, key: &str, content: &str) -> Entry {
+        Entry {
+            title: title.to_owned(),
+            keys: vec![key.to_owned()],
+            content: content.to_owned(),
+            depth: 20,
+            ..Entry::blank()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_active_entries_reported_are_those_of_the_prompt_sent_after_fitting() {
+        let mut store = store();
+        let mut history = padded_history();
+        history[0].content.push_str(" the lighthouse");
+        seed(&mut store, history);
+        let lore = store
+            .reader
+            .insert_worldbook(&WorldBook {
+                name: "Lore".to_owned(),
+                entries: vec![
+                    keyed_entry("Lighthouse", "lighthouse", "LIGHTHOUSE-LORE"),
+                    keyed_entry("", "harbour", "HARBOUR-LORE"),
+                ],
+            })
+            .expect("world book is stored");
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"]))).await;
+        let mut ctx = context(&store, &api_url(&server));
+        // Only the newest padded message fits beside the question, so the oldest, which names
+        // the lighthouse, is left out; a trial render that kept it activated that entry.
+        ctx.context_limit = 300;
+        ctx.worldbooks = vec![lore.to_string()];
+
+        let mut generation = send(
+            &ctx,
+            &store.session_id,
+            "the harbour",
+            StopHandle::default(),
+        )
+        .expect("send starts");
+        let first = timeout(WAIT, generation.events.recv())
+            .await
+            .expect("an event arrives in time");
+
+        assert_eq!(
+            first,
+            Some(ChatEvent::PromptSent {
+                activations: vec![Activation {
+                    book: lore,
+                    book_name: "Lore".to_owned(),
+                    entry: 1,
+                    title: String::new(),
+                    keys: vec!["harbour".to_owned()],
+                }],
+            })
+        );
+        all_events(&mut generation).await;
+        let requests = server
+            .received_requests()
+            .await
+            .expect("requests are recorded");
+        let body: serde_json::Value =
+            serde_json::from_slice(&requests[0].body).expect("request body is JSON");
+        let prompt = body["prompt"].as_str().expect("prompt is text");
+        assert!(prompt.contains("HARBOUR-LORE"), "prompt: {prompt}");
+        assert!(!prompt.contains("LIGHTHOUSE-LORE"), "prompt: {prompt}");
+    }
+
     #[tokio::test]
     async fn a_history_too_long_for_the_context_loses_its_oldest_messages_first() {
         let mut store = store();
@@ -1525,8 +1617,11 @@ pub(crate) mod tests {
             send(&context(&store, &url), &store.session_id, "Hello", stop).expect("send starts");
 
         assert_eq!(
-            next_event(&mut generation).await,
-            Some(ChatEvent::Stopped { node_id: None })
+            timeout(WAIT, generation.events.recv())
+                .await
+                .expect("an event arrives in time"),
+            Some(ChatEvent::Stopped { node_id: None }),
+            "nothing is sent, so no prompt is reported"
         );
         assert_eq!(
             contents(&stored(&store)),
@@ -2155,7 +2250,8 @@ pub(crate) mod tests {
         ctx.context_limit = 300;
         let whole = load_turn_prompt(&ctx, &store.reader, &stored(&store))
             .expect("the prompt loads")
-            .render(0);
+            .render(0)
+            .text;
 
         let prompt = next_prompt(&ctx, &store.session_id, "").expect("the next prompt is read");
         let first = prompt.token_count(TokenizerState::Answering, 0).await;

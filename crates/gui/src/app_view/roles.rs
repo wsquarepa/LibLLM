@@ -153,7 +153,12 @@ impl AppView {
             ChipEvent::WorldBook { id: book, attached } => {
                 self.set_session_world_book(&id, book, attached, cx);
             }
-            ChipEvent::EditWorldBook(book) => self.edit_world_book_from_chip(book, window, cx),
+            ChipEvent::EditWorldBook(book) => {
+                self.edit_world_book_from_chip(book, None, window, cx);
+            }
+            ChipEvent::OpenActiveEntry { book, entry } => {
+                self.edit_world_book_from_chip(book, Some(entry), window, cx);
+            }
             ChipEvent::NewWorldBook => self.new_world_book_from_chip(&id, window, cx),
         }
     }

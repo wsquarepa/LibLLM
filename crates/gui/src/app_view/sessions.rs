@@ -486,6 +486,9 @@ impl AppView {
                     role_problem: open.role_problem.clone().map(Into::into),
                 })
         });
+        let listed: Vec<&str> = sessions.iter().map(|summary| summary.id.as_str()).collect();
+        self.chat
+            .update(cx, |chat, _| chat.forget_active_entries_except(&listed));
         self.show_in_sidebar(sessions, pictures, cx);
         self.chat
             .update(cx, |chat, cx| chat.show(shown, window, cx));

@@ -63,18 +63,19 @@ impl AppView {
         );
     }
 
-    /// Opens the Library at the editor of the stored book, which Save and Cancel leave for the
-    /// chat.
+    /// Opens the Library at the editor of the stored book, at the entry in position `entry` of
+    /// its list when given, which Save and Cancel leave for the chat.
     pub(super) fn edit_world_book_from_chip(
         &mut self,
         book: Uuid,
+        entry: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(library) = self.library_for_chip(window, cx) else {
             return;
         };
-        self.edit_world_book(&library, book, Arrival::FromOutside, window, cx);
+        self.edit_world_book(&library, book, entry, Arrival::FromOutside, window, cx);
     }
 
     /// Opens the Library at the editor of a new book, which saving also attaches to the open

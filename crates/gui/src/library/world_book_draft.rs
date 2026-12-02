@@ -51,13 +51,13 @@ impl WorldBookDraft {
     }
 }
 
-/// How an entry is named in a list: its title, else its keys, else "No keys".
-pub(super) fn entry_name(entry: &Entry) -> String {
-    if !entry.title.is_empty() {
-        return entry.title.clone();
+/// How an entry with `title` and `keys` is named in a list: its title, else its keys, else
+/// "No keys".
+pub(crate) fn entry_name(title: &str, keys: &[String]) -> String {
+    if !title.is_empty() {
+        return title.to_owned();
     }
-    let keys: Vec<&str> = entry
-        .keys
+    let keys: Vec<&str> = keys
         .iter()
         .map(String::as_str)
         .filter(|key| !key.is_empty())
@@ -72,7 +72,11 @@ pub(super) fn entry_name(entry: &Entry) -> String {
 /// What a row announces: the entry's name and place, and ", disabled" and ", never activates"
 /// where they apply. `position` counts from 0.
 pub(super) fn entry_label(entry: &Entry, position: usize, total: usize) -> String {
-    let mut label = format!("{}, entry {} of {total}", entry_name(entry), position + 1);
+    let mut label = format!(
+        "{}, entry {} of {total}",
+        entry_name(&entry.title, &entry.keys),
+        position + 1
+    );
     if !entry.enabled {
         label.push_str(", disabled");
     }

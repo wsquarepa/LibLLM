@@ -15,6 +15,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use adamantine_app::characters::{CharacterEntry, PersonaEntry};
+use adamantine_app::prompt::Activation;
 use adamantine_app::worldbooks::SessionBook;
 use gpui::{
     Anchor, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Image,
@@ -37,8 +38,8 @@ pub use self::sampling::{
     sampling_option_selector,
 };
 pub use self::world_books::{
-    WORLD_BOOK_NEW_SELECTOR, world_book_all_chats_selector, world_book_edit_selector,
-    world_book_option_selector,
+    ACTIVE_ENTRIES_SELECTOR, WORLD_BOOK_NEW_SELECTOR, active_entry_open_selector,
+    world_book_all_chats_selector, world_book_edit_selector, world_book_option_selector,
 };
 use crate::portrait::portrait;
 use crate::theme::type_scale::SECONDARY_SIZE;
@@ -218,6 +219,11 @@ pub enum ChipEvent {
     },
     EditWorldBook(Uuid),
     NewWorldBook,
+    /// The editor of the book, at the entry in that position of its list.
+    OpenActiveEntry {
+        book: Uuid,
+        entry: usize,
+    },
 }
 
 /// The character and persona on record for the open session.
@@ -287,6 +293,8 @@ pub struct ComposerChips {
     /// Every stored world book as the open session sees it, or `None` when they could not be
     /// listed, which disables the World books chip.
     world_books: Option<Vec<SessionBook>>,
+    /// The open session's Active entries, in injection order.
+    active: Vec<Activation>,
     error: Option<SharedString>,
     menu: Option<OpenMenu>,
     /// Where each chip was last drawn, in the order of [`ChipKind::ALL`]. A menu is no taller
@@ -310,6 +318,7 @@ impl ComposerChips {
             unavailable: false,
             sampling: Some(SamplingChoices::default()),
             world_books: Some(Vec::new()),
+            active: Vec::new(),
             error: None,
             menu: None,
             chip_tops: Default::default(),
@@ -364,13 +373,14 @@ impl ComposerChips {
     }
 
     /// The text on a chip: the choice's name, the stored slug when the card or persona is no
-    /// longer stored, or why there is nothing to choose.
+    /// longer stored, why there is nothing to choose, or for the World books chip how many books
+    /// apply and how many entries are active.
     pub fn label(&self, kind: ChipKind) -> SharedString {
         if self.needs_character(kind) {
             return CHOOSE_CHARACTER_FIRST.into();
         }
         if kind == ChipKind::WorldBooks {
-            return self.applying_world_books().to_string().into();
+            return world_books::label(self.applying_world_books(), self.active.len()).into();
         }
         let Some(role) = kind.role() else {
             return self
@@ -660,9 +670,10 @@ impl ComposerChips {
                     .and_then(|chosen| chosen.slug(role))
                     .map(str::to_owned),
             },
-            None if kind == ChipKind::WorldBooks => {
-                MenuRows::WorldBooks(self.world_books.clone().unwrap_or_default())
-            }
+            None if kind == ChipKind::WorldBooks => MenuRows::WorldBooks {
+                books: self.world_books.clone().unwrap_or_default(),
+                active: self.active.clone(),
+            },
             None => MenuRows::Sampling(self.sampling.clone().unwrap_or_default()),
         }
     }
@@ -782,7 +793,10 @@ enum MenuRows {
         selected: Option<String>,
     },
     Sampling(SamplingChoices),
-    WorldBooks(Vec<SessionBook>),
+    WorldBooks {
+        books: Vec<SessionBook>,
+        active: Vec<Activation>,
+    },
 }
 
 impl MenuRows {
@@ -797,7 +811,7 @@ impl MenuRows {
                 .map(|choice| role_row(*kind, choice, choice.slug == *selected, cx))
                 .collect(),
             Self::Sampling(choices) => sampling::rows(choices, chips, cx),
-            Self::WorldBooks(books) => world_books::rows(books, chips, cx),
+            Self::WorldBooks { books, .. } => world_books::rows(books, chips, cx),
         }
     }
 }
@@ -813,7 +827,7 @@ fn menu_content(
     let below = match rows {
         MenuRows::Role { .. } => Vec::new(),
         MenuRows::Sampling(_) => sampling::below_rows(&chips, cx),
-        MenuRows::WorldBooks(_) => world_books::below_rows(&chips, cx),
+        MenuRows::WorldBooks { active, .. } => world_books::below_rows(active, &chips, cx),
     };
     let frame = menu::render(
         kind.heading(),
@@ -825,7 +839,7 @@ fn menu_content(
     )
     .when_some(room, |frame, room| frame.max_h(room));
     let menu = match rows {
-        MenuRows::Role { .. } | MenuRows::WorldBooks(_) => frame.into_any_element(),
+        MenuRows::Role { .. } | MenuRows::WorldBooks { .. } => frame.into_any_element(),
         MenuRows::Sampling(_) => sampling::with_actions(frame, &chips).into_any_element(),
     };
     let picking = chips.clone();

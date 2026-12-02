@@ -9,15 +9,16 @@ use std::time::Duration;
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::import::{CollisionChoice, ImportKind};
 use adamantine_app::sessions_store;
-use adamantine_core::config::Config;
-use adamantine_core::session::Session;
+use adamantine_core::config::{Config, SummarizationConfig};
+use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::worldinfo::{Entry, WorldBook};
 use adamantine_gui::app_view::{
     AppView, FEEDBACK_REVEAL_SELECTOR, FeedbackText, observe_path_reveals,
 };
 use adamantine_gui::composer_chips::{
-    CHECKED_CHOICE_SELECTOR, ChipKind, WORLD_BOOK_NEW_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR,
-    world_book_all_chats_selector, world_book_edit_selector, world_book_option_selector,
+    ACTIVE_ENTRIES_SELECTOR, CHECKED_CHOICE_SELECTOR, ChipKind, WORLD_BOOK_NEW_SELECTOR,
+    WORLD_BOOKS_CHIP_SELECTOR, active_entry_open_selector, world_book_all_chats_selector,
+    world_book_edit_selector, world_book_option_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR};
 use adamantine_gui::confirm::{UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR};
@@ -76,11 +77,29 @@ fn store_book(db: &Database, name: &str, entries: Vec<Entry>) -> Uuid {
 
 /// Stores a session with Ada as its character and `worldbooks` attached, named `name`.
 fn store_session(db: &mut Database, name: &str, worldbooks: Vec<Uuid>) -> String {
-    let session = Session {
+    store_chat(db, name, worldbooks, &[])
+}
+
+/// [`store_session`] holding `messages`, a branch in the order given.
+fn store_chat(
+    db: &mut Database,
+    name: &str,
+    worldbooks: Vec<Uuid>,
+    messages: &[(Role, &str)],
+) -> String {
+    let mut session = Session {
         character: Some(ADA_SLUG.to_owned()),
         worldbooks,
         ..Session::default()
     };
+    let mut parent = None;
+    for (role, text) in messages {
+        parent = Some(
+            session
+                .tree
+                .push(parent, Message::new(*role, (*text).to_owned())),
+        );
+    }
     let id = adamantine_core::session::generate_session_id();
     db.insert_session(&id, &session).expect("session is stored");
     sessions_store::rename_session(db, &id, name).expect("session is renamed");
@@ -2040,4 +2059,168 @@ async fn space_on_a_focused_button_of_the_menu_activates_it_and_picks_no_row(
         Some("Library / World books / New world book")
     );
     assert_eq!(attached_to(&books.without), Vec::<Uuid>::new());
+}
+
+/// What each row of the open World books menu's "Active in last turn" section announces.
+fn active_entries(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
+    chips_value(view, visual, |chips| chips.active_entry_labels())
+}
+
+fn open_active_entry(visual: &mut VisualTestContext, position: usize) {
+    click(visual, leak(active_entry_open_selector(position)));
+}
+
+/// Starts the shared books with "Atlas" stored too, attached to a session of its own, and opens
+/// the app on that session talking to `server`.
+fn open_atlas_chat(
+    cx: &mut TestAppContext,
+    server: &wiremock::MockServer,
+    config: Config,
+    messages: &[(Role, &str)],
+) -> (Entity<AppView>, VisualTestContext, Books, Uuid) {
+    let (startup, books) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let session = store_chat(&mut stored_database(), "Atlas chat", vec![atlas], messages);
+    let (view, mut visual) =
+        open_chatting_configured(cx, config, &mock_backend_url(server), startup);
+    click_row(&mut visual, &session);
+    (view, visual, books, atlas)
+}
+
+#[gpui::test]
+async fn after_a_send_the_chip_counts_and_lists_the_entries_of_the_request_sent(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_atlas_chat(cx, &server, Config::default(), &[]);
+    assert_eq!(chip_count(&view, &visual), "1");
+
+    send_message(&view, &mut visual, "Past the lighthouse to the harbour");
+
+    let prompts = completion_prompts(&runtime, &server);
+    assert!(prompts[0].contains("HARBOUR-LORE"), "{}", prompts[0]);
+    assert!(prompts[0].contains("LIGHTHOUSE-LORE"), "{}", prompts[0]);
+    assert!(!prompts[0].contains("KEYLESS-LORE"), "{}", prompts[0]);
+    assert_eq!(chip_count(&view, &visual), "1 \u{b7} 2 active");
+    open_world_books_menu(&mut visual);
+    assert!(rendered(&mut visual, "ACTIVE IN LAST TURN (2)").is_some());
+    assert_eq!(
+        active_entries(&view, &visual),
+        ["Harbour, Atlas", "lighthouse, Atlas"]
+    );
+}
+
+#[gpui::test]
+async fn an_entry_whose_key_fitting_left_out_of_the_request_is_not_listed(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    // The character estimate puts the first message near 600 tokens, more than the whole context,
+    // so fitting leaves it out, though the first render tried keeps it and activates its key.
+    let oldest = format!("By the lighthouse {}", "x".repeat(2000));
+    let config = Config {
+        summarization: SummarizationConfig {
+            context_size: 400,
+            ..SummarizationConfig::default()
+        },
+        ..Config::default()
+    };
+    let (view, mut visual, _, _) = open_atlas_chat(
+        cx,
+        &server,
+        config,
+        &[(Role::User, &oldest), (Role::Assistant, "Indeed.")],
+    );
+
+    send_message(&view, &mut visual, "Now the harbour");
+
+    let prompts = completion_prompts(&runtime, &server);
+    assert!(!prompts[0].contains("By the lighthouse"), "{}", prompts[0]);
+    assert!(prompts[0].contains("Indeed."), "{}", prompts[0]);
+    assert!(prompts[0].contains("HARBOUR-LORE"), "{}", prompts[0]);
+    assert!(!prompts[0].contains("LIGHTHOUSE-LORE"), "{}", prompts[0]);
+    assert_eq!(chip_count(&view, &visual), "1 \u{b7} 1 active");
+    open_world_books_menu(&mut visual);
+    assert_eq!(active_entries(&view, &visual), ["Harbour, Atlas"]);
+}
+
+#[gpui::test]
+async fn open_on_an_active_entry_opens_the_editor_at_that_entry(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, atlas) = open_atlas_chat(cx, &server, Config::default(), &[]);
+    send_message(&view, &mut visual, "Watch the lighthouse");
+
+    open_world_books_menu(&mut visual);
+    open_active_entry(&mut visual, 0);
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / World books / Atlas")
+    );
+    assert_eq!(
+        editor_value(&view, &visual, |editor, _| editor.selected_entry()),
+        Some(1)
+    );
+    click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+    assert!(back_in_the_chat(&view, &mut visual));
+
+    // The book lost the entry since the turn, so the editor opens at its first one.
+    let mut shortened = stored_book(atlas);
+    shortened.entries.truncate(1);
+    stored_database()
+        .save_worldbook(atlas, &shortened)
+        .expect("the book is saved");
+    open_world_books_menu(&mut visual);
+    open_active_entry(&mut visual, 0);
+    assert_eq!(
+        editor_value(&view, &visual, |editor, _| editor.selected_entry()),
+        Some(0)
+    );
+}
+
+#[gpui::test]
+async fn each_chat_shows_its_own_last_active_entries_and_none_before_any(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, books, _) = open_atlas_chat(cx, &server, Config::default(), &[]);
+    let atlas_chat = view.read_with(&visual, |view, _| view.open_session_id().map(str::to_owned));
+    assert_eq!(
+        chip_count(&view, &visual),
+        "1",
+        "nothing is active before a send"
+    );
+    send_message(&view, &mut visual, "To the harbour");
+    assert_eq!(chip_count(&view, &visual), "1 \u{b7} 1 active");
+
+    click_row(&mut visual, &books.without);
+    assert_eq!(chip_count(&view, &visual), "0");
+    send_message(&view, &mut visual, "To the harbour");
+    assert_eq!(
+        chip_count(&view, &visual),
+        "0",
+        "nothing applies, so nothing is active"
+    );
+    open_world_books_menu(&mut visual);
+    assert!(rendered(&mut visual, ACTIVE_ENTRIES_SELECTOR).is_none());
+    assert!(active_entries(&view, &visual).is_empty());
+    press(&mut visual, "escape");
+
+    click_row(&mut visual, &books.with_alpha);
+    send_message(&view, &mut visual, "Hello");
+    assert_eq!(chip_count(&view, &visual), "1 \u{b7} 2 active");
+
+    click_row(&mut visual, atlas_chat.as_deref().expect("a chat is open"));
+    assert_eq!(chip_count(&view, &visual), "1 \u{b7} 1 active");
+    open_world_books_menu(&mut visual);
+    assert!(rendered(&mut visual, ACTIVE_ENTRIES_SELECTOR).is_some());
+    assert_eq!(active_entries(&view, &visual), ["Harbour, Atlas"]);
 }

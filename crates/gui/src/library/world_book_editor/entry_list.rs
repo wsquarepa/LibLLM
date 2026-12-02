@@ -81,7 +81,13 @@ impl WorldBookEditor {
                 editor.select(Some(index), window, cx);
                 window.focus(&editor.entries[index].focus, cx);
             }))
-            .child(div().flex_1().min_w_0().truncate().child(entry_name(entry)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(entry_name(&entry.title, &entry.keys)),
+            )
             .when(!entry.enabled, |row| row.child(marker("disabled")))
             .when(entry.never_activates(), |row| {
                 row.child(marker("Never activates"))

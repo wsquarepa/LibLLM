@@ -39,8 +39,8 @@ const ROW_HEIGHT: f32 = 48.;
 /// The most rows on show at once. A menu with less room above its chip shows fewer.
 const VISIBLE_ROWS: f32 = 6.;
 const LIST_MAX_HEIGHT: Pixels = px(VISIBLE_ROWS * ROW_HEIGHT + (VISIBLE_ROWS - 1.) * MENU_ITEM_GAP);
-const ROW_PADDING_X: Pixels = px(8.);
-const ROW_CONTENT_GAP: Pixels = px(8.);
+pub(super) const ROW_PADDING_X: Pixels = px(8.);
+pub(super) const ROW_CONTENT_GAP: Pixels = px(8.);
 const HEADING_PADDING_Y: Pixels = px(6.);
 const HEADING_LINE_HEIGHT: Pixels = px(15.);
 /// The size of the icons in a menu.
@@ -337,7 +337,6 @@ pub(super) fn render(
     let next = moving(CursorDirection::Next);
     let choosing = chips.clone();
 
-    let heading_selector = heading.clone();
     let frame = v_flex()
         .key_context(CHIP_MENU_CONTEXT)
         .track_focus(&view.focus)
@@ -361,17 +360,7 @@ pub(super) fn render(
             BoxShadow::new(px(0.), SHADOW_OFFSET_Y, hsla(0., 0., 0., SHADOW_ALPHA))
                 .blur_radius(SHADOW_BLUR),
         ])
-        .child(
-            div()
-                .debug_selector(move || heading_selector)
-                .px(ROW_PADDING_X)
-                .py(HEADING_PADDING_Y)
-                .text_size(CONTEXT_STRIP_SIZE)
-                .line_height(HEADING_LINE_HEIGHT)
-                .font_semibold()
-                .text_color(theme.muted_foreground)
-                .child(heading),
-        );
+        .child(section_heading(heading, cx));
     frame
         .when_some(view.filter, |frame, filter| {
             frame.child(
@@ -539,6 +528,28 @@ pub(super) fn leave_for(
         .ok();
 }
 
+/// The heading of a menu or of a section of one, named by its text so headless tests can find it.
+pub(super) fn section_heading(heading: String, cx: &App) -> Div {
+    let selector = heading.clone();
+    div()
+        .debug_selector(move || selector)
+        .px(ROW_PADDING_X)
+        .py(HEADING_PADDING_Y)
+        .text_size(CONTEXT_STRIP_SIZE)
+        .line_height(HEADING_LINE_HEIGHT)
+        .font_semibold()
+        .text_color(cx.theme().muted_foreground)
+        .child(heading)
+}
+
+/// The rule between the parts of a menu.
+pub(super) fn divider(cx: &App) -> Div {
+    div()
+        .h(DIVIDER_HEIGHT)
+        .flex_shrink_0()
+        .bg(cx.theme().border)
+}
+
 /// The divider and the "New …" row under a menu's rows, which reports `event`.
 pub(super) fn new_row(
     selector: &'static str,
@@ -548,10 +559,6 @@ pub(super) fn new_row(
     cx: &App,
 ) -> Vec<AnyElement> {
     let chips = chips.clone();
-    let divider = div()
-        .h(DIVIDER_HEIGHT)
-        .flex_shrink_0()
-        .bg(cx.theme().border);
     let row = div()
         // As on a row's actions, Enter belongs to the focused button.
         .key_context(CHIP_ROW_ACTION_CONTEXT)
@@ -584,7 +591,7 @@ pub(super) fn new_row(
                     leave_for(&chips, event.clone(), window, cx);
                 }),
         );
-    vec![divider.into_any_element(), row.into_any_element()]
+    vec![divider(cx).into_any_element(), row.into_any_element()]
 }
 
 #[cfg(test)]

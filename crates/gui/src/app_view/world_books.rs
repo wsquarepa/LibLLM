@@ -148,7 +148,7 @@ impl AppView {
     ) {
         match request {
             WorldBookRequest::Edit(id) => {
-                self.edit_world_book(library, *id, Arrival::FromList, window, cx);
+                self.edit_world_book(library, *id, None, Arrival::FromList, window, cx);
             }
             WorldBookRequest::Save(draft) => self.save_world_book(library, draft, window, cx),
             WorldBookRequest::Rename { id, name } => {
@@ -201,11 +201,13 @@ impl AppView {
         );
     }
 
-    /// Reads the book and opens the editor on it, leaving for where `arrival` says.
+    /// Reads the book and opens the editor on it at the entry in position `entry` of its list
+    /// (its first when that is past its end, or not given), leaving for where `arrival` says.
     pub(super) fn edit_world_book(
         &mut self,
         library: &Entity<Library>,
         id: Uuid,
+        entry: Option<usize>,
         arrival: Arrival,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -217,7 +219,7 @@ impl AppView {
             move |_, loaded, window, cx| match loaded {
                 Ok(book) => library.update(cx, |library, cx| {
                     let draft = WorldBookDraft::stored(id, book);
-                    library.open_world_book_editor(draft, arrival, None, window, cx);
+                    library.open_world_book_editor(draft, arrival, entry, window, cx);
                 }),
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_edit");

@@ -182,7 +182,7 @@ pub async fn send_one_shot(
     let stops = instruct.stop_tokens();
     let stops: Vec<_> = stops.iter().map(String::as_str).collect();
     let reply = client
-        .stream_completion(&fitted, &stops, &sampling, writer)
+        .stream_completion(&fitted.text, &stops, &sampling, writer)
         .await
         .map_err(|source| OneShotError::Completion {
             url: redact_error_text(&client.completions_url()),

@@ -1,23 +1,36 @@
 //! The World books chip's menu: a checkbox row per stored book with its entry count and an Edit
 //! action, and "+ New world book…" below them. A book attached to every chat is checked and
-//! cannot be unchecked here; it keeps its Edit.
+//! cannot be unchecked here; it keeps its Edit. Under them, the "Active in last turn" section
+//! lists the open session's Active entries, each with Open, when the last turn had any.
 //!
-//! The chip's label is the number of books that apply to the open session. The rows are a
-//! single list, which leaves room above or below them for another section.
+//! The chip's label is the number of books that apply to the open session, then how many
+//! entries are active.
 
+use adamantine_app::prompt::Activation;
 use adamantine_app::worldbooks::SessionBook;
-use gpui::{AnyElement, App, IntoElement as _, SharedString, WeakEntity, div, prelude::*};
-use gpui_component::ActiveTheme as _;
+use gpui::{
+    AnyElement, App, IntoElement as _, Pixels, Role, SharedString, WeakEntity, div, prelude::*, px,
+};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
-use super::menu::{MenuRow, RowInfo, new_row, row_action};
+use super::menu::{
+    MenuRow, ROW_CONTENT_GAP, ROW_PADDING_X, RowInfo, divider, new_row, row_action, section_heading,
+};
 use super::{ChipEvent, ComposerChips, row_text};
+use crate::library::entry_name;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 pub const WORLD_BOOK_NEW_SELECTOR: &str = "world-book-new";
+/// Names the "Active in last turn" section of the menu.
+pub const ACTIVE_ENTRIES_SELECTOR: &str = "world-book-active-entries";
 const NEW_BOOK_LABEL: &str = "New world book\u{2026}";
 const ALL_CHATS: &str = "All chats";
+const ACTIVE_HEADING: &str = "ACTIVE IN LAST TURN";
+/// The Active entries scroll past three rows, so the books above them stay in view.
+const ACTIVE_LIST_MAX_HEIGHT: Pixels = px(132.);
+const ACTIVE_ROW_HEIGHT: Pixels = px(44.);
 
 /// Names a world book's menu entry so headless tests can click it.
 pub fn world_book_option_selector(id: Uuid) -> String {
@@ -27,6 +40,11 @@ pub fn world_book_option_selector(id: Uuid) -> String {
 /// Names a world book's Edit action in the menu.
 pub fn world_book_edit_selector(id: Uuid) -> String {
     format!("world-book-edit-{id}")
+}
+
+/// Names the Open action of the Active entry at `position` in the menu's section.
+pub fn active_entry_open_selector(position: usize) -> String {
+    format!("world-book-active-open-{position}")
 }
 
 /// Names the "All chats" caption of a world book attached to every chat.
@@ -101,15 +119,105 @@ fn all_chats_caption(id: Uuid, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The divider and the "+ New world book…" row under the books.
-pub(super) fn below_rows(chips: &WeakEntity<ComposerChips>, cx: &App) -> Vec<AnyElement> {
-    new_row(
+/// The chip's text: how many books apply, then how many entries are active when any are.
+pub(super) fn label(applying: usize, active: usize) -> String {
+    match active {
+        0 => applying.to_string(),
+        active => format!("{applying} \u{b7} {active} active"),
+    }
+}
+
+/// What the row of an Active entry announces: the entry's name, then its book's.
+pub(super) fn announced(active: &Activation) -> String {
+    format!(
+        "{}, {}",
+        entry_name(&active.title, &active.keys),
+        active.book_name
+    )
+}
+
+/// The divider and the "+ New world book…" row under the books, then the section of the
+/// `active` entries when there are any.
+pub(super) fn below_rows(
+    active: &[Activation],
+    chips: &WeakEntity<ComposerChips>,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let mut below = new_row(
         WORLD_BOOK_NEW_SELECTOR,
         NEW_BOOK_LABEL,
         ChipEvent::NewWorldBook,
         chips,
         cx,
-    )
+    );
+    if !active.is_empty() {
+        below.push(active_section(active, chips, cx));
+    }
+    below
+}
+
+/// "Active in last turn (N)" over the entries in injection order.
+fn active_section(
+    active: &[Activation],
+    chips: &WeakEntity<ComposerChips>,
+    cx: &App,
+) -> AnyElement {
+    let rows = active
+        .iter()
+        .enumerate()
+        .map(|(position, active)| active_row(position, active, chips, cx));
+    v_flex()
+        .debug_selector(|| ACTIVE_ENTRIES_SELECTOR.to_owned())
+        .child(divider(cx))
+        .child(section_heading(
+            format!("{ACTIVE_HEADING} ({})", active.len()),
+            cx,
+        ))
+        .child(
+            v_flex()
+                .id("world-book-active-rows")
+                .role(Role::List)
+                .max_h(ACTIVE_LIST_MAX_HEIGHT)
+                .overflow_y_scroll()
+                .children(rows),
+        )
+        .into_any_element()
+}
+
+fn active_row(
+    position: usize,
+    active: &Activation,
+    chips: &WeakEntity<ComposerChips>,
+    cx: &App,
+) -> AnyElement {
+    let name = entry_name(&active.title, &active.keys);
+    h_flex()
+        .id(("world-book-active-row", position))
+        .role(Role::ListItem)
+        .aria_label(announced(active))
+        .flex_shrink_0()
+        .h(ACTIVE_ROW_HEIGHT)
+        .px(ROW_PADDING_X)
+        .gap(ROW_CONTENT_GAP)
+        .items_center()
+        .child(row_text(
+            name.clone().into(),
+            Some(active.book_name.clone().into()),
+            cx,
+        ))
+        .child(row_action(
+            active_entry_open_selector(position),
+            "Open",
+            ExtraIcon::ArrowRight,
+            &name,
+            ChipEvent::OpenActiveEntry {
+                book: active.book,
+                entry: active.entry,
+            },
+            chips.clone(),
+            cx,
+        ))
+        .into_any_element()
 }
 
 impl ComposerChips {
@@ -120,6 +228,17 @@ impl ComposerChips {
             book.attached = false;
         }
         cx.notify();
+    }
+
+    /// Shows `active` as the open session's Active entries, in injection order.
+    pub fn show_active_entries(&mut self, active: Vec<Activation>, cx: &mut gpui::Context<Self>) {
+        self.active = active;
+        cx.notify();
+    }
+
+    /// What each row of the "Active in last turn" section announces, in order.
+    pub fn active_entry_labels(&self) -> Vec<String> {
+        self.active.iter().map(announced).collect()
     }
 
     /// How many of the books apply to the open session.

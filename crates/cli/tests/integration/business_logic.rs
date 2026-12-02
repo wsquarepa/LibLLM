@@ -61,8 +61,9 @@ fn inject_worldbook_entries_empty_worldbooks_unchanged() {
     ];
     let refs: Vec<&Message> = messages.iter().collect();
 
-    let result = prompt::inject_loaded_worldbook_entries(&refs, &[]);
+    let (result, activations) = prompt::inject_loaded_worldbook_entries(&refs, &[]);
     assert_eq!(result.len(), messages.len());
+    assert!(activations.is_empty());
 }
 
 // ---------------------------------------------------------------------------

@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use adamantine_app::settings::{LimitNumber, PromptKind};
 use adamantine_core::config::{Config, SummarizationConfig};
 use adamantine_core::files::{FileSummaryStatus, build_snapshot_body, content_hash_hex};
 use adamantine_core::session::Role;
@@ -14,7 +15,7 @@ use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, DROP_TO_ATTACH_SELECTOR, PASTE_AS_TEXT_SELECTOR, PASTE_ATTACH_SELECTOR,
     RETRY_SELECTOR, attachment_chip_selector, author_selector, body_selector, thumbnail_selector,
 };
-use adamantine_gui::settings_modal::SHOW_THINKING_SELECTOR;
+use adamantine_gui::settings_modal::{SHOW_THINKING_SELECTOR, limit_selector, prompt_selector};
 use gpui::{
     ClipboardEntry, ClipboardItem, Entity, ExternalPaths, Focusable as _, Keystroke, Modifiers,
     Point, TestAppContext, VisualTestContext, point, px,
@@ -1753,4 +1754,116 @@ async fn a_file_dialog_that_fails_says_so_in_the_attachment_area(cx: &mut TestAp
         "{shown:?}"
     );
     assert_eq!(composer_text(&view, &visual), "Draft");
+}
+
+/// Sets the limit `number`, found in Settings by `query`, to `value`, and closes Settings.
+fn set_limit(visual: &mut VisualTestContext, query: &str, number: LimitNumber, value: &str) {
+    open_settings(visual);
+    find_setting(visual, query);
+    type_into(visual, limit_selector(number), value);
+    keys(visual, "escape");
+    assert!(!dialog_open(visual), "Settings closes");
+}
+
+#[gpui::test]
+async fn a_per_file_limit_changed_in_settings_holds_the_next_file_attached(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    let (_files, paths) = files_on_disk(&[("notes.md", "zebra zebra")]);
+
+    set_limit(&mut visual, "per-file", LimitNumber::PerFileBytes, "10");
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| !refusals(&view, visual).is_empty());
+
+    assert_eq!(
+        refusals(&view, &visual),
+        ["notes.md is 11 B; the limit per file is 10 B"]
+    );
+}
+
+#[gpui::test]
+async fn a_per_message_limit_changed_in_settings_holds_the_next_files_attached(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    let (_files, paths) = files_on_disk(&[("one.md", "123456"), ("two.md", "78901")]);
+
+    set_limit(
+        &mut visual,
+        "per-message",
+        LimitNumber::PerMessageBytes,
+        "10",
+    );
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| !refusals(&view, visual).is_empty());
+
+    assert_eq!(
+        refusals(&view, &visual),
+        ["Attachments would total 11 B; the limit per message is 10 B"]
+    );
+    assert_eq!(
+        thumbnails(&view, &visual),
+        ["one.md \u{b7} 6 B \u{b7} 7 tokens"]
+    );
+}
+
+#[gpui::test]
+async fn a_context_size_changed_in_settings_holds_the_next_file_attached(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    let (_files, paths) = files_on_disk(&[("notes.md", "zebra zebra")]);
+
+    set_limit(&mut visual, "context size", LimitNumber::ContextSize, "8");
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| !refusals(&view, visual).is_empty());
+
+    assert_eq!(
+        refusals(&view, &visual),
+        ["notes.md is 9 tokens; the context limit is 8"]
+    );
+}
+
+#[gpui::test]
+async fn a_file_summary_prompt_changed_in_settings_is_sent_with_the_next_summary(
+    cx: &mut TestAppContext,
+) {
+    const PROMPT: &str = "Name every zebra.";
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id, server) =
+        open_chat_over_stored_file(cx, &runtime, Config::default());
+    file_summaries(&runtime, &server, file_summary_reply(FIRST_SUMMARY), None);
+    open_settings(&mut visual);
+    find_setting(&mut visual, "file summary prompt");
+    activate_window(&mut visual);
+    click(&mut visual, prompt_selector(PromptKind::File));
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_text(&mut visual, PROMPT);
+    keys(&mut visual, filter_shortcut());
+    keys(&mut visual, "escape");
+    assert!(!dialog_open(&mut visual), "Settings closes");
+
+    open_stored_viewer(&view, &mut visual);
+    wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
+    click(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
+    wait_for_summary(&view, &mut visual, FIRST_SUMMARY);
+
+    let sent: Vec<String> = runtime
+        .block_on(server.received_requests())
+        .expect("requests are recorded")
+        .iter()
+        .filter(|request| request.url.path() == "/v1/completions")
+        .map(|request| String::from_utf8_lossy(&request.body).into_owned())
+        .filter(|body| body.contains(FILE_REQUEST_START))
+        .collect();
+    assert!(
+        sent.len() == 1 && sent[0].contains(PROMPT),
+        "the summary request carries the new prompt: {sent:?}"
+    );
 }

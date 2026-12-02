@@ -2284,6 +2284,13 @@ pub(crate) fn primary_enter() -> &'static str {
     }
 }
 
+/// Narrows Settings to the rows whose title contains `query`.
+pub(crate) fn find_setting(visual: &mut VisualTestContext, query: &str) {
+    keys(visual, filter_shortcut());
+    keys(visual, SELECT_ALL_KEYS);
+    type_text(visual, query);
+}
+
 pub(crate) fn filter_shortcut() -> &'static str {
     if cfg!(target_os = "macos") {
         "cmd-f"

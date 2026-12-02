@@ -30,7 +30,7 @@ const COLORS_KEY: &str = "colors";
 const APP_COLOUR_PREFIX: &str = "adamantine.";
 /// Every app colour a theme may set under `colors`, each landing with the feature that reads it.
 /// Until one does, every key with [`APP_COLOUR_PREFIX`] is unknown and makes its theme invalid.
-const APP_COLOURS: &[&str] = &[];
+pub const APP_COLOURS: &[&str] = &[];
 
 /// Whether a theme is for light or for dark mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

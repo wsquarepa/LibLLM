@@ -21,10 +21,12 @@ mod row_list;
 mod sampling_editor;
 mod system_prompt_editor;
 mod system_prompts;
+mod theme_colours;
 mod theme_detail;
 mod theme_editor;
 mod theme_list;
 mod toolbar;
+mod toolkit_colour;
 mod world_book_detail;
 mod world_book_draft;
 mod world_book_editing;
@@ -87,12 +89,14 @@ pub use self::sampling_editor::{
 pub use self::system_prompt_editor::{SystemPromptEditorStart, SystemPromptSaved};
 use self::system_prompts::SystemPromptList;
 pub(crate) use self::system_prompts::SystemPromptRequest;
+pub use self::theme_colours::THEME_COLOUR_FILTER_SELECTOR;
 pub use self::theme_detail::{THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR};
 pub(crate) use self::theme_editor::ThemeDraft;
 pub use self::theme_editor::{
     THEME_EDITOR_CANCEL_SELECTOR, THEME_EDITOR_ERROR_SELECTOR, THEME_EDITOR_MODE_SELECTOR,
-    THEME_EDITOR_NAME_ERROR_SELECTOR, THEME_EDITOR_NAME_SELECTOR, THEME_EDITOR_SAVE_SELECTOR,
-    THEME_EDITOR_SELECTOR, ThemeEditor, theme_mode_selector,
+    THEME_EDITOR_NAME_ERROR_SELECTOR, THEME_EDITOR_NAME_SELECTOR,
+    THEME_EDITOR_RESET_COLOURS_SELECTOR, THEME_EDITOR_SAVE_SELECTOR, THEME_EDITOR_SELECTOR,
+    ThemeEditor, theme_mode_selector,
 };
 use self::theme_list::ThemeList;
 pub(crate) use self::theme_list::{ThemeEditorStart, ThemeRequest};

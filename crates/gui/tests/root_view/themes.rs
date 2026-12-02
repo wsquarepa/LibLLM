@@ -12,19 +12,23 @@ use adamantine_core::config::{Config, ThemeMode};
 use adamantine_core::system_prompt::ASSISTANT_SYSTEM_PROMPT_ID;
 use adamantine_gui::app_view::{AppView, FeedbackText, observe_path_reveals};
 use adamantine_gui::confirm::{
-    CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR, UNSAVED_CANCEL_SELECTOR,
-    UNSAVED_DISCARD_SELECTOR,
+    CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR, CONFIRM_PHRASE_SELECTOR,
+    UNSAVED_CANCEL_SELECTOR, UNSAVED_DISCARD_SELECTOR,
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
-    EDITOR_BACK_SELECTOR, SystemPromptEditorStart, THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR,
-    THEME_EDITOR_CANCEL_SELECTOR, THEME_EDITOR_ERROR_SELECTOR, THEME_EDITOR_NAME_ERROR_SELECTOR,
-    THEME_EDITOR_NAME_SELECTOR, colour_derived_selector, colour_error_selector,
+    EDITOR_BACK_SELECTOR, SystemPromptEditorStart, THEME_COLOUR_FILTER_SELECTOR,
+    THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR, THEME_EDITOR_CANCEL_SELECTOR,
+    THEME_EDITOR_ERROR_SELECTOR, THEME_EDITOR_NAME_ERROR_SELECTOR, THEME_EDITOR_NAME_SELECTOR,
+    THEME_EDITOR_RESET_COLOURS_SELECTOR, colour_derived_selector, colour_error_selector,
     colour_field_selector, theme_mode_selector,
 };
 use adamantine_gui::settings_modal::{Section, theme_slot_edit_selector};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
-use gpui::{Entity, Pixels, SharedString, TestAppContext, VisualTestContext, px, rgb, size};
+use gpui::{
+    Entity, Pixels, ScrollDelta, ScrollEvent, SharedString, TestAppContext, VisualTestContext,
+    point, px, rgb, size,
+};
 use gpui_component::highlighter::{HighlightTheme, HighlightThemeStyle};
 use gpui_component::{
     Theme, ThemeColor, ThemeMode as ToolkitThemeMode, ThemeRegistry, ThemeTokens,
@@ -1955,4 +1959,175 @@ async fn edit_beside_an_appearance_select_opens_its_theme_or_a_duplicate_of_the_
         Some("Library / Themes / Dark (copy)")
     );
     assert_eq!(active_look(&mut visual).mode, ToolkitThemeMode::Dark);
+}
+
+#[gpui::test]
+async fn filtering_colours_reveals_a_collapsed_field_and_editing_it_previews(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened { mut visual, .. } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+    let filter = THEME_COLOUR_FILTER_SELECTOR;
+    let popover = colour_field("popover.background");
+    assert!(rendered(&mut visual, popover).is_none());
+    assert!(rendered(&mut visual, "theme-colour-group-App colours").is_none());
+
+    click(&mut visual, filter);
+    type_text(&mut visual, "PoPoVeR.BaCkGrOuNd");
+    assert!(rendered(&mut visual, popover).is_some());
+    assert!(rendered(&mut visual, colour_field("popover.foreground")).is_none());
+    assert!(rendered(&mut visual, colour_field("background")).is_none());
+
+    set_colour(&mut visual, "popover.background", "#2468ac");
+    assert_eq!(
+        active_look(&mut visual).colors.popover,
+        rgb(0x2468ac).into()
+    );
+
+    click(&mut visual, filter);
+    keys(&mut visual, SELECT_ALL_KEYS);
+    keys(&mut visual, "backspace");
+    type_text(&mut visual, "FoCuS RiNg");
+    assert!(rendered(&mut visual, colour_field("ring")).is_some());
+    assert!(rendered(&mut visual, popover).is_none());
+
+    keys(&mut visual, SELECT_ALL_KEYS);
+    keys(&mut visual, "backspace");
+    assert!(rendered(&mut visual, colour_field("background")).is_some());
+    assert!(rendered(&mut visual, popover).is_none());
+
+    let group = "theme-colour-group-popover";
+    let position = rendered(&mut visual, filter).unwrap().center();
+    let distance = rendered(&mut visual, group).unwrap().center().y - position.y;
+    visual.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), -distance)),
+        ..ScrollEvent::default()
+    });
+    visual.run_until_parked();
+    click(&mut visual, group);
+    assert!(rendered(&mut visual, popover).is_some());
+
+    visual.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), distance)),
+        ..ScrollEvent::default()
+    });
+    visual.run_until_parked();
+    click(&mut visual, filter);
+    type_text(&mut visual, "Focus ring");
+    assert!(rendered(&mut visual, popover).is_none());
+    keys(&mut visual, SELECT_ALL_KEYS);
+    keys(&mut visual, "backspace");
+    assert!(rendered(&mut visual, popover).is_some());
+
+    save_draft(&mut visual);
+    assert_eq!(
+        stored_theme("paper.json")["colors"]["popover.background"],
+        "#2468ac"
+    );
+}
+
+#[gpui::test]
+async fn reset_all_colours_requires_confirmation_and_discard_restores_the_configured_theme(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened { mut visual, .. } = open_showing_paper(cx);
+    let original = active_look(&mut visual);
+    edit_theme(&mut visual, "Paper");
+
+    click(&mut visual, THEME_EDITOR_RESET_COLOURS_SELECTOR);
+    activate_focused(&mut visual);
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_none());
+    assert_eq!(active_look(&mut visual), original);
+
+    click(&mut visual, THEME_EDITOR_RESET_COLOURS_SELECTOR);
+    click(&mut visual, CONFIRM_PHRASE_SELECTOR);
+    type_text(&mut visual, "reset");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    assert!(rendered(&mut visual, CONFIRM_PHRASE_SELECTOR).is_some());
+    assert_eq!(active_look(&mut visual), original);
+
+    click(&mut visual, CONFIRM_PHRASE_SELECTOR);
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_text(&mut visual, "RESET");
+    activate_focused(&mut visual);
+    assert!(rendered(&mut visual, CONFIRM_PHRASE_SELECTOR).is_some());
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    let derived = active_look(&mut visual);
+    assert_ne!(derived.colors.background, original.colors.background);
+    assert_eq!(derived.colors.popover, derived.colors.background);
+    assert!(rendered(&mut visual, leak(colour_derived_selector("background"))).is_some());
+    assert_eq!(
+        stored_theme_file("paper.json"),
+        serde_json::from_slice::<Value>(&paper("#123456")).unwrap()
+    );
+
+    click(&mut visual, THEME_EDITOR_CANCEL_SELECTOR);
+    assert!(guard_open(&mut visual));
+    click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+    assert_eq!(active_look(&mut visual), original);
+    assert_eq!(
+        stored_theme("paper.json")["colors"]["background"],
+        "#123456"
+    );
+}
+
+#[gpui::test]
+async fn saving_a_reset_removes_base_and_other_colours_and_keeps_non_colour_keys(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.light_theme = "Paper".to_owned();
+    let paper = json!({
+        "name": "Paper",
+        "mode": "light",
+        "font.family": "Noto Serif",
+        "radius": 2,
+        "shadow": false,
+        "highlight": { "syntax": { "keyword": { "color": "#abcdef" } } },
+        "notes": { "by": "hand" },
+        "colors": {
+            "background": "#123456",
+            "popover.background": "#222222",
+            "link.hover": null,
+            "future.key": { "value": "unknown" }
+        }
+    });
+    let Opened { mut visual, .. } =
+        open_with_theme_files(cx, config, &[("paper.json", theme_file(paper.clone()))]);
+    edit_theme(&mut visual, "Paper");
+    assert_eq!(
+        active_look(&mut visual).colors.popover,
+        rgb(0x222222).into()
+    );
+
+    click(&mut visual, THEME_EDITOR_RESET_COLOURS_SELECTOR);
+    click(&mut visual, CONFIRM_PHRASE_SELECTOR);
+    type_text(&mut visual, "RESET");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    assert_eq!(stored_theme("paper.json"), paper, "reset writes nothing");
+    assert_ne!(
+        active_look(&mut visual).colors.popover,
+        rgb(0x222222).into()
+    );
+    click(&mut visual, THEME_COLOUR_FILTER_SELECTOR);
+    type_text(&mut visual, "Popover background");
+    assert!(
+        rendered(
+            &mut visual,
+            leak(colour_derived_selector("popover.background"))
+        )
+        .is_some()
+    );
+    save_draft(&mut visual);
+
+    let mut expected = paper;
+    expected["colors"] = json!({ "future.key": { "value": "unknown" } });
+    assert_eq!(stored_theme("paper.json"), expected);
 }

@@ -1,4 +1,4 @@
-//! The theme editor's form: a name, a Light/Dark mode and the base colours, over the theme object
+//! The theme editor's form: a name, a Light/Dark mode and the colours, over the theme object
 //! the draft started from. The draft is that object with the form's name, mode and changed
 //! colours written into it, so every key the form does not show is kept.
 
@@ -15,8 +15,10 @@ use gpui_component::radio::{Radio, RadioGroup};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use serde_json::{Map, Value};
 
-use super::colour_field::{ColourChanged, ColourField, ColourKey};
+use super::colour_field::{ColourChanged, ColourKey};
 use super::editing::EditorEvent;
+use super::theme_colours::ThemeColours;
+use crate::confirm;
 use crate::theme::mode_label;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
@@ -25,6 +27,7 @@ pub const THEME_EDITOR_NAME_SELECTOR: &str = "theme-editor-name";
 pub const THEME_EDITOR_NAME_ERROR_SELECTOR: &str = "theme-editor-name-error";
 pub const THEME_EDITOR_MODE_SELECTOR: &str = "theme-editor-mode";
 pub const THEME_EDITOR_ERROR_SELECTOR: &str = "theme-editor-error";
+pub const THEME_EDITOR_RESET_COLOURS_SELECTOR: &str = "theme-editor-reset-colours";
 pub const THEME_EDITOR_CANCEL_SELECTOR: &str = "theme-editor-cancel";
 pub const THEME_EDITOR_SAVE_SELECTOR: &str = "theme-editor-save";
 
@@ -36,8 +39,8 @@ pub fn theme_mode_selector(mode: Mode) -> &'static str {
     }
 }
 
+const RESET_COLOURS: &str = "Reset all colours";
 const NEW_THEME_TITLE: &str = "New theme";
-const COLORS_KEY: &str = "colors";
 const MODES: [Mode; 2] = [Mode::Light, Mode::Dark];
 
 /// The colours that drive the rest, at the top of the editor.
@@ -200,7 +203,7 @@ pub struct ThemeEditor {
     start: ThemeStart,
     name: Entity<InputState>,
     mode: Mode,
-    colours: Vec<Entity<ColourField>>,
+    colours: Entity<ThemeColours>,
     /// Why the name typed cannot be saved.
     name_error: Option<SharedString>,
     /// Why the last save was refused.
@@ -226,19 +229,14 @@ impl ThemeEditor {
                     }
                 }),
             ];
-        let colours: Vec<_> = BASE_COLOURS
-            .iter()
-            .map(|colour| {
-                let value = stored_colour(&start.theme, colour.key);
-                cx.new(|cx| ColourField::new(colour, &value, window, cx))
-            })
-            .collect();
-        subscriptions.extend(colours.iter().map(|field| {
-            cx.subscribe(field, |editor: &mut Self, _, _: &ColourChanged, cx| {
+        let colours = cx.new(|cx| ThemeColours::new(&start.theme, &BASE_COLOURS, window, cx));
+        subscriptions.push(cx.subscribe(
+            &colours,
+            |editor: &mut Self, _, _: &ColourChanged, cx| {
                 editor.error = None;
                 editor.preview(cx);
-            })
-        }));
+            },
+        ));
         Self {
             mode: start.mode,
             start,
@@ -269,20 +267,10 @@ impl ThemeEditor {
 
     /// The name, mode and colours of the form that differ from what the draft started with.
     fn edit(&self, cx: &App) -> ThemeEdit {
-        let colours = self
-            .colours
-            .iter()
-            .filter_map(|field| {
-                let field = field.read(cx);
-                let value = field.value(cx);
-                (value != stored_colour(&self.start.theme, field.key()))
-                    .then(|| (field.key().to_owned(), (!value.is_empty()).then_some(value)))
-            })
-            .collect();
         ThemeEdit {
             name: self.typed_name(cx),
             mode: self.mode,
-            colours,
+            colours: self.colours.read(cx).changes(&self.start.theme, cx),
         }
     }
 
@@ -313,9 +301,7 @@ impl ThemeEditor {
     pub(super) fn draft(&mut self, cx: &mut Context<Self>) -> Result<ThemeDraft, String> {
         let unreadable = self
             .colours
-            .iter()
-            .filter(|field| !field.update(cx, |field, cx| field.check(cx)))
-            .count();
+            .update(cx, |colours, cx| colours.invalid_count(cx));
         self.name_error = if self.typed_name(cx).is_empty() {
             Some("A theme needs a name".into())
         } else {
@@ -343,7 +329,7 @@ impl ThemeEditor {
 
     /// Asks for the draft to be shown on the window, while every colour can be read.
     fn preview(&mut self, cx: &mut Context<Self>) {
-        if self.colours.iter().all(|field| field.read(cx).is_valid(cx)) {
+        if self.colours.read(cx).is_valid(cx) {
             cx.emit(EditorEvent::Preview(self.theme(cx)));
         }
         cx.notify();
@@ -401,11 +387,49 @@ impl ThemeEditor {
         )
     }
 
+    fn confirm_reset_colours(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.typed_name(cx);
+        let name = if name.is_empty() { self.title() } else { &name };
+        let editor = cx.entity().downgrade();
+        confirm::typed_destructive(
+            RESET_COLOURS,
+            format!(
+                "Clear all colour overrides in {name:?}? The draft will show derived colours. The theme file changes when you save."
+            ),
+            RESET_COLOURS,
+            "RESET",
+            window,
+            cx,
+            move |window, cx| {
+                if let Some(editor) = editor.upgrade() {
+                    editor.update(cx, |editor, cx| {
+                        editor
+                            .colours
+                            .update(cx, |colours, cx| colours.reset(window, cx));
+                        editor.error = None;
+                        editor.preview(cx);
+                    });
+                }
+            },
+        );
+    }
+
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let wrapped = |selector: &'static str| div().debug_selector(move || selector.to_owned());
         h_flex()
             .gap_2()
             .justify_end()
+            .child(
+                wrapped(THEME_EDITOR_RESET_COLOURS_SELECTOR)
+                    .mr_auto()
+                    .child(
+                        Button::new(THEME_EDITOR_RESET_COLOURS_SELECTOR)
+                            .label(RESET_COLOURS)
+                            .on_click(cx.listener(|editor, _, window, cx| {
+                                editor.confirm_reset_colours(window, cx);
+                            })),
+                    ),
+            )
             .child(
                 wrapped(THEME_EDITOR_CANCEL_SELECTOR).child(
                     Button::new(THEME_EDITOR_CANCEL_SELECTOR)
@@ -424,14 +448,6 @@ impl ThemeEditor {
     }
 }
 
-/// The colour `theme` sets under `key` as its file holds it, empty when it sets none.
-fn stored_colour(theme: &Map<String, Value>, key: &str) -> String {
-    match theme.get(COLORS_KEY).and_then(|colors| colors.get(key)) {
-        Some(Value::String(colour)) => colour.clone(),
-        _ => String::new(),
-    }
-}
-
 impl Render for ThemeEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
@@ -442,15 +458,7 @@ impl Render for ThemeEditor {
             .gap_3()
             .child(self.name_field(cx))
             .child(self.mode_field(cx))
-            .child(
-                v_flex()
-                    .id("theme-editor-base-colours")
-                    .role(Role::Group)
-                    .aria_label("Base colours")
-                    .gap_2()
-                    .child(div().text_sm().child("Base colours"))
-                    .children(self.colours.iter().cloned()),
-            );
+            .child(self.colours.clone());
         v_flex()
             .debug_selector(|| THEME_EDITOR_SELECTOR.to_owned())
             .size_full()

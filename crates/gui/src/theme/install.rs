@@ -200,13 +200,18 @@ fn check_colours(theme: &Map<String, Value>) -> Result<(), ThemeError> {
     let Some(Value::Object(colors)) = theme.get(COLORS_KEY) else {
         return Ok(());
     };
-    let known: Map<String, Value> = serde_json::to_value(ThemeConfigColors::default())
-        .and_then(serde_json::from_value)
-        .map_err(ThemeError::ColourKeys)?;
+    let known = toolkit_colour_keys()?;
     colors
         .iter()
         .filter(|(key, _)| known.contains_key(*key))
         .try_for_each(|(key, value)| check_colour(key, value))
+}
+
+/// The toolkit's colour keys, taken from its serialized theme schema.
+pub(crate) fn toolkit_colour_keys() -> Result<Map<String, Value>, ThemeError> {
+    serde_json::to_value(ThemeConfigColors::default())
+        .and_then(serde_json::from_value)
+        .map_err(ThemeError::ColourKeys)
 }
 
 /// Checks `value`, the colour under the toolkit colour key `key`, against the toolkit's grammar

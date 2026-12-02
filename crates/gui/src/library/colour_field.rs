@@ -39,6 +39,7 @@ fn colour_swatch_selector(key: &str) -> String {
 
 /// A toolkit colour the editor offers: the key a theme file sets it under, the label the form
 /// shows, and where the resolved colour is in the active theme.
+#[derive(Clone, Copy)]
 pub(super) struct ColourKey {
     pub(super) key: &'static str,
     pub(super) label: &'static str,
@@ -49,7 +50,7 @@ pub(super) struct ColourKey {
 pub(super) struct ColourChanged;
 
 pub(super) struct ColourField {
-    colour: &'static ColourKey,
+    colour: ColourKey,
     input: Entity<InputState>,
     picker: Entity<ColorPickerState>,
     /// Why the input cannot be read, shown once the user left it.
@@ -62,7 +63,7 @@ impl EventEmitter<ColourChanged> for ColourField {}
 impl ColourField {
     /// A field for `colour` holding `value`, empty for a derived colour.
     pub(super) fn new(
-        colour: &'static ColourKey,
+        colour: &ColourKey,
         value: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -104,7 +105,7 @@ impl ColourField {
             field.follow_theme(window, cx);
         });
         Self {
-            colour,
+            colour: *colour,
             input,
             picker,
             error: None,
@@ -116,9 +117,25 @@ impl ColourField {
         self.colour.key
     }
 
+    pub(super) fn label(&self) -> &'static str {
+        self.colour.label
+    }
+
     /// The colour as typed, empty when it is derived.
     pub(super) fn value(&self, cx: &App) -> String {
         self.input.read(cx).value().to_string()
+    }
+
+    /// Clears the input for a batch reset. The editor previews once after all fields clear.
+    pub(super) fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.input.read(cx).value().is_empty() {
+            return;
+        }
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.error = None;
+        self.show_in_picker(window, cx);
+        cx.notify();
     }
 
     /// Whether the toolkit reads what the input holds. An empty input is a derived colour.

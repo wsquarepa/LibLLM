@@ -1,6 +1,6 @@
 //! Configured light/dark themes and shared focus styling.
 
-mod install;
+pub(crate) mod install;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;

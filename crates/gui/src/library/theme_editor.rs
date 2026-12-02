@@ -204,17 +204,19 @@ impl EventEmitter<EditorEvent> for ThemeEditor {}
 impl ThemeEditor {
     pub(super) fn new(start: ThemeStart, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Theme name"));
-        name.update(cx, |name, cx| name.set_value(start.name.clone(), window, cx));
-        let mut subscriptions = vec![cx.subscribe(
-            &name,
-            |editor: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    editor.error = None;
-                    editor.name_error = editor.name_clash(cx);
-                    cx.notify();
-                }
-            },
-        )];
+        name.update(cx, |name, cx| {
+            name.set_value(start.name.clone(), window, cx)
+        });
+        let mut subscriptions =
+            vec![
+                cx.subscribe(&name, |editor: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        editor.error = None;
+                        editor.name_error = editor.name_clash(cx);
+                        cx.notify();
+                    }
+                }),
+            ];
         let colours: Vec<_> = BASE_COLOURS
             .iter()
             .map(|colour| {

@@ -22,7 +22,8 @@ use super::{
     SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR, SUMMARY_API_URL_SELECTOR, SettingsEvent,
     SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, limit_selector,
     preset_select_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
-    retention_selector, settings_row_selector, theme_slot_edit_selector, theme_slot_marker_selector, theme_slot_selector,
+    retention_selector, settings_row_selector, theme_slot_edit_selector,
+    theme_slot_marker_selector, theme_slot_selector,
 };
 use crate::form::CommitInput;
 use crate::theme::type_scale::{

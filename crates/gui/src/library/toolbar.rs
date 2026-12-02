@@ -49,8 +49,12 @@ impl Library {
             | Kind::SamplingPreset
             | Kind::SystemPrompt
             | Kind::RegexRule
-            | Kind::Theme => Some(
-                toolbar_button(selector, IconName::Plus, "New", icon_only, |button| {
+            | Kind::Theme => Some(toolbar_button(
+                selector,
+                IconName::Plus,
+                "New",
+                icon_only,
+                |button| {
                     button
                         .primary()
                         .on_click(cx.listener(|library, _, window, cx| match library.kind {
@@ -61,8 +65,8 @@ impl Library {
                             Kind::Theme => library.new_theme(window, cx),
                             Kind::Character | Kind::Persona => {}
                         }))
-                }),
-            ),
+                },
+            )),
             Kind::Character | Kind::Persona => None,
         }
     }

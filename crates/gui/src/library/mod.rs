@@ -46,6 +46,9 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex, window_paddings};
 use uuid::Uuid;
 
+pub use self::colour_field::{
+    colour_derived_selector, colour_error_selector, colour_field_selector,
+};
 pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, written};
 use self::editing::OpenEditor;
 pub(crate) use self::editing::{Arrival, EditorStart, Leave};
@@ -84,9 +87,6 @@ pub use self::sampling_editor::{
 pub use self::system_prompt_editor::{SystemPromptEditorStart, SystemPromptSaved};
 use self::system_prompts::SystemPromptList;
 pub(crate) use self::system_prompts::SystemPromptRequest;
-pub use self::colour_field::{
-    colour_derived_selector, colour_error_selector, colour_field_selector,
-};
 pub use self::theme_detail::{THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR};
 pub(crate) use self::theme_editor::ThemeDraft;
 pub use self::theme_editor::{

@@ -46,7 +46,7 @@ enum ThemeSaveError {
     #[error("The theme settings could not be restored after the save failed: {}", error_chain(.rollback))]
     Rollback {
         #[source]
-        save: ThemeWriteError,
+        save: Box<ThemeWriteError>,
         rollback: ConfigError,
     },
 }
@@ -299,7 +299,10 @@ impl AppView {
         }
         if let Err(save) = self.theme_store.save(stored, &draft.edit) {
             if moved && let Err(rollback) = self.settings.save_appearance(before) {
-                return Err(ThemeSaveError::Rollback { save, rollback });
+                return Err(ThemeSaveError::Rollback {
+                    save: Box::new(save),
+                    rollback,
+                });
             }
             return Err(save.into());
         }

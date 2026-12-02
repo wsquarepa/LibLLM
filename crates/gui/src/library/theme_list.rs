@@ -300,7 +300,8 @@ impl Library {
             },
             open: Self::open_theme_row,
             rename: |library, id, window, cx| match id {
-                ThemeRowId::Name(name) if library.edit_theme(&name, Arrival::FromList, window, cx) => {}
+                ThemeRowId::Name(name)
+                    if library.edit_theme(&name, Arrival::FromList, window, cx) => {}
                 _ => cx.propagate(),
             },
             delete: |library, id, _, cx| {

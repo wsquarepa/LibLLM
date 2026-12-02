@@ -1486,7 +1486,13 @@ fn theme_files() -> Vec<String> {
         return Vec::new();
     };
     entries
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .map(|entry| {
+            entry
+                .expect("a themes folder entry is readable")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect()
 }
 
@@ -1848,8 +1854,11 @@ async fn duplicating_a_custom_theme_copies_its_stored_object_as_it_is(cx: &mut T
         "unknown": [1, 2],
         "colors": { "background": "#123456", "popover.background": "#222222" }
     });
-    let Opened { mut visual, .. } =
-        open_with_theme_files(cx, Config::default(), &[("paper.json", theme_file(paper.clone()))]);
+    let Opened { mut visual, .. } = open_with_theme_files(
+        cx,
+        Config::default(),
+        &[("paper.json", theme_file(paper.clone()))],
+    );
     show_themes(&mut visual);
     click(&mut visual, "library-theme-row-Paper");
 

@@ -69,7 +69,9 @@ impl ColourField {
     ) -> Self {
         let resolved = (colour.resolved)(&cx.theme().colors);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(resolved.to_hex()));
-        input.update(cx, |input, cx| input.set_value(value.to_owned(), window, cx));
+        input.update(cx, |input, cx| {
+            input.set_value(value.to_owned(), window, cx)
+        });
         let picker = cx.new(|cx| {
             ColorPickerState::new(window, cx).default_value(plain_colour(value).unwrap_or(resolved))
         });

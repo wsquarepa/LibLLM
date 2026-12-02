@@ -11,9 +11,11 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName as ExtraIcon;
 
+use crate::dialog_controls::icon_button;
+
 use super::{
     COLLAPSE_SIDEBAR_SELECTOR, CONTROL_SIZE, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR,
-    SEARCH_FIELD_SELECTOR, SECTION_GAP, Sidebar, SidebarEvent, WORDMARK_SELECTOR, icon_button,
+    SEARCH_FIELD_SELECTOR, SECTION_GAP, Sidebar, SidebarEvent, WORDMARK_SELECTOR,
 };
 
 const WORDMARK: &str = "ADMC";
@@ -31,14 +33,17 @@ fn named(selector: &'static str, button: Button) -> impl IntoElement {
 impl Sidebar {
     pub(super) fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let collapse = icon_button("collapse-sidebar", IconName::PanelLeft, "Collapse sidebar")
+            .tooltip("Collapse sidebar")
             .ghost()
             .track_focus(&self.collapse_button_focus)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::Collapse)));
         let library = icon_button("open-library", ExtraIcon::LibraryBig, "Library")
+            .tooltip("Library")
             .secondary()
             .border_1()
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::OpenLibrary)));
         let new_chat = icon_button("new-chat", IconName::Plus, "New session")
+            .tooltip("New session")
             .primary()
             .track_focus(&self.new_chat_focus)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewChat)));

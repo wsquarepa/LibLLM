@@ -6,13 +6,14 @@ use adamantine_app::session_prompt::{CardNote, InvalidNoteDepth, parse_note_dept
 use adamantine_core::author_note::AuthorNote;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Pixels, SharedString, Styled as _, Subscription, WeakEntity, Window, div,
+    ParentElement as _, Pixels, Styled as _, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
+use super::menu::{SECTION_PADDING, muted_line};
 use super::{ChipEvent, ComposerChips};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 use crate::theme::type_scale::SECONDARY_SIZE;
@@ -35,7 +36,6 @@ const NOTE_SELECTORS: LongTextSelectors = LongTextSelectors {
 };
 const EXPANDED_NOTE_HEIGHT: Pixels = px(280.);
 const DEPTH_FIELD_WIDTH: Pixels = px(72.);
-const SECTION_PADDING: Pixels = px(8.);
 const DEPTH_HINT: &str = "0 = top";
 
 /// Where a note lands, as the chip says it: "top" for a note pinned or at depth 0, otherwise
@@ -229,14 +229,6 @@ impl NoteSection {
     /// The note's field, the depth and the pin, then the card's note or what stands in its place.
     pub(super) fn drawn(&self, chips: &WeakEntity<ComposerChips>, cx: &App) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let muted = |text: SharedString| {
-            let selector = text.to_string();
-            div()
-                .debug_selector(move || selector)
-                .text_size(SECONDARY_SIZE)
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
         let pin = {
             let chips = chips.clone();
             h_flex()
@@ -274,7 +266,7 @@ impl NoteSection {
                                     .disabled(self.at_top),
                             ),
                     )
-                    .child(muted(DEPTH_HINT.into())),
+                    .child(muted_line(DEPTH_HINT.into(), cx)),
             )
             .when_some(self.depth_error.as_ref(), |depth, error| {
                 depth.child(
@@ -288,7 +280,7 @@ impl NoteSection {
         let card = match &self.card_note {
             CardNote::None => None,
             CardNote::EachSpeaker => {
-                Some(muted(PROMPT_EACH_SPEAKER_NOTE.into()).into_any_element())
+                Some(muted_line(PROMPT_EACH_SPEAKER_NOTE.into(), cx).into_any_element())
             }
             CardNote::Card(note) => Some(card_note(note, chips, cx)),
         };

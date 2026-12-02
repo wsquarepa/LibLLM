@@ -22,7 +22,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, v_flex};
+use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
 
 use self::footer::UpdateOffer;
 use crate::confirm;
@@ -37,7 +37,6 @@ const SIDEBAR_PADDING: Pixels = px(16.);
 const SECTION_GAP: Pixels = px(8.);
 const SESSION_ROW_GAP: Pixels = px(2.);
 const CONTROL_SIZE: Pixels = px(32.);
-const ICON_SIZE: Pixels = px(16.);
 
 pub const COLLAPSE_SIDEBAR_SELECTOR: &str = "collapse-sidebar-button";
 pub const EXPAND_SIDEBAR_SELECTOR: &str = "expand-sidebar-button";
@@ -56,16 +55,6 @@ pub const UPDATE_POPOVER_SELECTOR: &str = "update-popover";
 pub const DISMISS_UPDATE_SELECTOR: &str = "dismiss-update";
 pub const OPEN_RELEASE_PAGE_SELECTOR: &str = "open-release-page";
 pub const RENAME_INPUT_SELECTOR: &str = "rename-input";
-
-pub(crate) fn icon_button(id: &'static str, icon: impl Into<Icon>, name: &'static str) -> Button {
-    Button::new(id)
-        .size(CONTROL_SIZE)
-        .p_0()
-        // The toolkit's icon slot derives its size from the theme font size.
-        .child(icon.into().with_size(ICON_SIZE))
-        .accessibility_label(name)
-        .tooltip(name)
-}
 
 /// Names a session row's root element so headless tests can find where it was laid out.
 pub fn row_selector(id: &str) -> String {

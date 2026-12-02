@@ -2,23 +2,22 @@
 
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
-use gpui::{AnyElement, Context, Div, Hsla, Pixels, SharedString, Stateful, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, SharedString, Stateful, div, prelude::*};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Icon, h_flex};
 use gpui_kit_assets::IconName;
 
 use super::detail::marked;
 use super::preset_list::DEFAULT_PRESET_KEPT;
 use super::{Layout, Library};
 use crate::detail_panel::{self, section_label};
-use crate::dialog_controls::{CONTROL_SIZE, labelled_button};
+use crate::dialog_controls::{icon_button, labelled_button};
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
 pub const PRESET_EDIT_SELECTOR: &str = "library-preset-edit";
 pub const PRESET_DUPLICATE_SELECTOR: &str = "library-preset-duplicate";
 pub const PRESET_DELETE_SELECTOR: &str = "library-preset-delete";
-const ACTION_ICON_SIZE: Pixels = px(16.);
 
 impl Library {
     /// What the panel holds for the preset at the cursor: its details, and below them its
@@ -68,26 +67,22 @@ impl Library {
         }));
         let duplicate = icon_button(
             PRESET_DUPLICATE_SELECTOR,
-            IconName::Copy,
-            Some(cx.theme().muted_foreground),
+            Icon::new(IconName::Copy).text_color(cx.theme().muted_foreground),
             "Duplicate",
         )
         .secondary()
         .on_click(cx.listener(move |library, _, _, cx| {
             library.duplicate_preset(id, cx);
         }));
-        let delete_color = (!is_default).then(|| cx.theme().danger);
-        let delete = icon_button(
-            PRESET_DELETE_SELECTOR,
-            IconName::Trash,
-            delete_color,
-            "Delete",
-        )
-        .ghost()
-        .disabled(is_default)
-        .on_click(cx.listener(move |library, _, _, cx| {
-            library.delete_preset(id, cx);
-        }));
+        // A disabled Delete keeps the button's colour, which is how it looks switched off.
+        let delete_icon =
+            Icon::new(IconName::Trash).when(!is_default, |icon| icon.text_color(cx.theme().danger));
+        let delete = icon_button(PRESET_DELETE_SELECTOR, delete_icon, "Delete")
+            .ghost()
+            .disabled(is_default)
+            .on_click(cx.listener(move |library, _, _, cx| {
+                library.delete_preset(id, cx);
+            }));
         // Delete is held apart from the other actions.
         let actions = detail_panel::footer()
             .child(marked(PRESET_EDIT_SELECTOR, edit))
@@ -128,24 +123,4 @@ fn tooltipped(selector: &'static str, tooltip: &'static str, button: Button) -> 
             })
             .build(window, cx)
         })
-}
-
-/// A square button named `name` that holds only `icon`, drawn in `color`. Without a colour the
-/// icon takes the button's, which is how a switched-off button looks switched off.
-fn icon_button(
-    id: &'static str,
-    icon: IconName,
-    color: Option<Hsla>,
-    name: &'static str,
-) -> Button {
-    Button::new(id)
-        .size(CONTROL_SIZE)
-        .p_0()
-        // A child rather than `icon`, which resizes the icon to the button.
-        .child(
-            Icon::new(icon)
-                .with_size(ACTION_ICON_SIZE)
-                .when_some(color, |icon, color| icon.text_color(color)),
-        )
-        .accessibility_label(name)
 }

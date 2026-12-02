@@ -6,7 +6,7 @@ use adamantine_app::session_prompt::{CardSlot, PromptChoices};
 use adamantine_core::system_prompt::SystemPrompt;
 use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -14,11 +14,10 @@ use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_f
 use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
-use super::menu::{ICON_SIZE, MenuRow, RowInfo};
+use super::menu::{ICON_SIZE, MenuRow, RowInfo, SECTION_PADDING, divider, muted_line};
 use super::note::NoteSection;
 use super::{ChipEvent, ComposerChips, row_text};
 use crate::keyboard::CHIP_ROW_ACTION_CONTEXT;
-use crate::theme::type_scale::SECONDARY_SIZE;
 
 pub const PROMPT_EDIT_SELECTOR: &str = "prompt-edit";
 pub const PROMPT_DUPLICATE_SELECTOR: &str = "prompt-duplicate";
@@ -31,8 +30,6 @@ pub const PROMPT_FOOTER_SELECTOR: &str = "prompt-footer";
 
 const NEXT_TURN_NOTE: &str = "Changes apply from the next turn.";
 const EACH_SPEAKER_NOTE: &str = "Each speaker's card may override this";
-const DIVIDER_HEIGHT: Pixels = px(1.);
-const SECTION_PADDING: Pixels = px(8.);
 const ACTIONS_GAP: Pixels = px(4.);
 const SECTION_GAP: Pixels = px(6.);
 
@@ -129,12 +126,6 @@ pub(super) fn below_rows(
                 .into_any_element(),
         ];
     }
-    let theme = cx.theme();
-    let divider = div()
-        .h(DIVIDER_HEIGHT)
-        .flex_shrink_0()
-        .bg(theme.border)
-        .into_any_element();
     let actions = h_flex()
         .px(SECTION_PADDING)
         .gap(ACTIONS_GAP)
@@ -163,14 +154,6 @@ pub(super) fn below_rows(
             cx,
         ))
         .into_any_element();
-    let muted = |text: SharedString| {
-        let selector = text.to_string();
-        div()
-            .debug_selector(move || selector)
-            .text_size(SECONDARY_SIZE)
-            .text_color(theme.muted_foreground)
-            .child(text)
-    };
     let card = card_line(&choices.card).map(|line| {
         let edits_character = matches!(
             choices.card,
@@ -182,7 +165,7 @@ pub(super) fn below_rows(
             .gap(SECTION_PADDING)
             .justify_between()
             .items_center()
-            .child(muted(line.into()).flex_1().min_w_0())
+            .child(muted_line(line.into(), cx).flex_1().min_w_0())
             .when(edits_character, |row| {
                 row.child(action(
                     PROMPT_EDIT_CHARACTER_SELECTOR,
@@ -197,20 +180,14 @@ pub(super) fn below_rows(
     });
     let footer = div()
         .debug_selector(|| PROMPT_FOOTER_SELECTOR.to_owned())
-        .child(muted(NEXT_TURN_NOTE.into()))
+        .child(muted_line(NEXT_TURN_NOTE.into(), cx))
         .px(SECTION_PADDING)
         .pb(SECTION_PADDING)
         .into_any_element();
-    let mut body = vec![divider, actions];
+    let mut body = vec![divider(cx).into_any_element(), actions];
     body.extend(card);
     if let Some(note) = note {
-        body.push(
-            div()
-                .h(DIVIDER_HEIGHT)
-                .flex_shrink_0()
-                .bg(theme.border)
-                .into_any_element(),
-        );
+        body.push(divider(cx).into_any_element());
         body.extend(note.drawn(chips, cx));
     }
     body.push(footer);

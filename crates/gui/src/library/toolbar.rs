@@ -12,8 +12,7 @@ use super::{
     EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Kind, Layout, Library,
     LibraryEvent, NEW_SELECTOR,
 };
-use crate::dialog_controls::{labelled_button, search_field};
-use crate::sidebar::icon_button;
+use crate::dialog_controls::{icon_button, labelled_button, search_field};
 
 const GAP: Pixels = px(8.);
 const EMPTY_GAP: Pixels = px(12.);
@@ -27,7 +26,7 @@ fn toolbar_button(
     icon_only: bool,
 ) -> Button {
     if icon_only {
-        icon_button(selector, Icon::new(icon), label)
+        icon_button(selector, Icon::new(icon), label).tooltip(label)
     } else {
         labelled_button(selector, Some(icon), label, None)
     }

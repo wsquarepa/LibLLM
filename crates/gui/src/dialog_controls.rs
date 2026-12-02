@@ -10,6 +10,7 @@ use gpui_kit_assets::IconName;
 
 pub(crate) const CONTROL_SIZE: Pixels = px(32.);
 pub(crate) const CONTROL_ICON_SIZE: Pixels = px(14.);
+const ICON_BUTTON_ICON_SIZE: Pixels = px(16.);
 const CLOSE_ICON_SIZE: Pixels = px(16.);
 const BUTTON_PADDING: Pixels = px(12.);
 const BUTTON_GAP: Pixels = px(6.);
@@ -42,6 +43,17 @@ pub(crate) fn modal_frame<V: Render>(dialog: Dialog, width: Pixels, content: Ent
         .close_button(false)
         .on_ok(|_, _, _| false)
         .content(move |body, _, _| body.child(content.clone()))
+}
+
+/// A square button that holds only `icon`, named `name` for assistive technology. The caller adds
+/// the tooltip, which says the name or why the button is disabled.
+pub(crate) fn icon_button(id: &'static str, icon: impl Into<Icon>, name: &'static str) -> Button {
+    Button::new(id)
+        .size(CONTROL_SIZE)
+        .p_0()
+        // A child rather than `icon`, which resizes the icon to the button's own icon slot.
+        .child(icon.into().with_size(ICON_BUTTON_ICON_SIZE))
+        .accessibility_label(name)
 }
 
 /// A button with its label between an optional icon on either side. The icons take the label's

@@ -14,8 +14,9 @@ use gpui_component::{IconName, Sizable as _, h_flex, v_flex};
 use super::{
     DISMISS_UPDATE_SELECTOR, OPEN_RELEASE_PAGE_SELECTOR, SETTINGS_BUTTON_SELECTOR,
     SETTINGS_SPINNER_SELECTOR, Sidebar, SidebarEvent, UPDATE_BUTTON_SELECTOR,
-    UPDATE_POPOVER_SELECTOR, icon_button,
+    UPDATE_POPOVER_SELECTOR,
 };
+use crate::dialog_controls::icon_button;
 
 pub(super) struct UpdateOffer {
     release: NewerRelease,
@@ -45,6 +46,7 @@ impl Sidebar {
 
     pub(super) fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let gear = icon_button("open-settings", IconName::Settings, "Settings")
+            .tooltip("Settings")
             .track_focus(&self.settings_button_focus)
             .ghost()
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::OpenSettings)));

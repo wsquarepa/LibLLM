@@ -11,9 +11,10 @@ use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_component::{ActiveTheme as _, IconName, WindowExt as _};
 
 use super::{AppView, Screen};
+use crate::dialog_controls::icon_button;
 use crate::keyboard::Pane;
 use crate::panes::{CHAT_MIN_WIDTH, SIDEBAR_MIN_WIDTH};
-use crate::sidebar::{self, EXPAND_SIDEBAR_SELECTOR};
+use crate::sidebar::EXPAND_SIDEBAR_SELECTOR;
 
 const SIDEBAR_MAX_WIDTH: Pixels = px(480.);
 
@@ -116,14 +117,11 @@ impl AppView {
                 div()
                     .debug_selector(|| EXPAND_SIDEBAR_SELECTOR.to_owned())
                     .child(
-                        sidebar::icon_button(
-                            "expand-sidebar",
-                            IconName::PanelLeftOpen,
-                            "Expand sidebar",
-                        )
-                        .ghost()
-                        .track_focus(&self.expand_sidebar_focus)
-                        .on_click(expand),
+                        icon_button("expand-sidebar", IconName::PanelLeftOpen, "Expand sidebar")
+                            .tooltip("Expand sidebar")
+                            .ghost()
+                            .track_focus(&self.expand_sidebar_focus)
+                            .on_click(expand),
                     ),
             )
     }

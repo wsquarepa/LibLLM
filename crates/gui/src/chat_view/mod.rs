@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
 use adamantine_app::attachments::Attachment;
@@ -756,6 +757,9 @@ pub struct ChatView {
     paste_offer: Option<external_files::PasteOffer>,
     /// The lookups of pasted paths started so far, which names the latest.
     paste_lookups: u64,
+    /// How many lookups of pasted paths hold a thread now, shared with each lookup's thread,
+    /// which gives its place back when the filesystem answers.
+    running_lookups: Arc<AtomicUsize>,
     /// Paste as text, which takes the focus when the row is shown.
     paste_focus: FocusHandle,
     /// The paste row, which tells whether anything in it has the focus.
@@ -868,6 +872,7 @@ impl ChatView {
             file_drag_over_composer: false,
             paste_offer: None,
             paste_lookups: 0,
+            running_lookups: Arc::default(),
             paste_focus: cx.focus_handle().tab_stop(true),
             paste_row_focus: cx.focus_handle(),
             attachments: PendingAttachments::default(),

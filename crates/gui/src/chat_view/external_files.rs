@@ -5,6 +5,7 @@
 use std::fs::Metadata;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -23,7 +24,7 @@ use url::Url;
 use super::attach::basename;
 use super::{ChatView, DROP_TO_ATTACH_SELECTOR, PASTE_AS_TEXT_SELECTOR, PASTE_ATTACH_SELECTOR};
 use crate::theme::type_scale::{HEADING_SIZE, SECONDARY_SIZE};
-use crate::tokio_bridge;
+use crate::tokio_bridge::{self, TokioBridgeError};
 
 const DROP_PROMPT: &str = "Drop files to attach";
 const PASTE_AS_TEXT_LABEL: &str = "Paste as text";
@@ -38,7 +39,6 @@ const LOOKUP_LIMIT: Duration = Duration::from_secs(1);
 /// past its limit, until the filesystem answers, so without a bound every paste of a path on a
 /// hung mount would park one more; beyond it a pasted path is not offered.
 const MAX_RUNNING_LOOKUPS: usize = 4;
-static RUNNING_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
 const LOOKUP_THREAD_NAME: &str = "adamantine-paste-lookup";
 /// The share of the theme's primary colour that tints the composer card during a drag.
 const DROP_TINT_ALPHA: f32 = 0.1;
@@ -60,23 +60,28 @@ pub(super) struct PasteOffer {
     found: Option<(String, u64)>,
 }
 
-/// Holds one of the [`MAX_RUNNING_LOOKUPS`] places for a lookup until its thread is done.
-struct LookupSlot;
+/// Holds one of the [`MAX_RUNNING_LOOKUPS`] places counted by `running` until its thread is done.
+struct LookupSlot {
+    running: Arc<AtomicUsize>,
+}
 
 impl LookupSlot {
-    fn take() -> Option<Self> {
-        RUNNING_LOOKUPS
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |running| {
-                (running < MAX_RUNNING_LOOKUPS).then_some(running + 1)
+    /// Takes one of the places `running` counts, or `None` while every one is held.
+    fn take(running: &Arc<AtomicUsize>) -> Option<Self> {
+        running
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                (held < MAX_RUNNING_LOOKUPS).then_some(held + 1)
             })
             .ok()
-            .map(|_| Self)
+            .map(|_| Self {
+                running: Arc::clone(running),
+            })
     }
 }
 
 impl Drop for LookupSlot {
     fn drop(&mut self) {
-        RUNNING_LOOKUPS.fetch_sub(1, Ordering::AcqRel);
+        self.running.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -89,6 +94,8 @@ enum LookupError {
     Spawn(#[source] std::io::Error),
     #[error("the lookup's thread ended without an answer")]
     Abandoned,
+    #[error("the lookup's task did not finish")]
+    Task(#[source] TokioBridgeError),
 }
 
 /// Runs `stat` on a thread of its own, which holds `slot` until `stat` returns, and waits at
@@ -276,7 +283,7 @@ impl ChatView {
         let Some(range) = pasted_range(before, selection, text, &draft) else {
             return;
         };
-        let Some(slot) = LookupSlot::take() else {
+        let Some(slot) = LookupSlot::take(&self.running_lookups) else {
             tracing::warn!(
                 running = MAX_RUNNING_LOOKUPS,
                 result = "skipped",
@@ -298,14 +305,10 @@ impl ChatView {
             look_up_within(slot, LOOKUP_LIMIT, move || file_size(&path)),
         );
         cx.spawn_in(window, async move |this, cx| {
-            let size = match size.await {
-                Ok(Ok(size)) => size,
-                Ok(Err(LookupError::TimedOut)) => {
+            let size = match size.await.map_err(LookupError::Task).and_then(|size| size) {
+                Ok(size) => size,
+                Err(LookupError::TimedOut) => {
                     tracing::info!(result = "timed_out", "chat_view.paste_lookup");
-                    None
-                }
-                Ok(Err(error)) => {
-                    tracing::warn!(error = %error_chain(&error), "chat_view.paste_lookup");
                     None
                 }
                 Err(error) => {
@@ -476,22 +479,16 @@ impl ChatView {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::atomic::Ordering;
-    use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
 
     use super::{
-        LookupError, LookupSlot, MAX_RUNNING_LOOKUPS, RUNNING_LOOKUPS, look_up_within,
-        pasted_file_path, pasted_range,
+        LookupError, LookupSlot, MAX_RUNNING_LOOKUPS, look_up_within, pasted_file_path,
+        pasted_range,
     };
-
-    /// The tests that take lookup slots share the process-wide count, so they take turns.
-    static SLOTS: Mutex<()> = Mutex::new(());
-
-    fn slots() -> MutexGuard<'static, ()> {
-        SLOTS.lock().unwrap_or_else(PoisonError::into_inner)
-    }
 
     const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -515,24 +512,31 @@ mod tests {
 
     #[test]
     fn no_more_than_the_cap_of_lookups_hold_a_slot_at_once() {
-        let _turn = slots();
+        let running = Arc::new(AtomicUsize::new(0));
         let mut taken: Vec<LookupSlot> = (0..MAX_RUNNING_LOOKUPS)
-            .map(|_| LookupSlot::take().expect("a slot is free"))
+            .map(|_| LookupSlot::take(&running).expect("a slot is free"))
             .collect();
-        assert!(LookupSlot::take().is_none(), "the cap is reached");
+        assert!(LookupSlot::take(&running).is_none(), "the cap is reached");
+        assert!(
+            LookupSlot::take(&Arc::default()).is_some(),
+            "another chat counts its own lookups"
+        );
         taken.pop();
-        assert!(LookupSlot::take().is_some(), "a freed slot is taken again");
+        assert!(
+            LookupSlot::take(&running).is_some(),
+            "a freed slot is taken again"
+        );
     }
 
     #[test]
     fn a_stuck_lookup_times_out_keeps_its_slot_and_never_holds_up_its_runtime() {
-        let _turn = slots();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
             .expect("the runtime starts");
         let (release, released) = mpsc::channel::<()>();
-        let slot = LookupSlot::take().expect("a slot is free");
+        let running = Arc::new(AtomicUsize::new(0));
+        let slot = LookupSlot::take(&running).expect("a slot is free");
 
         let answer = runtime.block_on(look_up_within(slot, Duration::from_millis(10), move || {
             released.recv().ok();
@@ -540,7 +544,7 @@ mod tests {
         }));
 
         assert!(matches!(answer, Err(LookupError::TimedOut)), "{answer:?}");
-        assert_eq!(RUNNING_LOOKUPS.load(Ordering::Acquire), 1);
+        assert_eq!(running.load(Ordering::Acquire), 1);
         let (dropped, runtime_dropped) = mpsc::channel();
         thread::spawn(move || {
             drop(runtime);
@@ -552,7 +556,7 @@ mod tests {
         );
         release.send(()).expect("the lookup still waits");
         let deadline = Instant::now() + PATIENCE;
-        while RUNNING_LOOKUPS.load(Ordering::Acquire) != 0 {
+        while running.load(Ordering::Acquire) != 0 {
             assert!(Instant::now() < deadline, "the slot is never given back");
             thread::sleep(Duration::from_millis(5));
         }
@@ -560,12 +564,11 @@ mod tests {
 
     #[test]
     fn a_lookup_within_its_limit_answers() {
-        let _turn = slots();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
             .expect("the runtime starts");
-        let slot = LookupSlot::take().expect("a slot is free");
+        let slot = LookupSlot::take(&Arc::default()).expect("a slot is free");
 
         let answer = runtime.block_on(look_up_within(slot, PATIENCE, || Some(7)));
 

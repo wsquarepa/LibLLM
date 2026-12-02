@@ -2146,3 +2146,28 @@ async fn a_note_typed_after_the_close_backup_failed_is_stored_by_the_next_close(
 
     assert_eq!(stored_note(&id).text, NOTE_TEXT);
 }
+
+#[gpui::test]
+async fn a_close_asked_for_again_while_the_note_is_stored_closes_at_once(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_prompts();
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    // A file where the backups directory belongs makes the close backup fail.
+    std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("file is written");
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_until(&mut visual, |visual| {
+        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
+    });
+    press(&mut visual, "escape");
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    write_note(&mut visual, NOTE_TEXT);
+
+    assert!(
+        !visual.simulate_close(),
+        "the window waits for the note to be stored"
+    );
+    assert!(visual.simulate_close(), "asking again closes at once");
+
+    settle_stored_work(&mut visual);
+    assert_eq!(stored_note(&id).text, NOTE_TEXT);
+}

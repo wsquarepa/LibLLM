@@ -107,9 +107,11 @@ async fn look_up_within(
     std::thread::Builder::new()
         .name(LOOKUP_THREAD_NAME.to_owned())
         .spawn(move || {
-            let _slot = slot;
+            let size = stat();
+            // Given back before the answer, so whoever reads the answer finds the slot free.
+            drop(slot);
             // The receiver is gone once the lookup has timed out, and nobody waits any more.
-            answer.send(stat()).ok();
+            answer.send(size).ok();
         })
         .map_err(LookupError::Spawn)?;
     match tokio::time::timeout(limit, answered).await {

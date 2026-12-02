@@ -2,11 +2,12 @@
 //! it with the check on their left, and whatever the menu puts below them. The arrows move a
 //! highlight over the rows that can be picked, and Enter picks the highlighted one.
 //!
-//! A multi-select menu (see [`super::ChipKind::multi_select`]) keeps its rows as checkboxes and stays
-//! open when one is picked. There Enter opens the highlighted row instead, and Space picks it.
-//! Space is also a character of the filter, so it picks only while the filter is empty or once
-//! an arrow has moved the highlight since the filter last changed. A button of the menu that has
-//! the focus keeps Space.
+//! A multi-select menu (see [`super::ChipKind::multi_select`]) keeps its rows as checkboxes and
+//! stays open when one is picked. There Enter opens the highlighted row instead, and Space picks
+//! it. Space is also a character of the filter, so while the filter has the focus it picks only
+//! when the filter is empty or once an arrow has moved the highlight since the filter last
+//! changed. A click on a row leaves the focus on the menu itself, which cannot type, so there
+//! Space always picks. A button of the menu that has the focus keeps Space.
 //!
 //! A row is addressed by its position among all of the menu's rows, filtered out or not.
 
@@ -226,9 +227,10 @@ impl ComposerChips {
         }
     }
 
-    /// Picks the highlighted row of a multi-select menu if `key_down` is a plain Space, the
-    /// filter holds the keyboard focus and does not need it. Space on a focused button of the
-    /// menu is left to the button. Returns whether the key was taken.
+    /// Picks the highlighted row of a multi-select menu if `key_down` is a plain Space and either
+    /// the menu itself has the keyboard focus or the filter has it and does not need the
+    /// character. Space on a focused button of the menu is left to the button. Returns whether the
+    /// key was taken.
     pub(super) fn space_pressed(
         &mut self,
         key_down: &gpui::KeyDownEvent,
@@ -240,15 +242,10 @@ impl ComposerChips {
         };
         let plain_space =
             key_down.keystroke.key == "space" && !key_down.keystroke.modifiers.modified();
-        let filter_is_empty = menu.state.query(cx).trim().is_empty();
-        // A click on a row leaves the focus on the menu frame, which keeps Space for the rows too.
-        let in_menu =
-            menu.state.focus.is_focused(window) || menu.state.focus_handle(cx).is_focused(window);
-        if !menu.kind.multi_select()
-            || !plain_space
-            || !in_menu
-            || !(filter_is_empty || menu.state.stepped)
-        {
+        let frame_focused = menu.state.focus.is_focused(window);
+        let filter_spares_space = menu.state.focus_handle(cx).is_focused(window)
+            && (menu.state.query(cx).trim().is_empty() || menu.state.stepped);
+        if !menu.kind.multi_select() || !plain_space || !(frame_focused || filter_spares_space) {
             return false;
         }
         if let Some(row) = menu.state.highlighted {

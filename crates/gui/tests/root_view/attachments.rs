@@ -1919,10 +1919,15 @@ async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish
     click(&mut visual, STATUS_STOP_SELECTOR);
     wait_for_idle_chat(&view, &mut visual);
 
-    assert_eq!(
-        stored_summary_status(&id).map(|(status, _)| status),
-        Some(FileSummaryStatus::Pending),
-        "the summary the viewer asked for is not discarded with the condensing"
+    // The slow reply can finish before the stop is observed on a loaded runner, so the row is
+    // either still pending or already done; a discarded summary would have no row.
+    let status = stored_summary_status(&id).map(|(status, _)| status);
+    assert!(
+        matches!(
+            status,
+            Some(FileSummaryStatus::Pending | FileSummaryStatus::Done)
+        ),
+        "the summary the viewer asked for is not discarded with the condensing: {status:?}"
     );
     wait_until(&mut visual, |_| {
         stored_summary_status(&id) == Some((FileSummaryStatus::Done, FIRST_SUMMARY.to_owned()))

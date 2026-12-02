@@ -26,31 +26,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-/// What every tokenize request counts besides the words, so a count by the server tokenizer can
-/// never be mistaken for the character estimate.
-const BASE_TOKENS: usize = 7;
-
-/// Opens a chat on a server whose tokenizer answers, and waits until the chat counts with it.
-fn open_counting_chat(
-    cx: &mut TestAppContext,
-    runtime: &Runtime,
-    messages: &[(Role, &str)],
-) -> (
-    Entity<AppView>,
-    VisualTestContext,
-    String,
-    wiremock::MockServer,
-) {
-    let server = probed_server(runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
-    mount_replies(runtime, &server, &["Read it."]);
-    cx.executor().allow_parking();
-    let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), messages);
-    wait_for_strip(&view, &mut visual, |strip| {
-        strip == format!("{BASE_TOKENS} / 8,192 tokens")
-    });
-    (view, visual, id, server)
-}
-
 #[gpui::test]
 async fn the_attach_button_opens_the_multi_select_dialog_and_a_chosen_file_becomes_a_thumbnail(
     cx: &mut TestAppContext,
@@ -1382,19 +1357,6 @@ async fn quoted_paths_file_uris_and_surrounding_whitespace_are_offered_for_attac
         assert_eq!(composer_text(&view, &visual), pasted);
         select_all_and_clear(&mut visual);
     }
-}
-
-const SELECT_ALL_KEYS: &str = if cfg!(target_os = "macos") {
-    "cmd-a"
-} else {
-    "ctrl-a"
-};
-
-/// Empties the composer.
-fn select_all_and_clear(visual: &mut VisualTestContext) {
-    focus_composer(visual);
-    press(visual, SELECT_ALL_KEYS);
-    press(visual, "backspace");
 }
 
 #[gpui::test]

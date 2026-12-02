@@ -1,7 +1,8 @@
 //! Condensing (ADR-0031): replacing the older part of a branch path with a Summary once the next
 //! turn prompt nears the context limit, keeping the newest messages verbatim.
 //!
-//! [`condense`] runs [`plan`] and [`CondensePlan::run`] to splice in a Summary when due.
+//! [`condense`] runs [`plan`] and [`CondensePlan::run`] to splice in a Summary when due;
+//! [`plan_edit`] plans the same for the edit of a user message.
 //! [`plan_regeneration`] supplies the existing Summary's range to the same runner.
 
 use std::ops::Range;
@@ -13,6 +14,8 @@ use adamantine_protocol::summarize::{MAX_CONVERSATION_SUMMARY_TOKENS, SAFETY_PAD
 use adamantine_storage::{DbError, db::Database};
 use thiserror::Error;
 
+use crate::attachments::Attachment;
+use crate::branches::{UserEdit, user_edit};
 use crate::chat::{ChatContext, ChatError, StopHandle, load_turn_prompt, open_session};
 use crate::file_summarizer::{FileSummarizer, FileSummaryError};
 use crate::prompt::{RoleNames, TurnPrompt};
@@ -180,14 +183,45 @@ pub async fn plan(
     replaced: Option<NodeId>,
     sent: Vec<Message>,
 ) -> Result<Option<CondensePlan>, CondenseError> {
+    plan_turn(ctx, session_id, move |_| Ok((replaced, sent))).await
+}
+
+/// [`plan`] for the edit of user message `node_id` to `text` with `attachments`, as
+/// [`crate::branches::edit_user_message`] would store it: the branch ends above the message, or
+/// above its first file snapshot when the edit changes its attachments, and `sent` is the fresh
+/// file snapshots, if any, then the edited message. Errors as [`plan`] does, with
+/// [`CondenseError::Read`] also for a message that is not the user's.
+pub async fn plan_edit(
+    ctx: &ChatContext,
+    session_id: &str,
+    node_id: NodeId,
+    text: String,
+    attachments: Vec<Attachment>,
+) -> Result<Option<CondensePlan>, CondenseError> {
+    plan_turn(ctx, session_id, move |session| {
+        let UserEdit {
+            replaced,
+            mut snapshots,
+        } = user_edit(session, node_id, &attachments)?;
+        snapshots.push(Message::new(Role::User, text));
+        Ok((Some(replaced), snapshots))
+    })
+    .await
+}
+
+/// [`plan`] with its `replaced` and `sent` read from the stored session by `turn`.
+async fn plan_turn(
+    ctx: &ChatContext,
+    session_id: &str,
+    turn: impl FnOnce(&Session) -> Result<(Option<NodeId>, Vec<Message>), ChatError> + Send + 'static,
+) -> Result<Option<CondensePlan>, CondenseError> {
     if !ctx.summarization.enabled {
         return Ok(None);
     }
     let (read_ctx, id) = (ctx.clone(), session_id.to_owned());
-    let (prompt, plan) =
-        tokio::task::spawn_blocking(move || read_branch(&read_ctx, &id, replaced, sent))
-            .await
-            .map_err(CondenseError::Interrupted)??;
+    let (prompt, plan) = tokio::task::spawn_blocking(move || read_branch(&read_ctx, &id, turn))
+        .await
+        .map_err(CondenseError::Interrupted)??;
     let Some(plan) = plan else {
         return Ok(None);
     };
@@ -245,14 +279,15 @@ pub async fn plan_regeneration(
 }
 
 /// The next turn prompt of the branch [`plan`] reads, with `sent` stored, and the plan for
-/// condensing that branch as stored if any of it can be condensed.
+/// condensing that branch as stored if any of it can be condensed. `turn` gives `replaced` and
+/// `sent` from the stored session.
 fn read_branch(
     ctx: &ChatContext,
     session_id: &str,
-    replaced: Option<NodeId>,
-    sent: Vec<Message>,
+    turn: impl FnOnce(&Session) -> Result<(Option<NodeId>, Vec<Message>), ChatError>,
 ) -> Result<(TurnPrompt, Option<CondensePlan>), CondenseError> {
     let (db, mut session) = open_session(ctx, session_id).map_err(CondenseError::Read)?;
+    let (replaced, sent) = turn(&session).map_err(CondenseError::Read)?;
     if let Some(replaced) = replaced {
         let node =
             session
@@ -357,7 +392,8 @@ fn condensed_span(branch: &[&Message], keep_last: usize) -> Range<usize> {
     start..kept_from
 }
 
-fn is_file_snapshot(message: &Message) -> bool {
+/// Whether `message` is a file snapshot, as the core recogniser accepts one.
+pub(crate) fn is_file_snapshot(message: &Message) -> bool {
     message.role == Role::System && is_snapshot(&message.content)
 }
 
@@ -724,8 +760,8 @@ mod tests {
         let server = summarizing_server("They traded fruit.").await;
         let mut ctx = condensing_context(&store, &server);
         let branch_tokens = {
-            let (prompt, _) =
-                read_branch(&ctx, &store.session_id, None, Vec::new()).expect("branch is read");
+            let (prompt, _) = read_branch(&ctx, &store.session_id, |_| Ok((None, Vec::new())))
+                .expect("branch is read");
             ctx.token_counter.heuristic_count(&prompt.render(0), 1)
         };
         ctx.context_limit = branch_tokens * 10;

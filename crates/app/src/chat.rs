@@ -34,6 +34,7 @@ use thiserror::Error;
 use tokio::sync::{Notify, mpsc};
 
 use crate::attachments::Attachment;
+use crate::branches;
 use crate::presets::PresetLibrary;
 use crate::prompt::TurnPrompt;
 use crate::sampling_presets;
@@ -307,7 +308,7 @@ pub fn send(
     if user_text.trim().is_empty() {
         return Err(ChatError::EmptyMessage);
     }
-    let (mut db, mut session) = open_session(ctx, session_id)?;
+    let (db, mut session) = open_session(ctx, session_id)?;
     let head = session.tree.head();
     let (user_node, nodes) = push_nodes(
         &mut session,
@@ -315,14 +316,30 @@ pub fn send(
         snapshot_messages(attachments),
         Message::new(Role::User, user_text.to_owned()),
     );
+    store_and_answer(ctx, db, &session, session_id, user_node, &nodes, stop)
+}
+
+/// Builds the prompt that answers `user_node` in `session`, where `nodes`, which end with it, are
+/// pushed but not yet stored; then stores `nodes` and starts streaming the reply. The prompt is
+/// built before anything is stored, and storing is all or nothing, so an error means nothing was
+/// stored.
+pub(crate) fn store_and_answer(
+    ctx: &ChatContext,
+    mut db: Database,
+    session: &Session,
+    session_id: &str,
+    user_node: NodeId,
+    nodes: &[Node],
+    stop: StopHandle,
+) -> Result<Generation, ChatError> {
     let prepared = prepare_generation(
         ctx,
         &db,
-        &session,
+        session,
         session_id,
         ReplyTarget::Answer(user_node),
     )?;
-    db.append_nodes(session_id, &nodes)?;
+    db.append_nodes(session_id, nodes)?;
     Ok(start_prepared(ctx, db, session_id, prepared, stop))
 }
 
@@ -335,7 +352,7 @@ pub fn sent_messages(user_text: &str, attachments: &[Attachment]) -> Vec<Message
 }
 
 /// A file snapshot of each of `attachments`, in order, holding the text it was read with.
-fn snapshot_messages(attachments: &[Attachment]) -> Vec<Message> {
+pub(crate) fn snapshot_messages(attachments: &[Attachment]) -> Vec<Message> {
     attachments
         .iter()
         .map(|attachment| {
@@ -485,19 +502,35 @@ impl NextPrompt {
     }
 }
 
-/// Reads what [`send`] would build its prompt from if `draft` were sent in `session_id` now. A
-/// blank `draft`, which cannot be sent, leaves the stored branch as the whole history. Nothing is
+/// Reads what [`send`] would build its prompt from if `draft` were sent in `session_id` now, or,
+/// when `editing` names a user message, what an edit of it to `draft` would: the branch then ends
+/// above that message and its file snapshots, whose files the caller counts with its own. A
+/// blank `draft`, which cannot be sent, leaves the branch as the whole history. Nothing is
 /// stored.
 ///
 /// This blocks on the database, so call it off the UI thread. Errors with
-/// [`ChatError::SessionNotFound`] for an unknown session and [`ChatError::Storage`] when the
-/// database, or a card, persona or world book the prompt names, cannot be read.
+/// [`ChatError::SessionNotFound`] for an unknown session, [`ChatError::NodeNotFound`] for an
+/// unknown `editing`, and [`ChatError::Storage`] when the database, or a card, persona or world
+/// book the prompt names, cannot be read.
 pub fn next_prompt(
     ctx: &ChatContext,
     session_id: &str,
     draft: &str,
+    editing: Option<NodeId>,
 ) -> Result<NextPrompt, ChatError> {
     let (db, mut session) = open_session(ctx, session_id)?;
+    if let Some(node_id) = editing {
+        let start = branches::snapshot_run(&session, node_id)
+            .first()
+            .copied()
+            .unwrap_or(node_id);
+        let parent = session
+            .tree
+            .node(start)
+            .ok_or(ChatError::NodeNotFound { id: start })?
+            .parent;
+        session.tree.set_head(parent);
+    }
     if !draft.trim().is_empty() {
         let head = session.tree.head();
         session
@@ -671,7 +704,7 @@ pub(crate) fn append_messages(
 
 /// Pushes `preceding` under `parent` in `session`'s tree, each under the one before, then
 /// `message` under the last of them. Returns `message`'s id and the pushed nodes, in order.
-fn push_nodes(
+pub(crate) fn push_nodes(
     session: &mut Session,
     parent: Option<NodeId>,
     preceding: Vec<Message>,
@@ -2249,7 +2282,7 @@ pub(crate) mod tests {
     }
 
     async fn tokens_of_next_prompt(ctx: &ChatContext, session_id: &str, draft: &str) -> usize {
-        next_prompt(ctx, session_id, draft)
+        next_prompt(ctx, session_id, draft, None)
             .expect("the next prompt is read")
             .token_count(TokenizerState::Answering, 0)
             .await
@@ -2331,7 +2364,8 @@ pub(crate) mod tests {
             .expect("the prompt loads")
             .render(0);
 
-        let prompt = next_prompt(&ctx, &store.session_id, "").expect("the next prompt is read");
+        let prompt =
+            next_prompt(&ctx, &store.session_id, "", None).expect("the next prompt is read");
         let first = prompt.token_count(TokenizerState::Answering, 0).await;
         let second = prompt.token_count(first.state, first.dropped).await;
 
@@ -2371,7 +2405,7 @@ pub(crate) mod tests {
             ..enabled.clone()
         };
         let sent = |ctx: &ChatContext| {
-            next_prompt(ctx, &store.session_id, "")
+            next_prompt(ctx, &store.session_id, "", None)
                 .expect("the next prompt is read")
                 .prompt
                 .render(0)
@@ -2386,7 +2420,7 @@ pub(crate) mod tests {
         let store = store();
         let ctx = context(&store, "http://127.0.0.1:9/v1");
 
-        let refused = next_prompt(&ctx, "no-such-session", "");
+        let refused = next_prompt(&ctx, "no-such-session", "", None);
 
         assert!(matches!(
             refused,

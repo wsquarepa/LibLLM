@@ -17,8 +17,8 @@ pub struct AttachmentLimits {
 }
 
 /// A file accepted as an attachment: the text its file snapshot stores, counted by the server's
-/// tokenizer within the context limit. Only [`read_attachment`] and [`read_stdin_attachment`]
-/// make one.
+/// tokenizer within the context limit. Only [`read_attachment`], [`read_stdin_attachment`] and
+/// [`stored_attachment`] make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attachment {
     basename: String,
@@ -74,6 +74,20 @@ pub async fn read_stdin_attachment(
 ) -> Result<Attachment, FileError> {
     let extracted = extract_stdin(&bytes, limits.per_file_bytes)?;
     count(extracted, limits.context_tokens, counter).await
+}
+
+/// The attachment a file snapshot stores, named `basename` and holding `text`, as an edit of its
+/// message keeps it. Nothing is read from disk: only the stored text is counted again.
+///
+/// Refused, as a [`FileError`] that names it, when its text counts more than `context_tokens`
+/// or when `counter` cannot count it with the server's tokenizer.
+pub async fn stored_attachment(
+    basename: String,
+    text: String,
+    context_tokens: usize,
+    counter: &TokenCounter,
+) -> Result<Attachment, FileError> {
+    count(ExtractedFile { basename, text }, context_tokens, counter).await
 }
 
 async fn count(

@@ -149,6 +149,8 @@ impl AppView {
         if self.database_location().is_none() {
             return;
         }
+        self.chat
+            .update(cx, |chat, cx| chat.cancel_composer_edit(window, cx));
         let operations = self.data_operations.clone();
         let library = cx.new(|cx| Library::new(operations, window, cx));
         self._library_subscription = Some(cx.subscribe_in(

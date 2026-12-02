@@ -15,7 +15,7 @@ The branching structure of a session's messages. Every message has one parent an
 _Avoid_: history, log
 
 **Branch**:
-One sibling among a message's children. Retrying or editing a message creates a new branch instead of replacing it.
+One sibling among a message's children. Retrying or editing a message creates a new branch instead of replacing it. Editing a user message so that its attachments change branches above its first file snapshot instead, and that message's branch controls step through both kinds of edit.
 _Avoid_: fork, alternative
 
 **Fork**:

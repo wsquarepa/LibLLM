@@ -4,6 +4,7 @@
 //! Escape while a request waits cancels it, and the request then goes out with the oldest
 //! messages left out instead (ADR-0031).
 
+use adamantine_app::attachments::Attachment;
 use adamantine_app::chat::StopHandle;
 use adamantine_app::condensing::{self, Condensed};
 use adamantine_core::session::{Message, NodeId};
@@ -21,10 +22,19 @@ pub(super) const CONDENSING_STATUS: &str = "Condensing conversation\u{2026}";
 /// The title of the docked banner, and of its report, about a condensing that failed.
 pub(super) const CONDENSE_FAILED_TITLE: &str = "Couldn't condense the conversation";
 
-enum CondensingRequest {
+/// What condensing is asked for.
+pub(super) enum CondensingRequest {
+    /// Condensing the branch a request is answered from, if it is due, as [`condensing::plan`]
+    /// reads it from `replaced` and `sent`.
     Automatic {
         replaced: Option<NodeId>,
         sent: Vec<Message>,
+    },
+    /// The same, for the edit of user message `node_id` (see [`condensing::plan_edit`]).
+    Edit {
+        node_id: NodeId,
+        text: String,
+        attachments: Vec<Attachment>,
     },
     Regenerate(NodeId),
 }
@@ -75,7 +85,12 @@ impl ChatView {
             .is_some_and(|active| active.regenerating == Some(node_id))
     }
 
-    fn start_condensing_request(&mut self, request: CondensingRequest, cx: &mut Context<Self>) {
+    /// Runs `request` unless condensing or a request already runs.
+    pub(super) fn start_condensing_request(
+        &mut self,
+        request: CondensingRequest,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_condense() {
             return;
         }
@@ -84,7 +99,7 @@ impl ChatView {
         };
         let session_id = shown.id.clone();
         let regenerating = match request {
-            CondensingRequest::Automatic { .. } => None,
+            CondensingRequest::Automatic { .. } | CondensingRequest::Edit { .. } => None,
             CondensingRequest::Regenerate(node_id) => {
                 self.summary_failures.remove(&node_id);
                 Some(node_id)
@@ -106,6 +121,11 @@ impl ChatView {
                 CondensingRequest::Automatic { replaced, sent } => {
                     condensing::plan(&ctx, &session_id, replaced, sent).await?
                 }
+                CondensingRequest::Edit {
+                    node_id,
+                    text,
+                    attachments,
+                } => condensing::plan_edit(&ctx, &session_id, node_id, text, attachments).await?,
                 CondensingRequest::Regenerate(summary) => {
                     Some(condensing::plan_regeneration(&ctx, &session_id, summary).await?)
                 }

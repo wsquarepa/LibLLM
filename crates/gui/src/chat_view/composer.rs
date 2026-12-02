@@ -229,12 +229,14 @@ impl ChatView {
             .drawn_status
             .clone()
             .map(|status| self.status_line(status, cx));
+        let edit_line = self.composer_edit_line(cx);
         v_flex()
             .gap(COMPOSER_GAP)
             .child(
                 v_flex()
                     .children(status)
                     .children(docked)
+                    .children(edit_line)
                     .child(self.composer_card(cx)),
             )
             .child(self.context_strip_row(cx))

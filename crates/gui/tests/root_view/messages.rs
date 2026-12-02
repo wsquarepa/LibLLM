@@ -1029,10 +1029,11 @@ async fn the_menu_opens_where_it_was_asked_for(cx: &mut TestAppContext) {
     assert_eq!(clipboard_text(&mut visual).as_deref(), Some("message 27"));
     keys(&mut visual, "e");
     assert_eq!(
-        chat_value(&view, &visual, |chat, cx| chat.editor_text(cx)).as_deref(),
-        Some("message 27"),
+        composer_text(&view, &visual),
+        "message 27",
         "the right-clicked message has the focus once the menu closes"
     );
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_editing_in_composer()));
 }
 
 #[gpui::test]

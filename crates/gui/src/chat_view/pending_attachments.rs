@@ -182,6 +182,29 @@ impl PendingAttachments {
         }
     }
 
+    /// Whether entry `id` is one of these.
+    pub(super) fn holds(&self, id: EntryId) -> bool {
+        self.entries.iter().any(|entry| entry.id == id)
+    }
+
+    /// Takes every entry and the refusals away, files still being read included, to be put back
+    /// later with [`Self::put_back`]. The ids given from now on stay apart from theirs.
+    pub(super) fn set_aside(&mut self) -> Self {
+        Self {
+            entries: std::mem::take(&mut self.entries),
+            refusals: std::mem::take(&mut self.refusals),
+            next_id: self.next_id,
+        }
+    }
+
+    /// Replaces the entries and the refusals with those `aside` holds, dropping the reads of
+    /// those replaced.
+    pub(super) fn put_back(&mut self, aside: Self) {
+        self.entries = aside.entries;
+        self.refusals = aside.refusals;
+        self.next_id = self.next_id.max(aside.next_id);
+    }
+
     /// Shows `refusal` with the others.
     pub(super) fn refuse(&mut self, refusal: String) {
         self.refusals.push(refusal.into());

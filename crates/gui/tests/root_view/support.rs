@@ -1856,6 +1856,19 @@ pub(crate) fn highlighted_command(
 
 /// Pastes `text` into the composer and presses Enter. Typing a leading slash a letter at a time
 /// would complete the command name on Enter rather than run it.
+pub(crate) const SELECT_ALL_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-a"
+} else {
+    "ctrl-a"
+};
+
+/// Empties the composer.
+pub(crate) fn select_all_and_clear(visual: &mut VisualTestContext) {
+    focus_composer(visual);
+    press(visual, SELECT_ALL_KEYS);
+    press(visual, "backspace");
+}
+
 pub(crate) fn submit(visual: &mut VisualTestContext, text: &str) {
     paste_into_composer(visual, text);
     press_enter(visual);
@@ -2552,6 +2565,31 @@ pub(crate) fn files_on_disk(files: &[(&str, &str)]) -> (TempDir, Vec<PathBuf>) {
 
 pub(crate) fn thumbnails(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
     chat_value(view, visual, |chat, _| chat.thumbnails())
+}
+
+/// What every tokenize request counts besides the words, so a count by the server tokenizer can
+/// never be mistaken for the character estimate.
+pub(crate) const BASE_TOKENS: usize = 7;
+
+/// Opens a chat on a server whose tokenizer answers, and waits until the chat counts with it.
+pub(crate) fn open_counting_chat(
+    cx: &mut TestAppContext,
+    runtime: &Runtime,
+    messages: &[(Role, &str)],
+) -> (
+    Entity<AppView>,
+    VisualTestContext,
+    String,
+    wiremock::MockServer,
+) {
+    let server = probed_server(runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
+    mount_replies(runtime, &server, &["Read it."]);
+    cx.executor().allow_parking();
+    let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), messages);
+    wait_for_strip(&view, &mut visual, |strip| {
+        strip == format!("{BASE_TOKENS} / 8,192 tokens")
+    });
+    (view, visual, id, server)
 }
 
 /// Opens the dialog with the Attach button and chooses `paths` in it.

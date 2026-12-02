@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use adamantine_app::attachments::{AttachmentLimits, read_attachment};
+use adamantine_app::attachments::{AttachmentLimits, read_attachment, stored_attachment};
 use adamantine_app::chat::ChatConnection;
 use adamantine_core::config::FilesConfig;
 use adamantine_core::text::error_chain;
@@ -17,6 +17,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
+use super::file_rows::AttachedFile;
 use super::pending_attachments::{EntryId, PendingEntry, ReadOutcome};
 use super::{ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENTS_SELECTOR, ChatView};
 use crate::keyboard::{ATTACHMENT_CONTEXT, RemoveAttachment};
@@ -63,6 +64,23 @@ fn read_file(connection: &ChatConnection, path: &Path) -> ReadOutcome {
     };
     tokio::runtime::Handle::current()
         .block_on(read_attachment(path, limits, &context.token_counter))
+        .map_err(|error| error.to_string())
+}
+
+/// The attachment `name` holding `text`, as a file snapshot stored it, counted with the
+/// connection's tokenizer under the context limit it reads now. Blocks on the settings and the
+/// count, so it runs off the UI thread, inside the GUI's tokio runtime.
+fn count_stored_file(connection: &ChatConnection, name: String, text: String) -> ReadOutcome {
+    let context = connection
+        .read_context()
+        .map_err(|error| error_chain(&error))?;
+    tokio::runtime::Handle::current()
+        .block_on(stored_attachment(
+            name,
+            text,
+            context.context_limit,
+            &context.token_counter,
+        ))
         .map_err(|error| error.to_string())
 }
 
@@ -156,14 +174,39 @@ impl ChatView {
     }
 
     fn read_into_thumbnail(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let name = basename(&path);
+        self.start_read(
+            basename(&path),
+            move |connection| read_file(connection, &path),
+            cx,
+        );
+    }
+
+    /// Adds a thumbnail for the file kept from a stored message, holding `file`'s stored text,
+    /// which is counted again but never read from disk.
+    pub(super) fn keep_stored_file(&mut self, file: &AttachedFile, cx: &mut Context<Self>) {
+        let (name, text) = (file.name.clone(), file.text.to_string());
+        self.start_read(
+            file.name.clone(),
+            move |connection| count_stored_file(connection, name, text),
+            cx,
+        );
+    }
+
+    /// Adds a thumbnail for the file `name` after the others, while `read` makes its attachment
+    /// off the UI thread, inside the GUI's tokio runtime.
+    fn start_read(
+        &mut self,
+        name: String,
+        read: impl FnOnce(&ChatConnection) -> ReadOutcome + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let Some(connection) = self.connection.clone() else {
             self.attachments
                 .refuse(format!("{name} can't be tokenized: {NOT_CONNECTED}"));
             return;
         };
         let id = self.attachments.new_id();
-        let read = tokio_bridge::spawn_blocking(cx, move || read_file(&connection, &path));
+        let read = tokio_bridge::spawn_blocking(cx, move || read(&connection));
         let task = cx.spawn(async move |this, cx| {
             let outcome = read.await.unwrap_or_else(|error| Err(error_chain(&error)));
             this.update(cx, |view, cx| view.finish_read(id, outcome, cx))
@@ -181,8 +224,15 @@ impl ChatView {
         } else {
             Err(ATTACHMENTS_OFF.to_owned())
         };
-        self.attachments
-            .finish(id, outcome, self.files.per_message_bytes);
+        let per_message_bytes = self.files.per_message_bytes;
+        // A draft set aside by an edit keeps reading its files meanwhile.
+        match self.composer_edit.as_mut() {
+            Some(edit) if !self.attachments.holds(id) => {
+                edit.set_aside_files_mut()
+                    .finish(id, outcome, per_message_bytes);
+            }
+            _ => self.attachments.finish(id, outcome, per_message_bytes),
+        }
         cx.notify();
     }
 

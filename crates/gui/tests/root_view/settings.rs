@@ -34,10 +34,6 @@ use tokio::runtime::Runtime;
 use wiremock::matchers::{basic_auth, header, method, path, query_param};
 use wiremock::{Match, Mock, MockServer, ResponseTemplate};
 
-use crate::condensing::{
-    SUMMARY, backend, condensing, conversation_prompts, long, prompts, send, stored_summaries,
-    summaries, summary_reply,
-};
 use crate::support::*;
 
 fn confirm_dialog(visual: &mut VisualTestContext) {
@@ -1551,7 +1547,7 @@ async fn turning_attachments_off_in_settings_ends_every_way_of_attaching_and_on_
 #[gpui::test]
 async fn the_trigger_set_in_settings_changes_when_the_next_send_condenses(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
@@ -1584,7 +1580,7 @@ async fn the_trigger_set_in_settings_changes_when_the_next_send_condenses(cx: &m
 #[gpui::test]
 async fn the_kept_messages_set_in_settings_change_how_much_is_condensed(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, &long("story").repeat(3));
+    let server = streaming_backend(&runtime, &long("story").repeat(3));
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
@@ -1609,7 +1605,7 @@ async fn the_kept_messages_set_in_settings_change_how_much_is_condensed(cx: &mut
 #[gpui::test]
 async fn turning_condensing_off_in_settings_stops_it_at_once(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, &long("story").repeat(3));
+    let server = streaming_backend(&runtime, &long("story").repeat(3));
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
@@ -1636,7 +1632,7 @@ async fn the_summary_url_and_prompt_set_in_settings_shape_the_next_summary_reque
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, &long("story").repeat(3));
+    let server = streaming_backend(&runtime, &long("story").repeat(3));
     let summarizer = start_mock_backend(&runtime);
     summaries(&runtime, &summarizer, summary_reply(), None);
     cx.executor().allow_parking();
@@ -1668,4 +1664,32 @@ async fn the_summary_url_and_prompt_set_in_settings_shape_the_next_summary_reque
     let asked = conversation_prompts(&runtime, &summarizer);
     assert_eq!(asked.len(), 1);
     assert!(asked[0].contains("Answer in haiku."), "{}", asked[0]);
+}
+
+#[gpui::test]
+async fn reset_clears_the_refusal_of_a_blank_prompt_even_when_the_default_is_already_saved(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    find_setting(&mut visual, "file summary prompt");
+    activate_window(&mut visual);
+    click(&mut visual, prompt_selector(PromptKind::File));
+    keys(&mut visual, "ctrl-a");
+    keys(&mut visual, "backspace");
+    keys(&mut visual, filter_shortcut());
+    assert!(
+        settings_error(&view, &visual).is_some(),
+        "the blank prompt is refused"
+    );
+    let default = FilesConfig::default().summary_prompt;
+    assert_eq!(saved_config().files.summary_prompt, default);
+
+    click(&mut visual, prompt_reset_selector(PromptKind::File));
+
+    assert_eq!(settings_error(&view, &visual), None);
+    let shown = settings_modal(&view, &visual)
+        .read_with(&visual, |s, cx| s.prompt_text(PromptKind::File, cx));
+    assert_eq!(shown, default);
 }

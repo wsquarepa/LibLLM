@@ -335,6 +335,68 @@ impl RetentionInputs {
     }
 }
 
+/// The input of each limit.
+struct LimitInputs {
+    per_file_bytes: CommitInput,
+    per_message_bytes: CommitInput,
+    context_size: CommitInput,
+    trigger_percent: CommitInput,
+    kept_messages: CommitInput,
+}
+
+impl LimitInputs {
+    /// The input `input` makes for each limit.
+    fn new(mut input: impl FnMut(LimitNumber) -> CommitInput) -> Self {
+        Self {
+            per_file_bytes: input(LimitNumber::PerFileBytes),
+            per_message_bytes: input(LimitNumber::PerMessageBytes),
+            context_size: input(LimitNumber::ContextSize),
+            trigger_percent: input(LimitNumber::TriggerPercent),
+            kept_messages: input(LimitNumber::KeptMessages),
+        }
+    }
+
+    fn get(&self, number: LimitNumber) -> &CommitInput {
+        match number {
+            LimitNumber::PerFileBytes => &self.per_file_bytes,
+            LimitNumber::PerMessageBytes => &self.per_message_bytes,
+            LimitNumber::ContextSize => &self.context_size,
+            LimitNumber::TriggerPercent => &self.trigger_percent,
+            LimitNumber::KeptMessages => &self.kept_messages,
+        }
+    }
+}
+
+/// The text area of each summary prompt.
+struct PromptFields {
+    file: PromptField,
+    conversation: PromptField,
+}
+
+impl PromptFields {
+    /// The field `field` makes for each prompt.
+    fn new(mut field: impl FnMut(PromptKind) -> PromptField) -> Self {
+        Self {
+            file: field(PromptKind::File),
+            conversation: field(PromptKind::Conversation),
+        }
+    }
+
+    fn get(&self, kind: PromptKind) -> &PromptField {
+        match kind {
+            PromptKind::File => &self.file,
+            PromptKind::Conversation => &self.conversation,
+        }
+    }
+
+    fn get_mut(&mut self, kind: PromptKind) -> &mut PromptField {
+        match kind {
+            PromptKind::File => &mut self.file,
+            PromptKind::Conversation => &mut self.conversation,
+        }
+    }
+}
+
 pub struct SettingsModal {
     section: Section,
     search: Entity<InputState>,
@@ -366,11 +428,9 @@ pub struct SettingsModal {
     /// The `[files]` and `[summarization]` settings as saved, which the limits, the summary URL
     /// and the prompts are compared with.
     saved: Config,
-    /// The input of each limit, indexed by the limit's position in [`LimitNumber::ALL`].
-    limits: [CommitInput; LimitNumber::ALL.len()],
+    limits: LimitInputs,
     summary_url: CommitInput,
-    /// The text area of each prompt, indexed by the prompt's position in [`PromptKind::ALL`].
-    prompts: [PromptField; PromptKind::ALL.len()],
+    prompts: PromptFields,
     focus: FocusHandle,
     rail_focus: FocusHandle,
     scroll: ScrollHandle,
@@ -406,7 +466,7 @@ impl SettingsModal {
                 view.commit_retention(number, text, cx);
             })
         });
-        let limits = LimitNumber::ALL.map(|number| {
+        let limits = LimitInputs::new(|number| {
             CommitInput::new(false, window, cx, move |view: &mut Self, text, _, cx| {
                 view.commit_limit(number, text, cx);
             })
@@ -414,7 +474,7 @@ impl SettingsModal {
         let summary_url = CommitInput::new(false, window, cx, |view: &mut Self, text, _, cx| {
             view.commit_summary_url(text, cx);
         });
-        let prompts = PromptKind::ALL.map(|kind| {
+        let prompts = PromptFields::new(|kind| {
             PromptField::new(window, cx, move |view: &mut Self, text, _, cx| {
                 view.commit_prompt(kind, text, cx);
             })
@@ -630,12 +690,11 @@ impl SettingsModal {
     }
 
     fn limit_input(&self, number: LimitNumber) -> &CommitInput {
-        // `LimitNumber::ALL` lists the variants in declaration order.
-        &self.limits[number as usize]
+        self.limits.get(number)
     }
 
     fn prompt_field(&self, kind: PromptKind) -> &PromptField {
-        &self.prompts[kind as usize]
+        self.prompts.get(kind)
     }
 
     /// What the text area of the `kind` prompt holds now, saved or not.
@@ -848,15 +907,17 @@ impl SettingsModal {
         }
     }
 
-    /// Puts the default into the text area of `kind` and saves it.
+    /// Puts the default into the text area of `kind`, saves it and drops any error shown.
     fn reset_prompt(&mut self, kind: PromptKind, window: &mut Window, cx: &mut Context<Self>) {
         let default = kind.default_text();
+        // A refusal of this prompt is over now, whether or not the default differs from the saved text.
+        self.clear_error(cx);
         self.prompt_field(kind).set_text(&default, window, cx);
         self.commit_prompt(kind, default, cx);
     }
 
     fn toggle_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
-        self.prompts[kind as usize].toggle_expanded();
+        self.prompts.get_mut(kind).toggle_expanded();
         cx.notify();
     }
 

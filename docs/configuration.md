@@ -220,7 +220,7 @@ per_message_bytes = 4194304
 summary_prompt = "Summarize this file. Focus on facts useful for answering questions."
 ```
 
-In the desktop app, Settings › Generation has an **Attachments** group with Allow attachments, Per-file limit and Per-message limit (both in bytes, 1 or more) and File summary prompt, which has Expand and Reset to default. They save as soon as they are entered and apply at once: turning attachments off removes the attach button and the shortcut, and files still being read are refused.
+In the desktop app, Settings › Generation has an **Attachments** group with Allow attachments, Per-file limit and Per-message limit (both in bytes, 1 or more) and File summary prompt, which has Expand and Reset to default and cannot be empty. The values save as soon as they are entered, and Settings refuses a limit that is not a whole number of 1 or more and keeps the saved one. They apply at once: turning attachments off removes the attach button and the shortcut, and files still being read are refused.
 
 `summary_prompt` is the instruction of a file summary: the short summary that stands in for an attached file when the conversation is condensed. A file is summarized only when condensing first needs it, once per session for the same text, and a file whose summary fails, or that is too large to summarize, is condensed as "summary unavailable". The `summarize_mode` setting of 3.x is ignored and dropped the next time the settings are saved.
 

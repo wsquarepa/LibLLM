@@ -20,11 +20,13 @@ use adamantine_app::sessions_store::{self, NewChat, SessionSummary};
 use adamantine_app::settings::{Environment, RetentionNumber};
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_backup::index::BackupType;
-use adamantine_core::config::{AuthKind, BackupConfig, ComposerConfig, Config, ThemeMode};
+use adamantine_core::config::{
+    AuthKind, BackupConfig, ComposerConfig, Config, SummarizationConfig, ThemeMode,
+};
 use adamantine_core::preset::DEEPSEEK_REASONING_PRESET_ID;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
-use adamantine_core::session::Role;
+use adamantine_core::session::{Role, Session};
 use adamantine_gui::app_view::{
     AppView, BackendState, FeedbackText, OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS, Screen,
     observe_feedback_text,
@@ -65,14 +67,14 @@ use gpui::{
     VisualTestContext, WindowHandle, point, px, size,
 };
 use gpui_component::{Root, WindowExt as _};
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
 use uuid::Uuid;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// Points the config crate at a fresh data directory for this test's thread, so the view writes
@@ -2555,4 +2557,121 @@ pub(crate) fn attach(visual: &mut VisualTestContext, paths: &[PathBuf]) {
     click(visual, ATTACH_SELECTOR);
     let paths = paths.to_vec();
     visual.simulate_path_prompt_response(move |_| Some(paths));
+}
+
+// Condensing set-up shared by the condensing and settings modules.
+
+pub(crate) const SUMMARY: &str = "They greeted each other and talked at length.";
+
+/// About 240 estimated tokens: two of them stay under the trigger of [`condensing`], three cross
+/// it.
+pub(crate) fn long(word: &str) -> String {
+    format!("{word} ").repeat(160)
+}
+
+/// Condensing at 30% of a 2048-token context, keeping the last two units.
+pub(crate) fn condensing() -> Config {
+    Config {
+        summarization: SummarizationConfig {
+            context_size: 2048,
+            trigger_percent: 30,
+            keep_last: 2,
+            ..SummarizationConfig::default()
+        },
+        ..Config::default()
+    }
+}
+
+/// A backend that streams `reply` to every chat request and has no summary endpoint yet.
+pub(crate) fn streaming_backend(runtime: &Runtime, reply: &str) -> MockServer {
+    let server = start_mock_backend(runtime);
+    stream_replies(runtime, &server, reply);
+    server
+}
+
+/// Streams `reply` to every chat request `server` receives.
+pub(crate) fn stream_replies(runtime: &Runtime, server: &MockServer, reply: &str) {
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .and(body_partial_json(json!({ "stream": true })))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse_body(&[reply])))
+            .mount(server),
+    );
+}
+
+/// Answers summary requests with `response`, at most `times` times when given.
+pub(crate) fn summaries(
+    runtime: &Runtime,
+    server: &MockServer,
+    response: ResponseTemplate,
+    times: Option<u64>,
+) {
+    let mock = Mock::given(method("POST"))
+        .and(path("/v1/completions"))
+        .and(body_partial_json(json!({ "stream": false })))
+        .respond_with(response);
+    let mock = match times {
+        Some(times) => mock.up_to_n_times(times),
+        None => mock,
+    };
+    runtime.block_on(mock.mount(server));
+}
+
+/// The line a file summary request opens with, before the file's text.
+pub(crate) const FILE_REQUEST_START: &str = "--- FILE ---";
+
+/// The prompts of the conversation summary requests the server received, oldest first.
+pub(crate) fn conversation_prompts(runtime: &Runtime, server: &MockServer) -> Vec<String> {
+    prompts(runtime, server, false)
+        .into_iter()
+        .filter(|prompt| !prompt.starts_with(FILE_REQUEST_START))
+        .collect()
+}
+
+pub(crate) fn summary_reply() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({ "choices": [{ "text": SUMMARY }] }))
+}
+
+/// The prompts of the requests the server received that ask for `stream`ed text, oldest first.
+pub(crate) fn prompts(runtime: &Runtime, server: &MockServer, stream: bool) -> Vec<String> {
+    runtime
+        .block_on(server.received_requests())
+        .expect("requests are recorded")
+        .iter()
+        .filter(|request| request.url.path() == "/v1/completions")
+        .filter_map(|request| {
+            let body: Value = request.body_json().expect("the request is JSON");
+            (body["stream"].as_bool() == Some(stream))
+                .then(|| body["prompt"].as_str().expect("a prompt").to_owned())
+        })
+        .collect()
+}
+
+pub(crate) fn stored_session(id: &str) -> Session {
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    sessions_store::open_session(&db, id).expect("session opens")
+}
+
+/// The stored Summary nodes with their parent and children.
+pub(crate) fn stored_summaries(id: &str) -> Vec<(String, Option<usize>, Vec<usize>)> {
+    stored_session(id)
+        .tree
+        .nodes()
+        .iter()
+        .filter(|node| node.message.role == Role::Summary)
+        .map(|node| {
+            (
+                node.message.content.clone(),
+                node.parent,
+                node.children.clone(),
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn send(visual: &mut VisualTestContext, text: &str) {
+    type_message(visual, text);
+    press_enter(visual);
 }

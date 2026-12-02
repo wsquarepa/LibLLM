@@ -5,9 +5,8 @@
 use std::time::Duration;
 
 use adamantine_app::sessions_store;
-use adamantine_core::config::{Config, SummarizationConfig};
 use adamantine_core::files::{FileSummaryStatus, build_snapshot_body, content_hash_hex};
-use adamantine_core::session::{Message, Role, Session};
+use adamantine_core::session::{Message, Role};
 use adamantine_core::text::format_size;
 use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
@@ -16,75 +15,15 @@ use adamantine_gui::chat_view::{
     copy_selector, edit_selector, message_selector, summary_failure_selector,
     summary_regenerate_selector, summary_toggle_selector,
 };
-use adamantine_storage::db::Database;
 use gpui::{Entity, TestAppContext, VisualTestContext};
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::runtime::Runtime;
 use wiremock::matchers::{body_partial_json, body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-pub(crate) const SUMMARY: &str = "They greeted each other and talked at length.";
 const CONDENSING_STATUS: &str = "Condensing conversation\u{2026}";
-
-/// About 240 estimated tokens: two of them stay under the trigger of [`condensing`], three cross
-/// it.
-pub(crate) fn long(word: &str) -> String {
-    format!("{word} ").repeat(160)
-}
-
-/// Condensing at 30% of a 2048-token context, keeping the last two units.
-pub(crate) fn condensing() -> Config {
-    Config {
-        summarization: SummarizationConfig {
-            context_size: 2048,
-            trigger_percent: 30,
-            keep_last: 2,
-            ..SummarizationConfig::default()
-        },
-        ..Config::default()
-    }
-}
-
-/// A backend that streams `reply` to every chat request and has no summary endpoint yet.
-pub(crate) fn backend(runtime: &Runtime, reply: &str) -> MockServer {
-    let server = start_mock_backend(runtime);
-    stream_replies(runtime, &server, reply);
-    server
-}
-
-/// Streams `reply` to every chat request `server` receives.
-fn stream_replies(runtime: &Runtime, server: &MockServer, reply: &str) {
-    runtime.block_on(
-        Mock::given(method("POST"))
-            .and(path("/v1/completions"))
-            .and(body_partial_json(json!({ "stream": true })))
-            .respond_with(ResponseTemplate::new(200).set_body_string(sse_body(&[reply])))
-            .mount(server),
-    );
-}
-
-/// Answers summary requests with `response`, at most `times` times when given.
-pub(crate) fn summaries(
-    runtime: &Runtime,
-    server: &MockServer,
-    response: ResponseTemplate,
-    times: Option<u64>,
-) {
-    let mock = Mock::given(method("POST"))
-        .and(path("/v1/completions"))
-        .and(body_partial_json(json!({ "stream": false })))
-        .respond_with(response);
-    let mock = match times {
-        Some(times) => mock.up_to_n_times(times),
-        None => mock,
-    };
-    runtime.block_on(mock.mount(server));
-}
-
-/// The line a file summary request opens with, before the file's text.
-const FILE_REQUEST_START: &str = "--- FILE ---";
 const NOTES_SUMMARY: &str = "The notes list three errands.";
 
 /// Answers file summary requests with `response`, at most `times` times when given, ahead of
@@ -120,56 +59,6 @@ fn file_prompts(runtime: &Runtime, server: &MockServer) -> Vec<String> {
         .collect()
 }
 
-/// The prompts of the conversation summary requests the server received, oldest first.
-pub(crate) fn conversation_prompts(runtime: &Runtime, server: &MockServer) -> Vec<String> {
-    prompts(runtime, server, false)
-        .into_iter()
-        .filter(|prompt| !prompt.starts_with(FILE_REQUEST_START))
-        .collect()
-}
-
-pub(crate) fn summary_reply() -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({ "choices": [{ "text": SUMMARY }] }))
-}
-
-/// The prompts of the requests the server received that ask for `stream`ed text, oldest first.
-pub(crate) fn prompts(runtime: &Runtime, server: &MockServer, stream: bool) -> Vec<String> {
-    runtime
-        .block_on(server.received_requests())
-        .expect("requests are recorded")
-        .iter()
-        .filter(|request| request.url.path() == "/v1/completions")
-        .filter_map(|request| {
-            let body: Value = request.body_json().expect("the request is JSON");
-            (body["stream"].as_bool() == Some(stream))
-                .then(|| body["prompt"].as_str().expect("a prompt").to_owned())
-        })
-        .collect()
-}
-
-fn stored_session(id: &str) -> Session {
-    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
-        .expect("the database opens");
-    sessions_store::open_session(&db, id).expect("session opens")
-}
-
-/// The stored Summary nodes with their parent and children.
-pub(crate) fn stored_summaries(id: &str) -> Vec<(String, Option<usize>, Vec<usize>)> {
-    stored_session(id)
-        .tree
-        .nodes()
-        .iter()
-        .filter(|node| node.message.role == Role::Summary)
-        .map(|node| {
-            (
-                node.message.content.clone(),
-                node.parent,
-                node.children.clone(),
-            )
-        })
-        .collect()
-}
-
 fn status(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     chat_value(view, visual, |chat, _| {
         chat.drawn_writing_status().map(str::to_owned)
@@ -182,17 +71,12 @@ fn condense_failure(view: &Entity<AppView>, visual: &VisualTestContext) -> Optio
     })
 }
 
-pub(crate) fn send(visual: &mut VisualTestContext, text: &str) {
-    type_message(visual, text);
-    press_enter(visual);
-}
-
 #[gpui::test]
 async fn a_reply_that_crosses_the_trigger_is_condensed_and_shown_as_a_summary_row(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, &long("story").repeat(3));
+    let server = streaming_backend(&runtime, &long("story").repeat(3));
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
@@ -233,7 +117,7 @@ async fn a_reply_that_crosses_the_trigger_is_condensed_and_shown_as_a_summary_ro
 #[gpui::test]
 async fn a_send_during_condensing_waits_and_carries_the_new_summary(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, &long("story").repeat(3));
+    let server = streaming_backend(&runtime, &long("story").repeat(3));
     summaries(
         &runtime,
         &server,
@@ -273,7 +157,7 @@ async fn a_send_during_condensing_waits_and_carries_the_new_summary(cx: &mut Tes
 #[gpui::test]
 async fn stop_while_a_send_waits_cancels_condensing_and_sends(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, &long("story").repeat(3));
+    let server = streaming_backend(&runtime, &long("story").repeat(3));
     summaries(
         &runtime,
         &server,
@@ -311,7 +195,7 @@ async fn a_failed_condensing_lets_the_send_through_and_offers_retry_and_details(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     summaries(
         &runtime,
         &server,
@@ -433,7 +317,7 @@ async fn retrying_a_reply_over_the_trigger_condenses_the_branch_above_it_first(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
@@ -474,7 +358,7 @@ async fn a_send_over_the_trigger_condenses_first_without_splitting_a_message_fro
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
@@ -625,7 +509,7 @@ async fn a_refused_send_puts_its_files_back_first_and_under_the_cap(cx: &mut Tes
 #[gpui::test]
 async fn a_second_condensing_sends_the_previous_summary(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
@@ -658,7 +542,7 @@ async fn a_second_condensing_sends_the_previous_summary(cx: &mut TestAppContext)
 #[gpui::test]
 async fn with_condensing_off_nothing_is_condensed(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, &long("story").repeat(3));
+    let server = streaming_backend(&runtime, &long("story").repeat(3));
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
@@ -793,7 +677,7 @@ async fn editing_a_summary_in_place_sends_the_edited_text_on_the_next_turn(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(
@@ -846,7 +730,7 @@ async fn regenerating_a_summary_reuses_its_range_and_a_waiting_send_sees_it(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     summaries(
         &runtime,
         &server,
@@ -921,7 +805,7 @@ async fn a_failed_summary_regeneration_keeps_the_text_and_reports_on_its_row(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     summaries(
         &runtime,
         &server,
@@ -958,7 +842,7 @@ async fn the_condensing_request_carries_each_files_summary_in_place_of_its_file_
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
@@ -1018,7 +902,7 @@ fn unavailable(name: &str) -> String {
 #[gpui::test]
 async fn no_file_summary_is_asked_for_before_condensing_needs_it(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
@@ -1044,7 +928,7 @@ async fn a_failed_or_empty_file_summary_is_condensed_as_unavailable_and_keeps_it
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     runtime.block_on(
         Mock::given(method("POST"))
             .and(path("/v1/completions"))
@@ -1105,7 +989,7 @@ async fn a_failed_or_empty_file_summary_is_condensed_as_unavailable_and_keeps_it
 #[gpui::test]
 async fn a_file_too_large_to_summarize_is_failed_without_a_request(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
@@ -1172,7 +1056,7 @@ async fn identical_file_content_is_summarized_once_per_session_across_a_restart(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
@@ -1300,7 +1184,7 @@ async fn cancelling_condensing_leaves_no_pending_file_summary_and_the_next_retri
 #[gpui::test]
 async fn a_fork_carries_the_file_summaries_so_it_asks_for_none_again(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
@@ -1383,7 +1267,7 @@ async fn regenerating_a_summary_carries_the_file_summary_of_a_snapshot_in_its_ra
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
@@ -1413,7 +1297,7 @@ async fn cancelling_a_regeneration_leaves_no_pending_file_summary_and_the_next_r
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     file_summaries(
         &runtime,
         &server,

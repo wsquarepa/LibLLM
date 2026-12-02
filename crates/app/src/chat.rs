@@ -3,9 +3,10 @@
 //!
 //! [`send`] stores the user message, then streams the reply on the caller's tokio runtime and
 //! reports it as [`ChatEvent`]s. A generation that gets as far as sending its prompt first
-//! reports [`ChatEvent::PromptSent`], just before the request goes out. Each generation ends with exactly one terminal event
-//! ([`ChatEvent::Finished`], [`ChatEvent::Failed`], [`ChatEvent::EmptyReply`],
-//! [`ChatEvent::Stopped`] or [`ChatEvent::StorageFailed`]) and then the channel closes.
+//! reports [`ChatEvent::PromptSent`], just before the request goes out. Each generation ends
+//! with exactly one terminal event ([`ChatEvent::Finished`], [`ChatEvent::Failed`],
+//! [`ChatEvent::EmptyReply`], [`ChatEvent::Stopped`] or [`ChatEvent::StorageFailed`]) and then
+//! the channel closes.
 
 pub mod one_shot;
 

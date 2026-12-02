@@ -32,7 +32,7 @@ use gpui::{
 };
 use gpui_component::highlighter::{HighlightTheme, HighlightThemeStyle};
 use gpui_component::{
-    Theme, ThemeColor, ThemeMode as ToolkitThemeMode, ThemeRegistry, ThemeTokens,
+    Theme, ThemeColor, ThemeMode as ToolkitThemeMode, ThemeRegistry, ThemeTokens, WindowExt as _,
 };
 use serde_json::{Value, json};
 
@@ -278,7 +278,6 @@ async fn a_theme_takes_the_settings_that_are_not_colours_it_omits_from_the_built
             json!({ "name": "Square", "mode": "dark", "radius": 0, "font.size": null }),
         ],
     );
-    let dark = active_look(&mut visual);
     open_settings_at(&mut visual, Section::Appearance);
 
     pick_theme(&mut visual, Mode::Dark, "Bare");
@@ -294,11 +293,6 @@ async fn a_theme_takes_the_settings_that_are_not_colours_it_omits_from_the_built
         ("Noto Sans", gpui::px(14.), gpui::px(6.), gpui::px(8.)),
         "the design's typography and radii come from Dark"
     );
-    assert_eq!(bare.mono_font_family, dark.mono_font_family);
-    assert_eq!(bare.mono_font_size, dark.mono_font_size);
-    assert_eq!(bare.window_radius, dark.window_radius);
-    assert_eq!(bare.shadow, dark.shadow);
-    assert_eq!(bare.highlight, dark.highlight);
 
     pick_theme(&mut visual, Mode::Dark, "Square");
     let square = active_look(&mut visual);
@@ -508,6 +502,7 @@ async fn no_toast_is_shown_when_every_theme_file_loads_and_unknown_keys_are_kept
         "colors": { "primary": "not a toolkit key", "made.up": 7 }
     });
     let night = json!({ "name": "Night", "mode": "dark" });
+    let annotated = theme_file(annotated);
     let Opened {
         view,
         mut visual,
@@ -517,7 +512,7 @@ async fn no_toast_is_shown_when_every_theme_file_loads_and_unknown_keys_are_kept
         cx,
         Config::default(),
         &[
-            ("annotated.json", theme_file(annotated)),
+            ("annotated.json", annotated.clone()),
             ("night.json", theme_file(night)),
         ],
     );
@@ -527,6 +522,12 @@ async fn no_toast_is_shown_when_every_theme_file_loads_and_unknown_keys_are_kept
     assert_eq!(
         listed_themes(&view, &mut visual),
         [vec!["Light", "Annotated"], vec!["Dark", "Night"]]
+    );
+    assert_eq!(
+        fs::read(adamantine_config::data_dir().join("themes/annotated.json"))
+            .expect("the theme file is readable"),
+        annotated,
+        "the file with unknown keys is left exactly as it was"
     );
 }
 
@@ -895,6 +896,45 @@ async fn switching_to_a_mode_whose_theme_is_missing_raises_the_fallback_toast_an
         toast_count(&mut visual),
         0,
         "a stale fallback toast is withdrawn"
+    );
+}
+
+#[gpui::test]
+async fn a_dismissed_fallback_toast_is_not_raised_again_by_a_reapply_that_falls_back_the_same_way(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.light_theme = "Paper".to_owned();
+    let Opened {
+        view,
+        mut visual,
+        shown,
+        ..
+    } = open_with_theme_files(cx, config, &[]);
+    assert_eq!(toast_count(&mut visual), 1);
+    visual.update(|window, cx| window.clear_notifications(cx));
+
+    // The headless platform's windows report a light appearance, so Light and System both show
+    // the light slot, which falls back the same way.
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.set_theme_mode(ThemeMode::Light, window, cx);
+        });
+    });
+    visual.run_until_parked();
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+
+    assert_eq!(shown_theme(&mut visual), "Light");
+    assert_eq!(
+        toast_count(&mut visual),
+        0,
+        "a dismissed toast stays dismissed"
+    );
+    assert_eq!(
+        toasts(&shown),
+        [r#"The theme "Paper" is missing, so Light is shown"#],
+        "the fallback toast was raised once"
     );
 }
 

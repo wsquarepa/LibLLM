@@ -13,6 +13,7 @@ use adamantine_core::config::BackupConfig;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{InstructPreset, PresetFiles, ReasoningPreset};
 use adamantine_core::sampling::SamplingParams;
+use adamantine_storage::db::migrations::rewind::rewind_schema;
 use adamantine_storage::db::{Database, MigrationInputs};
 use common::client_bin;
 
@@ -885,28 +886,8 @@ fn recover_verify_asks_askpass_for_the_current_and_the_archived_passkey() {
 fn back_up_before_the_preset_import(data_dir: &Path) -> String {
     let db_path = data_dir.join("data.db");
     common::seed_persona_db(&db_path);
-    rusqlite::Connection::open(&db_path)
-        .expect("database opens")
-        .execute_batch(
-            "DELETE FROM schema_version WHERE version >= 16; \
-             DROP TABLE session_worldbooks; \
-             DROP TABLE worldbooks; \
-             CREATE TABLE worldbooks (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, entries TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); \
-             CREATE TABLE session_worldbooks (session_id TEXT NOT NULL, worldbook_slug TEXT NOT NULL, PRIMARY KEY (session_id, worldbook_slug), FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE); \
-             DROP TABLE regex_rules; \
-             DROP INDEX idx_sessions_system_prompt; \
-             ALTER TABLE sessions DROP COLUMN system_prompt_id; \
-             ALTER TABLE sessions ADD COLUMN system_prompt TEXT; \
-             DROP TABLE system_prompts; \
-             CREATE TABLE system_prompts (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, \
-                 content TEXT NOT NULL, builtin INTEGER NOT NULL, created_at TEXT NOT NULL, \
-                 updated_at TEXT NOT NULL); \
-             DROP TRIGGER keep_default_sampling_preset; \
-             DROP TABLE instruct_presets; \
-             DROP TABLE context_presets; \
-             DROP TABLE reasoning_presets;",
-        )
-        .expect("schema is rewound to before the preset import");
+    let connection = rusqlite::Connection::open(&db_path).expect("database opens");
+    rewind_schema(&connection, 15).expect("schema is rewound to before the preset import");
     create_snapshot(data_dir, None, &BackupConfig::default()).expect("snapshot");
     let inputs = MigrationInputs {
         preset_files: PresetFiles {
@@ -978,31 +959,8 @@ fn a_backup_from_before_sampling_presets_is_refused_for_the_sampling_presets_alo
     let data_dir = dir.path();
     let db_path = data_dir.join("data.db");
     common::seed_persona_db(&db_path);
-    rusqlite::Connection::open(&db_path)
-        .unwrap()
-        .execute_batch(
-            "DELETE FROM schema_version WHERE version > 13; \
-             DROP TABLE session_worldbooks; \
-             DROP TABLE worldbooks; \
-             CREATE TABLE worldbooks (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, entries TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); \
-             CREATE TABLE session_worldbooks (session_id TEXT NOT NULL, worldbook_slug TEXT NOT NULL, PRIMARY KEY (session_id, worldbook_slug), FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE); \
-             DROP TABLE regex_rules; \
-             DROP INDEX idx_sessions_system_prompt; \
-             ALTER TABLE sessions DROP COLUMN system_prompt_id; \
-             ALTER TABLE sessions ADD COLUMN system_prompt TEXT; \
-             DROP TABLE system_prompts; \
-             CREATE TABLE system_prompts (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, \
-                 content TEXT NOT NULL, builtin INTEGER NOT NULL, created_at TEXT NOT NULL, \
-                 updated_at TEXT NOT NULL); \
-             DROP TABLE instruct_presets; \
-             DROP TABLE context_presets; \
-             DROP TABLE reasoning_presets; \
-             ALTER TABLE personas DROP COLUMN picture_key; \
-             DROP INDEX idx_sessions_sampling_preset; \
-             ALTER TABLE sessions DROP COLUMN sampling_preset_id; \
-             DROP TABLE sampling_presets;",
-        )
-        .unwrap();
+    let connection = rusqlite::Connection::open(&db_path).unwrap();
+    rewind_schema(&connection, 13).unwrap();
     create_snapshot(data_dir, None, &BackupConfig::default()).unwrap();
     let snapshot_id = load_index(&data_dir.join("backups").join("index.json"))
         .unwrap()

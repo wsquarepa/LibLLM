@@ -27,6 +27,7 @@ use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::worldinfo::WorldBook;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
+use adamantine_storage::db::migrations::rewind::rewind_schema;
 use tempfile::TempDir;
 
 /// Display settings with no rules and no reasoning preset.
@@ -512,33 +513,11 @@ fn rewind_to_schema_v12(db_path: &std::path::Path, key: Option<&DerivedKey>) {
     if let Some(key) = key {
         connection.execute_batch(&key.key_pragma()).unwrap();
     }
+    rewind_schema(&connection, 12).unwrap();
     connection
-        .execute_batch(
-            "DELETE FROM schema_version WHERE version > 12;
-             DROP TABLE session_worldbooks;
-             DROP TABLE worldbooks;
-             CREATE TABLE worldbooks (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, entries TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-             CREATE TABLE session_worldbooks (session_id TEXT NOT NULL, worldbook_slug TEXT NOT NULL, PRIMARY KEY (session_id, worldbook_slug), FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE);
-             DROP TABLE regex_rules;
-             DROP INDEX idx_sessions_system_prompt;
-             ALTER TABLE sessions DROP COLUMN system_prompt_id;
-             ALTER TABLE sessions ADD COLUMN system_prompt TEXT;
-             DROP TABLE system_prompts;
-             CREATE TABLE system_prompts (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
-                 content TEXT NOT NULL, builtin INTEGER NOT NULL, created_at TEXT NOT NULL,
-                 updated_at TEXT NOT NULL);
-             DROP INDEX idx_sessions_sampling_preset;
-             ALTER TABLE sessions DROP COLUMN sampling_preset_id;
-             DROP TABLE sampling_presets;
-             DROP TABLE instruct_presets;
-             DROP TABLE context_presets;
-             DROP TABLE reasoning_presets;
-             ALTER TABLE characters DROP COLUMN creator_notes;
-             ALTER TABLE characters DROP COLUMN picture_png;
-             ALTER TABLE characters DROP COLUMN picture_key;
-             ALTER TABLE personas DROP COLUMN picture_png;
-             ALTER TABLE personas DROP COLUMN picture_key;
-             INSERT INTO sessions (id, created_at, updated_at) VALUES ('legacy', 'now', 'now');",
+        .execute(
+            "INSERT INTO sessions (id, created_at, updated_at) VALUES ('legacy', 'now', 'now')",
+            [],
         )
         .unwrap();
 }

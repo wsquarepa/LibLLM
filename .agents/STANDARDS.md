@@ -102,8 +102,10 @@ Member crates inherit workspace metadata and dependency versions. They declare
 only crate-specific features, targets, and dependencies.
 
 There is no `test-support` crate. Test support is a cargo *feature*
-(`test-support`) on `adamantine-core`, `adamantine-config` and
-`adamantine-backup`. There is no proc-macro crate.
+(`test-support`) on `adamantine-core`, `adamantine-config`,
+`adamantine-storage` and `adamantine-backup`. Storage's carries
+`db::migrations::rewind::rewind_schema`, the one place a test turns a current
+database back into an older schema; a new migration adds its undo step there. There is no proc-macro crate.
 
 ## Crate Boundaries
 

@@ -16,6 +16,7 @@ use adamantine_core::persona::PersonaFile;
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::worldinfo::WorldBook;
 use adamantine_storage::db::Database;
+use adamantine_storage::db::migrations::rewind::rewind_schema;
 use common::client_bin;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
@@ -25,26 +26,6 @@ const SESSION: &str = "existing";
 const MIDDLE_EARTH_LORE: &str = "The Shire lies in the north-west.";
 /// UUIDv5 of `worldbook:middle-earth` in ADR-0018's namespace, computed outside this codebase.
 const MIDDLE_EARTH_ID: &str = "317b8b02-4bc4-5788-86d5-a0acff4a2bc3";
-
-/// What 3.x left on disk: World books keyed by slug, and session attachments holding whatever
-/// name the attaching code stored, which was not always the slug.
-const SCHEMA_3X_WORLD_BOOKS: &str = "
-    DELETE FROM schema_version WHERE version > 20;
-    DROP TABLE session_worldbooks;
-    DROP TABLE worldbooks;
-    CREATE TABLE worldbooks (
-        slug TEXT PRIMARY KEY NOT NULL,
-        name TEXT NOT NULL,
-        entries TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-    );
-    CREATE TABLE session_worldbooks (
-        session_id TEXT NOT NULL,
-        worldbook_slug TEXT NOT NULL,
-        PRIMARY KEY (session_id, worldbook_slug),
-        FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-    );";
 
 /// Stores, in the current schema, a session `SESSION` led by a character and attaching the World
 /// books `attached`.
@@ -85,7 +66,9 @@ fn seed_3x_books(data: &Path, books: &[(&str, &str, &WorldBook)], attached: &[&s
     seed_session(&mut Database::open(&db_path, None).unwrap(), Vec::new());
 
     let connection = rusqlite::Connection::open(&db_path).unwrap();
-    connection.execute_batch(SCHEMA_3X_WORLD_BOOKS).unwrap();
+    // What 3.x left on disk: World books keyed by slug, and session attachments holding
+    // whatever name the attaching code stored, which was not always the slug.
+    rewind_schema(&connection, 20).unwrap();
     for (slug, name, book) in books {
         connection
             .execute(

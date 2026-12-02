@@ -642,6 +642,7 @@ mod tests {
     use std::path::Path;
 
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
+    use adamantine_storage::db::migrations::rewind::rewind_schema;
     use zeroize::Zeroizing;
 
     use super::{
@@ -907,17 +908,8 @@ mod tests {
 
     /// Turns the database of `dir` back into one the regex rule import has yet to run on.
     fn rewind_before_regex_import(dir: &Path) {
-        rusqlite::Connection::open(dir.join("data.db"))
-            .unwrap()
-            .execute_batch(
-                "DELETE FROM schema_version WHERE version >= 20;
-                 DROP TABLE session_worldbooks;
-                 DROP TABLE worldbooks;
-                 CREATE TABLE worldbooks (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, entries TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-                 CREATE TABLE session_worldbooks (session_id TEXT NOT NULL, worldbook_slug TEXT NOT NULL, PRIMARY KEY (session_id, worldbook_slug), FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE);
-                 DROP TABLE regex_rules;",
-            )
-            .unwrap();
+        let connection = rusqlite::Connection::open(dir.join("data.db")).unwrap();
+        rewind_schema(&connection, 19).unwrap();
     }
 
     const LEGACY_REGEX: &str = r#"

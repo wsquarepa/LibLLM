@@ -28,6 +28,7 @@ use adamantine_gui::settings_modal::{
 use adamantine_gui::sidebar::row_selector;
 use adamantine_gui::startup::answer_quit_signal;
 use adamantine_storage::db::Database;
+use adamantine_storage::db::migrations::rewind::rewind_schema;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
@@ -463,27 +464,7 @@ async fn restoring_an_archived_point_asks_for_its_passkey_and_keeps_the_current_
 fn rewind_to_before_the_preset_import() {
     let connection = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("database opens");
-    connection
-        .execute_batch(
-            "DELETE FROM schema_version WHERE version > 15;
-             DROP TABLE session_worldbooks;
-             DROP TABLE worldbooks;
-             CREATE TABLE worldbooks (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, entries TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-             CREATE TABLE session_worldbooks (session_id TEXT NOT NULL, worldbook_slug TEXT NOT NULL, PRIMARY KEY (session_id, worldbook_slug), FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE);
-             DROP TABLE regex_rules;
-             DROP INDEX idx_sessions_system_prompt;
-             ALTER TABLE sessions DROP COLUMN system_prompt_id;
-             ALTER TABLE sessions ADD COLUMN system_prompt TEXT;
-             DROP TABLE system_prompts;
-             CREATE TABLE system_prompts (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
-                 content TEXT NOT NULL, builtin INTEGER NOT NULL, created_at TEXT NOT NULL,
-                 updated_at TEXT NOT NULL);
-             DROP TRIGGER keep_default_sampling_preset;
-             DROP TABLE instruct_presets;
-             DROP TABLE context_presets;
-             DROP TABLE reasoning_presets;",
-        )
-        .expect("rewound");
+    rewind_schema(&connection, 15).expect("rewound");
 }
 
 fn context_presets_named(name: &str) -> i64 {

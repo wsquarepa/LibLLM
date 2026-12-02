@@ -125,12 +125,15 @@ pub struct CompiledRule {
 
 /// Compiles the enabled rules whose pattern compiles, in order. A disabled rule and a pattern
 /// that does not compile are each skipped and logged.
+///
+/// A rule's name, pattern and compile error (which quotes the pattern) are user content from the
+/// database, so each skip logs only the rule's place in the list.
 pub fn compile_rules(rules: &[RegexRule]) -> Vec<CompiledRule> {
     let mut compiled = Vec::new();
     for (position, rule) in rules.iter().enumerate() {
         if !rule.enabled {
             tracing::debug!(
-                rule = %rule.name,
+                position,
                 result = "skipped",
                 reason = "disabled",
                 "regex.compile",
@@ -142,8 +145,6 @@ pub fn compile_rules(rules: &[RegexRule]) -> Vec<CompiledRule> {
                 rule: rule.clone(),
                 re,
             }),
-            // The rule's name, its pattern, and the compile error, which quotes the pattern, are
-            // all user content from the database, so only its place in the list is logged.
             Err(_) => {
                 tracing::warn!(
                     position,

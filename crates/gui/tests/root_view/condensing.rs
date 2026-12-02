@@ -8,6 +8,7 @@ use adamantine_app::sessions_store;
 use adamantine_core::config::{Config, SummarizationConfig};
 use adamantine_core::files::{FileSummaryStatus, build_snapshot_body, content_hash_hex};
 use adamantine_core::session::{Message, Role, Session};
+use adamantine_core::text::format_size;
 use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
     CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR, DOCKED_BANNER_SELECTOR, EDIT_SAVE_SELECTOR,
@@ -551,6 +552,74 @@ async fn a_send_whose_files_alone_cross_the_trigger_condenses_first(cx: &mut Tes
         "the send is condensed first because of its file: {sent}"
     );
     assert!(!sent.contains("Hello"), "{sent}");
+}
+
+#[gpui::test]
+async fn a_refused_send_puts_its_files_back_first_and_under_the_cap(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, 0);
+    stream_replies(&runtime, &server, "Fine.");
+    summaries(
+        &runtime,
+        &server,
+        summary_reply().set_delay(Duration::from_secs(3)),
+        None,
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let words = format!("{COUNTED_WORD} ").repeat(700);
+    let mut config = condensing();
+    config.files.per_message_bytes = words.len() + 5;
+    let (view, mut visual, _) = open_chat_configured(
+        cx,
+        config,
+        &mock_backend_url(&server),
+        &[
+            (Role::User, "Hello"),
+            (Role::Assistant, "Hi"),
+            (Role::User, "How are you"),
+            (Role::Assistant, "Well"),
+        ],
+    );
+    let (_files, paths) = files_on_disk(&[("zebras.txt", &words), ("notes.md", "NOTES TEXT")]);
+    attach(&mut visual, &paths[..1]);
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual)
+            .iter()
+            .any(|label| label.ends_with("700 tokens"))
+    });
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |visual| {
+        status(&view, visual).as_deref() == Some(CONDENSING_STATUS)
+    });
+    attach(&mut visual, &paths[1..]);
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual)
+            .iter()
+            .any(|label| label.ends_with("tokens"))
+    });
+    std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
+        .expect("config.toml is writable");
+
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+
+    let names: Vec<String> = thumbnails(&view, &visual)
+        .iter()
+        .map(|label| label.split(' ').next().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        names,
+        ["zebras.txt"],
+        "the sent file goes back first and the file attached meanwhile no longer fits"
+    );
+    assert_eq!(
+        chat_value(&view, &visual, |chat, _| chat.attach_refusals()),
+        [format!(
+            "Attachments would total {}; the limit per message is {}",
+            format_size(words.len() as u64 + 10),
+            format_size(words.len() as u64 + 5)
+        )]
+    );
 }
 
 #[gpui::test]

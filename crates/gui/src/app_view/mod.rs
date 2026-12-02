@@ -330,7 +330,7 @@ impl AppView {
         chat.update(cx, |chat, cx| {
             chat.set_send_with_enter(config.composer.send_with_enter, cx);
             chat.set_show_thinking(config.messages.show_thinking, cx);
-            chat.set_attachments_enabled(config.files.enabled, cx);
+            chat.set_files_settings(config.files.clone(), cx);
         });
         let mut subscriptions = subscriptions;
         subscriptions.push(cx.subscribe_in(

@@ -11,6 +11,7 @@ use adamantine_gui::chat_view::{
     ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, AttachedFile, RETRY_SELECTOR,
     attachment_chip_selector, author_selector, body_selector,
 };
+use adamantine_gui::settings_modal::SHOW_THINKING_SELECTOR;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use tokio::runtime::Runtime;
@@ -119,6 +120,59 @@ async fn with_attachments_turned_off_no_way_of_attaching_is_offered(cx: &mut Tes
         chat_note(&view, &visual).as_deref(),
         Some("Attachments are turned off.")
     );
+    type_message(&mut visual, "/");
+    let listed = drawer_commands(&view, &visual);
+    assert!(!listed.is_empty(), "the drawer lists the other commands");
+    assert!(!listed.contains(&"/attach"), "{listed:?}");
+}
+
+/// Makes the server tokenizer take `delay` to count any text holding `marker`, as `tokens`.
+fn slow_tokenizer(
+    runtime: &Runtime,
+    server: &wiremock::MockServer,
+    marker: &str,
+    tokens: usize,
+    delay: Duration,
+) {
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .and(body_string_contains(marker))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "tokens": vec![0; tokens] }))
+                    .set_delay(delay),
+            )
+            .with_priority(1)
+            .mount(server),
+    );
+}
+
+#[gpui::test]
+async fn a_file_read_after_attachments_are_turned_off_is_refused(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, server) = open_counting_chat(cx, &runtime, &[]);
+    slow_tokenizer(&runtime, &server, "slow", 9, Duration::from_millis(1500));
+    let (_files, paths) = files_on_disk(&[("slow.md", "slow words")]);
+    attach(&mut visual, &paths);
+    visual.run_until_parked();
+    assert_eq!(
+        thumbnails(&view, &visual),
+        ["slow.md \u{b7} Reading\u{2026}"]
+    );
+
+    let mut config = saved_config();
+    config.files.enabled = false;
+    adamantine_config::save(&config).expect("config is saved");
+    open_settings(&mut visual);
+    click(&mut visual, SHOW_THINKING_SELECTOR);
+    keys(&mut visual, "escape");
+    assert_eq!(rendered(&mut visual, ATTACH_SELECTOR), None);
+    wait_until(&mut visual, |visual| !refusals(&view, visual).is_empty());
+
+    assert_eq!(thumbnails(&view, &visual), Vec::<String>::new());
+    assert_eq!(refusals(&view, &visual), ["Attachments are turned off."]);
 }
 
 fn refusals(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
@@ -180,6 +234,38 @@ async fn a_file_that_takes_the_message_over_its_cap_is_refused_as_it_is_added(
     assert_eq!(
         thumbnails(&view, &visual),
         ["one.md \u{b7} 6 B \u{b7} 7 tokens"]
+    );
+}
+
+#[gpui::test]
+async fn the_cap_keeps_the_files_attached_first_whichever_is_read_first(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
+    slow_tokenizer(&runtime, &server, "slow", 7, Duration::from_millis(1000));
+    cx.executor().allow_parking();
+    let mut config = Config::default();
+    config.files.per_message_bytes = 10;
+    let (view, mut visual, _) = open_chat_configured(cx, config, &mock_backend_url(&server), &[]);
+    wait_for_strip_reading(&view, &mut visual, "7 / 8,192 tokens");
+    let (_files, paths) = files_on_disk(&[("first.md", "slow12"), ("second.md", "78901")]);
+
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        !refusals(&view, visual).is_empty()
+            && thumbnails(&view, visual)
+                .iter()
+                .all(|label| label.ends_with("tokens"))
+    });
+
+    assert_eq!(
+        thumbnails(&view, &visual),
+        ["first.md \u{b7} 6 B \u{b7} 7 tokens"],
+        "the file attached first is kept though it was read last"
+    );
+    assert_eq!(
+        refusals(&view, &visual),
+        ["Attachments would total 11 B; the limit per message is 10 B"]
     );
 }
 

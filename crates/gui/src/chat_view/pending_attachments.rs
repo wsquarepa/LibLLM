@@ -1,7 +1,8 @@
 //! The files attached to the composer's draft before it is sent: structured state beside the
 //! text, never text in it (ADR-0030). Each file is read when it is attached, so an entry is
 //! either still being read or holds the text its file snapshot will store; a file that is refused
-//! never becomes an entry, and its refusal is kept to be shown instead.
+//! never becomes an entry, and its refusal is kept to be shown instead. The per-message cap is
+//! decided in the order the files were attached, whichever is read first.
 
 use adamantine_app::attachments::Attachment;
 use adamantine_core::files::check_message_total;
@@ -17,9 +18,8 @@ const READING: &str = "Reading\u{2026}";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct EntryId(u64);
 
-/// What a read of one file came to: the attachment and the per-message cap it was read under,
-/// or the refusal to show.
-pub(super) type ReadOutcome = Result<(Attachment, usize), String>;
+/// What a read of one file came to: the attachment, or the refusal to show.
+pub(super) type ReadOutcome = Result<Attachment, String>;
 
 pub(super) enum EntryState {
     /// The file is being read. Dropping the task forgets the read.
@@ -27,6 +27,9 @@ pub(super) enum EntryState {
         name: String,
         _read: Task<()>,
     },
+    /// The file is read, and waits for a file attached before it to be read, which comes first
+    /// under the per-message cap.
+    Waiting(Attachment),
     Read(Attachment),
 }
 
@@ -43,6 +46,9 @@ impl PendingEntry {
     pub(super) fn label(&self) -> String {
         match &self.state {
             EntryState::Reading { name, .. } => format!("{name} {SEPARATOR} {READING}"),
+            EntryState::Waiting(attachment) => {
+                format!("{} {SEPARATOR} {READING}", attachment.basename())
+            }
             EntryState::Read(attachment) => format!(
                 "{} {SEPARATOR} {} {SEPARATOR} {} tokens",
                 attachment.basename(),
@@ -91,47 +97,79 @@ impl PendingAttachments {
         });
     }
 
-    /// Adds already read `attachments` after the others, each with the focus `focus` makes.
-    pub(super) fn push_read(
+    /// Puts back `attachments`, read already, ahead of the others, as they were attached before
+    /// them, each with the focus `focus` makes; then decides every file again under
+    /// `per_message_bytes`, as [`Self::finish`] does.
+    pub(super) fn restore(
         &mut self,
         attachments: Vec<Attachment>,
         mut focus: impl FnMut() -> FocusHandle,
+        per_message_bytes: usize,
     ) {
-        for attachment in attachments {
-            let id = self.new_id();
-            self.entries.push(PendingEntry {
-                id,
+        let restored: Vec<PendingEntry> = attachments
+            .into_iter()
+            .map(|attachment| PendingEntry {
+                id: self.new_id(),
                 focus: focus(),
-                state: EntryState::Read(attachment),
-            });
-        }
+                state: EntryState::Waiting(attachment),
+            })
+            .collect();
+        let others = std::mem::take(&mut self.entries);
+        self.entries = restored
+            .into_iter()
+            .chain(others.into_iter().map(|entry| PendingEntry {
+                state: match entry.state {
+                    EntryState::Read(attachment) => EntryState::Waiting(attachment),
+                    state => state,
+                },
+                ..entry
+            }))
+            .collect();
+        self.decide(per_message_bytes);
     }
 
-    /// Ends the read of entry `id`. A file read whole is kept unless it takes the attachments'
-    /// extracted text over the per-message cap it was read under; a refused file loses its
-    /// thumbnail and its refusal is kept. A read whose thumbnail was removed meanwhile is
-    /// forgotten.
-    pub(super) fn finish(&mut self, id: EntryId, outcome: ReadOutcome) {
+    /// Ends the read of entry `id`. A refused file loses its thumbnail and its refusal is kept.
+    /// A file read whole is decided once every file attached before it is: it is kept unless it
+    /// takes the extracted text of the files kept before it over `per_message_bytes`. A read
+    /// whose thumbnail was removed meanwhile is forgotten.
+    pub(super) fn finish(&mut self, id: EntryId, outcome: ReadOutcome, per_message_bytes: usize) {
         let Some(position) = self.entries.iter().position(|entry| entry.id == id) else {
             return;
         };
-        let refusal = match outcome {
-            Ok((attachment, per_message_bytes)) => {
-                match check_message_total(
-                    self.read_bytes() + attachment.byte_size(),
-                    per_message_bytes,
-                ) {
-                    Ok(()) => {
-                        self.entries[position].state = EntryState::Read(attachment);
-                        return;
-                    }
-                    Err(error) => error.to_string(),
-                }
+        match outcome {
+            Ok(attachment) => self.entries[position].state = EntryState::Waiting(attachment),
+            Err(refusal) => {
+                self.entries.remove(position);
+                self.refusals.push(refusal.into());
             }
-            Err(refusal) => refusal,
-        };
-        self.entries.remove(position);
-        self.refusals.push(refusal.into());
+        }
+        self.decide(per_message_bytes);
+    }
+
+    /// Decides, in attach order, each waiting file that no file still being read is attached
+    /// before: kept while the kept files' extracted text stays within `per_message_bytes`,
+    /// refused otherwise.
+    fn decide(&mut self, per_message_bytes: usize) {
+        let mut kept_bytes = 0;
+        let mut blocked = false;
+        for entry in std::mem::take(&mut self.entries) {
+            let state = match entry.state {
+                EntryState::Waiting(attachment) if !blocked => {
+                    let total = kept_bytes + attachment.byte_size();
+                    if let Err(error) = check_message_total(total, per_message_bytes) {
+                        self.refusals.push(error.to_string().into());
+                        continue;
+                    }
+                    EntryState::Read(attachment)
+                }
+                state => state,
+            };
+            match &state {
+                EntryState::Read(attachment) => kept_bytes += attachment.byte_size(),
+                EntryState::Reading { .. } | EntryState::Waiting(_) => blocked = true,
+            }
+            self.entries.push(PendingEntry { state, ..entry });
+        }
     }
 
     /// Shows `refusal` with the others.
@@ -150,11 +188,11 @@ impl PendingAttachments {
         Some(position)
     }
 
-    /// Whether any file is still being read, which holds back a send.
+    /// Whether any file is still being read or waits to be decided, which holds back a send.
     pub(super) fn is_reading(&self) -> bool {
         self.entries
             .iter()
-            .any(|entry| matches!(entry.state, EntryState::Reading { .. }))
+            .any(|entry| !matches!(entry.state, EntryState::Read(_)))
     }
 
     /// The tokens of the files read so far, which the composer's estimate adds.
@@ -169,7 +207,7 @@ impl PendingAttachments {
             .into_iter()
             .filter_map(|entry| match entry.state {
                 EntryState::Read(attachment) => Some(attachment),
-                EntryState::Reading { .. } => None,
+                EntryState::Reading { .. } | EntryState::Waiting(_) => None,
             })
             .collect()
     }
@@ -177,11 +215,7 @@ impl PendingAttachments {
     fn read(&self) -> impl Iterator<Item = &Attachment> {
         self.entries.iter().filter_map(|entry| match &entry.state {
             EntryState::Read(attachment) => Some(attachment),
-            EntryState::Reading { .. } => None,
+            EntryState::Reading { .. } | EntryState::Waiting(_) => None,
         })
-    }
-
-    fn read_bytes(&self) -> usize {
-        self.read().map(Attachment::byte_size).sum()
     }
 }

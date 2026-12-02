@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use adamantine_app::attachments::{AttachmentLimits, read_attachment};
 use adamantine_app::chat::ChatConnection;
+use adamantine_core::config::FilesConfig;
 use adamantine_core::text::error_chain;
 use gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -49,9 +50,9 @@ fn basename(path: &Path) -> String {
     )
 }
 
-/// Reads the file at `path` as an attachment under the settings `connection` reads now, with
-/// the connection's tokenizer. Blocks on the settings, the file and the count, so it runs off
-/// the UI thread, inside the GUI's tokio runtime.
+/// Reads the file at `path` as an attachment under the size and context limits `connection`
+/// reads now, with the connection's tokenizer. Blocks on the settings, the file and the count,
+/// so it runs off the UI thread, inside the GUI's tokio runtime.
 fn read_file(connection: &ChatConnection, path: &Path) -> ReadOutcome {
     let context = connection
         .read_context()
@@ -60,21 +61,21 @@ fn read_file(connection: &ChatConnection, path: &Path) -> ReadOutcome {
         per_file_bytes: context.files.per_file_bytes,
         context_tokens: context.context_limit,
     };
-    let attachment = tokio::runtime::Handle::current()
+    tokio::runtime::Handle::current()
         .block_on(read_attachment(path, limits, &context.token_counter))
-        .map_err(|error| error.to_string())?;
-    Ok((attachment, context.files.per_message_bytes))
+        .map_err(|error| error.to_string())
 }
 
 impl ChatView {
     /// Whether `[files] enabled` is on, as the settings were last read.
     pub fn attachments_enabled(&self) -> bool {
-        self.attachments_enabled
+        self.files.enabled
     }
 
-    /// Turns every attach path on or off, from the settings' `[files] enabled`.
-    pub(crate) fn set_attachments_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.attachments_enabled = enabled;
+    /// Takes up the settings' `[files]`: whether every attach path is on, and the per-message
+    /// cap the attached files are held to.
+    pub(crate) fn set_files_settings(&mut self, files: FilesConfig, cx: &mut Context<Self>) {
+        self.files = files;
         cx.notify();
     }
 
@@ -107,7 +108,7 @@ impl ChatView {
     /// Opens the platform's multi-select dialog and attaches the files chosen in it, or says
     /// that attachments are turned off.
     pub fn attach_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.attachments_enabled {
+        if !self.files.enabled {
             self.show_note(ATTACHMENTS_OFF, cx);
             return;
         }
@@ -142,7 +143,7 @@ impl ChatView {
     /// Attaches the files at `paths` after those already attached, each read off the UI thread
     /// into a thumbnail. The refusals of an earlier attach are cleared.
     pub(crate) fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if !self.attachments_enabled {
+        if !self.files.enabled {
             self.show_note(ATTACHMENTS_OFF, cx);
             return;
         }
@@ -171,8 +172,16 @@ impl ChatView {
             .push_reading(id, name, cx.focus_handle().tab_stop(true), task);
     }
 
+    /// Ends the read of thumbnail `id` under the `[files]` settings as they are now, so a file
+    /// read after attachments were turned off is refused.
     fn finish_read(&mut self, id: EntryId, outcome: ReadOutcome, cx: &mut Context<Self>) {
-        self.attachments.finish(id, outcome);
+        let outcome = if self.files.enabled {
+            outcome
+        } else {
+            Err(ATTACHMENTS_OFF.to_owned())
+        };
+        self.attachments
+            .finish(id, outcome, self.files.per_message_bytes);
         cx.notify();
     }
 
@@ -198,7 +207,7 @@ impl ChatView {
 
     /// The paperclip at the start of the composer footer, while attachments are turned on.
     pub(super) fn attach_button(&self, cx: &mut Context<Self>) -> Option<Div> {
-        self.attachments_enabled.then(|| {
+        self.files.enabled.then(|| {
             div()
                 .flex_shrink_0()
                 .debug_selector(|| ATTACH_SELECTOR.to_owned())

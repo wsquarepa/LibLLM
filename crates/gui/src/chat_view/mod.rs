@@ -19,6 +19,7 @@ use adamantine_app::display::{DisplaySettings, ShownMessage};
 use adamantine_app::message_header::{MessageAuthors, PortraitOf, sent_label};
 use adamantine_app::prompt::RoleNames;
 use adamantine_core::commands::{self, CommandInfo, Input};
+use adamantine_core::config::FilesConfig;
 use adamantine_core::session::{Message, NodeId, Role, Session, now_iso8601};
 use adamantine_core::text::error_chain;
 use gpui::{
@@ -52,6 +53,7 @@ use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem,
 use crate::markdown::prepare;
 use crate::panes::CHAT_SELECTOR;
 use crate::row_menu::RowMenu;
+use crate::slash_commands::{self, Action};
 use crate::theme;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
@@ -708,8 +710,8 @@ pub struct ChatView {
     file_drag_over_composer: bool,
     /// The files attached to the draft, which a send stores ahead of its text.
     attachments: PendingAttachments,
-    /// Whether `[files] enabled` is on, which every attach path needs.
-    attachments_enabled: bool,
+    /// The settings' `[files]`, as last read: whether attaching is on, and the per-message cap.
+    files: FilesConfig,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -809,7 +811,7 @@ impl ChatView {
             prompt_reads: PromptReads::new(),
             file_drag_over_composer: false,
             attachments: PendingAttachments::default(),
-            attachments_enabled: true,
+            files: FilesConfig::default(),
             _subscriptions: vec![subscription, rows_changed],
         }
     }
@@ -1576,9 +1578,12 @@ impl ChatView {
                 });
                 self.draft_changed(cx);
             }
-            // Files attached meanwhile keep their place, so the sent ones are never dropped.
-            self.attachments
-                .push_read(attachments.clone(), || cx.focus_handle().tab_stop(true));
+            // Nothing was stored, so the files go back ahead of those attached meanwhile.
+            self.attachments.restore(
+                attachments.clone(),
+                || cx.focus_handle().tab_stop(true),
+                self.files.per_message_bytes,
+            );
         }
         if let Request::Edit {
             node_id,
@@ -1887,10 +1892,18 @@ impl ChatView {
         self.recount_prompt(cx);
     }
 
+    /// Whether the command drawer lists `command`: every command but `/attach` while attaching
+    /// is turned off.
+    fn offers(&self, command: &CommandInfo) -> bool {
+        self.files.enabled || !matches!(slash_commands::action_for(command), Some(Action::Attach))
+    }
+
     /// Opens the command drawer on the commands matching the composer's text, or closes it when
     /// that text is not a command name being typed.
     fn list_commands_for_draft(&mut self, cx: &mut Context<Self>) {
-        self.suggestions = Suggestions::for_text(&self.composer.read(cx).value());
+        self.suggestions = Suggestions::for_text(&self.composer.read(cx).value(), |command| {
+            self.offers(command)
+        });
         self.drawer_scroll.scroll_to_item(0);
         cx.notify();
     }
@@ -2023,7 +2036,7 @@ impl ChatView {
                 composer.set_value(name, window, cx);
                 composer.set_cursor_position(Position::new(0, u32::MAX), window, cx);
             });
-            self.suggestions = Suggestions::for_text(name);
+            self.suggestions = Suggestions::for_text(name, |command| self.offers(command));
             cx.notify();
         }
         Some(acceptance)

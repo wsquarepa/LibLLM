@@ -2,9 +2,10 @@
 //! offers to attach, the inline row that asks before a pasted path is attached, and the
 //! "Drop files to attach" tint. Every file still goes through [`ChatView::attach_paths`].
 
-use std::path::PathBuf;
+use std::fs::Metadata;
+use std::path::{Component, Path, PathBuf, Prefix};
 
-use adamantine_core::text::format_size;
+use adamantine_core::text::{error_chain, format_size};
 use gpui::{
     AnyElement, App, ClipboardEntry, ClipboardItem, Context, Div, InteractiveElement as _,
     IntoElement as _, ParentElement as _, Pixels, Role, StatefulInteractiveElement as _,
@@ -18,12 +19,14 @@ use url::Url;
 use super::attach::basename;
 use super::{ChatView, DROP_TO_ATTACH_SELECTOR, PASTE_AS_TEXT_SELECTOR, PASTE_ATTACH_SELECTOR};
 use crate::theme::type_scale::{HEADING_SIZE, SECONDARY_SIZE};
+use crate::tokio_bridge;
 
 const DROP_PROMPT: &str = "Drop files to attach";
 const PASTE_AS_TEXT_LABEL: &str = "Paste as text";
 const PASTE_ROW_ID: &str = "chat-paste-row";
 const ATTACH_LABEL: &str = "Attach";
 const FILE_URI_SCHEME_PREFIX: &str = "file://";
+const LOCAL_HOST: &str = "localhost";
 /// The share of the theme's primary colour that tints the composer card during a drag.
 const DROP_TINT_ALPHA: f32 = 0.1;
 const ROW_PADDING_X: Pixels = px(12.);
@@ -44,9 +47,23 @@ impl PastedFile {
     }
 }
 
-/// The path that `text` is as a whole: one absolute path or `file://` URI, trimmed and with one
-/// pair of surrounding quotes removed. Anything else, including a relative path that prose
-/// could happen to match and text over several lines, is `None`. Does not look at the disk.
+/// Whether `path` is absolute and on a local drive or filesystem. A UNC or device path names a
+/// network location, which a program must not touch merely because it was pasted: opening it
+/// sends the user's credentials to that host. Only Windows parses such prefixes, so elsewhere
+/// every absolute path passes.
+fn is_local_absolute(path: &Path) -> bool {
+    let local_prefix = !matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    );
+    path.is_absolute() && local_prefix
+}
+
+/// The path that `text` is as a whole: one absolute local path or `file://` URI, trimmed and
+/// with one pair of surrounding quotes removed. Anything else is `None`: a relative path that
+/// prose could happen to match, text over several lines, and any network location, which
+/// includes a `file://` URI naming a host other than `localhost`. Does not touch the disk.
 fn pasted_file_path(text: &str) -> Option<PathBuf> {
     let text = text.trim();
     let text = ['"', '\'']
@@ -59,12 +76,18 @@ fn pasted_file_path(text: &str) -> Option<PathBuf> {
     if text.is_empty() || text.contains(['\n', '\r']) {
         return None;
     }
-    let path = if text.starts_with(FILE_URI_SCHEME_PREFIX) {
+    let path = if let Some(rest) = text.strip_prefix(FILE_URI_SCHEME_PREFIX) {
+        // The authority is read here rather than from the parsed URL, which drops a host that
+        // is followed by a drive letter.
+        let host = rest.split('/').next().unwrap_or_default();
+        if !host.is_empty() && !host.eq_ignore_ascii_case(LOCAL_HOST) {
+            return None;
+        }
         Url::parse(text).ok()?.to_file_path().ok()?
     } else {
         PathBuf::from(text)
     };
-    path.is_absolute().then_some(path)
+    is_local_absolute(&path).then_some(path)
 }
 
 /// The copied files a clipboard holds, which macOS and Windows put there as paths.
@@ -75,22 +98,24 @@ fn clipboard_files(item: &ClipboardItem) -> Option<Vec<PathBuf>> {
     })
 }
 
-/// The existing file whose path `text` is, which the composer then offers to attach.
-fn pasted_file(text: &str) -> Option<PastedFile> {
-    let path = pasted_file_path(text)?;
-    let metadata = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
-    Some(PastedFile {
-        name: basename(&path),
-        size: metadata.len(),
-        text: text.to_owned(),
-        path,
-    })
+/// The size of the file at `path`, or `None` when nothing there is a file. Blocks on the
+/// filesystem, so it runs off the UI thread.
+fn file_size(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()
+        .filter(Metadata::is_file)
+        .map(|metadata| metadata.len())
 }
 
 impl ChatView {
     /// What the question of the paste row reads while a pasted path waits for an answer.
     pub fn paste_confirm(&self) -> Option<String> {
         self.pasted_file.as_ref().map(PastedFile::question)
+    }
+
+    /// Whether a pasted path is still being looked up, which holds its text back from the field.
+    pub fn paste_lookup_busy(&self) -> bool {
+        self.paste_lookups > 0
     }
 
     /// Whether the row's Paste as text has the keyboard focus.
@@ -105,10 +130,11 @@ impl ChatView {
     }
 
     /// Takes a paste into the composer's text field, and returns whether it did, so that the
-    /// field inserts nothing. Copied files attach. Text that is one path to an existing file
-    /// asks first, with Paste as text focused, so a reflexive Enter never attaches a file that
-    /// was slipped into the clipboard. Any other paste is left to the field. With attachments
-    /// turned off nothing is taken.
+    /// field inserts nothing. Copied files attach. Text that is one local path takes the paste
+    /// while the path is looked up off the UI thread: an existing file asks first, with Paste as
+    /// text focused, so a reflexive Enter never attaches a file that was slipped into the
+    /// clipboard, and anything else is pasted as the field would have pasted it. Any other
+    /// paste is left to the field. With attachments turned off nothing is taken.
     pub(super) fn paste_into_composer(
         &mut self,
         item: &ClipboardItem,
@@ -122,13 +148,51 @@ impl ChatView {
             self.attach_paths(paths, cx);
             return true;
         }
-        let Some(file) = item.text().and_then(|text| pasted_file(&text)) else {
+        let Some(text) = item.text() else {
             return false;
         };
+        let Some(path) = pasted_file_path(&text) else {
+            return false;
+        };
+        let lookup = {
+            let path = path.clone();
+            tokio_bridge::spawn_blocking(cx, move || file_size(&path))
+        };
+        self.paste_lookups += 1;
+        cx.spawn_in(window, async move |this, cx| {
+            let size = lookup.await.unwrap_or_else(|error| {
+                tracing::warn!(error = %error_chain(&error), "chat_view.paste_lookup");
+                None
+            });
+            this.update_in(cx, |view, window, cx| {
+                view.paste_lookups -= 1;
+                match size {
+                    Some(size) => view.ask_about_pasted(
+                        PastedFile {
+                            name: basename(&path),
+                            path,
+                            text,
+                            size,
+                        },
+                        window,
+                        cx,
+                    ),
+                    None => view.insert_pasted_text(text, window, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+        true
+    }
+
+    /// Shows the row that asks about `file`. A row still open is answered as Paste as text
+    /// first, so no pasted text is lost.
+    fn ask_about_pasted(&mut self, file: PastedFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_as_text(window, cx);
         self.pasted_file = Some(file);
         window.focus(&self.paste_focus, cx);
         cx.notify();
-        true
     }
 
     /// Ends the question of the paste row, giving the keyboard back to the composer.
@@ -139,14 +203,18 @@ impl ChatView {
         Some(file)
     }
 
-    /// Pastes the text that was asked about, at the cursor, and attaches nothing.
-    fn paste_as_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = self.answer_paste(window, cx) else {
-            return;
-        };
+    /// Pastes `text` over the selection, or at the cursor, as the field's own paste does.
+    fn insert_pasted_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.composer
-            .update(cx, |composer, cx| composer.insert(file.text, window, cx));
+            .update(cx, |composer, cx| composer.replace(text, window, cx));
         self.draft_changed(cx);
+    }
+
+    /// Pastes the text that was asked about and attaches nothing.
+    fn paste_as_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(file) = self.answer_paste(window, cx) {
+            self.insert_pasted_text(file.text, window, cx);
+        }
     }
 
     fn attach_pasted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -235,6 +303,7 @@ mod tests {
 
     use super::pasted_file_path;
 
+    #[cfg(unix)]
     #[test]
     fn a_whole_paste_that_is_one_absolute_path_or_file_uri_is_a_path() {
         let notes = Some(PathBuf::from("/home/me/my notes.md"));
@@ -244,6 +313,23 @@ mod tests {
             "\"/home/me/my notes.md\"",
             "'/home/me/my notes.md'",
             "file:///home/me/my%20notes.md",
+            "file://localhost/home/me/my%20notes.md",
+            "file://LOCALHOST/home/me/my%20notes.md",
+        ] {
+            assert_eq!(pasted_file_path(text), notes, "{text:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_whole_paste_that_is_one_drive_path_or_file_uri_is_a_path() {
+        let notes = Some(PathBuf::from(r"C:\Users\me\my notes.md"));
+        for text in [
+            r"C:\Users\me\my notes.md",
+            "  C:\\Users\\me\\my notes.md \n",
+            "\"C:\\Users\\me\\my notes.md\"",
+            "file:///C:/Users/me/my%20notes.md",
+            "file://localhost/C:/Users/me/my%20notes.md",
         ] {
             assert_eq!(pasted_file_path(text), notes, "{text:?}");
         }
@@ -256,14 +342,47 @@ mod tests {
             "   ",
             "notes.md",
             "./notes.md",
+            "~/notes.md",
             "read /home/me/notes.md",
             "\"/home/me/notes.md",
             "\"\"/home/me/notes.md\"\"",
             "/home/me/a.md\n/home/me/b.md",
             "https://example.com/a.md",
-            "file://elsewhere/home/me/a.md",
         ] {
             assert_eq!(pasted_file_path(text), None, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_file_uri_naming_another_host_is_not_a_path() {
+        for text in [
+            "file://attacker.example/share/a.md",
+            "file://attacker.example/C:/share/a.md",
+            "file://192.0.2.1/share/a.md",
+            "\"file://attacker.example/share/a.md\"",
+        ] {
+            assert_eq!(pasted_file_path(text), None, "{text:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_unc_or_device_path_is_not_a_path() {
+        for text in [
+            r"\\attacker.example\share\a.md",
+            "//attacker.example/share/a.md",
+            r"\\?\UNC\attacker.example\share\a.md",
+            r"\\.\pipe\a",
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\a.md",
+        ] {
+            assert_eq!(pasted_file_path(text), None, "{text:?}");
+        }
+        assert!(pasted_file_path(r"\\?\C:\Users\me\a.md").is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_unc_path_is_not_a_path_where_it_is_not_absolute() {
+        assert_eq!(pasted_file_path(r"\\attacker.example\share\a.md"), None);
     }
 }

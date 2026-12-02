@@ -730,6 +730,8 @@ pub struct ChatView {
     /// A file whose path was pasted as text, until the row that asks about it is answered.
     pasted_file: Option<external_files::PastedFile>,
     paste_focus: FocusHandle,
+    /// The lookups of pasted paths under way, each holding its paste back until it ends.
+    paste_lookups: usize,
     /// The files attached to the draft, which a send stores ahead of its text.
     attachments: PendingAttachments,
     /// The settings' `[files]`, as last read: whether attaching is on, and the per-message cap.
@@ -836,6 +838,7 @@ impl ChatView {
             file_drag_over_composer: false,
             pasted_file: None,
             paste_focus: cx.focus_handle().tab_stop(true),
+            paste_lookups: 0,
             attachments: PendingAttachments::default(),
             files: FilesConfig::default(),
             _subscriptions: vec![subscription, rows_changed],

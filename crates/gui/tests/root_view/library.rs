@@ -262,10 +262,11 @@ async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
-    for (kind, placeholder, creates) in [
-        (Kind::Character, "Filter characters", false),
-        (Kind::Persona, "Filter personas", false),
-        (Kind::SamplingPreset, "Filter sampling presets", true),
+    for (kind, placeholder, creates, imports) in [
+        (Kind::Character, "Filter characters", false, true),
+        (Kind::Persona, "Filter personas", false, true),
+        (Kind::SystemPrompt, "Filter system prompts", true, true),
+        (Kind::SamplingPreset, "Filter sampling presets", true, false),
     ] {
         click(&mut visual, leak(rail_selector(kind)));
         assert_eq!(
@@ -279,7 +280,7 @@ async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_
         );
         assert_eq!(
             rendered(&mut visual, LIBRARY_IMPORT_SELECTOR).is_some(),
-            !creates,
+            imports,
             "{kind:?}"
         );
     }
@@ -703,6 +704,16 @@ async fn the_library_filter_keeps_its_room_in_the_smallest_window(cx: &mut TestA
         assert!(modal.contains(&filter.origin), "{kind:?}");
         assert!(modal.contains(&button.bottom_right()), "{kind:?}");
     }
+
+    click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
+    let modal = bounds_of(&mut visual, LIBRARY_SELECTOR);
+    let filter = bounds_of(&mut visual, LIBRARY_FILTER_SELECTOR);
+    let import = bounds_of(&mut visual, LIBRARY_IMPORT_SELECTOR);
+    let new = bounds_of(&mut visual, LIBRARY_NEW_SELECTOR);
+    assert!(filter.size.width >= px(160.), "{filter:?}");
+    assert_eq!(import.left() - filter.right(), px(8.));
+    assert_eq!(new.left() - import.right(), px(8.));
+    assert!(modal.contains(&new.bottom_right()), "{modal:?} {new:?}");
 
     click(&mut visual, leak(rail_selector(Kind::Character)));
     click(&mut visual, LIBRARY_FILTER_SELECTOR);

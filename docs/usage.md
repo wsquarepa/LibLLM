@@ -151,7 +151,7 @@ group chat says each speaker's card may override the prompt.
 
 Drop character cards, world books, personas or system prompts anywhere on the window outside the
 composer, and the Library opens at the **Import view**. A drop on the composer attaches the files
-instead. **Import…** on the Library's Characters and Personas lists opens the file dialog, and
+instead. **Import…** on the Library's Characters, Personas and System prompts lists opens the file dialog, and
 the files it picks are read as that kind.
 
 The Import view shows one row per item: its kind, its name and a preview line, such as a card's

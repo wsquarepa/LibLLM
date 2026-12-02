@@ -1,29 +1,51 @@
 //! The bar over the cards or rows, with the filter, Import… and New, and what a kind that holds
-//! nothing shows in their place.
+//! nothing shows in their place. In the narrow layout the buttons keep only their icons, so the
+//! filter keeps its room beside both.
 
 use gpui::{Context, Div, Pixels, div, prelude::*, px};
-use gpui_component::button::ButtonVariants as _;
-use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::detail::marked;
 use super::{
-    EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Kind, Library,
+    EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Kind, Layout, Library,
     LibraryEvent, NEW_SELECTOR,
 };
 use crate::dialog_controls::{labelled_button, search_field};
+use crate::sidebar::icon_button;
 
 const GAP: Pixels = px(8.);
 const EMPTY_GAP: Pixels = px(12.);
 
+/// A toolbar button: its icon and `label`, or only the icon, named by its tooltip, when
+/// `icon_only`.
+fn toolbar_button(
+    selector: &'static str,
+    icon: IconName,
+    label: &'static str,
+    icon_only: bool,
+) -> Button {
+    if icon_only {
+        icon_button(selector, Icon::new(icon), label)
+    } else {
+        labelled_button(selector, Some(icon), label, None)
+    }
+}
+
 impl Library {
     /// New, for a kind the Library can create. Characters and Personas have no editor here, so
     /// they have none until the Library gains one.
-    fn new_button(&self, selector: &'static str, cx: &Context<Self>) -> Option<Div> {
+    fn new_button(
+        &self,
+        selector: &'static str,
+        icon_only: bool,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         match self.kind {
             Kind::SamplingPreset | Kind::SystemPrompt => Some(marked(
                 selector,
-                labelled_button(selector, Some(IconName::Plus), "New", None)
+                toolbar_button(selector, IconName::Plus, "New", icon_only)
                     .primary()
                     .on_click(cx.listener(|library, _, window, cx| {
                         if library.kind == Kind::SystemPrompt {
@@ -38,11 +60,11 @@ impl Library {
     }
 
     /// Import…, for a kind that has it, which asks for files and imports them as that kind.
-    fn import_button(&self, cx: &Context<Self>) -> Option<Div> {
+    fn import_button(&self, icon_only: bool, cx: &Context<Self>) -> Option<Div> {
         let kind = self.kind.import_kind()?;
         Some(marked(
             IMPORT_SELECTOR,
-            labelled_button(IMPORT_SELECTOR, Some(IconName::Download), "Import…", None)
+            toolbar_button(IMPORT_SELECTOR, IconName::Download, "Import…", icon_only)
                 .disabled(self.data_operations.running().is_some())
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(LibraryEvent::ChooseImportFiles(kind));
@@ -50,7 +72,8 @@ impl Library {
         ))
     }
 
-    pub(super) fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn toolbar(&self, layout: Layout, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let icon_only = layout == Layout::Narrow;
         h_flex()
             .flex_shrink_0()
             .gap(GAP)
@@ -61,8 +84,8 @@ impl Library {
                     .min_w_0()
                     .child(search_field(&self.filter, self.filter_label(), cx)),
             )
-            .children(self.import_button(cx))
-            .children(self.new_button(NEW_SELECTOR, cx))
+            .children(self.import_button(icon_only, cx))
+            .children(self.new_button(NEW_SELECTOR, icon_only, cx))
     }
 
     /// What stands where the cards or rows would, for a kind with nothing stored.
@@ -80,6 +103,6 @@ impl Library {
                     .text_color(cx.theme().muted_foreground)
                     .child(self.kind.empty_label()),
             )
-            .children(self.new_button(EMPTY_NEW_SELECTOR, cx))
+            .children(self.new_button(EMPTY_NEW_SELECTOR, false, cx))
     }
 }

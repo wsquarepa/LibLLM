@@ -635,7 +635,7 @@ impl Library {
                     .h_full()
                     .p(PADDING)
                     .gap(GAP)
-                    .child(self.toolbar(cx))
+                    .child(self.toolbar(layout, cx))
                     .child(self.items(items_width, layout, cx)),
             )
             .when(layout == Layout::Wide, |body| {

@@ -228,8 +228,8 @@ mod tests {
         let declarations = [
             format!(r#"<action id="{ACTION_ID}">"#),
             "<message>Authentication is required to unlock Adamantine Chat</message>".to_owned(),
-            "<allow_any>no</allow_any>".to_owned(),
-            "<allow_inactive>no</allow_inactive>".to_owned(),
+            "<allow_any>auth_self</allow_any>".to_owned(),
+            "<allow_inactive>auth_self</allow_inactive>".to_owned(),
             "<allow_active>auth_self</allow_active>".to_owned(),
         ];
 

@@ -219,8 +219,19 @@ mod tests {
     /// The last schema with system prompts keyed by slug and copied into each session.
     const BEFORE_SYSTEM_PROMPT_LINKS: i64 = 17;
 
-    /// Rewinds a current database to one of the schemas above.
+    /// Rewinds a current database to one of the schemas above. It undoes only the changes that
+    /// separate those schemas from the current one, so any other version is refused.
     fn rewind(database: &Path, key: Option<&DerivedKey>, version: i64) {
+        assert!(
+            [
+                BEFORE_SAMPLING_PRESETS,
+                BEFORE_THE_PRESET_IMPORT,
+                BEFORE_SYSTEM_PROMPT_LINKS,
+                BEFORE_REGEX_RULES,
+            ]
+            .contains(&version),
+            "no rewind to schema {version} is written"
+        );
         let connection = Connection::open(database).unwrap();
         if let Some(key) = key {
             connection.execute_batch(&key.key_pragma()).unwrap();
@@ -427,6 +438,9 @@ mod tests {
             "this backup predates data in the database that restoring it would discard \
              (regex rules: 2)"
         );
+        let untouched = Database::open_current(&dir.path().join("data.db"), None).unwrap();
+        assert_eq!(regex_rules::list(&untouched).unwrap().len(), 2);
+        drop(untouched);
         restore_backup(dir.path(), &id, None, None, NewerDataLoss::Accept).unwrap();
 
         let (_, version) =

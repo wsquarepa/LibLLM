@@ -429,17 +429,26 @@ impl WorldBookEditor {
         cx.notify();
     }
 
-    /// Removes the selected entry, without asking, and selects its neighbour.
+    /// Removes the selected entry, without asking, and selects its nearest shown neighbour. When
+    /// the filter leaves nothing shown, nothing is selected and the filter takes the focus.
     fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.selected else {
             return;
         };
         self.entries.remove(index);
-        self.selected = (!self.entries.is_empty()).then(|| index.min(self.entries.len() - 1));
+        let shown = self.shown(cx);
+        self.selected = shown
+            .iter()
+            .copied()
+            .find(|&shown| shown >= index)
+            .or_else(|| shown.last().copied());
         self.load_form(window, cx);
         match self.selected.and_then(|index| self.entries.get(index)) {
             Some(entry) => window.focus(&entry.focus, cx),
-            None => window.focus(&self.name_focus(cx), cx),
+            None if self.entries.is_empty() => window.focus(&self.name_focus(cx), cx),
+            None => self
+                .filter
+                .update(cx, |filter, cx| filter.focus(window, cx)),
         }
         cx.notify();
     }

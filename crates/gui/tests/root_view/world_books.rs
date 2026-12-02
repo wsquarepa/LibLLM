@@ -1310,4 +1310,22 @@ async fn the_list_keys_act_on_the_focused_row_when_the_filter_hides_the_selected
         ["HARBOUR-LORE", "KEYLESS-LORE"],
         "the focused entry, not the hidden one, is removed"
     );
+    assert_eq!(
+        editor_value(&view, &visual, |editor, _| editor.selected_entry()),
+        None,
+        "with nothing left shown, no hidden entry is selected"
+    );
+
+    press(&mut visual, "ctrl-a");
+    type_into_focus(&mut visual, "O");
+    click(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR);
+    press(&mut visual, "tab");
+    assert_focused_row(&view, &mut visual, 0, "Harbour, entry 1 of 2");
+    press(&mut visual, "delete");
+    assert_eq!(contents(&view, &visual), ["KEYLESS-LORE"]);
+    assert_eq!(
+        editor_value(&view, &visual, |editor, _| editor.selected_entry()),
+        None,
+        "the hidden neighbour is not selected after a delete"
+    );
 }

@@ -13,7 +13,7 @@ use gpui::{Context, Entity, Image, Window};
 use super::AppView;
 use super::worker::read_database;
 use crate::composer_chips::{ChipEvent, ComposerChips, RolePictures};
-use crate::library::{EditorStart, PresetDraft};
+use crate::library::{EditorStart, PresetDraft, SystemPromptEditorStart};
 
 /// Whose stored picture is read: a character's or a persona's.
 #[derive(Clone, Copy)]
@@ -150,6 +150,19 @@ impl AppView {
                 let blank = EditorStart::Unsaved(PresetDraft::default());
                 self.open_preset_editor(blank, window, cx);
             }
+            ChipEvent::SystemPrompt(prompt) => self.set_session_system_prompt(&id, prompt, cx),
+            ChipEvent::EditSystemPrompt(prompt) => {
+                let start = SystemPromptEditorStart::Stored(prompt);
+                self.edit_session_prompt(&id, start, false, window, cx);
+            }
+            ChipEvent::DuplicateSystemPrompt(prompt) => {
+                let start = SystemPromptEditorStart::Duplicate(prompt);
+                self.edit_session_prompt(&id, start, true, window, cx);
+            }
+            ChipEvent::NewSystemPrompt => {
+                self.edit_session_prompt(&id, SystemPromptEditorStart::New, true, window, cx);
+            }
+            ChipEvent::EditCharacter => self.open_library(window, cx),
         }
     }
 

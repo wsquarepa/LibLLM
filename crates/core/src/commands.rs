@@ -16,8 +16,8 @@ pub const COMMANDS: &[CommandInfo] = &[
         description: "Start a new, empty session",
     },
     CommandInfo {
-        name: "/system",
-        aliases: &[],
+        name: "/prompt",
+        aliases: &["/system"],
         description: "Select or edit system prompt",
     },
     CommandInfo {

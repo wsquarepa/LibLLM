@@ -14,13 +14,14 @@
 //! | `/character` | opens the Character chip's menu |
 //! | `/persona` | opens the Persona chip's menu |
 //! | `/preset` | opens the Sampling preset chip's menu |
+//! | `/prompt` (`/system`) | opens the Prompt chip's menu |
 //! | `/library` | opens the Library |
 //! | `/config` | opens the settings |
 //! | `/sidebar` | shows or hides the sidebar |
 //! | `/composer` | focuses the composer |
 //! | `/passkey` | opens the change-passkey dialog |
 //! | `/quit` | closes the window |
-//! | everything else (`/system`, `/chat`, `/note`, `/worldbook`, `/export`, `/macro`, `/next`, `/regex`, `/report`) | says it is not available yet |
+//! | everything else (`/chat`, `/note`, `/worldbook`, `/export`, `/macro`, `/next`, `/regex`, `/report`) | says it is not available yet |
 
 use adamantine_core::commands::CommandInfo;
 use gpui_kit_assets::IconName;
@@ -35,6 +36,7 @@ pub enum Action {
     Character,
     Persona,
     SamplingPreset,
+    Prompt,
     Config,
     Library,
     Sidebar,
@@ -54,6 +56,7 @@ pub fn action_for(command: &CommandInfo) -> Option<Action> {
         "/character" => Some(Action::Character),
         "/persona" => Some(Action::Persona),
         "/preset" => Some(Action::SamplingPreset),
+        "/prompt" => Some(Action::Prompt),
         "/library" => Some(Action::Library),
         "/config" => Some(Action::Config),
         "/sidebar" => Some(Action::Sidebar),
@@ -89,7 +92,7 @@ pub(crate) fn listing_of(command: &CommandInfo) -> Option<Listing> {
         "/character" => (IconName::UserRound, "Characters"),
         "/persona" => (IconName::Users, "Personas"),
         "/preset" => (IconName::SlidersHorizontal, "Sampling presets"),
-        "/system" => (IconName::SlidersHorizontal, "System prompts"),
+        "/prompt" => (IconName::FileText, "System prompts"),
         "/note" => (IconName::StickyNote, "Author's note"),
         "/worldbook" => (IconName::BookOpen, "World books"),
         "/macro" => (IconName::SquareTerminal, "Macros"),
@@ -138,7 +141,8 @@ mod tests {
             ("/worldbook", IconName::BookOpen),
             ("/persona", IconName::Users),
             ("/note", IconName::StickyNote),
-            ("/system", IconName::SlidersHorizontal),
+            ("/prompt", IconName::FileText),
+            ("/system", IconName::FileText),
         ] {
             let listing = find(name).and_then(listing_of).expect("a listed command");
             assert_eq!(listing.icon.path(), icon.path(), "{name}");
@@ -156,7 +160,6 @@ mod tests {
     #[test]
     fn goal_spec_commands_have_no_operation() {
         for name in [
-            "/system",
             "/chat",
             "/note",
             "/worldbook",

@@ -12,8 +12,8 @@ use adamantine_gui::chat_view::{
     SEND_SELECTOR, STATUS_STOP_SELECTOR, WRITING_STATUS_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
-    CHARACTER_CHIP_SELECTOR, CHIP_MENU_SELECTOR, PERSONA_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR,
-    SAMPLING_NEW_SELECTOR, character_option_selector,
+    CHARACTER_CHIP_SELECTOR, CHIP_MENU_SELECTOR, PERSONA_CHIP_SELECTOR, PROMPT_CHIP_SELECTOR,
+    SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR, character_option_selector,
 };
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::SEND_WITH_ENTER_SELECTOR;
@@ -284,6 +284,7 @@ async fn the_composer_is_one_card_holding_the_field_the_chips_and_send(cx: &mut 
         CHARACTER_CHIP_SELECTOR,
         PERSONA_CHIP_SELECTOR,
         SAMPLING_CHIP_SELECTOR,
+        PROMPT_CHIP_SELECTOR,
         SEND_SELECTOR,
     ] {
         let control = rendered(&mut visual, selector).expect("the control renders");

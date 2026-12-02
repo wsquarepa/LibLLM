@@ -1,5 +1,6 @@
 //! Database work behind the System prompts Library view.
 
+use adamantine_app::session_prompt;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::DbError;
@@ -23,6 +24,95 @@ fn list(db: &Database) -> Result<Vec<PromptEntry>, DbError> {
 }
 
 impl AppView {
+    /// Gives the Prompt chip the stored prompts and the open session's link, read off the
+    /// foreground. A reading that a later one overtakes is dropped. Until the reading for another
+    /// session lands, the chip shows no prompt as that session's.
+    pub(super) fn publish_prompt_chip(&mut self, cx: &mut Context<Self>) {
+        let Some(location) = self.database_location() else {
+            return;
+        };
+        let Some(session) = self.open_session_id().map(str::to_owned) else {
+            self.prompt_chip_session = None;
+            self.prompt_chip_reading = None;
+            self.composer_chips(cx)
+                .update(cx, |chips, cx| chips.forget_prompt(cx));
+            return;
+        };
+        if self.prompt_chip_session.as_deref() != Some(session.as_str()) {
+            self.prompt_chip_session = Some(session.clone());
+            self.composer_chips(cx)
+                .update(cx, |chips, cx| chips.forget_prompt(cx));
+        }
+        let reading = read_database(cx, location, move |db| {
+            session_prompt::choices_for_session(db, &session)
+        });
+        self.prompt_chip_reading = Some(cx.spawn(async move |this, cx| {
+            let listed = reading.await.map_err(|error| {
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.read_prompt_chip");
+                error.context("The system prompts cannot be listed")
+            });
+            this.update(cx, |view, cx| {
+                view.composer_chips(cx)
+                    .update(cx, |chips, cx| chips.show_prompt(listed, cx));
+                view.prompt_chip_reading = None;
+            })
+            .ok();
+        }));
+    }
+
+    /// Whether the Prompt chip's prompts are still being read.
+    #[doc(hidden)]
+    pub fn prompt_chip_busy(&self) -> bool {
+        self.prompt_chip_reading.is_some()
+    }
+
+    /// Links the session to the prompt off the foreground, which the next request resolves.
+    pub(super) fn set_session_system_prompt(
+        &mut self,
+        session_id: &str,
+        prompt_id: Uuid,
+        cx: &mut Context<Self>,
+    ) {
+        let session_id = session_id.to_owned();
+        self.write_sessions(
+            "set_system_prompt",
+            move |db| session_prompt::set_for_session(db, &session_id, prompt_id),
+            |view, (), cx| view.refresh_open_session(cx),
+            Self::report_role_failure,
+            cx,
+        );
+    }
+
+    /// Opens the Library at a system prompt editor for the session `session_id`. A prompt the
+    /// editor saves becomes the session's when `link` holds, and the chip shows what was saved
+    /// either way.
+    pub(super) fn edit_session_prompt(
+        &mut self,
+        session_id: &str,
+        start: SystemPromptEditorStart,
+        link: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.weak_entity();
+        let session_id = session_id.to_owned();
+        self.open_system_prompt_editor(
+            start,
+            Box::new(move |prompt, _, cx| {
+                this.update(cx, |view, cx| {
+                    if link {
+                        view.set_session_system_prompt(&session_id, prompt, cx);
+                    } else {
+                        view.publish_prompt_chip(cx);
+                    }
+                })
+                .ok();
+            }),
+            window,
+            cx,
+        );
+    }
+
     pub(super) fn show_library_system_prompts(
         &self,
         library: &Entity<Library>,

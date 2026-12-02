@@ -279,7 +279,12 @@ impl ComposerChips {
     }
 
     /// Closes the menu and reports an action that leads away from it.
-    fn leave_menu_for(&mut self, event: ChipEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn leave_menu_for(
+        &mut self,
+        event: ChipEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.close_menu(window, cx);
         cx.emit(event);
     }

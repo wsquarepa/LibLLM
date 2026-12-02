@@ -233,6 +233,10 @@ pub struct AppView {
     library_presets_reading: Option<Task<()>>,
     /// The session whose preset the Sampling preset chip was last asked to show.
     sampling_chip_session: Option<String>,
+    /// The latest reading for the Prompt chip. Replacing it drops what it would still have shown.
+    prompt_chip_reading: Option<Task<()>>,
+    /// The session whose prompts the Prompt chip was last asked to show.
+    prompt_chip_session: Option<String>,
     /// The editor the Library opens once its presets are listed, by whichever listing lands.
     pending_preset_editor: Option<EditorStart>,
     /// `config.toml` as Settings last read it: what Settings shows, how messages are shown and
@@ -399,6 +403,8 @@ impl AppView {
             sampling_chip_reading: None,
             library_presets_reading: None,
             sampling_chip_session: None,
+            prompt_chip_reading: None,
+            prompt_chip_session: None,
             pending_preset_editor: None,
             sidebar,
             portraits: PortraitCache::default(),
@@ -519,6 +525,11 @@ impl AppView {
             Some(Action::SamplingPreset) => {
                 self.chat.update(cx, |chat, cx| {
                     chat.open_chip_menu(ChipKind::Sampling, window, cx);
+                });
+            }
+            Some(Action::Prompt) => {
+                self.chat.update(cx, |chat, cx| {
+                    chat.open_chip_menu(ChipKind::Prompt, window, cx);
                 });
             }
             Some(Action::Library) => self.open_library(window, cx),

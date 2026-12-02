@@ -135,6 +135,7 @@ impl AppView {
             self._library_subscription = None;
             self.preset_for_wizard = None;
             window.close_dialog(cx);
+            self.publish_prompt_chip(cx);
         }
     }
 
@@ -143,7 +144,8 @@ impl AppView {
     }
 
     /// Opens the Library directly at a system prompt draft. Saving passes its stored UUID to
-    /// `on_saved` after returning to the caller. Cancelling drops the callback.
+    /// `on_saved` after returning to the caller. Cancelling drops the callback. An open Library
+    /// takes the editor in place when it is free to.
     pub fn open_system_prompt_editor(
         &mut self,
         start: SystemPromptEditorStart,
@@ -151,7 +153,14 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_library_editing(LibraryStart::Prompt(start, on_saved), window, cx);
+        match self.library.clone() {
+            Some(library) => {
+                library.update(cx, |library, cx| {
+                    library.edit_system_prompt_from_outside(start, on_saved, window, cx);
+                });
+            }
+            None => self.open_library_editing(LibraryStart::Prompt(start, on_saved), window, cx),
+        }
     }
 
     /// Opens the Library, entering an editor once its objects are listed when requested.
@@ -213,10 +222,11 @@ impl AppView {
                 })
                 .on_close(move |_, _, cx| {
                     closed
-                        .update(cx, |view, _| {
+                        .update(cx, |view, cx| {
                             view.library = None;
                             view._library_subscription = None;
                             view.preset_for_wizard = None;
+                            view.publish_prompt_chip(cx);
                         })
                         .ok();
                 })

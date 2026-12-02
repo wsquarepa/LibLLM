@@ -491,6 +491,7 @@ impl AppView {
             .update(cx, |chat, cx| chat.show(shown, window, cx));
         self.publish_roles(cx);
         self.publish_sampling_chip(cx);
+        self.publish_prompt_chip(cx);
     }
 
     /// Lists `sessions` in the sidebar with their characters' `pictures`, by session id.

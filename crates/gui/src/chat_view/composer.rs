@@ -278,6 +278,15 @@ impl ChatView {
             .rounded(CARD_RADIUS)
             .overflow_hidden()
             .shadow(vec![shadow])
+            // Escape from anywhere in the card, the text or a file, cancels an edit open in it.
+            .on_action(cx.listener(|view, _: &Escape, window, cx| {
+                if view.is_editing_in_composer() {
+                    view.cancel_composer_edit(window, cx);
+                    window.focus(&view.composer_focus(cx), cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_drag_move(
                 cx.listener(|view, event: &DragMoveEvent<ExternalPaths>, _, cx| {
                     let over = event.bounds.contains(&event.event.position);

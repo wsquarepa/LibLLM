@@ -67,6 +67,20 @@ async fn editing_a_message_opens_it_in_the_composer_with_its_files_and_cancel_br
     assert_eq!(stored_messages(&id).len(), 3, "cancelling stores nothing");
 
     click(&mut visual, leak(edit_selector(0)));
+    wait_for_counted_thumbnails(&view, &mut visual, 1);
+    focus_composer(&mut visual);
+    press(&mut visual, "tab");
+    assert!(
+        thumbnail_focused(&view, &mut visual, 0),
+        "Tab from the text reaches the file, not Cancel"
+    );
+    keys(&mut visual, "escape");
+
+    assert_eq!(composer_text(&view, &visual), "half a thought");
+    assert_eq!(thumbnails(&view, &visual), draft_files);
+    assert_eq!(rendered(&mut visual, COMPOSER_EDIT_SELECTOR), None);
+
+    click(&mut visual, leak(edit_selector(0)));
     click(&mut visual, COMPOSER_EDIT_CANCEL_SELECTOR);
 
     assert_eq!(composer_text(&view, &visual), "half a thought");

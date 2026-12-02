@@ -2567,6 +2567,16 @@ pub(crate) fn thumbnails(view: &Entity<AppView>, visual: &VisualTestContext) -> 
     chat_value(view, visual, |chat, _| chat.thumbnails())
 }
 
+/// Whether the composer's thumbnail `index` has the focus.
+pub(crate) fn thumbnail_focused(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    index: usize,
+) -> bool {
+    let chat = view.read_with(visual, |view, _| view.chat().clone());
+    visual.update(|window, cx| chat.read(cx).thumbnail_focused(index, window))
+}
+
 /// What every tokenize request counts besides the words, so a count by the server tokenizer can
 /// never be mistaken for the character estimate.
 pub(crate) const BASE_TOKENS: usize = 7;

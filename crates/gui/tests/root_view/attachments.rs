@@ -304,11 +304,6 @@ async fn send_waits_for_a_file_being_read_whose_tokens_the_estimate_then_adds(
     wait_for_strip_reading(&view, &mut visual, "47 / 8,192 tokens");
 }
 
-fn thumbnail_focused(view: &Entity<AppView>, visual: &mut VisualTestContext, index: usize) -> bool {
-    let chat = view.read_with(visual, |view, _| view.chat().clone());
-    visual.update(|window, cx| chat.read(cx).thumbnail_focused(index, window))
-}
-
 #[gpui::test]
 async fn thumbnails_follow_the_draft_in_tab_order_and_delete_or_backspace_removes_one(
     cx: &mut TestAppContext,

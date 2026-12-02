@@ -2380,11 +2380,7 @@ impl Render for ChatView {
             .size_full()
             .child(self.row_menu.clone())
             .on_action(cx.listener(|view, _: &Escape, window, cx| {
-                if view.composer_edit.is_some()
-                    && view.composer_focus(cx).contains_focused(window, cx)
-                {
-                    view.cancel_composer_edit(window, cx);
-                } else if view.editing.is_some() {
+                if view.editing.is_some() {
                     view.cancel_edit(window, cx);
                 } else if view.generation.is_some() {
                     view.stop_generation(cx);

@@ -1,13 +1,14 @@
 //! The World book adapter: normalized and SillyTavern lorebook JSON.
 
 use std::collections::HashSet;
-use std::path::Path;
 
+use adamantine_core::text::folded_name;
 use adamantine_core::worldinfo::{WorldBook, parse_worldbook_json};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
+use uuid::Uuid;
 
-use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem, slug_key};
+use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem};
 
 const KIND: ImportKind = ImportKind::WorldBook;
 
@@ -42,23 +43,39 @@ pub(super) fn preview(book: &WorldBook) -> String {
     }
 }
 
-pub(super) fn validate_name(path: &Path, name: &str) -> Result<(), ImportError> {
-    slug_key::validate_name(path, KIND, name)
-}
-
 pub(super) fn name_key(name: &str) -> String {
-    slug_key::key(name)
+    folded_name(name)
 }
 
+/// The UUID this adapter stored `stored` under.
+#[expect(
+    clippy::expect_used,
+    reason = "this adapter makes every World book's key from its UUID"
+)]
+fn id(stored: &StoredItem) -> Uuid {
+    Uuid::parse_str(stored.key()).expect("a World book is keyed by its UUID")
+}
+
+fn stored_item(id: Uuid, name: String) -> StoredItem {
+    StoredItem {
+        kind: KIND,
+        key: id.to_string(),
+        name,
+    }
+}
+
+/// The book whose name equals `name` case-insensitively.
 pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
-    Ok(slug_key::find(KIND, db.list_worldbooks()?, name))
+    Ok(db
+        .find_worldbook(name)?
+        .map(|listing| stored_item(listing.id, listing.name)))
 }
 
 pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
     Ok(db
         .list_worldbooks()?
         .into_iter()
-        .map(|(key, _)| key)
+        .map(|listing| folded_name(&listing.name))
         .collect())
 }
 
@@ -66,19 +83,22 @@ pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
     Ok(db
         .list_worldbooks()?
         .into_iter()
-        .map(|(_, name)| name)
+        .map(|listing| listing.name)
         .collect())
 }
 
 /// The sessions the book is attached to.
 pub(super) fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, DbError> {
-    db.count_sessions_with_worldbook(stored.key())
+    db.count_sessions_with_worldbook(id(stored))
 }
 
+/// Stores the book under a new UUIDv4.
 pub(super) fn insert(db: &Database, book: &WorldBook) -> Result<StoredItem, DbError> {
-    slug_key::insert(KIND, &book.name, |key| db.insert_worldbook(key, book))
+    let id = db.insert_worldbook(book)?;
+    Ok(stored_item(id, book.name.trim().to_owned()))
 }
 
+/// Replaces the stored book's name and entries, keeping its UUID.
 pub(super) fn replace(db: &Database, stored: &StoredItem, book: &WorldBook) -> Result<(), DbError> {
-    db.update_worldbook(stored.key(), book)
+    db.save_worldbook(id(stored), book)
 }

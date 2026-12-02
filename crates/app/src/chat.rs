@@ -31,6 +31,7 @@ use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use thiserror::Error;
 use tokio::sync::{Notify, mpsc};
+use uuid::Uuid;
 
 use crate::presets::PresetLibrary;
 use crate::prompt::TurnPrompt;
@@ -63,8 +64,8 @@ pub struct ChatContext {
     pub instruct_preset: InstructPreset,
     pub reasoning_preset: Option<ReasoningPreset>,
     pub sampling_overrides: SamplingOverrides,
-    /// The world books the config enables for every session; a session's own are added to them.
-    pub worldbooks: Vec<String>,
+    /// The global World books, which apply to every session ahead of a session's own.
+    pub worldbooks: Vec<Uuid>,
     /// The config's regex rules. Those of the prompt-send scope rewrite the text sent.
     pub regex: Vec<RegexRule>,
     /// The most tokens a prompt may take. The oldest messages are left out until it fits.
@@ -119,7 +120,7 @@ impl ChatConnection {
             instruct_preset: self.presets.instruct(config).preset.clone(),
             reasoning_preset: Some(self.presets.reasoning(config).preset.clone()),
             sampling_overrides: self.sampling_overrides.clone(),
-            worldbooks: config.worldbooks.clone(),
+            worldbooks: config.global_worldbooks(),
             regex: config.regex.clone(),
             context_limit: context_limit(
                 config.summarization.context_size,
@@ -1325,29 +1326,26 @@ pub(crate) mod tests {
     async fn the_prompt_carries_the_world_book_entry_a_keyword_triggers() {
         let mut store = store();
         let session_id = character_session(&mut store, &ada());
-        store
+        let lore = store
             .reader
-            .insert_worldbook(
-                "lore",
-                &WorldBook {
-                    name: "Lore".to_owned(),
-                    entries: vec![Entry {
-                        keys: vec!["dragon".to_owned()],
-                        secondary_keys: Vec::new(),
-                        selective: false,
-                        content: "Dragons hoard {{char}}'s gold.".to_owned(),
-                        constant: false,
-                        enabled: true,
-                        order: 0,
-                        depth: 4,
-                        case_sensitive: false,
-                    }],
-                },
-            )
+            .insert_worldbook(&WorldBook {
+                name: "Lore".to_owned(),
+                entries: vec![Entry {
+                    keys: vec!["dragon".to_owned()],
+                    secondary_keys: Vec::new(),
+                    selective: false,
+                    content: "Dragons hoard {{char}}'s gold.".to_owned(),
+                    constant: false,
+                    enabled: true,
+                    order: 0,
+                    depth: 4,
+                    case_sensitive: false,
+                }],
+            })
             .expect("world book is stored");
 
         let prompt = prompt_sent(&store, &session_id, "Tell me about the dragon", |ctx| {
-            ctx.worldbooks = vec!["lore".to_owned()];
+            ctx.worldbooks = vec![lore];
         })
         .await;
 

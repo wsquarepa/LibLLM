@@ -61,6 +61,10 @@ fn rewind_to_schema_v11(db_path: &std::path::Path) {
         .expect("database opens")
         .execute_batch(
             "DELETE FROM schema_version WHERE version > 11; \
+             DROP TABLE session_worldbooks; \
+             DROP TABLE worldbooks; \
+             CREATE TABLE worldbooks (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, entries TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); \
+             CREATE TABLE session_worldbooks (session_id TEXT NOT NULL, worldbook_slug TEXT NOT NULL, PRIMARY KEY (session_id, worldbook_slug), FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE); \
              DROP INDEX idx_sessions_sampling_preset; \
              ALTER TABLE sessions DROP COLUMN sampling_preset_id; \
              DROP TABLE sampling_presets; \

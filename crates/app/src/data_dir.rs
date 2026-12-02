@@ -9,6 +9,7 @@
 //! [`OpenedDataDir`], so a caller can move them onto a worker thread: passkey derivation is
 //! deliberately slow. They do not take the lock themselves; the caller must hold it.
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -19,10 +20,12 @@ use adamantine_core::preset::{
 };
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::text::error_chain;
+use adamantine_core::worldinfo::configured_worldbook_id;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, MigrationInputs, PRESET_IMPORT_VERSION};
 use rusqlite::ErrorCode;
 use thiserror::Error;
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::data_dir_validation::has_legacy_data;
@@ -460,14 +463,19 @@ fn finish_preset_migration(path: &Path, opening: Opening) -> MainDatabase {
     }
 }
 
-/// Drops the imported `[sampling]` section from `config.toml` and turns preset names into
-/// identities. Each step changes nothing once it has been done. The database has already committed
-/// by now, so a file that cannot be read, parsed or replaced is logged and left for the next open
-/// to retry. Settings loading reports an unreadable file on its own.
+/// Drops the imported `[sampling]` section from `config.toml` and turns preset and World book
+/// names into identities. Each step changes nothing once it has been done. The database has
+/// already committed by now, so a file that cannot be read, parsed or replaced is logged and left
+/// for the next open to retry. Settings loading reports an unreadable file on its own.
 fn rewrite_preset_config(path: &Path, database: &Database) {
     let library = PresetLibrary::load(database)
         .inspect_err(|error| tracing::warn!(error = %error_chain(&error), "preset_migration.library_unreadable"))
         .ok();
+    let worldbooks = database
+        .list_worldbooks()
+        .inspect_err(|error| tracing::warn!(error = %error_chain(&error), "worldbook_migration.books_unreadable"))
+        .ok()
+        .map(|books| books.into_iter().map(|book| book.id).collect::<HashSet<_>>());
     let rewritten = adamantine_config::rewrite_config(&path.join("config.toml"), |document| {
         let mut changed = document.remove("sampling").is_some();
         if let Some(library) = &library {
@@ -475,11 +483,39 @@ fn rewrite_preset_config(path: &Path, database: &Database) {
                 changed |= adamantine_config::replace_string(document, key, rewrite);
             }
         }
+        if let Some(worldbooks) = &worldbooks {
+            changed |= adamantine_config::replace_string_array(document, "worldbooks", |entries| {
+                global_worldbook_ids(entries, worldbooks)
+            });
+        }
         changed
     });
     if let Err(error) = rewritten {
         tracing::warn!(error = %error_chain(&error), "preset_migration.config_rewrite_failed");
     }
+}
+
+/// The `config.toml` `worldbooks` entries with each 3.x name replaced by the UUID of the book in
+/// `stored` it names, and the names that name none dropped with one warning counting them.
+/// `None` when every entry is already a UUID, so a rewritten list is never changed again.
+fn global_worldbook_ids(entries: &[&str], stored: &HashSet<Uuid>) -> Option<Vec<String>> {
+    if entries.iter().all(|entry| Uuid::parse_str(entry).is_ok()) {
+        return None;
+    }
+    let mut ids = Vec::new();
+    let mut dropped = 0usize;
+    for entry in entries {
+        let id = configured_worldbook_id(entry);
+        if Uuid::parse_str(entry).is_err() && !stored.contains(&id) {
+            dropped += 1;
+        } else if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if dropped > 0 {
+        tracing::warn!(dropped, "worldbook_migration.global_names_dropped");
+    }
+    Some(ids.iter().map(Uuid::to_string).collect())
 }
 
 fn delete_imported_files(files: &[PathBuf]) {

@@ -68,9 +68,17 @@ pub enum DbError {
     #[error("system prompt not found: {slug}")]
     PromptNotFound { slug: String },
 
-    /// The requested worldbook was not found.
-    #[error("worldbook not found: {slug}")]
-    WorldbookNotFound { slug: String },
+    /// No World book has this UUID.
+    #[error("world book not found: {id}")]
+    WorldbookNotFound { id: Uuid },
+
+    /// Another World book's name equals this one case-insensitively.
+    #[error("a world book named {name:?} already exists")]
+    WorldbookNameInUse { name: String },
+
+    /// The name is empty or holds only whitespace.
+    #[error("a world book needs a name")]
+    BlankWorldbookName,
 
     /// The database is not available for save (e.g. no db handle in current mode).
     #[error("database not available for save")]

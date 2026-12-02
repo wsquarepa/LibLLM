@@ -14,6 +14,7 @@ use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::optional;
+use uuid::Uuid;
 
 use crate::message_header::role_name;
 use crate::sessions::{load_active_card_author_note, load_active_persona};
@@ -179,34 +180,37 @@ pub(crate) fn rendered_branch(
         .collect())
 }
 
-/// The world books `configured` for every session followed by the session's own, each once.
-pub fn enabled_worldbook_names(session: &Session, configured: &[String]) -> Vec<String> {
-    let mut enabled = configured.to_vec();
-    for name in &session.worldbooks {
-        if !enabled.iter().any(|existing| existing == name) {
-            enabled.push(name.clone());
+/// The World books that apply to `session`: the `global` ones followed by the session's own,
+/// each once.
+pub fn applying_worldbook_ids(session: &Session, global: &[Uuid]) -> Vec<Uuid> {
+    let mut applying: Vec<Uuid> = Vec::with_capacity(global.len() + session.worldbooks.len());
+    for &id in global.iter().chain(&session.worldbooks) {
+        if !applying.contains(&id) {
+            applying.push(id);
         }
     }
-    enabled
+    applying
 }
 
-/// The world books named in `enabled`, ready to scan. A name no stored world book has is
-/// skipped; one that exists but cannot be read is the error.
+/// The World books `ids`, in order, ready to scan. A UUID with no book, which only a global
+/// entry of the config can hold, is skipped with a warning naming it; a book that exists but
+/// cannot be read is the error.
 pub fn load_runtime_worldbooks(
-    enabled: &[String],
+    ids: &[Uuid],
     db: Option<&Database>,
 ) -> Result<Vec<RuntimeWorldBook>, DbError> {
     let _span = tracing::info_span!(
         "worldbook.runtime",
         phase = "hydrate",
-        enabled_count = enabled.len()
+        enabled_count = ids.len()
     )
     .entered();
     let Some(db) = db else { return Ok(Vec::new()) };
     let mut books = Vec::new();
-    for name in enabled {
-        if let Some(book) = optional(db.load_worldbook(name))? {
-            books.push(RuntimeWorldBook::from_worldbook(&book));
+    for &id in ids {
+        match optional(db.get_worldbook(id))? {
+            Some(book) => books.push(RuntimeWorldBook::from_worldbook(&book)),
+            None => tracing::warn!(%id, "worldbook.missing"),
         }
     }
     Ok(books)
@@ -294,15 +298,15 @@ pub struct TurnPrompt {
 }
 
 impl TurnPrompt {
-    /// Reads what the turn's prompt needs for `session` from `db`. `configured_worldbooks` are
-    /// the world books the config enables for every session, and `regex` the config's rules.
+    /// Reads what the turn's prompt needs for `session` from `db`. `global_worldbooks` are the
+    /// World books the config applies to every session, and `regex` the config's rules.
     /// Errors when a card, persona, world book or builtin prompt the prompt names exists but
     /// cannot be read.
     pub fn load(
         session: &Session,
         db: Option<&Database>,
         context: &ContextManager,
-        configured_worldbooks: &[String],
+        global_worldbooks: &[Uuid],
         regex: &[RegexRule],
         instruct_preset: &InstructPreset,
         reasoning_preset: Option<&ReasoningPreset>,
@@ -313,7 +317,7 @@ impl TurnPrompt {
             Some(names) => Some(names.character.clone()),
             None => session.characters.first().map(|c| c.slug.clone()),
         };
-        let enabled = enabled_worldbook_names(session, configured_worldbooks);
+        let applying = applying_worldbook_ids(session, global_worldbooks);
         Ok(Self {
             messages: context
                 .summary_aware_path(&branch)
@@ -324,7 +328,7 @@ impl TurnPrompt {
             lore_character,
             user_name: persona_name(session, db)?,
             names,
-            worldbooks: load_runtime_worldbooks(&enabled, db)?,
+            worldbooks: load_runtime_worldbooks(&applying, db)?,
             card_note: load_active_card_author_note(session, db)?,
             session_note: session.author_note.clone(),
             rules: compile_rules(regex),
@@ -558,7 +562,6 @@ where
 mod tests {
     use super::*;
     use adamantine_core::character::CharacterCard;
-    use adamantine_core::config::Config;
     use adamantine_storage::DbError;
 
     fn session_with_user_message(content: &str) -> Session {
@@ -747,45 +750,17 @@ mod tests {
     }
 
     #[test]
-    fn enabled_worldbook_names_session_only() {
+    fn global_books_apply_first_and_each_book_applies_once() {
+        let [shared, own, global] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
         let session = Session {
-            worldbooks: vec!["lore_a".to_owned(), "lore_b".to_owned()],
+            worldbooks: vec![own, shared],
             ..Session::default()
         };
-        let cfg = Config::default();
 
-        let names = enabled_worldbook_names(&session, &cfg.worldbooks);
-        assert_eq!(names, vec!["lore_a", "lore_b"]);
-    }
-
-    #[test]
-    fn enabled_worldbook_names_merged_dedup() {
-        let session = Session {
-            worldbooks: vec!["shared".to_owned(), "session_only".to_owned()],
-            ..Session::default()
-        };
-        let cfg = Config {
-            worldbooks: vec!["shared".to_owned(), "cfg_only".to_owned()],
-            ..Config::default()
-        };
-
-        let names = enabled_worldbook_names(&session, &cfg.worldbooks);
-        assert!(names.contains(&"shared".to_owned()));
-        assert!(names.contains(&"cfg_only".to_owned()));
-        assert!(names.contains(&"session_only".to_owned()));
         assert_eq!(
-            names.iter().filter(|n| *n == "shared").count(),
-            1,
-            "shared should appear exactly once"
+            applying_worldbook_ids(&session, &[global, shared]),
+            [global, shared, own]
         );
-    }
-
-    #[test]
-    fn enabled_worldbook_names_both_empty() {
-        let session = Session::default();
-        let cfg = Config::default();
-
-        let names = enabled_worldbook_names(&session, &cfg.worldbooks);
-        assert!(names.is_empty());
+        assert_eq!(applying_worldbook_ids(&session, &[]), [own, shared]);
     }
 }

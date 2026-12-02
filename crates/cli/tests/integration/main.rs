@@ -16,3 +16,4 @@ mod import_subcommand;
 mod persistence;
 mod recover_subcommand;
 mod tokenization;
+mod world_books;

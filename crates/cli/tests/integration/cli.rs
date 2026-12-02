@@ -1451,9 +1451,8 @@ async fn a_continued_one_shot_includes_world_book_entries_and_positions_the_auth
         },
     )
     .unwrap();
-    db.insert_worldbook(
-        "lore",
-        &adamantine_core::worldinfo::WorldBook {
+    let lore = db
+        .insert_worldbook(&adamantine_core::worldinfo::WorldBook {
             name: "Lore".to_owned(),
             entries: vec![adamantine_core::worldinfo::Entry {
                 keys: vec!["hello".to_owned()],
@@ -1466,12 +1465,11 @@ async fn a_continued_one_shot_includes_world_book_entries_and_positions_the_auth
                 depth: 2,
                 case_sensitive: false,
             }],
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     let mut session = Session {
         character: Some("guide".to_owned()),
-        worldbooks: vec!["lore".to_owned()],
+        worldbooks: vec![lore],
         author_note: Some(adamantine_core::author_note::AuthorNote {
             text: "Write one sentence.".to_owned(),
             depth: 1,

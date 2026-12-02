@@ -3,8 +3,31 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
+use crate::character::slugify;
 use crate::redact::JsonError;
+
+/// ADR-0018's namespace for the UUIDs a migration derives for rows that had none.
+const MIGRATED_ID_NAMESPACE: Uuid = uuid::uuid!("340fecf1-477f-419a-81eb-26945ab16a16");
+
+/// The UUID the migration to UUID keys gave the 3.x World book that `legacy_name` named: UUIDv5
+/// from ADR-0018's namespace and `worldbook:<slug>`, where the slug is the 3.x storage key of the
+/// name. A stored slug is its own slug, so the book's slug and every name 3.x stored for it yield
+/// the same UUID, and re-running the migration on restored 3.x data yields it again.
+pub fn migrated_worldbook_id(legacy_name: &str) -> Uuid {
+    Uuid::new_v5(
+        &MIGRATED_ID_NAMESPACE,
+        format!("worldbook:{}", slugify(legacy_name)).as_bytes(),
+    )
+}
+
+/// The World book one entry of the `config.toml` `worldbooks` list names: the entry itself when
+/// it is a UUID, otherwise a 3.x name the config rewrite after the migration has not replaced
+/// yet, which names the book [`migrated_worldbook_id`] derives.
+pub fn configured_worldbook_id(entry: &str) -> Uuid {
+    Uuid::parse_str(entry).unwrap_or_else(|_| migrated_worldbook_id(entry))
+}
 
 /// A named collection of lorebook entries with keyword-activated content injection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -312,6 +335,19 @@ fn build_window(messages: &[&str], depth: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_3x_name_and_its_slug_name_the_book_its_migration_derived() {
+        let middle_earth = Uuid::parse_str("317b8b02-4bc4-5788-86d5-a0acff4a2bc3").unwrap();
+
+        assert_eq!(migrated_worldbook_id("middle-earth"), middle_earth);
+        assert_eq!(migrated_worldbook_id("Middle Earth"), middle_earth);
+        assert_eq!(configured_worldbook_id("Middle Earth"), middle_earth);
+        assert_eq!(
+            configured_worldbook_id("317b8b02-4bc4-5788-86d5-a0acff4a2bc3"),
+            middle_earth
+        );
+    }
 
     fn make_entry(keys: Vec<&str>, content: &str) -> Entry {
         Entry {

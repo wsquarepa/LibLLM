@@ -889,6 +889,10 @@ fn back_up_before_the_preset_import(data_dir: &Path) -> String {
         .expect("database opens")
         .execute_batch(
             "DELETE FROM schema_version WHERE version >= 16; \
+             DROP TABLE session_worldbooks; \
+             DROP TABLE worldbooks; \
+             CREATE TABLE worldbooks (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, entries TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); \
+             CREATE TABLE session_worldbooks (session_id TEXT NOT NULL, worldbook_slug TEXT NOT NULL, PRIMARY KEY (session_id, worldbook_slug), FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE); \
              DROP TRIGGER keep_default_sampling_preset; \
              DROP TABLE instruct_presets; \
              DROP TABLE context_presets; \
@@ -970,6 +974,10 @@ fn a_backup_from_before_sampling_presets_is_refused_for_the_sampling_presets_alo
         .unwrap()
         .execute_batch(
             "DELETE FROM schema_version WHERE version > 13; \
+             DROP TABLE session_worldbooks; \
+             DROP TABLE worldbooks; \
+             CREATE TABLE worldbooks (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, entries TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); \
+             CREATE TABLE session_worldbooks (session_id TEXT NOT NULL, worldbook_slug TEXT NOT NULL, PRIMARY KEY (session_id, worldbook_slug), FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE); \
              DROP TABLE instruct_presets; \
              DROP TABLE context_presets; \
              DROP TABLE reasoning_presets; \

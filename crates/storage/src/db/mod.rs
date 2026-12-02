@@ -13,7 +13,6 @@ use adamantine_core::persona::PersonaFile;
 use adamantine_core::session::{Node, NodeId, SaveMode, Session};
 use adamantine_core::system_prompt::SystemPromptFile;
 use adamantine_core::text::error_chain;
-use adamantine_core::worldinfo::WorldBook;
 
 mod characters;
 mod context_presets;
@@ -42,6 +41,7 @@ pub use migrations::{
 pub use prompts::PromptListEntry;
 pub use session_usage::CharacterPresence;
 pub use sessions::{CharacterBinding, LastMessage, SessionListEntry};
+pub use worldbooks::WorldBookListing;
 
 static CIPHER_LOG_SUPPRESSED: OnceLock<()> = OnceLock::new();
 
@@ -103,6 +103,13 @@ fn read_uuid(row: &Row<'_>, index: usize) -> rusqlite::Result<Uuid> {
     Uuid::parse_str(&id).map_err(|source| {
         rusqlite::Error::FromSqlConversionFailure(index, Type::Text, Box::new(source))
     })
+}
+
+/// Whether `source` is SQLite's error for a violated constraint of the kind `extended_code`.
+fn is_constraint(source: &rusqlite::Error, extended_code: i32) -> bool {
+    source
+        .sqlite_error()
+        .is_some_and(|error| error.extended_code == extended_code)
 }
 
 fn apply_key(conn: &Connection, key: &DerivedKey) -> Result<()> {
@@ -515,26 +522,6 @@ impl Database {
         characters::delete_character(&self.conn, slug)
     }
 
-    pub fn insert_worldbook(&self, slug: &str, book: &WorldBook) -> Result<()> {
-        worldbooks::insert_worldbook(&self.conn, slug, book)
-    }
-
-    pub fn load_worldbook(&self, slug: &str) -> Result<WorldBook> {
-        worldbooks::load_worldbook(&self.conn, slug)
-    }
-
-    pub fn list_worldbooks(&self) -> Result<Vec<(String, String)>> {
-        worldbooks::list_worldbooks(&self.conn)
-    }
-
-    pub fn update_worldbook(&self, slug: &str, book: &WorldBook) -> Result<()> {
-        worldbooks::update_worldbook(&self.conn, slug, book)
-    }
-
-    pub fn delete_worldbook(&self, slug: &str) -> Result<()> {
-        worldbooks::delete_worldbook(&self.conn, slug)
-    }
-
     pub fn insert_prompt(
         &self,
         slug: &str,
@@ -663,9 +650,9 @@ impl Database {
         session_usage::with_persona(&self.conn, slug)
     }
 
-    /// The sessions the world book at `slug` is attached to.
-    pub fn count_sessions_with_worldbook(&self, slug: &str) -> Result<usize> {
-        session_usage::with_worldbook(&self.conn, slug)
+    /// The sessions the World book `id` is attached to.
+    pub fn count_sessions_with_worldbook(&self, id: Uuid) -> Result<usize> {
+        session_usage::with_worldbook(&self.conn, id)
     }
 
     /// The sessions without a system prompt of their own, among those with or without a

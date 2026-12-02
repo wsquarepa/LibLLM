@@ -16,6 +16,7 @@ mod v14;
 mod v15;
 mod v16;
 mod v17;
+mod v18;
 mod v2;
 mod v3;
 mod v4;
@@ -32,7 +33,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::error::{DbError, Result};
 
-pub const CURRENT_VERSION: i64 = v17::VERSION;
+pub const CURRENT_VERSION: i64 = v18::VERSION;
 
 /// The migration that creates the sampling preset table.
 pub const SAMPLING_PRESET_VERSION: i64 = v14::VERSION;
@@ -112,6 +113,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (v15::VERSION, |conn, _| v15::migrate(conn)),
     (v16::VERSION, v16::migrate),
     (v17::VERSION, |conn, _| v17::migrate(conn)),
+    (v18::VERSION, |conn, _| v18::migrate(conn)),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {

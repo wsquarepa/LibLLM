@@ -88,7 +88,7 @@ impl ImportKind {
     fn validate_name(self, path: &Path, name: &str) -> Result<(), ImportError> {
         match self {
             Self::CharacterCard => character_card::validate_name(path, name),
-            Self::WorldBook => world_book::validate_name(path, name),
+            Self::WorldBook => Ok(()),
             Self::Persona => persona::validate_name(path, name),
             Self::SystemPrompt => system_prompt::validate_name(path, name),
         }

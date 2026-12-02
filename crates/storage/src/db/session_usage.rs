@@ -2,6 +2,7 @@
 //! overwritten.
 
 use rusqlite::{Connection, ToSql, types::Type};
+use uuid::Uuid;
 
 use crate::error::{DbError, Result};
 
@@ -40,12 +41,12 @@ pub fn with_persona(conn: &Connection, slug: &str) -> Result<usize> {
     )
 }
 
-/// The sessions the world book at `slug` is attached to.
-pub fn with_worldbook(conn: &Connection, slug: &str) -> Result<usize> {
+/// The sessions the World book `id` is attached to.
+pub fn with_worldbook(conn: &Connection, id: Uuid) -> Result<usize> {
     count(
         conn,
-        "SELECT COUNT(DISTINCT session_id) FROM session_worldbooks WHERE worldbook_slug = ?1",
-        &[&slug],
+        "SELECT COUNT(*) FROM session_worldbooks WHERE worldbook_id = ?1",
+        &[&id.to_string()],
         "failed to count the sessions with a world book",
     )
 }

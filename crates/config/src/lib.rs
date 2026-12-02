@@ -424,6 +424,32 @@ pub fn replace_string(
     true
 }
 
+/// Replaces the array of strings under `key` with what `replacement` returns for it, keeping the
+/// comments around the array. Returns whether it changed. A missing key, a value that is not an
+/// array of strings, and a `None` from `replacement` all leave the document as it is.
+pub fn replace_string_array(
+    document: &mut DocumentMut,
+    key: &str,
+    replacement: impl FnOnce(&[&str]) -> Option<Vec<String>>,
+) -> bool {
+    let Some(value) = document.get_mut(key).and_then(Item::as_value_mut) else {
+        return false;
+    };
+    let Some(strings) = value
+        .as_array()
+        .and_then(|array| array.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+    else {
+        return false;
+    };
+    let Some(new) = replacement(&strings) else {
+        return false;
+    };
+    let decor = value.decor().clone();
+    *value = Value::Array(new.into_iter().collect());
+    *value.decor_mut() = decor;
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use adamantine_core::text::error_chain;

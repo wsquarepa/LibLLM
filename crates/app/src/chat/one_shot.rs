@@ -167,7 +167,7 @@ pub async fn send_one_shot(
         &session,
         db.as_deref(),
         &ContextManager::new(context_limit),
-        &config.worldbooks,
+        &config.global_worldbooks(),
         &config.regex,
         instruct,
         Some(reasoning),

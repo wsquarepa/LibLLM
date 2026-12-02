@@ -32,7 +32,7 @@ pub(crate) const CARD_GRID_CONTEXT: &str = "CardGrid";
 pub(crate) const ORDERED_LIST_ROW_CONTEXT: &str = "OrderedListRow";
 pub(crate) const LIBRARY_DETAIL_VIEW_CONTEXT: &str = "LibraryDetailView";
 pub(crate) const LIBRARY_LIST_CONTEXT: &str = "LibraryList";
-pub(crate) const SYSTEM_PROMPT_BODY_CONTEXT: &str = "SystemPromptBody";
+pub(crate) const LONG_TEXT_CONTEXT: &str = "LongText";
 pub(crate) const LIBRARY_EDITOR_CONTEXT: &str = "LibraryEditor";
 pub(crate) const CONFIRMATION_CONTEXT: &str = "Confirmation";
 pub(crate) const CHIP_MENU_CONTEXT: &str = "ChipMenu";
@@ -170,15 +170,15 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-f10", ShowItemMenu, Some(LIBRARY_LIST_CONTEXT)),
         KeyBinding::new("menu", ShowItemMenu, Some(LIBRARY_LIST_CONTEXT)),
         KeyBinding::new(SAVE_DRAFT_KEYS, SaveDraft, Some(LIBRARY_EDITOR_CONTEXT)),
-        KeyBinding::new("escape", Escape, Some(SYSTEM_PROMPT_BODY_CONTEXT)),
+        KeyBinding::new("escape", Escape, Some(LONG_TEXT_CONTEXT)),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-shift-e"
             } else {
                 "ctrl-shift-e"
             },
-            crate::library::ExpandPromptBody,
-            Some(SYSTEM_PROMPT_BODY_CONTEXT),
+            crate::long_text::ExpandLongText,
+            Some(LONG_TEXT_CONTEXT),
         ),
         // As in the Library, the dialog's own Enter would confirm over the focused button.
         KeyBinding::new("enter", NoAction, Some(CONFIRMATION_CONTEXT)),

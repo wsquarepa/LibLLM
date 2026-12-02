@@ -19,6 +19,7 @@ pub mod launch;
 pub mod library;
 pub mod line_breaks;
 pub mod links;
+mod long_text;
 mod markdown;
 pub mod new_chat;
 #[cfg_attr(

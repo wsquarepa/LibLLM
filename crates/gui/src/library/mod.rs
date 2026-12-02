@@ -111,8 +111,7 @@ actions!(
         RenameItem,
         DeleteItem,
         ShowItemMenu,
-        SaveDraft,
-        ExpandPromptBody
+        SaveDraft
     ]
 );
 

@@ -377,7 +377,7 @@ impl AppView {
             SettingsEvent::TestConnection => self.test_connection(window, cx),
             SettingsEvent::ChangePasskey => self.open_passkey_dialog(window, cx),
             SettingsEvent::ForgetThisDevice => self.forget_this_device(window, cx),
-            SettingsEvent::RequireOsSignIn(required) => self.require_os_sign_in(required, cx),
+            SettingsEvent::RequireOsSignIn(gate) => self.require_os_sign_in(gate, cx),
             SettingsEvent::InstallPolkitAction => self.install_polkit_action(cx),
             SettingsEvent::BackUpNow => {
                 if self.commit_typed_inputs(window, cx) {

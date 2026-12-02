@@ -1,6 +1,7 @@
 //! How each row of Settings is drawn: its title, the control, and what the user needs to know
 //! about it. A row whose value is overridden has its control locked and says what overrides it.
 
+use adamantine_app::remembered_device::Gate;
 use adamantine_app::settings::{EffectiveSettings, PromptKind, RetentionNumber, SettingChange};
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels,
@@ -368,11 +369,15 @@ impl SettingsModal {
                 switch(
                     OS_SIGN_IN_SELECTOR,
                     Switch::new("settings-os-sign-in")
-                        .checked(self.os_sign_in.required)
-                        .disabled(!self.os_sign_in.can_turn(!self.os_sign_in.required))
+                        .checked(self.os_sign_in.gate == Gate::Gated)
+                        .disabled(!self.os_sign_in.can_turn(match self.os_sign_in.gate {
+                            Gate::Gated => Gate::Ungated,
+                            Gate::Ungated => Gate::Gated,
+                        }))
                         .accessibility_label(title)
                         .on_click(cx.listener(|_, checked: &bool, _, cx| {
-                            cx.emit(SettingsEvent::RequireOsSignIn(*checked));
+                            let gate = if *checked { Gate::Gated } else { Gate::Ungated };
+                            cx.emit(SettingsEvent::RequireOsSignIn(gate));
                         })),
                 )
                 .into_any_element(),

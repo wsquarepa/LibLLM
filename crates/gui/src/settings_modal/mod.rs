@@ -28,6 +28,7 @@ use adamantine_app::backup_verify::VerifyScope;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::presets::{PresetKind, PresetLibrary};
 use adamantine_app::probes::ConnectionReport;
+use adamantine_app::remembered_device::Gate;
 use adamantine_app::settings::{
     EffectiveSettings, LimitNumber, PromptKind, RetentionNumber, SettingChange,
 };
@@ -301,8 +302,8 @@ pub enum SettingsEvent {
     TestConnection,
     ChangePasskey,
     ForgetThisDevice,
-    /// The "Require OS sign-in to unlock" switch, turned to this.
-    RequireOsSignIn(bool),
+    /// The "Require OS sign-in to unlock" switch, turned to this gate.
+    RequireOsSignIn(Gate),
     /// Install polkit action… on the locked OS sign-in row.
     InstallPolkitAction,
     BackUpNow,
@@ -424,45 +425,82 @@ impl RetentionInputs {
 }
 
 /// What the "Require OS sign-in to unlock" row shows.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OsSignIn {
     /// Whether the remembered entry requires OS re-authentication: the switch is on.
-    pub required: bool,
-    /// Why the switch cannot be used: the check cannot run here, or the entry cannot be read.
-    pub locked: Option<String>,
+    pub gate: Gate,
+    /// Why the switch cannot be turned on, or `None` when it can.
+    pub lock: Option<OsSignInLock>,
     /// Why the last change or install was not made, shown inline in the row.
     pub problem: Option<String>,
-    /// Whether the entry is being read or rewritten, the check is running, or the polkit action
-    /// is being installed.
-    pub busy: bool,
-    /// What the row offers while the check is locked because the polkit action is missing.
-    pub install: PolkitInstall,
+    /// What runs for the row.
+    pub activity: OsSignInActivity,
+}
+
+impl Default for OsSignIn {
+    fn default() -> Self {
+        Self {
+            gate: Gate::Ungated,
+            lock: None,
+            problem: None,
+            activity: OsSignInActivity::Idle,
+        }
+    }
 }
 
 impl OsSignIn {
-    /// Whether the switch can be turned to `required`. A lock stops turning it on, which needs
-    /// the check, but never turning it off, which needs none: that would trap a gated entry.
-    pub(crate) fn can_turn(&self, required: bool) -> bool {
-        !self.busy && (self.locked.is_none() || !required)
+    /// Whether anything runs for the row, so that nothing else can start.
+    pub fn busy(&self) -> bool {
+        self.activity != OsSignInActivity::Idle
+    }
+
+    /// Whether the switch can be turned to `gate`. A lock stops turning it on, which needs the
+    /// check, but never turning it off, which needs none: that would trap a gated entry.
+    pub(crate) fn can_turn(&self, gate: Gate) -> bool {
+        !self.busy() && (self.lock.is_none() || gate == Gate::Ungated)
+    }
+
+    /// What the lock offers about a missing polkit action.
+    pub(crate) fn install(&self) -> PolkitInstall {
+        self.lock
+            .as_ref()
+            .map_or(PolkitInstall::NotOffered, |lock| lock.install)
     }
 
     /// Whether Install polkit action… can start: it is offered and nothing else runs, so two
     /// installs never run at once.
     pub(crate) fn can_install(&self) -> bool {
-        !self.busy && self.install == PolkitInstall::Offered
+        !self.busy() && self.install() == PolkitInstall::Offered
     }
 }
 
-/// The install of a missing polkit action from the OS sign-in row.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Why the OS sign-in switch cannot be turned on: the check cannot run here, or the entry
+/// cannot be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OsSignInLock {
+    /// The reason, shown in the row.
+    pub reason: String,
+    /// What the row offers when the reason is a missing polkit action.
+    pub install: PolkitInstall,
+}
+
+/// What runs for the OS sign-in row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OsSignInActivity {
+    Idle,
+    /// The entry is being read or rewritten, or the check is running.
+    Working,
+    /// The polkit action is being installed, and the row shows its progress.
+    Installing,
+}
+
+/// What the OS sign-in row offers about a missing polkit action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolkitInstall {
     /// Nothing to install, or this build has no way to install it.
-    #[default]
     NotOffered,
     /// The action is missing: the row offers Install polkit action….
     Offered,
-    /// The install runs, and the row shows its progress.
-    Running,
     /// There is no `pkexec` to install it, so the row links to the manual steps.
     ManualSteps,
 }
@@ -897,7 +935,13 @@ impl SettingsModal {
             Row::BackUpNow | Row::Verify | Row::RebuildIndex | Row::ReplaceDatabase => {
                 return self.backups.index_unavailable_note();
             }
-            Row::OsSignIn => return self.os_sign_in.locked.clone(),
+            Row::OsSignIn => {
+                return self
+                    .os_sign_in
+                    .lock
+                    .as_ref()
+                    .map(|lock| lock.reason.clone());
+            }
             _ => {}
         }
         let settings = self.effective.as_ref()?;

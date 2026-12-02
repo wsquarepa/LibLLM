@@ -75,12 +75,12 @@ fn locked_reason(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<S
 /// Opens Settings at Data & security and waits for the row to have read the entry.
 fn open_data_and_security(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     open_settings_at(visual, Section::DataSecurity);
-    wait_until(visual, |visual| !row(view, visual).busy);
+    wait_until(visual, |visual| !row(view, visual).busy());
 }
 
 fn toggle(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     click_in_settings(visual, OS_SIGN_IN_SELECTOR);
-    wait_until(visual, |visual| !row(view, visual).busy);
+    wait_until(visual, |visual| !row(view, visual).busy());
 }
 
 #[gpui::test]
@@ -221,7 +221,7 @@ async fn the_os_sign_in_row_sits_below_the_remembered_device_with_what_it_stops(
         );
     }
     assert_eq!(locked_reason(&view, &visual), None);
-    assert!(!row(&view, &visual).required);
+    assert_eq!(row(&view, &visual).gate, Gate::Ungated);
     assert_eq!(passing.checks(), 0, "showing the row runs no check");
 }
 
@@ -244,7 +244,7 @@ async fn the_os_sign_in_row_is_locked_with_its_reason_when_the_check_cannot_run(
     assert!(row_shown(&mut visual, Row::OsSignIn));
     assert_eq!(locked_reason(&view, &visual).as_deref(), Some(NO_AGENT));
     assert_eq!(unavailable.checks(), 0, "a locked switch runs no check");
-    assert!(!row(&view, &visual).required);
+    assert_eq!(row(&view, &visual).gate, Gate::Ungated);
     assert_eq!(stored_gate(&store), Some(Gate::Ungated));
 }
 
@@ -265,7 +265,7 @@ async fn turning_os_sign_in_on_runs_the_check_and_a_failure_leaves_it_off_with_t
 
     assert_eq!(cancelled.checks(), 1);
     let shown = row(&view, &visual);
-    assert!(!shown.required, "the switch stays off");
+    assert_eq!(shown.gate, Gate::Ungated, "the switch stays off");
     assert_eq!(
         shown.problem.as_deref(),
         Some("OS re-authentication was cancelled")
@@ -294,13 +294,13 @@ async fn turning_os_sign_in_on_checks_once_and_off_rewrites_the_entry_without_a_
 
     toggle(&view, &mut visual);
     assert_eq!(passing.checks(), 1);
-    assert!(row(&view, &visual).required);
+    assert_eq!(row(&view, &visual).gate, Gate::Gated);
     assert_eq!(row(&view, &visual).problem, None);
     assert_eq!(stored_gate(&store), Some(Gate::Gated));
 
     toggle(&view, &mut visual);
     assert_eq!(passing.checks(), 1, "turning it off asks nothing");
-    assert!(!row(&view, &visual).required);
+    assert_eq!(row(&view, &visual).gate, Gate::Ungated);
     assert_eq!(stored_gate(&store), Some(Gate::Ungated));
     close_app(window, view, visual, cx);
 
@@ -360,7 +360,7 @@ async fn a_store_that_refuses_the_rewrite_shows_why_inline_and_leaves_the_switch
     toggle(&view, &mut visual);
 
     let shown = row(&view, &visual);
-    assert!(!shown.required);
+    assert_eq!(shown.gate, Gate::Ungated);
     let problem = shown.problem.expect("the failure is shown inline");
     assert!(problem.contains("keychain locked"), "{problem}");
     assert_eq!(
@@ -379,7 +379,7 @@ async fn forgetting_the_device_removes_the_os_sign_in_row(cx: &mut TestAppContex
     let (_window, view, mut visual) = relaunch_authenticating(cx, &store, shared(&passing), None);
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
     open_data_and_security(&view, &mut visual);
-    assert!(row(&view, &visual).required);
+    assert_eq!(row(&view, &visual).gate, Gate::Gated);
 
     click_in_settings(&mut visual, FORGET_DEVICE_SELECTOR);
     wait_until(&mut visual, |visual| toast_count(visual) == 1);
@@ -424,19 +424,23 @@ async fn a_gated_entry_can_be_switched_off_while_the_check_is_unavailable(cx: &m
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     open_data_and_security(&view, &mut visual);
     assert_eq!(locked_reason(&view, &visual).as_deref(), Some(NO_AGENT));
-    assert!(row(&view, &visual).required);
+    assert_eq!(row(&view, &visual).gate, Gate::Gated);
     let checks_at_launch = unavailable.checks();
 
     toggle(&view, &mut visual);
 
-    assert!(!row(&view, &visual).required);
+    assert_eq!(row(&view, &visual).gate, Gate::Ungated);
     assert_eq!(row(&view, &visual).problem, None);
     assert_eq!(stored_gate(&store), Some(Gate::Ungated));
     assert_eq!(locked_reason(&view, &visual).as_deref(), Some(NO_AGENT));
 
     toggle(&view, &mut visual);
 
-    assert!(!row(&view, &visual).required, "turning it on stays locked");
+    assert_eq!(
+        row(&view, &visual).gate,
+        Gate::Ungated,
+        "turning it on stays locked"
+    );
     assert_eq!(stored_gate(&store), Some(Gate::Ungated));
     assert_eq!(unavailable.checks(), checks_at_launch, "no check ran");
 }
@@ -573,7 +577,7 @@ fn start_install(setup: &mut InstallSetup) {
 fn finish_install(setup: &mut InstallSetup, answer: Result<(), PolicyInstallError>) {
     setup.answer.send(answer).expect("the install waits");
     let view = setup.view.clone();
-    wait_until(&mut setup.visual, |visual| !row(&view, visual).busy);
+    wait_until(&mut setup.visual, |visual| !row(&view, visual).busy());
 }
 
 #[gpui::test]
@@ -617,7 +621,7 @@ async fn installing_the_polkit_action_shows_progress_then_unlocks_the_row(cx: &m
 
     start_install(&mut setup);
 
-    assert!(row(&setup.view, &setup.visual).busy);
+    assert!(row(&setup.view, &setup.visual).busy());
     assert!(rendered(&mut setup.visual, OS_SIGN_IN_PROGRESS_SELECTOR).is_some());
     click_in_settings(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);
     setup.visual.run_until_parked();
@@ -640,7 +644,7 @@ async fn installing_the_polkit_action_shows_progress_then_unlocks_the_row(cx: &m
         None
     );
     toggle(&setup.view, &mut setup.visual);
-    assert!(row(&setup.view, &setup.visual).required);
+    assert_eq!(row(&setup.view, &setup.visual).gate, Gate::Gated);
     assert_eq!(stored_gate(&setup.store), Some(Gate::Gated));
 }
 
@@ -742,7 +746,7 @@ async fn settings_reopened_during_the_install_still_show_it_running(cx: &mut Tes
     click(&mut setup.visual, CLOSE_SELECTOR);
     open_settings_at(&mut setup.visual, Section::DataSecurity);
 
-    assert!(row(&setup.view, &setup.visual).busy);
+    assert!(row(&setup.view, &setup.visual).busy());
     assert!(rendered(&mut setup.visual, OS_SIGN_IN_PROGRESS_SELECTOR).is_some());
     click_in_settings(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);
     setup.visual.run_until_parked();

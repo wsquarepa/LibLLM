@@ -7,7 +7,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, v_flex};
 
 use super::{
     OS_SIGN_IN_INSTALL_SELECTOR, OS_SIGN_IN_MANUAL_STEPS_SELECTOR, OS_SIGN_IN_PROBLEM_SELECTOR,
-    OS_SIGN_IN_PROGRESS_SELECTOR, PolkitInstall, SettingsEvent, SettingsModal,
+    OS_SIGN_IN_PROGRESS_SELECTOR, OsSignInActivity, PolkitInstall, SettingsEvent, SettingsModal,
 };
 use crate::theme::type_scale::SECONDARY_SIZE;
 
@@ -44,15 +44,15 @@ impl SettingsModal {
     /// Install polkit action… while the action is missing, or the link to the manual steps when
     /// there is no `pkexec` to install it.
     fn polkit_install_control(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let control = match self.os_sign_in.install {
+        let control = match self.os_sign_in.install() {
             PolkitInstall::NotOffered => return None,
-            PolkitInstall::Offered | PolkitInstall::Running => div()
+            PolkitInstall::Offered => div()
                 .debug_selector(|| OS_SIGN_IN_INSTALL_SELECTOR.to_owned())
                 .child(
                     Button::new(OS_SIGN_IN_INSTALL_SELECTOR)
                         .small()
                         .label("Install polkit action…")
-                        .loading(self.os_sign_in.install == PolkitInstall::Running)
+                        .loading(self.os_sign_in.activity == OsSignInActivity::Installing)
                         .disabled(!self.os_sign_in.can_install())
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(SettingsEvent::InstallPolkitAction);
@@ -72,7 +72,7 @@ impl SettingsModal {
 
     /// The progress of the install while it runs (ADR-0012, progress).
     fn polkit_install_progress(&self, cx: &App) -> Option<AnyElement> {
-        (self.os_sign_in.install == PolkitInstall::Running).then(|| {
+        (self.os_sign_in.activity == OsSignInActivity::Installing).then(|| {
             div()
                 .id(OS_SIGN_IN_PROGRESS_SELECTOR)
                 .debug_selector(|| OS_SIGN_IN_PROGRESS_SELECTOR.to_owned())

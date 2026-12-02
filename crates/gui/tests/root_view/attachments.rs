@@ -623,3 +623,44 @@ async fn a_send_refused_while_its_prompt_is_built_stores_nothing(cx: &mut TestAp
         ["notes.md \u{b7} 10 B \u{b7} 7 tokens"]
     );
 }
+
+#[gpui::test]
+async fn removing_a_file_being_read_decides_the_file_read_after_it(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, server) = open_counting_chat(cx, &runtime, &[]);
+    slow_tokenizer(&runtime, &server, "slow", 9, Duration::from_secs(30));
+    let (_files, paths) = files_on_disk(&[("slow.md", "slow words"), ("fast.md", "fast")]);
+    type_message(&mut visual, "Have a look");
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |_| {
+        runtime
+            .block_on(server.received_requests())
+            .expect("requests are recorded")
+            .iter()
+            .any(|request| String::from_utf8_lossy(&request.body).contains("fast"))
+    });
+    // Lets the read of fast.md end, so it waits behind slow.md.
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(50));
+        visual.run_until_parked();
+    }
+    assert_eq!(
+        thumbnails(&view, &visual),
+        [
+            "slow.md \u{b7} Reading\u{2026}",
+            "fast.md \u{b7} Reading\u{2026}"
+        ]
+    );
+
+    focus_composer(&mut visual);
+    press(&mut visual, "tab");
+    assert!(thumbnail_focused(&view, &mut visual, 0));
+    press(&mut visual, "delete");
+
+    assert_eq!(
+        thumbnails(&view, &visual),
+        ["fast.md \u{b7} 4 B \u{b7} 7 tokens"]
+    );
+    assert_eq!(send_unavailable(&view, &visual), None);
+}

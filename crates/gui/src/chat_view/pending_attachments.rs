@@ -181,10 +181,12 @@ impl PendingAttachments {
         self.refusals.clear();
     }
 
-    /// Removes entry `id`, returning where it was.
-    pub(super) fn remove(&mut self, id: EntryId) -> Option<usize> {
+    /// Removes entry `id`, returning where it was, then decides the files that waited behind
+    /// it under `per_message_bytes`, as [`Self::finish`] does.
+    pub(super) fn remove(&mut self, id: EntryId, per_message_bytes: usize) -> Option<usize> {
         let position = self.entries.iter().position(|entry| entry.id == id)?;
         self.entries.remove(position);
+        self.decide(per_message_bytes);
         Some(position)
     }
 

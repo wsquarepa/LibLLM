@@ -73,7 +73,8 @@ impl ChatView {
     }
 
     /// Takes up the settings' `[files]`: whether every attach path is on, and the per-message
-    /// cap the attached files are held to.
+    /// cap the attached files are held to. Both come from these adopted settings, while each read
+    /// takes the per-file limit and the context limit from config.toml as it reads then.
     pub(crate) fn set_files_settings(&mut self, files: FilesConfig, cx: &mut Context<Self>) {
         self.files = files;
         cx.notify();
@@ -188,7 +189,7 @@ impl ChatView {
     /// Removes thumbnail `id`, moving the focus it had to the thumbnail now in its place, the
     /// one before it, or the draft text.
     fn remove_attachment(&mut self, id: EntryId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(position) = self.attachments.remove(id) else {
+        let Some(position) = self.attachments.remove(id, self.files.per_message_bytes) else {
             return;
         };
         let entries = self.attachments.entries();

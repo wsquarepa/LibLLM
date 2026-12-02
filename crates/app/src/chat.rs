@@ -23,6 +23,7 @@ use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
 use adamantine_core::session::{Message, Node, NodeId, Role, Session};
+use adamantine_core::system_block::SystemBlockInputs;
 use adamantine_core::text::error_chain;
 use adamantine_core::thought::{
     measured_thought_seconds, normalize_assistant_content, split_first_think_block,
@@ -38,9 +39,7 @@ use tokio::sync::{Notify, mpsc};
 use crate::attachments::Attachment;
 use crate::branches;
 use crate::presets::PresetLibrary;
-use crate::prompt::{
-    Activation, SystemSources, TurnPresets, TurnPrompt, global_worldbook_ids, session_card,
-};
+use crate::prompt::{Activation, TurnPresets, TurnPrompt, global_worldbook_ids, session_card};
 use crate::{regex_rules, sampling_presets};
 
 const EVENT_BUFFER: usize = 64;
@@ -585,9 +584,10 @@ pub(crate) fn load_turn_prompt(
             reasoning: ctx.reasoning_preset.as_ref(),
             context: &ctx.context_preset,
         },
-        &SystemSources {
+        &SystemBlockInputs {
             linked_prompt: &linked.content,
             card: card.as_ref(),
+            persona: None,
             run_override: None,
         },
     )

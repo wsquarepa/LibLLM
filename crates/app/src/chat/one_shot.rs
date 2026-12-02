@@ -32,9 +32,10 @@ use crate::characters::{CharacterImportError, import_character, read_character_c
 use crate::chat::{ChatContext, StopHandle, estimating_token_counter, system_clock};
 use crate::condensing::{self, CONDENSING_STATUS, Condensed};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
-use crate::prompt::{SystemSources, TurnPresets, TurnPrompt, global_worldbook_ids, session_card};
+use crate::prompt::{TurnPresets, TurnPrompt, global_worldbook_ids, session_card};
 use crate::settings::{Environment, effective_settings};
 use crate::{regex_rules, sampling_presets};
+use adamantine_core::system_block::SystemBlockInputs;
 
 pub struct OneShotRequest<'a> {
     pub text: String,
@@ -262,9 +263,10 @@ pub async fn send_one_shot(
             reasoning: Some(reasoning),
             context: &presets.context(config).preset,
         },
-        &SystemSources {
+        &SystemBlockInputs {
             linked_prompt: &linked_prompt,
             card: card.as_ref(),
+            persona: None,
             run_override: overrides.system_prompt.as_deref(),
         },
     )?

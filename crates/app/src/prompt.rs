@@ -332,17 +332,6 @@ pub struct TurnPresets<'a> {
     pub context: &'a ContextPreset,
 }
 
-/// What a turn's system block is rendered from besides the session's Persona (ADR-0028).
-#[derive(Clone, Copy, Default)]
-pub struct SystemSources<'a> {
-    /// The body of the system prompt the session links.
-    pub linked_prompt: &'a str,
-    /// The session's character card, as [`session_card`] finds it.
-    pub card: Option<&'a CharacterCard>,
-    /// Replaces the system slot for one run, winning over the card.
-    pub run_override: Option<&'a str>,
-}
-
 enum PromptEnd {
     NewReply,
     ContinueReply,
@@ -379,8 +368,8 @@ impl TurnPrompt {
     /// Reads what the turn's prompt needs for `session` from `db`. `global_worldbooks` are the
     /// World books the config applies to every session, and `regex` the stored rules. A World
     /// book UUID that names no book is skipped, and [`Self::fitted`] warns about it.
-    /// The system block is rendered from `presets.context` and `system` with the session's
-    /// Persona, and its `{{char}}` and `{{user}}` are filled like the messages'. Errors when a
+    /// The system block is rendered from `presets.context` and `system`, whose `persona` is
+    /// replaced by the session's Persona, and its `{{char}}` and `{{user}}` are filled like the messages'. Errors when a
     /// card, persona or World book the prompt names exists but cannot be read.
     pub fn load(
         session: &Session,
@@ -389,7 +378,7 @@ impl TurnPrompt {
         global_worldbooks: &[Uuid],
         regex: &[RegexRule],
         presets: &TurnPresets<'_>,
-        system: &SystemSources<'_>,
+        system: &SystemBlockInputs<'_>,
     ) -> Result<Self, DbError> {
         let branch = session.tree.branch_path();
         let persona = load_active_persona(session, db)?;
@@ -397,10 +386,8 @@ impl TurnPrompt {
         let block_text = render_system_block(
             presets.context,
             &SystemBlockInputs {
-                linked_prompt: system.linked_prompt,
-                card: system.card,
                 persona: persona.as_ref().map(|persona| persona.persona.as_str()),
-                run_override: system.run_override,
+                ..*system
             },
         );
         let system_prompt = match &names {
@@ -762,7 +749,7 @@ mod tests {
                 reasoning: Some(&reasoning),
                 context: &default_context(),
             },
-            &SystemSources::default(),
+            &SystemBlockInputs::default(),
         )
         .expect("prompt loads")
         .render(0)
@@ -798,7 +785,7 @@ mod tests {
                 reasoning: None,
                 context: &default_context(),
             },
-            &SystemSources::default(),
+            &SystemBlockInputs::default(),
         )
         .expect("prompt loads")
         .with_files(files)
@@ -851,7 +838,7 @@ mod tests {
                 reasoning: None,
                 context: &default_context(),
             },
-            &SystemSources::default(),
+            &SystemBlockInputs::default(),
         )
         .expect("prompt loads")
         .with_files(&FilesConfig::default());
@@ -969,7 +956,7 @@ mod tests {
                 reasoning: None,
                 context: &default_context(),
             },
-            &SystemSources::default(),
+            &SystemBlockInputs::default(),
         )
         .err()
         .expect("the unreadable persona is reported");
@@ -1002,9 +989,9 @@ mod tests {
                     reasoning: None,
                     context: &context,
                 },
-                &SystemSources {
+                &SystemBlockInputs {
                     card,
-                    ..SystemSources::default()
+                    ..SystemBlockInputs::default()
                 },
             )
             .expect("prompt loads")
@@ -1071,7 +1058,7 @@ mod tests {
                 reasoning: None,
                 context: &default_context(),
             },
-            &SystemSources::default(),
+            &SystemBlockInputs::default(),
         )
         .expect("prompt loads")
         .render(0);

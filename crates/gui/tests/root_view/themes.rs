@@ -2341,3 +2341,39 @@ async fn a_deleted_file_shows_the_notice_without_reload_and_save_writes_the_draf
     assert_eq!(config_text(), written, "the name did not change");
     assert_eq!(shown_theme(&mut visual), "Paper");
 }
+
+#[gpui::test]
+async fn the_editors_own_saves_and_renames_never_show_the_notice(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view, mut visual, ..
+    } = open_showing_paper(cx);
+    // A listing that shows a file written after a save was read after that save, so once it is
+    // shown, the watcher has reported the save too.
+    let listed_after_save = |visual: &mut VisualTestContext, file: &str, name: &str| {
+        save_theme_file(file, theme_file(json!({ "name": name, "mode": "dark" })));
+        wait_for_reload(visual, |visual| {
+            library(&view, visual).read_with(visual, |library, _| {
+                library
+                    .theme_row_labels()
+                    .iter()
+                    .any(|row| row.starts_with(name))
+            })
+        });
+    };
+
+    edit_theme(&mut visual, "Paper");
+    set_colour(&mut visual, "background", "#abcdef");
+    save_draft(&mut visual);
+    edit_theme(&mut visual, "Paper");
+    listed_after_save(&mut visual, "night.json", "Night");
+    assert_eq!(file_notice(&view, &visual), None);
+
+    set_theme_name(&mut visual, "Parchment");
+    save_draft(&mut visual);
+    assert!(!theme_file_exists("paper.json"));
+    edit_theme(&mut visual, "Parchment");
+    listed_after_save(&mut visual, "dusk.json", "Dusk");
+    assert_eq!(file_notice(&view, &visual), None);
+    assert!(rendered(&mut visual, THEME_FILE_NOTICE_SELECTOR).is_none());
+}

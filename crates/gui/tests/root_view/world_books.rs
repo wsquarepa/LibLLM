@@ -1252,12 +1252,12 @@ async fn expand_fills_the_editor_with_the_content_and_escape_returns_to_the_form
     show_world_books(&mut visual);
     edit_book(&mut visual, atlas);
     let expanded = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        editor_value(view, visual, |editor, _| editor.expanded())
+        editor_value(view, visual, |editor, cx| editor.expanded(cx))
     };
 
     assert_eq!(
         editor_value(&view, &visual, |editor, cx| editor.token_line(cx)),
-        "~4 tokens"
+        "≈4 tokens"
     );
     replace_text(
         &mut visual,
@@ -1266,7 +1266,7 @@ async fn expand_fills_the_editor_with_the_content_and_escape_returns_to_the_form
     );
     assert_ne!(
         editor_value(&view, &visual, |editor, cx| editor.token_line(cx)),
-        "~4 tokens",
+        "≈4 tokens",
         "the count follows the text"
     );
 
@@ -1304,6 +1304,9 @@ async fn the_expanded_content_field_fills_the_editor_body(cx: &mut TestAppContex
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     show_world_books(&mut visual);
     edit_book(&mut visual, long);
+    // The field grows to its text's rows on the frame after the text is shown, which moves
+    // Expand under it.
+    draw_again(&mut visual);
 
     click(&mut visual, ENTRY_EXPAND_SELECTOR);
 

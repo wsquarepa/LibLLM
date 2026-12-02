@@ -17,7 +17,7 @@ use gpui::{
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Escape, InputEvent, InputState, TextareaState};
+use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 use thiserror::Error;
 
@@ -25,7 +25,7 @@ use super::NewItem;
 use super::editing::EditorEvent;
 use super::world_book_draft::{WorldBookDraft, entry_label, entry_matches, never_activates_hint};
 use crate::chip_field::{ChipField, ChipSelectors, ChipsChanged};
-use crate::long_text::ExpandLongText;
+use crate::long_text::{ExpandLongText, LongTextEvent, LongTextField};
 use crate::ordered_list::{OrderedList, RowMoved};
 
 pub const WORLD_BOOK_EDITOR_NAME_SELECTOR: &str = "world-book-editor-name";
@@ -92,7 +92,7 @@ struct EntryForm {
     title: Entity<InputState>,
     keys: Entity<ChipField>,
     secondary: Entity<ChipField>,
-    content: Entity<TextareaState>,
+    content: Entity<LongTextField>,
     depth: Entity<InputState>,
     order: Entity<InputState>,
     /// What was typed into Depth or Order and is not a number; the entry keeps its last number.
@@ -113,7 +113,6 @@ pub struct WorldBookEditor {
     entries: Vec<EditorEntry>,
     selected: Option<usize>,
     form: EntryForm,
-    expanded: bool,
     /// Why the last save was refused, shown at the foot, unless it was the name.
     error: Option<SharedString>,
     /// Why the last save refused the name, shown at the Name field.
@@ -173,11 +172,14 @@ impl WorldBookEditor {
                     editor.title_changed(cx);
                 }
             }),
-            cx.subscribe(&form.content, |editor, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    editor.content_changed(cx);
-                }
-            }),
+            cx.subscribe(
+                &form.content,
+                |editor, _, event: &LongTextEvent, cx| match event {
+                    LongTextEvent::Changed => editor.content_changed(cx),
+                    LongTextEvent::Resized => cx.notify(),
+                    LongTextEvent::Blurred => {}
+                },
+            ),
             cx.subscribe(&form.depth, |editor, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     editor.number_changed(
@@ -213,7 +215,6 @@ impl WorldBookEditor {
             entries,
             selected,
             form,
-            expanded: false,
             error: None,
             name_error: None,
             _subscriptions: subscriptions,
@@ -299,13 +300,13 @@ impl WorldBookEditor {
     }
 
     /// Whether the content field fills the editor.
-    pub fn expanded(&self) -> bool {
-        self.expanded
+    pub fn expanded(&self, cx: &App) -> bool {
+        self.form.content.read(cx).is_expanded()
     }
 
     /// The live token count under the content field.
     pub fn token_line(&self, cx: &App) -> String {
-        entry_form::token_line(&self.form.content.read(cx).value())
+        self.form.content.read(cx).token_line(cx)
     }
 
     /// Which part of the editor holds the keyboard focus.
@@ -393,9 +394,7 @@ impl WorldBookEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.expanded {
-            self.set_expanded(false, window, cx);
-        }
+        self.collapse(window, cx);
         self.name_error = Some(message.into());
         self.name.update(cx, |name, cx| name.focus(window, cx));
         cx.notify();
@@ -410,31 +409,9 @@ impl WorldBookEditor {
 
     /// Leaves the expanded content field for the form. Returns whether it was expanded.
     pub(super) fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let expanded = self.expanded;
-        if expanded {
-            self.set_expanded(false, window, cx);
-        }
-        expanded
-    }
-
-    fn set_expanded(&mut self, expanded: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.expanded = expanded;
-        let (min, max) = if expanded {
-            entry_form::EXPANDED_ROWS
-        } else {
-            entry_form::COLLAPSED_ROWS
-        };
-        self.form.content.update(cx, |content, cx| {
-            content.set_auto_grow(min, max, cx);
-            content.focus(window, cx);
-        });
-        cx.notify();
-    }
-
-    fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_some() {
-            self.set_expanded(!self.expanded, window, cx);
-        }
+        self.form
+            .content
+            .update(cx, |content, cx| content.collapse(window, cx))
     }
 
     /// Selects the entry at `index`, keeping what was typed into the key fields for the entry it
@@ -516,7 +493,7 @@ impl WorldBookEditor {
     }
 
     fn content_changed(&mut self, cx: &mut Context<Self>) {
-        let text = self.form.content.read(cx).value().to_string();
+        let text = self.form.content.read(cx).value(cx);
         if let Some(entry) = self.selected_data_mut()
             && entry.content != text
         {
@@ -601,8 +578,9 @@ impl WorldBookEditor {
 
 impl Render for WorldBookEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if self.expanded {
-            self.expanded_content(cx).into_any_element()
+        let expanded = self.expanded(cx);
+        let body = if expanded {
+            self.expanded_content().into_any_element()
         } else {
             h_flex()
                 .flex_1()
@@ -616,7 +594,7 @@ impl Render for WorldBookEditor {
         v_flex()
             .size_full()
             .gap_3()
-            .when(self.expanded, |editor| {
+            .when(expanded, |editor| {
                 editor.capture_action(cx.listener(|editor, _: &Escape, window, cx| {
                     editor.collapse(window, cx);
                     cx.stop_propagation();
@@ -625,11 +603,10 @@ impl Render for WorldBookEditor {
             .on_action(cx.listener(|editor, _: &NewItem, window, cx| {
                 editor.new_entry(window, cx);
             }))
+            // The field toggles itself while it has the focus; anywhere else in the editor the
+            // shortcut only collapses it.
             .on_action(cx.listener(|editor, _: &ExpandLongText, window, cx| {
-                let content = editor.form.content.read(cx).focus_handle(cx);
-                if editor.expanded || content.is_focused(window) {
-                    editor.toggle_expanded(window, cx);
-                } else {
+                if !editor.collapse(window, cx) {
                     cx.propagate();
                 }
             }))

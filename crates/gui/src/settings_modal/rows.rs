@@ -263,7 +263,7 @@ impl SettingsModal {
                     OS_SIGN_IN_SELECTOR,
                     Switch::new("settings-os-sign-in")
                         .checked(self.os_sign_in.required)
-                        .disabled(disabled || self.os_sign_in.busy)
+                        .disabled(!self.os_sign_in.can_turn(!self.os_sign_in.required))
                         .accessibility_label(title)
                         .on_click(cx.listener(|_, checked: &bool, _, cx| {
                             cx.emit(SettingsEvent::RequireOsSignIn(*checked));

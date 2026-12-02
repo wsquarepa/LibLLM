@@ -310,6 +310,14 @@ pub struct OsSignIn {
     pub busy: bool,
 }
 
+impl OsSignIn {
+    /// Whether the switch can be turned to `required`. A lock stops turning it on, which needs
+    /// the check, but never turning it off, which needs none: that would trap a gated entry.
+    pub(crate) fn can_turn(&self, required: bool) -> bool {
+        !self.busy && (self.locked.is_none() || !required)
+    }
+}
+
 pub struct SettingsModal {
     section: Section,
     search: Entity<InputState>,

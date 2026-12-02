@@ -72,14 +72,15 @@ impl AppView {
     }
 
     /// Rewrites the remembered entry from the keys in memory so that it requires OS
-    /// re-authentication or not; requiring it runs the check once first. On failure the switch
-    /// stays as it was and the row says why.
+    /// re-authentication or not; requiring it runs the check once first. Turning it off works
+    /// even while the check cannot run here. On failure the switch stays as it was and the row
+    /// says why.
     pub(super) fn require_os_sign_in(&mut self, required: bool, cx: &mut Context<Self>) {
         let Some(modal) = &self.settings_modal else {
             return;
         };
         let shown = modal.read(cx).os_sign_in().clone();
-        if shown.busy || shown.locked.is_some() {
+        if !shown.can_turn(required) {
             return;
         }
         let (Some(store), Some(path), Some(keys)) = (

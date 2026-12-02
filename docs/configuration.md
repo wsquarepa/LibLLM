@@ -300,7 +300,7 @@ A remembered device can also require OS sign-in: turn on **Require OS sign-in to
 
 **What it does not protect against.** It is a check in the app, not encryption. Any program you run can still read the remembered key from the system keyring and open the data directory without it. Forget the device if that matters to you.
 
-**Linux: polkit.** The app asks polkit for the action `dev.wsquarepa.Adamantine.unlock`, which requires you to authenticate as yourself (`auth_self`) every time, so your desktop's polkit agent prompts and your PAM configuration applies, including modules such as fprintd or howdy. The action must be installed in the system polkit actions directory; until it is, the Settings row is locked and says why, as it is when there is no polkit authority.
+**Linux: polkit.** The app asks polkit for the action `dev.wsquarepa.Adamantine.unlock`, which requires you to authenticate as yourself (`auth_self`) every time, so your desktop's polkit agent prompts and your PAM configuration applies, including modules such as fprintd or howdy. The action must be installed in the system polkit actions directory; until it is, the Settings row says why and cannot be turned on, as when there is no polkit authority. It can always be turned off.
 
 - The AUR package `adamantine-chat` installs it to `/usr/share/polkit-1/actions/dev.wsquarepa.Adamantine.policy`.
 - The tarball ships `dev.wsquarepa.Adamantine.policy` beside `install.sh`, which installs only for your user and leaves it alone. Install it with `sudo install -Dm644 dev.wsquarepa.Adamantine.policy /usr/share/polkit-1/actions/dev.wsquarepa.Adamantine.policy`; uninstalling the app leaves it in place, and `sudo rm /usr/share/polkit-1/actions/dev.wsquarepa.Adamantine.policy` removes it.

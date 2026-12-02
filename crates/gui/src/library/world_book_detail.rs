@@ -49,6 +49,17 @@ impl Library {
         self.world_books.note.as_deref()
     }
 
+    /// Asks for the book `id` to be attached to every chat, or not, dismissing why the last
+    /// change asked of it failed.
+    fn set_world_book_global(&mut self, id: Uuid, global: bool, cx: &mut Context<Self>) {
+        self.world_books.note = None;
+        cx.emit(LibraryEvent::WorldBook(WorldBookRequest::SetGlobal {
+            id,
+            global,
+        }));
+        cx.notify();
+    }
+
     /// Shows at the switch why the configuration could not be changed for the book `id`, when it
     /// is still the one at the cursor.
     pub(crate) fn fail_world_book_switch(
@@ -96,11 +107,8 @@ impl Library {
                     .checked(global)
                     .label("Attach to every chat")
                     .accessibility_label(switch_label(book))
-                    .on_click(cx.listener(move |_, checked: &bool, _, cx| {
-                        cx.emit(LibraryEvent::WorldBook(WorldBookRequest::SetGlobal {
-                            id,
-                            global: *checked,
-                        }));
+                    .on_click(cx.listener(move |library, checked: &bool, _, cx| {
+                        library.set_world_book_global(id, *checked, cx);
                     })),
             )
             .into_any_element(),

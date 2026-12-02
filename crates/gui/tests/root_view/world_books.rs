@@ -505,7 +505,9 @@ async fn a_narrow_library_shows_a_books_details_on_enter(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-async fn a_switch_that_cannot_save_the_configuration_says_why_beside_it(cx: &mut TestAppContext) {
+async fn a_switch_that_cannot_save_the_configuration_says_why_beside_it_until_it_saves(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (startup, books) = world_books_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
@@ -525,6 +527,10 @@ async fn a_switch_that_cannot_save_the_configuration_says_why_beside_it(cx: &mut
             .is_some_and(|note| note.starts_with("failed to parse")),
         "{note:?}"
     );
-    click(&mut visual, book_row(books.beta));
+
+    std::fs::remove_file(adamantine_config::config_path()).expect("the config is removed");
+    click(&mut visual, WORLD_BOOK_GLOBAL_SELECTOR);
+
     assert_eq!(rendered(&mut visual, WORLD_BOOK_NOTE_SELECTOR), None);
+    assert_eq!(global_entries(), [books.alpha.to_string()]);
 }

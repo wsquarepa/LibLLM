@@ -11,10 +11,12 @@ use adamantine_core::text::format_size;
 use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR,
-    DOCKED_BANNER_SELECTOR, EDIT_SAVE_SELECTOR, NOT_SENT_DIVIDER_SELECTOR, STATUS_STOP_SELECTOR,
-    SUMMARY_EDIT_CANCEL_SELECTOR, body_selector, copy_selector, edit_selector, message_selector,
-    summary_failure_selector, summary_regenerate_selector, summary_toggle_selector,
+    DOCKED_BANNER_SELECTOR, EDIT_SAVE_SELECTOR, NOT_SENT_DIVIDER_SELECTOR, SAVE_UNSAVED_SELECTOR,
+    STATUS_STOP_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, body_selector, copy_selector,
+    edit_selector, message_selector, summary_failure_selector, summary_regenerate_selector,
+    summary_toggle_selector,
 };
+use adamantine_storage::db::Database;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use tokio::runtime::Runtime;
@@ -279,6 +281,72 @@ async fn a_failed_condensing_lets_the_send_through_and_offers_retry_and_details(
         condense_failure(&view, visual).is_none()
     });
     assert_eq!(rendered(&mut visual, CONDENSE_RETRY_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn an_unsaved_reply_waits_for_a_retried_condensing_before_it_is_saved(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Fine.");
+    summaries(
+        &runtime,
+        &server,
+        ResponseTemplate::new(500).set_body_string("summarizer down"),
+        None,
+    );
+    let held = HeldSummaries::start(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let texts = [long("one"), long("two"), long("three"), long("four")];
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[
+            (Role::User, &texts[0]),
+            (Role::Assistant, &texts[1]),
+            (Role::User, &texts[2]),
+            (Role::Assistant, &texts[3]),
+        ],
+    );
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    db.execute_batch(
+        "CREATE TRIGGER refuse_replies BEFORE INSERT ON messages WHEN NEW.role = 'assistant'
+         BEGIN SELECT RAISE(ABORT, 'injected reply failure'); END;",
+    )
+    .expect("the trigger is created");
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |visual| {
+        condense_failure(&view, visual).is_some()
+            && chat_value(&view, visual, |chat, _| chat.is_draft_unsaved())
+    });
+    db.execute_batch("DROP TRIGGER refuse_replies;")
+        .expect("the trigger is dropped");
+    let mut config = condensing_at(&held);
+    config.api_url = Some(mock_backend_url(&server));
+    adamantine_config::save(&config).expect("config is saved");
+
+    click(&mut visual, CONDENSE_RETRY_SELECTOR);
+    wait_until(&mut visual, |_| held.prompts().len() == 1);
+    click(&mut visual, SAVE_UNSAVED_SELECTOR);
+    held.release();
+    wait_until(&mut visual, |_| !stored_summaries(&id).is_empty());
+
+    assert!(
+        chat_value(&view, &visual, |chat, _| chat.is_draft_unsaved()),
+        "Save does nothing while condensing runs"
+    );
+    assert_eq!(stored_messages(&id).len(), 6, "only the summary was stored");
+    wait_until(&mut visual, |visual| {
+        click(visual, SAVE_UNSAVED_SELECTOR);
+        !chat_value(&view, visual, |chat, _| chat.is_draft_unsaved())
+    });
+    assert_eq!(
+        stored_messages(&id).last(),
+        Some(&(Role::Assistant, "Fine.".to_owned()))
+    );
 }
 
 #[gpui::test]

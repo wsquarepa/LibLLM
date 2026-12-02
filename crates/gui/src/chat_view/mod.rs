@@ -964,15 +964,21 @@ impl ChatView {
         self.unsaved_reply.is_some()
     }
 
+    /// Whether Save can store the unsaved reply now: neither a save nor condensing is running.
+    fn can_save_unsaved_reply(&self) -> bool {
+        self.reply_save.is_none() && self.condensing.is_none()
+    }
+
     /// Stores the reply that arrived but could not be stored, as it arrived, off the foreground.
     /// Once it is stored the owner shows it with the session; a reply that still cannot be
-    /// stored stays on screen and says why.
+    /// stored stays on screen and says why. Nothing is saved while condensing runs, which may
+    /// store a Summary on the same branch; Save is disabled until it ends.
     pub fn save_unsaved_reply(&mut self, cx: &mut Context<Self>) {
-        let (Some(reply), Some(connection), None) = (
-            self.unsaved_reply.clone(),
-            self.connection.clone(),
-            self.reply_save.as_ref(),
-        ) else {
+        if !self.can_save_unsaved_reply() {
+            return;
+        }
+        let (Some(reply), Some(connection)) = (self.unsaved_reply.clone(), self.connection.clone())
+        else {
             return;
         };
         let saving = reply.clone();

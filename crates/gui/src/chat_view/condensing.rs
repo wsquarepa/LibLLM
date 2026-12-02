@@ -157,9 +157,10 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Whether condensing can start now: neither it nor a request is running.
+    /// Whether condensing can start now: neither it, a request, nor saving an unsaved reply is
+    /// running, since each of them stores messages.
     pub(super) fn can_condense(&self) -> bool {
-        self.condensing.is_none() && self.generation.is_none()
+        self.condensing.is_none() && self.generation.is_none() && self.reply_save.is_none()
     }
 
     fn condensing_summarizes(&mut self, cx: &mut Context<Self>) {

@@ -133,6 +133,28 @@ pub(super) fn file_written(
     window.push_notification(notification, cx);
 }
 
+/// The sticky warning for a renamed theme whose old file at `path` could not be removed: the
+/// file still holds the theme under its old name, so it stays in the folder as a theme of its
+/// own. Show in folder reveals it.
+pub(super) fn theme_file_left_over(path: PathBuf, window: &mut Window, cx: &mut App) {
+    let message = SharedString::from(format!(
+        "The theme was renamed, but its old file {} could not be removed and stays as a theme \
+         of its own",
+        path.display()
+    ));
+    observe(cx, || FeedbackText::Toast(message.clone()));
+    let notification = Notification::warning(message)
+        .autohide(false)
+        .action(move |_, _, _| {
+            let path = path.clone();
+            Button::new(FEEDBACK_REVEAL_SELECTOR)
+                .debug_selector(|| FEEDBACK_REVEAL_SELECTOR.to_owned())
+                .label("Show in folder")
+                .on_click(move |_, _, cx| reveal(&path, cx))
+        });
+    window.push_notification(notification, cx);
+}
+
 /// A success toast that also carries Details, for an outcome whose report is worth reading.
 pub(super) fn success_with_details(
     title: &'static str,

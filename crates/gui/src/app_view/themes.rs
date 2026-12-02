@@ -4,8 +4,8 @@ use std::fs;
 use std::path::Path;
 
 use adamantine_app::theme_store::{
-    DeleteThemeError, Mode, ThemeChanges, ThemeListing, ThemeStoreError, ThemeWatchError,
-    ThemeWriteError, same_theme_name,
+    DeleteThemeError, LeftoverThemeFile, Mode, ThemeChanges, ThemeListing, ThemeStoreError,
+    ThemeWatchError, ThemeWriteError, same_theme_name,
 };
 use adamantine_config::ConfigError;
 use adamantine_core::character::slugify;
@@ -255,13 +255,22 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match self.write_theme(draft) {
-            Ok(()) => {
-                // The saved theme replaces the draft at once, so the window shows the stored
-                // values whether or not the theme is the configured one.
+            Ok(leftover) => {
+                // The preview ends at once; the window shows the configured theme, which now
+                // reads the saved file.
                 self.theme_preview = None;
                 self.reload_themes(window, cx);
                 let name = draft.edit.name.clone();
                 library.update(cx, |library, cx| library.theme_saved(&name, window, cx));
+                if let Some(LeftoverThemeFile { path, error }) = leftover {
+                    tracing::warn!(
+                        name = %draft.edit.name,
+                        path = %path.display(),
+                        error = %error_chain(&error),
+                        "theme.save.leftover"
+                    );
+                    feedback::theme_file_left_over(path, window, cx);
+                }
             }
             Err(error) => {
                 tracing::warn!(name = %draft.edit.name, error = %error_chain(&error), "theme.save");
@@ -276,12 +285,16 @@ impl AppView {
     }
 
     /// Writes `draft` to the themes folder, and to the config the slots a rename moves to the
-    /// new name, first, so a failed write can put them back.
-    fn write_theme(&mut self, draft: &ThemeDraft) -> Result<(), ThemeSaveError> {
+    /// new name, first, so a failed write can put them back. Returns the old file of a renamed
+    /// theme that could not be removed: the rename is done, so the slots keep the new name.
+    fn write_theme(
+        &mut self,
+        draft: &ThemeDraft,
+    ) -> Result<Option<LeftoverThemeFile>, ThemeSaveError> {
         let Some(stored) = &draft.stored else {
             self.theme_store
                 .insert(&draft.edit.name, draft.theme.clone())?;
-            return Ok(());
+            return Ok(None);
         };
         let name = &draft.edit.name;
         let before = self.settings.appearance().clone();
@@ -297,16 +310,18 @@ impl AppView {
         if moved {
             self.settings.save_appearance(after)?;
         }
-        if let Err(save) = self.theme_store.save(stored, &draft.edit) {
-            if moved && let Err(rollback) = self.settings.save_appearance(before) {
-                return Err(ThemeSaveError::Rollback {
-                    save: Box::new(save),
-                    rollback,
-                });
+        match self.theme_store.save(stored, &draft.edit) {
+            Ok(saved) => Ok(saved.leftover),
+            Err(save) => {
+                if moved && let Err(rollback) = self.settings.save_appearance(before) {
+                    return Err(ThemeSaveError::Rollback {
+                        save: Box::new(save),
+                        rollback,
+                    });
+                }
+                Err(save.into())
             }
-            return Err(save.into());
         }
-        Ok(())
     }
 
     fn confirm_theme_deletion(

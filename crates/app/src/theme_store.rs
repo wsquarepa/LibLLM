@@ -403,15 +403,17 @@ impl ThemeStore {
     ///
     /// A new name, even one differing only in case, renames the theme: its file is written whole
     /// under a slug of the new name, as [`Self::insert`] names a file, and the old file is
-    /// removed only once the new one is on disk. Otherwise the file is replaced whole, by
-    /// renaming a file written beside it.
+    /// removed only once the new one is on disk. The rename is done once the new file is written:
+    /// an old file that then cannot be removed is reported in [`SavedTheme::leftover`], still
+    /// holding the theme under its old name. Otherwise the file is replaced whole, by renaming a
+    /// file written beside it.
     ///
     /// Errors with [`ThemeWriteError::Missing`] when no theme file has the name `stored`, with
     /// [`ThemeWriteError::NameTaken`] when the new name is another theme file's or a built-in's,
     /// ignoring case, with [`ThemeWriteError::Invalid`] when the file is no longer a theme set of
     /// one theme or the edited theme fails the store's checks, and otherwise when the folder
-    /// cannot be listed or a file cannot be written or removed.
-    pub fn save(&self, stored: &str, edit: &ThemeEdit) -> Result<PathBuf, ThemeWriteError> {
+    /// cannot be listed or a file cannot be written.
+    pub fn save(&self, stored: &str, edit: &ThemeEdit) -> Result<SavedTheme, ThemeWriteError> {
         let named = self.named_files()?;
         let (stored_name, path) = named
             .iter()
@@ -441,7 +443,10 @@ impl ThemeStore {
         let mut edited = theme.clone();
         edit.apply(&mut edited);
         if edited == theme {
-            return Ok(path);
+            return Ok(SavedTheme {
+                path,
+                leftover: None,
+            });
         }
         let checked = named_theme(path.clone(), &edit.name, edited, &self.built_ins)?;
         set.insert(
@@ -453,13 +458,22 @@ impl ThemeStore {
             self.staged(&contents)?
                 .persist(&path)
                 .map_err(|error| self.write_error(&path, error.error))?;
-            return Ok(path);
+            return Ok(SavedTheme {
+                path,
+                leftover: None,
+            });
         }
         let new_path = self.persist_new(&theme_file_slug(&edit.name), &contents, Some(&path))?;
-        if new_path != path {
-            fs::remove_file(&path).map_err(|source| self.write_error(&path, source))?;
-        }
-        Ok(new_path)
+        let leftover = if new_path == path {
+            None
+        } else {
+            let removed = fs::remove_file(&path);
+            left_over(path, removed)
+        };
+        Ok(SavedTheme {
+            path: new_path,
+            leftover,
+        })
     }
 
     /// Writes `contents` to the first free file named with `slug`, trying the names
@@ -716,6 +730,33 @@ fn only_theme(set: &mut Map<String, Value>) -> Result<Map<String, Value>, OnlyTh
         Ok([Value::Object(theme)]) => Ok(theme),
         Ok([value]) => Err(OnlyTheme::NotThemeSet(Some(Value::Array(vec![value])))),
         Err(themes) => Err(OnlyTheme::Count(themes.len())),
+    }
+}
+
+/// Where [`ThemeStore::save`] left a theme.
+#[derive(Debug)]
+pub struct SavedTheme {
+    /// The theme's file.
+    pub path: PathBuf,
+    /// The old file of a renamed theme, when it could not be removed.
+    pub leftover: Option<LeftoverThemeFile>,
+}
+
+/// The old file of a renamed theme that could not be removed. It still holds the theme under
+/// its old name, so the folder lists it as a theme of its own.
+#[derive(Debug)]
+pub struct LeftoverThemeFile {
+    pub path: PathBuf,
+    pub error: io::Error,
+}
+
+/// What removing `old`, the file a renamed theme moved out of, leaves behind. A file already
+/// gone is no leftover.
+fn left_over(old: PathBuf, removed: io::Result<()>) -> Option<LeftoverThemeFile> {
+    match removed {
+        Ok(()) => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => Some(LeftoverThemeFile { path: old, error }),
     }
 }
 
@@ -1007,5 +1048,24 @@ fn rewatch(watcher: &mut RecommendedWatcher, folder: &Path) {
         Err(error) => {
             tracing::warn!(path = %folder.display(), error = %error_chain(&error), "theme_store.watch");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_renamed_themes_old_file_is_left_over_only_while_it_is_still_on_disk() {
+        let old = PathBuf::from("themes/paper.json");
+        assert!(left_over(old.clone(), Ok(())).is_none());
+        assert!(
+            left_over(old.clone(), Err(io::ErrorKind::NotFound.into())).is_none(),
+            "a file already gone is no leftover"
+        );
+        let leftover = left_over(old.clone(), Err(io::ErrorKind::PermissionDenied.into()))
+            .expect("a file that could not be removed is left over");
+        assert_eq!(leftover.path, old);
+        assert_eq!(leftover.error.kind(), io::ErrorKind::PermissionDenied);
     }
 }

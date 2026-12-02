@@ -202,8 +202,9 @@ impl AppView {
             },
         ));
         // The open failure has no `ImportError` of its own, so it is shown as it is.
-        let reading = read_database(cx, location, |db| {
-            Ok::<_, anyhow::Error>(StoredNames::read(db)?)
+        let themes = self.theme_store.clone();
+        let reading = read_database(cx, location, move |db| {
+            Ok::<_, anyhow::Error>(StoredNames::read(db, &themes)?)
         });
         let showing = import.downgrade();
         cx.spawn_in(window, async move |_, cx| {
@@ -316,6 +317,7 @@ impl AppView {
             BackupConfig::default()
         };
         let keys = self.keys().cloned();
+        let themes = self.theme_store.clone();
         let (ids, rows): (Vec<ItemId>, Vec<_>) = items
             .into_iter()
             .map(|CommitItem { id, row }| (id, row))
@@ -328,6 +330,7 @@ impl AppView {
                     keys.as_ref(),
                     &backup,
                     &mut db,
+                    &themes,
                     rows,
                     |position, stored| {
                         // The view may be gone; the remaining rows are stored all the same.
@@ -360,8 +363,9 @@ impl AppView {
         .detach();
     }
 
-    /// Shows what the commit stored: the Library's lists and the composer's choices take the new
-    /// items, and the open chat's prompt is counted again. When the Library no longer shows the
+    /// Shows what the commit stored: the Library's lists, the composer's choices and the theme
+    /// selects take the new items, a replaced theme that is applied shows at once, and the open
+    /// chat's prompt is counted again. When the Library no longer shows the
     /// Import view, because it was closed during the commit, a toast reports the result, or why
     /// the commit was aborted, and reopens it.
     fn finish_import_commit(
@@ -397,6 +401,8 @@ impl AppView {
         });
         let (imported, _, total) = import.read(cx).commit_counts();
         tracing::info!(imported, total, "app_view.import_commit");
+        self.reload_themes(window, cx);
+        self.apply_theme(window, cx);
         self.publish_roles(cx);
         self.publish_world_book_chip(cx);
         // A replaced persona or world book can be one the open chat's prompt reads.
@@ -405,6 +411,7 @@ impl AppView {
         if let Some(library) = &library {
             self.reload_library_entries(library, cx);
             self.show_library_world_books(library, window, cx);
+            self.show_library_themes(library, cx);
         }
         let shown = library.is_some_and(|library| library.read(cx).import_view() == Some(&import));
         if !shown {

@@ -5,9 +5,10 @@
 //! which the desktop app checks when it builds the theme.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use adamantine_core::character::slugify;
 use serde_json::{Map, Value};
 
 /// The folder of custom themes inside a data directory.
@@ -50,7 +51,12 @@ impl StoredTheme {
 
 /// Whether `a` and `b` name the same theme. Theme names are unique case-insensitively.
 pub fn same_theme_name(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+    theme_name_key(a) == theme_name_key(b)
+}
+
+/// The key a theme name is compared under: two names with one key name the same theme.
+pub fn theme_name_key(name: &str) -> String {
+    name.to_lowercase()
 }
 
 /// Why a theme file is not a valid theme. Each names the file, and the key and value at fault
@@ -160,7 +166,7 @@ pub struct ThemeListing {
 }
 
 /// The custom themes of one data directory.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ThemeStore {
     dir: PathBuf,
     /// The names of the built-in themes, which no custom theme may take.
@@ -185,22 +191,8 @@ impl ThemeStore {
     /// with another such file is invalid by that clash. Each invalid file has one reason, its own
     /// fault before the clash.
     pub fn list(&self) -> Result<ThemeListing, ThemeStoreError> {
-        let entries = match fs::read_dir(&self.dir) {
-            Ok(entries) => entries,
-            Err(source) if source.kind() == io::ErrorKind::NotFound => {
-                return Ok(ThemeListing::default());
-            }
-            Err(source) => return Err(self.error(source)),
-        };
-        let mut paths = Vec::new();
-        for entry in entries {
-            let path = entry.map_err(|source| self.error(source))?.path();
-            if has_theme_extension(&path) && path.is_file() {
-                paths.push(path);
-            }
-        }
-        paths.sort();
-        let checked: Vec<CheckedFile> = paths
+        let checked: Vec<CheckedFile> = self
+            .theme_paths()?
             .into_iter()
             .map(|path| check_file(path, &self.built_ins))
             .collect();
@@ -242,9 +234,146 @@ impl ThemeStore {
         })
     }
 
+    /// The `.json` files of the themes folder, ordered by path. A folder that does not exist
+    /// holds none. Errors when the folder exists and cannot be listed.
+    fn theme_paths(&self) -> Result<Vec<PathBuf>, ThemeStoreError> {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(source) => return Err(self.error(source)),
+        };
+        let mut paths = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(|source| self.error(source))?.path();
+            if has_theme_extension(&path) && path.is_file() {
+                paths.push(path);
+            }
+        }
+        paths.sort();
+        Ok(paths)
+    }
+
     fn error(&self, source: io::Error) -> ThemeStoreError {
         ThemeStoreError {
             path: self.dir.clone(),
+            source,
+        }
+    }
+
+    /// The names of the built-in themes, which no custom theme may take.
+    pub fn built_in_names(&self) -> &[String] {
+        &self.built_ins
+    }
+
+    /// The name of every theme file whose name can be read, whatever other fault it has, each
+    /// with its file, ordered by path. Errors as [`Self::list`] does.
+    fn named_files(&self) -> Result<Vec<(String, PathBuf)>, ThemeStoreError> {
+        Ok(self
+            .theme_paths()?
+            .into_iter()
+            .filter_map(|path| {
+                let file = check_file(path, &self.built_ins);
+                Some((file.name.clone()?, file.path().to_owned()))
+            })
+            .collect())
+    }
+
+    /// The names the themes folder takes: that of every theme file whose name can be read,
+    /// whatever other fault it has, since a new theme of that name would clash with it. Errors
+    /// as [`Self::list`] does.
+    pub fn names(&self) -> Result<Vec<String>, ThemeStoreError> {
+        Ok(self
+            .named_files()?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect())
+    }
+
+    /// Writes `theme` as a new custom theme called `name`, in a theme set file of its own named
+    /// with a slug of `name`, and returns the file's path. The file is written whole under a
+    /// temporary name first, and never takes the place of an existing file.
+    ///
+    /// Errors with [`ThemeWriteError::NameTaken`] when a theme file or a built-in already has the
+    /// name, ignoring case, with [`ThemeWriteError::Invalid`] when the theme fails the store's
+    /// checks, and otherwise when the folder cannot be listed or the file cannot be written.
+    pub fn insert(
+        &self,
+        name: &str,
+        theme: Map<String, Value>,
+    ) -> Result<PathBuf, ThemeWriteError> {
+        let taken = self
+            .names()?
+            .into_iter()
+            .chain(self.built_ins.iter().cloned())
+            .any(|taken| same_theme_name(&taken, name));
+        if taken {
+            return Err(ThemeWriteError::NameTaken {
+                name: name.to_owned(),
+            });
+        }
+        let slug = theme_file_slug(name);
+        let first_path = self.dir.join(theme_file_name(&slug, 1));
+        let contents = theme_set_json(named_theme(first_path, name, theme, &self.built_ins)?);
+        fs::create_dir_all(&self.dir).map_err(|source| self.write_error(&self.dir, source))?;
+        let mut number = 1;
+        loop {
+            let path = self.dir.join(theme_file_name(&slug, number));
+            match self.staged(&contents)?.persist_noclobber(&path) {
+                Ok(_) => return Ok(path),
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => number += 1,
+                Err(error) => return Err(self.write_error(&path, error.error)),
+            }
+        }
+    }
+
+    /// Overwrites the file of the custom theme called `name`, ignoring case, with `theme`. The
+    /// theme keeps the stored name and its file, so every reference to it still finds it. The
+    /// file is replaced whole, by renaming a file written beside it.
+    ///
+    /// Errors with [`ThemeWriteError::Missing`] when no theme file has the name, with
+    /// [`ThemeWriteError::Invalid`] when the theme fails the store's checks, and otherwise when
+    /// the folder cannot be listed or the file cannot be written.
+    pub fn replace(
+        &self,
+        name: &str,
+        theme: Map<String, Value>,
+    ) -> Result<PathBuf, ThemeWriteError> {
+        let (stored_name, path) = self
+            .named_files()?
+            .into_iter()
+            .find(|(stored, _)| same_theme_name(stored, name))
+            .ok_or_else(|| ThemeWriteError::Missing {
+                name: name.to_owned(),
+            })?;
+        let contents = theme_set_json(named_theme(
+            path.clone(),
+            &stored_name,
+            theme,
+            &self.built_ins,
+        )?);
+        self.staged(&contents)?
+            .persist(&path)
+            .map_err(|error| self.write_error(&path, error.error))?;
+        Ok(path)
+    }
+
+    /// A temporary file in the themes folder holding `contents`, whose name the folder listing
+    /// skips.
+    fn staged(&self, contents: &[u8]) -> Result<tempfile::NamedTempFile, ThemeWriteError> {
+        let mut staged = tempfile::Builder::new()
+            .prefix(".theme-")
+            .suffix(".tmp")
+            .tempfile_in(&self.dir)
+            .map_err(|source| self.write_error(&self.dir, source))?;
+        staged
+            .write_all(contents)
+            .map_err(|source| self.write_error(staged.path(), source))?;
+        Ok(staged)
+    }
+
+    fn write_error(&self, path: &Path, source: io::Error) -> ThemeWriteError {
+        ThemeWriteError::Write {
+            path: path.to_owned(),
             source,
         }
     }
@@ -407,5 +536,80 @@ fn only_theme(mut set: Value) -> Result<Map<String, Value>, OnlyTheme> {
         Ok([Value::Object(theme)]) => Ok(theme),
         Ok([value]) => Err(OnlyTheme::NotThemeSet(Some(Value::Array(vec![value])))),
         Err(themes) => Err(OnlyTheme::Count(themes.len())),
+    }
+}
+
+/// Why a theme could not be written to the themes folder.
+#[derive(Debug, thiserror::Error)]
+pub enum ThemeWriteError {
+    #[error(transparent)]
+    Invalid(#[from] ThemeFileError),
+    #[error("a theme named {name:?} already exists")]
+    NameTaken { name: String },
+    #[error("there is no theme named {name:?} to replace")]
+    Missing { name: String },
+    #[error(transparent)]
+    List(#[from] ThemeStoreError),
+    #[error("cannot write the theme file {path}")]
+    Write {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+}
+
+/// The theme object `theme` called `name`, to be written to `path`, once it passes the checks a
+/// file of the folder passes on its own beside the built-in themes named `built_ins`.
+fn named_theme(
+    path: PathBuf,
+    name: &str,
+    mut theme: Map<String, Value>,
+    built_ins: &[String],
+) -> Result<StoredTheme, ThemeFileError> {
+    let value = Value::String(name.to_owned());
+    if name.trim().is_empty() {
+        return Err(ThemeFileError::Name {
+            path,
+            value: Some(value),
+        });
+    }
+    theme.insert(NAME_KEY.to_owned(), value);
+    check_theme(path, name.to_owned(), theme, built_ins)
+}
+
+/// The theme set file that holds `theme` alone, named after it, pretty-printed for hand editing.
+#[expect(
+    clippy::expect_used,
+    reason = "a JSON value always serializes, since its object keys are strings"
+)]
+fn theme_set_json(theme: StoredTheme) -> Vec<u8> {
+    let mut set = Map::new();
+    set.insert(NAME_KEY.to_owned(), Value::String(theme.name));
+    set.insert(
+        THEMES_KEY.to_owned(),
+        Value::Array(vec![Value::Object(theme.theme)]),
+    );
+    let mut contents =
+        serde_json::to_vec_pretty(&Value::Object(set)).expect("a JSON value serializes");
+    contents.push(b'\n');
+    contents
+}
+
+/// The slug the file of a theme called `name` is named with: its ASCII letters and digits in
+/// lowercase, runs of anything else as one hyphen, or "theme" when that leaves nothing. The file
+/// name is never used to find a theme.
+fn theme_file_slug(name: &str) -> String {
+    match slugify(name) {
+        slug if slug.is_empty() => "theme".to_owned(),
+        slug => slug,
+    }
+}
+
+/// The `number`th file name a theme file named with `slug` tries: the slug, then the slug with
+/// "-2", "-3" and so on, so a new file never takes an existing one's place.
+fn theme_file_name(slug: &str, number: u64) -> String {
+    match number {
+        1 => format!("{slug}.{THEME_FILE_EXTENSION}"),
+        number => format!("{slug}-{number}.{THEME_FILE_EXTENSION}"),
     }
 }

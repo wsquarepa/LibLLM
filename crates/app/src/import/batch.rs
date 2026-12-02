@@ -10,7 +10,8 @@ use std::collections::{HashMap, HashSet};
 
 use adamantine_storage::db::Database;
 
-use super::{ALL_KINDS, ImportError, ImportKind, stored_keys};
+use super::{DATABASE_KINDS, ImportError, ImportKind, stored_keys, theme};
+use crate::theme_store::ThemeStore;
 
 /// What the user chose for an item whose name is taken.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -21,7 +22,8 @@ pub enum CollisionChoice {
     /// Leave it out of the commit.
     Skip,
     /// Overwrite the stored item that has the name, keeping its identity. Only a name a stored
-    /// item has offers it; nothing is stored under a name an earlier item of the batch takes.
+    /// item has offers it; nothing is stored under a name an earlier item of the batch or a
+    /// built-in item takes.
     Replace,
 }
 
@@ -30,6 +32,8 @@ pub enum CollisionChoice {
 pub enum Taken {
     /// A stored item that no earlier item of the batch replaces.
     ByStoredItem,
+    /// A built-in item, such as the built-in Light theme, which is read-only and never replaced.
+    ByBuiltIn,
     /// An earlier item of the batch, which stores or replaces under that name.
     ByEarlierRow,
 }
@@ -78,9 +82,13 @@ impl Resolution {
     }
 }
 
-/// The comparison keys of the items stored for every import kind.
+/// The comparison keys of the items stored for every import kind, and of the built-in items of
+/// the kinds that have them.
 #[derive(Debug, Clone, Default)]
-pub struct StoredNames(HashMap<ImportKind, HashSet<String>>);
+pub struct StoredNames {
+    stored: HashMap<ImportKind, HashSet<String>>,
+    built_in: HashMap<ImportKind, HashSet<String>>,
+}
 
 /// The comparison keys the earlier entries of a batch take, per kind, and what each was taken
 /// from.
@@ -88,27 +96,43 @@ type BatchKeys = HashMap<ImportKind, HashMap<String, Taken>>;
 
 impl StoredNames {
     /// Reads the comparison keys of every kind's stored items as their adapters store them, so
-    /// they are the keys "find by name" compares against.
+    /// they are the keys "find by name" compares against: those of `db`, and the names `themes`
+    /// takes beside its built-in themes.
     ///
     /// Errors when a kind's stored items cannot be listed.
-    pub fn read(db: &Database) -> Result<Self, ImportError> {
-        ALL_KINDS
+    pub fn read(db: &Database, themes: &ThemeStore) -> Result<Self, ImportError> {
+        let mut stored = DATABASE_KINDS
             .into_iter()
             .map(|kind| Ok((kind, stored_keys(db, kind)?)))
-            .collect::<Result<_, ImportError>>()
-            .map(Self)
+            .collect::<Result<HashMap<_, _>, ImportError>>()?;
+        let (custom, built_in) = theme::keys(themes).map_err(ImportError::ThemeNames)?;
+        stored.insert(ImportKind::Theme, custom);
+        Ok(Self {
+            stored,
+            built_in: HashMap::from([(ImportKind::Theme, built_in)]),
+        })
     }
 
-    fn contains(&self, kind: ImportKind, key: &str) -> bool {
-        self.0.get(&kind).is_some_and(|keys| keys.contains(key))
+    /// What takes the comparison key `key` of a `kind` among the stored and built-in items.
+    fn taken(&self, kind: ImportKind, key: &str) -> Option<Taken> {
+        let holds = |keys: &HashMap<ImportKind, HashSet<String>>| {
+            keys.get(&kind).is_some_and(|keys| keys.contains(key))
+        };
+        if holds(&self.built_in) {
+            Some(Taken::ByBuiltIn)
+        } else if holds(&self.stored) {
+            Some(Taken::ByStoredItem)
+        } else {
+            None
+        }
     }
 }
 
 /// Decides, in batch order, what happens to each entry: one per entry, in the same order. An
-/// entry is taken when a stored item of its kind or an earlier stored or replacing entry of the
-/// batch has its comparison key; a skipped entry takes no key. Replace applies only to a name a
-/// stored item has and no earlier entry replaces; otherwise the entry is renamed, as it is by
-/// default, so a choice that no longer applies never destroys anything.
+/// entry is taken when a stored or built-in item of its kind or an earlier stored or replacing
+/// entry of the batch has its comparison key; a skipped entry takes no key. Replace applies only
+/// to a name a stored item has and no earlier entry replaces; otherwise the entry is renamed, as
+/// it is by default, so a choice that no longer applies never destroys anything.
 pub fn resolve(entries: &[BatchEntry<'_>], stored: &StoredNames) -> Vec<Resolution> {
     let mut batch = BatchKeys::new();
     entries
@@ -118,10 +142,7 @@ pub fn resolve(entries: &[BatchEntry<'_>], stored: &StoredNames) -> Vec<Resoluti
             let keys = batch.entry(kind).or_default();
             let key = kind.name_key(entry.name);
             // An earlier entry that replaces the stored item takes its key from the batch.
-            let taken = keys
-                .get(&key)
-                .copied()
-                .or_else(|| stored.contains(kind, &key).then_some(Taken::ByStoredItem));
+            let taken = keys.get(&key).copied().or_else(|| stored.taken(kind, &key));
             let Some(by) = taken else {
                 keys.insert(key, Taken::ByEarlierRow);
                 return Resolution::Store {
@@ -139,7 +160,7 @@ pub fn resolve(entries: &[BatchEntry<'_>], stored: &StoredNames) -> Vec<Resoluti
                 }
                 (CollisionChoice::Rename | CollisionChoice::Replace, _) => {
                     let name = free_name(kind, entry.name, |key| {
-                        keys.contains_key(key) || stored.contains(kind, key)
+                        keys.contains_key(key) || stored.taken(kind, key).is_some()
                     });
                     keys.insert(kind.name_key(&name), Taken::ByEarlierRow);
                     Resolution::Store {

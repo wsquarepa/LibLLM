@@ -9,10 +9,11 @@ use adamantine_app::backup_points::list_backup_points;
 use adamantine_app::characters::character_picture;
 use adamantine_app::import::{
     BatchEntry, CollisionChoice, CommitError, CommitRow, ImportError, ImportItem, ImportKind,
-    ItemResult, Resolution, StoredNames, Taken, commit, find_by_name, import_without_overwrite,
-    insert, list_names, read_file, replace, resolve, session_count,
+    ImportSurface, ItemResult, Resolution, StoredNames, Taken, commit, find_by_name,
+    import_without_overwrite, insert, list_names, read_file, replace, resolve, session_count,
 };
 use adamantine_app::sessions_store::{NewChat, create_chat, create_session_with, open_session};
+use adamantine_app::theme_store::ThemeStore;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::persona::PersonaFile;
@@ -31,7 +32,7 @@ fn write(dir: &TempDir, file_name: &str, contents: &[u8]) -> PathBuf {
 }
 
 fn detected_kind(path: &Path) -> Result<ImportKind, ImportError> {
-    read_file(path, None).map(|parsed| parsed.kind())
+    read_file(path, None, ImportSurface::DesktopApp).map(|parsed| parsed.kind())
 }
 
 #[test]
@@ -130,7 +131,7 @@ fn a_png_is_a_character_card_by_extension_and_keeps_its_bytes_as_the_picture() {
     let original = include_bytes!("../../cli/tests/fixtures/ada-card.png");
     let path = write(&dir, "ada.png", original);
 
-    let parsed = read_file(&path, None).unwrap();
+    let parsed = read_file(&path, None, ImportSurface::DesktopApp).unwrap();
 
     assert_eq!(parsed.kind(), ImportKind::CharacterCard);
     let [ImportItem::CharacterCard { card, picture }] = parsed.items() else {
@@ -158,7 +159,7 @@ fn a_missing_file_says_it_is_missing_whatever_its_extension() {
     let dir = tempfile::tempdir().unwrap();
 
     for name in ["gone.txt", "gone.json", "gone"] {
-        let error = read_file(&dir.path().join(name), None).unwrap_err();
+        let error = read_file(&dir.path().join(name), None, ImportSurface::DesktopApp).unwrap_err();
 
         assert!(
             matches!(error, ImportError::NotFound { .. }),
@@ -174,7 +175,7 @@ fn a_folder_says_it_is_not_a_file_whatever_its_name() {
         let folder = dir.path().join(name);
         std::fs::create_dir(&folder).unwrap();
 
-        let error = read_file(&folder, None).unwrap_err();
+        let error = read_file(&folder, None, ImportSurface::DesktopApp).unwrap_err();
 
         assert!(
             matches!(error, ImportError::NotRegularFile { .. }),
@@ -188,7 +189,12 @@ fn a_forced_kind_skips_the_signature_check() {
     let dir = tempfile::tempdir().unwrap();
     let named_object = write(&dir, "odd.json", br#"{"name": "Odd", "kind": "text"}"#);
 
-    let parsed = read_file(&named_object, Some(ImportKind::CharacterCard)).unwrap();
+    let parsed = read_file(
+        &named_object,
+        Some(ImportKind::CharacterCard),
+        ImportSurface::DesktopApp,
+    )
+    .unwrap();
 
     assert_eq!(parsed.kind(), ImportKind::CharacterCard);
     assert_eq!(parsed.items()[0].name(), "Odd");
@@ -199,7 +205,12 @@ fn a_forced_kind_reports_the_parsers_reason_when_the_file_does_not_parse() {
     let dir = tempfile::tempdir().unwrap();
     let card = write(&dir, "ada.json", br#"{"name": "Ada", "description": "d"}"#);
 
-    let error = read_file(&card, Some(ImportKind::WorldBook)).unwrap_err();
+    let error = read_file(
+        &card,
+        Some(ImportKind::WorldBook),
+        ImportSurface::DesktopApp,
+    )
+    .unwrap_err();
 
     assert!(matches!(error, ImportError::WorldBook { .. }), "{error:?}");
     assert!(error_chain(&error).contains("entries"), "{error:?}");
@@ -210,9 +221,19 @@ fn a_forced_kind_reports_malformed_json_as_its_parsers_error() {
     let dir = tempfile::tempdir().unwrap();
     let broken = write(&dir, "broken.json", b"{not json");
 
-    let book = read_file(&broken, Some(ImportKind::WorldBook)).unwrap_err();
-    let card = read_file(&broken, Some(ImportKind::CharacterCard)).unwrap_err();
-    let detected = read_file(&broken, None).unwrap_err();
+    let book = read_file(
+        &broken,
+        Some(ImportKind::WorldBook),
+        ImportSurface::DesktopApp,
+    )
+    .unwrap_err();
+    let card = read_file(
+        &broken,
+        Some(ImportKind::CharacterCard),
+        ImportSurface::DesktopApp,
+    )
+    .unwrap_err();
+    let detected = read_file(&broken, None, ImportSurface::DesktopApp).unwrap_err();
 
     assert!(matches!(book, ImportError::WorldBook { .. }), "{book:?}");
     assert!(matches!(card, ImportError::Card { .. }), "{card:?}");
@@ -227,7 +248,12 @@ fn a_forced_kind_still_needs_an_extension_it_reads() {
     let dir = tempfile::tempdir().unwrap();
     let text = write(&dir, "ada.txt", b"Ada");
 
-    let error = read_file(&text, Some(ImportKind::CharacterCard)).unwrap_err();
+    let error = read_file(
+        &text,
+        Some(ImportKind::CharacterCard),
+        ImportSurface::DesktopApp,
+    )
+    .unwrap_err();
 
     assert!(
         matches!(error, ImportError::ExtensionNotAccepted { .. }),
@@ -264,7 +290,12 @@ fn a_cards_preview_counts_its_greetings_and_a_world_books_its_entries() {
     ];
 
     for (file_name, contents, preview) in previews {
-        let parsed = read_file(&write(&dir, file_name, contents.as_bytes()), None).unwrap();
+        let parsed = read_file(
+            &write(&dir, file_name, contents.as_bytes()),
+            None,
+            ImportSurface::DesktopApp,
+        )
+        .unwrap();
 
         assert_eq!(parsed.items()[0].preview(), preview, "{file_name}");
     }
@@ -276,7 +307,7 @@ fn a_persona_and_a_system_prompt_take_the_trimmed_stem_verbatim() {
     let path = write(&dir, "  Dr. Who? (v2)  .txt", b"Line one\nLine two");
 
     for kind in [ImportKind::Persona, ImportKind::SystemPrompt] {
-        let parsed = read_file(&path, Some(kind)).unwrap();
+        let parsed = read_file(&path, Some(kind), ImportSurface::DesktopApp).unwrap();
         let [item] = parsed.items() else {
             panic!("expected one item, got {:?}", parsed.items());
         };
@@ -300,7 +331,7 @@ fn a_world_book_whose_file_name_is_not_utf8_is_rejected_like_the_other_kinds() {
     )
     .unwrap();
 
-    let error = read_file(&book, None).unwrap_err();
+    let error = read_file(&book, None, ImportSurface::DesktopApp).unwrap_err();
 
     assert!(
         matches!(error, ImportError::FileNameNotUtf8 { .. }),
@@ -314,7 +345,7 @@ fn an_empty_trimmed_stem_is_rejected() {
     let path = write(&dir, "   .txt", b"text");
 
     for kind in [ImportKind::Persona, ImportKind::SystemPrompt] {
-        let error = read_file(&path, Some(kind)).unwrap_err();
+        let error = read_file(&path, Some(kind), ImportSurface::DesktopApp).unwrap_err();
 
         assert!(matches!(error, ImportError::EmptyName { .. }), "{error:?}");
     }
@@ -325,7 +356,7 @@ fn a_name_that_produces_an_empty_slug_is_rejected_for_a_slug_keyed_kind() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(&dir, "日本.txt", b"text");
 
-    let error = read_file(&path, Some(ImportKind::Persona)).unwrap_err();
+    let error = read_file(&path, Some(ImportKind::Persona), ImportSurface::DesktopApp).unwrap_err();
 
     assert!(
         matches!(error, ImportError::NameWithoutKey { ref name, .. } if name == "日本"),
@@ -370,18 +401,41 @@ fn each_kind_checks_its_size_cap() {
     let png = sized(&dir, "big.png", 50 * MIB + 1);
     let txt = sized(&dir, "big.txt", 10 * MIB + 1);
 
-    assert_eq!(limit_of(read_file(&json, None).unwrap_err()), 10 * MIB);
     assert_eq!(
-        limit_of(read_file(&json, Some(ImportKind::CharacterCard)).unwrap_err()),
+        limit_of(read_file(&json, None, ImportSurface::DesktopApp).unwrap_err()),
         10 * MIB
     );
     assert_eq!(
-        limit_of(read_file(&json, Some(ImportKind::WorldBook)).unwrap_err()),
+        limit_of(
+            read_file(
+                &json,
+                Some(ImportKind::CharacterCard),
+                ImportSurface::DesktopApp
+            )
+            .unwrap_err()
+        ),
         10 * MIB
     );
-    assert_eq!(limit_of(read_file(&png, None).unwrap_err()), 50 * MIB);
+    assert_eq!(
+        limit_of(
+            read_file(
+                &json,
+                Some(ImportKind::WorldBook),
+                ImportSurface::DesktopApp
+            )
+            .unwrap_err()
+        ),
+        10 * MIB
+    );
+    assert_eq!(
+        limit_of(read_file(&png, None, ImportSurface::DesktopApp).unwrap_err()),
+        50 * MIB
+    );
     for kind in [ImportKind::Persona, ImportKind::SystemPrompt] {
-        assert_eq!(limit_of(read_file(&txt, Some(kind)).unwrap_err()), 10 * MIB);
+        assert_eq!(
+            limit_of(read_file(&txt, Some(kind), ImportSurface::DesktopApp).unwrap_err()),
+            10 * MIB
+        );
     }
 }
 
@@ -390,7 +444,7 @@ fn a_png_card_over_the_json_cap_is_within_its_own_cap() {
     let dir = tempfile::tempdir().unwrap();
     let png = sized(&dir, "large.png", 10 * MIB + 1);
 
-    let error = read_file(&png, None).unwrap_err();
+    let error = read_file(&png, None, ImportSurface::DesktopApp).unwrap_err();
 
     assert!(matches!(error, ImportError::Card { .. }), "{error:?}");
 }
@@ -402,7 +456,9 @@ fn database() -> (TempDir, Database) {
 }
 
 fn only_item(path: &Path, forced: Option<ImportKind>) -> ImportItem {
-    let mut items = read_file(path, forced).unwrap().into_items();
+    let mut items = read_file(path, forced, ImportSurface::DesktopApp)
+        .unwrap()
+        .into_items();
     assert_eq!(items.len(), 1, "{items:?}");
     items.remove(0)
 }
@@ -639,7 +695,7 @@ fn rename_suffixes_a_name_taken_by_a_stored_item_until_it_is_free() {
         let card = format!(r#"{{"name": "{name}", "description": "d"}}"#);
         insert(&db, &only_item(&write(&dir, file, card.as_bytes()), None)).unwrap();
     }
-    let names = StoredNames::read(&db).unwrap();
+    let names = StoredNames::read(&db, &ThemeStore::new(dir.path(), &[])).unwrap();
 
     let resolutions = resolve(
         &[
@@ -658,8 +714,8 @@ fn rename_suffixes_a_name_taken_by_a_stored_item_until_it_is_free() {
 
 #[test]
 fn an_earlier_row_of_the_batch_takes_its_name_from_the_rows_after_it() {
-    let (_dir, db) = database();
-    let names = StoredNames::read(&db).unwrap();
+    let (dir, db) = database();
+    let names = StoredNames::read(&db, &ThemeStore::new(dir.path(), &[])).unwrap();
 
     let resolutions = resolve(
         &[
@@ -693,7 +749,7 @@ fn a_skipped_collision_is_left_out_and_frees_nothing_for_the_rows_after_it() {
         ),
     )
     .unwrap();
-    let names = StoredNames::read(&db).unwrap();
+    let names = StoredNames::read(&db, &ThemeStore::new(dir.path(), &[])).unwrap();
 
     let resolutions = resolve(
         &[
@@ -742,7 +798,7 @@ fn store_card(dir: &TempDir, db: &Database, file: &str, name: &str) {
 fn a_name_that_shares_a_stored_items_key_is_taken() {
     let (dir, db) = database();
     store_card(&dir, &db, "ada.json", "Ada Lovelace");
-    let names = StoredNames::read(&db).unwrap();
+    let names = StoredNames::read(&db, &ThemeStore::new(dir.path(), &[])).unwrap();
 
     let resolutions = resolve(
         &[entry(
@@ -758,8 +814,8 @@ fn a_name_that_shares_a_stored_items_key_is_taken() {
 
 #[test]
 fn a_name_that_shares_an_earlier_rows_key_is_taken() {
-    let (_dir, db) = database();
-    let names = StoredNames::read(&db).unwrap();
+    let (dir, db) = database();
+    let names = StoredNames::read(&db, &ThemeStore::new(dir.path(), &[])).unwrap();
 
     let resolutions = resolve(
         &[
@@ -785,7 +841,7 @@ fn rename_passes_over_a_suffix_whose_key_a_stored_item_has() {
     let (dir, db) = database();
     store_card(&dir, &db, "a.json", "Ada");
     store_card(&dir, &db, "b.json", "Ada 2");
-    let names = StoredNames::read(&db).unwrap();
+    let names = StoredNames::read(&db, &ThemeStore::new(dir.path(), &[])).unwrap();
 
     let resolutions = resolve(
         &[entry(
@@ -809,7 +865,7 @@ fn rename_passes_over_a_suffix_whose_key_a_stored_item_has() {
 fn replace_takes_a_stored_items_name_and_is_offered_only_against_a_stored_item() {
     let (dir, db) = database();
     store_card(&dir, &db, "ada.json", "Ada");
-    let names = StoredNames::read(&db).unwrap();
+    let names = StoredNames::read(&db, &ThemeStore::new(dir.path(), &[])).unwrap();
 
     let resolutions = resolve(
         &[
@@ -1027,6 +1083,7 @@ fn commit_rows(
         None,
         &BackupConfig::default(),
         db,
+        &ThemeStore::new(dir.path(), &[]),
         rows,
         |row, outcome| {
             assert_eq!(row, outcomes.len(), "rows are reported in order");
@@ -1156,13 +1213,13 @@ fn a_replace_row_whose_stored_item_is_gone_fails_alone() {
 
 #[test]
 fn a_name_is_taken_exactly_when_find_by_name_finds_it_even_where_a_key_is_not_its_names_slug() {
-    let (_dir, db) = database();
+    let (dir, db) = database();
     let renamed_since = PersonaFile {
         name: "Dana".to_owned(),
         persona: String::new(),
     };
     db.insert_persona("muse", &renamed_since).unwrap();
-    let names = StoredNames::read(&db).unwrap();
+    let names = StoredNames::read(&db, &ThemeStore::new(dir.path(), &[])).unwrap();
 
     let resolutions = resolve(
         &[

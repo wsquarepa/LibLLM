@@ -4,6 +4,10 @@
 //! importable kind is an adapter module declaring its extensions, signature, parser with size
 //! cap, per-item preview line and storage operations. The engine never interprets storage keys:
 //! a [`StoredItem`] carries one opaquely, so a kind's key scheme can change behind its adapter.
+//!
+//! Every kind but Theme is stored in the database. A theme is a file of the themes folder
+//! (ADR-0025), so the database operations here refuse it with [`ImportError::NotInDatabase`],
+//! and the batch's stored names and commit reach themes through the theme store.
 
 mod batch;
 mod character_card;
@@ -11,6 +15,7 @@ mod commit;
 mod persona;
 mod slug_key;
 mod system_prompt;
+mod theme;
 mod world_book;
 
 use std::collections::HashSet;
@@ -26,6 +31,8 @@ use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use serde_json::{Map, Value};
 
+use crate::theme_store::{ThemeStoreError, ThemeWriteError};
+
 pub use self::batch::{BatchEntry, CollisionChoice, Resolution, StoredNames, Taken, resolve};
 pub use self::commit::{CommitError, CommitRow, commit};
 
@@ -36,20 +43,54 @@ pub enum ImportKind {
     WorldBook,
     Persona,
     SystemPrompt,
+    /// A theme of a toolkit theme set, which only the desktop app imports.
+    Theme,
 }
 
 /// The kinds that detection tries, in the fixed order of ADR-0023: macro, each preset kind,
 /// World book, theme set, then Character card. A new signature-keyed kind registers by taking
 /// its place here. Persona and System prompt have no signature, so a file of theirs is never
 /// detected and needs its kind chosen.
-const DETECTION_ORDER: [ImportKind; 2] = [ImportKind::WorldBook, ImportKind::CharacterCard];
+const DETECTION_ORDER: [ImportKind; 3] = [
+    ImportKind::WorldBook,
+    ImportKind::Theme,
+    ImportKind::CharacterCard,
+];
 
-const ALL_KINDS: [ImportKind; 4] = [
+const ALL_KINDS: [ImportKind; 5] = [
+    ImportKind::CharacterCard,
+    ImportKind::WorldBook,
+    ImportKind::Persona,
+    ImportKind::SystemPrompt,
+    ImportKind::Theme,
+];
+
+/// The kinds stored in the database.
+const DATABASE_KINDS: [ImportKind; 4] = [
     ImportKind::CharacterCard,
     ImportKind::WorldBook,
     ImportKind::Persona,
     ImportKind::SystemPrompt,
 ];
+
+/// Where an import runs, which decides the kinds it offers: those it lists, detects and names
+/// as candidates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportSurface {
+    /// The Import view, which offers every kind.
+    DesktopApp,
+    /// `admc import`, which offers every kind but Theme, since themes have no `admc` surface.
+    Admc,
+}
+
+impl ImportSurface {
+    pub fn offers(self, kind: ImportKind) -> bool {
+        match self {
+            Self::DesktopApp => true,
+            Self::Admc => kind != ImportKind::Theme,
+        }
+    }
+}
 
 impl ImportKind {
     /// The lowercase file extensions, without the dot, that this kind's parser reads.
@@ -59,6 +100,7 @@ impl ImportKind {
             Self::WorldBook => world_book::EXTENSIONS,
             Self::Persona => persona::EXTENSIONS,
             Self::SystemPrompt => system_prompt::EXTENSIONS,
+            Self::Theme => theme::EXTENSIONS,
         }
     }
 
@@ -69,6 +111,7 @@ impl ImportKind {
             Self::WorldBook => world_book::SIZE_CAP,
             Self::Persona => persona::SIZE_CAP,
             Self::SystemPrompt => system_prompt::SIZE_CAP,
+            Self::Theme => theme::SIZE_CAP,
         }
     }
 
@@ -80,6 +123,7 @@ impl ImportKind {
         match self {
             Self::CharacterCard => character_card::signature_matches(file),
             Self::WorldBook => world_book::signature_matches(file),
+            Self::Theme => theme::signature_matches(file),
             Self::Persona | Self::SystemPrompt => false,
         }
     }
@@ -88,7 +132,7 @@ impl ImportKind {
     fn validate_name(self, path: &Path, name: &str) -> Result<(), ImportError> {
         match self {
             Self::CharacterCard => character_card::validate_name(path, name),
-            Self::WorldBook => Ok(()),
+            Self::WorldBook | Self::Theme => Ok(()),
             Self::Persona => persona::validate_name(path, name),
             Self::SystemPrompt => system_prompt::validate_name(path, name),
         }
@@ -102,6 +146,7 @@ impl ImportKind {
             Self::WorldBook => world_book::name_key(name),
             Self::Persona => persona::name_key(name),
             Self::SystemPrompt => system_prompt::name_key(name),
+            Self::Theme => theme::name_key(name),
         }
     }
 
@@ -111,6 +156,7 @@ impl ImportKind {
             Self::WorldBook => world_book::parse(file).map(|book| vec![book]),
             Self::Persona => persona::parse(file).map(|persona| vec![persona]),
             Self::SystemPrompt => system_prompt::parse(file).map(|prompt| vec![prompt]),
+            Self::Theme => theme::parse(file),
         }
     }
 }
@@ -122,6 +168,7 @@ impl fmt::Display for ImportKind {
             Self::WorldBook => "World book",
             Self::Persona => "Persona",
             Self::SystemPrompt => "System prompt",
+            Self::Theme => "Theme",
         })
     }
 }
@@ -137,6 +184,8 @@ pub enum ImportItem {
     WorldBook(WorldBook),
     Persona(PersonaFile),
     SystemPrompt(SystemPromptFile),
+    /// A theme's object as its set's `themes` array holds it.
+    Theme(Map<String, Value>),
 }
 
 impl ImportItem {
@@ -146,6 +195,7 @@ impl ImportItem {
             Self::WorldBook(_) => ImportKind::WorldBook,
             Self::Persona(_) => ImportKind::Persona,
             Self::SystemPrompt(_) => ImportKind::SystemPrompt,
+            Self::Theme(_) => ImportKind::Theme,
         }
     }
 
@@ -156,6 +206,7 @@ impl ImportItem {
             Self::WorldBook(book) => &book.name,
             Self::Persona(persona) => &persona.name,
             Self::SystemPrompt(prompt) => &prompt.name,
+            Self::Theme(theme) => theme::name(theme),
         }
     }
 
@@ -166,6 +217,7 @@ impl ImportItem {
             Self::WorldBook(book) => book.name = name,
             Self::Persona(persona) => persona.name = name,
             Self::SystemPrompt(prompt) => prompt.name = name,
+            Self::Theme(theme) => theme::set_name(theme, name),
         }
     }
 
@@ -176,6 +228,7 @@ impl ImportItem {
             Self::WorldBook(book) => world_book::preview(book),
             Self::Persona(persona) => first_line(&persona.persona),
             Self::SystemPrompt(prompt) => first_line(&prompt.content),
+            Self::Theme(theme) => theme::preview(theme),
         }
     }
 }
@@ -327,6 +380,12 @@ pub enum ImportError {
         source: ParseWorldBookError,
     },
 
+    #[error("{path}: not a theme set: it has no `themes` list of theme objects")]
+    NotThemeSet { path: PathBuf },
+
+    #[error("{path}: the theme set holds no themes")]
+    EmptyThemeSet { path: PathBuf },
+
     #[error("{path}: the {kind} name is empty")]
     EmptyName { path: PathBuf, kind: ImportKind },
 
@@ -371,6 +430,19 @@ pub enum ImportError {
         #[source]
         source: DbError,
     },
+
+    #[error("a {kind} is not stored in the database")]
+    NotInDatabase { kind: ImportKind },
+
+    #[error("failed to read the names of the stored themes")]
+    ThemeNames(#[source] ThemeStoreError),
+
+    #[error("failed to store theme \"{name}\"")]
+    ThemeStorage {
+        name: String,
+        #[source]
+        source: ThemeWriteError,
+    },
 }
 
 fn kind_list(kinds: &[ImportKind]) -> String {
@@ -384,8 +456,9 @@ fn kind_list(kinds: &[ImportKind]) -> String {
 /// Reads and parses one file, detecting its kind by signature unless `forced` names it.
 ///
 /// The file is opened first, so a missing file or a folder says so whatever its name.
-/// Detection tries the kinds that read the file's extension in the fixed detection order and
-/// takes the first whose signature matches. A forced kind skips the signature check and the
+/// Detection tries the kinds `surface` offers that read the file's extension in the fixed
+/// detection order and takes the first whose signature matches; a forced kind is read whether or
+/// not `surface` offers it. A forced kind skips the signature check and the
 /// engine's own reading of JSON, so the parser's reason is reported when the file is not of that
 /// kind. The file's length is
 /// checked before it is read against the largest cap among the kinds it may be, and once its
@@ -395,7 +468,11 @@ fn kind_list(kinds: &[ImportKind]) -> String {
 /// Errors when the file is missing or unreadable, its extension is unsupported or not read by
 /// the forced kind, it exceeds the cap, no signature matches, it does not parse, or an item's
 /// name is empty or not one its adapter can store.
-pub fn read_file(path: &Path, forced: Option<ImportKind>) -> Result<ParsedFile, ImportError> {
+pub fn read_file(
+    path: &Path,
+    forced: Option<ImportKind>,
+    surface: ImportSurface,
+) -> Result<ParsedFile, ImportError> {
     let span = tracing::Span::current();
     if let Some(kind) = forced {
         span.record("kind", tracing::field::display(kind));
@@ -403,10 +480,10 @@ pub fn read_file(path: &Path, forced: Option<ImportKind>) -> Result<ParsedFile, 
     let opened = open_regular_file(path)?;
     span.record("bytes", opened.length);
     let extension = lowercase_extension(path);
-    let candidates = candidate_kinds(path, &extension, forced)?;
+    let candidates = candidate_kinds(path, &extension, forced, surface)?;
     let not_detected = || ImportError::KindNotDetected {
         path: path.to_owned(),
-        candidates: kinds_reading(&extension),
+        candidates: kinds_reading(&extension, surface),
     };
     if candidates.is_empty() {
         return Err(not_detected());
@@ -453,16 +530,19 @@ pub fn read_file(path: &Path, forced: Option<ImportKind>) -> Result<ParsedFile, 
     Ok(ParsedFile { kind, items })
 }
 
-/// The kinds a file may be parsed as: the forced kind, or the detectable kinds that read its
-/// extension. Errors when no kind reads the extension or the forced kind does not.
+/// The kinds a file may be parsed as: the forced kind, or the detectable kinds `surface` offers
+/// that read its extension. Errors when no kind `surface` offers reads the extension or the
+/// forced kind does not.
 fn candidate_kinds(
     path: &Path,
     extension: &str,
     forced: Option<ImportKind>,
+    surface: ImportSurface,
 ) -> Result<Vec<ImportKind>, ImportError> {
-    if kinds_reading(extension).is_empty() {
+    if kinds_reading(extension, surface).is_empty() {
         let mut supported: Vec<&str> = ALL_KINDS
             .iter()
+            .filter(|kind| surface.offers(**kind))
             .flat_map(|kind| kind.extensions().iter().copied())
             .collect();
         supported.sort_unstable();
@@ -486,15 +566,15 @@ fn candidate_kinds(
         }),
         None => Ok(DETECTION_ORDER
             .into_iter()
-            .filter(|kind| kind.accepts(extension))
+            .filter(|kind| surface.offers(*kind) && kind.accepts(extension))
             .collect()),
     }
 }
 
-/// The kinds whose parser reads `path`'s extension, in a fixed order: Character card, World
-/// book, Persona, System prompt. Empty when no kind reads it.
-pub fn kinds_reading_file(path: &Path) -> Vec<ImportKind> {
-    kinds_reading(&lowercase_extension(path))
+/// The kinds `surface` offers whose parser reads `path`'s extension, in a fixed order: Character
+/// card, World book, Persona, System prompt, Theme. Empty when no such kind reads it.
+pub fn kinds_reading_file(path: &Path, surface: ImportSurface) -> Vec<ImportKind> {
+    kinds_reading(&lowercase_extension(path), surface)
 }
 
 fn lowercase_extension(path: &Path) -> String {
@@ -504,10 +584,10 @@ fn lowercase_extension(path: &Path) -> String {
         .to_lowercase()
 }
 
-fn kinds_reading(extension: &str) -> Vec<ImportKind> {
+fn kinds_reading(extension: &str, surface: ImportSurface) -> Vec<ImportKind> {
     ALL_KINDS
         .into_iter()
-        .filter(|kind| kind.accepts(extension))
+        .filter(|kind| surface.offers(*kind) && kind.accepts(extension))
         .collect()
 }
 
@@ -622,7 +702,8 @@ impl StoredItem {
 /// The kind's adapter decides what else counts as a match; a slug-keyed kind also matches names
 /// that would share its key.
 ///
-/// Errors when the stored items cannot be read.
+/// Errors when the stored items cannot be read, and with [`ImportError::NotInDatabase`] for a
+/// Theme.
 pub fn find_by_name(
     db: &Database,
     kind: ImportKind,
@@ -633,19 +714,22 @@ pub fn find_by_name(
         ImportKind::WorldBook => world_book::find(db, name),
         ImportKind::Persona => persona::find(db, name),
         ImportKind::SystemPrompt => system_prompt::find(db, name),
+        ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
     }
     .map_err(|source| ImportError::Lookup { kind, source })
 }
 
 /// The names of every stored item of `kind`, in the order storage lists them.
 ///
-/// Errors when the stored items cannot be listed.
+/// Errors when the stored items cannot be listed, and with [`ImportError::NotInDatabase`] for a
+/// Theme.
 pub fn list_names(db: &Database, kind: ImportKind) -> Result<Vec<String>, ImportError> {
     match kind {
         ImportKind::CharacterCard => character_card::names(db),
         ImportKind::WorldBook => world_book::names(db),
         ImportKind::Persona => persona::names(db),
         ImportKind::SystemPrompt => system_prompt::names(db),
+        ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
     }
     .map_err(|source| ImportError::Lookup { kind, source })
 }
@@ -653,26 +737,30 @@ pub fn list_names(db: &Database, kind: ImportKind) -> Result<Vec<String>, Import
 /// The comparison keys of every stored item of `kind`, as its adapter's "find by name" reads
 /// them.
 ///
-/// Errors when the stored items cannot be listed.
+/// Errors when the stored items cannot be listed, and with [`ImportError::NotInDatabase`] for a
+/// Theme.
 fn stored_keys(db: &Database, kind: ImportKind) -> Result<HashSet<String>, ImportError> {
     match kind {
         ImportKind::CharacterCard => character_card::keys(db),
         ImportKind::WorldBook => world_book::keys(db),
         ImportKind::Persona => persona::keys(db),
         ImportKind::SystemPrompt => system_prompt::keys(db),
+        ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
     }
     .map_err(|source| ImportError::Lookup { kind, source })
 }
 
 /// How many sessions use `stored`, so would read its new content once it is replaced.
 ///
-/// Errors when the sessions cannot be counted.
+/// Errors when the sessions cannot be counted, and with [`ImportError::NotInDatabase`] for a
+/// Theme.
 pub fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, ImportError> {
     match stored.kind {
         ImportKind::CharacterCard => character_card::session_count(db, stored),
         ImportKind::WorldBook => world_book::session_count(db, stored),
         ImportKind::Persona => persona::session_count(db, stored),
         ImportKind::SystemPrompt => system_prompt::session_count(db, stored),
+        ImportKind::Theme => return Err(ImportError::NotInDatabase { kind: stored.kind }),
     }
     .map_err(|source| ImportError::SessionCount {
         kind: stored.kind,
@@ -683,7 +771,8 @@ pub fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, Import
 
 /// Stores `item` as a new item, under a key its adapter assigns.
 ///
-/// Errors when storage refuses it, including when an item with its name already exists.
+/// Errors when storage refuses it, including when an item with its name already exists, and
+/// with [`ImportError::NotInDatabase`] for a Theme.
 pub fn insert(db: &Database, item: &ImportItem) -> Result<StoredItem, ImportError> {
     match item {
         ImportItem::CharacterCard { card, picture } => {
@@ -692,6 +781,7 @@ pub fn insert(db: &Database, item: &ImportItem) -> Result<StoredItem, ImportErro
         ImportItem::WorldBook(book) => world_book::insert(db, book),
         ImportItem::Persona(persona) => persona::insert(db, persona),
         ImportItem::SystemPrompt(prompt) => system_prompt::insert(db, prompt),
+        ImportItem::Theme(_) => return Err(ImportError::NotInDatabase { kind: item.kind() }),
     }
     .map_err(|source| storage_error(item, source))
 }
@@ -699,7 +789,8 @@ pub fn insert(db: &Database, item: &ImportItem) -> Result<StoredItem, ImportErro
 /// Overwrites every field of `stored` with `item`'s in one transaction, keeping the stored
 /// item's identity so every session reference to it survives.
 ///
-/// Errors when the kinds differ, the stored item is gone, or storage fails; nothing changes then.
+/// Errors when the kinds differ, the stored item is gone, or storage fails, and with
+/// [`ImportError::NotInDatabase`] for a Theme; nothing changes then.
 pub fn replace(
     db: &mut Database,
     stored: &StoredItem,
@@ -718,6 +809,7 @@ pub fn replace(
         ImportItem::WorldBook(book) => world_book::replace(db, stored, book),
         ImportItem::Persona(persona) => persona::replace(db, stored, persona),
         ImportItem::SystemPrompt(prompt) => system_prompt::replace(db, stored, prompt),
+        ImportItem::Theme(_) => return Err(ImportError::NotInDatabase { kind: item.kind() }),
     }
     .map_err(|source| storage_error(item, source))
 }
@@ -738,8 +830,9 @@ pub struct ItemResult {
     pub outcome: Result<StoredItem, ImportError>,
 }
 
-/// Imports every item of one file as `admc import` does: an item whose name is taken by a
-/// stored item fails, and nothing is ever overwritten. Each item succeeds or fails on its own.
+/// Imports every item of one file as `admc import` does: only the kinds `admc` offers are
+/// detected, an item whose name is taken by a stored item fails, and nothing is ever
+/// overwritten. Each item succeeds or fails on its own.
 ///
 /// Errors, before any item is stored, when [`read_file`] does.
 pub fn import_without_overwrite(
@@ -755,7 +848,7 @@ pub fn import_without_overwrite(
         forced = forced.is_some(),
         kind = tracing::field::Empty,
         bytes = tracing::field::Empty
-        ; { read_file(path, forced) }
+        ; { read_file(path, forced, ImportSurface::Admc) }
     )?;
     Ok(parsed
         .into_items()

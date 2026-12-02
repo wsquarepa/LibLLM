@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::import::{
-    self, BatchEntry, CollisionChoice, CommitRow, ImportError, ImportItem, ImportKind, ParsedFile,
-    Resolution, StoredNames,
+    self, BatchEntry, CollisionChoice, CommitRow, ImportError, ImportItem, ImportKind,
+    ImportSurface, ParsedFile, Resolution, StoredNames,
 };
 use adamantine_core::text::error_chain;
 use gpui::{
@@ -48,6 +48,7 @@ fn kind_key(kind: ImportKind) -> &'static str {
         ImportKind::WorldBook => "world-book",
         ImportKind::Persona => "persona",
         ImportKind::SystemPrompt => "system-prompt",
+        ImportKind::Theme => "theme",
     }
 }
 
@@ -266,7 +267,7 @@ impl ImportView {
             focus: cx.focus_handle(),
         };
         for path in paths {
-            let kinds = import::kinds_reading_file(&path);
+            let kinds = import::kinds_reading_file(&path, ImportSurface::DesktopApp);
             let index = view.files.len();
             let (kind_select, kind_subscription) = if kinds.len() > 1 {
                 let choices = kinds
@@ -528,7 +529,9 @@ impl ImportView {
             return;
         };
         let (path, forced) = (file.path.clone(), file.forced);
-        let reading = tokio_bridge::spawn_blocking(cx, move || import::read_file(&path, forced));
+        let reading = tokio_bridge::spawn_blocking(cx, move || {
+            import::read_file(&path, forced, ImportSurface::DesktopApp)
+        });
         file.reading = Some(cx.spawn_in(window, async move |view, cx| {
             let read = reading.await;
             view.update_in(cx, |view, window, cx| {

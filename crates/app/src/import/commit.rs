@@ -1,5 +1,5 @@
 //! Storing the rows of an Import view batch (ADR-0023, ADR-0024): a backup first when any row
-//! replaces stored data, then each row in its own transaction with its own result.
+//! replaces data in the database, then each row in its own transaction with its own result.
 
 use std::path::Path;
 
@@ -8,8 +8,9 @@ use adamantine_core::config::BackupConfig;
 use adamantine_core::crypto::KeySet;
 use adamantine_storage::db::Database;
 
-use super::{ImportError, ImportItem, find_by_name, insert, replace};
+use super::{ImportError, ImportItem, find_by_name, insert, replace, theme};
 use crate::backup_points::{self, IndexUnavailable};
+use crate::theme_store::ThemeStore;
 
 /// One row of a commit: an item, already under the name it is stored as.
 #[derive(Debug)]
@@ -36,13 +37,15 @@ impl From<BackupError> for CommitError {
     }
 }
 
-/// Stores `rows` in order into `db`, the database of `data_dir`, and reports each row's outcome
-/// to `stored` with the row's position. A failing row does not stop the rows after it.
+/// Stores `rows` in order, a theme into `themes` and every other item into `db`, the database of
+/// `data_dir`, and reports each row's outcome to `stored` with the row's position. A failing row
+/// does not stop the rows after it.
 ///
-/// When any row replaces stored data, a backup point of `data_dir` is taken first with `keys`
-/// (`None` for a plaintext directory) and the retention of `backup`, whatever `backup.enabled`
-/// says. A replacing row whose stored item is gone fails with
-/// [`ImportError::ReplacedItemGone`].
+/// When any row replaces an item in the database, a backup point of `data_dir` is taken first
+/// with `keys` (`None` for a plaintext directory) and the retention of `backup`, whatever
+/// `backup.enabled` says. Backups do not cover themes (ADR-0025), so a replaced theme takes none.
+/// A replacing row whose stored item is gone fails with [`ImportError::ReplacedItemGone`], or
+/// with [`ImportError::ThemeStorage`] for a theme.
 ///
 /// Errors with [`CommitError::IndexUnavailable`] when that backup cannot open the backup index
 /// for a journal that matches neither passkey, and with [`CommitError::Backup`] when it fails
@@ -52,17 +55,31 @@ pub fn commit(
     keys: Option<&KeySet>,
     backup: &BackupConfig,
     db: &mut Database,
+    themes: &ThemeStore,
     rows: Vec<CommitRow>,
     mut stored: impl FnMut(usize, Result<(), ImportError>),
 ) -> Result<(), CommitError> {
-    if rows.iter().any(|row| row.replaces) {
+    let replaces_in_database = rows
+        .iter()
+        .any(|row| row.replaces && !matches!(row.item, ImportItem::Theme(_)));
+    if replaces_in_database {
         backup_points::back_up_now(data_dir, keys, backup)?;
     }
     for (position, row) in rows.into_iter().enumerate() {
-        let outcome = if row.replaces {
-            replace_by_name(db, &row.item)
-        } else {
-            insert(db, &row.item).map(drop)
+        let outcome = match (&row.item, row.replaces) {
+            (ImportItem::Theme(item), replaces) => {
+                let written = if replaces {
+                    theme::replace(themes, item)
+                } else {
+                    theme::insert(themes, item)
+                };
+                written.map_err(|source| ImportError::ThemeStorage {
+                    name: row.item.name().to_owned(),
+                    source,
+                })
+            }
+            (_, true) => replace_by_name(db, &row.item),
+            (_, false) => insert(db, &row.item).map(drop),
         };
         tracing::debug!(
             kind = %row.item.kind(),

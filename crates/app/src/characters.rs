@@ -12,7 +12,7 @@ use adamantine_storage::db::{CharacterBinding, Database};
 
 pub use adamantine_storage::db::LibraryEntry;
 
-use crate::import::{ImportError, ImportItem, ImportKind, read_file};
+use crate::import::{ImportError, ImportItem, ImportKind, ImportSurface, read_file};
 pub use crate::pictures::PictureError;
 use crate::pictures::encode_png;
 use crate::sessions_store::{SessionStoreError, open_session};
@@ -36,7 +36,7 @@ pub enum CharacterImportError {
 pub(crate) fn read_character_card(
     path: &Path,
 ) -> Result<(CharacterCard, Option<Vec<u8>>), ImportError> {
-    let item = read_file(path, Some(ImportKind::CharacterCard))?
+    let item = read_file(path, Some(ImportKind::CharacterCard), ImportSurface::Admc)?
         .into_items()
         .into_iter()
         .next();

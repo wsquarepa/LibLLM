@@ -21,20 +21,24 @@ pub fn parse_import_kind(kind: &str) -> Result<ImportKind> {
     }
 }
 
-/// The `--type` value that forces `kind`.
-fn type_name(kind: ImportKind) -> &'static str {
+/// The `--type` value that forces `kind`. A theme has none, since `admc` does not import themes.
+fn type_name(kind: ImportKind) -> Option<&'static str> {
     match kind {
-        ImportKind::CharacterCard => "character",
-        ImportKind::WorldBook => "worldbook",
-        ImportKind::Persona => "persona",
-        ImportKind::SystemPrompt => "prompt",
+        ImportKind::CharacterCard => Some("character"),
+        ImportKind::WorldBook => Some("worldbook"),
+        ImportKind::Persona => Some("persona"),
+        ImportKind::SystemPrompt => Some("prompt"),
+        ImportKind::Theme => None,
     }
 }
 
 fn success_label(kind: ImportKind) -> &'static str {
     match kind {
+        ImportKind::CharacterCard => "character",
+        ImportKind::WorldBook => "worldbook",
+        ImportKind::Persona => "persona",
         ImportKind::SystemPrompt => "system prompt",
-        other => type_name(other),
+        ImportKind::Theme => "theme",
     }
 }
 
@@ -45,7 +49,7 @@ fn file_error_message(error: &ImportError) -> String {
             path.display(),
             candidates
                 .iter()
-                .map(|kind| type_name(*kind))
+                .filter_map(|kind| type_name(*kind))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),

@@ -6,6 +6,7 @@ use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::import::{CollisionChoice, ImportKind};
 use adamantine_app::sessions_store::{self, NewChat};
+use adamantine_app::theme_store::Mode;
 use adamantine_core::config::Config;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
@@ -24,7 +25,7 @@ use adamantine_gui::library::{
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR,
     rail_selector,
 };
-use adamantine_gui::settings_modal::SETTINGS_SELECTOR;
+use adamantine_gui::settings_modal::{SETTINGS_SELECTOR, Section};
 use gpui::{Entity, FileDropEvent, Pixels, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
 
@@ -97,8 +98,16 @@ async fn files_dropped_on_the_window_show_the_overlay_then_one_row_per_item(
     assert_eq!(
         kinds,
         [
-            vec![ImportKind::CharacterCard, ImportKind::WorldBook],
-            vec![ImportKind::CharacterCard, ImportKind::WorldBook],
+            vec![
+                ImportKind::CharacterCard,
+                ImportKind::WorldBook,
+                ImportKind::Theme
+            ],
+            vec![
+                ImportKind::CharacterCard,
+                ImportKind::WorldBook,
+                ImportKind::Theme
+            ],
             vec![ImportKind::Persona, ImportKind::SystemPrompt],
         ],
         "a row offers the kinds that read its extension"
@@ -1078,4 +1087,108 @@ async fn a_failed_backup_before_a_replace_stores_nothing_says_why_and_can_be_ret
             .description,
         "Another Ada."
     );
+}
+
+const OCEAN_THEME: &str =
+    r##"{"name": "Ocean", "mode": "dark", "colors": {"background": "#102030"}}"##;
+const PAPER_THEME: &str =
+    r##"{"name": "Paper", "mode": "light", "colors": {"primary.background": "#aa5500"}}"##;
+
+/// A theme set file holding `themes`, each a theme object's JSON.
+fn theme_set(themes: &[&str]) -> String {
+    format!(
+        r#"{{"name": "Shared themes", "author": "Someone", "themes": [{}]}}"#,
+        themes.join(", ")
+    )
+}
+
+fn theme_value(theme: &str) -> serde_json::Value {
+    serde_json::from_str(theme).expect("the test theme is JSON")
+}
+
+/// Each `.json` file of the themes folder, by file name, with the theme objects its `themes`
+/// array holds.
+fn theme_files() -> Vec<(String, Vec<serde_json::Value>)> {
+    let folder = adamantine_config::data_dir().join("themes");
+    let Ok(entries) = std::fs::read_dir(&folder) else {
+        return Vec::new();
+    };
+    let mut files: Vec<(String, Vec<serde_json::Value>)> = entries
+        .map(|entry| entry.expect("the themes folder is listed").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .map(|path| {
+            let set: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).expect("the theme file is readable"))
+                    .expect("the theme file is JSON");
+            let themes = set["themes"]
+                .as_array()
+                .expect("the theme file is a theme set")
+                .clone();
+            let name = path
+                .file_name()
+                .expect("the file has a name")
+                .to_string_lossy()
+                .into_owned();
+            (name, themes)
+        })
+        .collect();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files
+}
+
+#[gpui::test]
+async fn a_two_theme_set_shows_a_row_per_theme_and_commits_each_as_its_own_file(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let set = theme_set(&[OCEAN_THEME, PAPER_THEME]);
+    let (_files, paths) = files_to_import(&[("shared.json", &set)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+
+    let rows = import_rows(&view, &mut visual);
+    assert_eq!(
+        row_summaries(&rows),
+        [
+            (
+                Some(ImportKind::Theme),
+                "Ocean",
+                "Theme · Dark",
+                &RowState::Ready
+            ),
+            (
+                Some(ImportKind::Theme),
+                "Paper",
+                "Theme · Light",
+                &RowState::Ready
+            ),
+        ]
+    );
+
+    commit_import(&view, &mut visual);
+
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 2 of 2")
+    );
+    assert_eq!(
+        theme_files(),
+        [
+            ("ocean.json".to_owned(), vec![theme_value(OCEAN_THEME)]),
+            ("paper.json".to_owned(), vec![theme_value(PAPER_THEME)]),
+        ],
+        "each theme is its own single-theme file, named after the theme"
+    );
+    click(&mut visual, LIBRARY_CLOSE_SELECTOR);
+    open_settings_at(&mut visual, Section::Appearance);
+    let listed = settings_modal(&view, &visual).read_with(&visual, |settings, _| {
+        [Mode::Light, Mode::Dark].map(|mode| settings.theme_names(mode).to_vec())
+    });
+    assert_eq!(listed, [vec!["Light", "Paper"], vec!["Dark", "Ocean"]]);
 }

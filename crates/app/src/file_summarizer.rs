@@ -208,7 +208,10 @@ impl FileSummarizer {
     /// The request and its retries together take at most 60 seconds, after which the row is
     /// failed, so a `pending` row is always settled by its maker within that limit. Dropped
     /// before it finishes, it leaves the row `pending` until [`Self::discard_started`] deletes
-    /// it. Errors with [`FileSummaryError::Storage`] when the row cannot be written.
+    /// it. Errors with [`FileSummaryError::Storage`] when the row cannot be written, or
+    /// [`FileSummaryError::Count`] when the server's tokenizer cannot count the request, which
+    /// also leaves the row `pending` for [`Self::discard_started`], so that the file is
+    /// summarized again next time.
     pub async fn summarize(&mut self, session_id: &str, file: &FileToSummarize) -> Result<()> {
         let (session, hash, basename) = (
             session_id.to_owned(),
@@ -235,20 +238,24 @@ impl FileSummarizer {
             body_bytes = file.body.len(),
             "files.summary.start"
         );
-        let outcome = self.outcome(file).await;
+        let outcome = self.outcome(file).await?;
         self.resolve(session_id, &file.content_hash, outcome).await
     }
 
     /// The summary of `file`, or the reason there is none, within the per-file limit for the
     /// request and its retries together. An empty reply, and running out of time, are reasons.
-    async fn outcome(&mut self, file: &FileToSummarize) -> std::result::Result<String, String> {
+    /// Errors as [`Self::request`] does.
+    async fn outcome(
+        &mut self,
+        file: &FileToSummarize,
+    ) -> Result<std::result::Result<String, String>> {
         let timeout = self.per_file_timeout;
         match tokio::time::timeout(timeout, self.request(file)).await {
-            Ok(Ok(summary)) if summary.is_empty() => Err(EMPTY_SUMMARY.to_owned()),
+            Ok(Ok(Ok(summary))) if summary.is_empty() => Ok(Err(EMPTY_SUMMARY.to_owned())),
             Ok(outcome) => outcome,
             Err(_) => {
                 tracing::warn!(basename = %file.basename, "files.summary.timeout");
-                Err(no_summary_after(timeout))
+                Ok(Err(no_summary_after(timeout)))
             }
         }
     }
@@ -263,7 +270,8 @@ impl FileSummarizer {
     /// per-file limit plus a two-second grace), holds nothing worth keeping and is replaced by
     /// [`Self::summarize`]'s outcome. A `pending` row still being made elsewhere is left as it is.
     ///
-    /// Errors with [`FileSummaryError::Storage`] when a row cannot be read, deleted or written.
+    /// Errors with [`FileSummaryError::Storage`] when a row cannot be read, deleted or written,
+    /// or [`FileSummaryError::Count`] as [`Self::summarize`] does, when a `done` summary is kept.
     pub async fn regenerate(
         &mut self,
         session_id: &str,
@@ -273,7 +281,7 @@ impl FileSummarizer {
         let (session, hash) = (session_id.to_owned(), file.content_hash.clone());
         match row.map(|row| (row.status, row)) {
             Some((FileSummaryStatus::Done, _)) => {
-                return match self.outcome(file).await {
+                return match self.outcome(file).await? {
                     Ok(summary) => {
                         self.query(move |connection| {
                             connection
@@ -344,8 +352,9 @@ impl FileSummarizer {
     /// and failed if it is still `pending` after 60 seconds. Files are taken one at a time, and
     /// identical content once.
     ///
-    /// Errors with [`FileSummaryError::Storage`] when a row cannot be read or written, or
-    /// [`FileSummaryError::Timestamp`] when a `pending` row has no readable time.
+    /// Errors with [`FileSummaryError::Storage`] when a row cannot be read or written,
+    /// [`FileSummaryError::Timestamp`] when a `pending` row has no readable time, or
+    /// [`FileSummaryError::Count`] as [`Self::summarize`] does.
     pub async fn ensure_ready(
         &mut self,
         session_id: &str,
@@ -421,18 +430,21 @@ impl FileSummarizer {
         }
     }
 
-    /// The summary of `file`, or the reason there is none.
-    async fn request(&mut self, file: &FileToSummarize) -> std::result::Result<String, String> {
+    /// The summary of `file`, or the reason there is none. Errors with
+    /// [`FileSummaryError::Count`] when the request cannot be counted: that says nothing about the
+    /// file, so it is no reason to fail its row.
+    async fn request(
+        &mut self,
+        file: &FileToSummarize,
+    ) -> Result<std::result::Result<String, String>> {
         let prompt = summary_prompt(&self.prompt, &file.body);
         let tokens = self
             .token_counter
             .count_authoritative(&prompt)
             .await
-            .map_err(|source| {
-                user_text(&FileSummaryError::Count {
-                    basename: file.basename.clone(),
-                    source,
-                })
+            .map_err(|source| FileSummaryError::Count {
+                basename: file.basename.clone(),
+                source,
             })?;
         let budget = self
             .context_limit
@@ -444,14 +456,16 @@ impl FileSummarizer {
                 budget,
                 "files.summary.too_large"
             );
-            return Err(TOO_LARGE_TO_SUMMARIZE.to_owned());
+            return Ok(Err(TOO_LARGE_TO_SUMMARIZE.to_owned()));
         }
-        run_summary_task(&self.client, &prompt, self.per_file_timeout)
-            .await
-            .map_err(|error| {
-                tracing::warn!(error = %error_chain(&error), "files.summary.api");
-                user_text(&error)
-            })
+        Ok(
+            run_summary_task(&self.client, &prompt, self.per_file_timeout)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(error = %error_chain(&error), "files.summary.api");
+                    user_text(&error)
+                }),
+        )
     }
 
     /// Fails the row with `reason` only while it is still `pending`: a waiter giving up on a
@@ -566,6 +580,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use adamantine_core::config::Auth;
+    use adamantine_protocol::tokenizer::{ServerTokenizeFlavor, ServerTokenizer, TokenizerBackend};
 
     use super::*;
     use crate::chat::tests::{Store, api_url, context, store};
@@ -1035,6 +1050,45 @@ mod tests {
                 .unwrap_or_default()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn a_request_the_tokenizer_cannot_count_is_an_error_and_its_row_is_discarded_not_failed()
+    {
+        let store = store();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("loading model"))
+            .mount(&server)
+            .await;
+        completing(&server, reply("unused")).await;
+        let mut summarizer = summarizer(&store, &server);
+        summarizer.token_counter =
+            TokenCounter::new_with_backend(TokenizerBackend::Server(ServerTokenizer::new(
+                ApiClient::new(&api_url(&server), false, Auth::None),
+                ServerTokenizeFlavor::LlamaCpp,
+            )));
+
+        let error = summarizer
+            .ensure_ready(&store.session_id, &[notes()])
+            .await
+            .expect_err("the request cannot be counted");
+        assert!(matches!(error, FileSummaryError::Count { .. }), "{error:?}");
+        summarizer
+            .discard_started()
+            .await
+            .expect("the row is deleted");
+
+        assert_eq!(stored(&store), None, "the file is summarized next time");
+        let completions = server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|request| request.url.path() == "/v1/completions")
+            .count();
+        assert_eq!(completions, 0);
     }
 
     #[tokio::test]

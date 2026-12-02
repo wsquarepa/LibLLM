@@ -125,6 +125,36 @@ pub fn set_failed(
     Ok(n)
 }
 
+/// Transition a row to `failed` with `reason`, but only while it is still `pending`, for a
+/// waiter that gives up on a summary somebody else is making and must not overwrite the result
+/// that lands meanwhile. Returns the number of rows affected.
+pub fn fail_pending(
+    conn: &Connection,
+    session_id: &str,
+    content_hash: &str,
+    reason: &str,
+) -> Result<usize> {
+    let now = now_iso8601();
+    let n = conn
+        .execute(
+            "UPDATE file_summaries
+             SET summary = ?1, status = 'failed', updated_at = ?2
+             WHERE session_id = ?3 AND content_hash = ?4 AND status = 'pending'",
+            params![reason, now, session_id, content_hash],
+        )
+        .map_err(|source| DbError::Query {
+            context: "failed to fail pending file_summaries row".to_owned(),
+            source,
+        })?;
+    tracing::debug!(
+        session_id = %session_id,
+        content_hash = %content_hash,
+        failed = n,
+        "db.file_summaries.fail_pending"
+    );
+    Ok(n)
+}
+
 /// Deletes the row when it is still `pending`, as a cancelled summary leaves nothing behind.
 /// Returns the number of rows deleted.
 pub fn delete_pending(conn: &Connection, session_id: &str, content_hash: &str) -> Result<usize> {
@@ -277,6 +307,27 @@ mod tests {
         assert_eq!(row.basename, "a.md");
         assert_eq!(row.summary, "");
         assert_eq!(row.status, FileSummaryStatus::Pending);
+    }
+
+    #[test]
+    fn fail_pending_fails_only_a_pending_row() {
+        let conn = setup();
+        insert_pending(&conn, "s1", "hash1", "a.md").unwrap();
+        assert_eq!(fail_pending(&conn, "s1", "hash1", "why").unwrap(), 1);
+        let row = lookup(&conn, "s1", "hash1").unwrap().unwrap();
+        assert_eq!(
+            (row.status, row.summary),
+            (FileSummaryStatus::Failed, "why".to_owned())
+        );
+
+        insert_pending(&conn, "s1", "hash2", "b.md").unwrap();
+        set_done(&conn, "s1", "hash2", "text").unwrap();
+        assert_eq!(fail_pending(&conn, "s1", "hash2", "why").unwrap(), 0);
+        let row = lookup(&conn, "s1", "hash2").unwrap().unwrap();
+        assert_eq!(
+            (row.status, row.summary),
+            (FileSummaryStatus::Done, "text".to_owned())
+        );
     }
 
     #[test]

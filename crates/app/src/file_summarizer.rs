@@ -231,9 +231,9 @@ impl FileSummarizer {
     /// A `done` summary stays stored while the request runs, and is replaced only when it
     /// succeeds. When it fails the summary is kept and the reason is returned as
     /// [`Regeneration::KeptPrevious`], so that condensing never loses a good summary to a failed
-    /// attempt. A `failed` row, or a `pending` one not touched for longer than the per-file
-    /// limit, holds nothing worth keeping and is replaced by [`Self::summarize`]'s outcome. A
-    /// `pending` row that is still being made elsewhere is left as it is.
+    /// attempt. A `failed` row, or an abandoned `pending` one (not touched for longer than the
+    /// per-file limit plus a two-second grace), holds nothing worth keeping and is replaced by
+    /// [`Self::summarize`]'s outcome. A `pending` row still being made elsewhere is left as it is.
     ///
     /// Errors with [`FileSummaryError::Storage`] when a row cannot be read, deleted or written.
     pub async fn regenerate(
@@ -304,10 +304,10 @@ impl FileSummarizer {
                         content_hash = %file.content_hash,
                         "files.summary.ensure_ready"
                     );
-                    self.resolve(
+                    self.fail_if_pending(
                         session_id,
                         &file.content_hash,
-                        Err(no_summary_after(timeout)),
+                        &no_summary_after(timeout),
                     )?;
                 }
             } else if status.is_none() {
@@ -374,6 +374,15 @@ impl FileSummarizer {
                 tracing::warn!(error = %error_chain(&error), "files.summary.api");
                 user_text(&error)
             })
+    }
+
+    /// Fails the row with `reason` only while it is still `pending`: a waiter giving up on a
+    /// summary made elsewhere must not overwrite what the maker stored meanwhile.
+    fn fail_if_pending(&self, session_id: &str, content_hash: &str, reason: &str) -> Result<()> {
+        self.db
+            .fail_pending_file_summary(session_id, content_hash, reason)
+            .map_err(FileSummaryError::Storage)?;
+        Ok(())
     }
 
     /// Stores `outcome` for the row: `done` with the summary, or `failed` with the reason.
@@ -892,6 +901,39 @@ mod tests {
         assert_eq!(
             stored(&store),
             Some((FileSummaryStatus::Done, "old".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_waiter_giving_up_fails_a_pending_row_but_never_overwrites_a_done_one() {
+        let store = store();
+        let server = MockServer::start().await;
+        let summarizer = summarizer(&store, &server);
+        let hash = notes().content_hash;
+
+        seed(&store, FileSummaryStatus::Done, "text");
+        summarizer
+            .fail_if_pending(&store.session_id, &hash, "No summary after 200ms")
+            .expect("the row is read");
+        assert_eq!(
+            stored(&store),
+            Some((FileSummaryStatus::Done, "text".to_owned()))
+        );
+
+        store
+            .reader
+            .delete_settled_file_summary(&store.session_id, &hash)
+            .unwrap();
+        seed(&store, FileSummaryStatus::Pending, "");
+        summarizer
+            .fail_if_pending(&store.session_id, &hash, "No summary after 200ms")
+            .expect("the row is failed");
+        assert_eq!(
+            stored(&store),
+            Some((
+                FileSummaryStatus::Failed,
+                "No summary after 200ms".to_owned()
+            ))
         );
     }
 }

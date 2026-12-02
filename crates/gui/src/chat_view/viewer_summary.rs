@@ -165,10 +165,14 @@ pub(super) async fn request(
     connection: ChatConnection,
     target: SummaryTarget,
 ) -> Result<Regeneration, String> {
-    let context = connection
-        .read_context()
-        .map_err(|error| error_chain(&error))?;
-    let mut summarizer = FileSummarizer::open(&context).map_err(|error| user_text(&error))?;
+    let mut summarizer = tokio::task::spawn_blocking(move || {
+        let context = connection
+            .read_context()
+            .map_err(|error| error_chain(&error))?;
+        FileSummarizer::open(&context).map_err(|error| user_text(&error))
+    })
+    .await
+    .map_err(|error| error_chain(&error))??;
     let made = summarizer
         .regenerate(&target.session_id, &target.file)
         .await;

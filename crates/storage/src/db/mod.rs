@@ -420,6 +420,16 @@ impl Database {
         file_summaries::set_failed(&self.conn, session_id, content_hash, reason)
     }
 
+    /// As [`file_summaries::fail_pending`].
+    pub fn fail_pending_file_summary(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+        reason: &str,
+    ) -> Result<usize> {
+        file_summaries::fail_pending(&self.conn, session_id, content_hash, reason)
+    }
+
     /// As [`file_summaries::delete_pending`].
     pub fn delete_pending_file_summary(
         &self,

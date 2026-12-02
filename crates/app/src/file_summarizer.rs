@@ -33,6 +33,9 @@ const SUMMARY_TEMPERATURE: f64 = 0.3;
 const SUMMARY_API_RETRIES: u32 = 2;
 /// How long one summary request may take, and how long condensing waits on one file.
 const PER_FILE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long past the per-file limit a `pending` row must sit before it counts as abandoned: row
+/// times have whole-second resolution, and clocks need not agree to the second.
+const STALE_GRACE: Duration = Duration::from_secs(2);
 const PENDING_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Error)]
@@ -162,7 +165,9 @@ impl FileSummarizer {
         })
     }
 
-    /// Whether the `pending` `row` was last touched longer ago than the per-file limit.
+    /// Whether the `pending` `row` was last touched longer ago than the per-file limit and a
+    /// grace. Every maker of a `pending` row settles it within that limit ([`Self::outcome`]),
+    /// so an older one was abandoned, as when its process was lost.
     fn is_stale(&self, row: &FileSummaryRow) -> Result<bool> {
         let touched = DateTime::parse_from_rfc3339(&row.updated_at).map_err(|source| {
             FileSummaryError::Timestamp {
@@ -171,7 +176,9 @@ impl FileSummarizer {
             }
         })?;
         let age = Utc::now().signed_duration_since(touched);
-        Ok(age.to_std().is_ok_and(|age| age > self.per_file_timeout))
+        Ok(age
+            .to_std()
+            .is_ok_and(|age| age > self.per_file_timeout + STALE_GRACE))
     }
 
     /// Summarizes `file` in `session_id` when it has no stored summary yet, and stores the
@@ -180,8 +187,10 @@ impl FileSummarizer {
     /// failed after two retries, or returned only whitespace. A file that has a stored summary,
     /// in any state, is left as it is. Read the outcome with [`Self::stored`].
     ///
-    /// Dropped before it finishes, it leaves the row `pending` until [`Self::discard_started`]
-    /// deletes it. Errors with [`FileSummaryError::Storage`] when the row cannot be written.
+    /// The request and its retries together take at most 60 seconds, after which the row is
+    /// failed, so a `pending` row is always settled by its maker within that limit. Dropped
+    /// before it finishes, it leaves the row `pending` until [`Self::discard_started`] deletes
+    /// it. Errors with [`FileSummaryError::Storage`] when the row cannot be written.
     pub async fn summarize(&mut self, session_id: &str, file: &FileToSummarize) -> Result<()> {
         let inserted = self
             .db
@@ -202,11 +211,17 @@ impl FileSummarizer {
         self.resolve(session_id, &file.content_hash, outcome)
     }
 
-    /// The summary of `file`, or the reason there is none. An empty reply is a reason.
+    /// The summary of `file`, or the reason there is none, within the per-file limit for the
+    /// request and its retries together. An empty reply, and running out of time, are reasons.
     async fn outcome(&mut self, file: &FileToSummarize) -> std::result::Result<String, String> {
-        match self.request(file).await {
-            Ok(summary) if summary.is_empty() => Err(EMPTY_SUMMARY.to_owned()),
-            outcome => outcome,
+        let timeout = self.per_file_timeout;
+        match tokio::time::timeout(timeout, self.request(file)).await {
+            Ok(Ok(summary)) if summary.is_empty() => Err(EMPTY_SUMMARY.to_owned()),
+            Ok(outcome) => outcome,
+            Err(_) => {
+                tracing::warn!(basename = %file.basename, "files.summary.timeout");
+                Err(no_summary_after(timeout))
+            }
         }
     }
 
@@ -278,27 +293,25 @@ impl FileSummarizer {
                 continue;
             }
             let stored = self.stored(session_id, &file.content_hash)?;
-            let timeout = self.per_file_timeout;
-            let waited = match stored {
-                Some(ref summary) if summary.status != FileSummaryStatus::Pending => Ok(Ok(())),
-                Some(_) => {
-                    let wait = self.wait_while_pending(session_id, &file.content_hash);
-                    tokio::time::timeout(timeout, wait).await
-                }
-                None => tokio::time::timeout(timeout, self.summarize(session_id, file)).await,
-            };
-            match waited {
-                Ok(result) => result?,
-                Err(_) => {
+            let status = stored.map(|summary| summary.status);
+            if status == Some(FileSummaryStatus::Pending) {
+                let timeout = self.per_file_timeout;
+                let wait = self.wait_while_pending(session_id, &file.content_hash);
+                if tokio::time::timeout(timeout, wait).await.is_err() {
                     tracing::warn!(
                         result = "timeout",
                         session_id,
                         content_hash = %file.content_hash,
                         "files.summary.ensure_ready"
                     );
-                    let reason = format!("No summary after {timeout:?}");
-                    self.resolve(session_id, &file.content_hash, Err(reason))?;
+                    self.resolve(
+                        session_id,
+                        &file.content_hash,
+                        Err(no_summary_after(timeout)),
+                    )?;
                 }
+            } else if status.is_none() {
+                self.summarize(session_id, file).await?;
             }
             if let Some(summary) = self.stored(session_id, &file.content_hash)? {
                 ready.insert(file.content_hash.clone(), summary);
@@ -390,6 +403,10 @@ impl FileSummarizer {
         );
         Ok(())
     }
+}
+
+fn no_summary_after(timeout: Duration) -> String {
+    format!("No summary after {timeout:?}")
 }
 
 fn summary_prompt(instruction: &str, body: &str) -> String {
@@ -825,6 +842,56 @@ mod tests {
         assert_eq!(
             summarizer.progress(&store.session_id, "other").unwrap(),
             SummaryProgress::Absent
+        );
+    }
+
+    #[tokio::test]
+    async fn a_manual_summary_the_server_never_answers_is_failed_within_the_per_file_limit() {
+        let store = store();
+        let server = MockServer::start().await;
+        completing(&server, reply("late").set_delay(Duration::from_secs(5))).await;
+        let mut summarizer = summarizer(&store, &server);
+
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            summarizer.summarize(&store.session_id, &notes()),
+        )
+        .await
+        .expect("the summary ends within the limit")
+        .expect("the outcome is stored");
+
+        assert_eq!(
+            stored(&store),
+            Some((
+                FileSummaryStatus::Failed,
+                "No summary after 200ms".to_owned()
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_regeneration_the_server_never_answers_keeps_the_done_summary() {
+        let store = store();
+        let server = MockServer::start().await;
+        completing(&server, reply("late").set_delay(Duration::from_secs(5))).await;
+        seed(&store, FileSummaryStatus::Done, "old");
+        let mut summarizer = summarizer(&store, &server);
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(2),
+            summarizer.regenerate(&store.session_id, &notes()),
+        )
+        .await
+        .expect("the regeneration ends within the limit")
+        .expect("the failure is reported");
+
+        assert_eq!(
+            outcome,
+            Regeneration::KeptPrevious("No summary after 200ms".to_owned())
+        );
+        assert_eq!(
+            stored(&store),
+            Some((FileSummaryStatus::Done, "old".to_owned()))
         );
     }
 }

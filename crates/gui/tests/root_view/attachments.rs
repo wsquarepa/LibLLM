@@ -963,7 +963,8 @@ async fn regenerate_replaces_the_stored_summary_with_a_new_one(cx: &mut TestAppC
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id, server) =
         open_chat_over_stored_file(cx, &runtime, Config::default());
-    file_summaries(&runtime, &server, file_summary_reply(SECOND_SUMMARY), None);
+    let slow = file_summary_reply(SECOND_SUMMARY).set_delay(Duration::from_millis(600));
+    file_summaries(&runtime, &server, slow, None);
     seed_file_summary(&id, FileSummaryStatus::Done, FIRST_SUMMARY);
     open_stored_viewer(&view, &mut visual);
     wait_for_summary(&view, &mut visual, FIRST_SUMMARY);
@@ -971,8 +972,18 @@ async fn regenerate_replaces_the_stored_summary_with_a_new_one(cx: &mut TestAppC
 
     click(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
 
+    assert_eq!(
+        summary_shown(&view, &visual),
+        (Some(FIRST_SUMMARY.to_owned()), None),
+        "the summary stays shown, with no action, while it is regenerated"
+    );
+    assert!(
+        viewed(&view, &visual).is_some_and(|viewed| viewed.regenerating),
+        "the viewer says it regenerates"
+    );
     wait_for_summary(&view, &mut visual, SECOND_SUMMARY);
     assert_eq!(summary_shown(&view, &visual).1, Some(REGENERATE));
+    assert!(viewed(&view, &visual).is_some_and(|viewed| !viewed.regenerating));
     assert_eq!(file_summary_requests(&runtime, &server), 1);
 }
 

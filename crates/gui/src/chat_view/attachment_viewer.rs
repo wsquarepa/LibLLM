@@ -74,6 +74,8 @@ pub struct ViewedAttachment {
     pub summary_action: Option<&'static str>,
     /// Why the last Regenerate failed, while the summary it left in place is shown.
     pub summary_failure: Option<String>,
+    /// Whether a Regenerate runs while the summary it replaces stays shown.
+    pub regenerating: bool,
 }
 
 pub(super) struct AttachmentViewer {
@@ -89,6 +91,8 @@ pub(super) struct AttachmentViewer {
     summary: SummaryState,
     /// Why the last Regenerate failed, while the summary it left in place is shown.
     kept_failure: Option<String>,
+    /// Whether a Regenerate runs, while the summary it replaces stays shown.
+    regenerating: bool,
     /// Following the summary's state. Dropping the task stops it.
     following: Option<Task<()>>,
     /// The request for a summary that Summarize now or Regenerate made, while it runs.
@@ -121,6 +125,7 @@ impl AttachmentViewer {
             target,
             summary: SummaryState::Absent,
             kept_failure: None,
+            regenerating: false,
             following: None,
             requesting: None,
         }
@@ -135,6 +140,9 @@ impl AttachmentViewer {
     /// The action offered for the summary: none for a file that is in no Session.
     fn summary_action(&self) -> Option<&'static str> {
         self.target.as_ref()?;
+        if self.regenerating {
+            return None;
+        }
         self.summary.action()
     }
 
@@ -177,7 +185,10 @@ impl AttachmentViewer {
         if self.summary_action().is_none() {
             return;
         }
-        self.summary = SummaryState::Summarizing;
+        self.regenerating = matches!(self.summary, SummaryState::Done(_));
+        if !self.regenerating {
+            self.summary = SummaryState::Summarizing;
+        }
         self.kept_failure = None;
         self.following = None;
         let request = tokio_bridge::spawn(cx, viewer_summary::request(connection, target));
@@ -193,6 +204,7 @@ impl AttachmentViewer {
     }
 
     fn summary_requested(&mut self, outcome: Result<Regeneration, String>, cx: &mut Context<Self>) {
+        self.regenerating = false;
         match outcome {
             Ok(regeneration) => {
                 if let Regeneration::KeptPrevious(reason) = regeneration {
@@ -202,7 +214,12 @@ impl AttachmentViewer {
             }
             Err(reason) => {
                 tracing::warn!(reason = %reason, "chat_view.viewer_summary_request");
-                self.summary_is(SummaryState::Failed(reason), cx);
+                if matches!(self.summary, SummaryState::Done(_)) {
+                    self.kept_failure = Some(reason);
+                    cx.notify();
+                } else {
+                    self.summary_is(SummaryState::Failed(reason), cx);
+                }
             }
         }
     }
@@ -236,6 +253,11 @@ impl AttachmentViewer {
                             self.kept_summary_failure()
                                 .map(|failure| div().text_color(cx.theme().danger).child(failure)),
                         )
+                        .children(self.regenerating.then(|| {
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(viewer_summary::REGENERATING)
+                        }))
                         .child(text),
                 )
                 .children(action),
@@ -264,6 +286,7 @@ impl AttachmentViewer {
             summary: self.summary.text(),
             summary_action: self.summary_action(),
             summary_failure: self.kept_summary_failure(),
+            regenerating: self.regenerating,
         }
     }
 

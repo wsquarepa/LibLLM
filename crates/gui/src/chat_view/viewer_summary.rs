@@ -15,6 +15,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::file_rows::AttachedFile;
 
 pub(super) const NOT_SUMMARIZED: &str = "Not summarized yet";
+pub(super) const REGENERATING: &str = "Regenerating\u{2026}";
 pub(super) const SUMMARIZING: &str = "Summarizing\u{2026}";
 pub(super) const SUMMARIZE_NOW: &str = "Summarize now";
 pub(super) const REGENERATE: &str = "Regenerate";
@@ -119,7 +120,7 @@ pub(super) async fn follow(
     states: UnboundedSender<SummaryState>,
 ) {
     let opened = tokio::task::spawn_blocking(move || open_reader(&connection)).await;
-    let reader = match opened {
+    let mut reader = match opened {
         Ok(Ok(Some(reader))) => reader,
         Ok(Ok(None)) => {
             states.send(SummaryState::Absent).ok();
@@ -135,7 +136,20 @@ pub(super) async fn follow(
         }
     };
     loop {
-        let state = read_state(&reader, target.as_ref());
+        let (reading, read_target) = (reader, target.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            let state = read_state(&reading, read_target.as_ref());
+            (reading, state)
+        })
+        .await;
+        let (returned, state) = match read {
+            Ok(read) => read,
+            Err(error) => {
+                states.send(SummaryState::Failed(error_chain(&error))).ok();
+                return;
+            }
+        };
+        reader = returned;
         let settled = state != SummaryState::Summarizing;
         if states.send(state).is_err() || settled {
             return;

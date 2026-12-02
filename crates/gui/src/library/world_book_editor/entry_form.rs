@@ -3,7 +3,9 @@
 
 use adamantine_core::worldinfo::Entry;
 use adamantine_protocol::tokenizer::HeuristicTokenizer;
-use gpui::{AnyElement, AppContext as _, Context, Role, SharedString, Window, div, prelude::*};
+use gpui::{
+    AnyElement, AppContext as _, Context, Role, SharedString, Window, div, prelude::*, relative,
+};
 use gpui_component::button::Button;
 use gpui_component::input::{Input, Textarea, TextareaState};
 use gpui_component::switch::Switch;
@@ -21,9 +23,9 @@ use crate::library::world_book_draft::never_activates_hint;
 
 /// The rows the content field shows at rest, growing from the first to the last with its text.
 pub(super) const COLLAPSED_ROWS: (usize, usize) = (3, 8);
-/// The rows it shows when it fills the editor: a fixed height that fits the Library's modal, not
-/// a measured one, so a much taller window leaves space below it.
-pub(super) const EXPANDED_ROWS: (usize, usize) = (20, 20);
+/// The rows it holds to when it fills the editor: the field takes the editor's height and
+/// scrolls its text, never growing past the editor however long the text is.
+pub(super) const EXPANDED_ROWS: (usize, usize) = (COLLAPSED_ROWS.0, COLLAPSED_ROWS.0);
 
 /// Which of an entry's switches a click flips.
 #[derive(Clone, Copy)]
@@ -168,8 +170,10 @@ impl WorldBookEditor {
     fn content_field(&self, cx: &Context<Self>) -> impl IntoElement {
         let tokens = token_line(&self.form.content.read(cx).value());
         let label = if self.expanded { "Collapse" } else { "Expand" };
+        let filling = self.expanded;
         v_flex()
             .gap_1()
+            .when(filling, |field| field.flex_1().min_h_0())
             .child(
                 h_flex()
                     .justify_between()
@@ -187,7 +191,12 @@ impl WorldBookEditor {
             .child(
                 div()
                     .debug_selector(|| ENTRY_CONTENT_SELECTOR.to_owned())
-                    .child(Textarea::new(&self.form.content).aria_label("Content")),
+                    .when(filling, |slot| slot.flex_1().min_h_0())
+                    .child(
+                        Textarea::new(&self.form.content)
+                            .aria_label("Content")
+                            .when(filling, |field| field.h(relative(1.))),
+                    ),
             )
             .child(
                 div()

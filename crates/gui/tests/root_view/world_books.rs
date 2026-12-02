@@ -1288,6 +1288,33 @@ async fn expand_fills_the_editor_with_the_content_and_escape_returns_to_the_form
     );
 }
 
+#[gpui::test]
+async fn the_expanded_content_field_fills_the_editor_body(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let long = store_book(
+        &stored_database(),
+        "Long",
+        vec![entry(&"ships ".repeat(3000), true)],
+    );
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, long);
+
+    click(&mut visual, ENTRY_EXPAND_SELECTOR);
+
+    let content = rendered(&mut visual, ENTRY_CONTENT_SELECTOR).expect("the field is drawn");
+    let save = rendered(&mut visual, WORLD_BOOK_EDITOR_SAVE_SELECTOR).expect("Save is drawn");
+    let below = save.top() - content.bottom();
+    assert!(
+        gpui::px(0.) < below && below < gpui::px(BELOW_A_FILLING_FIELD),
+        "the field reaches down to the token count, and a long text scrolls inside it: {below:?}"
+    );
+}
+
+/// The token count's line and the gaps around it, the most an expanded field leaves above Save.
+const BELOW_A_FILLING_FIELD: f32 = 48.;
+
 /// Asserts that the focused row is the one announced as `label`: the element that carries the
 /// label wraps the entry's row, and the entry is the one selected.
 fn assert_focused_row(

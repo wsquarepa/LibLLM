@@ -500,6 +500,19 @@ fn write_atomic_with_mode(path: &Path, data: &[u8], mode: u32) -> Result<(), Cry
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_leaves_the_file_private_to_the_owner() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("private");
+
+        write_atomic(&path, b"secret").expect("written");
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
     #[test]
     fn salt_create_and_reload() {
         let dir = tempfile::tempdir().unwrap();

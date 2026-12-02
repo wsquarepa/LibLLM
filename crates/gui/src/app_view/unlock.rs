@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::vec::IntoIter;
 
 use adamantine_app::data_dir::{self, DataDirState, MainDatabase, OpenedDataDir, UnlockError};
+use adamantine_app::os_reauth::{OsAuthenticator, UnsupportedOsAuthenticator};
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
 use adamantine_app::remembered_device;
 use adamantine_core::crypto::KeySet;
@@ -99,8 +100,9 @@ impl AppView {
                 let store = &self.process.credential_store;
                 self.remembered_device_problem =
                     (self.remember_device && store.is_none()).then(|| NO_STORE.to_owned());
+                let authenticator: Arc<dyn OsAuthenticator> = Arc::new(UnsupportedOsAuthenticator);
                 let sources = passkey_sources::key_sources(
-                    store.clone(),
+                    store.clone().map(|store| (store, authenticator)),
                     self.remember_device,
                     self.process.askpass.as_deref(),
                 );

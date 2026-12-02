@@ -204,7 +204,7 @@ mod tests {
 
     use super::{CleanupFailure, PasskeyChangeError, change_passkey, verify_current_passkey};
     use crate::data_dir::{self, UnlockError, set_up_passkey, set_up_plaintext};
-    use crate::remembered_device::{self, CredentialStore, InMemoryCredentialStore};
+    use crate::remembered_device::{self, CredentialStore, Gate, InMemoryCredentialStore};
     use adamantine_storage::db::Database;
 
     const OLD: &str = "correct horse battery staple";
@@ -265,7 +265,7 @@ mod tests {
     fn the_remembered_entry_is_deleted() {
         let (dir, mut db, keys) = encrypted_dir();
         let store = InMemoryCredentialStore::new();
-        remembered_device::remember_directory(&store, dir.path(), &keys).unwrap();
+        remembered_device::remember_directory(&store, dir.path(), &keys, Gate::Ungated).unwrap();
         let account = remembered_device::account(dir.path()).unwrap();
         assert!(store.get(&account).unwrap().is_some());
 

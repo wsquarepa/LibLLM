@@ -1,0 +1,112 @@
+//! OS re-authentication: an operating-system identity check that a gated remembered device runs
+//! before its key set opens the data directory (ADR-0026). It is a UI gate, not encryption.
+//!
+//! Implementations: [`UnsupportedOsAuthenticator`] for a build with no check for its platform and,
+//! for tests, [`ScriptedAuthenticator`].
+
+use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use thiserror::Error;
+
+/// Why the check did not let the user through. The message is shown to the user.
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+pub enum OsReauthError {
+    /// The user dismissed the prompt.
+    #[error("OS re-authentication was cancelled")]
+    Cancelled,
+    /// The operating system refused the user's identity.
+    #[error("OS re-authentication was denied")]
+    Denied,
+    /// The check cannot run here, for example with no polkit agent or no Windows Hello set up.
+    #[error("OS re-authentication is unavailable: {reason}")]
+    Unavailable { reason: String },
+}
+
+/// Whether the check can run on this system. `Unavailable` carries the reason to show the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Availability {
+    Available,
+    Unavailable { reason: String },
+}
+
+/// The operating system's identity check.
+pub trait OsAuthenticator: Send + Sync + fmt::Debug {
+    /// Whether [`OsAuthenticator::authenticate`] can run here, without prompting.
+    fn availability(&self) -> Availability;
+
+    /// Asks the user to prove their identity. Blocks until they answer, so call it off the UI
+    /// thread. `Ok(())` means they passed.
+    fn authenticate(&self) -> Result<(), OsReauthError>;
+}
+
+const UNSUPPORTED_REASON: &str = "this build has no OS re-authentication for this platform";
+
+/// The authenticator of a build with no check for its platform: always unavailable, so a gated
+/// entry falls through to the next key source.
+#[derive(Debug, Default)]
+pub struct UnsupportedOsAuthenticator;
+
+impl OsAuthenticator for UnsupportedOsAuthenticator {
+    fn availability(&self) -> Availability {
+        Availability::Unavailable {
+            reason: UNSUPPORTED_REASON.to_owned(),
+        }
+    }
+
+    fn authenticate(&self) -> Result<(), OsReauthError> {
+        Err(OsReauthError::Unavailable {
+            reason: UNSUPPORTED_REASON.to_owned(),
+        })
+    }
+}
+
+/// An authenticator that gives one scripted answer instead of prompting, for tests. It counts
+/// its checks, because each one is a prompt the user would see.
+#[derive(Debug)]
+pub struct ScriptedAuthenticator {
+    outcome: Result<(), OsReauthError>,
+    checks: AtomicUsize,
+}
+
+impl ScriptedAuthenticator {
+    /// Lets the user through on every check.
+    pub fn passing() -> Self {
+        Self {
+            outcome: Ok(()),
+            checks: AtomicUsize::new(0),
+        }
+    }
+
+    /// Fails every check with `error`. With [`OsReauthError::Unavailable`] it also reports itself
+    /// unavailable for the same reason.
+    pub fn failing(error: OsReauthError) -> Self {
+        Self {
+            outcome: Err(error),
+            checks: AtomicUsize::new(0),
+        }
+    }
+
+    /// How many times [`OsAuthenticator::authenticate`] ran.
+    pub fn checks(&self) -> usize {
+        self.checks.load(Ordering::SeqCst)
+    }
+}
+
+impl OsAuthenticator for ScriptedAuthenticator {
+    fn availability(&self) -> Availability {
+        match &self.outcome {
+            Err(OsReauthError::Unavailable { reason }) => Availability::Unavailable {
+                reason: reason.clone(),
+            },
+            Ok(()) | Err(OsReauthError::Cancelled | OsReauthError::Denied) => {
+                Availability::Available
+            }
+        }
+    }
+
+    fn authenticate(&self) -> Result<(), OsReauthError> {
+        self.checks.fetch_add(1, Ordering::SeqCst);
+        self.outcome.clone()
+    }
+}

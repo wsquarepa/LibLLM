@@ -10,10 +10,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use adamantine_app::data_dir::{DataDirError, UnlockError, read_salt, set_up_passkey};
+use adamantine_app::os_reauth::{OsAuthenticator, OsReauthError, ScriptedAuthenticator};
 use adamantine_app::passkey_sources::{AutomaticUnlockError, key_sources, unlock_automatically};
 use adamantine_app::remembered_device::{
-    CredentialStore, CredentialStoreError, InMemoryCredentialStore, RememberedDeviceError, account,
-    forget, recall, remember, set_enabled, unlock,
+    CredentialStore, CredentialStoreError, Gate, InMemoryCredentialStore, RememberedDeviceError,
+    account, forget, recall, remember, remember_directory, set_enabled, unlock,
 };
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
@@ -41,8 +42,24 @@ fn encrypted_dir(passkey: &str) -> Directory {
 }
 
 fn remembered(store: &InMemoryCredentialStore, directory: &Directory) {
+    remembered_with(store, directory, Gate::Ungated);
+}
+
+fn remembered_with(store: &InMemoryCredentialStore, directory: &Directory, gate: Gate) {
     let salt = read_salt(directory.path()).unwrap();
-    remember(store, directory.path(), &salt, &directory.keys).unwrap();
+    remember(store, directory.path(), &salt, &directory.keys, gate).unwrap();
+}
+
+fn stored_entry(store: &InMemoryCredentialStore, directory: &Directory) -> Vec<u8> {
+    store
+        .get(&account(directory.path()).unwrap())
+        .unwrap()
+        .unwrap()
+        .to_vec()
+}
+
+fn passing_authenticator() -> Arc<dyn OsAuthenticator> {
+    Arc::new(ScriptedAuthenticator::passing())
 }
 
 fn stale_reason(error: RememberedDeviceError) -> String {
@@ -53,7 +70,15 @@ fn stale_reason(error: RememberedDeviceError) -> String {
 }
 
 fn unlock_error(store: &InMemoryCredentialStore, directory: &Directory) -> RememberedDeviceError {
-    match unlock(store, directory.path()) {
+    gated_unlock_error(store, &ScriptedAuthenticator::passing(), directory)
+}
+
+fn gated_unlock_error(
+    store: &InMemoryCredentialStore,
+    authenticator: &ScriptedAuthenticator,
+    directory: &Directory,
+) -> RememberedDeviceError {
+    match unlock(store, authenticator, directory.path()) {
         Err(error) => error,
         Ok(_) => panic!("the entry was accepted"),
     }
@@ -65,7 +90,8 @@ fn a_remembered_entry_unlocks_the_directory_without_a_passkey() {
     let store = InMemoryCredentialStore::new();
     remembered(&store, &directory);
 
-    let (_database, keys) = unlock(&store, directory.path()).unwrap();
+    let (_database, keys) =
+        unlock(&store, &ScriptedAuthenticator::passing(), directory.path()).unwrap();
 
     assert_eq!(
         keys.to_bytes().as_slice(),
@@ -84,7 +110,8 @@ fn opening_a_remembered_directory_reports_the_preset_files_it_could_not_import()
     fs::create_dir_all(broken.parent().unwrap()).unwrap();
     fs::write(&broken, "{ not json").unwrap();
 
-    let (opened, _keys) = unlock(&store, directory.path()).unwrap();
+    let (opened, _keys) =
+        unlock(&store, &ScriptedAuthenticator::passing(), directory.path()).unwrap();
 
     let rejected: Vec<_> = opened
         .rejected_presets
@@ -105,9 +132,10 @@ fn an_enabled_device_with_no_entry_is_stale() {
         "no remembered entry found"
     );
     let store: Arc<dyn CredentialStore> = Arc::new(store);
-    let Some(Err(failure)) =
-        unlock_automatically(directory.path(), &key_sources(Some(store), true, None))
-    else {
+    let Some(Err(failure)) = unlock_automatically(
+        directory.path(),
+        &key_sources(Some((store, passing_authenticator())), true, None),
+    ) else {
         panic!("a missing entry unlocked the directory");
     };
     assert_eq!(
@@ -145,7 +173,7 @@ fn a_disabled_remembered_device_never_touches_the_store() {
     let store = Arc::new(UntouchableStore::default());
     let shared: Arc<dyn CredentialStore> = store.clone();
 
-    let sources = key_sources(Some(shared), false, None);
+    let sources = key_sources(Some((shared, passing_authenticator())), false, None);
 
     assert!(sources.is_empty());
     assert!(unlock_automatically(directory.path(), &sources).is_none());
@@ -268,12 +296,12 @@ fn an_entry_of_an_unknown_version_is_stale() {
     remembered(&store, &directory);
     let account = account(directory.path()).unwrap();
     let mut entry = store.get(&account).unwrap().unwrap().to_vec();
-    entry[0] = 2;
+    entry[0] = 3;
     store.set(&account, &entry).unwrap();
 
     let reason = stale_reason(unlock_error(&store, &directory));
 
-    assert!(reason.contains("version (2)"), "{reason}");
+    assert!(reason.contains("version (3)"), "{reason}");
 }
 
 #[test]
@@ -283,11 +311,13 @@ fn an_entry_that_does_not_decode_is_stale() {
     let account = account(directory.path()).unwrap();
     remembered(&store, &directory);
     let whole = store.get(&account).unwrap().unwrap().to_vec();
-    let garbage: [&[u8]; 5] = [
+    let garbage: [&[u8]; 7] = [
         &[],
         &[1],
         &[1, 0, 0],
         &[1, 0, 0, 0, 200, 1, 2, 3],
+        &[2],
+        &[2, 0, 0, 0],
         &whole[..whole.len() - 1],
     ];
 
@@ -314,7 +344,7 @@ fn keys_that_decode_but_do_not_open_the_database_are_stale() {
     let other = encrypted_dir("another passkey");
     let store = InMemoryCredentialStore::new();
     let salt = read_salt(directory.path()).unwrap();
-    remember(&store, directory.path(), &salt, &other.keys).unwrap();
+    remember(&store, directory.path(), &salt, &other.keys, Gate::Ungated).unwrap();
 
     let reason = stale_reason(unlock_error(&store, &directory));
 
@@ -373,7 +403,7 @@ fn remembering_again_replaces_a_stale_entry() {
 
     remembered(&store, &directory);
 
-    assert!(unlock(&store, directory.path()).is_ok());
+    assert!(unlock(&store, &ScriptedAuthenticator::passing(), directory.path()).is_ok());
 }
 
 #[test]
@@ -390,7 +420,13 @@ fn an_unreachable_store_is_reported_as_unavailable_with_its_message() {
     assert!(error.to_string().contains("no Secret Service"));
     let salt = read_salt(directory.path()).unwrap();
     assert!(matches!(
-        remember(&store, directory.path(), &salt, &directory.keys),
+        remember(
+            &store,
+            directory.path(),
+            &salt,
+            &directory.keys,
+            Gate::Ungated
+        ),
         Err(RememberedDeviceError::Unavailable { .. })
     ));
     assert!(matches!(
@@ -404,9 +440,10 @@ fn a_failing_remembered_device_is_reported_by_the_automatic_unlock() {
     let directory = encrypted_dir(PASSKEY);
     let store: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::unavailable("locked"));
 
-    let Some(Err(failure)) =
-        unlock_automatically(directory.path(), &key_sources(Some(store), true, None))
-    else {
+    let Some(Err(failure)) = unlock_automatically(
+        directory.path(),
+        &key_sources(Some((store, passing_authenticator())), true, None),
+    ) else {
         panic!("an unavailable store unlocked the directory");
     };
 
@@ -417,4 +454,282 @@ fn a_failing_remembered_device_is_reported_by_the_automatic_unlock() {
         )]
     ));
     assert!(failure.to_string().contains("locked"));
+}
+
+const FORMAT_VERSION_2: u8 = 2;
+const GATED_FLAG: u8 = 0b1;
+
+#[test]
+fn a_gated_entry_is_written_as_version_2_and_unlocks_after_the_os_check_passes() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    remembered_with(&store, &directory, Gate::Gated);
+    let authenticator = ScriptedAuthenticator::passing();
+
+    let (_database, keys) = unlock(&store, &authenticator, directory.path()).unwrap();
+
+    assert_eq!(
+        stored_entry(&store, &directory)[..2],
+        [FORMAT_VERSION_2, GATED_FLAG]
+    );
+    assert_eq!(authenticator.checks(), 1);
+    assert_eq!(
+        keys.to_bytes().as_slice(),
+        directory.keys.to_bytes().as_slice()
+    );
+}
+
+#[test]
+fn an_ungated_entry_is_written_as_version_2_and_never_runs_the_os_check() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    remembered_with(&store, &directory, Gate::Ungated);
+    let authenticator = ScriptedAuthenticator::failing(OsReauthError::Denied);
+
+    let (_database, keys) = unlock(&store, &authenticator, directory.path()).unwrap();
+
+    assert_eq!(stored_entry(&store, &directory)[..2], [FORMAT_VERSION_2, 0]);
+    assert_eq!(authenticator.checks(), 0);
+    assert_eq!(
+        keys.to_bytes().as_slice(),
+        directory.keys.to_bytes().as_slice()
+    );
+}
+
+#[test]
+fn each_failed_os_check_is_reported_as_its_own_error() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    remembered_with(&store, &directory, Gate::Gated);
+
+    let cancelled = ScriptedAuthenticator::failing(OsReauthError::Cancelled);
+    let error = gated_unlock_error(&store, &cancelled, &directory);
+    assert!(
+        matches!(error, RememberedDeviceError::ReauthCancelled),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "Remembered device not used: OS re-authentication was cancelled"
+    );
+
+    let denied = ScriptedAuthenticator::failing(OsReauthError::Denied);
+    let error = gated_unlock_error(&store, &denied, &directory);
+    assert!(
+        matches!(error, RememberedDeviceError::ReauthDenied),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "Remembered device not used: OS re-authentication was denied"
+    );
+
+    let unavailable = ScriptedAuthenticator::failing(OsReauthError::Unavailable {
+        reason: "no polkit agent".to_owned(),
+    });
+    let error = gated_unlock_error(&store, &unavailable, &directory);
+    assert!(
+        matches!(&error, RememberedDeviceError::ReauthUnavailable { reason } if reason == "no polkit agent"),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "Remembered device not used: OS re-authentication is unavailable: no polkit agent"
+    );
+
+    for authenticator in [cancelled, denied, unavailable] {
+        assert_eq!(authenticator.checks(), 1);
+    }
+}
+
+#[test]
+fn the_os_check_runs_before_the_database_is_opened() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    remembered_with(&store, &directory, Gate::Gated);
+    // A database no migration has run on makes opening read config.toml, which does not parse.
+    fs::write(directory.path().join("data.db"), b"").unwrap();
+    fs::write(directory.path().join("config.toml"), "api_url = [broken").unwrap();
+
+    let denied = ScriptedAuthenticator::failing(OsReauthError::Denied);
+    let refused = gated_unlock_error(&store, &denied, &directory);
+    let passing = ScriptedAuthenticator::passing();
+    let opened = gated_unlock_error(&store, &passing, &directory);
+
+    assert!(
+        matches!(refused, RememberedDeviceError::ReauthDenied),
+        "{refused:?}"
+    );
+    assert!(
+        matches!(opened, RememberedDeviceError::Unlock(_)),
+        "{opened:?}"
+    );
+    assert_eq!(passing.checks(), 1);
+}
+
+#[test]
+fn an_entry_with_an_unknown_flag_is_stale_without_running_the_os_check() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    let account = account(directory.path()).unwrap();
+    remembered_with(&store, &directory, Gate::Gated);
+    let gated = stored_entry(&store, &directory);
+
+    for flags in [0b10, 0b11, 0b1000_0000] {
+        let mut entry = gated.clone();
+        entry[1] = flags;
+        store.set(&account, &entry).unwrap();
+        let authenticator = ScriptedAuthenticator::passing();
+
+        let reason = stale_reason(gated_unlock_error(&store, &authenticator, &directory));
+
+        assert!(
+            reason.contains(&format!("unknown flags ({flags:#04x})")),
+            "{reason}"
+        );
+        assert_eq!(authenticator.checks(), 0);
+    }
+}
+
+#[test]
+fn a_version_1_entry_reads_as_ungated() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    let account = account(directory.path()).unwrap();
+    remembered_with(&store, &directory, Gate::Gated);
+    // Version 1 is version 2 without the flags byte.
+    let mut version_1 = stored_entry(&store, &directory);
+    version_1.remove(1);
+    version_1[0] = 1;
+    store.set(&account, &version_1).unwrap();
+    let authenticator = ScriptedAuthenticator::failing(OsReauthError::Denied);
+
+    let (_database, keys) = unlock(&store, &authenticator, directory.path()).unwrap();
+
+    assert_eq!(authenticator.checks(), 0);
+    assert_eq!(
+        keys.to_bytes().as_slice(),
+        directory.keys.to_bytes().as_slice()
+    );
+}
+
+#[test]
+fn a_stale_gated_entry_is_reported_without_running_the_os_check() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    remembered_with(&store, &directory, Gate::Gated);
+    fs::write(directory.path().join(".salt"), [9u8; 16]).unwrap();
+    let authenticator = ScriptedAuthenticator::passing();
+
+    let reason = stale_reason(gated_unlock_error(&store, &authenticator, &directory));
+
+    assert!(reason.contains("salt"), "{reason}");
+    assert_eq!(authenticator.checks(), 0);
+}
+
+#[test]
+fn toggling_the_gate_rewrites_the_entry_from_the_keys_in_memory_and_keeps_them() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    remembered_with(&store, &directory, Gate::Ungated);
+    let (_database, keys) =
+        unlock(&store, &ScriptedAuthenticator::passing(), directory.path()).unwrap();
+
+    remember_directory(&store, directory.path(), &keys, Gate::Gated).unwrap();
+    let passing = ScriptedAuthenticator::passing();
+    let (_database, gated_keys) = unlock(&store, &passing, directory.path()).unwrap();
+    assert_eq!(stored_entry(&store, &directory)[1], GATED_FLAG);
+    assert_eq!(passing.checks(), 1);
+
+    remember_directory(&store, directory.path(), &gated_keys, Gate::Ungated).unwrap();
+    let denied = ScriptedAuthenticator::failing(OsReauthError::Denied);
+    let (_database, ungated_keys) = unlock(&store, &denied, directory.path()).unwrap();
+    assert_eq!(stored_entry(&store, &directory)[1], 0);
+    assert_eq!(denied.checks(), 0);
+
+    assert_eq!(
+        ungated_keys.to_bytes().as_slice(),
+        directory.keys.to_bytes().as_slice()
+    );
+}
+
+/// Writes an executable `/bin/sh` askpass program printing [`PASSKEY`] into `dir`. A child
+/// process does the writing: were this process to hold a writable descriptor to the script, a
+/// test forking on another thread would inherit it, and running the script would fail with
+/// "Text file busy".
+#[cfg(unix)]
+fn askpass_printing_the_passkey(dir: &Path) -> std::path::PathBuf {
+    let path = dir.join("askpass");
+    let output = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"printf '#!/bin/sh\nprintf "%%s\\n" "%s"\n' "$2" > "$1" && chmod 755 "$1""#,
+            "sh",
+        ])
+        .arg(&path)
+        .arg(PASSKEY)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "could not write {}: {output:?}",
+        path.display()
+    );
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cancelled_denied_or_unavailable_os_check_falls_through_to_askpass() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    remembered_with(&store, &directory, Gate::Gated);
+    let store: Arc<dyn CredentialStore> = Arc::new(store);
+    let tools = tempfile::tempdir().unwrap();
+    let program = askpass_printing_the_passkey(tools.path());
+    let outcomes = [
+        OsReauthError::Cancelled,
+        OsReauthError::Denied,
+        OsReauthError::Unavailable {
+            reason: "no polkit agent".to_owned(),
+        },
+    ];
+
+    for outcome in outcomes {
+        let authenticator = Arc::new(ScriptedAuthenticator::failing(outcome.clone()));
+        let shared: Arc<dyn OsAuthenticator> = authenticator.clone();
+        let sources = key_sources(Some((Arc::clone(&store), shared)), true, Some(&program));
+
+        let Some(Ok(unlocked)) = unlock_automatically(directory.path(), &sources) else {
+            panic!("askpass did not unlock the directory after {outcome:?}");
+        };
+
+        let skipped = unlocked.skipped.as_slice();
+        let reported = match &outcome {
+            OsReauthError::Cancelled => matches!(
+                skipped,
+                [AutomaticUnlockError::Remembered(
+                    RememberedDeviceError::ReauthCancelled
+                )]
+            ),
+            OsReauthError::Denied => matches!(
+                skipped,
+                [AutomaticUnlockError::Remembered(
+                    RememberedDeviceError::ReauthDenied
+                )]
+            ),
+            OsReauthError::Unavailable { .. } => matches!(
+                skipped,
+                [AutomaticUnlockError::Remembered(
+                    RememberedDeviceError::ReauthUnavailable { .. }
+                )]
+            ),
+        };
+        assert!(reported, "{outcome:?}: {skipped:?}");
+        assert_eq!(authenticator.checks(), 1);
+        assert_eq!(
+            unlocked.keys.to_bytes().as_slice(),
+            directory.keys.to_bytes().as_slice()
+        );
+    }
 }

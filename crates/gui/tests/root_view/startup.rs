@@ -578,7 +578,7 @@ async fn a_stale_entry_is_reported_in_the_layout_when_askpass_unlocks_anyway(
     let store = in_memory_store();
     let startup = encrypted_dir_startup();
     store
-        .set(&remembered_account(), &[2])
+        .set(&remembered_account(), &[3])
         .expect("the entry is written");
     let (_window, view, mut visual) =
         open_with_config(cx, remembering_config(), startup, &store, Some(program));
@@ -588,7 +588,7 @@ async fn a_stale_entry_is_reported_in_the_layout_when_askpass_unlocks_anyway(
     advance_feedback_clock(&visual, Duration::from_secs(1));
     assert_toast_mentions(
         &feedback,
-        &["Remembered device not used: ", "unknown format version (2)"],
+        &["Remembered device not used: ", "unknown format version (3)"],
     );
     click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());

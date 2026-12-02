@@ -5,6 +5,7 @@ use std::path::Path;
 
 use adamantine_app::askpass::{self, ARCHIVED_PASSKEY_PROMPT, PASSKEY_PROMPT};
 use adamantine_app::data_dir::{DataDirState, classify, read_salt};
+use adamantine_app::os_reauth::UnsupportedOsAuthenticator;
 use adamantine_app::passkey_sources::{key_sources, obtain_passkey};
 use adamantine_app::remembered_device::{self, CredentialStore};
 use adamantine_core::crypto;
@@ -139,7 +140,7 @@ fn remembered_keys(
         }
     }
     if matches!(key_use, KeyUse::WriteDatabase) {
-        return match remembered_device::unlock(store, data_dir) {
+        return match remembered_device::unlock(store, &UnsupportedOsAuthenticator, data_dir) {
             Ok((opened, keys)) => {
                 warn_rejected_presets(&opened.rejected_presets);
                 Ok(Some(ResolvedKeys {
@@ -247,7 +248,7 @@ pub(crate) fn resolve_derived_key(
 #[cfg(test)]
 mod tests {
     use adamantine_app::data_dir::set_up_passkey;
-    use adamantine_app::remembered_device::InMemoryCredentialStore;
+    use adamantine_app::remembered_device::{Gate, InMemoryCredentialStore};
 
     use super::*;
 
@@ -257,7 +258,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (_database, keys) =
             set_up_passkey(dir.path(), Zeroizing::new(PASSKEY.to_owned())).unwrap();
-        remembered_device::remember_directory(store, dir.path(), &keys).unwrap();
+        remembered_device::remember_directory(store, dir.path(), &keys, Gate::Ungated).unwrap();
         (dir, keys)
     }
 

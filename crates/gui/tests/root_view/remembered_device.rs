@@ -172,7 +172,7 @@ async fn a_stale_entry_shows_its_reason_on_the_unlock_screen_and_typing_still_wo
     let store = in_memory_store();
     let startup = encrypted_dir_startup();
     store
-        .set(&remembered_account(), &[2])
+        .set(&remembered_account(), &[3])
         .expect("the entry is written");
     let (_window, view, mut visual) =
         open_with_config(cx, remembering_config(), startup, &store, None);
@@ -181,7 +181,7 @@ async fn a_stale_entry_shows_its_reason_on_the_unlock_screen_and_typing_still_wo
 
     let note = unlock_error(&view, &visual).expect("the unlock screen names the reason");
     assert!(note.starts_with("Remembered device not used: "), "{note}");
-    assert!(note.contains("unknown format version (2)"), "{note}");
+    assert!(note.contains("unknown format version (3)"), "{note}");
     assert!(rendered(&mut visual, UNLOCK_ERROR_SELECTOR).is_some());
     assert!(!showing_layout(&view, &visual));
     assert!(
@@ -195,7 +195,7 @@ async fn a_stale_entry_shows_its_reason_on_the_unlock_screen_and_typing_still_wo
     advance_feedback_clock(&visual, Duration::from_secs(60));
     assert_toast_mentions(
         &feedback,
-        &["Remembered device not used: ", "unknown format version (2)"],
+        &["Remembered device not used: ", "unknown format version (3)"],
     );
     click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());

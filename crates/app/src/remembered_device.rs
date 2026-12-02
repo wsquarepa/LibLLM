@@ -3,19 +3,28 @@
 //!
 //! The entry never holds the passkey. It lives under the service name [`SERVICE`], in an account
 //! named by the lowercase hex SHA-256 of the canonical data directory path (as the UTF-8 bytes
-//! of its display string), and its value has this layout (format version 1):
+//! of its display string), and its value has this layout (format version 2):
 //!
 //! | bytes | content                                                        |
 //! |-------|----------------------------------------------------------------|
-//! | 1     | format version, `1`                                            |
+//! | 1     | format version, `2`                                            |
+//! | 1     | flags: bit 0 set means the entry is [`Gate::Gated`]            |
 //! | 4     | length of the path in bytes, big endian                        |
 //! | n     | the canonical data directory path, UTF-8                       |
 //! | 32    | SHA-256 of the directory's salt                                |
 //! | 64    | the key set: database key then backup key ([`KeySet::to_bytes`]) |
 //!
+//! Writes always produce version 2. A version 1 entry, written by earlier 4.0 builds, is the same
+//! without the flags byte and reads as ungated. Any other version, or any other flag bit set, is
+//! [`RememberedDeviceError::Stale`].
+//!
 //! Binding the entry to the path and the salt hash means a moved directory or a re-salted one
 //! (what a passkey change leaves behind) is refused as [`RememberedDeviceError::Stale`] instead
 //! of being tried. A stale entry is left in place until the user forgets it or remembers again.
+//!
+//! A gated entry runs OS re-authentication ([`crate::os_reauth`]) in [`unlock`] before its keys
+//! open the database. The gate is a UI check, not encryption: it lives in the entry so that
+//! turning it off costs as much as reading the keys out of the store (ADR-0026).
 //!
 //! On Linux the entry is as safe as the login session: any process the user runs can ask Secret
 //! Service for it.
@@ -34,14 +43,24 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::data_dir::{self, DataDirError, MainDatabase, UnlockError};
+use crate::os_reauth::{OsAuthenticator, OsReauthError};
 
 /// The service name every entry is stored under.
 pub const SERVICE: &str = "dev.wsquarepa.Adamantine";
 
-const FORMAT_VERSION: u8 = 1;
+const FORMAT_VERSION: u8 = 2;
+const UNFLAGGED_FORMAT_VERSION: u8 = 1;
+const GATED_FLAG: u8 = 0b1;
 const PATH_LENGTH_BYTES: usize = 4;
 const HASH_BYTES: usize = 32;
-const HEADER_BYTES: usize = 1 + PATH_LENGTH_BYTES;
+const HEADER_BYTES: usize = 2 + PATH_LENGTH_BYTES;
+
+/// Whether a remembered entry requires OS re-authentication before its key set is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate {
+    Ungated,
+    Gated,
+}
 
 /// A credential store that could not do what was asked. The message is shown to the user.
 #[derive(Debug, Error)]
@@ -83,6 +102,15 @@ pub enum RememberedDeviceError {
     Unlock(#[source] UnlockError),
     #[error("cannot read the salt that binds the remembered device to the data directory")]
     Salt(#[source] Box<DataDirError>),
+    /// The user dismissed the OS re-authentication prompt of a gated entry.
+    #[error("Remembered device not used: OS re-authentication was cancelled")]
+    ReauthCancelled,
+    /// The operating system refused the user's identity for a gated entry.
+    #[error("Remembered device not used: OS re-authentication was denied")]
+    ReauthDenied,
+    /// A gated entry's OS re-authentication cannot run here. The reason is shown to the user.
+    #[error("Remembered device not used: OS re-authentication is unavailable: {reason}")]
+    ReauthUnavailable { reason: String },
     #[error(
         "cannot remember this device: the data directory path is {length} bytes, more than an entry can record"
     )]
@@ -96,6 +124,16 @@ pub enum RememberedDeviceError {
 fn unavailable(error: CredentialStoreError) -> RememberedDeviceError {
     RememberedDeviceError::Unavailable {
         message: error.message,
+    }
+}
+
+impl From<OsReauthError> for RememberedDeviceError {
+    fn from(error: OsReauthError) -> Self {
+        match error {
+            OsReauthError::Cancelled => Self::ReauthCancelled,
+            OsReauthError::Denied => Self::ReauthDenied,
+            OsReauthError::Unavailable { reason } => Self::ReauthUnavailable { reason },
+        }
     }
 }
 
@@ -154,12 +192,17 @@ fn encode(
     binding: &Binding,
     salt: &[u8; SALT_LEN],
     keys: &KeySet,
+    gate: Gate,
 ) -> Result<Zeroizing<Vec<u8>>, RememberedDeviceError> {
     let path = binding.path.as_bytes();
     let mut bytes = Zeroizing::new(Vec::with_capacity(
         HEADER_BYTES + path.len() + HASH_BYTES + KEY_SET_BYTES,
     ));
     bytes.push(FORMAT_VERSION);
+    bytes.push(match gate {
+        Gate::Ungated => 0,
+        Gate::Gated => GATED_FLAG,
+    });
     bytes.extend_from_slice(&path_length_field(path.len())?);
     bytes.extend_from_slice(path);
     bytes.extend_from_slice(&Sha256::digest(salt));
@@ -171,15 +214,29 @@ fn decode(
     bytes: &[u8],
     binding: &Binding,
     salt: &[u8; SALT_LEN],
-) -> Result<KeySet, RememberedDeviceError> {
+) -> Result<(KeySet, Gate), RememberedDeviceError> {
     let Some((&version, rest)) = bytes.split_first() else {
         return Err(stale("the entry is empty"));
     };
-    if version != FORMAT_VERSION {
-        return Err(stale(format!(
-            "the entry has an unknown format version ({version})"
-        )));
-    }
+    let (flags, rest) = match version {
+        UNFLAGGED_FORMAT_VERSION => (0, rest),
+        FORMAT_VERSION => {
+            let Some((&flags, rest)) = rest.split_first() else {
+                return Err(stale("the entry is truncated"));
+            };
+            (flags, rest)
+        }
+        _ => {
+            return Err(stale(format!(
+                "the entry has an unknown format version ({version})"
+            )));
+        }
+    };
+    let gate = match flags {
+        0 => Gate::Ungated,
+        GATED_FLAG => Gate::Gated,
+        _ => return Err(stale(format!("the entry has unknown flags ({flags:#04x})"))),
+    };
     let Some((length, rest)) = rest.split_first_chunk::<PATH_LENGTH_BYTES>() else {
         return Err(stale("the entry is truncated"));
     };
@@ -203,10 +260,12 @@ fn decode(
             "the data directory's salt changed after the device was remembered",
         ));
     }
-    KeySet::from_bytes(keys).map_err(|error: CryptoError| stale(error_chain(&error)))
+    let keys = KeySet::from_bytes(keys).map_err(|error: CryptoError| stale(error_chain(&error)))?;
+    Ok((keys, gate))
 }
 
-/// Stores `keys` for `data_dir`, whose salt is `salt`, replacing any entry already there.
+/// Stores `keys` for `data_dir`, whose salt is `salt`, gated by `gate`, replacing any entry
+/// already there. Changing the gate of an existing entry is remembering its keys again.
 ///
 /// Errors with [`RememberedDeviceError::DataDir`] or [`RememberedDeviceError::PathTooLong`] for
 /// a directory an entry cannot be bound to, and with [`RememberedDeviceError::Unavailable`] when
@@ -216,9 +275,10 @@ pub fn remember(
     data_dir: &Path,
     salt: &[u8; SALT_LEN],
     keys: &KeySet,
+    gate: Gate,
 ) -> Result<(), RememberedDeviceError> {
     let binding = Binding::of(data_dir)?;
-    let entry = encode(&binding, salt, keys)?;
+    let entry = encode(&binding, salt, keys, gate)?;
     store.set(&binding.account, &entry).map_err(unavailable)
 }
 
@@ -229,22 +289,33 @@ pub fn forget(store: &dyn CredentialStore, data_dir: &Path) -> Result<(), Rememb
         .map_err(unavailable)
 }
 
-/// The key set remembered for `data_dir`, or `None` when nothing was remembered.
-///
-/// Errors with [`RememberedDeviceError::Stale`] for an entry bound to another path or salt, of
-/// an unknown version, or that does not decode; and with [`RememberedDeviceError::Unavailable`]
-/// when the store cannot be read.
-pub fn recall(
+/// The key set and gate remembered for `data_dir`, or `None` when nothing was remembered. Errors
+/// as [`recall`].
+fn recall_entry(
     store: &dyn CredentialStore,
     data_dir: &Path,
     salt: &[u8; SALT_LEN],
-) -> Result<Option<KeySet>, RememberedDeviceError> {
+) -> Result<Option<(KeySet, Gate)>, RememberedDeviceError> {
     let binding = Binding::of(data_dir)?;
     store
         .get(&binding.account)
         .map_err(unavailable)?
         .map(|bytes| decode(&bytes, &binding, salt))
         .transpose()
+}
+
+/// The key set remembered for `data_dir`, or `None` when nothing was remembered. It does not run
+/// OS re-authentication for a gated entry; [`unlock`] does.
+///
+/// Errors with [`RememberedDeviceError::Stale`] for an entry bound to another path or salt, of
+/// an unknown version or flag, or that does not decode; and with
+/// [`RememberedDeviceError::Unavailable`] when the store cannot be read.
+pub fn recall(
+    store: &dyn CredentialStore,
+    data_dir: &Path,
+    salt: &[u8; SALT_LEN],
+) -> Result<Option<KeySet>, RememberedDeviceError> {
+    Ok(recall_entry(store, data_dir, salt)?.map(|(keys, _gate)| keys))
 }
 
 fn salt_of(path: &Path) -> Result<[u8; SALT_LEN], RememberedDeviceError> {
@@ -256,26 +327,34 @@ pub fn remember_directory(
     store: &dyn CredentialStore,
     path: &Path,
     keys: &KeySet,
+    gate: Gate,
 ) -> Result<(), RememberedDeviceError> {
-    remember(store, path, &salt_of(path)?, keys)
+    remember(store, path, &salt_of(path)?, keys, gate)
 }
 
 /// Opens the encrypted directory `path` with the remembered key set, with no Argon2. Call it only
 /// for a directory the user chose to remember (see [`set_enabled`]); an entry that is missing
-/// then is as stale as one that does not fit. Blocks on the credential store, so call it off the
-/// UI thread.
+/// then is as stale as one that does not fit. A gated entry runs `authenticator` after it
+/// decodes and before the database is opened; an ungated one never runs it. Blocks on the
+/// credential store and the authenticator, so call it off the UI thread.
 ///
 /// Errors with [`RememberedDeviceError::Stale`] for a missing entry, one bound to another path
 /// or salt, and keys that decode but do not open the database; with
+/// [`RememberedDeviceError::ReauthCancelled`], [`RememberedDeviceError::ReauthDenied`] or
+/// [`RememberedDeviceError::ReauthUnavailable`] when a gated entry's check does not pass; with
 /// [`RememberedDeviceError::Salt`] when the directory's salt cannot be read; and with
 /// [`RememberedDeviceError::Unlock`] when opening the database fails for any other reason.
 pub fn unlock(
     store: &dyn CredentialStore,
+    authenticator: &dyn OsAuthenticator,
     path: &Path,
 ) -> Result<(MainDatabase, KeySet), RememberedDeviceError> {
-    let Some(keys) = recall(store, path, &salt_of(path)?)? else {
+    let Some((keys, gate)) = recall_entry(store, path, &salt_of(path)?)? else {
         return Err(stale("no remembered entry found"));
     };
+    if gate == Gate::Gated {
+        authenticator.authenticate()?;
+    }
     match data_dir::unlock_with_keys(path, keys) {
         Ok(opened) => Ok(opened),
         Err(UnlockError::WrongPasskey) => {

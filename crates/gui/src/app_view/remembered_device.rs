@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::path::Path;
 
-use adamantine_app::remembered_device::{self, CredentialStore, RememberedDeviceError};
+use adamantine_app::remembered_device::{self, CredentialStore, Gate, RememberedDeviceError};
 use adamantine_config::ConfigError;
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
@@ -29,7 +29,7 @@ pub(super) fn remember_if_asked(
     let Some(store) = store else {
         return Remembering::NotAsked;
     };
-    match remembered_device::remember_directory(store, path, keys) {
+    match remembered_device::remember_directory(store, path, keys, Gate::Ungated) {
         Ok(()) => Remembering::Stored,
         Err(error) => Remembering::Failed(error),
     }

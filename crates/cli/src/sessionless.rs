@@ -164,7 +164,7 @@ fn read_with_key(database: &Path, key: Option<&DerivedKey>) -> Result<StoredRead
 #[cfg(test)]
 mod tests {
     use adamantine_app::data_dir::set_up_passkey;
-    use adamantine_app::remembered_device::InMemoryCredentialStore;
+    use adamantine_app::remembered_device::{Gate, InMemoryCredentialStore};
     use adamantine_app::sampling_presets;
     use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME};
     use zeroize::Zeroizing;
@@ -192,7 +192,7 @@ mod tests {
         )
         .unwrap();
         drop(opened);
-        remembered_device::remember_directory(&store, dir.path(), &keys).unwrap();
+        remembered_device::remember_directory(&store, dir.path(), &keys, Gate::Ungated).unwrap();
         let mut config = Config::default();
         config.unlock.remember_device = true;
 

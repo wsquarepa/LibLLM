@@ -15,10 +15,11 @@ use std::sync::Arc;
 
 use adamantine_app::askpass::{AskpassError, PROMPT_ENV, run_askpass};
 use adamantine_app::data_dir::{read_salt, set_up_passkey};
+use adamantine_app::os_reauth::{OsAuthenticator, ScriptedAuthenticator};
 use adamantine_app::passkey_sources::{
     AutomaticUnlockError, AutomaticUnlockFailure, KeySource, key_sources, unlock_automatically,
 };
-use adamantine_app::remembered_device::{CredentialStore, InMemoryCredentialStore, remember};
+use adamantine_app::remembered_device::{CredentialStore, Gate, InMemoryCredentialStore, remember};
 use zeroize::Zeroizing;
 
 /// Writes an executable `/bin/sh` script named `askpass` that runs `body` into `dir`.
@@ -217,11 +218,25 @@ fn a_failing_askpass_program_is_reported_with_its_message() {
     assert!(message.starts_with("Askpass program failed: "), "{message}");
     assert!(message.contains("vault is locked"), "{message}");
 }
+/// The remembered-device input of `key_sources` for `store`, whose entries are ungated.
+fn with_authenticator(
+    store: Arc<dyn CredentialStore>,
+) -> Option<(Arc<dyn CredentialStore>, Arc<dyn OsAuthenticator>)> {
+    Some((store, Arc::new(ScriptedAuthenticator::passing())))
+}
+
 fn remembering_store(data: &Path) -> Arc<dyn CredentialStore> {
     let (_database, keys) =
         adamantine_app::data_dir::unlock(data, Zeroizing::new(PASSKEY.to_owned())).unwrap();
     let store = InMemoryCredentialStore::new();
-    remember(&store, data, &read_salt(data).unwrap(), &keys).unwrap();
+    remember(
+        &store,
+        data,
+        &read_salt(data).unwrap(),
+        &keys,
+        Gate::Ungated,
+    )
+    .unwrap();
     Arc::new(store)
 }
 
@@ -231,7 +246,11 @@ fn a_remembered_device_unlocks_before_askpass_is_run() {
     let tools = tempfile::tempdir().unwrap();
     let ran = tools.path().join("ran");
     let program = askpass_printing(tools.path(), &format!("touch '{}'\nexit 1", ran.display()));
-    let sources = key_sources(Some(remembering_store(data.path())), true, Some(&program));
+    let sources = key_sources(
+        with_authenticator(remembering_store(data.path())),
+        true,
+        Some(&program),
+    );
 
     assert!(matches!(
         unlock_automatically(data.path(), &sources),
@@ -252,16 +271,17 @@ fn an_unavailable_credential_store_does_not_block_askpass() {
     let store: Arc<dyn CredentialStore> =
         Arc::new(InMemoryCredentialStore::unavailable("no Secret Service"));
 
-    let sources = key_sources(Some(Arc::clone(&store)), true, Some(&program));
+    let sources = key_sources(with_authenticator(Arc::clone(&store)), true, Some(&program));
     assert!(matches!(
         unlock_automatically(data.path(), &sources),
         Some(Ok(_))
     ));
 
     let failing = askpass_printing(tools.path(), "exit 1");
-    let Some(Err(failure)) =
-        unlock_automatically(data.path(), &key_sources(Some(store), true, Some(&failing)))
-    else {
+    let Some(Err(failure)) = unlock_automatically(
+        data.path(),
+        &key_sources(with_authenticator(store), true, Some(&failing)),
+    ) else {
         panic!("nothing unlocked the directory");
     };
     let message = failure.to_string();
@@ -278,9 +298,10 @@ fn a_re_salted_directory_stays_locked_and_reports_the_stale_entry_before_askpass
     let store = remembering_store(data.path());
     std::fs::write(data.path().join(".salt"), [9u8; 16]).unwrap();
 
-    let Some(Err(failure)) =
-        unlock_automatically(data.path(), &key_sources(Some(store), true, Some(&program)))
-    else {
+    let Some(Err(failure)) = unlock_automatically(
+        data.path(),
+        &key_sources(with_authenticator(store), true, Some(&program)),
+    ) else {
         panic!("a re-salted directory still unlocked");
     };
 
@@ -313,9 +334,9 @@ fn a_stale_entry_is_reported_as_skipped_when_askpass_then_unlocks() {
     let program = askpass_printing(tools.path(), &format!("echo '{PASSKEY}'"));
     let store: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
     let account = adamantine_app::remembered_device::account(data.path()).unwrap();
-    store.set(&account, &[2]).unwrap();
+    store.set(&account, &[3]).unwrap();
 
-    let sources = key_sources(Some(store), true, Some(&program));
+    let sources = key_sources(with_authenticator(store), true, Some(&program));
     let Some(Ok(unlocked)) = unlock_automatically(data.path(), &sources) else {
         panic!("askpass did not unlock the directory");
     };
@@ -328,5 +349,5 @@ fn a_stale_entry_is_reported_as_skipped_when_askpass_then_unlocks() {
         message.starts_with("Remembered device not used: "),
         "{message}"
     );
-    assert!(message.contains("unknown format version (2)"), "{message}");
+    assert!(message.contains("unknown format version (3)"), "{message}");
 }

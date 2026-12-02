@@ -86,6 +86,31 @@ struct EditorEntry {
     data: Entry,
     /// Follows the entry through moves, and is the list row's focus.
     focus: FocusHandle,
+    /// What was typed into Depth or Order and is not a number. The entry keeps its last number,
+    /// and the text and its error stay with the entry while another one is selected.
+    unparsed: Unparsed,
+}
+
+#[derive(Default)]
+struct Unparsed {
+    depth: Option<String>,
+    order: Option<String>,
+}
+
+impl Unparsed {
+    fn slot(&mut self, field: DraftError) -> &mut Option<String> {
+        match field {
+            DraftError::Depth => &mut self.depth,
+            DraftError::Order => &mut self.order,
+        }
+    }
+
+    fn error(&self) -> Option<DraftError> {
+        self.depth
+            .as_ref()
+            .map(|_| DraftError::Depth)
+            .or(self.order.as_ref().map(|_| DraftError::Order))
+    }
 }
 
 struct EntryForm {
@@ -95,9 +120,6 @@ struct EntryForm {
     content: Entity<LongTextField>,
     depth: Entity<InputState>,
     order: Entity<InputState>,
-    /// What was typed into Depth or Order and is not a number; the entry keeps its last number.
-    depth_error: Option<DraftError>,
-    order_error: Option<DraftError>,
     focus: FocusHandle,
 }
 
@@ -145,6 +167,7 @@ impl WorldBookEditor {
             .map(|data| EditorEntry {
                 data: data.clone(),
                 focus: cx.focus_handle(),
+                unparsed: Unparsed::default(),
             })
             .collect();
         let selected = selected
@@ -360,18 +383,27 @@ impl WorldBookEditor {
                 .any(|(entry, original)| entry.data != *original)
             || !self.form.keys.read(cx).pending(cx).is_empty()
             || !self.form.secondary.read(cx).pending(cx).is_empty()
-            || self.form.depth_error.is_some()
-            || self.form.order_error.is_some()
+            || self
+                .entries
+                .iter()
+                .any(|entry| entry.unparsed.error().is_some())
     }
 
-    /// What the form spells, after making typed keys chips, or why its numbers cannot be saved.
+    /// What the form spells, after making typed keys chips, or why its numbers cannot be saved,
+    /// with the first entry holding a number that is not one selected to show it.
     pub(super) fn draft(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<WorldBookDraft, DraftError> {
         self.commit_pending(window, cx);
-        if let Some(error) = self.form.depth_error.or(self.form.order_error) {
+        if let Some((index, error)) = self
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(index, entry)| Some((index, entry.unparsed.error()?)))
+        {
+            self.select(Some(index), window, cx);
             return Err(error);
         }
         Ok(WorldBookDraft {
@@ -449,6 +481,7 @@ impl WorldBookEditor {
         self.entries.push(EditorEntry {
             data: Entry::blank(),
             focus: cx.focus_handle(),
+            unparsed: Unparsed::default(),
         });
         self.selected = Some(self.entries.len() - 1);
         self.load_form(window, cx);
@@ -503,7 +536,8 @@ impl WorldBookEditor {
     }
 
     /// Writes the number typed into the field whose error is `field` into the selected entry
-    /// with `set`, or keeps the entry's last number and shows `field` under the form.
+    /// with `set`, or keeps the entry's last number and holds the text, whose error shows under
+    /// the form.
     fn number_changed<T: FromStr>(
         &mut self,
         field: DraftError,
@@ -514,14 +548,16 @@ impl WorldBookEditor {
             DraftError::Depth => &self.form.depth,
             DraftError::Order => &self.form.order,
         };
-        let parsed = input.read(cx).value().trim().parse::<T>();
-        let error = parsed.is_err().then_some(field);
-        match field {
-            DraftError::Depth => self.form.depth_error = error,
-            DraftError::Order => self.form.order_error = error,
-        }
-        if let (Ok(number), Some(entry)) = (parsed, self.selected_data_mut()) {
-            set(entry, number);
+        let text = input.read(cx).value().to_string();
+        let Some(entry) = self.selected.and_then(|index| self.entries.get_mut(index)) else {
+            return;
+        };
+        match text.trim().parse::<T>() {
+            Ok(number) => {
+                set(&mut entry.data, number);
+                *entry.unparsed.slot(field) = None;
+            }
+            Err(_) => *entry.unparsed.slot(field) = Some(text),
         }
         self.clear_error(cx);
         cx.notify();

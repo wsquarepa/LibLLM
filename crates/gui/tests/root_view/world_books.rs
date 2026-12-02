@@ -1119,6 +1119,41 @@ async fn a_number_that_is_not_one_refuses_the_save_and_keeps_the_last_valid_valu
 }
 
 #[gpui::test]
+async fn a_number_that_is_not_one_stays_with_its_entry_when_another_is_selected(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, atlas);
+    type_into(&mut visual, ENTRY_DEPTH_SELECTOR, "-1");
+
+    select_entry(&mut visual, 1);
+    assert!(rendered(&mut visual, ENTRY_DEPTH_ERROR_SELECTOR).is_none());
+    press(&mut visual, SAVE_DRAFT_KEYS);
+
+    assert!(editor_open(&view, &visual), "the save is refused");
+    assert_eq!(
+        editor_error(&view, &visual).as_deref(),
+        Some("Depth must be a whole number, 0 or more")
+    );
+    assert_eq!(
+        editor_value(&view, &visual, |editor, _| editor.selected_entry()),
+        Some(0),
+        "the entry holding the text is selected to show it"
+    );
+    assert!(rendered(&mut visual, ENTRY_DEPTH_ERROR_SELECTOR).is_some());
+    assert_eq!(editor_entries(&view, &visual)[0].depth, 4);
+
+    type_into(&mut visual, ENTRY_DEPTH_SELECTOR, "6");
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    wait_until(&mut visual, |visual| !editor_open(&view, visual));
+    assert_eq!(stored_book(atlas).entries[0].depth, 6);
+}
+
+#[gpui::test]
 async fn secondary_keys_hide_and_survive_while_selective_is_off(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = world_books_startup();

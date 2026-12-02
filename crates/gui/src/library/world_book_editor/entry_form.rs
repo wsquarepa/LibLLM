@@ -11,7 +11,8 @@ use super::{
     DraftError, ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR,
     ENTRY_DEPTH_ERROR_SELECTOR, ENTRY_DEPTH_SELECTOR, ENTRY_ENABLED_SELECTOR,
     ENTRY_EXPAND_SELECTOR, ENTRY_HINT_SELECTOR, ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR,
-    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EntryForm, WorldBookEditor, key_selectors,
+    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorEntry, EntryForm, WorldBookEditor,
+    key_selectors,
 };
 use crate::chip_field::ChipField;
 use crate::library::detail::marked;
@@ -81,21 +82,29 @@ impl EntryForm {
                 .new(|cx| LongTextField::new("", "Content", CONTENT_SELECTORS, None, window, cx)),
             depth: cx.new(|cx| gpui_component::input::InputState::new(window, cx)),
             order: cx.new(|cx| gpui_component::input::InputState::new(window, cx)),
-            depth_error: None,
-            order_error: None,
             focus: cx.focus_handle(),
         }
     }
 }
 
 impl WorldBookEditor {
-    /// Shows the selected entry's values in the form's inputs.
+    /// Shows the selected entry's values in the form's inputs, with the Depth or Order text it
+    /// holds that is not a number in place of that number.
     pub(super) fn load_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.form.depth_error = None;
-        self.form.order_error = None;
-        let Some(entry) = self.selected_data().cloned() else {
+        let Some(shown) = self.selected.and_then(|index| self.entries.get(index)) else {
             return;
         };
+        let entry = shown.data.clone();
+        let depth = shown
+            .unparsed
+            .depth
+            .clone()
+            .unwrap_or_else(|| entry.depth.to_string());
+        let order = shown
+            .unparsed
+            .order
+            .clone()
+            .unwrap_or_else(|| entry.order.to_string());
         self.form.title.update(cx, |title, cx| {
             title.set_value(entry.title.clone(), window, cx)
         });
@@ -108,12 +117,12 @@ impl WorldBookEditor {
         self.form
             .content
             .update(cx, |content, cx| content.show(&entry.content, window, cx));
-        self.form.depth.update(cx, |depth, cx| {
-            depth.set_value(entry.depth.to_string(), window, cx)
-        });
-        self.form.order.update(cx, |order, cx| {
-            order.set_value(entry.order.to_string(), window, cx)
-        });
+        self.form
+            .depth
+            .update(cx, |field, cx| field.set_value(depth, window, cx));
+        self.form
+            .order
+            .update(cx, |field, cx| field.set_value(order, window, cx));
     }
 
     fn labelled(label: &'static str, field: impl IntoElement) -> impl IntoElement {
@@ -169,7 +178,12 @@ impl WorldBookEditor {
             .h_full()
             .overflow_y_scroll()
             .gap_3();
-        let Some(entry) = self.selected_data() else {
+        let Some(EditorEntry {
+            data: entry,
+            unparsed,
+            ..
+        }) = self.selected.and_then(|index| self.entries.get(index))
+        else {
             return column.children(
                 self.form_placeholder()
                     .map(|text| div().text_color(cx.theme().muted_foreground).child(text)),
@@ -214,12 +228,12 @@ impl WorldBookEditor {
                     )),
             )
             .children(Self::field_error(
-                self.form.depth_error,
+                unparsed.depth.is_some().then_some(DraftError::Depth),
                 ENTRY_DEPTH_ERROR_SELECTOR,
                 cx,
             ))
             .children(Self::field_error(
-                self.form.order_error,
+                unparsed.order.is_some().then_some(DraftError::Order),
                 ENTRY_ORDER_ERROR_SELECTOR,
                 cx,
             ))

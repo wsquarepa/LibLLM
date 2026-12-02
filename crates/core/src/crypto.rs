@@ -128,8 +128,17 @@ pub fn argon2_params() -> argon2::Params {
     .expect("argon2 parameters are valid by construction")
 }
 
+/// The mode of a file only its owner may read and write.
+const OWNER_ONLY_MODE: u32 = 0o600;
+/// The mode a user's own tools ask for a new file, which the kernel narrows by the umask.
+const UMASK_MODE: u32 = 0o666;
+
 fn create_restricted(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let mut file = create_file_restricted(path)?;
+    create_with_mode(path, data, OWNER_ONLY_MODE)
+}
+
+fn create_with_mode(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
+    let mut file = create_new_file(path, mode)?;
     file.write_all(data)?;
     file.sync_all()
 }
@@ -142,12 +151,22 @@ fn create_restricted(path: &Path, data: &[u8]) -> std::io::Result<()> {
 /// with mode 0600 so other local users cannot read snapshot contents. The
 /// returned `File` is ready for streaming writes.
 pub fn create_file_restricted(path: &Path) -> std::io::Result<std::fs::File> {
+    create_new_file(path, OWNER_ONLY_MODE)
+}
+
+/// Opens `path` exclusively for writing, created with `mode` on Unix, where the kernel narrows
+/// it by the umask. Other platforms ignore `mode`.
+fn create_new_file(path: &Path, mode: u32) -> std::io::Result<std::fs::File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(mode);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = mode;
     }
     opts.open(path)
 }
@@ -431,6 +450,17 @@ fn temp_write_path(path: &Path) -> Result<PathBuf, CryptoError> {
 /// The temporary file is created with mode 0600 on Unix. If the rename fails, the
 /// temporary file is cleaned up and the error is returned.
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), CryptoError> {
+    write_atomic_with_mode(path, data, OWNER_ONLY_MODE)
+}
+
+/// [`write_atomic`] for a file written for the user to share, such as an export: on Unix the
+/// temporary file is created with mode 0666 narrowed by the umask, as the user's own tools
+/// create a new file, rather than private to the owner.
+pub fn write_atomic_shared(path: &Path, data: &[u8]) -> Result<(), CryptoError> {
+    write_atomic_with_mode(path, data, UMASK_MODE)
+}
+
+fn write_atomic_with_mode(path: &Path, data: &[u8], mode: u32) -> Result<(), CryptoError> {
     let temp_path = temp_write_path(path)?;
 
     let path_str = path.display().to_string();
@@ -440,7 +470,7 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), CryptoError> {
         path = path_str.as_str(),
         bytes = data.len()
         ; {
-            create_restricted(&temp_path, data).map_err(|source| CryptoError::WriteTempFile {
+            create_with_mode(&temp_path, data, mode).map_err(|source| CryptoError::WriteTempFile {
                 path: temp_path.clone(),
                 source,
             })?;

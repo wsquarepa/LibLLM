@@ -1630,15 +1630,6 @@ async fn export_in_the_detail_panel_writes_the_normalized_json_and_toasts_the_pa
     assert_eq!(entries[1]["title"], "Hidden");
     assert_eq!(entries[1]["enabled"], false);
     assert_toast_mentions(&shown, &[&file.display().to_string()]);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(&file)
-            .expect("the file exists")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o644, "an export is meant to be shared");
-    }
 
     assert!(revealed.borrow().is_empty());
     advance_feedback_clock(&visual, Duration::from_secs(1));

@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use adamantine_config::ConfigError;
-use adamantine_core::crypto::{CryptoError, write_atomic};
+use adamantine_core::crypto::{CryptoError, write_atomic_shared};
 use adamantine_core::text::folded_name;
 use adamantine_core::worldinfo::{WorldBook, configured_worldbook_id, serialize_worldbook_json};
 use adamantine_storage::DbError;
@@ -195,46 +195,22 @@ pub fn save(db: &Database, id: Option<Uuid>, book: &WorldBook) -> Result<Uuid, D
 
 /// Why [`write_export`] could not write the file.
 #[derive(Debug, Error)]
-pub enum WriteExportError {
-    #[error("could not write the file {}", path.display())]
-    Write {
-        path: PathBuf,
-        #[source]
-        source: CryptoError,
-    },
-    #[cfg(unix)]
-    #[error("could not set the permissions of the file {}", path.display())]
-    Permissions {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
+#[error("could not write the file {}", path.display())]
+pub struct ExportFileError {
+    path: PathBuf,
+    #[source]
+    source: CryptoError,
 }
 
-/// The mode of an exported file on Unix: readable by others, because an export is meant to be
-/// shared, unlike the files the application keeps for itself.
-#[cfg(unix)]
-const EXPORT_FILE_MODE: u32 = 0o644;
-
 /// Writes `json` to `path`, replacing any file there all at once, so a failed write leaves the
-/// earlier file as it was. On Unix the file is readable by others (mode 0644), where
-/// the atomic write alone would leave it private to the user.
-pub fn write_export(path: &Path, json: &str) -> Result<(), WriteExportError> {
-    write_atomic(path, json.as_bytes()).map_err(|source| WriteExportError::Write {
+/// earlier file as it was. The replacement is a new file renamed over the path: a symbolic or
+/// hard link there is replaced, not written through. On Unix the file gets mode 0666 narrowed
+/// by the umask, as a file the user's own tools create, because an export is meant to be shared.
+pub fn write_export(path: &Path, json: &str) -> Result<(), ExportFileError> {
+    write_atomic_shared(path, json.as_bytes()).map_err(|source| ExportFileError {
         path: path.to_path_buf(),
         source,
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(EXPORT_FILE_MODE)).map_err(
-            |source| WriteExportError::Permissions {
-                path: path.to_path_buf(),
-                source,
-            },
-        )?;
-    }
-    Ok(())
+    })
 }
 
 const EXPORT_EXTENSION: &str = ".json";
@@ -401,15 +377,17 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn an_exported_file_is_readable_by_others_on_unix() {
+    fn an_exported_file_gets_the_mode_the_umask_gives_a_new_file_on_unix() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().expect("a directory is made");
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let reference = dir.path().join("reference");
+        std::fs::File::create(&reference).expect("the reference file is created");
         let file = dir.path().join("atlas.json");
 
         write_export(&file, "{}").expect("the file is written");
 
-        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o644);
+        assert_eq!(mode(&file), mode(&reference), "0666 narrowed by the umask");
     }
 
     #[test]

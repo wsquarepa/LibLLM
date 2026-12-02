@@ -118,6 +118,16 @@ impl<'a> UnlockSources<'a> {
     pub(crate) fn interactive(&self) -> bool {
         self.stdin_is_terminal && self.stderr_is_terminal
     }
+
+    /// Asks for the current passkey through these sources' askpass program, else the terminal
+    /// prompt when [`Self::interactive`]. Errors as [`read_passkey`] does.
+    pub(crate) fn read_current_passkey(&self) -> Result<Zeroizing<String>> {
+        read_passkey(
+            PasskeyKind::Current,
+            self.askpass_program,
+            self.interactive(),
+        )
+    }
 }
 
 /// Asks for a passkey nobody supplied: the askpass program when one is set, else the terminal.
@@ -285,11 +295,7 @@ pub(crate) fn automatic_keys(
     if sources.askpass_program.is_none() {
         return Ok(None);
     }
-    let passkey = read_passkey(
-        PasskeyKind::Current,
-        sources.askpass_program,
-        sources.interactive(),
-    )?;
+    let passkey = sources.read_current_passkey()?;
     derive_keys(data_dir, passkey).map(|keys| {
         Some(ResolvedKeys {
             keys,
@@ -310,11 +316,7 @@ pub(crate) fn resolve_derived_key(
         Some(passkey) => passkey,
         None => match remembered_keys(sources, data_dir, key_use)? {
             Some(resolved) => return Ok(resolved),
-            None => read_passkey(
-                PasskeyKind::Current,
-                sources.askpass_program,
-                sources.interactive(),
-            )?,
+            None => sources.read_current_passkey()?,
         },
     };
     let keys = derive_keys(data_dir, passkey)?;

@@ -523,11 +523,7 @@ fn resolve_recover_keys(
     if let Some(keys) = validation::automatic_keys(sources, data_dir, KeyUse::KeysOnly)? {
         return Ok(Some(keys.keys));
     }
-    let entered = validation::read_passkey(
-        validation::PasskeyKind::Current,
-        sources.askpass_program,
-        sources.interactive(),
-    )?;
+    let entered = sources.read_current_passkey()?;
     if entered.is_empty() {
         anyhow::bail!("no passkey provided");
     }

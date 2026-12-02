@@ -11,7 +11,7 @@ use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
 use adamantine_core::text::error_chain;
 use anyhow::{Context, Result};
 
-use crate::validation::{self, PasskeyKind, UnlockSources};
+use crate::validation::{self, UnlockSources};
 
 /// What a run without a session can learn about the stored presets.
 enum Lookup {
@@ -131,14 +131,7 @@ fn read_with_askpass(
     data_dir: &Path,
     database: &Path,
 ) -> Result<Lookup> {
-    let keys = validation::derive_keys(
-        data_dir,
-        validation::read_passkey(
-            PasskeyKind::Current,
-            sources.askpass_program,
-            sources.interactive(),
-        )?,
-    )?;
+    let keys = validation::derive_keys(data_dir, sources.read_current_passkey()?)?;
     match read_with_key(database, Some(keys.db_key()))? {
         StoredRead::Presets(stored) => Ok(Lookup::Read(stored)),
         StoredRead::NotImported => Ok(Lookup::Unavailable),

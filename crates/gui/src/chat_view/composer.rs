@@ -254,7 +254,7 @@ impl ChatView {
             hsla(0., 0., 0., CARD_SHADOW_ALPHA),
         )
         .blur_radius(CARD_SHADOW_BLUR);
-        v_flex()
+        let card = v_flex()
             .debug_selector(|| COMPOSER_CARD_SELECTOR.to_owned())
             .bg(background)
             .border_1()
@@ -272,8 +272,10 @@ impl ChatView {
                 }),
             )
             .child(self.composer_body(cx))
+            .children(self.paste_row(cx))
             .children(self.attachment_area(cx))
-            .child(self.composer_footer(cx))
+            .child(self.composer_footer(cx));
+        self.with_drop_prompt(card, cx)
     }
 
     fn composer_body(&self, cx: &mut Context<Self>) -> Div {
@@ -308,6 +310,13 @@ impl ChatView {
             }))
             .child(
                 Textarea::new(&self.composer)
+                    .on_paste({
+                        let view = cx.weak_entity();
+                        move |item, window, cx| {
+                            view.update(cx, |view, cx| view.paste_into_composer(item, window, cx))
+                                .unwrap_or(false)
+                        }
+                    })
                     .appearance(false)
                     .with_size(FIELD_SIZE)
                     .text_size(cx.theme().font_size)

@@ -69,6 +69,7 @@ mod command_drawer;
 mod composer;
 mod condensing;
 mod dock;
+mod external_files;
 mod file_rows;
 mod message_actions;
 mod message_row;
@@ -102,6 +103,12 @@ pub const COMPOSER_CARD_SELECTOR: &str = "chat-composer-card";
 pub const ATTACH_SELECTOR: &str = "chat-attach";
 /// Names the area of the composer card that holds the thumbnails and the refusals.
 pub const ATTACHMENTS_SELECTOR: &str = "chat-attachments";
+/// Names the prompt over the composer card while files are dragged over it.
+pub const DROP_TO_ATTACH_SELECTOR: &str = "chat-drop-to-attach";
+/// Names the paste row's button that pastes the path as text.
+pub const PASTE_AS_TEXT_SELECTOR: &str = "chat-paste-as-text";
+/// Names the paste row's button that attaches the pasted path's file.
+pub const PASTE_ATTACH_SELECTOR: &str = "chat-paste-attach";
 /// Names each refusal line of the attachment area.
 pub const ATTACH_REFUSAL_SELECTOR: &str = "chat-attach-refusal";
 /// Names the line over the composer card while a reply generates.
@@ -720,6 +727,9 @@ pub struct ChatView {
     /// Whether files dragged from the platform are over the composer, where a drop attaches
     /// rather than imports.
     file_drag_over_composer: bool,
+    /// A file whose path was pasted as text, until the row that asks about it is answered.
+    pasted_file: Option<external_files::PastedFile>,
+    paste_focus: FocusHandle,
     /// The files attached to the draft, which a send stores ahead of its text.
     attachments: PendingAttachments,
     /// The settings' `[files]`, as last read: whether attaching is on, and the per-message cap.
@@ -824,6 +834,8 @@ impl ChatView {
             session_write: None,
             prompt_reads: PromptReads::new(),
             file_drag_over_composer: false,
+            pasted_file: None,
+            paste_focus: cx.focus_handle().tab_stop(true),
             attachments: PendingAttachments::default(),
             files: FilesConfig::default(),
             _subscriptions: vec![subscription, rows_changed],

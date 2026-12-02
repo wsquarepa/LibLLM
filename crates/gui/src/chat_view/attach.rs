@@ -43,7 +43,7 @@ pub fn thumbnail_selector(index: usize) -> String {
 }
 
 /// The file's name as its thumbnail shows it before it is read.
-fn basename(path: &Path) -> String {
+pub(super) fn basename(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),

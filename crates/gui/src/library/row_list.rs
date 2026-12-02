@@ -26,17 +26,17 @@ use crate::row_menu::RowMenu;
 use crate::theme;
 
 /// What a row menu entry runs on the Library for the row it was opened on.
-pub(super) type RowAction = fn(&mut Library, Uuid, &mut Window, &mut Context<Library>);
+pub(super) type RowAction<I = Uuid> = fn(&mut Library, I, &mut Window, &mut Context<Library>);
 type RenderRow = fn(&Library, usize, Layout, &Context<Library>) -> Option<Stateful<Div>>;
-type ShowMenu = fn(&mut Library, Uuid, Point<Pixels>, &mut Window, &mut Context<Library>);
+type ShowMenu<I = Uuid> = fn(&mut Library, I, Point<Pixels>, &mut Window, &mut Context<Library>);
 
 /// An object a row list shows: what names its row, and what the filter matches.
-pub(super) trait Row {
-    fn id(&self) -> Uuid;
+pub(super) trait Row<I = Uuid> {
+    fn id(&self) -> I;
     fn name(&self) -> &str;
 }
 
-pub(super) struct RowList<T> {
+pub(super) struct RowList<T, I = Uuid> {
     /// `None` until the stored objects have been read.
     listed: Option<Result<Vec<T>, String>>,
     /// Positions in the listed objects of those the filter keeps.
@@ -48,10 +48,10 @@ pub(super) struct RowList<T> {
     pub(super) scroll: VirtualListScrollHandle,
     pub(super) row_menu: Entity<RowMenu>,
     /// The object the row menu was last opened for.
-    menu_row: Option<Uuid>,
+    menu_row: Option<I>,
 }
 
-impl<T: Row> RowList<T> {
+impl<T: Row<I>, I: Clone + PartialEq> RowList<T, I> {
     pub(super) fn new(cx: &mut App) -> Self {
         Self {
             listed: None,
@@ -89,11 +89,11 @@ impl<T: Row> RowList<T> {
         (0..self.filtered.len()).filter_map(|position| self.at(position))
     }
 
-    pub(super) fn get(&self, id: Uuid) -> Option<&T> {
+    pub(super) fn get(&self, id: I) -> Option<&T> {
         self.all().iter().find(|row| row.id() == id)
     }
 
-    pub(super) fn get_mut(&mut self, id: Uuid) -> Option<&mut T> {
+    pub(super) fn get_mut(&mut self, id: I) -> Option<&mut T> {
         match &mut self.listed {
             Some(Ok(listed)) => listed.iter_mut().find(|row| row.id() == id),
             _ => None,
@@ -113,7 +113,7 @@ impl<T: Row> RowList<T> {
         (!self.filtered.is_empty()).then_some(0)
     }
 
-    pub(super) fn position_of(&self, id: Uuid) -> Option<usize> {
+    pub(super) fn position_of(&self, id: I) -> Option<usize> {
         (0..self.filtered.len())
             .find(|position| self.at(*position).is_some_and(|row| row.id() == id))
     }
@@ -135,7 +135,7 @@ impl<T: Row> RowList<T> {
         let previous_position = self.cursor.unwrap_or(0);
         self.listed = Some(listed);
         self.refilter();
-        let position = selected.and_then(|id| self.position_of(id));
+        let position = selected.clone().and_then(|id| self.position_of(id));
         self.cursor = position.or_else(|| {
             let last = self.filtered.len().checked_sub(1)?;
             if selected.is_some_and(|id| self.get(id).is_none()) {
@@ -185,7 +185,7 @@ impl<T: Row> RowList<T> {
 
     /// Puts the cursor on the object, or on the first row when the filter hides it. Returns
     /// whether the cursor moved.
-    pub(super) fn select_id(&mut self, id: Uuid) -> bool {
+    pub(super) fn select_id(&mut self, id: I) -> bool {
         let position = self.position_of(id).or_else(|| self.first());
         self.select(position)
     }
@@ -199,13 +199,15 @@ impl<T: Row> RowList<T> {
     }
 
     /// The object whose row menu is open.
-    pub(super) fn menu_open_for(&self, cx: &App) -> Option<Uuid> {
-        self.menu_row.filter(|_| self.row_menu.read(cx).is_open())
+    pub(super) fn menu_open_for(&self, cx: &App) -> Option<I> {
+        self.menu_row
+            .clone()
+            .filter(|_| self.row_menu.read(cx).is_open())
     }
 
     pub(super) fn open_menu(
         &mut self,
-        id: Uuid,
+        id: I,
         position: Point<Pixels>,
         items: Vec<PopupMenuItem>,
         window: &mut Window,
@@ -225,6 +227,7 @@ impl<T: Row> RowList<T> {
     pub(super) fn close_orphaned_menu(&self, window: &mut Window, cx: &mut App) {
         let listed = self
             .menu_row
+            .clone()
             .is_some_and(|id| self.position_of(id).is_some());
         if !listed && self.row_menu.read(cx).is_open() {
             self.close_menu(cx);
@@ -508,24 +511,24 @@ fn menu_origin(
 
 /// A row list drawn as a virtualized list box, with the Library's row keys: the cursor keys,
 /// Enter, F2, Delete and the menu key. `list` is the [`RowList`] state of the kind it draws.
-pub(super) struct RowListView<'a, T> {
+pub(super) struct RowListView<'a, T, I = Uuid> {
     pub(super) id: &'static str,
     pub(super) rows_id: &'static str,
-    pub(super) list: &'a RowList<T>,
+    pub(super) list: &'a RowList<T, I>,
     /// What the list holds, in lower case, for the line shown when it cannot show rows.
     pub(super) kind: &'static str,
     pub(super) row_height: fn(&Library, usize) -> Pixels,
     pub(super) row: RenderRow,
     pub(super) move_cursor: fn(&mut Library, CursorDirection, &mut Context<Library>),
     pub(super) open: fn(&mut Library, Layout, &mut Window, &mut Context<Library>),
-    pub(super) rename: RowAction,
-    pub(super) delete: RowAction,
-    pub(super) show_menu: ShowMenu,
+    pub(super) rename: RowAction<I>,
+    pub(super) delete: RowAction<I>,
+    pub(super) show_menu: ShowMenu<I>,
     /// The list's state, found again from the Library when a key acts on it.
-    pub(super) state: fn(&Library) -> &RowList<T>,
+    pub(super) state: fn(&Library) -> &RowList<T, I>,
 }
 
-impl<T: Row + 'static> RowListView<'_, T> {
+impl<T: Row<I> + 'static, I: Clone + PartialEq + 'static> RowListView<'_, T, I> {
     pub(super) fn render(
         self,
         library: &Library,
@@ -606,13 +609,13 @@ impl<T: Row + 'static> RowListView<'_, T> {
 
 /// A list box option named `name`, `height` tall, that opens the row menu of `id` on a right
 /// press.
-pub(super) fn row_frame(
+pub(super) fn row_frame<I: Clone + 'static>(
     selector: String,
     name: String,
     height: Pixels,
     selected: bool,
-    id: Uuid,
-    show_menu: ShowMenu,
+    id: I,
+    show_menu: ShowMenu<I>,
     cx: &Context<Library>,
 ) -> Stateful<Div> {
     v_flex()
@@ -636,7 +639,7 @@ pub(super) fn row_frame(
                 // A press inside the list would otherwise take focus back from its menu.
                 window.prevent_default();
                 cx.stop_propagation();
-                show_menu(library, id, event.position, window, cx);
+                show_menu(library, id.clone(), event.position, window, cx);
             }),
         )
 }

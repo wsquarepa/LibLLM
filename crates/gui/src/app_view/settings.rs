@@ -68,7 +68,7 @@ impl AppView {
 
     /// Shows the configured theme, raising the fallback toast when the window falls back to a
     /// built-in it did not fall back to already, and withdrawing it once it no longer does.
-    fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fallback = theme::apply(self.settings.appearance(), &self.themes, window, cx);
         if fallback == self.theme_fallback {
             return;
@@ -253,9 +253,7 @@ impl AppView {
         if self.effective.is_none() {
             return;
         }
-        // Until the themes folder is watched, opening Settings is when a file added by hand
-        // becomes a choice.
-        self.themes = theme::load_custom(&self.theme_store, cx);
+        self.reload_themes(window, cx);
         // A Library draft that changed comes first, as when the window closes: the
         // unsaved-changes guard asks about it and then asks for Settings again.
         if let Some(library) = self.library.clone()

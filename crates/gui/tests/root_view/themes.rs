@@ -9,9 +9,11 @@ use std::time::Duration;
 
 use adamantine_app::theme_store::Mode;
 use adamantine_core::config::{Config, ThemeMode};
-use adamantine_gui::app_view::{AppView, FeedbackText};
+use adamantine_gui::app_view::{AppView, FeedbackText, observe_path_reveals};
+use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR};
 use adamantine_gui::settings_modal::Section;
-use gpui::{Entity, Pixels, SharedString, TestAppContext, VisualTestContext, rgb};
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
+use gpui::{Entity, Pixels, SharedString, TestAppContext, VisualTestContext, px, rgb, size};
 use gpui_component::highlighter::{HighlightTheme, HighlightThemeStyle};
 use gpui_component::{
     Theme, ThemeColor, ThemeMode as ToolkitThemeMode, ThemeRegistry, ThemeTokens,
@@ -789,7 +791,7 @@ async fn a_missing_light_theme_falls_back_to_light_under_system_with_a_sticky_to
     assert_eq!(shown_theme(&mut visual), "Light");
     assert_eq!(
         toasts(&shown),
-        [r#"The theme "Paper" could not be loaded, so Light is shown"#]
+        [r#"The theme "Paper" is missing, so Light is shown"#]
     );
     advance_feedback_clock(&visual, Duration::from_secs(6));
     assert_eq!(
@@ -867,7 +869,7 @@ async fn switching_to_a_mode_whose_theme_is_missing_raises_the_fallback_toast_an
     assert_eq!(shown_theme(&mut visual), "Dark");
     assert_eq!(
         toasts(&shown),
-        [r#"The theme "Night" could not be loaded, so Dark is shown"#]
+        [r#"The theme "Night" is missing, so Dark is shown"#]
     );
     assert_eq!(saved_config().appearance.dark_theme, "Night");
 
@@ -878,4 +880,346 @@ async fn switching_to_a_mode_whose_theme_is_missing_raises_the_fallback_toast_an
         0,
         "a stale fallback toast is withdrawn"
     );
+}
+
+const THEMES_RAIL: &str = "library-rail-themes";
+
+fn show_themes(visual: &mut VisualTestContext) {
+    allow_library_reads(visual);
+    submit(visual, "/library");
+    click(visual, THEMES_RAIL);
+}
+
+#[gpui::test]
+async fn the_library_lists_built_in_and_custom_themes_by_name(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.light_theme = "paper".to_owned();
+    let paper = json!({
+        "name": "Paper",
+        "mode": "light",
+        "colors": { "background": "#123456" }
+    });
+    let Opened { mut visual, .. } =
+        open_with_theme_files(cx, config, &[("paper.json", theme_file(paper))]);
+
+    show_themes(&mut visual);
+
+    let dark = bounds_of(&mut visual, "library-theme-row-Dark");
+    let light = bounds_of(&mut visual, "library-theme-row-Light");
+    let paper = bounds_of(&mut visual, "library-theme-row-Paper");
+    assert!(dark.top() < light.top() && light.top() < paper.top());
+    assert!(rendered(&mut visual, "library-theme-in-use-Paper").is_some());
+    assert!(rendered(&mut visual, "library-theme-in-use-Dark").is_some());
+    assert!(rendered(&mut visual, "library-theme-in-use-Light").is_none());
+    assert!(rendered(&mut visual, "library-theme-row-Paper-background").is_some());
+}
+
+#[gpui::test]
+async fn invalid_rows_name_the_file_key_and_value_and_prefer_the_files_own_fault(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.light_theme = "ink".to_owned();
+    let Opened {
+        view, mut visual, ..
+    } = open_with_theme_files(
+        cx,
+        config,
+        &[
+            ("broken.json", b"not-json".to_vec()),
+            (
+                "bad-light.json",
+                theme_file(json!({
+                    "name": "Light", "mode": "light", "colors": {"foreground": "midnight"}
+                })),
+            ),
+            (
+                "bad-mode.json",
+                theme_file(json!({"name": "Dusk", "mode": "twilight"})),
+            ),
+            (
+                "clash.json",
+                theme_file(json!({"name": "Pearl", "mode": "light"})),
+            ),
+            (
+                "bad-colour.json",
+                theme_file(json!({
+                    "name": "pearl", "mode": "light", "colors": {"foreground": "midnight"}
+                })),
+            ),
+            (
+                "unknown-key.json",
+                theme_file(json!({
+                    "name": "Amber", "mode": "light", "colors": {"adamantine.extra": "#123456"}
+                })),
+            ),
+            (
+                "bad-highlight.json",
+                theme_file(json!({
+                    "name": "Ink", "mode": "light",
+                    "highlight": {"syntax": {"keyword": {"color": "#zzz"}}}
+                })),
+            ),
+        ],
+    );
+
+    show_themes(&mut visual);
+
+    let rows = library(&view, &visual).read_with(&visual, |library, _| library.theme_row_labels());
+    for (file, key, value) in [
+        ("broken.json", "JSON", "not-json"),
+        ("bad-light.json", "foreground", "midnight"),
+        ("bad-mode.json", "mode", "twilight"),
+        ("clash.json", "name", "Pearl"),
+        ("bad-colour.json", "foreground", "midnight"),
+        ("unknown-key.json", "adamantine.extra", "#123456"),
+        (
+            "bad-highlight.json",
+            "highlight",
+            r##"{"syntax":{"keyword":{"color":"#zzz"}}}"##,
+        ),
+    ] {
+        assert!(
+            rows.iter()
+                .any(|row| row.contains(file) && row.contains(key) && row.contains(value)),
+            "no row names {file}, {key}, and {value} in {rows:#?}"
+        );
+    }
+    assert!(
+        rows.iter()
+            .any(|row| row.starts_with("Ink, Invalid, In use.")
+                && row.contains("bad-highlight.json"))
+    );
+}
+
+#[gpui::test]
+async fn a_theme_of_the_other_mode_falls_back_and_its_toast_opens_themes(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut config = dark_mode();
+    config.appearance.dark_theme = "Paper".to_owned();
+    let Opened {
+        mut visual,
+        shown,
+        config_text: written,
+        ..
+    } = open_with_theme_files(
+        cx,
+        config,
+        &[(
+            "paper.json",
+            theme_file(json!({"name": "Paper", "mode": "light"})),
+        )],
+    );
+
+    assert_eq!(shown_theme(&mut visual), "Dark");
+    assert_eq!(
+        toasts(&shown),
+        [r#"The theme "Paper" is a Light theme, so Dark is shown"#]
+    );
+    assert_eq!(config_text(), written);
+    allow_library_reads(&visual);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, "theme-fallback-open-themes");
+    assert!(rendered(&mut visual, "library-theme-row-Paper").is_some());
+}
+
+#[gpui::test]
+async fn the_invalid_themes_toast_opens_the_list_of_themes(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let Opened { mut visual, .. } = open_with_theme_files(
+        cx,
+        Config::default(),
+        &[("broken.json", b"not-json".to_vec())],
+    );
+
+    allow_library_reads(&visual);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, "themes-not-loaded-open-themes");
+    assert!(rendered(&mut visual, "library-theme-invalid-broken.json").is_some());
+}
+
+#[gpui::test]
+async fn deleting_the_focused_theme_confirms_each_slot_resets_config_and_reapplies(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut config = dark_mode();
+    config.appearance.light_theme = "NIGHT".to_owned();
+    config.appearance.dark_theme = "night".to_owned();
+    let file = adamantine_config::data_dir().join("themes/night.json");
+    let Opened {
+        mut visual, shown, ..
+    } = open_with_theme_files(
+        cx,
+        config,
+        &[(
+            "night.json",
+            theme_file(json!({"name": "Night", "mode": "dark"})),
+        )],
+    );
+    assert_eq!(shown_theme(&mut visual), "Night");
+    show_themes(&mut visual);
+    click(&mut visual, "library-theme-row-Night");
+
+    keys(&mut visual, "delete");
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+    assert_eq!(
+        shown.borrow().last(),
+        Some(&FeedbackText::Question {
+            title: "Delete theme",
+            body: "Delete the theme \"Night\"? The Light theme slot will reset to Light. The Dark theme slot will reset to Dark. This cannot be undone.".into(),
+        }),
+    );
+    activate_focused(&mut visual);
+    assert!(
+        file.is_file(),
+        "Enter on the default Cancel leaves the file present"
+    );
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_none());
+
+    keys(&mut visual, "delete");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    assert!(!file.exists());
+    assert!(rendered(&mut visual, "library-theme-row-Night").is_none());
+    let appearance = saved_config().appearance;
+    assert_eq!(appearance.light_theme, "Light");
+    assert_eq!(appearance.dark_theme, "Dark");
+    assert_eq!(appearance.theme_mode, ThemeMode::Dark);
+    assert_eq!(shown_theme(&mut visual), "Dark");
+}
+
+#[gpui::test]
+async fn a_config_write_failure_keeps_the_theme_file_and_reports_in_the_confirmation(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.light_theme = "Paper".to_owned();
+    let file = adamantine_config::data_dir().join("themes/paper.json");
+    let Opened { mut visual, .. } = open_with_theme_files(
+        cx,
+        config,
+        &[(
+            "paper.json",
+            theme_file(json!({"name": "Paper", "mode": "light"})),
+        )],
+    );
+    show_themes(&mut visual);
+    click(&mut visual, "library-theme-row-Paper");
+    keys(&mut visual, "delete");
+    fs::write(adamantine_config::config_path(), "[unclosed").unwrap();
+
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    assert!(rendered(&mut visual, CONFIRM_ERROR_SELECTOR).is_some());
+    assert!(file.is_file());
+    assert_eq!(shown_theme(&mut visual), "Paper");
+    assert_eq!(config_text(), "[unclosed");
+}
+
+#[gpui::test]
+async fn export_uses_the_save_dialog_for_stored_and_built_in_theme_bytes(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let raw = br##"
+{
+  "name": "Original set",
+  "themes": [{"name":"Paper","mode":"light","unknown":3,"colors":{"background":"#123456"}}]
+}
+"##;
+    let Opened {
+        mut visual, shown, ..
+    } = open_with_theme_files(cx, Config::default(), &[("paper.json", raw.to_vec())]);
+    show_themes(&mut visual);
+    let out = tempfile::tempdir().unwrap();
+
+    for (name, bytes) in [
+        ("Paper", raw.as_slice()),
+        (
+            "Light",
+            include_bytes!("../../assets/themes/light.json").as_slice(),
+        ),
+        (
+            "Dark",
+            include_bytes!("../../assets/themes/dark.json").as_slice(),
+        ),
+    ] {
+        click(&mut visual, leak(format!("library-theme-row-{name}")));
+        for colour in ["background", "foreground", "primary", "accent"] {
+            assert!(
+                rendered(&mut visual, leak(format!("library-theme-preview-{colour}"))).is_some()
+            );
+        }
+        if name != "Paper" {
+            assert!(rendered(&mut visual, "library-theme-delete").is_none());
+            assert!(rendered(&mut visual, "library-theme-show-in-folder").is_none());
+        }
+        click(&mut visual, "library-theme-export");
+        let file = out.path().join(format!("{name}.json"));
+        assert!(visual.did_prompt_for_new_path());
+        visual.simulate_new_path_selection(|_| Some(file.clone()));
+        let toast = format!("Exported \"{name}\" to {}", file.display());
+        wait_until(&mut visual, |_| toasts(&shown).contains(&toast));
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+    }
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    assert!(rendered(&mut visual, "feedback-reveal").is_some());
+}
+
+#[gpui::test]
+async fn an_invalid_theme_offers_folder_and_delete_through_its_detail_and_menu(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let revealed = Rc::new(RefCell::new(Vec::new()));
+    let observed = revealed.clone();
+    cx.update(|cx| {
+        observe_path_reveals(cx, move |path| observed.borrow_mut().push(path.to_owned()))
+    });
+    let file = adamantine_config::data_dir().join("themes/broken.json");
+    let Opened { mut visual, .. } = open_with_theme_files(
+        cx,
+        Config::default(),
+        &[("broken.json", b"not-json".to_vec())],
+    );
+    show_themes(&mut visual);
+    click(&mut visual, "library-theme-invalid-broken.json");
+
+    assert!(rendered(&mut visual, "library-theme-export").is_none());
+    assert!(rendered(&mut visual, "library-theme-delete").is_some());
+    assert!(rendered(&mut visual, "library-theme-show-in-folder").is_some());
+    keys(&mut visual, "shift-f10");
+    choose_from_menu(&mut visual, 1);
+    assert_eq!(revealed.borrow().as_slice(), std::slice::from_ref(&file));
+
+    click(&mut visual, "library-theme-delete");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    assert!(!file.exists());
+    assert!(rendered(&mut visual, "library-theme-invalid-broken.json").is_none());
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    assert_eq!(toast_count(&mut visual), 0);
+}
+
+#[gpui::test]
+async fn the_themes_rail_entry_scrolls_into_view_at_the_minimum_window_size(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened { mut visual, .. } = open_with_theme_files(cx, Config::default(), &[]);
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+    allow_library_reads(&visual);
+    submit(&mut visual, "/library");
+
+    keys(&mut visual, "shift-tab down down down down down down");
+
+    let modal = bounds_of(&mut visual, "library");
+    let themes = bounds_of(&mut visual, THEMES_RAIL);
+    assert!(
+        modal.contains(&themes.bottom_right()),
+        "{themes:?} outside {modal:?}"
+    );
+    assert!(rendered(&mut visual, "library-theme-row-Dark").is_some());
 }

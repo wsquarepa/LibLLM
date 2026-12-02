@@ -15,7 +15,7 @@ use gpui_component::{Theme, WindowExt as _};
 use super::AppView;
 use super::settings::ReturnFocus;
 use crate::settings_modal::Section;
-use crate::theme::{Fallback, InvalidTheme};
+use crate::theme::{Fallback, FallbackCause, InvalidTheme, mode_label};
 
 pub const FEEDBACK_DETAILS_SELECTOR: &str = "feedback-details";
 pub const FEEDBACK_REVEAL_SELECTOR: &str = "feedback-reveal";
@@ -62,7 +62,7 @@ pub fn observe_path_reveals(cx: &mut App, observer: impl Fn(&Path) + 'static) {
     cx.set_global(PathRevealObserver(Box::new(observer)));
 }
 
-fn reveal(path: &Path, cx: &App) {
+pub(super) fn reveal(path: &Path, cx: &App) {
     match cx.try_global::<PathRevealObserver>() {
         Some(observer) => (observer.0)(path),
         None => cx.reveal_path(path),
@@ -261,7 +261,11 @@ struct ThemesNotLoadedToast;
 
 /// The sticky toast for the `invalid` files of the themes folder; raise it only when there is at
 /// least one (ADR-0012).
-pub(super) fn themes_not_loaded(invalid: &[InvalidTheme], window: &mut Window, cx: &mut App) {
+pub(super) fn themes_not_loaded(
+    invalid: &[Rc<InvalidTheme>],
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) {
     let count = invalid.len();
     let noun = if count == 1 { "theme" } else { "themes" };
     let message = SharedString::from(format!("{count} {noun} could not be loaded"));
@@ -269,7 +273,12 @@ pub(super) fn themes_not_loaded(invalid: &[InvalidTheme], window: &mut Window, c
     let notification = Notification::warning(message)
         .id::<ThemesNotLoadedToast>()
         .autohide(false);
+    let notification = opens_themes(notification, "themes-not-loaded-open-themes", cx);
     window.push_notification(notification, cx);
+}
+
+pub(super) fn withdraw_themes_not_loaded(window: &mut Window, cx: &mut App) {
+    window.remove_notification::<ThemesNotLoadedToast>(cx);
 }
 
 /// Names the toast of [`theme_fallback`], so it can be replaced and withdrawn.
@@ -277,19 +286,44 @@ struct ThemeFallbackToast;
 
 /// The sticky toast for a configured theme that is missing or invalid, naming it and the
 /// built-in shown instead (ADR-0012).
-pub(super) fn theme_fallback(fallback: &Fallback, window: &mut Window, cx: &mut App) {
+pub(super) fn theme_fallback(fallback: &Fallback, window: &mut Window, cx: &mut Context<AppView>) {
     let Fallback {
         configured,
         built_in,
+        cause,
     } = fallback;
+    let reason = match cause {
+        FallbackCause::Missing => "is missing".into(),
+        FallbackCause::Invalid => "could not be loaded".into(),
+        FallbackCause::WrongMode(mode) => format!("is a {} theme", mode_label(*mode)),
+    };
     let message = SharedString::from(format!(
-        "The theme \"{configured}\" could not be loaded, so {built_in} is shown"
+        "The theme \"{configured}\" {reason}, so {built_in} is shown"
     ));
     observe(cx, || FeedbackText::Toast(message.clone()));
     let notification = Notification::warning(message)
         .id::<ThemeFallbackToast>()
         .autohide(false);
+    let notification = opens_themes(notification, "theme-fallback-open-themes", cx);
     window.push_notification(notification, cx);
+}
+
+fn opens_themes(
+    notification: Notification,
+    selector: &'static str,
+    cx: &Context<AppView>,
+) -> Notification {
+    let view = cx.weak_entity();
+    notification.action(move |_, _, _| {
+        let view = view.clone();
+        Button::new(selector)
+            .debug_selector(move || selector.to_owned())
+            .label("Open Themes")
+            .on_click(move |_, window, cx| {
+                view.update(cx, |view, cx| view.open_themes(window, cx))
+                    .ok();
+            })
+    })
 }
 
 /// Withdraws the toast of [`theme_fallback`], if it is shown.

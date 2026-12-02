@@ -110,18 +110,30 @@ impl Settings {
         if !self.dirty || !self.writes_allowed {
             return;
         }
-        match self.write() {
+        match self.write(&self.appearance) {
             Ok(()) => self.dirty = false,
             Err(error) => tracing::error!(error = %error_chain(&error), "settings.save"),
         }
     }
 
+    /// Writes a replacement appearance while the data directory is open. On a config error,
+    /// memory still holds the previous appearance.
+    pub(crate) fn save_appearance(
+        &mut self,
+        appearance: AppearanceConfig,
+    ) -> Result<(), ConfigError> {
+        self.write(&appearance)?;
+        self.appearance = appearance;
+        self.dirty = false;
+        Ok(())
+    }
+
     /// Fails without writing when the file on disk cannot be loaded (for example the user broke
     /// it while the app ran): saving then would replace their file with defaults.
-    fn write(&self) -> Result<(), ConfigError> {
+    fn write(&self, appearance: &AppearanceConfig) -> Result<(), ConfigError> {
         let mut config = adamantine_config::load()?;
         config.window = self.window.clone();
-        config.appearance = self.appearance.clone();
+        config.appearance = appearance.clone();
         adamantine_config::save(&config)
     }
 }

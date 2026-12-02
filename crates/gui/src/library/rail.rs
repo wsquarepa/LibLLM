@@ -22,7 +22,7 @@ const ENTRY_PADDING_X: Pixels = px(10.);
 const ENTRY_PADDING_Y: Pixels = px(7.);
 
 /// The rail's groups and their kinds, top to bottom.
-const GROUPS: [(&str, &[Kind]); 3] = [
+const GROUPS: [(&str, &[Kind]); 4] = [
     (
         "SESSION CONTENT",
         &[
@@ -34,16 +34,21 @@ const GROUPS: [(&str, &[Kind]); 3] = [
     ),
     ("GENERATION", &[Kind::SamplingPreset]),
     ("TEXT", &[Kind::RegexRule]),
+    ("APPEARANCE", &[Kind::Theme]),
 ];
 
-fn kinds() -> impl Iterator<Item = Kind> {
-    GROUPS.iter().flat_map(|(_, kinds)| kinds.iter().copied())
+fn entries() -> impl Iterator<Item = (usize, Kind)> {
+    GROUPS
+        .iter()
+        .flat_map(|(_, kinds)| std::iter::once(None).chain(kinds.iter().copied().map(Some)))
+        .enumerate()
+        .filter_map(|(index, kind)| Some((index, kind?)))
 }
 
 impl Library {
     /// The accessible labels of the rail's kinds, in order.
     pub fn rail_labels(&self) -> Vec<String> {
-        kinds().map(|kind| self.rail_label(kind)).collect()
+        entries().map(|(_, kind)| self.rail_label(kind)).collect()
     }
 
     fn rail_label(&self, kind: Kind) -> String {
@@ -59,10 +64,16 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let kinds: Vec<Kind> = kinds().collect();
+        let kinds: Vec<Kind> = entries().map(|(_, kind)| kind).collect();
         let current = kinds.iter().position(|kind| *kind == self.kind);
         if let Some(index) = cursor_index(current, kinds.len(), direction) {
             self.switch_kind(kinds[index], window, cx);
+        }
+    }
+
+    pub(super) fn reveal_kind(&self, kind: Kind) {
+        if let Some((index, _)) = entries().find(|(_, entry)| *entry == kind) {
+            self.rail_scroll.scroll_to_item(index);
         }
     }
 
@@ -75,6 +86,9 @@ impl Library {
             .role(Role::ListBox)
             .aria_label("Library kinds")
             .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.rail_scroll)
             .gap(GAP)
             // The reserved focus outline hangs outside the entries so they keep their place.
             .m(-theme::FOCUS_RING_WIDTH)

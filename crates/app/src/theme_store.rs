@@ -57,39 +57,44 @@ pub fn same_theme_name(a: &str, b: &str) -> bool {
 /// where there is one.
 #[derive(Debug, thiserror::Error)]
 pub enum ThemeFileError {
-    #[error("cannot read the theme file {path}")]
+    #[error("cannot read `JSON` from the theme file {path}")]
     Read {
         path: PathBuf,
         #[source]
         source: io::Error,
     },
-    #[error("the theme file {path} is not JSON")]
+    #[error("the theme file {path} has invalid `JSON` near {value:?}")]
     Json {
         path: PathBuf,
+        value: String,
         #[source]
         source: serde_json::Error,
     },
-    #[error("the theme file {path} has no `{THEMES_KEY}` list of theme objects")]
-    NotThemeSet { path: PathBuf },
+    #[error("the theme file {path} has `{THEMES_KEY}` {}, expected one theme object in an array", shown(.value.as_ref()))]
+    NotThemeSet { path: PathBuf, value: Option<Value> },
     #[error("the theme file {path} holds {count} themes in `{THEMES_KEY}`, not exactly one")]
     ThemeCount { path: PathBuf, count: usize },
     #[error("the theme in {path} has `{NAME_KEY}` {}, not a non-empty string", shown(.value.as_ref()))]
     Name { path: PathBuf, value: Option<Value> },
-    #[error("the theme in {path} has `{NAME_KEY}` {name:?}, the name of a built-in theme")]
-    BuiltInName { path: PathBuf, name: String },
-    #[error("the theme in {path} has `{NAME_KEY}` {name:?}, as does the theme in {with}")]
+    #[error("the theme in {} has `{NAME_KEY}` {:?}, the name of a built-in theme", .theme.path.display(), .theme.name)]
+    BuiltInName { theme: Box<StoredTheme> },
+    #[error("the theme in {} has `{NAME_KEY}` {:?}, as does the theme in {with}", .theme.path.display(), .theme.name)]
     NameClash {
-        path: PathBuf,
-        name: String,
+        theme: Box<StoredTheme>,
         with: PathBuf,
     },
     #[error("the theme in {path} has `{MODE_KEY}` {}, not \"light\" or \"dark\"", shown(.value.as_ref()))]
-    Mode { path: PathBuf, value: Option<Value> },
+    Mode {
+        path: PathBuf,
+        name: String,
+        value: Option<Value>,
+    },
     #[error("the theme in {path} sets the unknown app colour `{key}` to {value}")]
     UnknownAppColour {
         path: PathBuf,
+        name: String,
         key: String,
-        value: Value,
+        value: Box<Value>,
     },
 }
 
@@ -99,13 +104,21 @@ impl ThemeFileError {
         match self {
             Self::Read { path, .. }
             | Self::Json { path, .. }
-            | Self::NotThemeSet { path }
+            | Self::NotThemeSet { path, .. }
             | Self::ThemeCount { path, .. }
             | Self::Name { path, .. }
-            | Self::BuiltInName { path, .. }
-            | Self::NameClash { path, .. }
             | Self::Mode { path, .. }
             | Self::UnknownAppColour { path, .. } => path,
+            Self::BuiltInName { theme } | Self::NameClash { theme, .. } => &theme.path,
+        }
+    }
+
+    /// The name declared by the file, when its single theme has a valid name.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::Mode { name, .. } | Self::UnknownAppColour { name, .. } => Some(name),
+            Self::BuiltInName { theme } | Self::NameClash { theme, .. } => Some(&theme.name),
+            _ => None,
         }
     }
 }
@@ -122,6 +135,19 @@ pub struct ThemeStoreError {
     pub path: PathBuf,
     #[source]
     pub source: io::Error,
+}
+
+/// Why a file could not be deleted from the themes folder.
+#[derive(Debug, thiserror::Error)]
+pub enum DeleteThemeError {
+    #[error("{path} is not a JSON file in the themes folder {folder}")]
+    OutsideStore { path: PathBuf, folder: PathBuf },
+    #[error("cannot delete the theme file {path}")]
+    Remove {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 }
 
 /// What the themes folder holds.
@@ -169,10 +195,7 @@ impl ThemeStore {
         let mut paths = Vec::new();
         for entry in entries {
             let path = entry.map_err(|source| self.error(source))?.path();
-            let is_theme_file = path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case(THEME_FILE_EXTENSION));
-            if is_theme_file && path.is_file() {
+            if has_theme_extension(&path) && path.is_file() {
                 paths.push(path);
             }
         }
@@ -191,9 +214,8 @@ impl ThemeStore {
                 Err(error) => listing.invalid.push(error),
                 Ok(theme) => match namesake(&names, &theme) {
                     Some(with) => listing.invalid.push(ThemeFileError::NameClash {
-                        path: theme.path,
-                        name: theme.name,
                         with: with.to_owned(),
+                        theme: Box::new(theme),
                     }),
                     None => listing.themes.push(theme),
                 },
@@ -205,12 +227,32 @@ impl ThemeStore {
         Ok(listing)
     }
 
+    /// Deletes a listed file, valid or invalid. Returns an error if `path` is outside this
+    /// store or the filesystem refuses to remove it. A symlink is removed without following it.
+    pub fn delete(&self, path: &Path) -> Result<(), DeleteThemeError> {
+        if path.parent() != Some(&self.dir) || !has_theme_extension(path) {
+            return Err(DeleteThemeError::OutsideStore {
+                path: path.to_owned(),
+                folder: self.dir.clone(),
+            });
+        }
+        fs::remove_file(path).map_err(|source| DeleteThemeError::Remove {
+            path: path.to_owned(),
+            source,
+        })
+    }
+
     fn error(&self, source: io::Error) -> ThemeStoreError {
         ThemeStoreError {
             path: self.dir.clone(),
             source,
         }
     }
+}
+
+fn has_theme_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(THEME_FILE_EXTENSION))
 }
 
 /// One theme file after the checks it can pass on its own.
@@ -265,11 +307,26 @@ fn read_theme_object(path: PathBuf) -> Result<Map<String, Value>, ThemeFileError
     };
     let set: Value = match serde_json::from_str(&text) {
         Ok(set) => set,
-        Err(source) => return Err(ThemeFileError::Json { path, source }),
+        Err(source) => {
+            let line = text
+                .lines()
+                .nth(source.line().saturating_sub(1))
+                .unwrap_or_default();
+            const EXCERPT_LENGTH: usize = 120;
+            let column = source.column().saturating_sub(1).min(line.len());
+            let start = line.floor_char_boundary(column.saturating_sub(EXCERPT_LENGTH / 2));
+            let end = line.ceil_char_boundary((start + EXCERPT_LENGTH).min(line.len()));
+            let value = line[start..end].to_owned();
+            return Err(ThemeFileError::Json {
+                path,
+                value,
+                source,
+            });
+        }
     };
     match only_theme(set) {
         Ok(theme) => Ok(theme),
-        Err(OnlyTheme::NotThemeSet) => Err(ThemeFileError::NotThemeSet { path }),
+        Err(OnlyTheme::NotThemeSet(value)) => Err(ThemeFileError::NotThemeSet { path, value }),
         Err(OnlyTheme::Count(count)) => Err(ThemeFileError::ThemeCount { path, count }),
     }
 }
@@ -282,30 +339,35 @@ fn check_theme(
     theme: Map<String, Value>,
     built_ins: &[String],
 ) -> Result<StoredTheme, ThemeFileError> {
-    if built_ins
-        .iter()
-        .any(|built_in| same_theme_name(built_in, &name))
-    {
-        return Err(ThemeFileError::BuiltInName { path, name });
-    }
     let mode = match theme.get(MODE_KEY) {
         Some(Value::String(mode)) if mode == "light" => Mode::Light,
         Some(Value::String(mode)) if mode == "dark" => Mode::Dark,
         value => {
             let value = value.cloned();
-            return Err(ThemeFileError::Mode { path, value });
+            return Err(ThemeFileError::Mode { path, name, value });
         }
     };
     if let Some((key, value)) = unknown_app_colour(&theme) {
         let (key, value) = (key.clone(), value.clone());
-        return Err(ThemeFileError::UnknownAppColour { path, key, value });
+        return Err(ThemeFileError::UnknownAppColour {
+            path,
+            name,
+            key,
+            value: Box::new(value),
+        });
     }
-    Ok(StoredTheme {
+    let theme = StoredTheme {
         name,
         mode,
         path,
         theme,
-    })
+    };
+    if built_ins.iter().any(|built_in| theme.is_named(built_in)) {
+        return Err(ThemeFileError::BuiltInName {
+            theme: Box::new(theme),
+        });
+    }
+    Ok(theme)
 }
 
 /// The first key of `theme`'s colours that has [`APP_COLOUR_PREFIX`] but is no app colour, with
@@ -330,19 +392,20 @@ fn namesake<'a>(names: &'a [(String, PathBuf)], theme: &StoredTheme) -> Option<&
 /// Why a theme set does not hold exactly one theme.
 enum OnlyTheme {
     /// It has no `themes` array, or its one entry is not an object.
-    NotThemeSet,
+    NotThemeSet(Option<Value>),
     /// Its `themes` array holds this many entries, not one.
     Count(usize),
 }
 
 /// The one theme of the theme set `set`.
 fn only_theme(mut set: Value) -> Result<Map<String, Value>, OnlyTheme> {
-    let Some(Value::Array(themes)) = set.get_mut(THEMES_KEY).map(Value::take) else {
-        return Err(OnlyTheme::NotThemeSet);
+    let themes = match set.get_mut(THEMES_KEY).map(Value::take) {
+        Some(Value::Array(themes)) => themes,
+        value => return Err(OnlyTheme::NotThemeSet(value)),
     };
     match <[Value; 1]>::try_from(themes) {
         Ok([Value::Object(theme)]) => Ok(theme),
-        Ok(_) => Err(OnlyTheme::NotThemeSet),
+        Ok([value]) => Err(OnlyTheme::NotThemeSet(Some(Value::Array(vec![value])))),
         Err(themes) => Err(OnlyTheme::Count(themes.len())),
     }
 }

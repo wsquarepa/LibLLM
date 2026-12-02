@@ -27,6 +27,7 @@ mod sampling_presets;
 mod sessions;
 mod settings;
 mod system_prompts;
+mod themes;
 mod unlock;
 mod updates;
 mod verify;
@@ -188,7 +189,7 @@ pub struct AppView {
     backend: BackendState,
     settings: Settings,
     theme_store: ThemeStore,
-    /// The custom themes, as read at startup and whenever Settings opens.
+    /// The custom themes, as read at startup and whenever Settings or the Library opens.
     themes: CustomThemes,
     /// The configured theme the window shows a built-in in place of, as its toast says.
     theme_fallback: Option<Fallback>,

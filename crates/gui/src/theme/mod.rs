@@ -3,15 +3,16 @@
 mod install;
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use adamantine_app::theme_store::{Mode, ThemeFileError, ThemeStore, same_theme_name};
 use adamantine_core::config::{AppearanceConfig, ThemeMode};
 use adamantine_core::text::error_chain;
 use gpui::{App, Global, Pixels, Styled, Window, WindowAppearance, px};
-use gpui_component::{ActiveTheme as _, ThemeMode as ToolkitThemeMode, ThemeRegistry};
+use gpui_component::{ActiveTheme as _, ThemeMode as ToolkitThemeMode, ThemeRegistry, ThemeToken};
 use serde_json::{Map, Value};
 
-use install::{BuiltTheme, ThemeError, build, install};
+use install::{BuiltTheme, ThemeError, build, build_custom, install};
 
 const LIGHT_THEME: BundledTheme = BundledTheme {
     file: "themes/light.json",
@@ -60,6 +61,7 @@ impl Global for BuiltInThemes {}
 struct CustomTheme {
     name: String,
     mode: Mode,
+    path: PathBuf,
     built: BuiltTheme,
 }
 
@@ -71,6 +73,7 @@ pub(crate) enum InvalidTheme {
     #[error("the theme in {path} does not build")]
     Build {
         path: PathBuf,
+        name: String,
         #[source]
         source: ThemeError,
     },
@@ -84,6 +87,13 @@ impl InvalidTheme {
             Self::Build { path, .. } => path,
         }
     }
+
+    pub(crate) fn name(&self) -> Option<&str> {
+        match self {
+            Self::File(error) => error.name(),
+            Self::Build { name, .. } => Some(name),
+        }
+    }
 }
 
 /// The custom themes of the themes folder, as [`load_custom`] last read them.
@@ -92,13 +102,69 @@ pub(crate) struct CustomThemes {
     /// The themes that build, offered in the selects.
     themes: Vec<CustomTheme>,
     /// The files that are not offered, each with why.
-    invalid: Vec<InvalidTheme>,
+    invalid: Vec<Rc<InvalidTheme>>,
+}
+
+/// The name, mode and resolved base colours shown in the Library.
+pub(crate) struct ThemePreview {
+    pub(crate) name: String,
+    pub(crate) mode: Mode,
+    pub(crate) swatches: [ThemeToken; 4],
+    pub(crate) source: ThemeSource,
+}
+
+#[derive(Clone)]
+pub(crate) enum ThemeSource {
+    BuiltIn(Mode),
+    File(PathBuf),
+}
+
+pub(crate) fn bundled_bytes(mode: Mode) -> &'static [u8] {
+    match mode {
+        Mode::Light => LIGHT_THEME.json.as_bytes(),
+        Mode::Dark => DARK_THEME.json.as_bytes(),
+    }
 }
 
 impl CustomThemes {
     /// The files of the themes folder that could not be loaded, ordered by path.
-    pub(crate) fn invalid(&self) -> &[InvalidTheme] {
+    pub(crate) fn invalid(&self) -> &[Rc<InvalidTheme>] {
         &self.invalid
+    }
+
+    pub(crate) fn previews<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = ThemePreview> + 'a {
+        let built_ins = cx.global::<BuiltInThemes>();
+        let light = &built_ins.light;
+        let dark = &built_ins.dark;
+        [
+            (
+                Mode::Light,
+                &light.name,
+                &light.built,
+                ThemeSource::BuiltIn(Mode::Light),
+            ),
+            (
+                Mode::Dark,
+                &dark.name,
+                &dark.built,
+                ThemeSource::BuiltIn(Mode::Dark),
+            ),
+        ]
+        .into_iter()
+        .chain(self.themes.iter().map(|theme| {
+            (
+                theme.mode,
+                &theme.name,
+                &theme.built,
+                ThemeSource::File(theme.path.clone()),
+            )
+        }))
+        .map(|(mode, name, built, source)| ThemePreview {
+            name: name.clone(),
+            mode,
+            swatches: built.swatches(),
+            source,
+        })
     }
 
     /// The names a select of `mode`'s theme lists: the built-in of `mode` first, then the custom
@@ -127,26 +193,59 @@ impl CustomThemes {
         let custom = self
             .themes
             .iter()
-            .find(|theme| theme.mode == mode && same_theme_name(&theme.name, name));
-        match custom {
-            Some(theme) => (theme.built.clone(), None),
-            None => (
-                built_in.built.clone(),
-                Some(Fallback {
-                    configured: name.to_owned(),
-                    built_in: built_in.name.clone(),
-                }),
-            ),
-        }
+            .find(|theme| same_theme_name(&theme.name, name));
+        let other_mode = match mode {
+            Mode::Light => Mode::Dark,
+            Mode::Dark => Mode::Light,
+        };
+        let cause = match custom {
+            Some(theme) if theme.mode == mode => return (theme.built.clone(), None),
+            Some(theme) => FallbackCause::WrongMode(theme.mode),
+            None if same_theme_name(&cx.global::<BuiltInThemes>().get(other_mode).name, name) => {
+                FallbackCause::WrongMode(other_mode)
+            }
+            None if self.invalid.iter().any(|error| {
+                error
+                    .name()
+                    .is_some_and(|invalid| same_theme_name(invalid, name))
+            }) =>
+            {
+                FallbackCause::Invalid
+            }
+            None => FallbackCause::Missing,
+        };
+        (
+            built_in.built.clone(),
+            Some(Fallback {
+                configured: name.to_owned(),
+                built_in: built_in.name.clone(),
+                cause,
+            }),
+        )
     }
 }
 
-/// A configured theme that is missing or invalid, and the built-in the window shows instead.
+/// A configured theme the window could not use, and the built-in it shows instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Fallback {
     /// The name as the config holds it.
     pub(crate) configured: String,
     pub(crate) built_in: String,
+    pub(crate) cause: FallbackCause,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FallbackCause {
+    Missing,
+    Invalid,
+    WrongMode(Mode),
+}
+
+pub(crate) fn mode_label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Light => "Light",
+        Mode::Dark => "Dark",
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -250,29 +349,42 @@ pub(crate) fn load_custom(store: &ThemeStore, cx: &App) -> CustomThemes {
         }
     };
     let built_ins = cx.global::<BuiltInThemes>();
-    let mut invalid: Vec<InvalidTheme> = listing
+    let mut invalid: Vec<_> = listing
         .invalid
         .into_iter()
-        .map(InvalidTheme::from)
+        .map(|error| {
+            if let ThemeFileError::NameClash { theme, .. } | ThemeFileError::BuiltInName { theme } =
+                &error
+                && let Err(source) = build_custom(&theme.theme, &built_ins.get(theme.mode).theme)
+            {
+                return Rc::new(InvalidTheme::Build {
+                    path: theme.path.clone(),
+                    name: theme.name.clone(),
+                    source,
+                });
+            }
+            Rc::new(InvalidTheme::File(error))
+        })
         .collect();
     let mut themes = Vec::new();
     for stored in listing.themes {
-        let resolved = install::inherit(&stored.theme, &built_ins.get(stored.mode).theme);
-        match build(&resolved) {
+        match build_custom(&stored.theme, &built_ins.get(stored.mode).theme) {
             Ok(built) => themes.push(CustomTheme {
                 name: stored.name,
                 mode: stored.mode,
+                path: stored.path,
                 built,
             }),
-            Err(source) => invalid.push(InvalidTheme::Build {
+            Err(source) => invalid.push(Rc::new(InvalidTheme::Build {
                 path: stored.path,
+                name: stored.name,
                 source,
-            }),
+            })),
         }
     }
     invalid.sort_by(|a, b| a.path().cmp(b.path()));
     for error in &invalid {
-        tracing::warn!(path = %error.path().display(), error = %error_chain(error), "theme.invalid");
+        tracing::warn!(path = %error.path().display(), error = %error_chain(error.as_ref()), "theme.invalid");
     }
     CustomThemes { themes, invalid }
 }

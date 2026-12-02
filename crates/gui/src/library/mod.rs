@@ -20,6 +20,8 @@ mod row_list;
 mod sampling_editor;
 mod system_prompt_editor;
 mod system_prompts;
+mod theme_detail;
+mod theme_list;
 mod toolbar;
 mod world_book_detail;
 mod world_book_draft;
@@ -35,8 +37,8 @@ use adamantine_app::data_operation::DataOperations;
 use adamantine_app::import::ImportKind;
 use gpui::{
     AnyElement, App, Context, Div, DragMoveEvent, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable, Hsla, Image, Pixels, Render, Role, SharedString, Size, Subscription, Window,
-    actions, div, prelude::*, px, size,
+    Focusable, Hsla, Image, Pixels, Render, Role, ScrollHandle, SharedString, Size, Subscription,
+    Window, actions, div, prelude::*, px, size,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex, window_paddings};
@@ -80,6 +82,8 @@ pub use self::sampling_editor::{
 pub use self::system_prompt_editor::{SystemPromptEditorStart, SystemPromptSaved};
 use self::system_prompts::SystemPromptList;
 pub(crate) use self::system_prompts::SystemPromptRequest;
+use self::theme_list::ThemeList;
+pub(crate) use self::theme_list::ThemeRequest;
 pub use self::world_book_detail::{
     WORLD_BOOK_DELETE_SELECTOR, WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR,
     WORLD_BOOK_EXPORT_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR,
@@ -166,6 +170,7 @@ pub enum Kind {
     SamplingPreset,
     SystemPrompt,
     RegexRule,
+    Theme,
 }
 
 /// A kind shown as a grid of portrait cards.
@@ -184,6 +189,7 @@ impl Kind {
             Self::SamplingPreset => "Sampling presets",
             Self::SystemPrompt => "System prompts",
             Self::RegexRule => "Regex rules",
+            Self::Theme => "Themes",
         }
     }
 
@@ -195,6 +201,7 @@ impl Kind {
             Self::SamplingPreset => "sampling-preset",
             Self::SystemPrompt => "system-prompt",
             Self::RegexRule => "regex-rule",
+            Self::Theme => "themes",
         }
     }
 
@@ -206,6 +213,7 @@ impl Kind {
             Self::SamplingPreset => "No sampling presets",
             Self::SystemPrompt => "No system prompts",
             Self::RegexRule => "No regex rules",
+            Self::Theme => "No themes",
         }
     }
 
@@ -217,6 +225,7 @@ impl Kind {
             Self::SamplingPreset => "Filter sampling presets",
             Self::SystemPrompt => "Filter system prompts",
             Self::RegexRule => "Filter regex rules",
+            Self::Theme => "Filter themes",
         }
     }
 
@@ -224,7 +233,11 @@ impl Kind {
         match self {
             Self::Character => Some(CardKind::Character),
             Self::Persona => Some(CardKind::Persona),
-            Self::WorldBook | Self::SamplingPreset | Self::SystemPrompt | Self::RegexRule => None,
+            Self::WorldBook
+            | Self::SamplingPreset
+            | Self::SystemPrompt
+            | Self::RegexRule
+            | Self::Theme => None,
         }
     }
 }
@@ -312,6 +325,7 @@ pub(crate) enum LibraryEvent {
     SamplingPreset(PresetRequest),
     SystemPrompt(SystemPromptRequest),
     RegexRule(RegexRequest),
+    Theme(ThemeRequest),
     WorldBook(WorldBookRequest),
     /// The user is done with what brought them into the Library.
     Close,
@@ -409,11 +423,13 @@ pub struct Library {
     picture_failure: Option<PictureFailure>,
     focus: FocusHandle,
     rail_focus: FocusHandle,
+    rail_scroll: ScrollHandle,
     detail_focus: FocusHandle,
     back_focus: FocusHandle,
     presets: PresetList,
     system_prompts: SystemPromptList,
     regex: RegexList,
+    themes: ThemeList,
     world_books: WorldBookList,
     editor: Option<OpenEditor>,
     import: Option<OpenImport>,
@@ -451,6 +467,7 @@ impl Library {
             library.presets.rows.close_orphaned_menu(window, cx);
             library.system_prompts.rows.close_orphaned_menu(window, cx);
             library.regex.rows.close_orphaned_menu(window, cx);
+            library.themes.close_orphaned_menu(window, cx);
             library.world_books.rows.close_orphaned_menu(window, cx);
         });
         Self {
@@ -464,11 +481,13 @@ impl Library {
             picture_failure: None,
             focus: cx.focus_handle(),
             rail_focus: tab_stop_focus(cx),
+            rail_scroll: ScrollHandle::new(),
             detail_focus: cx.focus_handle(),
             back_focus: cx.focus_handle().tab_stop(true),
             presets: PresetList::new(cx),
             system_prompts: SystemPromptList::new(cx),
             regex: RegexList::new(cx),
+            themes: ThemeList::new(cx),
             world_books: WorldBookList::new(cx),
             editor: None,
             import: None,
@@ -518,6 +537,7 @@ impl Library {
             Kind::SamplingPreset => self.presets.rows.count(),
             Kind::SystemPrompt => self.system_prompts.rows.count(),
             Kind::RegexRule => self.regex.rows.count(),
+            Kind::Theme => self.themes.count(),
             Kind::WorldBook => self.world_books.rows.count(),
         }
     }
@@ -626,6 +646,7 @@ impl Library {
             Kind::SamplingPreset => return self.filter_presets(query, cx),
             Kind::SystemPrompt => return self.filter_system_prompts(query, cx),
             Kind::RegexRule => return self.filter_regex_rules(query, cx),
+            Kind::Theme => return self.filter_themes(query, cx),
             Kind::WorldBook => return self.filter_world_books(query, cx),
             Kind::Character | Kind::Persona => {}
         }
@@ -637,6 +658,7 @@ impl Library {
     }
 
     pub(crate) fn switch_kind(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_kind(kind);
         if self.kind == kind {
             return;
         }
@@ -645,6 +667,7 @@ impl Library {
         self.presets.settle(cx);
         self.system_prompts.rows.close_menu(cx);
         self.regex.settle(cx);
+        self.themes.close_menu(cx);
         self.world_books.settle(cx);
         self.kind = kind;
         self.filter.update(cx, |filter, cx| {
@@ -684,6 +707,7 @@ impl Library {
             Kind::SamplingPreset => &self.presets.rows.focus,
             Kind::SystemPrompt => &self.system_prompts.rows.focus,
             Kind::RegexRule => self.regex.focus(),
+            Kind::Theme => &self.themes.focus,
         }
     }
 
@@ -806,6 +830,7 @@ impl Library {
                 Kind::SamplingPreset => items.child(self.preset_list(width, layout, cx)),
                 Kind::SystemPrompt => items.child(self.system_prompt_rows(width, layout, cx)),
                 Kind::RegexRule => items.child(self.regex_list(layout, cx)),
+                Kind::Theme => items.child(self.theme_list(width, layout, cx)),
             })
             .into_any_element()
     }
@@ -820,6 +845,7 @@ impl Library {
             Kind::SamplingPreset => self.preset_detail(layout, cx).map(Vec::from),
             Kind::SystemPrompt => self.system_prompt_detail(layout, window, cx),
             Kind::RegexRule => self.regex_detail(layout, cx).map(Vec::from),
+            Kind::Theme => self.theme_detail(layout, cx).map(Vec::from),
         };
         let panel = detail_panel::column(DETAIL_WIDTH, cx)
             .track_focus(&self.detail_focus)
@@ -849,9 +875,11 @@ impl CardGridHost for Library {
             Ok(entries) => Ok(match self.kind {
                 Kind::Character => entries.characters.as_slice(),
                 Kind::Persona => entries.personas.as_slice(),
-                Kind::WorldBook | Kind::SamplingPreset | Kind::SystemPrompt | Kind::RegexRule => {
-                    &[]
-                }
+                Kind::WorldBook
+                | Kind::SamplingPreset
+                | Kind::SystemPrompt
+                | Kind::RegexRule
+                | Kind::Theme => &[],
             }),
             Err(error) => Err(error.as_str()),
         })
@@ -963,6 +991,7 @@ impl Render for Library {
             .child(self.presets.rows.row_menu.clone())
             .child(self.system_prompts.rows.row_menu.clone())
             .child(self.regex.rows.row_menu.clone())
+            .child(self.themes.row_menu.clone())
             .child(self.world_books.rows.row_menu.clone())
             .child(content)
             .children(overlay)

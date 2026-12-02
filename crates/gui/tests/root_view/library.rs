@@ -147,7 +147,7 @@ async fn library_rail_switches_kinds_with_arrows_and_shows_an_empty_kind(cx: &mu
     );
     keys(&mut visual, "down down");
     assert_eq!(preset_names(&view, &visual), ["Default"]);
-    keys(&mut visual, "down down up up up up up");
+    keys(&mut visual, "down down up up up up up up");
     assert_eq!(card_labels(&view, &visual), ["Card 000, In 0 sessions"]);
     assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_none());
 }
@@ -236,7 +236,8 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
             "World books, 0",
             "System prompts, 2",
             "Sampling presets, 1",
-            "Regex rules, 0"
+            "Regex rules, 0",
+            "Themes, 2"
         ]
     );
     for kind in [

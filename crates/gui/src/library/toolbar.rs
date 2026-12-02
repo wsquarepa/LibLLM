@@ -54,11 +54,11 @@ impl Library {
                             Kind::RegexRule => library.new_regex_rule(window, cx),
                             Kind::SamplingPreset => library.new_preset(window, cx),
                             Kind::WorldBook => library.new_world_book(window, cx),
-                            Kind::Character | Kind::Persona => {}
+                            Kind::Character | Kind::Persona | Kind::Theme => {}
                         }))
                 }),
             ),
-            Kind::Character | Kind::Persona => None,
+            Kind::Character | Kind::Persona | Kind::Theme => None,
         }
     }
 

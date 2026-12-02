@@ -13,7 +13,8 @@ use std::sync::Arc;
 use gpui::App;
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::{
-    Theme, ThemeConfig, ThemeConfigColors, ThemeMode, try_parse_background, try_parse_color,
+    Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeToken, try_parse_background,
+    try_parse_color,
 };
 use serde_json::{Map, Value};
 
@@ -133,8 +134,8 @@ pub(crate) enum ThemeError {
     },
     #[error("the theme does not match the toolkit theme schema")]
     Schema(#[source] serde_json::Error),
-    #[error("the theme's `{key}` is not an object")]
-    NotAnObject { key: &'static str },
+    #[error("the theme's `{key}` is {value}, expected an object")]
+    NotAnObject { key: &'static str, value: Value },
     #[error("the toolkit's default highlight style does not serialize")]
     DefaultHighlight(#[source] serde_json::Error),
     #[error("the toolkit's colour keys do not serialize")]
@@ -158,19 +159,38 @@ pub(super) struct BuiltTheme(Rc<ThemeConfig>);
 /// ([`ThemeError::Schema`] if no one key is at fault). Colour keys the toolkit does not know are
 /// left as they are.
 pub(super) fn build(theme: &Map<String, Value>) -> Result<BuiltTheme, ThemeError> {
+    build_resolved(theme, theme)
+}
+
+pub(super) fn build_custom(
+    raw: &Map<String, Value>,
+    built_in: &Map<String, Value>,
+) -> Result<BuiltTheme, ThemeError> {
+    build_resolved(&inherit(raw, built_in), raw)
+}
+
+fn build_resolved(
+    theme: &Map<String, Value>,
+    raw: &Map<String, Value>,
+) -> Result<BuiltTheme, ThemeError> {
     check_colours(theme)?;
     let mut highlight = serde_json::to_value(&toolkit_highlight(mode_of(theme)?).style)
         .map_err(ThemeError::DefaultHighlight)?;
     match theme.get(HIGHLIGHT_KEY) {
         None | Some(Value::Null) => {}
         Some(block @ Value::Object(_)) => merge(&mut highlight, block.clone()),
-        Some(_) => return Err(ThemeError::NotAnObject { key: HIGHLIGHT_KEY }),
+        Some(value) => {
+            return Err(ThemeError::NotAnObject {
+                key: HIGHLIGHT_KEY,
+                value: value.clone(),
+            });
+        }
     }
     let mut resolved = theme.clone();
     resolved.insert(HIGHLIGHT_KEY.to_owned(), highlight);
     match serde_json::from_value(Value::Object(resolved.clone())) {
         Ok(config) => Ok(BuiltTheme(Rc::new(config))),
-        Err(source) => Err(setting_at_fault(&resolved).unwrap_or(ThemeError::Schema(source))),
+        Err(source) => Err(setting_at_fault(&resolved, raw).unwrap_or(ThemeError::Schema(source))),
     }
 }
 
@@ -214,7 +234,7 @@ fn check_colour(key: &str, value: &Value) -> Result<(), ThemeError> {
 
 /// The error naming the first key of `resolved` whose value alone, beside its mode, does not fit
 /// the toolkit theme schema.
-fn setting_at_fault(resolved: &Map<String, Value>) -> Option<ThemeError> {
+fn setting_at_fault(resolved: &Map<String, Value>, raw: &Map<String, Value>) -> Option<ThemeError> {
     let mode = resolved.get(MODE_KEY).cloned().unwrap_or(Value::Null);
     resolved.iter().find_map(|(key, value)| {
         let mut alone = Map::new();
@@ -224,10 +244,24 @@ fn setting_at_fault(resolved: &Map<String, Value>) -> Option<ThemeError> {
             .err()
             .map(|source| ThemeError::Setting {
                 key: key.clone(),
-                value: value.clone(),
+                value: raw.get(key).unwrap_or(value).clone(),
                 source,
             })
     })
+}
+
+impl BuiltTheme {
+    pub(super) fn swatches(&self) -> [ThemeToken; 4] {
+        let mut preview = Theme::default();
+        preview.apply_config(&self.0);
+        let tokens = preview.tokens;
+        [
+            tokens.background,
+            tokens.foreground,
+            tokens.primary,
+            tokens.accent,
+        ]
+    }
 }
 
 /// Makes `theme` the active theme and refreshes every window.
@@ -252,10 +286,7 @@ pub(super) fn install(theme: &BuiltTheme, cx: &mut App) {
 /// not a colour wherever `theme` omits it or sets it to `null`, and a `highlight` block that is
 /// `built_in`'s with `theme`'s merged over it as [`merge`] does. Colours are never inherited, so
 /// those `theme` omits stay unset and the toolkit derives them from `theme`'s own base colours.
-pub(super) fn inherit(
-    theme: &Map<String, Value>,
-    built_in: &Map<String, Value>,
-) -> Map<String, Value> {
+fn inherit(theme: &Map<String, Value>, built_in: &Map<String, Value>) -> Map<String, Value> {
     let mut resolved = theme.clone();
     for key in INHERITED_KEYS {
         let omitted = resolved.get(key).is_none_or(Value::is_null);

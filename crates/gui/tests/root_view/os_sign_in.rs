@@ -343,13 +343,13 @@ async fn a_store_that_refuses_the_rewrite_shows_why_inline_and_leaves_the_switch
     let store = Arc::new(RefusingWrites::default());
     let dyn_store: Arc<dyn CredentialStore> = store.clone();
     let passing = Arc::new(ScriptedAuthenticator::passing());
-    let inputs = (
-        None,
-        Default::default(),
-        Some(dyn_store),
-        shared(&passing),
-        None,
-    );
+    let inputs = TestInputs {
+        askpass: None,
+        environment: Default::default(),
+        store: Some(dyn_store),
+        authenticator: shared(&passing),
+        policy_installer: None,
+    };
     let (_window, view, mut visual) =
         open_visual_authenticating(cx, Default::default(), encrypted_dir_startup(), inputs);
     wait_until(&mut visual, |visual| is_idle(&view, visual));

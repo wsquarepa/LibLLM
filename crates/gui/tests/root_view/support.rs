@@ -205,7 +205,13 @@ pub(crate) fn open_app_configured(
     environment: Environment,
     store: Option<Arc<dyn CredentialStore>>,
 ) -> (WindowHandle<Root>, Entity<AppView>) {
-    let inputs = (askpass, environment, store, no_os_check(), None);
+    let inputs = TestInputs {
+        askpass,
+        environment,
+        store,
+        authenticator: no_os_check(),
+        policy_installer: None,
+    };
     open_app_authenticating(cx, config, startup, update_check, inputs)
 }
 
@@ -215,22 +221,27 @@ pub(crate) fn no_os_check() -> Arc<dyn OsAuthenticator> {
     Arc::new(UnsupportedOsAuthenticator)
 }
 
-/// The process inputs a test supplies: askpass, the environment, the credential store, the OS
-/// authenticator and the polkit policy installer.
-pub(crate) type TestInputs = (
-    Option<PathBuf>,
-    Environment,
-    Option<Arc<dyn CredentialStore>>,
-    Arc<dyn OsAuthenticator>,
-    Option<Arc<dyn PolicyInstaller>>,
-);
+/// The process inputs a test supplies.
+pub(crate) struct TestInputs {
+    pub(crate) askpass: Option<PathBuf>,
+    pub(crate) environment: Environment,
+    pub(crate) store: Option<Arc<dyn CredentialStore>>,
+    pub(crate) authenticator: Arc<dyn OsAuthenticator>,
+    pub(crate) policy_installer: Option<Arc<dyn PolicyInstaller>>,
+}
 
 pub(crate) fn open_app_authenticating(
     cx: &mut TestAppContext,
     config: Config,
     startup: Startup,
     update_check: UpdateCheck,
-    (askpass, environment, store, authenticator, policy_installer): TestInputs,
+    TestInputs {
+        askpass,
+        environment,
+        store,
+        authenticator,
+        policy_installer,
+    }: TestInputs,
 ) -> (WindowHandle<Root>, Entity<AppView>) {
     cx.update(|cx| {
         if !cx.has_global::<GuiInitialised>() {
@@ -949,13 +960,13 @@ pub(crate) fn open_with_config(
     askpass: Option<PathBuf>,
 ) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
     let store: Arc<dyn CredentialStore> = store.clone();
-    let inputs = (
+    let inputs = TestInputs {
         askpass,
-        Environment::default(),
-        Some(store),
-        no_os_check(),
-        None,
-    );
+        environment: Environment::default(),
+        store: Some(store),
+        authenticator: no_os_check(),
+        policy_installer: None,
+    };
     open_visual_authenticating(cx, config, startup, inputs)
 }
 
@@ -1000,13 +1011,13 @@ pub(crate) fn relaunch_with_inputs(
 ) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
     let startup = launch::acquire(&Target::explicit(adamantine_config::data_dir()));
     let store: Arc<dyn CredentialStore> = store.clone();
-    let inputs = (
+    let inputs = TestInputs {
         askpass,
-        Environment::default(),
-        Some(store),
+        environment: Environment::default(),
+        store: Some(store),
         authenticator,
         policy_installer,
-    );
+    };
     open_visual_authenticating(cx, saved_config(), startup, inputs)
 }
 

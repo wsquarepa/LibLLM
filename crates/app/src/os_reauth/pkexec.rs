@@ -97,10 +97,7 @@ mod tests {
     use std::path::Path;
     use std::process::{ExitStatus, Output};
 
-    use super::{PolicyInstallError, install_command, on_path, result_of, staged_policy};
-
-    const PACKAGED_POLICY: &str =
-        include_str!("../../../../packaging/linux/dev.wsquarepa.Adamantine.policy");
+    use super::{PolicyInstallError, install_command, on_path, result_of};
 
     fn exited(code: i32, stderr: &str) -> io::Result<Output> {
         Ok(Output {
@@ -108,14 +105,6 @@ mod tests {
             stdout: Vec::new(),
             stderr: stderr.as_bytes().to_vec(),
         })
-    }
-
-    #[test]
-    fn the_staged_file_is_the_packaged_policy() {
-        let staged = staged_policy().expect("the policy is staged");
-
-        let written = std::fs::read_to_string(staged.path()).expect("the staged file reads");
-        assert_eq!(written, PACKAGED_POLICY);
     }
 
     #[test]

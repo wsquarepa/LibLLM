@@ -599,15 +599,14 @@ fn resolve_archived_keys(
     passkey: Option<Zeroizing<String>>,
     askpass_program: Option<&Path>,
 ) -> Result<Option<KeySet>> {
+    let interactive = crate::interactive::is_interactive();
     let passkey = match passkey {
         Some(passkey) => passkey,
-        None if askpass_program.is_some() || crate::interactive::is_interactive() => {
-            validation::read_passkey(
-                validation::PasskeyKind::Archived,
-                askpass_program,
-                crate::interactive::is_interactive(),
-            )?
-        }
+        None if askpass_program.is_some() || interactive => validation::read_passkey(
+            validation::PasskeyKind::Archived,
+            askpass_program,
+            interactive,
+        )?,
         None => return Ok(None),
     };
     if passkey.is_empty() {

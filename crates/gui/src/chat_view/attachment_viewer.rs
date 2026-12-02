@@ -62,7 +62,7 @@ pub struct ViewedAttachment {
     pub name: String,
     /// The extracted size and token count line.
     pub details: String,
-    /// The extracted text, in full.
+    /// The text the text view holds, the extracted text in full.
     pub text: String,
     /// The rows of the text view laid out last, `None` before its first layout.
     pub shown_rows: Option<Range<usize>>,
@@ -276,7 +276,7 @@ impl AttachmentViewer {
         ViewedAttachment {
             name: self.file.name.clone(),
             details: self.details(),
-            text: self.file.text.to_string(),
+            text: self.text_view.read(cx).value().to_string(),
             shown_rows: self.text_view.read(cx).visible_row_range(),
             summary: self.summary.text(),
             summary_action: self.summary_action(),

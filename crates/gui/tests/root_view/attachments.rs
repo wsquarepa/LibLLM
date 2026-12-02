@@ -785,10 +785,69 @@ async fn the_message_menu_lists_its_files_under_attachments_and_each_opens_the_v
     );
     press(&mut visual, "escape");
     assert!(!dialog_open(&mut visual), "Escape closes the viewer");
-    press(&mut visual, "shift-f10");
     assert!(
-        menu_is_open(&mut visual),
+        message_focused(&view, &mut visual, 0),
         "the focus is back on the message"
+    );
+}
+
+fn message_focused(view: &Entity<AppView>, visual: &mut VisualTestContext, row: usize) -> bool {
+    let chat = view.read_with(visual, |view, _| view.chat().clone());
+    visual.update(|window, cx| chat.read(cx).message_focused(row, window))
+}
+
+#[gpui::test]
+async fn typing_or_pasting_into_the_viewer_leaves_its_text_unchanged(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _server) = open_chat_with_stored_file(cx, &runtime, "zebra zebra");
+    open_stored_viewer(&view, &mut visual);
+
+    type_text(&mut visual, "typed");
+    visual.write_to_clipboard(ClipboardItem::new_string("pasted".to_owned()));
+    press(&mut visual, PASTE_KEYS);
+    press(&mut visual, "backspace");
+
+    assert_eq!(
+        viewed(&view, &visual).map(|viewed| viewed.text).as_deref(),
+        Some("zebra zebra")
+    );
+}
+
+#[gpui::test]
+async fn a_stored_chip_reads_counting_tokens_until_the_count_fails_and_then_why(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, server) = open_chat_with_stored_file(cx, &runtime, "zebra zebra");
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(
+                ResponseTemplate::new(500)
+                    .set_body_string("tokenizer down")
+                    .set_delay(Duration::from_millis(600)),
+            )
+            .with_priority(1)
+            .mount(&server),
+    );
+
+    open_stored_viewer(&view, &mut visual);
+
+    assert_eq!(
+        viewed(&view, &visual)
+            .map(|viewed| viewed.details)
+            .as_deref(),
+        Some("11 B \u{b7} Counting tokens\u{2026}")
+    );
+    wait_until(&mut visual, |visual| {
+        viewed(&view, visual).is_some_and(|viewed| viewed.details.contains("Tokens not counted"))
+    });
+    let details = viewed(&view, &visual).expect("the viewer is open").details;
+    assert!(
+        details.starts_with("11 B \u{b7} Tokens not counted: ") && details.contains("500"),
+        "{details}"
     );
 }
 

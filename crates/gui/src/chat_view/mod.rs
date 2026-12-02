@@ -1068,6 +1068,13 @@ impl ChatView {
         self.branch_focus.is_focused(window)
     }
 
+    /// Whether message row `index` itself has the keyboard focus.
+    pub fn message_focused(&self, index: usize, window: &Window) -> bool {
+        self.message_focus
+            .get(index)
+            .is_some_and(|focus| focus.is_focused(window))
+    }
+
     pub fn composer_focus(&self, cx: &App) -> FocusHandle {
         self.composer.read(cx).focus_handle(cx)
     }

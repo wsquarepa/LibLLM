@@ -1958,6 +1958,122 @@ async fn a_note_that_cannot_be_stored_says_so_on_the_chips(cx: &mut TestAppConte
     );
 }
 
+fn run_command(view: &Entity<AppView>, visual: &mut VisualTestContext, name: &str) {
+    let command = adamantine_core::commands::find(name).expect("a command");
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| view.run_command(command, window, cx));
+    });
+    settle_stored_work(visual);
+}
+
+#[gpui::test]
+async fn a_note_open_when_another_session_opens_is_stored_for_its_own_session(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, first, _) = startup_with_prompts();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    write_note(&mut visual, NOTE_TEXT);
+
+    run_command(&view, &mut visual, "/clear");
+
+    let second = open_id(&view, &visual).expect("a session is open");
+    assert_ne!(second, first);
+    assert_eq!(open_menu(&view, &visual), None);
+    assert_eq!(stored_note(&first).text, NOTE_TEXT);
+    assert_eq!(stored_note(&second).text, "");
+}
+
+#[gpui::test]
+async fn a_note_open_when_another_chip_menu_opens_is_stored_first(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_prompts();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    write_note(&mut visual, NOTE_TEXT);
+
+    let chips = composer_chips(&view, &visual);
+    visual
+        .update(|window, cx| {
+            chips.update(cx, |chips, cx| {
+                chips.open_menu(ChipKind::Sampling, window, cx)
+            })
+        })
+        .expect("the sampling menu opens");
+    settle_stored_work(&mut visual);
+
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Sampling));
+    assert_eq!(stored_note(&id).text, NOTE_TEXT);
+}
+
+#[gpui::test]
+async fn a_note_that_was_not_stored_is_stored_again_when_the_menu_closes(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_prompts();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    stored_database()
+        .execute_batch(
+            "CREATE TRIGGER refuse_note BEFORE UPDATE OF author_note ON sessions
+             BEGIN SELECT RAISE(ABORT, 'refused by test'); END;",
+        )
+        .expect("the trigger is created");
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    write_note(&mut visual, NOTE_TEXT);
+    click(&mut visual, PROMPT_DEPTH_SELECTOR);
+    press(&mut visual, select_all());
+    paste_into_focus(&mut visual, "6");
+    settle_stored_work(&mut visual);
+    assert!(chips_value(&view, &visual, |chips| chips.error().is_some()));
+    assert_eq!(stored_note(&id).text, "");
+    stored_database()
+        .execute_batch("DROP TRIGGER refuse_note")
+        .expect("the trigger is dropped");
+
+    press(&mut visual, "escape");
+    settle_stored_work(&mut visual);
+
+    let stored = stored_note(&id);
+    assert_eq!((stored.text.as_str(), stored.depth), (NOTE_TEXT, 6));
+}
+
+#[gpui::test]
+async fn the_prompt_chip_shows_its_icon_while_another_sessions_prompts_load(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, first, muse) = startup_with_prompts();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    pick(&mut visual, PROMPT_CHIP_SELECTOR, prompt_option(muse));
+    new_blank_chat(&mut visual);
+    let chips = composer_chips(&view, &visual);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let record = seen.clone();
+    let _watch = visual.update(|_, cx| {
+        cx.observe(&chips, move |chips, cx| {
+            let chips = chips.read(cx);
+            record.borrow_mut().push((
+                chips.icon_only(ChipKind::Prompt),
+                chips.label(ChipKind::Prompt).to_string(),
+            ));
+        })
+    });
+
+    click_row(&mut visual, &first);
+
+    assert_eq!(chip_label(&view, &visual, ChipKind::Prompt), "Muse");
+    let seen = seen.borrow();
+    assert!(
+        seen.contains(&(true, "The system prompts are loading".to_owned())),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .all(|(icon_only, label)| *icon_only || label == "Muse"),
+        "{seen:?}"
+    );
+}
+
 #[gpui::test]
 async fn the_prompt_menu_stays_inside_a_short_window_and_scrolls(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();

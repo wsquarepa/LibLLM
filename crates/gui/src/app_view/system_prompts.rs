@@ -15,7 +15,7 @@ use crate::library::{Library, SystemPromptEditorStart, SystemPromptRequest, Syst
 impl AppView {
     /// Gives the Prompt chip the stored prompts and the open session's link, read off the
     /// foreground. A reading that a later one overtakes is dropped. Until the reading for another
-    /// session lands, the chip shows no prompt as that session's.
+    /// session lands, the chip shows it is loading.
     pub(super) fn publish_prompt_chip(&mut self, cx: &mut Context<Self>) {
         let Some(location) = self.database_location() else {
             return;
@@ -32,8 +32,9 @@ impl AppView {
             self.composer_chips(cx)
                 .update(cx, |chips, cx| chips.forget_prompt(cx));
         }
+        let read_session = session.clone();
         let reading = read_database(cx, location, move |db| {
-            session_prompt::choices_for_session(db, &session)
+            session_prompt::choices_for_session(db, &read_session)
         });
         self.prompt_chip_reading = Some(cx.spawn(async move |this, cx| {
             let listed = reading.await.map_err(|error| {
@@ -42,7 +43,7 @@ impl AppView {
             });
             this.update(cx, |view, cx| {
                 view.composer_chips(cx)
-                    .update(cx, |chips, cx| chips.show_prompt(listed, cx));
+                    .update(cx, |chips, cx| chips.show_prompt(session, listed, cx));
                 view.prompt_chip_reading = None;
             })
             .ok();
@@ -72,20 +73,24 @@ impl AppView {
         );
     }
 
-    /// Stores the session's author's note off the foreground, then shows the chip what is stored.
-    /// A note that cannot be stored is reported on the chips.
+    /// Stores the author's note of the session `session_id` off the foreground, then shows the
+    /// chip what is stored. A note that cannot be stored is reported on the chips, and a menu
+    /// still editing it hands it over again on its next blur or close.
     pub(super) fn set_session_author_note(
         &mut self,
-        session_id: &str,
+        session_id: String,
         note: AuthorNote,
         cx: &mut Context<Self>,
     ) {
-        let session_id = session_id.to_owned();
+        let unstored = (session_id.clone(), note.clone());
         self.write_sessions(
             "set_author_note",
             move |db| session_prompt::set_note_for_session(db, &session_id, &note),
             |view, (), cx| view.publish_prompt_chip(cx),
-            |view, message, cx| {
+            move |view, message, cx| {
+                let (session_id, note) = unstored;
+                view.composer_chips(cx)
+                    .update(cx, |chips, _| chips.note_not_stored(&session_id, &note));
                 view.report_role_failure(format!("The author's note was not saved: {message}"), cx);
             },
             cx,

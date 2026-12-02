@@ -60,17 +60,22 @@ pub(super) fn chip_label(prompt_name: &str, note: &AuthorNote) -> String {
 
 /// What the user is editing while the Prompt menu is open.
 pub(super) struct NoteEditor {
+    /// The session the note belongs to: the one open when the menu opened.
+    session_id: String,
     text: Entity<LongTextField>,
     depth: Entity<InputState>,
     at_top: bool,
     /// The note as last handed to the owner to store, so that closing a menu whose text was
     /// already stored on blur stores nothing again.
-    saved: AuthorNote,
+    handed: AuthorNote,
+    /// Set when storing `handed` failed, so that the next blur or close hands it over again.
+    retry: bool,
     _subscriptions: [Subscription; 2],
 }
 
 impl NoteEditor {
     pub(super) fn new(
+        session_id: String,
         stored: &AuthorNote,
         window: &mut Window,
         cx: &mut Context<ComposerChips>,
@@ -102,10 +107,12 @@ impl NoteEditor {
             }
         });
         Self {
+            session_id,
             text,
             depth,
             at_top: stored.at_top,
-            saved: stored.clone(),
+            handed: stored.clone(),
+            retry: false,
             _subscriptions: [text_events, depth_events],
         }
     }
@@ -124,7 +131,7 @@ impl NoteEditor {
     fn current(&self, cx: &App) -> AuthorNote {
         AuthorNote {
             text: self.text.read(cx).value(cx),
-            depth: self.typed_depth(cx).unwrap_or(self.saved.depth),
+            depth: self.typed_depth(cx).unwrap_or(self.handed.depth),
             at_top: self.at_top,
         }
     }
@@ -147,23 +154,36 @@ impl NoteEditor {
 }
 
 impl ComposerChips {
-    /// The note the open menu's fields hold, unless the owner was handed it already, which it is
-    /// now: the caller stores it. `None` without an open Prompt menu.
-    pub fn take_unstored_note(&mut self, cx: &App) -> Option<AuthorNote> {
+    /// The note the open menu's fields hold and the session it belongs to, unless the owner was
+    /// handed it already, which it is now: the caller stores it, and reports a failure with
+    /// [`Self::note_not_stored`]. `None` without an open Prompt menu.
+    pub fn take_unstored_note(&mut self, cx: &App) -> Option<(String, AuthorNote)> {
         let editor = self.menu.as_mut()?.note.as_mut()?;
         let note = editor.current(cx);
-        if note == editor.saved {
+        if note == editor.handed && !editor.retry {
             return None;
         }
-        editor.saved = note.clone();
-        Some(note)
+        editor.handed = note.clone();
+        editor.retry = false;
+        Some((editor.session_id.clone(), note))
+    }
+
+    /// Records that `note`, handed over for the session `session_id`, was not stored, so that the
+    /// next blur or close of a menu still editing it hands it over again.
+    pub fn note_not_stored(&mut self, session_id: &str, note: &AuthorNote) {
+        if let Some(editor) = self.menu.as_mut().and_then(|menu| menu.note.as_mut())
+            && editor.session_id == session_id
+            && editor.handed == *note
+        {
+            editor.retry = true;
+        }
     }
 
     /// Reports the note the fields hold as [`ChipEvent::AuthorNote`] unless the owner was handed
     /// it already.
     pub(super) fn store_note(&mut self, cx: &mut Context<Self>) {
-        if let Some(note) = self.take_unstored_note(cx) {
-            cx.emit(ChipEvent::AuthorNote(note));
+        if let Some((session_id, note)) = self.take_unstored_note(cx) {
+            cx.emit(ChipEvent::AuthorNote { session_id, note });
         }
     }
 

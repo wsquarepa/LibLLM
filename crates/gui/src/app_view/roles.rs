@@ -121,16 +121,20 @@ enum RoleChange {
 }
 
 impl AppView {
-    /// Stores what the user picked for the open session and shows the result, or opens the
-    /// Library at what they asked to manage.
+    /// Stores what the user picked for the open session, or an author's note for the session it
+    /// was written in, and shows the result, or opens the Library at what they asked to manage.
     pub(super) fn chip_event(
         &mut self,
         event: ChipEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = self.open_session_id().map(str::to_owned) else {
-            return;
+        let id = match &event {
+            ChipEvent::AuthorNote { session_id, .. } => session_id.clone(),
+            _ => match self.open_session_id() {
+                Some(id) => id.to_owned(),
+                None => return,
+            },
         };
         match event {
             ChipEvent::Character(character) => {
@@ -162,10 +166,10 @@ impl AppView {
             ChipEvent::NewSystemPrompt => {
                 self.edit_session_prompt(&id, SystemPromptEditorStart::New, true, window, cx);
             }
-            ChipEvent::AuthorNote(note) => self.set_session_author_note(&id, note, cx),
             // A stand-in until the character editor exists: this opens the Library's Characters
             // view, not the card's own editor. Once v4-character-editor lands, open the editor of
             // the session's card instead.
+            ChipEvent::AuthorNote { note, .. } => self.set_session_author_note(id, note, cx),
             ChipEvent::EditCharacter => self.open_library(window, cx),
         }
     }

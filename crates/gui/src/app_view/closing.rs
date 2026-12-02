@@ -149,17 +149,14 @@ impl AppView {
     /// at once, so [`Self::session_writes_over`] called next waits for it. Without a database
     /// to write to, the note is left in the menu.
     fn hand_over_note(&mut self, cx: &mut Context<Self>) {
-        let Some(session_id) = self.open_session_id().map(str::to_owned) else {
-            return;
-        };
         if self.database_location().is_none() {
             return;
         }
-        let note = self
+        let unstored = self
             .composer_chips(cx)
             .update(cx, |chips, cx| chips.take_unstored_note(cx));
-        if let Some(note) = note {
-            self.set_session_author_note(&session_id, note, cx);
+        if let Some((session_id, note)) = unstored {
+            self.set_session_author_note(session_id, note, cx);
         }
     }
 

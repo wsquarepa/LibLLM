@@ -227,7 +227,7 @@ pub(super) fn below_rows(
 impl ComposerChips {
     /// The prompt in row `row` of the menu.
     pub(super) fn prompt_at(&self, row: usize) -> Option<Uuid> {
-        Some(self.prompt.as_ref()?.prompts.get(row)?.id)
+        Some(self.prompt()?.prompts.get(row)?.id)
     }
 }
 

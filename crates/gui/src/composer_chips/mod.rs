@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use adamantine_app::characters::{CharacterEntry, PersonaEntry};
-use adamantine_app::session_prompt::{CardNote, PromptChoices};
+use adamantine_app::session_prompt::PromptChoices;
 use adamantine_core::author_note::AuthorNote;
 use gpui::{
     Anchor, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Image,
@@ -65,6 +65,7 @@ const NO_OPEN_CHAT: &str = "No session is open";
 const CHOICES_UNLISTED: &str = "The characters and personas cannot be listed";
 const PRESETS_UNLISTED: &str = "The sampling presets cannot be listed";
 const PROMPTS_UNLISTED: &str = "The system prompts cannot be listed";
+const PROMPTS_LOADING: &str = "The system prompts are loading";
 /// The gap between a chip and the menu that opens above it.
 const MENU_OFFSET: Pixels = px(9.);
 /// The toolkit's popover keeps this far inside the window, moving over its trigger if it must.
@@ -208,8 +209,12 @@ pub enum ChipEvent {
     EditSystemPrompt(Uuid),
     DuplicateSystemPrompt(Uuid),
     NewSystemPrompt,
-    /// The session's author's note, whose text is empty for none, to store.
-    AuthorNote(AuthorNote),
+    /// The author's note, whose text is empty for none, to store for the session `session_id`,
+    /// which is the one the menu was opened for even when another is open by now.
+    AuthorNote {
+        session_id: String,
+        note: AuthorNote,
+    },
     EditCharacter,
 }
 
@@ -260,6 +265,20 @@ impl Choice {
     }
 }
 
+/// The Prompt chip's prompts, as far as they are read.
+enum PromptState {
+    /// The open session's prompts are being read, or no session is open. The chip shows its
+    /// icon alone.
+    Loading,
+    Loaded {
+        /// The session the prompts and the note were read for.
+        session_id: String,
+        choices: PromptChoices,
+    },
+    /// They could not be read, which the chips' error says.
+    Failed,
+}
+
 /// The menu on screen.
 struct OpenMenu {
     kind: ChipKind,
@@ -282,9 +301,7 @@ pub struct ComposerChips {
     unavailable: bool,
     /// `None` when the presets could not be listed, which disables the Sampling preset chip.
     sampling: Option<SamplingChoices>,
-    /// `None` until the open session's prompts are read, or when they could not be, which
-    /// disables the Prompt chip.
-    prompt: Option<PromptChoices>,
+    prompt: PromptState,
     error: Option<SharedString>,
     menu: Option<OpenMenu>,
     /// Where each chip was last drawn, in the order of [`ChipKind::ALL`]. A menu is no taller
@@ -307,7 +324,7 @@ impl ComposerChips {
             chosen: None,
             unavailable: false,
             sampling: Some(SamplingChoices::default()),
-            prompt: None,
+            prompt: PromptState::Loading,
             error: None,
             menu: None,
             chip_tops: Default::default(),
@@ -364,17 +381,14 @@ impl ComposerChips {
         }
         let Some(role) = kind.role() else {
             if kind == ChipKind::Prompt {
-                return self.linked_prompt().map_or_else(
-                    || kind.nothing_chosen().into(),
-                    |prompt| {
-                        let note = self.prompt.as_ref().map(|choices| &choices.note);
-                        note.map_or_else(
-                            || prompt.name.clone(),
-                            |note| note::chip_label(&prompt.name, note),
-                        )
-                        .into()
-                    },
-                );
+                return match &self.prompt {
+                    PromptState::Loading => PROMPTS_LOADING.into(),
+                    PromptState::Failed => kind.nothing_chosen().into(),
+                    PromptState::Loaded { choices, .. } => self.linked_prompt().map_or_else(
+                        || kind.nothing_chosen().into(),
+                        |prompt| note::chip_label(&prompt.name, &choices.note).into(),
+                    ),
+                };
             }
             return self
                 .sampling
@@ -416,40 +430,53 @@ impl ComposerChips {
                 self.error = Some(format!("{error:#}").into());
             }
         }
-        self.close_disabled_menu();
+        self.close_disabled_menu(cx);
         cx.notify();
     }
 
-    /// Shows no prompt as the session's, for while the prompts of another session are read.
+    /// Shows the Prompt chip as loading, for while the prompts of another session are read. A
+    /// Prompt menu that is open stores its note for the session it was opened for and closes.
     pub(crate) fn forget_prompt(&mut self, cx: &mut Context<Self>) {
-        if self.prompt.take().is_some() {
-            self.close_disabled_menu();
+        if !matches!(self.prompt, PromptState::Loading) {
+            self.prompt = PromptState::Loading;
+            self.close_disabled_menu(cx);
             cx.notify();
         }
     }
 
-    /// Replaces the system prompts on offer and the open session's link, or shows why they could
-    /// not be listed.
-    pub fn show_prompt(&mut self, listed: anyhow::Result<PromptChoices>, cx: &mut Context<Self>) {
-        match listed {
-            Ok(choices) => self.prompt = Some(choices),
+    /// Replaces the system prompts on offer and the link of the session `session_id`, or shows
+    /// why they could not be listed.
+    pub fn show_prompt(
+        &mut self,
+        session_id: String,
+        listed: anyhow::Result<PromptChoices>,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt = match listed {
+            Ok(choices) => PromptState::Loaded {
+                session_id,
+                choices,
+            },
             Err(error) => {
-                self.prompt = None;
                 self.error = Some(format!("{error:#}").into());
+                PromptState::Failed
             }
-        }
-        self.close_disabled_menu();
+        };
+        self.close_disabled_menu(cx);
         cx.notify();
     }
 
     /// The system prompts on offer and the open session's link, or `None` while they are read or
     /// when they could not be listed.
     pub fn prompt(&self) -> Option<&PromptChoices> {
-        self.prompt.as_ref()
+        match &self.prompt {
+            PromptState::Loaded { choices, .. } => Some(choices),
+            PromptState::Loading | PromptState::Failed => None,
+        }
     }
 
     fn linked_prompt(&self) -> Option<&adamantine_core::system_prompt::SystemPrompt> {
-        let choices = self.prompt.as_ref()?;
+        let choices = self.prompt()?;
         choices
             .prompts
             .iter()
@@ -461,9 +488,13 @@ impl ComposerChips {
     /// position otherwise.
     pub fn icon_only(&self, kind: ChipKind) -> bool {
         kind == ChipKind::Prompt
-            && self.prompt.as_ref().is_some_and(|choices| {
-                choices.linked == choices.built_in && choices.note.is_blank()
-            })
+            && match &self.prompt {
+                PromptState::Loading => true,
+                PromptState::Failed => false,
+                PromptState::Loaded { choices, .. } => {
+                    choices.linked == choices.built_in && choices.note.is_blank()
+                }
+            }
     }
 
     /// Replaces the choices on offer and what is chosen for the open session.
@@ -481,7 +512,7 @@ impl ComposerChips {
         self.chosen = chosen;
         self.unavailable = false;
         self.error = None;
-        self.close_disabled_menu();
+        self.close_disabled_menu(cx);
         cx.notify();
     }
 
@@ -499,7 +530,7 @@ impl ComposerChips {
         self.chosen = chosen;
         self.unavailable = true;
         self.error = Some(message.into());
-        self.close_disabled_menu();
+        self.close_disabled_menu(cx);
         cx.notify();
     }
 
@@ -523,6 +554,7 @@ impl ComposerChips {
         if let Some(reason) = self.disabled_reason(kind) {
             return Err(reason);
         }
+        self.drop_menu(cx);
         self.menu = Some(self.new_menu(kind, window, cx));
         cx.notify();
         Ok(())
@@ -544,8 +576,19 @@ impl ComposerChips {
     }
 
     fn new_menu(&self, kind: ChipKind, window: &mut Window, cx: &mut Context<Self>) -> OpenMenu {
-        let note = match (kind, self.prompt.as_ref()) {
-            (ChipKind::Prompt, Some(choices)) => Some(NoteEditor::new(&choices.note, window, cx)),
+        let note = match (kind, &self.prompt) {
+            (
+                ChipKind::Prompt,
+                PromptState::Loaded {
+                    session_id,
+                    choices,
+                },
+            ) => Some(NoteEditor::new(
+                session_id.clone(),
+                &choices.note,
+                window,
+                cx,
+            )),
             _ => None,
         };
         OpenMenu {
@@ -556,27 +599,26 @@ impl ComposerChips {
     }
 
     /// Closes the open menu without moving the keyboard focus, storing the author's note it was
-    /// editing.
+    /// editing for the session it was opened for.
     pub fn dismiss_menu(&mut self, cx: &mut Context<Self>) {
-        self.store_note(cx);
-        self.abandon_menu(cx);
-    }
-
-    /// Closes the open menu without moving the keyboard focus and without storing anything,
-    /// for when the session it belonged to is no longer the open one.
-    pub fn abandon_menu(&mut self, cx: &mut Context<Self>) {
-        if self.menu.take().is_some() {
+        if self.drop_menu(cx).is_some() {
             cx.notify();
         }
     }
 
     /// Closes the open menu and returns the keyboard focus to its chip.
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.store_note(cx);
-        if let Some(menu) = self.menu.take() {
+        if let Some(menu) = self.drop_menu(cx) {
             window.focus(self.focus(menu.kind), cx);
             cx.notify();
         }
+    }
+
+    /// Takes the open menu away after storing the author's note it was editing, which is the
+    /// one way a menu goes: none drops a note unstored.
+    fn drop_menu(&mut self, cx: &mut Context<Self>) -> Option<OpenMenu> {
+        self.store_note(cx);
+        self.menu.take()
     }
 
     /// Follows the popover opening or closing on its own: a click or key press on the chip, or a
@@ -589,22 +631,22 @@ impl ComposerChips {
         cx: &mut Context<Self>,
     ) {
         if open {
+            self.drop_menu(cx);
             let menu = self.new_menu(kind, window, cx);
             window.focus(&menu.state.focus_handle(cx), cx);
             self.menu = Some(menu);
         } else if self.open_menu_kind() == Some(kind) {
-            self.store_note(cx);
-            self.menu = None;
+            self.drop_menu(cx);
         }
         cx.notify();
     }
 
-    fn close_disabled_menu(&mut self) {
+    fn close_disabled_menu(&mut self, cx: &mut Context<Self>) {
         if self
             .open_menu_kind()
             .is_some_and(|kind| self.disabled_reason(kind).is_some())
         {
-            self.menu = None;
+            self.drop_menu(cx);
         }
     }
 
@@ -632,7 +674,11 @@ impl ComposerChips {
         } else if kind == ChipKind::Sampling {
             self.sampling.is_none().then_some(PRESETS_UNLISTED)
         } else if kind == ChipKind::Prompt {
-            self.prompt.is_none().then_some(PROMPTS_UNLISTED)
+            match self.prompt {
+                PromptState::Loading => Some(PROMPTS_LOADING),
+                PromptState::Failed => Some(PROMPTS_UNLISTED),
+                PromptState::Loaded { .. } => None,
+            }
         } else if self.unavailable {
             Some(CHOICES_UNLISTED)
         } else if self.needs_character(kind) {
@@ -698,7 +744,7 @@ impl ComposerChips {
         match kind.role() {
             Some(role) => self.choices(role).iter().map(Choice::info).collect(),
             None if kind == ChipKind::Prompt => self
-                .prompt
+                .prompt()
                 .iter()
                 .flat_map(|choices| &choices.prompts)
                 .map(prompt::info)
@@ -712,8 +758,10 @@ impl ComposerChips {
         }
     }
 
-    fn menu_rows(&self, kind: ChipKind, cx: &App) -> MenuRows {
-        match kind.role() {
+    /// What the open menu of `kind` lists, `None` for a Prompt menu without prompts, which
+    /// cannot be open as its chip is disabled.
+    fn menu_rows(&self, kind: ChipKind, cx: &App) -> Option<MenuRows> {
+        Some(match kind.role() {
             Some(role) => MenuRows::Role {
                 kind: role,
                 choices: self.choices(role),
@@ -724,7 +772,7 @@ impl ComposerChips {
                     .map(str::to_owned),
             },
             None if kind == ChipKind::Prompt => {
-                let choices = self.prompt.clone().unwrap_or_else(empty_prompt_choices);
+                let choices = self.prompt()?.clone();
                 let note = self
                     .menu
                     .as_ref()
@@ -733,7 +781,7 @@ impl ComposerChips {
                 MenuRows::Prompt(Box::new(choices), note)
             }
             None => MenuRows::Sampling(self.sampling.clone().unwrap_or_default()),
-        }
+        })
     }
 
     fn chip(&self, kind: ChipKind, cx: &mut Context<Self>) -> AnyElement {
@@ -781,12 +829,12 @@ impl ComposerChips {
                 }
             })
             .trigger(button);
-        let Some(menu) = menu else {
+        let Some((menu, rows)) = menu.and_then(|menu| Some((menu, self.menu_rows(kind, cx)?)))
+        else {
             return chip.child(popover).into_any_element();
         };
         let focus = menu.state.focus_handle(cx);
         let view = MenuView::of(&menu.state);
-        let rows = self.menu_rows(kind, cx);
         let top = self.chip_tops[kind as usize].clone();
         chip.child(popover.track_focus(&focus).content(move |_, _, cx| {
             let room = top
@@ -859,21 +907,6 @@ enum MenuRows {
     },
     Sampling(SamplingChoices),
     Prompt(Box<PromptChoices>, Option<NoteSection>),
-}
-
-fn empty_prompt_choices() -> PromptChoices {
-    PromptChoices {
-        prompts: Vec::new(),
-        linked: Uuid::nil(),
-        built_in: Uuid::nil(),
-        card: adamantine_app::session_prompt::CardSlot::Linked,
-        note: AuthorNote {
-            text: String::new(),
-            depth: adamantine_core::author_note::DEFAULT_DEPTH,
-            at_top: false,
-        },
-        card_note: CardNote::None,
-    }
 }
 
 impl MenuRows {

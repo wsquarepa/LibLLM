@@ -1094,7 +1094,7 @@ impl ChatView {
             self.raw.clear();
             self.reasoning_choices.clear();
             self.hovered_row = None;
-            self.chips.update(cx, |chips, cx| chips.abandon_menu(cx));
+            self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
             self.follow.resume();
             self.last_drop = 0;
             self.prompt_tokens = None;

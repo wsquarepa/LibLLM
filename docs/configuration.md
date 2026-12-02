@@ -308,7 +308,12 @@ A remembered device can also require OS sign-in: turn on **Require OS sign-in to
 
 macOS and Windows builds have no check yet, so the row is locked there with its reason.
 
-**When the check does not pass,** nothing is locked out and nothing is counted; the operating system applies its own limits. If you cancel the prompt or the operating system refuses you, the app goes on to the next way to unlock: the askpass program if `ADAMANTINE_ASKPASS` is set, then the passkey field. If the check cannot run (no polkit agent answered, no polkit authority, the action is not installed), it does the same and, once unlocked, shows a notice "OS re-authentication unavailable: ..." that opens Settings › Data & security. `admc` does not run the check: for a directory that requires it, the remembered device is not used and `admc` goes on to askpass or the passkey prompt.
+**When the check does not pass,** nothing is locked out and nothing is counted; the operating system applies its own limits. If you cancel the prompt or the operating system refuses you, the app goes on to the next way to unlock: the askpass program if `ADAMANTINE_ASKPASS` is set, then the passkey field. If the check cannot run (no polkit agent answered, no polkit authority, the action is not installed), it does the same and, once unlocked, shows a notice "OS re-authentication unavailable: ..." that opens Settings › Data & security.
+
+**`admc`** runs the same check before it uses a remembered device that requires OS sign-in, and never when a passkey is given with `--passkey` or `ADAMANTINE_PASSKEY`. If the check is cancelled, denied, or cannot run, `admc` prints one `Warning: Remembered device not used: OS re-authentication ...` line on stderr naming the outcome, and the reason when it cannot run, then goes on to the askpass program and then the passkey prompt. With neither, it fails with the usual missing-passkey error.
+
+- **In a terminal on Linux,** `admc` starts polkit's text agent, `pkttyagent`, for its own process just before the check. In a desktop session the desktop's polkit agent still answers; without one, as over SSH, the password prompt appears in the terminal. If `pkttyagent` is not installed, the check still runs and is reported unavailable when no agent answers.
+- **In a script,** meaning whenever stdin is not a terminal (a pipe, a redirect, cron, CI), `admc` never runs the check, on every platform, so it cannot raise a desktop prompt or wait for one. It prints `Warning: Remembered device not used: OS re-authentication is unavailable: stdin is not a terminal` and goes on to the next source. Give a script `ADAMANTINE_ASKPASS` or a passkey, or leave OS sign-in off for a directory a script opens unattended.
 
 ## Macros
 

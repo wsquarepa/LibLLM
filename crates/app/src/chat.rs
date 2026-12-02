@@ -536,7 +536,6 @@ pub(crate) fn start_generation(
     let task = GenerationTask {
         storage: ReplyStorage {
             db,
-            session,
             session_id: session_id.to_owned(),
             parent,
             original,
@@ -610,7 +609,6 @@ pub fn store_unsaved_reply(ctx: &ChatContext, reply: &UnsavedReply) -> Result<No
 /// What storing a reply needs. SQLite calls block, so this moves to the blocking pool to store.
 struct ReplyStorage {
     db: Database,
-    session: Session,
     session_id: String,
     parent: Option<NodeId>,
     original: Option<Message>,
@@ -641,11 +639,24 @@ impl ReplyStorage {
         }
     }
 
+    /// Stores the reply against the session as it is stored now, not as it was when the request
+    /// started: condensing may have spliced a Summary in meanwhile, and the reply's id is the next
+    /// free one only in the session read here. Errors with [`DbError::MessageNotFound`] when the
+    /// message it answers is gone.
     fn append_reply(mut self, message: Message) -> Result<NodeId, DbError> {
+        let mut session = self.db.load_session(&self.session_id)?;
+        if let Some(parent) = self.parent
+            && session.tree.node(parent).is_none()
+        {
+            return Err(DbError::MessageNotFound {
+                session_id: self.session_id,
+                node_id: parent,
+            });
+        }
         append_message(
             &mut self.db,
             &self.session_id,
-            &mut self.session,
+            &mut session,
             self.parent,
             message,
         )

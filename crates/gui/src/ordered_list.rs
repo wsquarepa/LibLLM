@@ -42,6 +42,12 @@ pub fn row_selector(label: &str) -> String {
     format!("ordered-list-row: {label}")
 }
 
+/// Names the drag handle of the row at `position` among the rows shown, so headless tests can
+/// find it.
+pub fn handle_selector(position: usize) -> String {
+    format!("ordered-list-handle-{position}")
+}
+
 #[derive(Default)]
 pub(crate) struct OrderedList {
     status: SharedString,
@@ -106,6 +112,7 @@ impl OrderedList {
             let row = row.when(filtering == Filtering::ShowsAll, |row| {
                 let handle = grip()
                     .id("drag-handle")
+                    .debug_selector(move || handle_selector(index))
                     .role(Role::Image)
                     .aria_label("Reorder row")
                     .cursor(CursorStyle::OpenHand)
@@ -116,8 +123,6 @@ impl OrderedList {
                         },
                         |_, _, _, cx| cx.new(|_| DragPreview),
                     );
-                #[cfg(test)]
-                let handle = handle.debug_selector(|| format!("ordered-list-handle-{index}"));
                 let list = list.clone();
                 let ids = ids.clone();
                 let len = ids.len();

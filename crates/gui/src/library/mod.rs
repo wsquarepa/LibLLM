@@ -125,7 +125,9 @@ use crate::detail_panel;
 use crate::dialog_controls::{DIALOG_BORDER, close_button, inner_corner, tab_stop_focus};
 use crate::import_view::file_drop_layer;
 use crate::keyboard::{LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT};
-pub use crate::ordered_list::row_selector as ordered_row_selector;
+pub use crate::ordered_list::{
+    handle_selector as ordered_handle_selector, row_selector as ordered_row_selector,
+};
 use crate::portrait_card::CardState;
 use crate::settings_modal::Section;
 use crate::theme::type_scale::HEADING_SIZE;

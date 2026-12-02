@@ -12,9 +12,9 @@ use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR,
     DOCKED_BANNER_SELECTOR, EDIT_SAVE_SELECTOR, NOT_SENT_DIVIDER_SELECTOR, SAVE_UNSAVED_SELECTOR,
-    STATUS_STOP_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, body_selector, copy_selector,
-    edit_selector, message_selector, summary_failure_selector, summary_regenerate_selector,
-    summary_toggle_selector,
+    STATUS_STOP_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, SUMMARY_SAVE_WAITS, body_selector,
+    copy_selector, edit_selector, message_selector, summary_failure_selector,
+    summary_regenerate_selector, summary_toggle_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -1105,6 +1105,49 @@ async fn editing_a_summary_whose_regeneration_failed_clears_the_failure(cx: &mut
 
     draw_again(&mut visual);
     assert_eq!(rendered(&mut visual, failure), None);
+}
+
+#[gpui::test]
+async fn enter_in_a_summary_editor_while_a_reply_streams_says_why_it_is_not_saved(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .and(body_partial_json(json!({ "stream": true })))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(sse_body(&["Fine."]))
+                    .set_delay(Duration::from_secs(60)),
+            )
+            .mount(&server),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(
+        cx,
+        &mock_backend_url(&server),
+        &[
+            (Role::User, "Covered question"),
+            (Role::Summary, SUMMARY),
+            (Role::User, "Kept question"),
+        ],
+    );
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |_| prompts(&runtime, &server, true).len() == 1);
+
+    click(&mut visual, leak(edit_selector(1)));
+    visual.simulate_input(" Corrected.");
+    keys(&mut visual, "enter");
+
+    assert_eq!(
+        chat_value(&view, &visual, |chat, _| chat.note().map(str::to_owned)),
+        Some(SUMMARY_SAVE_WAITS.to_owned())
+    );
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_editing()));
+    assert_eq!(stored_summaries(&id)[0].0, SUMMARY);
 }
 
 #[gpui::test]

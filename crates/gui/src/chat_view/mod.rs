@@ -52,8 +52,8 @@ use self::pending_attachments::PendingAttachments;
 pub(crate) use self::pending_write::PendingWrite;
 pub(crate) use self::prompt_reads::PromptReads;
 pub use self::summary_row::{
-    NOT_SENT_DIVIDER_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, summary_failure_selector,
-    summary_regenerate_selector, summary_toggle_selector,
+    NOT_SENT_DIVIDER_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, SUMMARY_SAVE_WAITS,
+    summary_failure_selector, summary_regenerate_selector, summary_toggle_selector,
 };
 use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
@@ -714,8 +714,8 @@ pub struct ChatView {
     /// since. Until it does, the reply stays on screen as it streamed, so the row that has the
     /// focus keeps it, and nothing new is started from what is on screen.
     awaiting_reload: bool,
-    /// What a slash command wants to tell the user, shown under the messages until they type,
-    /// send or switch session.
+    /// What a slash command, or an action that cannot be done yet, wants to tell the user, shown
+    /// under the messages until they type, send or switch session.
     note: Option<SharedString>,
     /// The role problem whose banner the user closed.
     dismissed_role_problem: Option<SharedString>,
@@ -2132,6 +2132,7 @@ impl ChatView {
             return;
         }
         if editing.role == Role::Summary && !self.can_condense() {
+            self.show_note(SUMMARY_SAVE_WAITS, cx);
             return;
         }
         let request = Request::Edit {

@@ -14,6 +14,9 @@ use crate::theme::type_scale::{MESSAGE_BODY_SIZE, SECONDARY_SIZE};
 
 pub const NOT_SENT_DIVIDER_SELECTOR: &str = "chat-not-sent-divider";
 pub const SUMMARY_EDIT_CANCEL_SELECTOR: &str = "chat-summary-edit-cancel";
+/// Why an edited Summary is not saved yet: a reply or condensing that stores messages runs.
+pub const SUMMARY_SAVE_WAITS: &str =
+    "The summary can be saved once the reply or condensing under way has ended.";
 const NOT_SENT_LABEL: &str = "Not sent to the model";
 /// The lines a Summary shows until it is expanded.
 const COLLAPSED_LINES: usize = 2;

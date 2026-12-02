@@ -146,4 +146,34 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn the_story_string_keeps_char_and_user_for_the_turn_prompt() {
+        let context = ContextPreset {
+            story_string: "{{char}}'s personality: {{personality}}. Talk to {{user}}.".to_owned(),
+            ..ContextPreset::default()
+        };
+        let card = CharacterCard {
+            personality: "Curious".to_owned(),
+            ..card_with_system_prompt("")
+        };
+        let render = |card| {
+            render_system_block(
+                &context,
+                &SystemBlockInputs {
+                    card,
+                    ..SystemBlockInputs::default()
+                },
+            )
+            .text
+        };
+
+        assert_eq!(
+            [render(Some(&card)), render(None)],
+            [
+                Some("{{char}}'s personality: Curious. Talk to {{user}}.".to_owned()),
+                Some("{{char}}'s personality: . Talk to {{user}}.".to_owned()),
+            ]
+        );
+    }
 }

@@ -730,6 +730,53 @@ mod tests {
     }
 
     #[test]
+    fn the_system_block_names_the_roles_only_in_a_character_session() {
+        let (_dir, db) = database();
+        let card = CharacterCard {
+            name: "Ada".to_owned(),
+            personality: "Curious".to_owned(),
+            ..CharacterCard::default()
+        };
+        db.insert_character("ada", &card).expect("card is stored");
+        let context = ContextPreset {
+            story_string: "{{char}}'s personality: {{personality}}. Talk to {{user}}.".to_owned(),
+            ..ContextPreset::default()
+        };
+        let prompt = |session: &Session, card| {
+            TurnPrompt::load(
+                session,
+                Some(&db),
+                &ContextManager::new(4096),
+                &[],
+                &[],
+                &TurnPresets {
+                    instruct: &InstructPreset::default(),
+                    reasoning: None,
+                    context: &context,
+                },
+                &SystemSources {
+                    card,
+                    ..SystemSources::default()
+                },
+            )
+            .expect("prompt loads")
+            .render(0)
+        };
+
+        let named = prompt(&character_session("ada", None), Some(&card));
+        let plain = prompt(&Session::default(), None);
+
+        assert!(
+            named.contains("Ada's personality: Curious. Talk to User."),
+            "{named}"
+        );
+        assert!(
+            plain.contains("{{char}}'s personality: . Talk to {{user}}."),
+            "{plain}"
+        );
+    }
+
+    #[test]
     fn enabled_worldbook_names_session_only() {
         let session = Session {
             worldbooks: vec!["lore_a".to_owned(), "lore_b".to_owned()],

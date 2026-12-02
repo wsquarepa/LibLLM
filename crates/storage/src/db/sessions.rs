@@ -1075,6 +1075,61 @@ pub fn append_node(conn: &mut Connection, session_id: &str, node: &Node) -> Resu
     })
 }
 
+/// Stores `message` as node `id` between `parent` and the parent's children: those children move
+/// under it, it becomes the branch the parent follows, and it follows the branch the parent
+/// followed. The head stays where it is. One transaction, so a failure leaves the session as it
+/// was. Errors with [`DbError::MessageNotFound`] when `parent` is not stored, and with
+/// [`DbError::Query`] when `id` is already taken or the database cannot be written.
+pub fn splice_message(
+    conn: &mut Connection,
+    session_id: &str,
+    id: NodeId,
+    parent: NodeId,
+    message: &Message,
+) -> Result<()> {
+    let tx = begin_write(conn)?;
+    let inserted = tx
+        .execute(
+            "INSERT INTO messages (id, session_id, parent_id, preferred_child_id, role, content, timestamp, thought_seconds, speaker_slug, pre_turn_action_points)
+             SELECT ?1, ?2, ?3, preferred_child_id, ?4, ?5, ?6, ?7, ?8, ?9
+             FROM messages WHERE session_id = ?2 AND id = ?3",
+            params![
+                id as i64,
+                session_id,
+                parent as i64,
+                message.role.to_string(),
+                message.content,
+                message.timestamp,
+                message.thought_seconds.map(i64::from),
+                message.speaker,
+                message.pre_turn_action_points,
+            ],
+        )
+        .map_err(|source| DbError::Query {
+            context: "failed to insert the spliced message".to_owned(),
+            source,
+        })?;
+    if inserted == 0 {
+        return Err(DbError::MessageNotFound {
+            session_id: session_id.to_owned(),
+            node_id: parent,
+        });
+    }
+    tx.execute(
+        "UPDATE messages SET parent_id = ?1 WHERE session_id = ?2 AND parent_id = ?3 AND id != ?1",
+        params![id as i64, session_id, parent as i64],
+    )
+    .map_err(|source| DbError::Query {
+        context: "failed to move children under the spliced message".to_owned(),
+        source,
+    })?;
+    update_preferred_child(&tx, session_id, parent, id)?;
+    tx.commit().map_err(|source| DbError::Query {
+        context: "failed to commit splice_message".to_owned(),
+        source,
+    })
+}
+
 /// Records `choices` as (parent, preferred child) branch choices and makes `head` the session
 /// head, as one transaction so that a failure in any step leaves the session as it was.
 pub fn select_branch(

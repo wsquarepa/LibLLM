@@ -10,7 +10,7 @@ use crate::error::{DbError, Result};
 use adamantine_core::character::CharacterCard;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::persona::PersonaFile;
-use adamantine_core::session::{Node, NodeId, SaveMode, Session};
+use adamantine_core::session::{Message, Node, NodeId, SaveMode, Session};
 use adamantine_core::system_prompt::SystemPromptFile;
 use adamantine_core::text::error_chain;
 use adamantine_core::worldinfo::WorldBook;
@@ -398,6 +398,20 @@ impl Database {
     /// or nothing.
     pub fn append_node(&mut self, session_id: &str, node: &Node) -> Result<()> {
         sessions::append_node(&mut self.conn, session_id, node)
+    }
+
+    /// Stores `message` as node `id` between `parent` and the parent's children, all or nothing:
+    /// the children move under it, it becomes the branch the parent follows, and it follows the
+    /// branch the parent followed. The head stays. Errors with [`DbError::MessageNotFound`] when
+    /// `parent` is not stored, and with [`DbError::Query`] when `id` is taken.
+    pub fn splice_message(
+        &mut self,
+        session_id: &str,
+        id: NodeId,
+        parent: NodeId,
+        message: &Message,
+    ) -> Result<()> {
+        sessions::splice_message(&mut self.conn, session_id, id, parent, message)
     }
 
     /// Makes `head` the session head and records each (parent, child) pair of `choices` as the

@@ -10,10 +10,10 @@ use adamantine_core::session::{Message, Role};
 use adamantine_core::text::format_size;
 use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
-    CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR, DOCKED_BANNER_SELECTOR, EDIT_SAVE_SELECTOR,
-    NOT_SENT_DIVIDER_SELECTOR, STATUS_STOP_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, body_selector,
-    copy_selector, edit_selector, message_selector, summary_failure_selector,
-    summary_regenerate_selector, summary_toggle_selector,
+    ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR,
+    DOCKED_BANNER_SELECTOR, EDIT_SAVE_SELECTOR, NOT_SENT_DIVIDER_SELECTOR, STATUS_STOP_SELECTOR,
+    SUMMARY_EDIT_CANCEL_SELECTOR, body_selector, copy_selector, edit_selector, message_selector,
+    summary_failure_selector, summary_regenerate_selector, summary_toggle_selector,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
@@ -25,31 +25,6 @@ use crate::support::*;
 
 const CONDENSING_STATUS: &str = "Condensing conversation\u{2026}";
 const NOTES_SUMMARY: &str = "The notes list three errands.";
-
-/// Answers file summary requests with `response`, at most `times` times when given, ahead of
-/// the summaries of [`summaries`].
-fn file_summaries(
-    runtime: &Runtime,
-    server: &MockServer,
-    response: ResponseTemplate,
-    times: Option<u64>,
-) {
-    let mock = Mock::given(method("POST"))
-        .and(path("/v1/completions"))
-        .and(body_partial_json(json!({ "stream": false })))
-        .and(body_string_contains(FILE_REQUEST_START))
-        .respond_with(response)
-        .with_priority(1);
-    let mock = match times {
-        Some(times) => mock.up_to_n_times(times),
-        None => mock,
-    };
-    runtime.block_on(mock.mount(server));
-}
-
-fn file_summary_reply(text: &str) -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({ "choices": [{ "text": text }] }))
-}
 
 /// The prompts of the file summary requests the server received, oldest first.
 fn file_prompts(runtime: &Runtime, server: &MockServer) -> Vec<String> {
@@ -1339,5 +1314,72 @@ async fn cancelling_a_regeneration_leaves_no_pending_file_summary_and_the_next_r
     assert_eq!(
         stored_file_summary(&id, "NOTES TEXT"),
         Some((FileSummaryStatus::Done, NOTES_SUMMARY.to_owned()))
+    );
+}
+
+#[gpui::test]
+async fn a_failed_regenerate_keeps_the_stored_summary_and_condensing_still_uses_it(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, "Fine.");
+    let crashed = ResponseTemplate::new(500).set_body_string("model crashed");
+    file_summaries(&runtime, &server, crashed, None);
+    summaries(&runtime, &server, summary_reply(), None);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let texts = [long("one"), long("two"), long("three"), long("four")];
+    let snapshot = build_snapshot_body("notes.md", STORED_TEXT);
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[
+            (Role::System, &snapshot),
+            (Role::User, &texts[0]),
+            (Role::Assistant, &texts[1]),
+            (Role::User, &texts[2]),
+            (Role::Assistant, &texts[3]),
+        ],
+    );
+    seed_file_summary(&id, FileSummaryStatus::Done, FIRST_SUMMARY);
+    open_stored_viewer(&view, &mut visual);
+    wait_for_summary(&view, &mut visual, FIRST_SUMMARY);
+
+    click(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        summary_failure(&view, visual).is_some()
+    });
+
+    let failure = summary_failure(&view, &visual).expect("the failure is shown");
+    assert!(
+        failure.starts_with("Summary failed: ") && failure.contains("model crashed"),
+        "{failure}"
+    );
+    assert_eq!(
+        summary_shown(&view, &visual),
+        (Some(FIRST_SUMMARY.to_owned()), Some(REGENERATE)),
+        "the summary stays shown and Regenerate stays offered"
+    );
+    assert_eq!(
+        stored_file_summary(&id, STORED_TEXT),
+        Some((FileSummaryStatus::Done, FIRST_SUMMARY.to_owned()))
+    );
+
+    press(&mut visual, "escape");
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |_| !stored_summaries(&id).is_empty());
+
+    let prompt = &conversation_prompts(&runtime, &server)[0];
+    assert!(
+        prompt.contains(&format!(
+            "The user attached a file \"notes.md\". Summary of its contents:\n{FIRST_SUMMARY}"
+        )),
+        "{prompt}"
+    );
+    assert_eq!(
+        file_prompts(&runtime, &server).len(),
+        3,
+        "only the failed attempt asked for a file summary"
     );
 }

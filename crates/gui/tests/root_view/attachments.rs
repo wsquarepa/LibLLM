@@ -10,8 +10,7 @@ use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView};
 use adamantine_gui::chat_view::{
     ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENT_VIEWER_COPY_SELECTOR,
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_SUMMARY_SELECTOR, AttachedFile,
-    RETRY_SELECTOR, ViewedAttachment, attachment_chip_selector, author_selector, body_selector,
-    thumbnail_selector,
+    RETRY_SELECTOR, attachment_chip_selector, author_selector, body_selector, thumbnail_selector,
 };
 use adamantine_gui::settings_modal::SHOW_THINKING_SELECTOR;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
@@ -667,11 +666,6 @@ async fn removing_a_file_being_read_decides_the_file_read_after_it(cx: &mut Test
     assert_eq!(send_unavailable(&view, &visual), None);
 }
 
-/// The attachment the open viewer shows, if one is open.
-fn viewed(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<ViewedAttachment> {
-    chat_value(view, visual, |chat, cx| chat.viewed_attachment(cx))
-}
-
 fn chip_focused(
     view: &Entity<AppView>,
     visual: &mut VisualTestContext,
@@ -894,39 +888,7 @@ async fn the_remove_button_of_a_thumbnail_removes_it_without_opening_the_viewer(
     assert!(viewed(&view, &visual).is_none(), "the viewer stays shut");
 }
 
-const SUMMARIZE_NOW: &str = "Summarize now";
-const REGENERATE: &str = "Regenerate";
-const NOT_SUMMARIZED: &str = "Not summarized yet";
-const SUMMARIZING: &str = "Summarizing\u{2026}";
-const STORED_TEXT: &str = "zebra zebra";
-const FIRST_SUMMARY: &str = "The notes are about zebras.";
 const SECOND_SUMMARY: &str = "Zebras, twice over.";
-const FILE_REQUEST_START: &str = "--- FILE ---";
-
-/// Answers the file summary requests of `server` with `response`, up to `times` times when
-/// given, ahead of the chat replies.
-fn mount_file_summaries(
-    runtime: &Runtime,
-    server: &MockServer,
-    response: ResponseTemplate,
-    times: Option<u64>,
-    priority: u8,
-) {
-    let mock = Mock::given(method("POST"))
-        .and(path("/v1/completions"))
-        .and(body_string_contains(FILE_REQUEST_START))
-        .respond_with(response)
-        .with_priority(priority);
-    let mock = match times {
-        Some(times) => mock.up_to_n_times(times),
-        None => mock,
-    };
-    runtime.block_on(mock.mount(server));
-}
-
-fn summary_reply(text: &str) -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({ "choices": [{ "text": text }] }))
-}
 
 fn file_summary_requests(runtime: &Runtime, server: &MockServer) -> usize {
     runtime
@@ -957,42 +919,6 @@ fn open_chat_over_stored_file(
     (view, visual, id, server)
 }
 
-fn open_stored_viewer(view: &Entity<AppView>, visual: &mut VisualTestContext) {
-    focus_message(visual, 0);
-    press(visual, "tab");
-    activate_focused(visual);
-    assert!(viewed(view, visual).is_some(), "the chip opens the viewer");
-}
-
-/// What the open viewer says of the file summary, and its action.
-fn summary_shown(
-    view: &Entity<AppView>,
-    visual: &VisualTestContext,
-) -> (Option<String>, Option<&'static str>) {
-    viewed(view, visual)
-        .map(|viewed| (viewed.summary, viewed.summary_action))
-        .expect("the viewer is open")
-}
-
-fn wait_for_summary(view: &Entity<AppView>, visual: &mut VisualTestContext, wanted: &str) {
-    wait_until(visual, |visual| {
-        summary_shown(view, visual).0.as_deref() == Some(wanted)
-    });
-}
-
-fn seed_file_summary(id: &str, status: FileSummaryStatus, summary: &str) {
-    let db = stored_database();
-    let hash = content_hash_hex(STORED_TEXT.as_bytes());
-    db.insert_pending_file_summary(id, &hash, "notes.md")
-        .expect("the row is stored");
-    match status {
-        FileSummaryStatus::Done => db.set_file_summary_done(id, &hash, summary),
-        FileSummaryStatus::Failed => db.set_file_summary_failed(id, &hash, summary),
-        FileSummaryStatus::Pending => Ok(0),
-    }
-    .expect("the row is resolved");
-}
-
 #[gpui::test]
 async fn an_unsummarized_stored_file_offers_summarize_now_and_shows_the_summary_when_it_arrives(
     cx: &mut TestAppContext,
@@ -1001,8 +927,8 @@ async fn an_unsummarized_stored_file_offers_summarize_now_and_shows_the_summary_
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id, server) =
         open_chat_over_stored_file(cx, &runtime, Config::default());
-    let slow = summary_reply(FIRST_SUMMARY).set_delay(Duration::from_millis(600));
-    mount_file_summaries(&runtime, &server, slow, None, 1);
+    let slow = file_summary_reply(FIRST_SUMMARY).set_delay(Duration::from_millis(600));
+    file_summaries(&runtime, &server, slow, None);
     open_stored_viewer(&view, &mut visual);
     wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
     assert_eq!(summary_shown(&view, &visual).1, Some(SUMMARIZE_NOW));
@@ -1037,7 +963,7 @@ async fn regenerate_replaces_the_stored_summary_with_a_new_one(cx: &mut TestAppC
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id, server) =
         open_chat_over_stored_file(cx, &runtime, Config::default());
-    mount_file_summaries(&runtime, &server, summary_reply(SECOND_SUMMARY), None, 1);
+    file_summaries(&runtime, &server, file_summary_reply(SECOND_SUMMARY), None);
     seed_file_summary(&id, FileSummaryStatus::Done, FIRST_SUMMARY);
     open_stored_viewer(&view, &mut visual);
     wait_for_summary(&view, &mut visual, FIRST_SUMMARY);
@@ -1057,8 +983,8 @@ async fn a_failed_summary_shows_its_reason_and_summarize_now_tries_again(cx: &mu
     let (view, mut visual, _id, server) =
         open_chat_over_stored_file(cx, &runtime, Config::default());
     let crashed = ResponseTemplate::new(500).set_body_string("model crashed");
-    mount_file_summaries(&runtime, &server, crashed, Some(3), 1);
-    mount_file_summaries(&runtime, &server, summary_reply(FIRST_SUMMARY), None, 2);
+    file_summaries(&runtime, &server, crashed, Some(3));
+    file_summaries(&runtime, &server, file_summary_reply(FIRST_SUMMARY), None);
     open_stored_viewer(&view, &mut visual);
     wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
 
@@ -1154,4 +1080,31 @@ async fn a_pending_thumbnail_says_not_summarized_yet_and_offers_no_action(cx: &m
 
     assert_eq!(summary_shown(&view, &visual).1, None);
     assert_eq!(file_summary_requests(&runtime, &server), 0);
+}
+
+#[gpui::test]
+async fn a_summary_pending_past_the_per_file_limit_is_offered_again(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id, server) =
+        open_chat_over_stored_file(cx, &runtime, Config::default());
+    file_summaries(&runtime, &server, file_summary_reply(FIRST_SUMMARY), None);
+    stored_database()
+        .insert_pending_file_summary(&id, &content_hash_hex(STORED_TEXT.as_bytes()), "notes.md")
+        .expect("the row is stored");
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute(
+            "UPDATE file_summaries SET updated_at = '2000-01-01T00:00:00Z' WHERE session_id = ?1",
+            [&id],
+        )
+        .expect("the row is backdated");
+
+    open_stored_viewer(&view, &mut visual);
+
+    wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
+    assert_eq!(summary_shown(&view, &visual).1, Some(SUMMARIZE_NOW));
+    click(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
+    wait_for_summary(&view, &mut visual, FIRST_SUMMARY);
+    assert_eq!(file_summary_requests(&runtime, &server), 1);
 }

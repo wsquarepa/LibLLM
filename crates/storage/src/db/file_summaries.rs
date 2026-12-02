@@ -15,6 +15,8 @@ pub struct FileSummaryRow {
     pub basename: String,
     pub summary: String,
     pub status: FileSummaryStatus,
+    /// When the row last changed, as an RFC 3339 UTC timestamp.
+    pub updated_at: String,
 }
 
 /// Insert a new `pending` row. If a row already exists for
@@ -209,7 +211,7 @@ pub fn lookup(
 ) -> Result<Option<FileSummaryRow>> {
     let row = conn
         .query_row(
-            "SELECT basename, summary, status
+            "SELECT basename, summary, status, updated_at
              FROM file_summaries
              WHERE session_id = ?1 AND content_hash = ?2",
             params![session_id, content_hash],
@@ -218,6 +220,7 @@ pub fn lookup(
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
                 ))
             },
         )
@@ -228,7 +231,7 @@ pub fn lookup(
         })?;
     match row {
         None => Ok(None),
-        Some((basename, summary, status)) => {
+        Some((basename, summary, status, updated_at)) => {
             let status = FileSummaryStatus::parse(&status).map_err(|e| DbError::Query {
                 context: format!("invalid file_summaries.status value: {e}"),
                 source: rusqlite::Error::InvalidColumnType(
@@ -241,6 +244,7 @@ pub fn lookup(
                 basename,
                 summary,
                 status,
+                updated_at,
             }))
         }
     }

@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use adamantine_app::chat::ChatConnection;
+use adamantine_app::file_summarizer::Regeneration;
 use adamantine_core::text::{error_chain, format_size};
 use gpui::{
     AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
@@ -71,6 +72,8 @@ pub struct ViewedAttachment {
     pub summary: Option<String>,
     /// The label of the summary action, `None` while there is none.
     pub summary_action: Option<&'static str>,
+    /// Why the last Regenerate failed, while the summary it left in place is shown.
+    pub summary_failure: Option<String>,
 }
 
 pub(super) struct AttachmentViewer {
@@ -84,6 +87,8 @@ pub(super) struct AttachmentViewer {
     /// to ask for.
     target: Option<SummaryTarget>,
     summary: SummaryState,
+    /// Why the last Regenerate failed, while the summary it left in place is shown.
+    kept_failure: Option<String>,
     /// Following the summary's state. Dropping the task stops it.
     following: Option<Task<()>>,
     /// The request for a summary that Summarize now or Regenerate made, while it runs.
@@ -115,9 +120,16 @@ impl AttachmentViewer {
             connection,
             target,
             summary: SummaryState::Absent,
+            kept_failure: None,
             following: None,
             requesting: None,
         }
+    }
+
+    /// The reason of the last Regenerate's failure, shown with the summary it kept.
+    fn kept_summary_failure(&self) -> Option<String> {
+        let reason = self.kept_failure.as_deref()?;
+        matches!(self.summary, SummaryState::Done(_)).then(|| viewer_summary::failure_text(reason))
     }
 
     /// The action offered for the summary: none for a file that is in no Session.
@@ -166,6 +178,7 @@ impl AttachmentViewer {
             return;
         }
         self.summary = SummaryState::Summarizing;
+        self.kept_failure = None;
         self.following = None;
         let request = tokio_bridge::spawn(cx, viewer_summary::request(connection, target));
         self.requesting = Some(cx.spawn(async move |viewer, cx| {
@@ -179,9 +192,14 @@ impl AttachmentViewer {
         cx.notify();
     }
 
-    fn summary_requested(&mut self, outcome: Result<(), String>, cx: &mut Context<Self>) {
+    fn summary_requested(&mut self, outcome: Result<Regeneration, String>, cx: &mut Context<Self>) {
         match outcome {
-            Ok(()) => self.follow_summary(cx),
+            Ok(regeneration) => {
+                if let Regeneration::KeptPrevious(reason) = regeneration {
+                    self.kept_failure = Some(reason);
+                }
+                self.follow_summary(cx);
+            }
             Err(reason) => {
                 tracing::warn!(reason = %reason, "chat_view.viewer_summary_request");
                 self.summary_is(SummaryState::Failed(reason), cx);
@@ -207,13 +225,17 @@ impl AttachmentViewer {
                 .items_start()
                 .justify_between()
                 .child(
-                    div()
+                    v_flex()
                         .id("attachment-viewer-summary-text")
                         .flex_1()
                         .min_w_0()
                         .max_h(SUMMARY_MAX_HEIGHT)
                         .overflow_y_scroll()
                         .text_size(SECONDARY_SIZE)
+                        .children(
+                            self.kept_summary_failure()
+                                .map(|failure| div().text_color(cx.theme().danger).child(failure)),
+                        )
                         .child(text),
                 )
                 .children(action),
@@ -241,6 +263,7 @@ impl AttachmentViewer {
             shown_rows: self.text_view.read(cx).visible_row_range(),
             summary: self.summary.text(),
             summary_action: self.summary_action(),
+            summary_failure: self.kept_summary_failure(),
         }
     }
 

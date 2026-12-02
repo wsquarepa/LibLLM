@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use thiserror::Error;
 
 use adamantine_core::files::{FileSummary, FileSummaryStatus, FileToSummarize};
@@ -18,7 +19,7 @@ use adamantine_protocol::redact::redact_error_text;
 use adamantine_protocol::summarize::SAFETY_PAD;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::DbError;
-use adamantine_storage::db::Database;
+use adamantine_storage::db::{Database, FileSummaryRow};
 
 use crate::chat::ChatContext;
 
@@ -53,12 +54,41 @@ pub enum FileSummaryError {
         #[source]
         source: tokio::time::error::Elapsed,
     },
+    #[error("the file summary row changed at {updated_at}, which is not a timestamp")]
+    Timestamp {
+        updated_at: String,
+        #[source]
+        source: chrono::ParseError,
+    },
     #[error("the summary request for {basename} could not be counted")]
     Count {
         basename: String,
         #[source]
         source: ApiError,
     },
+}
+
+/// What a person waiting on a file's summary is told of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SummaryProgress {
+    /// There is no summary, and none is being made: no row, or a `pending` one that was not
+    /// touched for longer than the per-file limit, as when the process making it was lost.
+    Absent,
+    InProgress,
+    Done(String),
+    /// Failed, with the reason.
+    Failed(String),
+}
+
+/// How [`FileSummarizer::regenerate`] ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Regeneration {
+    /// The outcome is stored in the file's row, or is being stored by whoever else is making it:
+    /// read it with [`FileSummarizer::progress`].
+    Stored,
+    /// The request failed with this reason, and the `done` summary it was to replace is still
+    /// stored.
+    KeptPrevious(String),
 }
 
 pub type Result<T> = std::result::Result<T, FileSummaryError>;
@@ -113,6 +143,37 @@ impl FileSummarizer {
         }))
     }
 
+    /// How the summary of `content_hash` in `session_id` stands, as [`SummaryProgress`] says.
+    /// Errors with [`FileSummaryError::Storage`] when it cannot be read, or
+    /// [`FileSummaryError::Timestamp`] when a `pending` row has no readable time.
+    pub fn progress(&self, session_id: &str, content_hash: &str) -> Result<SummaryProgress> {
+        let row = self
+            .db
+            .file_summary(session_id, content_hash)
+            .map_err(FileSummaryError::Storage)?;
+        Ok(match row {
+            None => SummaryProgress::Absent,
+            Some(row) => match row.status {
+                FileSummaryStatus::Done => SummaryProgress::Done(row.summary),
+                FileSummaryStatus::Failed => SummaryProgress::Failed(row.summary),
+                FileSummaryStatus::Pending if self.is_stale(&row)? => SummaryProgress::Absent,
+                FileSummaryStatus::Pending => SummaryProgress::InProgress,
+            },
+        })
+    }
+
+    /// Whether the `pending` `row` was last touched longer ago than the per-file limit.
+    fn is_stale(&self, row: &FileSummaryRow) -> Result<bool> {
+        let touched = DateTime::parse_from_rfc3339(&row.updated_at).map_err(|source| {
+            FileSummaryError::Timestamp {
+                updated_at: row.updated_at.clone(),
+                source,
+            }
+        })?;
+        let age = Utc::now().signed_duration_since(touched);
+        Ok(age.to_std().is_ok_and(|age| age > self.per_file_timeout))
+    }
+
     /// Summarizes `file` in `session_id` when it has no stored summary yet, and stores the
     /// outcome: `done` with the summary, or `failed` with the reason when the request would not
     /// fit the context limit less the reply cap and a safety pad ([`TOO_LARGE_TO_SUMMARIZE`]),
@@ -137,23 +198,67 @@ impl FileSummarizer {
             body_bytes = file.body.len(),
             "files.summary.start"
         );
-        let outcome = match self.request(file).await {
-            Ok(summary) if summary.is_empty() => Err(EMPTY_SUMMARY.to_owned()),
-            outcome => outcome,
-        };
+        let outcome = self.outcome(file).await;
         self.resolve(session_id, &file.content_hash, outcome)
     }
 
-    /// Replaces the stored summary of `file` in `session_id` with a new one, for the user's
-    /// Summarize now on a failed summary and Regenerate on a done one: the settled row is
-    /// deleted, then the file is summarized as [`Self::summarize`] does. A row that is `pending`,
-    /// made by someone else, is left as it is. Errors with [`FileSummaryError::Storage`] when a
-    /// row cannot be deleted or written.
-    pub async fn regenerate(&mut self, session_id: &str, file: &FileToSummarize) -> Result<()> {
-        self.db
-            .delete_settled_file_summary(session_id, &file.content_hash)
+    /// The summary of `file`, or the reason there is none. An empty reply is a reason.
+    async fn outcome(&mut self, file: &FileToSummarize) -> std::result::Result<String, String> {
+        match self.request(file).await {
+            Ok(summary) if summary.is_empty() => Err(EMPTY_SUMMARY.to_owned()),
+            outcome => outcome,
+        }
+    }
+
+    /// Asks again for the summary of `file` in `session_id`, for the user's Summarize now and
+    /// Regenerate.
+    ///
+    /// A `done` summary stays stored while the request runs, and is replaced only when it
+    /// succeeds. When it fails the summary is kept and the reason is returned as
+    /// [`Regeneration::KeptPrevious`], so that condensing never loses a good summary to a failed
+    /// attempt. A `failed` row, or a `pending` one not touched for longer than the per-file
+    /// limit, holds nothing worth keeping and is replaced by [`Self::summarize`]'s outcome. A
+    /// `pending` row that is still being made elsewhere is left as it is.
+    ///
+    /// Errors with [`FileSummaryError::Storage`] when a row cannot be read, deleted or written.
+    pub async fn regenerate(
+        &mut self,
+        session_id: &str,
+        file: &FileToSummarize,
+    ) -> Result<Regeneration> {
+        let row = self
+            .db
+            .file_summary(session_id, &file.content_hash)
             .map_err(FileSummaryError::Storage)?;
-        self.summarize(session_id, file).await
+        match row.map(|row| (row.status, row)) {
+            Some((FileSummaryStatus::Done, _)) => {
+                return match self.outcome(file).await {
+                    Ok(summary) => {
+                        self.db
+                            .set_file_summary_done(session_id, &file.content_hash, &summary)
+                            .map_err(FileSummaryError::Storage)?;
+                        Ok(Regeneration::Stored)
+                    }
+                    Err(reason) => Ok(Regeneration::KeptPrevious(reason)),
+                };
+            }
+            Some((FileSummaryStatus::Failed, _)) => {
+                self.db
+                    .delete_settled_file_summary(session_id, &file.content_hash)
+                    .map_err(FileSummaryError::Storage)?;
+            }
+            Some((FileSummaryStatus::Pending, row)) => {
+                if !self.is_stale(&row)? {
+                    return Ok(Regeneration::Stored);
+                }
+                self.db
+                    .delete_pending_file_summary(session_id, &file.content_hash)
+                    .map_err(FileSummaryError::Storage)?;
+            }
+            None => {}
+        }
+        self.summarize(session_id, file).await?;
+        Ok(Regeneration::Stored)
     }
 
     /// Makes sure each of `files` has a `done` or `failed` summary in `session_id`, and returns
@@ -538,6 +643,7 @@ mod tests {
             .insert_pending_file_summary(&store.session_id, &notes().content_hash, "notes.md")
             .expect("the row is stored");
         let mut summarizer = summarizer(&store, &server);
+        summarizer.per_file_timeout = PER_FILE_TIMEOUT;
 
         summarizer
             .regenerate(&store.session_id, &notes())
@@ -555,6 +661,170 @@ mod tests {
                 .await
                 .unwrap_or_default()
                 .is_empty()
+        );
+    }
+
+    fn seed(store: &Store, status: FileSummaryStatus, summary: &str) {
+        let file = notes();
+        let reader = &store.reader;
+        reader
+            .insert_pending_file_summary(&store.session_id, &file.content_hash, "notes.md")
+            .expect("the row is stored");
+        match status {
+            FileSummaryStatus::Done => {
+                reader.set_file_summary_done(&store.session_id, &file.content_hash, summary)
+            }
+            FileSummaryStatus::Failed => {
+                reader.set_file_summary_failed(&store.session_id, &file.content_hash, summary)
+            }
+            FileSummaryStatus::Pending => Ok(0),
+        }
+        .expect("the row is resolved");
+    }
+
+    fn backdate(store: &Store) {
+        rusqlite::Connection::open(&store.path)
+            .expect("the database opens")
+            .execute(
+                "UPDATE file_summaries SET updated_at = '2000-01-01T00:00:00Z'",
+                [],
+            )
+            .expect("the row is backdated");
+    }
+
+    async fn completing(server: &MockServer, response: ResponseTemplate) {
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(response)
+            .mount(server)
+            .await;
+    }
+
+    fn reply(text: &str) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(json!({ "choices": [{ "text": text }] }))
+    }
+
+    #[tokio::test]
+    async fn regenerating_a_done_summary_replaces_it_only_when_the_request_succeeds() {
+        let store = store();
+        let server = MockServer::start().await;
+        completing(&server, reply("new")).await;
+        seed(&store, FileSummaryStatus::Done, "old");
+        let mut summarizer = summarizer(&store, &server);
+
+        let outcome = summarizer
+            .regenerate(&store.session_id, &notes())
+            .await
+            .expect("the summary is regenerated");
+
+        assert_eq!(outcome, Regeneration::Stored);
+        assert_eq!(
+            stored(&store),
+            Some((FileSummaryStatus::Done, "new".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_regeneration_keeps_the_done_summary() {
+        let store = store();
+        let server = MockServer::start().await;
+        completing(
+            &server,
+            ResponseTemplate::new(500).set_body_string("crashed"),
+        )
+        .await;
+        seed(&store, FileSummaryStatus::Done, "old");
+        let mut summarizer = summarizer(&store, &server);
+
+        let outcome = summarizer
+            .regenerate(&store.session_id, &notes())
+            .await
+            .expect("the failure is reported");
+
+        let Regeneration::KeptPrevious(reason) = outcome else {
+            panic!("expected the previous summary kept, got {outcome:?}");
+        };
+        assert!(reason.contains("500"), "{reason}");
+        assert_eq!(
+            stored(&store),
+            Some((FileSummaryStatus::Done, "old".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_regeneration_keeps_the_done_summary() {
+        let store = store();
+        let server = MockServer::start().await;
+        completing(&server, reply("  ")).await;
+        seed(&store, FileSummaryStatus::Done, "old");
+        let mut summarizer = summarizer(&store, &server);
+
+        let outcome = summarizer
+            .regenerate(&store.session_id, &notes())
+            .await
+            .expect("the failure is reported");
+
+        assert_eq!(
+            outcome,
+            Regeneration::KeptPrevious(EMPTY_SUMMARY.to_owned())
+        );
+        assert_eq!(
+            stored(&store),
+            Some((FileSummaryStatus::Done, "old".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pending_row_past_the_per_file_limit_is_absent_and_regeneration_takes_it_over() {
+        let store = store();
+        let server = MockServer::start().await;
+        completing(&server, reply("fresh")).await;
+        seed(&store, FileSummaryStatus::Pending, "");
+        backdate(&store);
+        let mut summarizer = summarizer(&store, &server);
+        summarizer.per_file_timeout = PER_FILE_TIMEOUT;
+        let hash = notes().content_hash;
+
+        assert_eq!(
+            summarizer.progress(&store.session_id, &hash).unwrap(),
+            SummaryProgress::Absent
+        );
+        summarizer
+            .regenerate(&store.session_id, &notes())
+            .await
+            .expect("the stale row is replaced");
+
+        assert_eq!(
+            stored(&store),
+            Some((FileSummaryStatus::Done, "fresh".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_recent_pending_row_is_in_progress_and_progress_reads_the_other_states() {
+        let store = store();
+        let server = MockServer::start().await;
+        seed(&store, FileSummaryStatus::Pending, "");
+        let mut summarizer = summarizer(&store, &server);
+        summarizer.per_file_timeout = PER_FILE_TIMEOUT;
+        let hash = notes().content_hash;
+        let progress =
+            |summarizer: &FileSummarizer| summarizer.progress(&store.session_id, &hash).unwrap();
+
+        assert_eq!(progress(&summarizer), SummaryProgress::InProgress);
+        store
+            .reader
+            .set_file_summary_failed(&store.session_id, &hash, "why")
+            .unwrap();
+        assert_eq!(progress(&summarizer), SummaryProgress::Failed("why".into()));
+        store
+            .reader
+            .set_file_summary_done(&store.session_id, &hash, "text")
+            .unwrap();
+        assert_eq!(progress(&summarizer), SummaryProgress::Done("text".into()));
+        assert_eq!(
+            summarizer.progress(&store.session_id, "other").unwrap(),
+            SummaryProgress::Absent
         );
     }
 }

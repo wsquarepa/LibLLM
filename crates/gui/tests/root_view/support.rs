@@ -23,6 +23,7 @@ use adamantine_backup::index::BackupType;
 use adamantine_core::config::{
     AuthKind, BackupConfig, ComposerConfig, Config, SummarizationConfig, ThemeMode,
 };
+use adamantine_core::files::{FileSummaryStatus, content_hash_hex};
 use adamantine_core::preset::DEEPSEEK_REASONING_PRESET_ID;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
@@ -32,8 +33,9 @@ use adamantine_gui::app_view::{
     observe_feedback_text,
 };
 use adamantine_gui::chat_view::{
-    ATTACH_SELECTOR, COMMAND_DRAWER_SELECTOR, COMPOSER_SELECTOR, ChatView, author_selector,
-    body_selector, header_portrait_selector, shown_actions_selector, timestamp_selector,
+    ATTACH_SELECTOR, COMMAND_DRAWER_SELECTOR, COMPOSER_SELECTOR, ChatView, ViewedAttachment,
+    author_selector, body_selector, header_portrait_selector, shown_actions_selector,
+    timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
     ChipKind, Chosen, ComposerChips, chip_chevron_selector, sampling_option_selector,
@@ -74,7 +76,7 @@ use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
 use uuid::Uuid;
-use wiremock::matchers::{body_partial_json, method, path};
+use wiremock::matchers::{body_partial_json, body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// Points the config crate at a fresh data directory for this test's thread, so the view writes
@@ -2674,4 +2676,94 @@ pub(crate) fn stored_summaries(id: &str) -> Vec<(String, Option<usize>, Vec<usiz
 pub(crate) fn send(visual: &mut VisualTestContext, text: &str) {
     type_message(visual, text);
     press_enter(visual);
+}
+
+// The attachment viewer and the summary state it shows.
+
+/// The attachment the open viewer shows, if one is open.
+pub(crate) fn viewed(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Option<ViewedAttachment> {
+    chat_value(view, visual, |chat, cx| chat.viewed_attachment(cx))
+}
+
+pub(crate) const SUMMARIZE_NOW: &str = "Summarize now";
+pub(crate) const REGENERATE: &str = "Regenerate";
+pub(crate) const NOT_SUMMARIZED: &str = "Not summarized yet";
+pub(crate) const SUMMARIZING: &str = "Summarizing\u{2026}";
+pub(crate) const STORED_TEXT: &str = "zebra zebra";
+pub(crate) const FIRST_SUMMARY: &str = "The notes are about zebras.";
+
+pub(crate) fn open_stored_viewer(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    focus_message(visual, 0);
+    press(visual, "tab");
+    activate_focused(visual);
+    assert!(viewed(view, visual).is_some(), "the chip opens the viewer");
+}
+
+/// What the open viewer says of the file summary, and its action.
+pub(crate) fn summary_shown(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> (Option<String>, Option<&'static str>) {
+    viewed(view, visual)
+        .map(|viewed| (viewed.summary, viewed.summary_action))
+        .expect("the viewer is open")
+}
+
+pub(crate) fn wait_for_summary(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    wanted: &str,
+) {
+    wait_until(visual, |visual| {
+        summary_shown(view, visual).0.as_deref() == Some(wanted)
+    });
+}
+
+pub(crate) fn seed_file_summary(id: &str, status: FileSummaryStatus, summary: &str) {
+    let db = stored_database();
+    let hash = content_hash_hex(STORED_TEXT.as_bytes());
+    db.insert_pending_file_summary(id, &hash, "notes.md")
+        .expect("the row is stored");
+    match status {
+        FileSummaryStatus::Done => db.set_file_summary_done(id, &hash, summary),
+        FileSummaryStatus::Failed => db.set_file_summary_failed(id, &hash, summary),
+        FileSummaryStatus::Pending => Ok(0),
+    }
+    .expect("the row is resolved");
+}
+
+/// Answers file summary requests with `response`, at most `times` times when given, ahead of
+/// other non-streamed completions.
+pub(crate) fn file_summaries(
+    runtime: &Runtime,
+    server: &MockServer,
+    response: ResponseTemplate,
+    times: Option<u64>,
+) {
+    let mock = Mock::given(method("POST"))
+        .and(path("/v1/completions"))
+        .and(body_partial_json(json!({ "stream": false })))
+        .and(body_string_contains(FILE_REQUEST_START))
+        .respond_with(response)
+        .with_priority(1);
+    let mock = match times {
+        Some(times) => mock.up_to_n_times(times),
+        None => mock,
+    };
+    runtime.block_on(mock.mount(server));
+}
+
+pub(crate) fn file_summary_reply(text: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({ "choices": [{ "text": text }] }))
+}
+
+/// Why the last Regenerate failed, as the open viewer says it.
+pub(crate) fn summary_failure(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Option<String> {
+    viewed(view, visual).and_then(|viewed| viewed.summary_failure)
 }

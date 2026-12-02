@@ -174,6 +174,11 @@ impl ChatView {
             .condensing
             .take()
             .and_then(|active| active.regenerating);
+        // A Stop from here on stops the waiting request itself, since there is no condensing
+        // left to cancel.
+        if let Some(generation) = self.generation.as_mut() {
+            generation.awaits_condensing = false;
+        }
         match outcome {
             Ok(Condensed::Stored { .. }) => {
                 if regenerating.is_none() {

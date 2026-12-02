@@ -178,6 +178,48 @@ async fn escape_while_a_send_waits_cancels_condensing_and_sends(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn escape_just_after_condensing_ends_stops_the_waiting_send(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, &long("story").repeat(3));
+    let held = HeldSummaries::start(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing_at(&held),
+        &mock_backend_url(&server),
+        &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
+    );
+    send(&mut visual, "Tell me a story");
+    wait_until(&mut visual, |_| held.prompts().len() == 1);
+    send(&mut visual, "Another");
+    wait_until(&mut visual, |visual| {
+        status(&view, visual).as_deref() == Some(CONDENSING_STATUS)
+    });
+
+    held.release();
+    // One task at a time, so Escape lands after condensing has ended and before the waiting send
+    // has gone on. A click would not: the test context runs every task between its mouse down
+    // and mouse up.
+    while chat_value(&view, &visual, |chat, cx| chat.writing_status(cx)).as_deref()
+        == Some(CONDENSING_STATUS)
+    {
+        if !visual.executor().tick() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    keys(&mut visual, "escape");
+    wait_for_idle_chat(&view, &mut visual);
+
+    let replies = stored_messages(&id)
+        .into_iter()
+        .filter(|(role, _)| *role == Role::Assistant)
+        .count();
+    assert_eq!(replies, 2, "the stopped send stores no reply");
+    assert_eq!(stored_summaries(&id).len(), 1);
+}
+
+#[gpui::test]
 async fn a_failed_condensing_lets_the_send_through_and_offers_retry_and_details(
     cx: &mut TestAppContext,
 ) {

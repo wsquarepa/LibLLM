@@ -7,6 +7,7 @@ use adamantine_core::files::{is_snapshot, rewrite_user_message};
 use adamantine_core::preset::{InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile_rules};
 use adamantine_core::session::{Message, Role, Session};
+use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
 use adamantine_core::template::apply_template_vars;
 use adamantine_core::text::error_chain;
 use adamantine_core::worldinfo::{ActivatedEntry, RuntimeWorldBook};
@@ -22,9 +23,10 @@ use crate::sessions::{load_active_card_author_note, load_active_persona};
 ///
 /// Falls back to the builtin assistant or roleplay prompt when the session has no explicit
 /// system prompt. Appends persona description when a character session has a persona set.
-/// Returns `None` when neither a base prompt nor a persona is available. A builtin prompt,
-/// persona or card that does not exist is left out (the card's slug stands in for its name);
-/// one that exists but cannot be read is returned as the error.
+/// Returns `None` when neither a base prompt nor a persona is available. A persona or card that
+/// does not exist is left out (the card's slug stands in for its name); one that exists but
+/// cannot be read is returned as the error. The builtin prompts are always stored, so failing to
+/// load one is an error too.
 #[expect(clippy::expect_used, reason = "has_persona is persona.is_some()")]
 pub fn build_effective_system_prompt(
     session: &Session,
@@ -34,13 +36,13 @@ pub fn build_effective_system_prompt(
 
     let session_prompt = session.system_prompt.as_deref().unwrap_or("");
 
-    let builtin_name = if is_character {
-        adamantine_core::system_prompt::BUILTIN_ROLEPLAY
+    let builtin_id = if is_character {
+        ROLEPLAY_SYSTEM_PROMPT_ID
     } else {
-        adamantine_core::system_prompt::BUILTIN_ASSISTANT
+        ASSISTANT_SYSTEM_PROMPT_ID
     };
     let resolved_default = match db {
-        Some(db) => optional(db.load_prompt(builtin_name))?.map(|p| p.content),
+        Some(db) => Some(db.load_system_prompt(builtin_id)?.content),
         None => None,
     };
     let config_default = resolved_default.as_deref().unwrap_or("");

@@ -181,8 +181,66 @@ fn import_prompt_from_txt() {
     );
 
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
-    let prompt = db.load_prompt("myprompt").expect("load myprompt");
-    assert_eq!(prompt.content, "You are a concise technical writer.");
+    assert_eq!(
+        prompt_contents(&db),
+        [
+            ("Assistant".to_owned(), String::new()),
+            ("Roleplay".to_owned(), String::new()),
+            (
+                "myprompt".to_owned(),
+                "You are a concise technical writer.".to_owned()
+            ),
+        ]
+    );
+}
+
+/// Every stored system prompt as `(name, content)`, in list order.
+#[expect(clippy::expect_used, reason = "the imported database must be listable")]
+fn prompt_contents(db: &Database) -> Vec<(String, String)> {
+    db.list_system_prompts()
+        .expect("list prompts")
+        .into_iter()
+        .map(|prompt| (prompt.name, prompt.content))
+        .collect()
+}
+
+#[test]
+fn import_fails_only_the_prompt_whose_name_is_taken_ignoring_case() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    std::fs::create_dir_all(&first).expect("create first");
+    std::fs::create_dir_all(&second).expect("create second");
+    let muse = first.join("Muse.txt");
+    let taken = second.join("MUSE.txt");
+    let built_in = first.join("assistant.txt");
+    let other = first.join("Zeal.txt");
+    std::fs::write(&muse, "Be poetic.").expect("write");
+    std::fs::write(&taken, "Be loud.").expect("write");
+    std::fs::write(&built_in, "Be helpful.").expect("write");
+    std::fs::write(&other, "Be keen.").expect("write");
+
+    let output = Command::new(client_bin())
+        .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
+        .args(["--type", "prompt"])
+        .args([&muse, &taken, &built_in, &other])
+        .output()
+        .expect("spawn client");
+
+    assert!(!output.status.success(), "expected non-zero exit");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("already exists"), "stderr: {stderr}");
+    let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
+    assert_eq!(
+        prompt_contents(&db),
+        [
+            ("Assistant".to_owned(), String::new()),
+            ("Roleplay".to_owned(), String::new()),
+            ("Muse".to_owned(), "Be poetic.".to_owned()),
+            ("Zeal".to_owned(), "Be keen.".to_owned()),
+        ]
+    );
 }
 
 #[test]

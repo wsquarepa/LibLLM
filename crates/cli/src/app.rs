@@ -487,7 +487,6 @@ fn open_turn_database(
             Some(database) => database,
             None => open_database(&data_dir, keys.as_ref().map(KeySet::db_key))?,
         };
-        db.ensure_builtin_prompts()?;
         let id = args
             .continue_session
             .clone()

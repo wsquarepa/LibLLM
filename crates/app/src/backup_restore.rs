@@ -222,6 +222,10 @@ mod tests {
         connection
             .execute_batch(&format!(
                 "DELETE FROM schema_version WHERE version > {version};
+                 DROP TABLE system_prompts;
+                 CREATE TABLE system_prompts (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
+                     content TEXT NOT NULL, builtin INTEGER NOT NULL, created_at TEXT NOT NULL,
+                     updated_at TEXT NOT NULL);
                  DROP TRIGGER keep_default_sampling_preset;
                  DROP TABLE instruct_presets;
                  DROP TABLE context_presets;

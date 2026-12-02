@@ -20,6 +20,7 @@ use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::ContextPreset;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::{Session, generate_session_id};
+use adamantine_core::system_prompt::{ROLEPLAY_SYSTEM_PROMPT_ID, SystemPrompt};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use tempfile::TempDir;
@@ -319,15 +320,29 @@ fn an_empty_trimmed_stem_is_rejected() {
 }
 
 #[test]
-fn a_name_that_produces_an_empty_slug_is_rejected() {
+fn a_name_that_produces_an_empty_slug_is_rejected_for_a_slug_keyed_kind() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(&dir, "日本.txt", b"text");
 
-    let error = read_file(&path, Some(ImportKind::SystemPrompt)).unwrap_err();
+    let error = read_file(&path, Some(ImportKind::Persona)).unwrap_err();
 
     assert!(
         matches!(error, ImportError::NameWithoutKey { ref name, .. } if name == "日本"),
         "{error:?}"
+    );
+}
+
+#[test]
+fn a_system_prompt_is_keyed_by_uuid_so_a_name_without_a_slug_is_stored() {
+    let (dir, db) = database();
+    let path = write(&dir, "日本.txt", b"text");
+
+    let stored = insert(&db, &only_item(&path, Some(ImportKind::SystemPrompt))).unwrap();
+
+    assert_eq!(stored.name(), "日本");
+    assert_eq!(
+        find_by_name(&db, ImportKind::SystemPrompt, "日本").unwrap(),
+        Some(stored)
     );
 }
 
@@ -508,7 +523,9 @@ fn every_other_kind_replaces_a_stored_item_in_place() {
         &only_item(&new_text, Some(ImportKind::SystemPrompt)),
     )
     .unwrap();
-    let stored = db.load_prompt(prompt.key()).unwrap();
+    let stored = db
+        .load_system_prompt(prompt.key().parse().unwrap())
+        .unwrap();
     assert_eq!(
         (stored.name.as_str(), stored.content.as_str()),
         ("muse", "new")
@@ -857,10 +874,9 @@ fn a_text_persona_replacing_one_with_a_picture_keeps_its_identity_and_clears_the
 }
 
 #[test]
-fn a_built_in_system_prompt_is_replaced_in_place_and_stays_built_in() {
+fn a_built_in_system_prompt_is_replaced_in_place_and_keeps_its_name() {
     let (dir, mut db) = database();
-    db.ensure_builtin_prompts().unwrap();
-    let found = find_by_name(&db, ImportKind::SystemPrompt, "Roleplay")
+    let found = find_by_name(&db, ImportKind::SystemPrompt, "roleplay")
         .unwrap()
         .expect("the built-in prompt is stored");
 
@@ -868,30 +884,26 @@ fn a_built_in_system_prompt_is_replaced_in_place_and_stays_built_in() {
         &mut db,
         &found,
         &only_item(
-            &write(&dir, "Roleplay.txt", b"Stay in character."),
+            &write(&dir, "roleplay.txt", b"Stay in character."),
             Some(ImportKind::SystemPrompt),
         ),
     )
     .unwrap();
 
-    let prompt = db.load_prompt(found.key()).unwrap();
     assert_eq!(
-        (prompt.name.as_str(), prompt.content.as_str()),
-        ("Roleplay", "Stay in character.")
+        db.load_system_prompt(ROLEPLAY_SYSTEM_PROMPT_ID).unwrap(),
+        SystemPrompt {
+            id: ROLEPLAY_SYSTEM_PROMPT_ID,
+            name: "Roleplay".to_owned(),
+            content: "Stay in character.".to_owned(),
+            builtin: true,
+        }
     );
-    let entry = db
-        .list_prompts()
-        .unwrap()
-        .into_iter()
-        .find(|entry| entry.slug == found.key())
-        .unwrap();
-    assert!(entry.builtin);
 }
 
 #[test]
 fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
     let (dir, mut db) = database();
-    db.ensure_builtin_prompts().unwrap();
     store_card(&dir, &db, "ada.json", "Ada");
     store_card(&dir, &db, "bob.json", "Bob");
     let text = write(&dir, "Dana.txt", b"text");
@@ -1109,7 +1121,6 @@ fn a_replace_row_whose_stored_item_is_gone_fails_alone() {
 #[test]
 fn a_built_in_prompts_session_count_is_the_sessions_the_prompt_builder_gives_it() {
     let (dir, mut db) = database();
-    db.ensure_builtin_prompts().unwrap();
     store_card(&dir, &db, "bob.json", "Bob");
     let mut built_in = Vec::new();
     for (name, marker) in [

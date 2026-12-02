@@ -14,6 +14,12 @@ pub fn error_chain(error: &dyn Error) -> String {
     message
 }
 
+/// The key an authored object's name is unique under within its kind (ADR-0018): the name trimmed
+/// of surrounding whitespace, in Unicode lowercase.
+pub fn folded_name(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
 /// Removes terminal control sequences from `input` while preserving the FTS
 /// highlight marker bytes U+0001 and U+0002 that downstream renderers depend on.
 ///

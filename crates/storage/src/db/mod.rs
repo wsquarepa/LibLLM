@@ -11,7 +11,6 @@ use adamantine_core::character::CharacterCard;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::session::{Node, NodeId, SaveMode, Session};
-use adamantine_core::system_prompt::SystemPromptFile;
 use adamantine_core::text::error_chain;
 use adamantine_core::worldinfo::WorldBook;
 
@@ -39,7 +38,6 @@ pub use library::LibraryEntry;
 pub use migrations::{
     CONTENT_TABLES, CURRENT_VERSION, ContentTable, MigrationInputs, PRESET_IMPORT_VERSION,
 };
-pub use prompts::PromptListEntry;
 pub use session_usage::CharacterPresence;
 pub use sessions::{CharacterBinding, LastMessage, SessionListEntry};
 
@@ -95,6 +93,14 @@ fn query_slug_name_pairs(
         })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(DbError::Sqlite)
+}
+
+/// Whether `source` is SQLite refusing a write with the constraint `extended_code`, such as
+/// `SQLITE_CONSTRAINT_UNIQUE`.
+fn is_constraint(source: &rusqlite::Error, extended_code: i32) -> bool {
+    source
+        .sqlite_error()
+        .is_some_and(|error| error.extended_code == extended_code)
 }
 
 /// Reads the UUID stored as text in column `index` of `row`.
@@ -533,44 +539,6 @@ impl Database {
 
     pub fn delete_worldbook(&self, slug: &str) -> Result<()> {
         worldbooks::delete_worldbook(&self.conn, slug)
-    }
-
-    pub fn insert_prompt(
-        &self,
-        slug: &str,
-        prompt: &SystemPromptFile,
-        builtin: bool,
-    ) -> Result<()> {
-        prompts::insert_prompt(&self.conn, slug, prompt, builtin)
-    }
-
-    pub fn load_prompt(&self, slug: &str) -> Result<SystemPromptFile> {
-        prompts::load_prompt(&self.conn, slug)
-    }
-
-    pub fn list_prompts(&self) -> Result<Vec<PromptListEntry>> {
-        prompts::list_prompts(&self.conn)
-    }
-
-    pub fn update_prompt(&self, slug: &str, prompt: &SystemPromptFile) -> Result<()> {
-        prompts::update_prompt(&self.conn, slug, prompt)
-    }
-
-    pub fn rename_prompt(
-        &self,
-        old_slug: &str,
-        new_slug: &str,
-        prompt: &SystemPromptFile,
-    ) -> Result<()> {
-        prompts::rename_prompt(&self.conn, old_slug, new_slug, prompt)
-    }
-
-    pub fn delete_prompt(&self, slug: &str) -> Result<()> {
-        prompts::delete_prompt(&self.conn, slug)
-    }
-
-    pub fn ensure_builtin_prompts(&self) -> Result<()> {
-        prompts::ensure_builtins(&self.conn)
     }
 
     pub fn insert_persona(&self, slug: &str, persona: &PersonaFile) -> Result<()> {

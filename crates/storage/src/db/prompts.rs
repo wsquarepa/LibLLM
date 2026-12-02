@@ -1,321 +1,292 @@
-//! System prompt CRUD operations with builtin prompt seeding.
+//! System prompt rows, keyed by UUID with a name unique ignoring case (ADR-0018).
 
-use rusqlite::{Connection, params};
-
-use crate::error::{DbError, Result};
 use adamantine_core::session::now_iso8601;
-use adamantine_core::system_prompt::{BUILTIN_ASSISTANT, BUILTIN_ROLEPLAY, SystemPromptFile};
+use adamantine_core::system_prompt::SystemPrompt;
+use adamantine_core::text::folded_name;
+use rusqlite::{Connection, OptionalExtension, Row, ffi, params};
+use uuid::Uuid;
 
-pub struct PromptListEntry {
-    pub slug: String,
-    pub name: String,
-    pub builtin: bool,
+use super::{Database, is_constraint, read_uuid};
+use crate::error::{DbError, Result};
+
+const SELECT_PROMPT: &str = "SELECT id, name, content, builtin FROM system_prompts";
+
+fn read_prompt(row: &Row<'_>) -> rusqlite::Result<SystemPrompt> {
+    Ok(SystemPrompt {
+        id: read_uuid(row, 0)?,
+        name: row.get(1)?,
+        content: row.get(2)?,
+        builtin: row.get(3)?,
+    })
 }
 
-pub fn insert_prompt(
-    conn: &Connection,
-    slug: &str,
-    prompt: &SystemPromptFile,
-    builtin: bool,
-) -> Result<()> {
-    let content_bytes = prompt.content.len();
-    adamantine_core::timed_result!(
-        tracing::Level::INFO,
-        "db.prompt.insert",
-        slug = slug,
-        builtin = builtin,
-        content_bytes = content_bytes
-        ; {
-            let now = now_iso8601();
-            conn.execute(
-                "INSERT INTO system_prompts (slug, name, content, builtin, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![slug, prompt.name, prompt.content, builtin as i64, now, now],
+/// Every prompt, the built-ins first, then by name ignoring case.
+pub(super) fn list(conn: &Connection) -> Result<Vec<SystemPrompt>> {
+    let mut statement = conn
+        .prepare(&format!(
+            "{SELECT_PROMPT} ORDER BY builtin DESC, name_folded"
+        ))
+        .map_err(|source| DbError::Query {
+            context: "failed to prepare the system prompt list".to_owned(),
+            source,
+        })?;
+    let prompts = statement
+        .query_map([], read_prompt)
+        .and_then(Iterator::collect)
+        .map_err(|source| DbError::Query {
+            context: "failed to list system prompts".to_owned(),
+            source,
+        })?;
+    Ok(prompts)
+}
+
+/// The name trimmed. Errors with [`DbError::BlankSystemPromptName`] when nothing is left.
+fn trimmed_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(DbError::BlankSystemPromptName);
+    }
+    Ok(name)
+}
+
+fn write_error(source: rusqlite::Error, id: Uuid, name: &str, operation: &str) -> DbError {
+    if is_constraint(&source, ffi::SQLITE_CONSTRAINT_UNIQUE) {
+        DbError::SystemPromptNameInUse {
+            name: name.to_owned(),
+        }
+    } else {
+        DbError::Query {
+            context: format!("failed to {operation} system prompt {id} named {name:?}"),
+            source,
+        }
+    }
+}
+
+fn require_prompt(changed: usize, id: Uuid) -> Result<()> {
+    if changed == 0 {
+        return Err(DbError::SystemPromptNotFound { id });
+    }
+    Ok(())
+}
+
+impl Database {
+    /// Every system prompt, the built-ins first, then by name ignoring case.
+    pub fn list_system_prompts(&self) -> Result<Vec<SystemPrompt>> {
+        list(&self.conn)
+    }
+
+    /// Errors with [`DbError::SystemPromptNotFound`] when no prompt has `id`.
+    pub fn load_system_prompt(&self, id: Uuid) -> Result<SystemPrompt> {
+        self.conn
+            .query_row(
+                &format!("{SELECT_PROMPT} WHERE id = ?1"),
+                [id.to_string()],
+                read_prompt,
             )
+            .optional()
             .map_err(|source| DbError::Query {
-                context: "failed to insert system prompt".to_owned(),
+                context: format!("failed to load system prompt {id}"),
                 source,
-            })?;
-            Ok(())
-        }
-    )
-}
+            })?
+            .ok_or(DbError::SystemPromptNotFound { id })
+    }
 
-pub fn load_prompt(conn: &Connection, slug: &str) -> Result<SystemPromptFile> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.prompt.load", slug = slug ; {
-        conn.query_row(
-            "SELECT name, content FROM system_prompts WHERE slug = ?1",
-            params![slug],
-            |row| {
-                let name: String = row.get(0)?;
-                let content: String = row.get(1)?;
-                Ok(SystemPromptFile { name, content })
-            },
-        )
-        .map_err(|source| match source {
-            rusqlite::Error::QueryReturnedNoRows => DbError::PromptNotFound {
-                slug: slug.to_owned(),
-            },
-            source => DbError::Query {
-                context: format!("failed to load system prompt: {slug}"),
-                source,
-            },
-        })
-    })
-}
-
-pub fn list_prompts(conn: &Connection) -> Result<Vec<PromptListEntry>> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.prompt.list", ; {
-        let mut stmt = conn
-            .prepare("SELECT slug, name, builtin FROM system_prompts ORDER BY builtin DESC, name")
-            .map_err(|source| DbError::Query {
-                context: "failed to prepare list_prompts query".to_owned(),
-                source,
-            })?;
-
-        let rows = stmt
-            .query_map([], |row| {
-                let slug: String = row.get(0)?;
-                let name: String = row.get(1)?;
-                let builtin: i64 = row.get(2)?;
-                Ok(PromptListEntry {
-                    slug,
-                    name,
-                    builtin: builtin != 0,
-                })
-            })
-            .map_err(|source| DbError::Query {
-                context: "failed to query system prompts".to_owned(),
-                source,
-            })?;
-
-        let mut entries = Vec::new();
-        for row in rows {
-            entries.push(row.map_err(|source| DbError::Query {
-                context: "failed to read system prompt row".to_owned(),
-                source,
-            })?);
-        }
-        let builtin_count = entries.iter().filter(|e| e.builtin).count();
-        tracing::debug!(count = entries.len(), builtin_count = builtin_count, "db.prompt.list");
-        Ok(entries)
-    })
-}
-
-pub fn update_prompt(conn: &Connection, slug: &str, prompt: &SystemPromptFile) -> Result<()> {
-    let content_bytes = prompt.content.len();
-    adamantine_core::timed_result!(
-        tracing::Level::INFO,
-        "db.prompt.update",
-        slug = slug,
-        content_bytes = content_bytes
-        ; {
-            let now = now_iso8601();
-            let affected = conn
-                .execute(
-                    "UPDATE system_prompts SET name = ?1, content = ?2, updated_at = ?3 WHERE slug = ?4",
-                    params![prompt.name, prompt.content, now, slug],
-                )
-                .map_err(|source| DbError::Query {
-                    context: "failed to update system prompt".to_owned(),
-                    source,
-                })?;
-            tracing::debug!(slug = slug, affected = affected, "db.prompt.update");
-            if affected == 0 {
-                return Err(DbError::PromptNotFound { slug: slug.to_owned() });
-            }
-            Ok(())
-        }
-    )
-}
-
-pub fn rename_prompt(
-    conn: &Connection,
-    old_slug: &str,
-    new_slug: &str,
-    prompt: &SystemPromptFile,
-) -> Result<()> {
-    let content_bytes = prompt.content.len();
-    adamantine_core::timed_result!(
-        tracing::Level::INFO,
-        "db.prompt.rename",
-        old_slug = old_slug,
-        new_slug = new_slug,
-        content_bytes = content_bytes
-        ; {
-            let now = now_iso8601();
-            let affected = conn
-                .execute(
-                    "UPDATE system_prompts SET slug = ?1, name = ?2, content = ?3, updated_at = ?4 WHERE slug = ?5",
-                    params![new_slug, prompt.name, prompt.content, now, old_slug],
-                )
-                .map_err(|source| DbError::Query {
-                    context: "failed to rename system prompt".to_owned(),
-                    source,
-                })?;
-            tracing::debug!(old_slug = old_slug, new_slug = new_slug, affected = affected, "db.prompt.rename");
-            if affected == 0 {
-                return Err(DbError::PromptNotFound { slug: old_slug.to_owned() });
-            }
-            Ok(())
-        }
-    )
-}
-
-pub fn delete_prompt(conn: &Connection, slug: &str) -> Result<()> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.prompt.delete", slug = slug ; {
-        let affected = conn
-            .execute("DELETE FROM system_prompts WHERE slug = ?1", params![slug])
-            .map_err(|source| DbError::Query {
-                context: "failed to delete system prompt".to_owned(),
-                source,
-            })?;
-        tracing::debug!(slug = slug, affected = affected, "db.prompt.delete");
-        if affected == 0 {
-            return Err(DbError::PromptNotFound { slug: slug.to_owned() });
-        }
+    /// Stores a prompt that is not a built-in under `id`, with `name` trimmed.
+    ///
+    /// Errors with [`DbError::BlankSystemPromptName`] when the trimmed name is empty, and with
+    /// [`DbError::SystemPromptNameInUse`] when another prompt has it, ignoring case.
+    pub fn insert_system_prompt(&self, id: Uuid, name: &str, content: &str) -> Result<()> {
+        let name = trimmed_name(name)?;
+        let now = now_iso8601();
+        self.conn
+            .execute(
+                "INSERT INTO system_prompts
+                     (id, name, name_folded, content, builtin, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, 0, ?5, ?5)",
+                params![id.to_string(), name, folded_name(name), content, now],
+            )
+            .map_err(|source| write_error(source, id, name, "insert"))?;
         Ok(())
-    })
-}
+    }
 
-pub fn ensure_builtins(conn: &Connection) -> Result<()> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.prompt.ensure_builtins", ; {
-        let mut inserted = 0usize;
-        let mut existed = 0usize;
-        for slug in [BUILTIN_ASSISTANT, BUILTIN_ROLEPLAY] {
-            let exists: bool = conn
-                .query_row(
-                    "SELECT COUNT(*) > 0 FROM system_prompts WHERE slug = ?1",
-                    params![slug],
-                    |row| row.get(0),
-                )
-                .map_err(|source| DbError::Query {
-                    context: "failed to check builtin prompt existence".to_owned(),
-                    source,
-                })?;
-
-            if !exists {
-                let prompt = SystemPromptFile {
-                    name: slug.to_owned(),
-                    content: String::new(),
-                };
-                insert_prompt(conn, slug, &prompt, true)?;
-                inserted += 1;
-            } else {
-                existed += 1;
-            }
+    /// Replaces the name, trimmed, and the content of the prompt `id`.
+    ///
+    /// Errors with [`DbError::SystemPromptNotFound`] when no prompt has `id`,
+    /// [`DbError::RenameBuiltinSystemPrompt`] when it is a built-in and the trimmed name differs
+    /// from its own in any way, [`DbError::BlankSystemPromptName`] when the trimmed name is empty,
+    /// and [`DbError::SystemPromptNameInUse`] when another prompt has it, ignoring case.
+    pub fn update_system_prompt(&self, id: Uuid, name: &str, content: &str) -> Result<()> {
+        let name = trimmed_name(name)?;
+        let stored = self.load_system_prompt(id)?;
+        if stored.builtin && stored.name != name {
+            return Err(DbError::RenameBuiltinSystemPrompt { id });
         }
-        tracing::debug!(inserted = inserted, existed = existed, "db.prompt.ensure_builtins");
-        Ok(())
-    })
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE system_prompts SET name = ?1, name_folded = ?2, content = ?3, updated_at = ?4
+                 WHERE id = ?5",
+                params![name, folded_name(name), content, now_iso8601(), id.to_string()],
+            )
+            .map_err(|source| write_error(source, id, name, "update"))?;
+        require_prompt(changed, id)
+    }
+
+    /// Errors with [`DbError::SystemPromptNotFound`] when no prompt has `id`, and with
+    /// [`DbError::DeleteBuiltinSystemPrompt`] when it is a built-in.
+    pub fn delete_system_prompt(&self, id: Uuid) -> Result<()> {
+        if self.load_system_prompt(id)?.builtin {
+            return Err(DbError::DeleteBuiltinSystemPrompt { id });
+        }
+        let changed = self
+            .conn
+            .execute("DELETE FROM system_prompts WHERE id = ?1", [id.to_string()])
+            .map_err(|source| DbError::Query {
+                context: format!("failed to delete system prompt {id}"),
+                source,
+            })?;
+        require_prompt(changed, id)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use rusqlite::Connection;
+    use adamantine_core::system_prompt::{
+        ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID, SystemPrompt,
+    };
+    use uuid::Uuid;
 
-    use crate::db::migrations::run_migrations;
-    use adamantine_core::system_prompt::{BUILTIN_ASSISTANT, BUILTIN_ROLEPLAY, SystemPromptFile};
+    use crate::db::Database;
+    use crate::error::DbError;
 
-    use super::*;
+    fn database() -> (tempfile::TempDir, Database) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("data.db"), None).unwrap();
+        (dir, db)
+    }
 
-    fn setup_db() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        run_migrations(&conn).unwrap();
-        conn
+    fn prompt(id: Uuid, name: &str, content: &str, builtin: bool) -> SystemPrompt {
+        SystemPrompt {
+            id,
+            name: name.to_owned(),
+            content: content.to_owned(),
+            builtin,
+        }
     }
 
     #[test]
-    fn loading_an_unknown_prompt_is_a_typed_not_found() {
-        let conn = setup_db();
+    fn a_new_database_holds_the_empty_built_ins() {
+        let (_dir, db) = database();
 
-        let error = load_prompt(&conn, "ghost").unwrap_err();
-
-        assert!(
-            matches!(&error, DbError::PromptNotFound { slug } if slug == "ghost"),
-            "{error:?}"
+        assert_eq!(
+            db.list_system_prompts().unwrap(),
+            [
+                prompt(ASSISTANT_SYSTEM_PROMPT_ID, "Assistant", "", true),
+                prompt(ROLEPLAY_SYSTEM_PROMPT_ID, "Roleplay", "", true),
+            ]
         );
     }
 
     #[test]
-    fn prompt_round_trip() {
-        let conn = setup_db();
-        let prompt = SystemPromptFile {
-            name: "My Prompt".to_owned(),
-            content: "You are a helpful assistant.".to_owned(),
-        };
+    fn prompts_are_inserted_updated_and_deleted_by_id_and_listed_after_the_built_ins_by_name() {
+        let (_dir, db) = database();
+        let zeal = Uuid::new_v4();
+        let muse = Uuid::new_v4();
 
-        insert_prompt(&conn, "my-prompt", &prompt, false).unwrap();
-        let loaded = load_prompt(&conn, "my-prompt").unwrap();
+        db.insert_system_prompt(zeal, "zeal", "Be keen.").unwrap();
+        db.insert_system_prompt(muse, "  Muse ", "Be poetic.")
+            .unwrap();
+        db.update_system_prompt(zeal, "Ardour", "Be keener.")
+            .unwrap();
 
-        assert_eq!(loaded.name, prompt.name);
-        assert_eq!(loaded.content, prompt.content);
+        assert_eq!(
+            db.load_system_prompt(zeal).unwrap(),
+            prompt(zeal, "Ardour", "Be keener.", false)
+        );
+        let names: Vec<String> = db
+            .list_system_prompts()
+            .unwrap()
+            .into_iter()
+            .map(|prompt| prompt.name)
+            .collect();
+        assert_eq!(names, ["Assistant", "Roleplay", "Ardour", "Muse"]);
+
+        db.delete_system_prompt(zeal).unwrap();
+
+        assert!(matches!(
+            db.load_system_prompt(zeal),
+            Err(DbError::SystemPromptNotFound { id }) if id == zeal
+        ));
+        assert!(matches!(
+            db.delete_system_prompt(zeal),
+            Err(DbError::SystemPromptNotFound { id }) if id == zeal
+        ));
     }
 
     #[test]
-    fn list_prompts_includes_builtin_flag() {
-        let conn = setup_db();
+    fn a_name_another_prompt_has_ignoring_case_or_a_blank_name_is_refused() {
+        let (_dir, db) = database();
+        let muse = Uuid::new_v4();
+        db.insert_system_prompt(muse, "Muse", "Be poetic.").unwrap();
+        let zeal = Uuid::new_v4();
+        db.insert_system_prompt(zeal, "Zeal", "Be keen.").unwrap();
 
-        let builtin = SystemPromptFile {
-            name: BUILTIN_ASSISTANT.to_owned(),
-            content: String::new(),
+        let taken = |result| {
+            assert!(
+                matches!(&result, Err(DbError::SystemPromptNameInUse { name }) if name == "MUSE"),
+                "{result:?}"
+            );
         };
-        insert_prompt(&conn, BUILTIN_ASSISTANT, &builtin, true).unwrap();
+        taken(db.insert_system_prompt(Uuid::new_v4(), "MUSE", ""));
+        taken(db.update_system_prompt(zeal, " MUSE ", "Be keen."));
+        assert!(matches!(
+            db.update_system_prompt(zeal, "ASSISTANT", "Be keen."),
+            Err(DbError::SystemPromptNameInUse { .. })
+        ));
+        assert!(matches!(
+            db.insert_system_prompt(Uuid::new_v4(), "  ", ""),
+            Err(DbError::BlankSystemPromptName)
+        ));
+        assert!(matches!(
+            db.update_system_prompt(zeal, "", "Be keen."),
+            Err(DbError::BlankSystemPromptName)
+        ));
 
-        let custom = SystemPromptFile {
-            name: "Custom".to_owned(),
-            content: "Custom content.".to_owned(),
-        };
-        insert_prompt(&conn, "custom", &custom, false).unwrap();
-
-        let list = list_prompts(&conn).unwrap();
-        assert_eq!(list.len(), 2);
-
-        let builtin_entry = list.iter().find(|e| e.slug == BUILTIN_ASSISTANT).unwrap();
-        assert!(builtin_entry.builtin);
-
-        let custom_entry = list.iter().find(|e| e.slug == "custom").unwrap();
-        assert!(!custom_entry.builtin);
+        db.update_system_prompt(muse, "MUSE", "Be poetic.").unwrap();
+        assert_eq!(db.load_system_prompt(muse).unwrap().name, "MUSE");
+        assert_eq!(db.load_system_prompt(zeal).unwrap().name, "Zeal");
     }
 
     #[test]
-    fn ensure_builtins_is_idempotent() {
-        let conn = setup_db();
+    fn a_built_in_keeps_its_name_and_its_row_but_its_content_can_change() {
+        let (_dir, db) = database();
 
-        ensure_builtins(&conn).unwrap();
-        ensure_builtins(&conn).unwrap();
+        db.update_system_prompt(ROLEPLAY_SYSTEM_PROMPT_ID, "Roleplay", "Stay in character.")
+            .unwrap();
+        for name in ["Story", "roleplay"] {
+            let result = db.update_system_prompt(ROLEPLAY_SYSTEM_PROMPT_ID, name, "Changed.");
+            assert!(
+                matches!(result, Err(DbError::RenameBuiltinSystemPrompt { id }) if id == ROLEPLAY_SYSTEM_PROMPT_ID),
+                "{name}: {result:?}"
+            );
+        }
+        let result = db.delete_system_prompt(ASSISTANT_SYSTEM_PROMPT_ID);
+        assert!(
+            matches!(result, Err(DbError::DeleteBuiltinSystemPrompt { id }) if id == ASSISTANT_SYSTEM_PROMPT_ID),
+            "{result:?}"
+        );
 
-        let list = list_prompts(&conn).unwrap();
-        let assistant_count = list.iter().filter(|e| e.slug == BUILTIN_ASSISTANT).count();
-        let roleplay_count = list.iter().filter(|e| e.slug == BUILTIN_ROLEPLAY).count();
-
-        assert_eq!(assistant_count, 1);
-        assert_eq!(roleplay_count, 1);
-
-        let assistant = load_prompt(&conn, BUILTIN_ASSISTANT).unwrap();
-        assert_eq!(assistant.name, BUILTIN_ASSISTANT);
-        let roleplay = load_prompt(&conn, BUILTIN_ROLEPLAY).unwrap();
-        assert_eq!(roleplay.name, BUILTIN_ROLEPLAY);
-    }
-
-    #[test]
-    fn rename_prompt_updates_slug_and_content() {
-        let conn = setup_db();
-        let prompt = SystemPromptFile {
-            name: "Original".to_owned(),
-            content: "before".to_owned(),
-        };
-        insert_prompt(&conn, "original", &prompt, false).unwrap();
-
-        let renamed = SystemPromptFile {
-            name: "Renamed".to_owned(),
-            content: "after".to_owned(),
-        };
-        rename_prompt(&conn, "original", "renamed", &renamed).unwrap();
-
-        assert!(load_prompt(&conn, "original").is_err());
-        let loaded = load_prompt(&conn, "renamed").unwrap();
-        assert_eq!(loaded.name, "Renamed");
-        assert_eq!(loaded.content, "after");
+        assert_eq!(
+            db.list_system_prompts().unwrap(),
+            [
+                prompt(ASSISTANT_SYSTEM_PROMPT_ID, "Assistant", "", true),
+                prompt(
+                    ROLEPLAY_SYSTEM_PROMPT_ID,
+                    "Roleplay",
+                    "Stay in character.",
+                    true
+                ),
+            ]
+        );
     }
 }

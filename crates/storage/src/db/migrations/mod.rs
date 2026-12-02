@@ -16,6 +16,7 @@ mod v14;
 mod v15;
 mod v16;
 mod v17;
+mod v18;
 mod v2;
 mod v3;
 mod v4;
@@ -29,10 +30,22 @@ use adamantine_core::preset::PresetFiles;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::text::error_chain;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
+use uuid::{Uuid, uuid};
 
 use crate::error::{DbError, Result};
 
-pub const CURRENT_VERSION: i64 = v17::VERSION;
+pub const CURRENT_VERSION: i64 = v18::VERSION;
+
+/// The namespace of the UUIDs a migration mints for rows that existed before their kind was keyed
+/// by UUID (ADR-0018).
+const APPLICATION_NAMESPACE: Uuid = uuid!("340fecf1-477f-419a-81eb-26945ab16a16");
+
+/// The UUID a migration gives the row of `kind` that was keyed by `slug`: UUIDv5 of the
+/// application namespace and `<kind>:<slug>`, so re-running the migration on a restored older
+/// backup gives the row the same UUID and references to it held outside the database still hold.
+fn migrated_id(kind: &str, slug: &str) -> Uuid {
+    Uuid::new_v5(&APPLICATION_NAMESPACE, format!("{kind}:{slug}").as_bytes())
+}
 
 /// The migration that creates the sampling preset table.
 pub const SAMPLING_PRESET_VERSION: i64 = v14::VERSION;
@@ -112,6 +125,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (v15::VERSION, |conn, _| v15::migrate(conn)),
     (v16::VERSION, v16::migrate),
     (v17::VERSION, |conn, _| v17::migrate(conn)),
+    (v18::VERSION, |conn, _| v18::migrate(conn)),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {
@@ -957,7 +971,7 @@ mod tests {
     }
 
     /// Applies and stamps migrations 1 through `version`, as an older build would have left them.
-    fn run_migrations_through(conn: &Connection, version: i64) {
+    pub(super) fn run_migrations_through(conn: &Connection, version: i64) {
         conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
             .unwrap();
         for (target, migrate) in super::MIGRATIONS.iter().filter(|(v, _)| *v <= version) {

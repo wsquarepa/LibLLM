@@ -34,8 +34,15 @@ enum ThemeDeletionError {
 impl AppView {
     pub(super) fn open_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_library(window, cx);
-        if let Some(library) = self.library.clone() {
-            library.update(cx, |library, cx| library.browse_themes(window, cx));
+        if let Some(library) = self.library.clone()
+            && !library.update(cx, |library, cx| library.browse_themes(window, cx))
+        {
+            feedback::failure(
+                "Could not open Themes",
+                "The Library has an editor or an import open. Close it to open Themes.",
+                window,
+                cx,
+            );
         }
     }
 

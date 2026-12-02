@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use adamantine_app::theme_store::Mode;
 use adamantine_core::config::{Config, ThemeMode};
+use adamantine_core::system_prompt::ASSISTANT_SYSTEM_PROMPT_ID;
 use adamantine_gui::app_view::{AppView, FeedbackText, observe_path_reveals};
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR};
+use adamantine_gui::library::{EDITOR_BACK_SELECTOR, SystemPromptEditorStart};
 use adamantine_gui::settings_modal::Section;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, Pixels, SharedString, TestAppContext, VisualTestContext, px, rgb, size};
@@ -1023,6 +1025,44 @@ async fn a_theme_of_the_other_mode_falls_back_and_its_toast_opens_themes(cx: &mu
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, "theme-fallback-open-themes");
     assert!(rendered(&mut visual, "library-theme-row-Paper").is_some());
+}
+
+#[gpui::test]
+async fn opening_themes_from_a_toast_preserves_an_outside_editors_return_path(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut config = dark_mode();
+    config.appearance.dark_theme = "Missing".to_owned();
+    let Opened {
+        view,
+        mut visual,
+        shown,
+        ..
+    } = open_with_theme_files(cx, config, &[]);
+
+    allow_library_reads(&visual);
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.open_system_prompt_editor(
+                SystemPromptEditorStart::Duplicate(ASSISTANT_SYSTEM_PROMPT_ID),
+                Box::new(|_, _, _| panic!("the draft was not saved")),
+                window,
+                cx,
+            );
+        });
+    });
+    wait_until(&mut visual, |visual| {
+        rendered(visual, "system-prompt-editor").is_some()
+    });
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+
+    click(&mut visual, "theme-fallback-open-themes");
+    assert!(rendered(&mut visual, "system-prompt-editor").is_some());
+    click(&mut visual, EDITOR_BACK_SELECTOR);
+
+    assert!(library_closed(&view, &visual), "Back returns to the caller");
+    assert_toast_text(&shown, "Could not open Themes");
 }
 
 #[gpui::test]

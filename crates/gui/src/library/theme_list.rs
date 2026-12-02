@@ -100,13 +100,10 @@ impl ListedTheme {
                 source: preview.source.clone(),
             });
         }
-        if let Some((path, name)) = self.file() {
+        if let Some((path, _)) = self.file() {
             requests.push(ThemeRequest::ShowInFolder(path.to_owned()));
-            requests.push(ThemeRequest::Delete {
-                path: path.to_owned(),
-                name: name.map(str::to_owned),
-            });
         }
+        requests.extend(self.delete_request());
         requests
     }
 }
@@ -179,9 +176,14 @@ impl Library {
         self.themes.shown().map(ListedTheme::label).collect()
     }
 
-    pub(crate) fn browse_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the Themes list if the Library is free to switch kinds.
+    pub(crate) fn browse_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.editor.is_some() || self.import.is_some() {
+            return false;
+        }
         self.switch_kind(Kind::Theme, window, cx);
         self.focus_filter(window, cx);
+        true
     }
 
     pub(crate) fn show_themes(

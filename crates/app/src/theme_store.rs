@@ -29,7 +29,7 @@ const COLORS_KEY: &str = "colors";
 /// struct drops keys it does not know.
 const APP_COLOUR_PREFIX: &str = "adamantine.";
 /// Every app colour a theme may set under `colors`, each landing with the feature that reads it.
-/// Until one does, every key with [`APP_COLOUR_PREFIX`] is unknown and makes its theme invalid.
+/// Until one does, every key beginning with `adamantine.` makes its theme invalid.
 pub const APP_COLOURS: &[&str] = &[];
 
 /// Whether a theme is for light or for dark mode.

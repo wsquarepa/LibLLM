@@ -8,14 +8,15 @@ use adamantine_storage::db::Database;
 use gpui::{Context, Entity, Window};
 use uuid::Uuid;
 
-use super::worker::{read_database, run_blocking};
+use super::worker::{DATABASE_CLOSED, WorkSlot, read_database};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{Library, WorldBookRequest};
 
-const DATABASE_CLOSED: &str = "The data directory is not open.";
-const WORLD_BOOK_WORK_BUSY: &str =
-    "Another change to the world books is under way. Try again once it ends.";
+static WORLD_BOOK_WORK: WorkSlot<WorldBookWork> = WorkSlot {
+    running: |view| &mut view.world_book_work,
+    busy: "Another change to the world books is under way. Try again once it ends.",
+};
 
 /// A change to the World books, or a question about one, with what it was asked for.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,10 +57,8 @@ fn deletion_consequence(book: &WorldBookSummary) -> String {
 }
 
 impl AppView {
-    /// Runs `work`, which `asked` names, off the foreground on a connection of its own with the
-    /// path of `config.toml`, then gives `done` what came of it. A request equal to the one
-    /// running is dropped, since the running one answers it. Any other request made meanwhile
-    /// gets [`WORLD_BOOK_WORK_BUSY`] at once.
+    /// [`AppView::request_work`] for the World books, one change at a time, with the path of
+    /// `config.toml` resolved here, because a test process pins the data directory per thread.
     fn request_world_book_work<T: Send + 'static>(
         &mut self,
         asked: WorldBookWork,
@@ -68,37 +67,15 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(running) = &self.world_book_work {
-            if *running != asked {
-                done(
-                    self,
-                    Err(anyhow::Error::msg(WORLD_BOOK_WORK_BUSY)),
-                    window,
-                    cx,
-                );
-            }
-            return;
-        }
-        let Some((path, key)) = self.database_location() else {
-            done(self, Err(anyhow::Error::msg(DATABASE_CLOSED)), window, cx);
-            return;
-        };
-        // Resolved here, because a test process pins the data directory per thread.
         let config_path = adamantine_config::config_path();
-        self.world_book_work = Some(asked);
-        let working = run_blocking(cx, move || -> anyhow::Result<T> {
-            let mut db = Database::open_current(&path, key.as_ref())?;
-            work(&mut db, &config_path)
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let outcome = working.await;
-            this.update_in(cx, |view, window, cx| {
-                view.world_book_work = None;
-                done(view, outcome, window, cx);
-            })
-            .ok();
-        })
-        .detach();
+        self.request_work(
+            &WORLD_BOOK_WORK,
+            asked,
+            move |db| work(db, &config_path),
+            done,
+            window,
+            cx,
+        );
     }
 
     /// Lists the stored World books in the Library, read off the foreground.

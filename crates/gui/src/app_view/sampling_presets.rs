@@ -8,15 +8,16 @@ use adamantine_storage::error::DbError;
 use gpui::{Context, Entity, Window};
 use uuid::Uuid;
 
-use super::worker::{read_database, run_blocking};
+use super::worker::{DATABASE_CLOSED, WorkSlot, read_database};
 use super::{AppView, feedback};
 use crate::composer_chips::SamplingChoices;
 use crate::confirm;
 use crate::library::{EditorStart, Library, PresetDraft, PresetRequest};
 
-const DATABASE_CLOSED: &str = "The data directory is not open.";
-const PRESET_WORK_BUSY: &str =
-    "Another change to the sampling presets is under way. Try again once it ends.";
+static PRESET_WORK: WorkSlot<PresetWork> = WorkSlot {
+    running: |view| &mut view.preset_work,
+    busy: "Another change to the sampling presets is under way. Try again once it ends.",
+};
 
 /// A change to the sampling presets, or a question about one, with what it was asked for.
 #[derive(Clone, Debug, PartialEq)]
@@ -104,10 +105,7 @@ impl AppView {
         );
     }
 
-    /// Runs `work`, which `asked` names, off the foreground on a connection of its own, then
-    /// gives `done` what came of it. A request equal to the one running is dropped, since the
-    /// running one answers it, so a repeated key stores one change and asks one question. Any
-    /// other request made meanwhile gets [`PRESET_WORK_BUSY`] at once.
+    /// [`AppView::request_work`] for the sampling presets, one change at a time.
     fn request_preset_work<T: Send + 'static, E: Into<anyhow::Error>>(
         &mut self,
         asked: PresetWork,
@@ -116,30 +114,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(running) = &self.preset_work {
-            if *running != asked {
-                done(self, Err(anyhow::Error::msg(PRESET_WORK_BUSY)), window, cx);
-            }
-            return;
-        }
-        let Some((path, key)) = self.database_location() else {
-            done(self, Err(anyhow::Error::msg(DATABASE_CLOSED)), window, cx);
-            return;
-        };
-        self.preset_work = Some(asked);
-        let working = run_blocking(cx, move || -> anyhow::Result<T> {
-            let mut db = Database::open_current(&path, key.as_ref())?;
-            work(&mut db).map_err(Into::into)
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let outcome = working.await;
-            this.update_in(cx, |view, window, cx| {
-                view.preset_work = None;
-                done(view, outcome, window, cx);
-            })
-            .ok();
-        })
-        .detach();
+        self.request_work(&PRESET_WORK, asked, work, done, window, cx);
     }
 
     /// Lists the stored presets in the Library, read off the foreground, then opens the editor

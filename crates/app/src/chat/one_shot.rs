@@ -8,8 +8,8 @@ use adamantine_core::character::{self, CharacterCard};
 use adamantine_core::config::{CliOverrides, Config};
 use adamantine_core::context::ContextManager;
 use adamantine_core::files::{
-    Attachment, AttachmentLimits, FileError, build_snapshot_body, check_message_total, expand_path,
-    file_reference_ranges, read_attachment, read_stdin_attachment,
+    Attachment, AttachmentLimits, FileError, STDIN_NAME, build_snapshot_body, check_message_total,
+    expand_path, file_reference_ranges, read_attachment, read_stdin_attachment,
 };
 use adamantine_core::group_chat::{
     CharacterAttachment, GroupChatValidationError, validate_group_chat_args,
@@ -109,7 +109,7 @@ pub async fn send_one_shot(
     } = request;
     let stdin = stdin.filter(|_| config.files.enabled);
     let text = match stdin {
-        Some(_) => format!("{text} {STDIN_TOKEN}"),
+        Some(_) => format!("{text} @{STDIN_NAME}"),
         None => text,
     };
     if text.trim().is_empty() {
@@ -222,22 +222,19 @@ pub async fn send_one_shot(
     Ok(save_mode)
 }
 
-/// The token a message gains when piped stdin is attached; it names the `stdin` attachment.
-const STDIN_TOKEN: &str = "@stdin";
-
 /// The files the `@<path>` tokens in `text` name, resolved against `working_dir`, in order.
 /// `@stdin` names piped stdin rather than a file.
 fn named_paths(text: &str, working_dir: &Path) -> Vec<PathBuf> {
     file_reference_ranges(text)
         .into_iter()
-        .filter(|reference| reference.raw != STDIN_TOKEN)
+        .filter(|reference| reference.path() != STDIN_NAME)
         .map(|reference| expand_path(reference.path(), working_dir))
         .collect()
 }
 
-/// `stdin` and the files at `paths` read as attachments, in that order, counted with `counter`.
-/// Fails at the first file refused, or at the first that takes the attachments' extracted text
-/// over `per_message_bytes`.
+/// `stdin` and the files at `paths` read as attachments, in that order, counted with the server
+/// tokenizer of `counter`. Fails at the first file refused, or at the first that takes the
+/// attachments' extracted text over `per_message_bytes`.
 async fn read_attachments(
     stdin: Option<Vec<u8>>,
     paths: &[PathBuf],
@@ -245,18 +242,21 @@ async fn read_attachments(
     per_message_bytes: usize,
     counter: &TokenCounter,
 ) -> Result<Vec<Attachment>, FileError> {
-    let count = async |text: &str| counter.count_authoritative(text).await;
+    let count = async |text: &str| counter.count_by_server(text).await;
     let mut attachments = Vec::new();
     if let Some(bytes) = stdin {
         attachments.push(read_stdin_attachment(bytes, limits, count).await?);
+        check_message_total(total_bytes(&attachments), per_message_bytes)?;
     }
     for path in paths {
-        let total: usize = attachments.iter().map(Attachment::byte_size).sum();
-        let attachment = read_attachment(path, limits, count).await?;
-        check_message_total(total + attachment.byte_size(), per_message_bytes)?;
-        attachments.push(attachment);
+        attachments.push(read_attachment(path, limits, count).await?);
+        check_message_total(total_bytes(&attachments), per_message_bytes)?;
     }
     Ok(attachments)
+}
+
+fn total_bytes(attachments: &[Attachment]) -> usize {
+    attachments.iter().map(Attachment::byte_size).sum()
 }
 
 fn apply_session_overrides(session: &mut Session, config: &Config, overrides: &CliOverrides) {

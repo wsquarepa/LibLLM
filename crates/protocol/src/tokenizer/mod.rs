@@ -270,6 +270,16 @@ impl TokenCounter {
         lock(&self.cache).put(key, n);
         Ok(n)
     }
+
+    /// Counts `text` with the server's tokenizer, as [`Self::count_authoritative`] does, for a
+    /// check that an estimate must not pass. Fails with [`ApiError::TokenizerUnavailable`]
+    /// when the startup probe found no server tokenizer and the counter only estimates.
+    pub async fn count_by_server(&self, text: &str) -> Result<usize> {
+        if self.is_heuristic() {
+            return Err(ApiError::TokenizerUnavailable);
+        }
+        self.count_authoritative(text).await
+    }
 }
 
 #[cfg(test)]
@@ -376,6 +386,37 @@ mod tests {
             .expect("the count gives up within its own limit");
 
         assert!(matches!(counted, Err(ApiError::Timeout(_))), "{counted:?}");
+    }
+
+    #[tokio::test]
+    async fn counting_by_server_fails_when_the_counter_only_estimates() {
+        let counter = TokenCounter::new_with_backend(TokenizerBackend::Heuristic(
+            HeuristicTokenizer::standard(),
+        ));
+
+        let error = counter.count_by_server("some text").await.unwrap_err();
+
+        assert!(matches!(error, ApiError::TokenizerUnavailable), "{error:?}");
+        assert_eq!(error.to_string(), "the server tokenizer is unavailable");
+    }
+
+    #[tokio::test]
+    async fn counting_by_server_asks_the_server_tokenizer() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "tokens": [1, 2, 3]
+            })))
+            .mount(&server)
+            .await;
+        let base = format!("{}/v1", server.uri());
+        let client = ApiClient::new(&base, false, adamantine_core::config::Auth::None);
+        let counter = TokenCounter::new_with_backend(TokenizerBackend::Server(
+            ServerTokenizer::new(client, ServerTokenizeFlavor::LlamaCpp),
+        ));
+
+        assert_eq!(counter.count_by_server("some text").await.unwrap(), 3);
     }
 
     #[tokio::test]

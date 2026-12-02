@@ -10,8 +10,9 @@ use super::classify::classify;
 use super::error::FileError;
 use super::snapshot::check_delimiter_collision;
 
-/// The name a piped stdin attachment is stored under.
-const STDIN_NAME: &str = "stdin";
+/// The name a piped stdin attachment is stored under, and the path of the `@stdin` token that
+/// names it in an `admc` message.
+pub const STDIN_NAME: &str = "stdin";
 
 /// What a single file may be. A file exactly at a limit is accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +44,10 @@ impl Attachment {
 }
 
 /// Reads the file at `path` as an attachment, counting its extracted text with `count_tokens`.
+///
+/// `count_tokens` must count with the server's tokenizer and fail when it cannot, never fall
+/// back to an estimate: a file is accepted only when the server's count is within the context
+/// limit. `adamantine_protocol`'s `TokenCounter::count_by_server` is that counter.
 ///
 /// Refuses the file, as a [`FileError`] that names it by its basename, when it is missing or a
 /// directory, cannot be read, is over `limits.per_file_bytes` on disk, is neither UTF-8 text nor

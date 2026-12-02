@@ -13,7 +13,8 @@ mod snapshot;
 mod summary;
 
 pub use attach::{
-    Attachment, AttachmentLimits, check_message_total, read_attachment, read_stdin_attachment,
+    Attachment, AttachmentLimits, STDIN_NAME, check_message_total, read_attachment,
+    read_stdin_attachment,
 };
 pub use error::FileError;
 pub use parse::{FileReference, expand_path, file_reference_ranges};

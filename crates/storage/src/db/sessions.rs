@@ -2652,6 +2652,27 @@ mod tests {
     }
 
     #[test]
+    fn upserting_a_message_keeps_the_branch_it_follows() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess-upsert", &make_session_with_messages()).unwrap();
+        append_node(&mut conn, "sess-upsert", &reply_node(0)).unwrap();
+        select_branch(&mut conn, "sess-upsert", &[(0, 1)], 1).unwrap();
+        let mut edited = load_session(&conn, "sess-upsert")
+            .unwrap()
+            .tree
+            .node(0)
+            .unwrap()
+            .clone();
+        edited.message.content = "Hello again".to_owned();
+
+        upsert_message(&mut conn, "sess-upsert", &edited).unwrap();
+
+        let loaded = load_session(&conn, "sess-upsert").unwrap();
+        assert_eq!(loaded.tree.node(0).unwrap().message.content, "Hello again");
+        assert_eq!(loaded.tree.preferred_child_map().get(&0), Some(&1));
+    }
+
+    #[test]
     fn session_author_note_round_trip_some() {
         let mut conn = setup_db();
         let mut session = make_session_with_messages();

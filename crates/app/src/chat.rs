@@ -2,8 +2,8 @@
 //! announces it.
 //!
 //! [`send`] stores the user message, then streams the reply on the caller's tokio runtime and
-//! reports it as [`ChatEvent`]s. A generation that sends its prompt first reports
-//! [`ChatEvent::PromptSent`]. Each generation ends with exactly one terminal event
+//! reports it as [`ChatEvent`]s. A generation that gets as far as sending its prompt first
+//! reports [`ChatEvent::PromptSent`], just before the request goes out. Each generation ends with exactly one terminal event
 //! ([`ChatEvent::Finished`], [`ChatEvent::Failed`], [`ChatEvent::EmptyReply`],
 //! [`ChatEvent::Stopped`] or [`ChatEvent::StorageFailed`]) and then the channel closes.
 
@@ -156,8 +156,9 @@ pub(crate) fn estimating_token_counter() -> TokenCounter {
 /// What a generation reports, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatEvent {
-    /// The prompt, fitted to the context, is being sent. `activations` are its Active entries,
-    /// in injection order.
+    /// The prompt, fitted to the context, is about to be sent: it is final, and `activations`
+    /// are its Active entries, in injection order. The request has not gone out yet, so a stop
+    /// that follows this event can still end the generation before the server receives it.
     PromptSent { activations: Vec<Activation> },
     /// A fragment of the reply.
     Token(String),

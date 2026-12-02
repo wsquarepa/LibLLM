@@ -15,6 +15,7 @@ use gpui_component::{Theme, WindowExt as _};
 use super::AppView;
 use super::settings::ReturnFocus;
 use crate::settings_modal::Section;
+use crate::theme::{Fallback, InvalidTheme};
 
 pub const FEEDBACK_DETAILS_SELECTOR: &str = "feedback-details";
 pub const FEEDBACK_REVEAL_SELECTOR: &str = "feedback-reveal";
@@ -253,6 +254,47 @@ pub(super) fn regex_rules_skipped(count: usize, window: &mut Window, cx: &mut Co
             })
     });
     window.push_notification(notification, cx);
+}
+
+/// Names the toast of [`themes_not_loaded`], so raising it again replaces it.
+struct ThemesNotLoadedToast;
+
+/// The sticky toast for the `invalid` files of the themes folder; raise it only when there is at
+/// least one (ADR-0012).
+pub(super) fn themes_not_loaded(invalid: &[InvalidTheme], window: &mut Window, cx: &mut App) {
+    let count = invalid.len();
+    let noun = if count == 1 { "theme" } else { "themes" };
+    let message = SharedString::from(format!("{count} {noun} could not be loaded"));
+    observe(cx, || FeedbackText::Toast(message.clone()));
+    let notification = Notification::warning(message)
+        .id::<ThemesNotLoadedToast>()
+        .autohide(false);
+    window.push_notification(notification, cx);
+}
+
+/// Names the toast of [`theme_fallback`], so it can be replaced and withdrawn.
+struct ThemeFallbackToast;
+
+/// The sticky toast for a configured theme that is missing or invalid, naming it and the
+/// built-in shown instead (ADR-0012).
+pub(super) fn theme_fallback(fallback: &Fallback, window: &mut Window, cx: &mut App) {
+    let Fallback {
+        configured,
+        built_in,
+    } = fallback;
+    let message = SharedString::from(format!(
+        "The theme \"{configured}\" could not be loaded, so {built_in} is shown"
+    ));
+    observe(cx, || FeedbackText::Toast(message.clone()));
+    let notification = Notification::warning(message)
+        .id::<ThemeFallbackToast>()
+        .autohide(false);
+    window.push_notification(notification, cx);
+}
+
+/// Withdraws the toast of [`theme_fallback`], if it is shown.
+pub(super) fn withdraw_theme_fallback(window: &mut Window, cx: &mut App) {
+    window.remove_notification::<ThemeFallbackToast>(cx);
 }
 
 /// Gives `notification` the Details button that shows `report`, which also keeps it on screen

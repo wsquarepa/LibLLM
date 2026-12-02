@@ -4,11 +4,11 @@ use adamantine_app::theme_store::Mode;
 use adamantine_core::config::{Config, ThemeMode};
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
-use gpui::{App, AppContext as _, Context, Entity, Window, prelude::*};
+use gpui::{AppContext as _, Context, Entity, Window, prelude::*};
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
-use super::{AppView, Screen};
+use super::{AppView, Screen, feedback};
 use crate::dialog_controls::modal_frame;
 use crate::library::Leave;
 use crate::settings_modal::{
@@ -42,28 +42,53 @@ impl AppView {
     }
 
     /// Switches the theme mode and saves the choice.
-    pub fn set_theme_mode(&mut self, mode: ThemeMode, window: &Window, cx: &mut Context<Self>) {
+    pub fn set_theme_mode(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.set_theme_mode(mode);
         self.settings.flush();
         self.apply_theme(window, cx);
     }
 
     /// Names `name` as the theme shown in `mode`, saves it and shows it if `mode` applies.
-    fn set_theme(&mut self, mode: Mode, name: String, window: &Window, cx: &mut Context<Self>) {
+    fn set_theme(&mut self, mode: Mode, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.set_theme(mode, name);
         self.settings.flush();
         self.apply_theme(window, cx);
     }
 
     /// The operating system's light/dark preference changed. Only `System` mode follows it.
-    pub(super) fn system_appearance_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn system_appearance_changed(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.settings.theme_mode() == ThemeMode::System {
             self.apply_theme(window, cx);
         }
     }
 
-    fn apply_theme(&self, window: &Window, cx: &mut App) {
-        theme::apply(self.settings.appearance(), &self.themes, window, cx);
+    /// Shows the configured theme, raising the fallback toast when the window falls back to a
+    /// built-in it did not fall back to already, and withdrawing it once it no longer does.
+    fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let fallback = theme::apply(self.settings.appearance(), &self.themes, window, cx);
+        if fallback == self.theme_fallback {
+            return;
+        }
+        match &fallback {
+            Some(fallback) => feedback::theme_fallback(fallback, window, cx),
+            None => feedback::withdraw_theme_fallback(window, cx),
+        }
+        self.theme_fallback = fallback;
+    }
+
+    /// The toasts about the themes read as the window opened: how many files could not be
+    /// loaded, if any, and the fallback, if the window shows one.
+    pub(super) fn raise_startup_theme_toasts(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.themes.invalid().is_empty() {
+            feedback::themes_not_loaded(self.themes.invalid(), window, cx);
+        }
+        if let Some(fallback) = &self.theme_fallback {
+            feedback::theme_fallback(fallback, window, cx);
+        }
     }
 
     /// Re-reads `config.toml`, rebuilds the request client from the effective settings and shows

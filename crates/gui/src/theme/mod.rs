@@ -2,7 +2,9 @@
 
 mod install;
 
-use adamantine_app::theme_store::{Mode, ThemeStore, same_theme_name};
+use std::path::{Path, PathBuf};
+
+use adamantine_app::theme_store::{Mode, ThemeFileError, ThemeStore, same_theme_name};
 use adamantine_core::config::{AppearanceConfig, ThemeMode};
 use adamantine_core::text::error_chain;
 use gpui::{App, Global, Pixels, Styled, Window, WindowAppearance, px};
@@ -61,18 +63,51 @@ struct CustomTheme {
     built: BuiltTheme,
 }
 
-/// The custom themes of the themes folder that build, as [`load_custom`] last read them.
+/// Why a file of the themes folder is not offered as a theme. It is invalid as a whole.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum InvalidTheme {
+    #[error(transparent)]
+    File(#[from] ThemeFileError),
+    #[error("the theme in {path} does not build")]
+    Build {
+        path: PathBuf,
+        #[source]
+        source: ThemeError,
+    },
+}
+
+impl InvalidTheme {
+    /// The theme file at fault.
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            Self::File(error) => error.path(),
+            Self::Build { path, .. } => path,
+        }
+    }
+}
+
+/// The custom themes of the themes folder, as [`load_custom`] last read them.
 #[derive(Default)]
-pub(crate) struct CustomThemes(Vec<CustomTheme>);
+pub(crate) struct CustomThemes {
+    /// The themes that build, offered in the selects.
+    themes: Vec<CustomTheme>,
+    /// The files that are not offered, each with why.
+    invalid: Vec<InvalidTheme>,
+}
 
 impl CustomThemes {
+    /// The files of the themes folder that could not be loaded, ordered by path.
+    pub(crate) fn invalid(&self) -> &[InvalidTheme] {
+        &self.invalid
+    }
+
     /// The names a select of `mode`'s theme lists: the built-in of `mode` first, then the custom
     /// themes of `mode` in name order.
     pub(crate) fn names(&self, mode: Mode, cx: &App) -> Vec<String> {
         let built_in = cx.global::<BuiltInThemes>().get(mode).name.clone();
         std::iter::once(built_in)
             .chain(
-                self.0
+                self.themes
                     .iter()
                     .filter(|theme| theme.mode == mode)
                     .map(|theme| theme.name.clone()),
@@ -80,18 +115,38 @@ impl CustomThemes {
             .collect()
     }
 
-    /// The theme to show in `mode` when the config names `name` for it: the built-in of `mode`
-    /// when `name` is that built-in's name, or names no custom theme of `mode`.
-    fn resolve(&self, mode: Mode, name: &str, cx: &App) -> BuiltTheme {
+    /// The theme to show in `mode` when the config names `name` for it: the custom theme of
+    /// `mode` called `name`, or the built-in of `mode`. The built-in stands in for `name`, with
+    /// the [`Fallback`] that says so, when `name` is neither that built-in's name nor a valid
+    /// custom theme of `mode`.
+    fn resolve(&self, mode: Mode, name: &str, cx: &App) -> (BuiltTheme, Option<Fallback>) {
         let built_in = cx.global::<BuiltInThemes>().get(mode);
         if same_theme_name(&built_in.name, name) {
-            return built_in.built.clone();
+            return (built_in.built.clone(), None);
         }
-        self.0
+        let custom = self
+            .themes
             .iter()
-            .find(|theme| theme.mode == mode && same_theme_name(&theme.name, name))
-            .map_or_else(|| built_in.built.clone(), |theme| theme.built.clone())
+            .find(|theme| theme.mode == mode && same_theme_name(&theme.name, name));
+        match custom {
+            Some(theme) => (theme.built.clone(), None),
+            None => (
+                built_in.built.clone(),
+                Some(Fallback {
+                    configured: name.to_owned(),
+                    built_in: built_in.name.clone(),
+                }),
+            ),
+        }
     }
+}
+
+/// A configured theme that is missing or invalid, and the built-in the window shows instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Fallback {
+    /// The name as the config holds it.
+    pub(crate) configured: String,
+    pub(crate) built_in: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -153,6 +208,12 @@ pub(crate) fn load_built_ins(cx: &mut App) -> Result<(), BuiltInThemeError> {
     Ok(())
 }
 
+/// The names of the built-in Light and Dark, which no custom theme may take.
+pub(crate) fn built_in_names(cx: &App) -> [&str; 2] {
+    let built_ins = cx.global::<BuiltInThemes>();
+    [built_ins.light.name.as_str(), built_ins.dark.name.as_str()]
+}
+
 /// The built-in in `bundled`, over the toolkit's default colours for its mode. A built-in pins
 /// those colours, because a colour left unset is derived from the theme's base colours and would
 /// not match the toolkit's default look.
@@ -177,8 +238,9 @@ fn built_in(bundled: &BundledTheme, cx: &App) -> Result<BuiltIn, BuiltInThemeErr
 }
 
 /// Reads the themes folder of `store` and builds each custom theme over what it inherits from
-/// the built-in of its mode. A folder that cannot be listed, a file that is not a theme and a
-/// theme that does not build are logged and left out.
+/// the built-in of its mode. A file that is not a theme, or whose theme does not build, is
+/// listed in [`CustomThemes::invalid`]. A folder that cannot be listed is logged and holds no
+/// themes.
 pub(crate) fn load_custom(store: &ThemeStore, cx: &App) -> CustomThemes {
     let listing = match store.list() {
         Ok(listing) => listing,
@@ -187,33 +249,32 @@ pub(crate) fn load_custom(store: &ThemeStore, cx: &App) -> CustomThemes {
             return CustomThemes::default();
         }
     };
-    for error in &listing.unreadable {
-        tracing::warn!(error = %error_chain(error), "theme.read");
-    }
     let built_ins = cx.global::<BuiltInThemes>();
-    let themes = listing
-        .themes
+    let mut invalid: Vec<InvalidTheme> = listing
+        .invalid
         .into_iter()
-        .filter_map(|stored| {
-            let resolved = install::inherit(&stored.theme, &built_ins.get(stored.mode).theme);
-            match build(&resolved) {
-                Ok(built) => Some(CustomTheme {
-                    name: stored.name,
-                    mode: stored.mode,
-                    built,
-                }),
-                Err(error) => {
-                    tracing::warn!(
-                        path = %stored.path.display(),
-                        error = %error_chain(&error),
-                        "theme.build"
-                    );
-                    None
-                }
-            }
-        })
+        .map(InvalidTheme::from)
         .collect();
-    CustomThemes(themes)
+    let mut themes = Vec::new();
+    for stored in listing.themes {
+        let resolved = install::inherit(&stored.theme, &built_ins.get(stored.mode).theme);
+        match build(&resolved) {
+            Ok(built) => themes.push(CustomTheme {
+                name: stored.name,
+                mode: stored.mode,
+                built,
+            }),
+            Err(source) => invalid.push(InvalidTheme::Build {
+                path: stored.path,
+                source,
+            }),
+        }
+    }
+    invalid.sort_by(|a, b| a.path().cmp(b.path()));
+    for error in &invalid {
+        tracing::warn!(path = %error.path().display(), error = %error_chain(error), "theme.invalid");
+    }
+    CustomThemes { themes, invalid }
 }
 
 fn bundled_theme_object(bundled: &BundledTheme) -> Result<Map<String, Value>, BuiltInThemeError> {
@@ -240,19 +301,21 @@ fn resolve(mode: ThemeMode, system: WindowAppearance) -> ToolkitThemeMode {
 }
 
 /// Installs the theme `appearance` names for the mode it applies, reading the system appearance
-/// from `window` under System. A name that is no theme of that mode in `custom` shows the
-/// built-in of the mode. Call after [`crate::startup::init`].
+/// from `window` under System. A name that is no valid theme of that mode in `custom` shows the
+/// built-in of the mode, and the returned [`Fallback`] says so; the config is left as it is.
+/// Call after [`crate::startup::init`].
 pub(crate) fn apply(
     appearance: &AppearanceConfig,
     custom: &CustomThemes,
     window: &Window,
     cx: &mut App,
-) {
-    let theme = match resolve(appearance.theme_mode, window.appearance()) {
+) -> Option<Fallback> {
+    let (theme, fallback) = match resolve(appearance.theme_mode, window.appearance()) {
         ToolkitThemeMode::Light => custom.resolve(Mode::Light, &appearance.light_theme, cx),
         ToolkitThemeMode::Dark => custom.resolve(Mode::Dark, &appearance.dark_theme, cx),
     };
     install(&theme, cx);
+    fallback
 }
 
 pub(crate) const FOCUS_RING_WIDTH: Pixels = px(2.);

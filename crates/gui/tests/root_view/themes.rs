@@ -2,17 +2,21 @@
 //! Light and Dark, and the theme files of the data directory's themes folder, picked in
 //! Settings › Appearance or named in the config, at launch, on a Settings pick and under System.
 
+use std::cell::RefCell;
 use std::fs;
+use std::rc::Rc;
+use std::time::Duration;
 
 use adamantine_app::theme_store::Mode;
 use adamantine_core::config::{Config, ThemeMode};
+use adamantine_gui::app_view::{AppView, FeedbackText};
 use adamantine_gui::settings_modal::Section;
-use gpui::{Pixels, SharedString, TestAppContext, rgb};
+use gpui::{Entity, Pixels, SharedString, TestAppContext, VisualTestContext, rgb};
 use gpui_component::highlighter::{HighlightTheme, HighlightThemeStyle};
 use gpui_component::{
     Theme, ThemeColor, ThemeMode as ToolkitThemeMode, ThemeRegistry, ThemeTokens,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::support::*;
 
@@ -370,34 +374,458 @@ async fn a_null_highlight_key_keeps_its_default(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
-async fn a_theme_file_that_cannot_be_built_is_not_offered(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
+/// The toasts raised so far, in order.
+fn toasts(shown: &RefCell<Vec<FeedbackText>>) -> Vec<String> {
+    shown
+        .borrow()
+        .iter()
+        .filter_map(|text| match text {
+            FeedbackText::Toast(text) => Some(text.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A theme set file holding `themes`.
+fn theme_set(themes: Value) -> Vec<u8> {
+    json!({ "name": "Test themes", "themes": themes })
+        .to_string()
+        .into_bytes()
+}
+
+/// A theme set file holding only `theme`.
+fn theme_file(theme: Value) -> Vec<u8> {
+    theme_set(json!([theme]))
+}
+
+/// The window opened by [`open_with_theme_files`].
+struct Opened {
+    view: Entity<AppView>,
+    visual: VisualTestContext,
+    /// Every feedback text shown since before the window opened.
+    shown: Rc<RefCell<Vec<FeedbackText>>>,
+    /// `config.toml` as it was written before the window opened.
+    config_text: String,
+}
+
+/// Opens the window over a plaintext directory whose `config.toml` holds `config` and whose
+/// themes folder holds `files`, each a file name and its contents, capturing every toast.
+fn open_with_theme_files(
+    cx: &mut TestAppContext,
+    config: Config,
+    files: &[(&str, Vec<u8>)],
+) -> Opened {
+    let shown = capture_feedback(cx);
     let startup = plaintext_startup();
-    write_theme(json!({
-        "name": "Scalar Highlight",
-        "mode": "light",
-        "highlight": "bright"
-    }));
-    write_theme(json!({
-        "name": "Numeric Colour",
-        "mode": "light",
-        "highlight": { "syntax": { "link_text": { "color": 7 } } }
-    }));
-    write_theme(json!({ "name": "No Mode" }));
-    fs::write(
-        adamantine_config::data_dir().join("themes/not-json.json"),
-        "{ not json",
-    )
-    .expect("the broken file is written");
-    write_theme(json!({ "name": "Readable", "mode": "light" }));
-    let (view, mut visual) = open_visual_app_with_config(cx, Config::default(), startup);
+    adamantine_config::save(&config).expect("config.toml is saved");
+    let config_text = config_text();
+    let folder = adamantine_config::data_dir().join("themes");
+    fs::create_dir_all(&folder).expect("the themes folder is created");
+    for (file, contents) in files {
+        fs::write(folder.join(file), contents).expect("the theme file is written");
+    }
+    let (view, visual) = open_visual_app_with_config(cx, config, startup);
+    Opened {
+        view,
+        visual,
+        shown,
+        config_text,
+    }
+}
 
-    open_settings_at(&mut visual, Section::Appearance);
+fn config_text() -> String {
+    fs::read_to_string(adamantine_config::config_path()).expect("config.toml is readable")
+}
 
-    let settings = settings_modal(&view, &visual);
-    let names = settings.read_with(&visual, |settings, _| {
+/// The names each Appearance select lists, light first.
+fn listed_themes(view: &Entity<AppView>, visual: &mut VisualTestContext) -> [Vec<String>; 2] {
+    open_settings_at(visual, Section::Appearance);
+    settings_modal(view, visual).read_with(visual, |settings, _| {
         [Mode::Light, Mode::Dark].map(|mode| settings.theme_names(mode).to_vec())
+    })
+}
+
+/// Asserts that, beside a valid light theme called Readable, the theme files `broken` are each
+/// counted in the one "could not be loaded" toast and left out of the Appearance selects.
+fn assert_not_loaded(cx: &mut TestAppContext, broken: &[(&str, Vec<u8>)]) {
+    let mut files = broken.to_vec();
+    files.push((
+        "readable.json",
+        theme_file(json!({ "name": "Readable", "mode": "light" })),
+    ));
+    let Opened {
+        view,
+        mut visual,
+        shown,
+        ..
+    } = open_with_theme_files(cx, Config::default(), &files);
+
+    let count = broken.len();
+    let noun = if count == 1 { "theme" } else { "themes" };
+    assert_eq!(
+        toasts(&shown),
+        [format!("{count} {noun} could not be loaded")]
+    );
+    assert_eq!(
+        listed_themes(&view, &mut visual),
+        [vec!["Light", "Readable"], vec!["Dark"]]
+    );
+}
+
+#[gpui::test]
+async fn a_file_that_is_not_json_could_not_be_loaded(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    assert_not_loaded(cx, &[("not-json.json", b"{ not json".to_vec())]);
+}
+
+#[gpui::test]
+async fn no_toast_is_shown_when_every_theme_file_loads_and_unknown_keys_are_kept(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let annotated = json!({
+        "name": "Annotated",
+        "mode": "light",
+        "comment": "made by hand",
+        "colors": { "primary": "not a toolkit key", "made.up": 7 }
     });
-    assert_eq!(names, [vec!["Light", "Readable"], vec!["Dark"]]);
+    let night = json!({ "name": "Night", "mode": "dark" });
+    let Opened {
+        view,
+        mut visual,
+        shown,
+        ..
+    } = open_with_theme_files(
+        cx,
+        Config::default(),
+        &[
+            ("annotated.json", theme_file(annotated)),
+            ("night.json", theme_file(night)),
+        ],
+    );
+
+    assert_eq!(toasts(&shown), Vec::<String>::new());
+    assert_eq!(toast_count(&mut visual), 0);
+    assert_eq!(
+        listed_themes(&view, &mut visual),
+        [vec!["Light", "Annotated"], vec!["Dark", "Night"]]
+    );
+}
+
+#[gpui::test]
+async fn a_theme_whose_mode_is_missing_or_unknown_could_not_be_loaded(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    assert_not_loaded(
+        cx,
+        &[
+            ("no-mode.json", theme_file(json!({ "name": "No Mode" }))),
+            (
+                "sepia.json",
+                theme_file(json!({ "name": "Sepia", "mode": "sepia" })),
+            ),
+        ],
+    );
+}
+
+#[gpui::test]
+async fn a_theme_whose_name_is_missing_or_empty_could_not_be_loaded(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    assert_not_loaded(
+        cx,
+        &[
+            ("no-name.json", theme_file(json!({ "mode": "light" }))),
+            (
+                "empty.json",
+                theme_file(json!({ "name": "", "mode": "light" })),
+            ),
+            (
+                "blank.json",
+                theme_file(json!({ "name": "   ", "mode": "light" })),
+            ),
+            (
+                "number.json",
+                theme_file(json!({ "name": 7, "mode": "light" })),
+            ),
+        ],
+    );
+}
+
+#[gpui::test]
+async fn two_files_naming_the_same_theme_in_any_case_both_could_not_be_loaded(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    assert_not_loaded(
+        cx,
+        &[
+            (
+                "paper.json",
+                theme_file(json!({ "name": "Paper", "mode": "light" })),
+            ),
+            (
+                "paper-copy.json",
+                theme_file(json!({ "name": "PAPER", "mode": "dark" })),
+            ),
+        ],
+    );
+}
+
+#[gpui::test]
+async fn a_theme_named_after_a_built_in_in_any_case_could_not_be_loaded(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    assert_not_loaded(
+        cx,
+        &[
+            (
+                "my-light.json",
+                theme_file(json!({ "name": "light", "mode": "light" })),
+            ),
+            (
+                "my-dark.json",
+                theme_file(json!({ "name": "DARK", "mode": "dark" })),
+            ),
+        ],
+    );
+}
+
+#[gpui::test]
+async fn a_file_that_does_not_hold_exactly_one_theme_could_not_be_loaded(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    assert_not_loaded(
+        cx,
+        &[
+            (
+                "pair.json",
+                theme_set(json!([
+                    { "name": "Morning", "mode": "light" },
+                    { "name": "Evening", "mode": "dark" }
+                ])),
+            ),
+            ("empty-set.json", theme_set(json!([]))),
+            (
+                "not-a-set.json",
+                br#"{ "name": "Loose", "mode": "light" }"#.to_vec(),
+            ),
+        ],
+    );
+}
+
+#[gpui::test]
+async fn an_unknown_app_colour_could_not_be_loaded(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    assert_not_loaded(
+        cx,
+        &[(
+            "speakers.json",
+            theme_file(json!({
+                "name": "Speakers",
+                "mode": "light",
+                "colors": { "adamantine.speaker.1": "#123456" }
+            })),
+        )],
+    );
+}
+
+#[gpui::test]
+async fn a_file_that_cannot_be_read_could_not_be_loaded_and_the_others_still_load(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    // Bytes that are not UTF-8 fail the read itself, before any parse.
+    assert_not_loaded(cx, &[("binary.json", vec![0xff, 0xfe, 0x00, 0x80])]);
+}
+
+#[gpui::test]
+async fn a_theme_the_toolkit_schema_rejects_could_not_be_loaded(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    assert_not_loaded(
+        cx,
+        &[
+            (
+                "big.json",
+                theme_file(json!({ "name": "Big", "mode": "light", "font.size": "big" })),
+            ),
+            (
+                "scalar-highlight.json",
+                theme_file(
+                    json!({ "name": "Scalar Highlight", "mode": "light", "highlight": "bright" }),
+                ),
+            ),
+        ],
+    );
+}
+
+#[gpui::test]
+async fn a_theme_with_a_colour_that_does_not_parse_could_not_be_loaded(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    assert_not_loaded(
+        cx,
+        &[
+            (
+                "word.json",
+                theme_file(json!({
+                    "name": "Word",
+                    "mode": "light",
+                    "colors": { "background": "not-a-colour" }
+                })),
+            ),
+            (
+                "number.json",
+                theme_file(json!({
+                    "name": "Number",
+                    "mode": "light",
+                    "colors": { "primary.background": 7 }
+                })),
+            ),
+            (
+                "highlight.json",
+                theme_file(json!({
+                    "name": "Highlight",
+                    "mode": "light",
+                    "highlight": { "syntax": { "keyword": { "color": "#zzz" } } }
+                })),
+            ),
+        ],
+    );
+}
+
+#[gpui::test]
+async fn colours_in_every_form_the_toolkit_reads_load(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let forms = json!({
+        "name": "Forms",
+        "mode": "light",
+        "colors": {
+            "background": "linear-gradient(90deg, #ffffff 0%, #eeeeee 100%)",
+            "foreground": "blue-900/80",
+            "border": "#11223344",
+            "ring": null
+        }
+    });
+    let Opened {
+        view,
+        mut visual,
+        shown,
+        ..
+    } = open_with_theme_files(cx, Config::default(), &[("forms.json", theme_file(forms))]);
+
+    assert_eq!(toasts(&shown), Vec::<String>::new());
+    assert_eq!(
+        listed_themes(&view, &mut visual),
+        [vec!["Light", "Forms"], vec!["Dark"]]
+    );
+}
+
+/// The theme the window shows.
+fn shown_theme(visual: &mut VisualTestContext) -> String {
+    visual.update(|_, cx| Theme::global(cx).theme_name().to_string())
+}
+
+#[gpui::test]
+async fn a_missing_light_theme_falls_back_to_light_under_system_with_a_sticky_toast(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.light_theme = "Paper".to_owned();
+    let Opened {
+        mut visual,
+        shown,
+        config_text: written,
+        ..
+    } = open_with_theme_files(cx, config, &[]);
+
+    // The headless platform's windows report a light appearance.
+    assert_eq!(shown_theme(&mut visual), "Light");
+    assert_eq!(
+        toasts(&shown),
+        [r#"The theme "Paper" could not be loaded, so Light is shown"#]
+    );
+    advance_feedback_clock(&visual, Duration::from_secs(6));
+    assert_eq!(
+        toast_count(&mut visual),
+        1,
+        "the toast stays until dismissed"
+    );
+    assert_eq!(
+        config_text(),
+        written,
+        "a fallback never rewrites the config"
+    );
+}
+
+#[gpui::test]
+async fn an_invalid_dark_theme_falls_back_to_dark_and_both_toasts_stay(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut config = dark_mode();
+    config.appearance.dark_theme = "night".to_owned();
+    let night = json!({
+        "name": "Night",
+        "mode": "dark",
+        "colors": { "background": "midnight" }
+    });
+    let Opened {
+        mut visual,
+        shown,
+        config_text: written,
+        ..
+    } = open_with_theme_files(cx, config, &[("night.json", theme_file(night))]);
+
+    assert_eq!(shown_theme(&mut visual), "Dark");
+    assert_eq!(
+        toasts(&shown),
+        [
+            "1 theme could not be loaded",
+            r#"The theme "night" could not be loaded, so Dark is shown"#
+        ]
+    );
+    advance_feedback_clock(&visual, Duration::from_secs(6));
+    assert_eq!(
+        toast_count(&mut visual),
+        2,
+        "both toasts stay until dismissed"
+    );
+    assert_eq!(
+        config_text(),
+        written,
+        "a fallback never rewrites the config"
+    );
+}
+
+#[gpui::test]
+async fn switching_to_a_mode_whose_theme_is_missing_raises_the_fallback_toast_and_leaving_withdraws_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.theme_mode = ThemeMode::Light;
+    config.appearance.dark_theme = "Night".to_owned();
+    let Opened {
+        view,
+        mut visual,
+        shown,
+        ..
+    } = open_with_theme_files(cx, config, &[]);
+    assert_eq!(toasts(&shown), Vec::<String>::new());
+    let switch_to = |visual: &mut VisualTestContext, mode| {
+        visual
+            .update(|window, cx| view.update(cx, |view, cx| view.set_theme_mode(mode, window, cx)));
+        visual.run_until_parked();
+    };
+
+    switch_to(&mut visual, ThemeMode::Dark);
+    assert_eq!(shown_theme(&mut visual), "Dark");
+    assert_eq!(
+        toasts(&shown),
+        [r#"The theme "Night" could not be loaded, so Dark is shown"#]
+    );
+    assert_eq!(saved_config().appearance.dark_theme, "Night");
+
+    switch_to(&mut visual, ThemeMode::Light);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    assert_eq!(
+        toast_count(&mut visual),
+        0,
+        "a stale fallback toast is withdrawn"
+    );
 }

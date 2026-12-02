@@ -22,7 +22,7 @@ use super::{
     SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR, SUMMARY_API_URL_SELECTOR, SettingsEvent,
     SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, limit_selector,
     preset_select_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
-    retention_selector, settings_row_selector, theme_slot_selector,
+    retention_selector, settings_row_selector, theme_slot_marker_selector, theme_slot_selector,
 };
 use crate::form::CommitInput;
 use crate::theme::type_scale::{
@@ -30,6 +30,8 @@ use crate::theme::type_scale::{
 };
 
 const THEME_SELECT_WIDTH: Pixels = px(140.);
+/// The error marker of a theme select whose configured theme is missing or invalid.
+const THEME_NOT_LOADED: &str = "Could not be loaded";
 /// Wide enough for the longest authentication mode and for typical preset names.
 const SELECT_WIDTH: Pixels = px(200.);
 const FIELD_WIDTH: Pixels = px(240.);
@@ -86,6 +88,16 @@ fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
         .text_size(SECONDARY_SIZE)
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
+        .into_any_element()
+}
+
+/// A note in the danger colour that marks the row's value as at fault.
+fn error_marker(selector: &'static str, text: &'static str, cx: &App) -> AnyElement {
+    div()
+        .debug_selector(move || selector.to_owned())
+        .text_size(SECONDARY_SIZE)
+        .text_color(cx.theme().danger)
+        .child(text)
         .into_any_element()
 }
 
@@ -174,15 +186,30 @@ impl SettingsModal {
                 )
                 .into_any_element(),
             ),
-            Row::ThemeSlot(mode) => (
-                None,
-                select_box(
-                    theme_slot_selector(mode),
-                    SELECT_WIDTH,
-                    Select::new(&self.themes.get(mode).select).accessibility_label(title),
-                )
-                .into_any_element(),
-            ),
+            Row::ThemeSlot(mode) => {
+                let theme = self.themes.get(mode);
+                let select = Select::new(&theme.select).accessibility_label(title);
+                match &theme.unavailable {
+                    Some(name) => (
+                        Some(error_marker(
+                            theme_slot_marker_selector(mode),
+                            THEME_NOT_LOADED,
+                            cx,
+                        )),
+                        select_box(
+                            theme_slot_selector(mode),
+                            SELECT_WIDTH,
+                            select.placeholder(name.clone()),
+                        )
+                        .into_any_element(),
+                    ),
+                    None => (
+                        None,
+                        select_box(theme_slot_selector(mode), SELECT_WIDTH, select)
+                            .into_any_element(),
+                    ),
+                }
+            }
             Row::Authentication => (
                 locked_note,
                 select_box(

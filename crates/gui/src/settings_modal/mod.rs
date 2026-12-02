@@ -137,6 +137,15 @@ pub fn theme_slot_selector(mode: Mode) -> &'static str {
     }
 }
 
+/// Names the error marker of the select of the theme shown in `mode`, drawn while the theme the
+/// config names for `mode` is missing or invalid.
+pub fn theme_slot_marker_selector(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Light => "settings-light-theme-marker",
+        Mode::Dark => "settings-dark-theme-marker",
+    }
+}
+
 /// Names a theme's option in the open select of the theme shown in `mode`.
 pub fn theme_option_selector(mode: Mode, name: &str) -> String {
     format!("{}-option-{name}", theme_slot_selector(mode))
@@ -310,6 +319,9 @@ pub(crate) struct ThemeSlot {
 struct ThemeSelect {
     select: ChoiceSelect<String>,
     names: Vec<String>,
+    /// The configured name while it is no theme the select lists: shown in the select with an
+    /// error marker, never replaced by the built-in the window shows instead.
+    unavailable: Option<String>,
 }
 
 struct ThemeSelects {
@@ -631,6 +643,7 @@ impl SettingsModal {
             ThemeSelect {
                 select,
                 names: Vec::new(),
+                unavailable: None,
             }
         };
         let themes = ThemeSelects {
@@ -819,6 +832,12 @@ impl SettingsModal {
         &self.themes.get(mode).names
     }
 
+    /// The configured name the select of `mode` shows with its error marker, because it is no
+    /// theme the select lists.
+    pub fn unavailable_theme(&self, mode: Mode) -> Option<&str> {
+        self.themes.get(mode).unavailable.as_deref()
+    }
+
     /// The theme the select of `mode` shows as chosen.
     pub fn chosen_theme(&self, mode: Mode, cx: &App) -> Option<String> {
         self.themes
@@ -953,7 +972,8 @@ impl SettingsModal {
     }
 
     /// Offers the themes of `slot`'s mode, showing the one its config names. Names match
-    /// case-insensitively, so the option shown carries the theme's own spelling.
+    /// case-insensitively, so the option shown carries the theme's own spelling. A configured
+    /// name that is none of them is shown with an error marker and no option chosen.
     pub(crate) fn show_themes(
         &mut self,
         slot: ThemeSlot,
@@ -968,8 +988,8 @@ impl SettingsModal {
         let chosen = names
             .iter()
             .find(|name| same_theme_name(name, &configured))
-            .cloned()
-            .unwrap_or(configured);
+            .cloned();
+        let unavailable = chosen.is_none().then_some(configured);
         let choices: Vec<_> = names
             .iter()
             .map(|name| {
@@ -982,10 +1002,14 @@ impl SettingsModal {
             .collect();
         let theme = self.themes.get_mut(mode);
         theme.names = names;
-        theme
-            .select
-            .update(cx, |select, cx| select.set_items(choices, window, cx));
-        show_choice(&theme.select, &chosen, window, cx);
+        theme.unavailable = unavailable;
+        theme.select.update(cx, |select, cx| {
+            select.set_items(choices, window, cx);
+            match &chosen {
+                Some(chosen) => select.set_selected_value(chosen, window, cx),
+                None => select.set_selected_index(None, window, cx),
+            }
+        });
         cx.notify();
     }
 

@@ -25,7 +25,8 @@ use adamantine_gui::settings_modal::{
     SWITCH_AUTH_DIALOG_SELECTOR, Section, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
     limit_selector, option_title_selector, preset_option_selector, preset_select_selector,
     prompt_expand_selector, prompt_reset_selector, prompt_selector, section_selector,
-    settings_row_selector, theme_mode_selector, theme_option_selector, theme_slot_selector,
+    settings_row_selector, theme_mode_selector, theme_option_selector, theme_slot_marker_selector,
+    theme_slot_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
 use adamantine_protocol::client::ApiClient;
@@ -1211,6 +1212,59 @@ async fn an_appearance_pick_saves_only_its_slot_and_shows_the_theme_when_its_mod
         settings.chosen_theme(Mode::Dark, cx)
     });
     assert_eq!(chosen.as_deref(), Some("Night"));
+}
+
+#[gpui::test]
+async fn a_configured_theme_that_is_missing_or_invalid_shows_in_its_select_with_an_error_marker(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.light_theme = "Paper".to_owned();
+    config.appearance.dark_theme = "Night".to_owned();
+    let broken_night = json!({
+        "name": "Night",
+        "mode": "dark",
+        "colors": { "background": "midnight" }
+    });
+    let (view, mut visual) = open_with_themes(cx, config, [broken_night]);
+    open_settings_at(&mut visual, Section::Appearance);
+
+    let shown = |view: &Entity<AppView>, visual: &mut VisualTestContext| {
+        settings_modal(view, visual).read_with(visual, |settings, cx| {
+            [Mode::Light, Mode::Dark].map(|mode| {
+                (
+                    settings.theme_names(mode).to_vec(),
+                    settings.chosen_theme(mode, cx),
+                    settings.unavailable_theme(mode).map(str::to_owned),
+                )
+            })
+        })
+    };
+    let marked = |visual: &mut VisualTestContext, mode| {
+        rendered(visual, theme_slot_marker_selector(mode)).is_some()
+    };
+    assert_eq!(
+        shown(&view, &mut visual),
+        [
+            (vec!["Light".to_owned()], None, Some("Paper".to_owned())),
+            (vec!["Dark".to_owned()], None, Some("Night".to_owned())),
+        ],
+        "the configured names are shown, never replaced by the built-in that stands in"
+    );
+    assert!(marked(&mut visual, Mode::Light));
+    assert!(marked(&mut visual, Mode::Dark));
+
+    pick_theme(&mut visual, Mode::Light, "Light");
+
+    let [light, dark] = shown(&view, &mut visual);
+    assert_eq!(
+        light,
+        (vec!["Light".to_owned()], Some("Light".to_owned()), None)
+    );
+    assert_eq!(dark.2.as_deref(), Some("Night"));
+    assert!(!marked(&mut visual, Mode::Light));
+    assert!(marked(&mut visual, Mode::Dark));
 }
 
 fn open_with_saved_auth(

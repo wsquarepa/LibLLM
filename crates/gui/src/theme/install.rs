@@ -12,11 +12,12 @@ use std::sync::Arc;
 
 use gpui::App;
 use gpui_component::highlighter::HighlightTheme;
-use gpui_component::{Theme, ThemeConfig, ThemeMode};
+use gpui_component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, try_parse_background};
 use serde_json::{Map, Value};
 
 const MODE_KEY: &str = "mode";
 const HIGHLIGHT_KEY: &str = "highlight";
+const COLORS_KEY: &str = "colors";
 /// The settings that are not colours, which a custom theme takes from the built-in of its mode
 /// wherever it omits them.
 const INHERITED_KEYS: [&str; 8] = [
@@ -34,12 +35,23 @@ const INHERITED_KEYS: [&str; 8] = [
 pub(crate) enum ThemeError {
     #[error("the theme has no `{MODE_KEY}`")]
     MissingMode,
+    #[error("the theme's colour `{key}` is {value}, which is not a colour")]
+    Colour { key: String, value: Value },
+    #[error("the theme's `{key}` is {value}, which the toolkit theme schema rejects")]
+    Setting {
+        key: String,
+        value: Value,
+        #[source]
+        source: serde_json::Error,
+    },
     #[error("the theme does not match the toolkit theme schema")]
     Schema(#[source] serde_json::Error),
     #[error("the theme's `{key}` is not an object")]
     NotAnObject { key: &'static str },
     #[error("the toolkit's default highlight style does not serialize")]
     DefaultHighlight(#[source] serde_json::Error),
+    #[error("the toolkit's colour keys do not serialize")]
+    ColourKeys(#[source] serde_json::Error),
 }
 
 /// A toolkit theme made by [`build`], ready for [`install`].
@@ -52,11 +64,14 @@ pub(super) struct BuiltTheme(Rc<ThemeConfig>);
 /// it names. A `null` block, or a `null` at any key inside it, counts as absent. Colours it omits
 /// stay unset, so the toolkit derives them.
 ///
-/// Returns [`ThemeError::MissingMode`] when `theme` has no `mode`,
-/// [`ThemeError::NotAnObject`] when `highlight` is neither an object nor `null`, and
-/// [`ThemeError::Schema`] when a value, an unknown mode among them, does not fit the toolkit theme
-/// schema.
+/// Returns [`ThemeError::MissingMode`] when `theme` has no `mode`, [`ThemeError::Colour`] when a
+/// colour the toolkit knows is not one in its colour grammar, [`ThemeError::NotAnObject`] when
+/// `highlight` is neither an object nor `null`, and [`ThemeError::Setting`] naming the key when a
+/// value, an unknown mode among them, does not fit the toolkit theme schema
+/// ([`ThemeError::Schema`] if no one key is at fault). Colour keys the toolkit does not know are
+/// left as they are.
 pub(super) fn build(theme: &Map<String, Value>) -> Result<BuiltTheme, ThemeError> {
+    check_colours(theme)?;
     let mut highlight = serde_json::to_value(&toolkit_highlight(mode_of(theme)?).style)
         .map_err(ThemeError::DefaultHighlight)?;
     match theme.get(HIGHLIGHT_KEY) {
@@ -66,8 +81,58 @@ pub(super) fn build(theme: &Map<String, Value>) -> Result<BuiltTheme, ThemeError
     }
     let mut resolved = theme.clone();
     resolved.insert(HIGHLIGHT_KEY.to_owned(), highlight);
-    let config = serde_json::from_value(Value::Object(resolved)).map_err(ThemeError::Schema)?;
-    Ok(BuiltTheme(Rc::new(config)))
+    match serde_json::from_value(Value::Object(resolved.clone())) {
+        Ok(config) => Ok(BuiltTheme(Rc::new(config))),
+        Err(source) => Err(setting_at_fault(&resolved).unwrap_or(ThemeError::Schema(source))),
+    }
+}
+
+/// Checks each colour of `theme` the toolkit knows against the toolkit's colour grammar, which
+/// would otherwise turn a colour it cannot read into the default without a word. A `null` colour
+/// counts as absent.
+///
+/// Deliberate simplification: every known key accepts the background grammar (a colour or a
+/// two-stop `linear-gradient`), though the toolkit reads gradients only for its background-like
+/// keys and drops one under a plain colour key. The upgrade path is checking the keys the
+/// toolkit reads as plain colours against `try_parse_color` alone.
+fn check_colours(theme: &Map<String, Value>) -> Result<(), ThemeError> {
+    let Some(Value::Object(colors)) = theme.get(COLORS_KEY) else {
+        return Ok(());
+    };
+    let known: Map<String, Value> = serde_json::to_value(ThemeConfigColors::default())
+        .and_then(serde_json::from_value)
+        .map_err(ThemeError::ColourKeys)?;
+    for (key, value) in colors.iter().filter(|(key, _)| known.contains_key(*key)) {
+        match value {
+            Value::Null => {}
+            Value::String(colour) if try_parse_background(colour).is_ok() => {}
+            _ => {
+                return Err(ThemeError::Colour {
+                    key: key.clone(),
+                    value: value.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The error naming the first key of `resolved` whose value alone, beside its mode, does not fit
+/// the toolkit theme schema.
+fn setting_at_fault(resolved: &Map<String, Value>) -> Option<ThemeError> {
+    let mode = resolved.get(MODE_KEY).cloned().unwrap_or(Value::Null);
+    resolved.iter().find_map(|(key, value)| {
+        let mut alone = Map::new();
+        alone.insert(MODE_KEY.to_owned(), mode.clone());
+        alone.insert(key.clone(), value.clone());
+        serde_json::from_value::<ThemeConfig>(Value::Object(alone))
+            .err()
+            .map(|source| ThemeError::Setting {
+                key: key.clone(),
+                value: value.clone(),
+                source,
+            })
+    })
 }
 
 /// Makes `theme` the active theme and refreshes every window.
@@ -115,7 +180,11 @@ pub(super) fn inherit(
 /// or unknown mode.
 pub(super) fn mode_of(theme: &Map<String, Value>) -> Result<ThemeMode, ThemeError> {
     let mode = theme.get(MODE_KEY).ok_or(ThemeError::MissingMode)?;
-    serde_json::from_value(mode.clone()).map_err(ThemeError::Schema)
+    serde_json::from_value(mode.clone()).map_err(|source| ThemeError::Setting {
+        key: MODE_KEY.to_owned(),
+        value: mode.clone(),
+        source,
+    })
 }
 
 fn toolkit_highlight(mode: ThemeMode) -> Arc<HighlightTheme> {

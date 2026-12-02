@@ -11,7 +11,9 @@ use adamantine_core::sampling::{
     DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingParams,
 };
 use adamantine_core::session::{Message, Role, Session};
-use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
+use adamantine_core::system_prompt::ASSISTANT_SYSTEM_PROMPT_ID;
+#[cfg(unix)]
+use adamantine_core::system_prompt::ROLEPLAY_SYSTEM_PROMPT_ID;
 use adamantine_storage::db::Database;
 use clap::Parser;
 use wiremock::matchers::{method, path};

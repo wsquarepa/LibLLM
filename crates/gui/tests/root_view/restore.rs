@@ -2,6 +2,7 @@
 //! Data & security section.
 
 use std::cell::RefCell;
+#[cfg(unix)]
 use std::ops::ControlFlow;
 
 use adamantine_app::backup_points::back_up_now;
@@ -11,9 +12,13 @@ use adamantine_app::display::DisplaySettings;
 use adamantine_app::remembered_device::CredentialStore;
 use adamantine_app::sessions_store::{self};
 use adamantine_app::settings::RetentionNumber;
-use adamantine_core::config::{BackupConfig, Config};
+use adamantine_core::config::BackupConfig;
+#[cfg(unix)]
+use adamantine_core::config::Config;
+use adamantine_gui::app_view::{AppView, FeedbackText};
+#[cfg(unix)]
 use adamantine_gui::app_view::{
-    AppView, FEEDBACK_REPORT_SELECTOR, FeedbackText, LOAN_PROGRESS_SELECTOR, TOGGLE_SIDEBAR_KEYS,
+    FEEDBACK_REPORT_SELECTOR, LOAN_PROGRESS_SELECTOR, TOGGLE_SIDEBAR_KEYS,
 };
 use adamantine_gui::chain_passkey_dialog::CHAIN_PASSKEY_CHECK_SELECTOR;
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
@@ -21,15 +26,21 @@ use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::restore_dialog::{
     RESTORE_CONFIRM_SELECTOR, RESTORE_PASSKEY_SELECTOR, RestoreDialog,
 };
+#[cfg(unix)]
+use adamantine_gui::settings_modal::SEARCH_SELECTOR;
 use adamantine_gui::settings_modal::{
-    OPEN_PASSKEY_DIALOG_SELECTOR, REPLACE_DATABASE_SELECTOR, SEARCH_SELECTOR, Section,
-    backup_point_selector, check_with_passkey_selector, restore_selector, retention_selector,
+    OPEN_PASSKEY_DIALOG_SELECTOR, REPLACE_DATABASE_SELECTOR, Section, backup_point_selector,
+    check_with_passkey_selector, restore_selector, retention_selector,
 };
+#[cfg(unix)]
 use adamantine_gui::sidebar::row_selector;
+#[cfg(unix)]
 use adamantine_gui::startup::answer_quit_signal;
 use adamantine_storage::db::Database;
 use adamantine_storage::db::migrations::rewind::rewind_schema;
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+#[cfg(unix)]
+use gpui::Modifiers;
+use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 

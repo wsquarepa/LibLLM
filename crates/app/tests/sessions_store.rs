@@ -16,9 +16,11 @@ use adamantine_core::character::CharacterCard;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::files::build_snapshot_body;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
+#[cfg(unix)]
+use adamantine_core::preset::RAW_INSTRUCT_PRESET_ID;
 use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, NamedPreset, OFF_REASONING_PRESET_ID,
-    RAW_INSTRUCT_PRESET_ID, Stored, builtin_context_presets, builtin_instruct_presets,
+    Stored, builtin_context_presets, builtin_instruct_presets,
 };
 use adamantine_core::sampling::{
     DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingOverrides, SamplingParams,

@@ -2,6 +2,7 @@
 //! config saving and closing on a quit signal.
 
 use std::ops::ControlFlow;
+#[cfg(target_os = "linux")]
 use std::sync::Arc;
 
 use adamantine_app::settings::Environment;
@@ -10,9 +11,10 @@ use adamantine_gui::app_view::{BackendState, ModelStatus, TOGGLE_SIDEBAR_KEYS, T
 use adamantine_gui::chat_view::SEND_SELECTOR;
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
+#[cfg(target_os = "linux")]
+use adamantine_gui::startup::init;
 use adamantine_gui::startup::{
-    APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_TITLE, answer_quit_signal, init,
-    window_options,
+    APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_TITLE, answer_quit_signal, window_options,
 };
 use gpui::{Focusable as _, Modifiers, MouseButton, TestAppContext, point, px, size};
 use gpui_component::{Theme, ThemeMode as ToolkitThemeMode};

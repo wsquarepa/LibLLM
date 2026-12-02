@@ -9,23 +9,30 @@ use std::time::Duration;
 use adamantine_app::chat::system_clock;
 use adamantine_app::data_dir::DataDirState;
 use adamantine_app::os_reauth::AppWindowSlot;
+#[cfg(unix)]
 use adamantine_app::remembered_device::CredentialStore;
 use adamantine_app::settings::Environment;
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::config::Config;
+#[cfg(unix)]
+use adamantine_gui::app_view::REMEMBERED_DEVICE_SETTINGS_SELECTOR;
 use adamantine_gui::app_view::{
-    AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REVEAL_SELECTOR, FeedbackText,
-    REMEMBERED_DEVICE_SETTINGS_SELECTOR, Screen, observe_path_reveals,
+    AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REVEAL_SELECTOR, FeedbackText, Screen,
+    observe_path_reveals,
 };
 use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::panes::CHAT_SELECTOR;
+#[cfg(unix)]
+use adamantine_gui::screens::TYPE_PASSKEY_SELECTOR;
 use adamantine_gui::screens::{
     ERROR_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_SELECTOR, ScreenEvent,
-    TYPE_PASSKEY_SELECTOR, UNLOCK_ERROR_SELECTOR, UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE,
+    UNLOCK_ERROR_SELECTOR, UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE,
 };
+#[cfg(unix)]
 use adamantine_gui::settings_modal::SETTINGS_SELECTOR;
 use adamantine_gui::startup::{ProcessInputs, init, open_main_window};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+#[cfg(unix)]
 use tempfile::TempDir;
 
 use crate::support::*;

@@ -177,32 +177,40 @@ fn applying_worldbook_ids(session: &Session, global: &[Uuid]) -> Vec<Uuid> {
     applying
 }
 
-/// A World book that applies to a turn: its UUID and the book as stored, which name its Active
-/// entries in the app, and its scan-ready form.
+/// A World book that applies to a turn: its UUID, its scan-ready form, and the name and entry
+/// labels that name its Active entries in the app.
 pub struct LoadedWorldBook {
     id: Uuid,
-    book: WorldBook,
+    name: String,
+    /// Each entry's title and keys, in the book's list order.
+    labels: Vec<(String, Vec<String>)>,
     runtime: RuntimeWorldBook,
 }
 
 impl LoadedWorldBook {
     fn new(id: Uuid, book: WorldBook) -> Self {
+        let runtime = RuntimeWorldBook::from_worldbook(&book);
         Self {
             id,
-            runtime: RuntimeWorldBook::from_worldbook(&book),
-            book,
+            name: book.name,
+            labels: book
+                .entries
+                .into_iter()
+                .map(|entry| (entry.title, entry.keys))
+                .collect(),
+            runtime,
         }
     }
 
     /// The Active entry that entry `index` of the book is reported as.
     fn activation(&self, index: usize) -> Activation {
-        let entry = &self.book.entries[index];
+        let (title, keys) = &self.labels[index];
         Activation {
             book: self.id,
-            book_name: self.book.name.clone(),
+            book_name: self.name.clone(),
             entry: index,
-            title: entry.title.clone(),
-            keys: entry.keys.clone(),
+            title: title.clone(),
+            keys: keys.clone(),
         }
     }
 }

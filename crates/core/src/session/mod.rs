@@ -55,8 +55,9 @@ pub struct Session {
     pub template: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub character: Option<String>,
+    /// The World books the session attaches, in attaching order.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub worldbooks: Vec<String>,
+    pub worldbooks: Vec<uuid::Uuid>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub persona: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]

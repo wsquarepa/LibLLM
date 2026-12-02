@@ -47,6 +47,9 @@ pub struct Config {
     /// they also apply to runs that cannot read the Default sampling preset.
     #[serde(default, skip_serializing_if = "SamplingOverrides::is_empty")]
     pub sampling: SamplingOverrides,
+    /// The UUIDs of the global World books, which apply to every session. A 3.x name stays here
+    /// only until the config rewrite after the World book migration succeeds; each entry is
+    /// resolved among the stored books by [`crate::worldinfo::configured_worldbook_id`].
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub worldbooks: Vec<String>,
     /// The 3.x `[[regex]]` table, read only by the migration that imports it into the database

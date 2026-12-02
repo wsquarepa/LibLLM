@@ -1749,9 +1749,9 @@ pub(crate) fn press(visual: &mut VisualTestContext, keystrokes: &str) {
     settle_stored_work(visual);
 }
 
-/// Waits for the sampling preset and regex rule reads and writes, the wizard's new chat, and the
-/// session reads and writes, that opening the app or an input started on the GUI's tokio
-/// runtime. Every other kind of work is left in flight.
+/// Waits for the sampling preset, regex rule and World book reads and writes, the wizard's new
+/// chat, and the session reads and writes, that opening the app or an input started on the GUI's
+/// tokio runtime. Every other kind of work is left in flight.
 pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
     visual.run_until_parked();
     // A save asked for on the way out closes the window, so the windows are looked up each time.
@@ -1766,6 +1766,7 @@ pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
                         view.sampling_presets_busy()
                             || view.prompt_chip_busy()
                             || view.regex_rules_busy()
+                            || view.world_books_busy()
                             || view.new_chat_is_storing()
                             || view.sessions_busy(),
                     )
@@ -2462,11 +2463,11 @@ pub(crate) fn action_focused(view: &Entity<AppView>, visual: &mut VisualTestCont
     visual.update(|window, cx| chat.read(cx).action_focused(window))
 }
 
-/// Tabs from the composer past the Attach button and the last chip, to whatever takes the focus
-/// after it.
+/// Tabs from the composer past the Attach button and the last chip, the Prompt chip, to whatever
+/// takes the focus after it.
 pub(crate) fn tab_past_the_chips(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     focus_composer(visual);
-    for _ in 0..4 {
+    for _ in 0..5 {
         press(visual, "tab");
         if chip_focused(view, visual, ChipKind::Prompt) {
             press(visual, "tab");
@@ -2544,6 +2545,18 @@ pub(crate) fn somewhere_in_the_window(visual: &mut VisualTestContext) -> gpui::P
     rendered(visual, SIDEBAR_SELECTOR)
         .expect("the sidebar is shown")
         .center()
+}
+
+/// Clicks Import… and answers the file dialog with `paths`.
+pub(crate) fn import_through_the_dialog(visual: &mut VisualTestContext, paths: &[PathBuf]) {
+    click(visual, adamantine_gui::library::IMPORT_SELECTOR);
+    assert!(visual.did_prompt_for_paths(), "the file dialog opens");
+    let paths = paths.to_vec();
+    visual.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && options.multiple);
+        Some(paths)
+    });
+    settle_stored_work(visual);
 }
 
 /// Clicks "Import N" and waits for the commit to end.
@@ -2929,4 +2942,23 @@ pub(crate) fn summary_failure(
     visual: &VisualTestContext,
 ) -> Option<String> {
     viewed(view, visual).and_then(|viewed| viewed.summary_failure)
+}
+
+/// A way out of an open editor.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Route {
+    Back,
+    Cancel,
+    Escape,
+    CloseButton,
+}
+
+/// Leaves the open editor by `route`, where Cancel is the button named `cancel`.
+pub(crate) fn take_route(visual: &mut VisualTestContext, route: Route, cancel: &'static str) {
+    match route {
+        Route::Back => click(visual, adamantine_gui::library::EDITOR_BACK_SELECTOR),
+        Route::Cancel => click(visual, cancel),
+        Route::Escape => press(visual, "escape"),
+        Route::CloseButton => click(visual, adamantine_gui::library::CLOSE_SELECTOR),
+    }
 }

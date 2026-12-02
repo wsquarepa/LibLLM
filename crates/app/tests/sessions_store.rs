@@ -24,6 +24,7 @@ use adamantine_core::sampling::{
     DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingOverrides, SamplingParams,
 };
 use adamantine_core::session::{Message, Role, Session};
+use adamantine_core::worldinfo::WorldBook;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use tempfile::TempDir;
@@ -308,11 +309,18 @@ fn a_fork_holds_only_the_branch_path_to_the_message_as_stored() {
 
 /// A session whose every setting and link differs from a new session's, named "Dragon plans".
 fn store_configured_session(db: &mut Database) -> uuid::Uuid {
+    let worldbooks = ["Dragons", "Maps"].map(|name| {
+        db.insert_worldbook(&WorldBook {
+            name: name.to_owned(),
+            entries: Vec::new(),
+        })
+        .unwrap()
+    });
     let mut session = Session {
         model: Some("test-model".to_owned()),
         template: Some("chatml".to_owned()),
         persona: Some("charles".to_owned()),
-        worldbooks: vec!["dragons".to_owned(), "maps".to_owned()],
+        worldbooks: worldbooks.to_vec(),
         scenario: Some("A cave.".to_owned()),
         characters: vec![
             CharacterAttachment {
@@ -507,6 +515,10 @@ fn rewind_to_schema_v12(db_path: &std::path::Path, key: Option<&DerivedKey>) {
     connection
         .execute_batch(
             "DELETE FROM schema_version WHERE version > 12;
+             DROP TABLE session_worldbooks;
+             DROP TABLE worldbooks;
+             CREATE TABLE worldbooks (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, entries TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+             CREATE TABLE session_worldbooks (session_id TEXT NOT NULL, worldbook_slug TEXT NOT NULL, PRIMARY KEY (session_id, worldbook_slug), FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE);
              DROP TABLE regex_rules;
              DROP INDEX idx_sessions_system_prompt;
              ALTER TABLE sessions DROP COLUMN system_prompt_id;

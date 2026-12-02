@@ -14,7 +14,6 @@ use adamantine_core::crypto::DerivedKey;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::session::{Message, Node, NodeId, SaveMode, Session};
 use adamantine_core::text::error_chain;
-use adamantine_core::worldinfo::WorldBook;
 
 mod characters;
 mod context_presets;
@@ -42,6 +41,7 @@ pub use migrations::{
     CONTENT_TABLES, CURRENT_VERSION, ContentTable, MigrationInputs, PRESET_IMPORT_VERSION,
 };
 pub use sessions::{CharacterBinding, LastMessage, SessionListEntry};
+pub use worldbooks::WorldBookListing;
 
 static CIPHER_LOG_SUPPRESSED: OnceLock<()> = OnceLock::new();
 
@@ -367,6 +367,17 @@ impl Database {
         &self.path
     }
 
+    /// The World books the session attaches itself, in attaching order.
+    pub fn session_worldbooks(&self, id: &str) -> Result<Vec<Uuid>> {
+        sessions::session_worldbooks(&self.conn, id)
+    }
+
+    /// Attaches the World book to the session, or detaches it, without touching the session's
+    /// messages.
+    pub fn set_session_worldbook(&self, id: &str, worldbook: Uuid, attached: bool) -> Result<()> {
+        sessions::set_session_worldbook(&self.conn, id, worldbook, attached)
+    }
+
     pub fn save_session(&mut self, id: &str, session: &Session) -> Result<()> {
         sessions::save_session(&mut self.conn, id, session)
     }
@@ -629,26 +640,6 @@ impl Database {
         characters::delete_character(&self.conn, slug)
     }
 
-    pub fn insert_worldbook(&self, slug: &str, book: &WorldBook) -> Result<()> {
-        worldbooks::insert_worldbook(&self.conn, slug, book)
-    }
-
-    pub fn load_worldbook(&self, slug: &str) -> Result<WorldBook> {
-        worldbooks::load_worldbook(&self.conn, slug)
-    }
-
-    pub fn list_worldbooks(&self) -> Result<Vec<(String, String)>> {
-        worldbooks::list_worldbooks(&self.conn)
-    }
-
-    pub fn update_worldbook(&self, slug: &str, book: &WorldBook) -> Result<()> {
-        worldbooks::update_worldbook(&self.conn, slug, book)
-    }
-
-    pub fn delete_worldbook(&self, slug: &str) -> Result<()> {
-        worldbooks::delete_worldbook(&self.conn, slug)
-    }
-
     pub fn insert_persona(&self, slug: &str, persona: &PersonaFile) -> Result<()> {
         personas::insert_persona(&self.conn, slug, persona)
     }
@@ -739,9 +730,9 @@ impl Database {
         session_usage::with_persona(&self.conn, slug)
     }
 
-    /// The sessions the world book at `slug` is attached to.
-    pub fn count_sessions_with_worldbook(&self, slug: &str) -> Result<usize> {
-        session_usage::with_worldbook(&self.conn, slug)
+    /// The sessions the World book `id` is attached to.
+    pub fn count_sessions_with_worldbook(&self, id: Uuid) -> Result<usize> {
+        session_usage::with_worldbook(&self.conn, id)
     }
 
     /// The sessions that link the system prompt `id`.

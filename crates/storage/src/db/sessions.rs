@@ -227,10 +227,13 @@ fn write_messages_and_worldbooks(conn: &Connection, id: &str, session: &Session)
         })?;
     }
 
-    for worldbook_slug in &session.worldbooks {
+    // A book deleted while this copy of the session was open has had its attachment removed
+    // with it, so an id with no book is not written back.
+    for worldbook_id in &session.worldbooks {
         conn.execute(
-            "INSERT INTO session_worldbooks (session_id, worldbook_slug) VALUES (?1, ?2)",
-            params![id, worldbook_slug],
+            "INSERT INTO session_worldbooks (session_id, worldbook_id)
+             SELECT ?1, id FROM worldbooks WHERE id = ?2",
+            params![id, worldbook_id.to_string()],
         )
         .map_err(|source| DbError::Query {
             context: "failed to insert session_worldbooks row".to_owned(),
@@ -514,8 +517,9 @@ pub fn fork_session(
                 "INSERT INTO session_characters (session_id, slug, attach_index, talkativeness, action_points)
                  SELECT ?1, slug, attach_index, talkativeness, action_points
                  FROM session_characters WHERE session_id = ?2",
-                "INSERT INTO session_worldbooks (session_id, worldbook_slug)
-                 SELECT ?1, worldbook_slug FROM session_worldbooks WHERE session_id = ?2",
+                "INSERT INTO session_worldbooks (session_id, worldbook_id)
+                 SELECT ?1, worldbook_id FROM session_worldbooks WHERE session_id = ?2
+                 ORDER BY rowid",
             ] {
                 tx.execute(links, params![fork_id, source_id])
                     .map_err(|source| DbError::Query {
@@ -661,16 +665,16 @@ fn load_message_tree(
     Ok(MessageTree::from_parts(nodes, head, preferred_child))
 }
 
-/// Worldbook slugs attached to the session.
-fn load_session_worldbooks(conn: &Connection, session_id: &str) -> Result<Vec<String>> {
+/// The World books attached to the session, in attaching order.
+fn load_session_worldbooks(conn: &Connection, session_id: &str) -> Result<Vec<Uuid>> {
     let mut wb_stmt = conn
-        .prepare("SELECT worldbook_slug FROM session_worldbooks WHERE session_id = ?1")
+        .prepare("SELECT worldbook_id FROM session_worldbooks WHERE session_id = ?1 ORDER BY rowid")
         .map_err(|source| DbError::Query {
             context: "failed to prepare worldbooks query".to_owned(),
             source,
         })?;
     let wb_rows = wb_stmt
-        .query_map(params![session_id], |row| row.get(0))
+        .query_map(params![session_id], |row| super::read_uuid(row, 0))
         .map_err(|source| DbError::Query {
             context: "failed to query worldbooks".to_owned(),
             source,
@@ -681,6 +685,47 @@ fn load_session_worldbooks(conn: &Connection, session_id: &str) -> Result<Vec<St
             context: "failed to read worldbook row".to_owned(),
             source,
         })
+}
+
+/// The World books the session attaches itself, in attaching order. Errors with
+/// [`DbError::SessionNotFound`] when no such session exists.
+pub fn session_worldbooks(conn: &Connection, id: &str) -> Result<Vec<Uuid>> {
+    if !session_exists(conn, id)? {
+        return Err(DbError::SessionNotFound { id: id.to_owned() });
+    }
+    load_session_worldbooks(conn, id)
+}
+
+/// Attaches the World book `worldbook` to the session, or detaches it. Attaching a book already
+/// attached keeps its place in the order, and detaching one that is not attached changes nothing.
+/// The messages are not touched, so it is safe while a reply is being stored. Errors with
+/// [`DbError::SessionNotFound`] and [`DbError::WorldbookNotFound`].
+pub fn set_session_worldbook(
+    conn: &Connection,
+    id: &str,
+    worldbook: Uuid,
+    attached: bool,
+) -> Result<()> {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.session.set_worldbook", session_id = id ; {
+        if !session_exists(conn, id)? {
+            return Err(DbError::SessionNotFound { id: id.to_owned() });
+        }
+        let sql = if attached {
+            "INSERT OR IGNORE INTO session_worldbooks (session_id, worldbook_id)
+             SELECT ?1, id FROM worldbooks WHERE id = ?2"
+        } else {
+            "DELETE FROM session_worldbooks WHERE session_id = ?1 AND worldbook_id = ?2"
+        };
+        conn.execute(sql, params![id, worldbook.to_string()])
+            .map_err(|source| DbError::Query {
+                context: "failed to set a session world book".to_owned(),
+                source,
+            })?;
+        if attached && !load_session_worldbooks(conn, id)?.contains(&worldbook) {
+            return Err(DbError::WorldbookNotFound { id: worldbook });
+        }
+        Ok(())
+    })
 }
 
 /// Group-chat character attachments ordered by `attach_index`. When the
@@ -1353,10 +1398,22 @@ mod tests {
 
     use super::*;
 
+    /// The World books every test database holds, which the test sessions attach.
+    const BOOK_ONE: Uuid = uuid::uuid!("6f1d0c56-3f0a-4c55-9d52-0d6c3f6e0a01");
+    const BOOK_TWO: Uuid = uuid::uuid!("6f1d0c56-3f0a-4c55-9d52-0d6c3f6e0a02");
+
     fn setup_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         run_migrations(&conn).unwrap();
+        for (id, name) in [(BOOK_ONE, "one"), (BOOK_TWO, "two")] {
+            conn.execute(
+                "INSERT INTO worldbooks (id, name, name_key, entries, created_at, updated_at)
+                 VALUES (?1, ?2, ?2, '[]', 'now', 'now')",
+                params![id.to_string(), name],
+            )
+            .unwrap();
+        }
         conn
     }
 
@@ -1395,7 +1452,7 @@ mod tests {
             model: Some("test-model".to_owned()),
             template: Some("chatml".to_owned()),
             character: Some("TestChar".to_owned()),
-            worldbooks: vec!["book1".to_owned(), "book2".to_owned()],
+            worldbooks: vec![BOOK_TWO, BOOK_ONE],
             persona: Some("TestUser".to_owned()),
             scenario: None,
             characters: Vec::new(),
@@ -1522,6 +1579,12 @@ mod tests {
                 "attach_index",
                 &["session_id"][..],
             ),
+            (
+                "session_worldbooks",
+                "session_id",
+                "worldbook_id",
+                &["session_id"][..],
+            ),
         ] {
             let inherited = inherited_columns(&conn, table, key, "source", order, own);
             assert!(!inherited.is_empty(), "{table} has no row to check");
@@ -1592,6 +1655,53 @@ mod tests {
             "nothing in the fork resolves it"
         );
         assert_eq!(copied("elsewhere.txt"), None, "the fork holds no such file");
+    }
+
+    #[test]
+    fn a_fork_keeps_the_world_books_of_the_original_in_their_order() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "source", &make_session_with_messages()).unwrap();
+
+        fork_session(&mut conn, "source", "fork", 1, str::to_owned).unwrap();
+
+        assert_eq!(
+            load_session(&conn, "fork").unwrap().worldbooks,
+            [BOOK_TWO, BOOK_ONE]
+        );
+    }
+
+    #[test]
+    fn a_world_book_is_attached_and_detached_without_touching_the_rest() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "s", &make_session_with_messages()).unwrap();
+        assert_eq!(
+            session_worldbooks(&conn, "s").unwrap(),
+            [BOOK_TWO, BOOK_ONE]
+        );
+
+        set_session_worldbook(&conn, "s", BOOK_TWO, false).unwrap();
+        set_session_worldbook(&conn, "s", BOOK_TWO, false).unwrap();
+        assert_eq!(session_worldbooks(&conn, "s").unwrap(), [BOOK_ONE]);
+        set_session_worldbook(&conn, "s", BOOK_TWO, true).unwrap();
+        set_session_worldbook(&conn, "s", BOOK_ONE, true).unwrap();
+        assert_eq!(
+            session_worldbooks(&conn, "s").unwrap(),
+            [BOOK_ONE, BOOK_TWO]
+        );
+
+        let missing = Uuid::nil();
+        assert!(matches!(
+            set_session_worldbook(&conn, "s", missing, true),
+            Err(DbError::WorldbookNotFound { id }) if id == missing
+        ));
+        assert!(matches!(
+            set_session_worldbook(&conn, "gone", BOOK_ONE, true),
+            Err(DbError::SessionNotFound { .. })
+        ));
+        assert!(matches!(
+            session_worldbooks(&conn, "gone"),
+            Err(DbError::SessionNotFound { .. })
+        ));
     }
 
     #[test]

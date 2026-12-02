@@ -18,6 +18,8 @@ pub struct ExportMeta<'a> {
     pub persona: Option<&'a str>,
     pub model: Option<&'a str>,
     pub template: Option<&'a str>,
+    /// The names of the session's World books, resolved from its UUIDs when the export is made,
+    /// so a renamed book shows its current name.
     pub worldbooks: &'a [String],
     pub exported_at: &'a str,
 }

@@ -171,6 +171,16 @@ impl AppView {
             // view, not the card's own editor. Once v4-character-editor lands, open the editor of
             // the session's card instead.
             ChipEvent::EditCharacter => self.open_library(window, cx),
+            ChipEvent::WorldBook { id: book, attached } => {
+                self.set_session_world_book(&id, book, attached, cx);
+            }
+            ChipEvent::EditWorldBook(book) => {
+                self.edit_world_book_from_chip(book, None, window, cx);
+            }
+            ChipEvent::OpenActiveEntry { book, entry } => {
+                self.edit_world_book_from_chip(book, Some(entry), window, cx);
+            }
+            ChipEvent::NewWorldBook => self.new_world_book_from_chip(&id, window, cx),
         }
     }
 
@@ -192,12 +202,13 @@ impl AppView {
                 Ok(())
             },
             |view, (), cx| view.refresh_open_session(cx),
-            Self::report_role_failure,
+            Self::report_chip_failure,
             cx,
         );
     }
 
-    pub(super) fn report_role_failure(&mut self, message: String, cx: &mut Context<Self>) {
+    /// Shows under the composer chips why a change asked for from one of them failed.
+    pub(super) fn report_chip_failure(&mut self, message: String, cx: &mut Context<Self>) {
         self.composer_chips(cx)
             .update(cx, |chips, cx| chips.fail(message, cx));
     }

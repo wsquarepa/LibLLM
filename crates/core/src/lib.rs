@@ -36,6 +36,7 @@ pub mod archive;
 pub mod crypto;
 pub mod export;
 pub mod files;
+pub mod identity;
 
 // Shared text helpers
 pub mod redact;

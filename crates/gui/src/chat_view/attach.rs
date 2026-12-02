@@ -22,7 +22,7 @@ use gpui_kit_assets::IconName;
 use super::file_rows::AttachedFile;
 use super::pending_attachments::{EntryId, PendingEntry, ReadOutcome};
 use super::{ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENTS_SELECTOR, ChatView};
-use crate::keyboard::{ATTACHMENT_CONTEXT, RemoveAttachment};
+use crate::keyboard::{ATTACHMENT_CONTEXT, RemoveChip};
 use crate::theme;
 use crate::theme::type_scale::SECONDARY_SIZE;
 use crate::tokio_bridge;
@@ -379,7 +379,7 @@ impl ChatView {
             .aria_label(label.clone())
             .map(|element| theme::focus_ring(element, false, cx))
             .focus(|style| theme::focus_ring(style, true, cx))
-            .on_action(cx.listener(move |view, _: &RemoveAttachment, window, cx| {
+            .on_action(cx.listener(move |view, _: &RemoveChip, window, cx| {
                 view.remove_attachment(id, window, cx);
             }))
             .cursor_pointer()

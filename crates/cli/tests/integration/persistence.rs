@@ -117,35 +117,6 @@ fn role_summary_round_trip() {
 }
 
 #[test]
-fn worldbook_rename_insert_before_delete_preserves_old_on_failure() {
-    let dir = common::temp_dir();
-    let db_path = dir.path().join("data.db");
-    let db = Database::open(&db_path, None).expect("open db");
-
-    let original = common::worldbook("old", vec![common::worldbook_entry(vec!["key"], "lore")]);
-    db.insert_worldbook("old", &original)
-        .expect("insert original");
-
-    let conflicting = common::worldbook("conflict", vec![]);
-    db.insert_worldbook("conflict", &conflicting)
-        .expect("insert conflicting");
-
-    let new_wb = common::worldbook("old-renamed", vec![]);
-    let insert_result = db.insert_worldbook("conflict", &new_wb);
-
-    assert!(
-        insert_result.is_err(),
-        "inserting a duplicate slug must fail"
-    );
-
-    let still_there = db.load_worldbook("old");
-    assert!(
-        still_there.is_ok(),
-        "original worldbook must still exist when the insert fails before the delete"
-    );
-}
-
-#[test]
 fn group_session_scenario_and_chat_mode_round_trip() {
     let dir = common::temp_dir();
     let db_path = dir.path().join("data.db");

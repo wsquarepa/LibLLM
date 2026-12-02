@@ -1,6 +1,5 @@
 //! Importing files by drop or dialog, and replacing stored items.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use adamantine_app::data_dir::set_up_plaintext;
@@ -22,8 +21,8 @@ use adamantine_gui::import_view::{
 use adamantine_gui::keyboard::NEW_ITEM_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
-    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, IMPORT_BACK_SELECTOR,
-    IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR, rail_selector,
+    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR,
+    rail_selector,
 };
 use adamantine_gui::settings_modal::SETTINGS_SELECTOR;
 use gpui::{Entity, FileDropEvent, Pixels, TestAppContext, VisualTestContext};
@@ -313,18 +312,6 @@ async fn a_toasts_details_ask_about_a_changed_draft_before_they_show_the_import(
         import_status(&view, &visual).as_deref(),
         Some("Imported 1 of 1")
     );
-}
-
-/// Clicks Import… and answers the file dialog with `paths`.
-fn import_through_the_dialog(visual: &mut VisualTestContext, paths: &[PathBuf]) {
-    click(visual, LIBRARY_IMPORT_SELECTOR);
-    assert!(visual.did_prompt_for_paths(), "the file dialog opens");
-    let paths = paths.to_vec();
-    visual.simulate_path_prompt_response(|options| {
-        assert!(options.files && !options.directories && options.multiple);
-        Some(paths)
-    });
-    settle_stored_work(visual);
 }
 
 #[gpui::test]

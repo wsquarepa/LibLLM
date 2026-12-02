@@ -10,7 +10,7 @@ use adamantine_storage::error::DbError;
 use gpui::{Context, Entity, Window};
 use uuid::Uuid;
 
-use super::sampling_presets::DATABASE_CLOSED;
+use super::worker::DATABASE_CLOSED;
 use super::worker::{read_database, run_blocking};
 use super::{AppView, feedback};
 use crate::confirm;

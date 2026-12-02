@@ -17,7 +17,7 @@ use super::{
     ShowItemMenu, ToggleItem,
 };
 use crate::keyboard::{CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem};
-use crate::ordered_list::{Filtering, OrderedList, RowMoved};
+use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
 use crate::theme;
 
 pub const REGEX_ERROR_SELECTOR: &str = "library-regex-error";
@@ -509,8 +509,12 @@ impl Library {
             .enumerate()
             .map(|(position, listed)| {
                 let selected = self.regex.rows.cursor == Some(position);
-                let focus = listed.focus.clone().tab_stop(selected);
-                (focus, self.regex_row(listed, selected, layout, cx))
+                OrderedRow {
+                    focus: listed.focus.clone().tab_stop(selected),
+                    label: listed.label().into(),
+                    selected,
+                    content: self.regex_row(listed, selected, layout, cx),
+                }
             })
             .collect();
         OrderedList::render(
@@ -556,8 +560,6 @@ impl Library {
         h_flex()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
-            .role(Role::Group)
-            .aria_label(listed.label())
             .flex_1()
             .min_w_0()
             .h(ROW_HEIGHT)

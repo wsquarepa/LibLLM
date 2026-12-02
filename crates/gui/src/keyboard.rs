@@ -36,6 +36,7 @@ pub(crate) const LIBRARY_DETAIL_VIEW_CONTEXT: &str = "LibraryDetailView";
 pub(crate) const LIBRARY_LIST_CONTEXT: &str = "LibraryList";
 pub(crate) const LONG_TEXT_CONTEXT: &str = "LongText";
 pub(crate) const LIBRARY_EDITOR_CONTEXT: &str = "LibraryEditor";
+pub(crate) const CHIP_CONTEXT: &str = "Chip";
 pub(crate) const CONFIRMATION_CONTEXT: &str = "Confirmation";
 pub(crate) const CHIP_MENU_CONTEXT: &str = "ChipMenu";
 pub(crate) const SAMPLING_MENU_CONTEXT: &str = "SamplingMenu";
@@ -61,6 +62,13 @@ pub const SAVE_DRAFT_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-s"
 } else {
     "ctrl-s"
+};
+
+/// Expands the focused long-text field, or collapses it.
+pub const EXPAND_FIELD_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-e"
+} else {
+    "ctrl-shift-e"
 };
 
 /// Takes a wizard to its next step.
@@ -105,7 +113,7 @@ actions!(
         EditMessage,
         ForkMessage,
         OpenContextMenu,
-        RemoveAttachment
+        RemoveChip
     ]
 );
 
@@ -133,8 +141,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("c", CopyMessage, Some(MESSAGE_CONTEXT)),
         KeyBinding::new("e", EditMessage, Some(MESSAGE_CONTEXT)),
         KeyBinding::new("f", ForkMessage, Some(MESSAGE_CONTEXT)),
-        KeyBinding::new("delete", RemoveAttachment, Some(ATTACHMENT_CONTEXT)),
-        KeyBinding::new("backspace", RemoveAttachment, Some(ATTACHMENT_CONTEXT)),
+        KeyBinding::new("delete", RemoveChip, Some(ATTACHMENT_CONTEXT)),
+        KeyBinding::new("backspace", RemoveChip, Some(ATTACHMENT_CONTEXT)),
         KeyBinding::new("shift-f10", OpenContextMenu, Some(ROW_MENU_CONTEXT)),
         KeyBinding::new("menu", OpenContextMenu, Some(ROW_MENU_CONTEXT)),
         KeyBinding::new("up", PreviousItem, Some(SIDEBAR_CONTEXT)),
@@ -179,14 +187,18 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(SAVE_DRAFT_KEYS, SaveDraft, Some(LIBRARY_EDITOR_CONTEXT)),
         KeyBinding::new("escape", Escape, Some(LONG_TEXT_CONTEXT)),
         KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-shift-e"
-            } else {
-                "ctrl-shift-e"
-            },
+            EXPAND_FIELD_KEYS,
             crate::long_text::ExpandLongText,
             Some(LONG_TEXT_CONTEXT),
         ),
+        // The World book editor expands its entry content from anywhere in the editor.
+        KeyBinding::new(
+            EXPAND_FIELD_KEYS,
+            crate::long_text::ExpandLongText,
+            Some(LIBRARY_EDITOR_CONTEXT),
+        ),
+        KeyBinding::new("delete", RemoveChip, Some(CHIP_CONTEXT)),
+        KeyBinding::new("backspace", RemoveChip, Some(CHIP_CONTEXT)),
         // As in the Library, the dialog's own Enter would confirm over the focused button.
         KeyBinding::new("enter", NoAction, Some(CONFIRMATION_CONTEXT)),
         KeyBinding::new("up", PreviousItem, Some(CHIP_MENU_CONTEXT)),

@@ -69,7 +69,7 @@ impl AppView {
             "set_system_prompt",
             move |db| session_prompt::set_for_session(db, &session_id, prompt_id),
             |view, (), cx| view.refresh_open_session(cx),
-            Self::report_role_failure,
+            Self::report_chip_failure,
             cx,
         );
     }
@@ -92,7 +92,7 @@ impl AppView {
                 let (session_id, note) = unstored;
                 view.composer_chips(cx)
                     .update(cx, |chips, _| chips.note_not_stored(&session_id, &note));
-                view.report_role_failure(format!("The author's note was not saved: {message}"), cx);
+                view.report_chip_failure(format!("The author's note was not saved: {message}"), cx);
             },
             cx,
         );

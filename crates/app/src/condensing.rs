@@ -227,7 +227,7 @@ async fn plan_turn(
     };
     let tokens = ctx
         .token_counter
-        .count_authoritative(&prompt.render(0))
+        .count_authoritative(&prompt.render(0).text)
         .await
         .map_err(CondenseError::Count)?;
     let trigger = ctx.summarization.effective_trigger_percent();
@@ -789,7 +789,7 @@ mod tests {
         let branch_tokens = {
             let (prompt, _) = read_branch(&ctx, &store.session_id, |_| Ok((None, Vec::new())))
                 .expect("branch is read");
-            ctx.token_counter.heuristic_count(&prompt.render(0), 1)
+            ctx.token_counter.heuristic_count(&prompt.render(0).text, 1)
         };
         ctx.context_limit = branch_tokens * 10;
         let sent = vec![Message::new(Role::User, "grape ".repeat(200))];
@@ -830,7 +830,7 @@ mod tests {
                 Ok((Some(first_snapshot), Vec::new()))
             })
             .expect("branch is read");
-            ctx.token_counter.heuristic_count(&prompt.render(0), 1)
+            ctx.token_counter.heuristic_count(&prompt.render(0).text, 1)
         };
         // Over the trigger only with the fresh file snapshot in the prompt.
         ctx.context_limit = (above_the_snapshot + 50) * 10;

@@ -45,22 +45,19 @@ impl Library {
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
         match self.kind {
-            Kind::SamplingPreset | Kind::SystemPrompt | Kind::RegexRule => Some(toolbar_button(
-                selector,
-                IconName::Plus,
-                "New",
-                icon_only,
-                |button| {
+            Kind::WorldBook | Kind::SamplingPreset | Kind::SystemPrompt | Kind::RegexRule => Some(
+                toolbar_button(selector, IconName::Plus, "New", icon_only, |button| {
                     button
                         .primary()
                         .on_click(cx.listener(|library, _, window, cx| match library.kind {
                             Kind::SystemPrompt => library.new_system_prompt(window, cx),
                             Kind::RegexRule => library.new_regex_rule(window, cx),
                             Kind::SamplingPreset => library.new_preset(window, cx),
+                            Kind::WorldBook => library.new_world_book(window, cx),
                             Kind::Character | Kind::Persona => {}
                         }))
-                },
-            )),
+                }),
+            ),
             Kind::Character | Kind::Persona => None,
         }
     }

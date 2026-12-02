@@ -6,15 +6,14 @@ use adamantine_app::session_prompt::{CardSlot, PromptChoices};
 use adamantine_core::system_prompt::SystemPrompt;
 use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
-use super::menu::{ICON_SIZE, MenuRow, RowInfo, SECTION_PADDING, divider, muted_line};
+use super::menu::{ICON_SIZE, MenuRow, RowInfo, SECTION_PADDING, divider, leave_for, muted_line};
 use super::note::NoteSection;
 use super::{ChipEvent, ComposerChips, row_text};
 use crate::keyboard::CHIP_ROW_ACTION_CONTEXT;
@@ -50,10 +49,7 @@ pub fn card_line(card: &CardSlot) -> Option<String> {
 }
 
 pub(super) fn info(prompt: &SystemPrompt) -> RowInfo {
-    RowInfo {
-        label: prompt.name.clone().into(),
-        pickable: true,
-    }
+    RowInfo::new(prompt.name.clone().into(), true)
 }
 
 /// One row per prompt, in order, with the session's prompt checked.
@@ -64,16 +60,11 @@ pub(super) fn rows(choices: &PromptChoices, cx: &App) -> Vec<MenuRow> {
         .map(|prompt| MenuRow {
             info: info(prompt),
             checked: prompt.id == choices.linked,
+            boxed: false,
             selector: prompt_option_selector(prompt.id),
             content: vec![row_text(prompt.name.clone().into(), None, cx).into_any_element()],
         })
         .collect()
-}
-
-fn manage(chips: &WeakEntity<ComposerChips>, event: ChipEvent, window: &mut Window, cx: &mut App) {
-    chips
-        .update(cx, |chips, cx| chips.leave_menu_for(event, window, cx))
-        .ok();
 }
 
 pub(super) fn action(
@@ -103,7 +94,7 @@ pub(super) fn action(
                         })
                         .child(label),
                 )
-                .on_click(move |_, window, cx| manage(&chips, event.clone(), window, cx)),
+                .on_click(move |_, window, cx| leave_for(&chips, event.clone(), window, cx)),
         )
         .into_any_element()
 }

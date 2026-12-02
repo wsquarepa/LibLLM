@@ -46,6 +46,7 @@ impl Kind {
         match self {
             Self::Character => Some(ImportKind::CharacterCard),
             Self::Persona => Some(ImportKind::Persona),
+            Self::WorldBook => Some(ImportKind::WorldBook),
             Self::SystemPrompt => Some(ImportKind::SystemPrompt),
             Self::SamplingPreset | Self::RegexRule => None,
         }

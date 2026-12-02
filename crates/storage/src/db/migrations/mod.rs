@@ -20,6 +20,7 @@ mod v18;
 mod v19;
 mod v2;
 mod v20;
+mod v21;
 mod v3;
 mod v4;
 mod v5;
@@ -28,20 +29,16 @@ mod v7;
 mod v8;
 mod v9;
 
+use adamantine_core::identity::migrated_id;
 use adamantine_core::preset::PresetFiles;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::text::error_chain;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
-use uuid::{Uuid, uuid};
 
 use crate::error::{DbError, Result};
 
-pub const CURRENT_VERSION: i64 = v20::VERSION;
-
-/// The namespace of the UUIDs a migration mints for rows that existed before their kind was keyed
-/// by UUID (ADR-0018).
-const APPLICATION_NAMESPACE: Uuid = uuid!("340fecf1-477f-419a-81eb-26945ab16a16");
+pub const CURRENT_VERSION: i64 = v21::VERSION;
 
 /// Maps a SQLite failure to [`DbError::Query`] with `context`.
 fn query_error(context: &str) -> impl FnOnce(rusqlite::Error) -> DbError {
@@ -49,13 +46,6 @@ fn query_error(context: &str) -> impl FnOnce(rusqlite::Error) -> DbError {
         context: context.to_owned(),
         source,
     }
-}
-
-/// The UUID a migration gives the row of `kind` that was keyed by `slug`: UUIDv5 of the
-/// application namespace and `<kind>:<slug>`, so re-running the migration on a restored older
-/// backup gives the row the same UUID and references to it held outside the database still hold.
-fn migrated_id(kind: &str, slug: &str) -> Uuid {
-    Uuid::new_v5(&APPLICATION_NAMESPACE, format!("{kind}:{slug}").as_bytes())
 }
 
 /// The migrations that add a column referencing another table with a non-NULL default, which
@@ -150,6 +140,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (v18::VERSION, |conn, _| v18::migrate(conn)),
     (v19::VERSION, |conn, _| v19::migrate(conn)),
     (v20::VERSION, v20::migrate),
+    (v21::VERSION, |conn, _| v21::migrate(conn)),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {

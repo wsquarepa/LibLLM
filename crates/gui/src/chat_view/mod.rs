@@ -18,7 +18,7 @@ use adamantine_app::chat::{
 };
 use adamantine_app::display::{DisplaySettings, ShownMessage};
 use adamantine_app::message_header::{MessageAuthors, PortraitOf, sent_label};
-use adamantine_app::prompt::RoleNames;
+use adamantine_app::prompt::{Activation, RoleNames};
 use adamantine_core::commands::{self, CommandInfo, Input};
 use adamantine_core::config::FilesConfig;
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
@@ -736,6 +736,9 @@ pub struct ChatView {
     /// Held by the composer's round button, whether it reads Send or Stop.
     action_focus: FocusHandle,
     chips: Entity<ComposerChips>,
+    /// The Active entries of the last prompt sent in each session since the app started, by
+    /// session id. They are not stored.
+    active_entries: HashMap<String, Vec<Activation>>,
     focus_handle: FocusHandle,
     message_focus: Vec<FocusHandle>,
     /// The focus of each file chip, by row and then chip.
@@ -865,6 +868,7 @@ impl ChatView {
             send_with_enter: true,
             action_focus: cx.focus_handle(),
             chips: cx.new(ComposerChips::new),
+            active_entries: HashMap::new(),
             focus_handle: cx.focus_handle(),
             message_focus: Vec::new(),
             chip_focus: Vec::new(),
@@ -1272,6 +1276,9 @@ impl ChatView {
             self.context_limit = None;
         }
         self.shown = shown;
+        if !same_session {
+            self.show_active_entries(cx);
+        }
         self.sync_placeholder(cx);
         let editing_is_shown = self.editing.as_ref().is_none_or(|editing| {
             self.messages()
@@ -1808,6 +1815,12 @@ impl ChatView {
 
     fn apply(&mut self, event: ChatEvent, cx: &mut Context<Self>) {
         match event {
+            ChatEvent::PromptSent { activations } => {
+                if let Some(shown) = &self.shown {
+                    self.active_entries.insert(shown.id.clone(), activations);
+                    self.show_active_entries(cx);
+                }
+            }
             ChatEvent::Token(text) => {
                 self.draft.get_or_insert_with(String::new).push_str(&text);
                 cx.notify();
@@ -1838,6 +1851,25 @@ impl ChatView {
                 self.generation_failed(format!("The reply could not be saved: {message}"), cx);
             }
         }
+    }
+
+    /// Gives the World books chip the Active entries of the shown session's last prompt sent.
+    fn show_active_entries(&mut self, cx: &mut Context<Self>) {
+        let active = self
+            .shown
+            .as_ref()
+            .and_then(|shown| self.active_entries.get(&shown.id))
+            .cloned()
+            .unwrap_or_default();
+        self.chips
+            .update(cx, |chips, cx| chips.show_active_entries(active, cx));
+    }
+
+    /// Forgets the Active entries of every session but the `listed` ones, which are all that
+    /// remain stored.
+    pub(crate) fn forget_active_entries_except(&mut self, listed: &[&str]) {
+        self.active_entries
+            .retain(|session, _| listed.contains(&session.as_str()));
     }
 
     fn ended_without_result(&mut self, cx: &mut Context<Self>) {

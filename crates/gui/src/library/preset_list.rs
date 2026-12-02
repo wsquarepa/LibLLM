@@ -2,15 +2,11 @@
 //! cursor, inline rename and a context menu per row.
 
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingPreset};
-use gpui::{
-    App, AppContext as _, ClickEvent, Context, Div, Entity, Pixels, Point, Role, SharedString,
-    Stateful, Subscription, Window, div, prelude::*, px,
-};
+use gpui::{App, ClickEvent, Context, Div, Pixels, Point, Role, Stateful, Window, div, prelude::*};
 use gpui_component::ActiveTheme as _;
-use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use uuid::Uuid;
 
-use super::row_list::{Row, RowList, RowListView, menu_item, row_frame};
+use super::row_list::{RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row};
 use super::{DuplicateItem, Layout, Library, LibraryEvent, NewItem, PresetRequest};
 use crate::composer_chips::sampling_summary;
 use crate::keyboard::CursorDirection;
@@ -20,20 +16,10 @@ pub(super) const DEFAULT_PRESET_KEPT: &str = "The Default preset cannot be delet
 
 /// What the list holds, as its status line names it.
 const PRESETS: &str = "sampling presets";
-const ROW_HEIGHT: Pixels = px(52.);
-/// A row being renamed makes room for why the new name was refused.
-const REFUSED_ROW_HEIGHT: Pixels = px(88.);
 
 /// Names a preset's row so headless tests can find it.
 pub fn preset_row_selector(id: Uuid) -> String {
     format!("library-sampling-preset-{id}")
-}
-
-struct Renaming {
-    id: Uuid,
-    input: Entity<InputState>,
-    error: Option<SharedString>,
-    _enter_subscription: Subscription,
 }
 
 impl Row for SamplingPreset {
@@ -46,52 +32,7 @@ impl Row for SamplingPreset {
     }
 }
 
-pub(super) struct PresetList {
-    pub(super) rows: RowList<SamplingPreset>,
-    renaming: Option<Renaming>,
-    /// Why the last action on the selected row did nothing.
-    note: Option<SharedString>,
-}
-
-impl PresetList {
-    pub(super) fn new(cx: &mut App) -> Self {
-        Self {
-            rows: RowList::new(cx),
-            renaming: None,
-            note: None,
-        }
-    }
-
-    /// Ends whatever was in progress on a row.
-    pub(super) fn settle(&mut self, cx: &mut App) {
-        self.renaming = None;
-        self.rows.close_menu(cx);
-        self.note = None;
-    }
-
-    /// Puts the cursor on the preset, or on the first row when the filter hides it. Leaving a
-    /// row dismisses its note.
-    fn select_id(&mut self, id: Uuid) {
-        if self.rows.select_id(id) {
-            self.note = None;
-        }
-    }
-
-    fn row_height(&self, position: usize) -> Pixels {
-        let refused = self.renaming.as_ref().is_some_and(|renaming| {
-            renaming.error.is_some()
-                && self
-                    .rows
-                    .at(position)
-                    .is_some_and(|preset| preset.id == renaming.id)
-        });
-        if refused {
-            REFUSED_ROW_HEIGHT
-        } else {
-            ROW_HEIGHT
-        }
-    }
-}
+pub(super) type PresetList = RenamableList<SamplingPreset>;
 
 impl Library {
     /// The names the Sampling presets list shows, in order.
@@ -114,7 +55,7 @@ impl Library {
 
     /// Why the name typed into the row being renamed was refused.
     pub fn rename_error(&self) -> Option<&str> {
-        self.presets.renaming.as_ref()?.error.as_deref()
+        self.presets.rename_error()
     }
 
     /// The id of the preset whose context menu is open.
@@ -142,20 +83,16 @@ impl Library {
     }
 
     pub(super) fn filter_presets(&mut self, query: String, cx: &mut Context<Self>) {
-        self.presets.settle(cx);
-        self.presets.rows.filter(query);
+        self.presets.filter(query, cx);
         cx.notify();
     }
 
     fn move_preset_cursor(&mut self, direction: CursorDirection, cx: &mut Context<Self>) {
-        if self.presets.renaming.is_some() {
+        if self.presets.is_renaming() {
             cx.propagate();
             return;
         }
-        if let Some(moved) = self.presets.rows.step(direction) {
-            if moved {
-                self.presets.note = None;
-            }
+        if self.presets.step(direction).is_some() {
             cx.notify();
         }
     }
@@ -163,7 +100,7 @@ impl Library {
     /// Enter on the list: the editor where the details are already on screen, and the details
     /// where they are not.
     fn open_preset_row(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
-        if self.presets.renaming.is_some() {
+        if self.presets.is_renaming() {
             return;
         }
         let Some(id) = self.selected_preset() else {
@@ -187,15 +124,10 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .presets
-            .renaming
-            .as_ref()
-            .is_some_and(|renaming| renaming.id == id)
-        {
+        if self.presets.is_renaming_row(id) {
             return;
         }
-        self.presets.renaming = None;
+        self.presets.drop_rename();
         self.select_preset(id, cx);
         window.focus(&self.presets.rows.focus, cx);
         if layout == Layout::Narrow {
@@ -209,66 +141,31 @@ impl Library {
     pub(super) fn begin_rename(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .presets
-            .renaming
-            .as_ref()
-            .is_some_and(|renaming| renaming.id == id)
+            .begin_rename(id, Self::commit_rename, window, cx)
         {
-            return;
+            self.detail_view = false;
+            cx.notify();
         }
-        let Some(name) = self.presets.rows.get(id).map(|preset| preset.name.clone()) else {
-            return;
-        };
-        let input = cx.new(|cx| InputState::new(window, cx));
-        input.update(cx, |input, cx| {
-            input.set_value(name, window, cx);
-            input.focus(window, cx);
-        });
-        let enter_subscription = cx.subscribe(&input, |library, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                library.commit_rename(cx);
-            }
-        });
-        self.presets.settle(cx);
-        self.detail_view = false;
-        self.select_preset(id, cx);
-        self.presets.renaming = Some(Renaming {
-            id,
-            input,
-            error: None,
-            _enter_subscription: enter_subscription,
-        });
-        cx.notify();
     }
 
     fn commit_rename(&mut self, cx: &mut Context<Self>) {
-        let Some(renaming) = &self.presets.renaming else {
-            return;
-        };
-        let name = renaming.input.read(cx).value().to_string();
-        cx.emit(LibraryEvent::SamplingPreset(PresetRequest::Rename {
-            id: renaming.id,
-            name,
-        }));
+        if let Some((id, name)) = self.presets.typed_name(cx) {
+            cx.emit(LibraryEvent::SamplingPreset(PresetRequest::Rename {
+                id,
+                name,
+            }));
+        }
     }
 
-    /// Ends a rename the application accepted.
+    /// Ends a rename the application accepted, or one the user cancelled.
     pub(crate) fn finish_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.presets.renaming.take().is_some() {
-            window.focus(&self.presets.rows.focus, cx);
+        if self.presets.end_rename(window, cx) {
             cx.notify();
         }
     }
 
     pub(crate) fn fail_rename(&mut self, message: String, cx: &mut Context<Self>) {
-        if let Some(renaming) = &mut self.presets.renaming {
-            renaming.error = Some(message.into());
-            cx.notify();
-        }
-    }
-
-    fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.presets.renaming.take().is_some() {
-            window.focus(&self.presets.rows.focus, cx);
+        if self.presets.fail_rename(message) {
             cx.notify();
         }
     }
@@ -357,61 +254,20 @@ impl Library {
     ) -> Option<Stateful<Div>> {
         let preset = self.presets.rows.at(position)?;
         let id = preset.id;
-        let selected = self.presets.rows.cursor == Some(position);
-        let renaming = self
-            .presets
-            .renaming
-            .as_ref()
-            .filter(|renaming| renaming.id == id);
-        let selector = preset_row_selector(id);
-        let name = match renaming {
-            Some(renaming) => div()
-                .capture_action(cx.listener(|library, _: &Escape, window, cx| {
-                    library.cancel_rename(window, cx);
-                    cx.stop_propagation();
-                }))
-                .child(Input::new(&renaming.input).aria_label("New name"))
-                .into_any_element(),
-            None => div()
-                .truncate()
-                .child(preset.name.clone())
-                .into_any_element(),
+        let row = RenamableRow {
+            selector: preset_row_selector(id),
+            label: preset.name.clone(),
+            summary: sampling_summary(&preset.params),
+            error_selector: PRESET_RENAME_ERROR_SELECTOR,
+            show_menu: Self::show_row_menu,
+            cancel: Self::finish_rename,
         };
-        let error = renaming.and_then(|renaming| renaming.error.clone());
         Some(
-            row_frame(
-                selector,
-                preset.name.clone(),
-                self.presets.row_height(position),
-                selected,
-                id,
-                Self::show_row_menu,
-                cx,
-            )
-            .child(name)
-            .when(renaming.is_none(), |row| {
-                row.child(
-                    div()
-                        .truncate()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(sampling_summary(&preset.params)),
-                )
-            })
-            .when_some(error, |row, error| {
-                row.child(
-                    div()
-                        .id("library-preset-rename-error")
-                        .debug_selector(|| PRESET_RENAME_ERROR_SELECTOR.to_owned())
-                        .role(Role::Alert)
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
-            })
-            .on_click(cx.listener(move |library, event: &ClickEvent, window, cx| {
-                library.click_preset(id, event.click_count(), layout, window, cx);
-            })),
+            renamable_row(&self.presets, position, row, cx)?.on_click(cx.listener(
+                move |library, event: &ClickEvent, window, cx| {
+                    library.click_preset(id, event.click_count(), layout, window, cx);
+                },
+            )),
         )
     }
 
@@ -427,6 +283,8 @@ impl Library {
                     library.new_preset(window, cx);
                 } else if library.browsing_regex_rules() {
                     library.new_regex_rule(window, cx);
+                } else if library.browsing_world_books() {
+                    library.new_world_book(window, cx);
                 } else {
                     cx.propagate();
                 }
@@ -438,10 +296,14 @@ impl Library {
                 let rule = library
                     .selected_regex_rule()
                     .filter(|_| library.browsing_regex_rules());
-                match (preset, rule) {
-                    (Some(id), _) => library.duplicate_preset(id, cx),
-                    (None, Some(id)) => library.duplicate_regex_rule(id, cx),
-                    (None, None) => cx.propagate(),
+                let book = library
+                    .selected_world_book()
+                    .filter(|_| library.browsing_world_books());
+                match (preset, rule, book) {
+                    (Some(id), _, _) => library.duplicate_preset(id, cx),
+                    (None, Some(id), _) => library.duplicate_regex_rule(id, cx),
+                    (None, None, Some(id)) => library.duplicate_world_book(id, cx),
+                    (None, None, None) => cx.propagate(),
                 }
             }))
     }

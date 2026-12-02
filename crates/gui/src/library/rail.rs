@@ -25,7 +25,12 @@ const ENTRY_PADDING_Y: Pixels = px(7.);
 const GROUPS: [(&str, &[Kind]); 3] = [
     (
         "SESSION CONTENT",
-        &[Kind::Character, Kind::Persona, Kind::SystemPrompt],
+        &[
+            Kind::Character,
+            Kind::Persona,
+            Kind::WorldBook,
+            Kind::SystemPrompt,
+        ],
     ),
     ("GENERATION", &[Kind::SamplingPreset]),
     ("TEXT", &[Kind::RegexRule]),

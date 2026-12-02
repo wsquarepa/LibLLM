@@ -13,8 +13,10 @@ use uuid::Uuid;
 use super::regex_editor::{RegexDraft, RegexEditor};
 use super::sampling_editor::{PresetDraft, SamplingEditor};
 use super::system_prompt_editor::{SystemPromptEditor, SystemPromptEditorStart, SystemPromptSaved};
+use super::world_book_editor::WorldBookEditor;
 use super::{
     Kind, Library, LibraryEvent, PresetRequest, RegexRequest, SaveDraft, SystemPromptRequest,
+    WorldBookRequest,
 };
 use crate::app_view::{CloseTarget, ReturnFocus};
 use crate::confirm::{self, UnsavedChoice};
@@ -74,6 +76,7 @@ pub(super) enum EditorForm {
     Sampling(Entity<SamplingEditor>),
     SystemPrompt(Entity<SystemPromptEditor>),
     Regex(Entity<RegexEditor>),
+    WorldBook(Entity<WorldBookEditor>),
 }
 
 impl EditorForm {
@@ -82,6 +85,7 @@ impl EditorForm {
             Self::Sampling(_) => Kind::SamplingPreset,
             Self::SystemPrompt(_) => Kind::SystemPrompt,
             Self::Regex(_) => Kind::RegexRule,
+            Self::WorldBook(_) => Kind::WorldBook,
         }
     }
 
@@ -91,6 +95,7 @@ impl EditorForm {
             Self::Sampling(form) => form.read(cx).title().to_owned(),
             Self::SystemPrompt(form) => form.read(cx).title().to_owned(),
             Self::Regex(form) => form.read(cx).title().to_owned(),
+            Self::WorldBook(form) => form.read(cx).title().to_owned(),
         }
     }
 
@@ -99,6 +104,7 @@ impl EditorForm {
             Self::Sampling(form) => form.read(cx).is_dirty(cx),
             Self::SystemPrompt(form) => form.read(cx).is_dirty(cx),
             Self::Regex(form) => form.read(cx).is_dirty(cx),
+            Self::WorldBook(form) => form.read(cx).is_dirty(cx),
         }
     }
 
@@ -108,6 +114,7 @@ impl EditorForm {
             Self::Sampling(form) => form.read(cx).name_focus(cx),
             Self::SystemPrompt(form) => form.read(cx).initial_focus(cx),
             Self::Regex(form) => form.read(cx).name_focus(cx),
+            Self::WorldBook(form) => form.read(cx).name_focus(cx),
         }
     }
 
@@ -117,6 +124,7 @@ impl EditorForm {
             Self::Sampling(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::SystemPrompt(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Regex(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+            Self::WorldBook(form) => form.update(cx, |form, cx| form.fail(message, cx)),
         }
     }
 
@@ -125,6 +133,7 @@ impl EditorForm {
             Self::Sampling(form) => form.clone().into_any_element(),
             Self::SystemPrompt(form) => form.clone().into_any_element(),
             Self::Regex(form) => form.clone().into_any_element(),
+            Self::WorldBook(form) => form.clone().into_any_element(),
         }
     }
 }
@@ -134,7 +143,7 @@ pub(super) struct OpenEditor {
     on_prompt_saved: Option<SystemPromptSaved>,
     arrival: Arrival,
     /// Where to go once the save in progress succeeds.
-    after_save: Option<Leave>,
+    pub(super) after_save: Option<Leave>,
     /// Whether the unsaved-changes guard is open.
     asking: bool,
     _subscription: Subscription,
@@ -156,7 +165,7 @@ impl Library {
     pub fn sampling_editor(&self) -> Option<&Entity<SamplingEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Sampling(form) => Some(form),
-            EditorForm::SystemPrompt(_) | EditorForm::Regex(_) => None,
+            EditorForm::SystemPrompt(_) | EditorForm::Regex(_) | EditorForm::WorldBook(_) => None,
         }
     }
 
@@ -164,7 +173,17 @@ impl Library {
     pub fn regex_editor(&self) -> Option<&Entity<RegexEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Regex(form) => Some(form),
-            EditorForm::Sampling(_) | EditorForm::SystemPrompt(_) => None,
+            EditorForm::Sampling(_) | EditorForm::SystemPrompt(_) | EditorForm::WorldBook(_) => {
+                None
+            }
+        }
+    }
+
+    /// The World book editor, while it is open.
+    pub fn world_book_editor(&self) -> Option<&Entity<WorldBookEditor>> {
+        match &self.editor.as_ref()?.form {
+            EditorForm::WorldBook(form) => Some(form),
+            EditorForm::Sampling(_) | EditorForm::SystemPrompt(_) | EditorForm::Regex(_) => None,
         }
     }
 
@@ -308,7 +327,7 @@ impl Library {
     }
 
     /// Carries out what a form asks for, as Save or Cancel.
-    fn subscribe_to_form<T: EventEmitter<EditorEvent>>(
+    pub(super) fn subscribe_to_form<T: EventEmitter<EditorEvent>>(
         &mut self,
         form: &Entity<T>,
         window: &mut Window,
@@ -322,14 +341,14 @@ impl Library {
                     return;
                 };
                 match event {
-                    EditorEvent::Save => library.save_draft(finished, cx),
+                    EditorEvent::Save => library.save_draft(finished, window, cx),
                     EditorEvent::Cancel => library.request_leave(finished, window, cx),
                 }
             },
         )
     }
 
-    fn open_editor(
+    pub(super) fn open_editor(
         &mut self,
         form: EditorForm,
         arrival: Arrival,
@@ -359,6 +378,11 @@ impl Library {
     /// Answers the dialog's own dismissal: whether the Library may close now. With an editor
     /// open it may not, and Escape leaves the editor instead.
     pub(crate) fn dismissed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(EditorForm::WorldBook(form)) = self.editor.as_ref().map(|editor| &editor.form)
+            && form.update(cx, |form, cx| form.collapse(window, cx))
+        {
+            return false;
+        }
         match self.editor.as_ref().map(OpenEditor::finished) {
             Some(finished) => {
                 self.request_leave(finished, window, cx);
@@ -409,7 +433,7 @@ impl Library {
             editor.asking = false;
         }
         match choice {
-            UnsavedChoice::Save => self.save_draft(leave, cx),
+            UnsavedChoice::Save => self.save_draft(leave, window, cx),
             UnsavedChoice::Discard => self.leave(leave, window, cx),
             UnsavedChoice::Cancel => self.forget_held_import(),
         }
@@ -418,7 +442,7 @@ impl Library {
     /// Asks for the draft to be stored, and goes to `then` once it is. A draft that cannot be
     /// saved stays open and says why, and the import it held back is dropped, as Cancel drops
     /// it.
-    fn save_draft(&mut self, then: Leave, cx: &mut Context<Self>) {
+    fn save_draft(&mut self, then: Leave, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
@@ -445,6 +469,10 @@ impl Library {
                 .draft(cx)
                 .map(|draft| LibraryEvent::RegexRule(RegexRequest::Save(draft)))
                 .map_err(|error| error.to_string()),
+            EditorForm::WorldBook(form) => form
+                .update(cx, |form, cx| form.draft(window, cx))
+                .map(|draft| LibraryEvent::WorldBook(WorldBookRequest::Save(draft)))
+                .map_err(|error| error_chain(&error)),
         };
         match request {
             Ok(request) => {
@@ -499,21 +527,31 @@ impl Library {
         self.leave(then, window, cx);
     }
 
-    fn finish_save(&mut self) -> Option<Leave> {
+    pub(super) fn finish_save(&mut self) -> Option<Leave> {
         self.editor.as_mut()?.after_save.take()
     }
 
     /// Says inside the open editor why its draft was not stored, and keeps it open.
     pub(crate) fn draft_save_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        self.refuse_save(|form, cx| form.fail(message, cx), cx);
+    }
+
+    /// Keeps the editor open, lets `show` say why its save was refused, and drops the import
+    /// the save held back.
+    pub(super) fn refuse_save(
+        &mut self,
+        show: impl FnOnce(&EditorForm, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
         if let Some(editor) = self.editor.as_mut() {
             editor.after_save = None;
-            editor.form.fail(message, cx);
+            show(&editor.form, cx);
         }
         self.forget_held_import();
     }
 
     /// Drops the editor and its draft.
-    fn leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
         self.editor = None;
         match leave {
             Leave::ToList => {
@@ -580,9 +618,9 @@ impl Library {
             .child(self.close_button(cx.theme().foreground, cx));
         gpui_component::v_flex()
             .key_context(LIBRARY_EDITOR_CONTEXT)
-            .on_action(cx.listener(|library, _: &SaveDraft, _, cx| {
+            .on_action(cx.listener(|library, _: &SaveDraft, window, cx| {
                 if let Some(finished) = library.editor.as_ref().map(OpenEditor::finished) {
-                    library.save_draft(finished, cx);
+                    library.save_draft(finished, window, cx);
                 }
             }))
             .size_full()

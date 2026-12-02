@@ -13,7 +13,8 @@ use adamantine_gui::chat_view::{
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHIP_MENU_SELECTOR, PERSONA_CHIP_SELECTOR, PROMPT_CHIP_SELECTOR,
-    SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR, character_option_selector,
+    SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR, WORLD_BOOK_NEW_SELECTOR,
+    WORLD_BOOKS_CHIP_SELECTOR, character_option_selector,
 };
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::SEND_WITH_ENTER_SELECTOR;
@@ -284,6 +285,7 @@ async fn the_composer_is_one_card_holding_the_field_the_chips_and_send(cx: &mut 
         CHARACTER_CHIP_SELECTOR,
         PERSONA_CHIP_SELECTOR,
         SAMPLING_CHIP_SELECTOR,
+        WORLD_BOOKS_CHIP_SELECTOR,
         PROMPT_CHIP_SELECTOR,
         SEND_SELECTOR,
     ] {
@@ -329,6 +331,7 @@ async fn every_chip_menu_opens_inside_the_window_above_its_chip(cx: &mut TestApp
             (CHARACTER_CHIP_SELECTOR, "CHARACTER"),
             (PERSONA_CHIP_SELECTOR, "PERSONA"),
             (SAMPLING_CHIP_SELECTOR, "SAMPLING PRESET"),
+            (WORLD_BOOKS_CHIP_SELECTOR, "WORLD BOOKS IN THIS CHAT"),
         ] {
             let trigger = rendered(&mut visual, chip).expect("the chip renders");
             click(&mut visual, chip);
@@ -350,6 +353,9 @@ async fn every_chip_menu_opens_inside_the_window_above_its_chip(cx: &mut TestApp
             let mut inside = vec![heading_bounds];
             if chip == SAMPLING_CHIP_SELECTOR {
                 inside.push(bounds_of(&mut visual, SAMPLING_NEW_SELECTOR));
+            }
+            if chip == WORLD_BOOKS_CHIP_SELECTOR {
+                inside.push(bounds_of(&mut visual, WORLD_BOOK_NEW_SELECTOR));
             }
             for part in inside {
                 assert!(
@@ -409,6 +415,7 @@ async fn the_empty_composer_has_the_designs_measurements(cx: &mut TestAppContext
         CHARACTER_CHIP_SELECTOR,
         PERSONA_CHIP_SELECTOR,
         SAMPLING_CHIP_SELECTOR,
+        WORLD_BOOKS_CHIP_SELECTOR,
     ] {
         assert_eq!(bounds(chip).size.height, px(28.), "{chip}");
     }

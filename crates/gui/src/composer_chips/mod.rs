@@ -9,6 +9,7 @@ mod menu;
 mod note;
 mod prompt;
 mod sampling;
+mod world_books;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -16,13 +17,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use adamantine_app::characters::{CharacterEntry, PersonaEntry};
+use adamantine_app::prompt::Activation;
 use adamantine_app::session_prompt::PromptChoices;
+use adamantine_app::worldbooks::SessionBook;
 use adamantine_core::author_note::AuthorNote;
 use gpui::{
     Anchor, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Image,
     InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString, Styled,
     WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
+
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Escape;
 use gpui_component::popover::Popover;
@@ -47,6 +51,10 @@ pub use self::sampling::{
     SAMPLING_NEW_SELECTOR, SamplingChoices, sampling_duplicate_selector, sampling_edit_selector,
     sampling_option_selector,
 };
+pub use self::world_books::{
+    ACTIVE_ENTRIES_SELECTOR, WORLD_BOOK_NEW_SELECTOR, active_entry_open_selector,
+    world_book_all_chats_selector, world_book_edit_selector, world_book_option_selector,
+};
 use crate::portrait::portrait;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
@@ -54,6 +62,7 @@ pub const CHARACTER_CHIP_SELECTOR: &str = "character-chip";
 pub const PERSONA_CHIP_SELECTOR: &str = "persona-chip";
 pub const SAMPLING_CHIP_SELECTOR: &str = "sampling-chip";
 pub const PROMPT_CHIP_SELECTOR: &str = "prompt-chip";
+pub const WORLD_BOOKS_CHIP_SELECTOR: &str = "world-books-chip";
 /// Names the open menu's surface.
 pub const CHIP_MENU_SELECTOR: &str = "chip-menu";
 /// Names the check of the checked row of the open menu.
@@ -66,6 +75,7 @@ const CHOICES_UNLISTED: &str = "The characters and personas cannot be listed";
 const PRESETS_UNLISTED: &str = "The sampling presets cannot be listed";
 const PROMPTS_UNLISTED: &str = "The system prompts cannot be listed";
 const PROMPTS_LOADING: &str = "The system prompts are loading";
+const WORLD_BOOKS_UNLISTED: &str = "The world books cannot be listed";
 /// The gap between a chip and the menu that opens above it.
 const MENU_OFFSET: Pixels = px(9.);
 /// The toolkit's popover keeps this far inside the window, moving over its trigger if it must.
@@ -106,15 +116,17 @@ pub enum ChipKind {
     Character,
     Persona,
     Sampling,
+    WorldBooks,
     Prompt,
 }
 
 impl ChipKind {
     /// The chips left to right, which is also their Tab order.
-    const ALL: [ChipKind; 4] = [
+    const ALL: [ChipKind; 5] = [
         ChipKind::Character,
         ChipKind::Persona,
         ChipKind::Sampling,
+        ChipKind::WorldBooks,
         ChipKind::Prompt,
     ];
 
@@ -123,15 +135,31 @@ impl ChipKind {
             Self::Character => "Character",
             Self::Persona => "Persona",
             Self::Sampling => "Sampling preset",
+            Self::WorldBooks => "World books",
             Self::Prompt => "Prompt",
         }
+    }
+
+    /// What the open menu is headed with.
+    fn heading(self) -> String {
+        match self {
+            Self::WorldBooks => "WORLD BOOKS IN THIS CHAT".to_owned(),
+            Self::Character | Self::Persona | Self::Sampling | Self::Prompt => {
+                self.title().to_uppercase()
+            }
+        }
+    }
+
+    /// Whether the menu picks any number of its rows, and so stays open when one is picked.
+    fn multi_select(self) -> bool {
+        self == Self::WorldBooks
     }
 
     fn role(self) -> Option<RoleKind> {
         match self {
             Self::Character => Some(RoleKind::Character),
             Self::Persona => Some(RoleKind::Persona),
-            Self::Sampling | Self::Prompt => None,
+            Self::Sampling | Self::WorldBooks | Self::Prompt => None,
         }
     }
 
@@ -140,6 +168,7 @@ impl ChipKind {
             Self::Character => CHARACTER_CHIP_SELECTOR,
             Self::Persona => PERSONA_CHIP_SELECTOR,
             Self::Sampling => SAMPLING_CHIP_SELECTOR,
+            Self::WorldBooks => WORLD_BOOKS_CHIP_SELECTOR,
             Self::Prompt => PROMPT_CHIP_SELECTOR,
         }
     }
@@ -149,6 +178,7 @@ impl ChipKind {
             Self::Character => IconName::UserRound,
             Self::Persona => IconName::Users,
             Self::Sampling => IconName::SlidersHorizontal,
+            Self::WorldBooks => IconName::BookOpen,
             Self::Prompt => IconName::FileText,
         }
     }
@@ -158,6 +188,7 @@ impl ChipKind {
             Self::Character => "No character",
             Self::Persona => "No persona",
             Self::Sampling => "No sampling preset",
+            Self::WorldBooks => "No world books",
             Self::Prompt => "No system prompt",
         }
     }
@@ -168,6 +199,7 @@ impl ChipKind {
             Self::Character => Some("Filter characters"),
             Self::Persona => Some("Filter personas"),
             Self::Sampling | Self::Prompt => None,
+            Self::WorldBooks => Some("Filter world books"),
         }
     }
 }
@@ -216,6 +248,18 @@ pub enum ChipEvent {
         note: AuthorNote,
     },
     EditCharacter,
+    /// The open session attaches the world book itself, or stops.
+    WorldBook {
+        id: Uuid,
+        attached: bool,
+    },
+    EditWorldBook(Uuid),
+    NewWorldBook,
+    /// The editor of the book, at the entry in that position of its list.
+    OpenActiveEntry {
+        book: Uuid,
+        entry: usize,
+    },
 }
 
 /// The character and persona on record for the open session.
@@ -258,10 +302,7 @@ struct Choice {
 
 impl Choice {
     fn info(&self) -> RowInfo {
-        RowInfo {
-            label: self.label.clone(),
-            pickable: self.problem.is_none(),
-        }
+        RowInfo::new(self.label.clone(), self.problem.is_none())
     }
 }
 
@@ -291,6 +332,7 @@ pub struct ComposerChips {
     character_focus: FocusHandle,
     persona_focus: FocusHandle,
     sampling_focus: FocusHandle,
+    world_books_focus: FocusHandle,
     prompt_focus: FocusHandle,
     characters: Vec<CharacterEntry>,
     personas: Vec<PersonaEntry>,
@@ -301,6 +343,11 @@ pub struct ComposerChips {
     unavailable: bool,
     /// `None` when the presets could not be listed, which disables the Sampling preset chip.
     sampling: Option<SamplingChoices>,
+    /// Every stored world book as the open session sees it, or `None` when they could not be
+    /// listed, which disables the World books chip.
+    world_books: Option<Vec<SessionBook>>,
+    /// The open session's Active entries, in injection order.
+    active: Vec<Activation>,
     prompt: PromptState,
     error: Option<SharedString>,
     menu: Option<OpenMenu>,
@@ -317,6 +364,7 @@ impl ComposerChips {
             character_focus: cx.focus_handle(),
             persona_focus: cx.focus_handle(),
             sampling_focus: cx.focus_handle(),
+            world_books_focus: cx.focus_handle(),
             prompt_focus: cx.focus_handle(),
             characters: Vec::new(),
             personas: Vec::new(),
@@ -324,6 +372,8 @@ impl ComposerChips {
             chosen: None,
             unavailable: false,
             sampling: Some(SamplingChoices::default()),
+            world_books: Some(Vec::new()),
+            active: Vec::new(),
             prompt: PromptState::Loading,
             error: None,
             menu: None,
@@ -364,6 +414,11 @@ impl ComposerChips {
         self.sampling.as_ref()
     }
 
+    /// The world books on offer, or `None` when they could not be listed.
+    pub fn world_books(&self) -> Option<&[SessionBook]> {
+        self.world_books.as_deref()
+    }
+
     /// The character and persona shown as chosen, or `None` when no session is open.
     pub fn chosen(&self) -> Option<&Chosen> {
         self.chosen.as_ref()
@@ -374,10 +429,14 @@ impl ComposerChips {
     }
 
     /// The text on a chip: the choice's name, the stored slug when the card or persona is no
-    /// longer stored, or why there is nothing to choose.
+    /// longer stored, why there is nothing to choose, or for the World books chip how many books
+    /// apply and how many entries are active.
     pub fn label(&self, kind: ChipKind) -> SharedString {
         if self.needs_character(kind) {
             return CHOOSE_CHARACTER_FIRST.into();
+        }
+        if kind == ChipKind::WorldBooks {
+            return world_books::label(self.applying_world_books(), self.active.len()).into();
         }
         let Some(role) = kind.role() else {
             if kind == ChipKind::Prompt {
@@ -495,6 +554,23 @@ impl ComposerChips {
                     choices.linked == choices.built_in && choices.note.is_blank()
                 }
             }
+    }
+
+    /// Replaces the world books on offer, or shows why they could not be listed.
+    pub fn show_world_books(
+        &mut self,
+        listed: anyhow::Result<Vec<SessionBook>>,
+        cx: &mut Context<Self>,
+    ) {
+        match listed {
+            Ok(books) => self.world_books = Some(books),
+            Err(error) => {
+                self.world_books = None;
+                self.error = Some(format!("{error:#}").into());
+            }
+        }
+        self.close_disabled_menu(cx);
+        cx.notify();
     }
 
     /// Replaces the choices on offer and what is chosen for the open session.
@@ -655,6 +731,7 @@ impl ComposerChips {
             ChipKind::Character => &self.character_focus,
             ChipKind::Persona => &self.persona_focus,
             ChipKind::Sampling => &self.sampling_focus,
+            ChipKind::WorldBooks => &self.world_books_focus,
             ChipKind::Prompt => &self.prompt_focus,
         }
     }
@@ -673,6 +750,8 @@ impl ComposerChips {
             Some(NO_OPEN_CHAT)
         } else if kind == ChipKind::Sampling {
             self.sampling.is_none().then_some(PRESETS_UNLISTED)
+        } else if kind == ChipKind::WorldBooks {
+            self.world_books.is_none().then_some(WORLD_BOOKS_UNLISTED)
         } else if kind == ChipKind::Prompt {
             match self.prompt {
                 PromptState::Loading => Some(PROMPTS_LOADING),
@@ -725,17 +804,21 @@ impl ComposerChips {
                 let choice = self.choices(role).into_iter().nth(row)?;
                 choice.problem.is_none().then(|| role.event(choice.slug))
             }
+            None if kind == ChipKind::WorldBooks => self.toggled_world_book(row),
             None if kind == ChipKind::Prompt => self.prompt_at(row).map(ChipEvent::SystemPrompt),
             None => self.preset_at(row).map(ChipEvent::SamplingPreset),
         }
     }
 
-    /// Reports the choice in row `row` of the unfiltered menu and closes the menu.
+    /// Reports the choice in row `row` of the unfiltered menu, and closes the menu unless it
+    /// picks any number of rows.
     fn choose(&mut self, kind: ChipKind, row: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(event) = self.picked(kind, row) else {
             return;
         };
-        self.close_menu(window, cx);
+        if !kind.multi_select() {
+            self.close_menu(window, cx);
+        }
         cx.emit(event);
     }
 
@@ -743,6 +826,12 @@ impl ComposerChips {
     fn row_infos(&self, kind: ChipKind) -> Vec<RowInfo> {
         match kind.role() {
             Some(role) => self.choices(role).iter().map(Choice::info).collect(),
+            None if kind == ChipKind::WorldBooks => self
+                .world_books
+                .iter()
+                .flatten()
+                .map(world_books::info)
+                .collect(),
             None if kind == ChipKind::Prompt => self
                 .prompt()
                 .iter()
@@ -770,6 +859,10 @@ impl ComposerChips {
                     .as_ref()
                     .and_then(|chosen| chosen.slug(role))
                     .map(str::to_owned),
+            },
+            None if kind == ChipKind::WorldBooks => MenuRows::WorldBooks {
+                books: self.world_books.clone().unwrap_or_default(),
+                active: self.active.clone(),
             },
             None if kind == ChipKind::Prompt => {
                 let choices = self.prompt()?.clone();
@@ -860,7 +953,11 @@ fn chip_face(
     // The character's icon is drawn in the foreground colour and the other chips' icons muted.
     let icon_color = match kind {
         ChipKind::Character if !disabled => theme.foreground,
-        ChipKind::Character | ChipKind::Persona | ChipKind::Sampling | ChipKind::Prompt => muted,
+        ChipKind::Character
+        | ChipKind::Persona
+        | ChipKind::Sampling
+        | ChipKind::WorldBooks
+        | ChipKind::Prompt => muted,
     };
     let label_color = if disabled {
         muted
@@ -906,6 +1003,10 @@ enum MenuRows {
         selected: Option<String>,
     },
     Sampling(SamplingChoices),
+    WorldBooks {
+        books: Vec<SessionBook>,
+        active: Vec<Activation>,
+    },
     Prompt(Box<PromptChoices>, Option<NoteSection>),
 }
 
@@ -921,6 +1022,7 @@ impl MenuRows {
                 .map(|choice| role_row(*kind, choice, choice.slug == *selected, cx))
                 .collect(),
             Self::Sampling(choices) => sampling::rows(choices, chips, cx),
+            Self::WorldBooks { books, .. } => world_books::rows(books, chips, cx),
             Self::Prompt(choices, _) => prompt::rows(choices, cx),
         }
     }
@@ -937,6 +1039,7 @@ fn menu_content(
     let below = match rows {
         MenuRows::Role { .. } => Vec::new(),
         MenuRows::Sampling(_) => sampling::below_rows(&chips, cx),
+        MenuRows::WorldBooks { active, .. } => world_books::below_rows(active, &chips, cx),
         MenuRows::Prompt(choices, note) => prompt::below_rows(choices, note.as_ref(), &chips, cx),
     };
     let expanded_note = match rows {
@@ -944,10 +1047,10 @@ fn menu_content(
         _ => None,
     };
     let frame = if expanded_note.is_some() {
-        menu::shell(kind.title().to_uppercase(), &view, &chips, cx).children(below)
+        menu::shell(kind.heading(), &view, &chips, cx).children(below)
     } else {
         menu::render(
-            kind.title().to_uppercase(),
+            kind.heading(),
             view,
             rows.drawn(&chips, cx),
             below,
@@ -957,10 +1060,24 @@ fn menu_content(
     }
     .when_some(room, |frame, room| frame.max_h(room));
     let menu = match rows {
-        MenuRows::Role { .. } | MenuRows::Prompt(..) => frame.into_any_element(),
+        MenuRows::Role { .. } | MenuRows::WorldBooks { .. } | MenuRows::Prompt(..) => {
+            frame.into_any_element()
+        }
         MenuRows::Sampling(_) => sampling::with_actions(frame, &chips).into_any_element(),
     };
+    let picking = chips.clone();
     div()
+        // Space picks a row of a multi-select menu, unless the filter needs it as a character.
+        .when(kind.multi_select(), |menu| {
+            menu.capture_key_down(move |key_down, window, cx| {
+                let taken = picking
+                    .update(cx, |chips, cx| chips.space_pressed(key_down, window, cx))
+                    .unwrap_or(false);
+                if taken {
+                    cx.stop_propagation();
+                }
+            })
+        })
         // The filter field and the chat would otherwise take Escape: the first to clear its
         // text, the second to stop the reply. An expanded note takes it to collapse first.
         .capture_action(move |_: &Escape, window, cx| {
@@ -1015,6 +1132,7 @@ fn role_row(kind: RoleKind, choice: &Choice, checked: bool, cx: &App) -> MenuRow
     MenuRow {
         info: choice.info(),
         checked,
+        boxed: false,
         selector: kind.option_selector(choice.slug.as_deref()),
         content: vec![
             picture.into_any_element(),

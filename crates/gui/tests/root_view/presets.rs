@@ -273,23 +273,6 @@ async fn renaming_a_preset_to_a_taken_name_is_refused_in_its_row(cx: &mut TestAp
     );
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Route {
-    Back,
-    Cancel,
-    Escape,
-    CloseButton,
-}
-
-fn take_route(visual: &mut VisualTestContext, route: Route) {
-    match route {
-        Route::Back => click(visual, EDITOR_BACK_SELECTOR),
-        Route::Cancel => click(visual, EDITOR_CANCEL_SELECTOR),
-        Route::Escape => press(visual, "escape"),
-        Route::CloseButton => click(visual, LIBRARY_CLOSE_SELECTOR),
-    }
-}
-
 #[gpui::test]
 async fn every_way_out_of_a_changed_draft_asks_first(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -304,7 +287,7 @@ async fn every_way_out_of_a_changed_draft_asks_first(cx: &mut TestAppContext) {
         edit_from_list(&mut visual, creative);
         set_parameter(&mut visual, Parameter::Temperature, "0.1");
 
-        take_route(&mut visual, route);
+        take_route(&mut visual, route, EDITOR_CANCEL_SELECTOR);
         assert!(guard_open(&mut visual), "{route:?}");
 
         activate_focused(&mut visual);
@@ -315,7 +298,7 @@ async fn every_way_out_of_a_changed_draft_asks_first(cx: &mut TestAppContext) {
             "{route:?}"
         );
 
-        take_route(&mut visual, route);
+        take_route(&mut visual, route, EDITOR_CANCEL_SELECTOR);
         press(&mut visual, "escape");
         assert!(!guard_open(&mut visual), "{route:?}");
         assert_eq!(
@@ -324,7 +307,7 @@ async fn every_way_out_of_a_changed_draft_asks_first(cx: &mut TestAppContext) {
             "{route:?}"
         );
 
-        take_route(&mut visual, route);
+        take_route(&mut visual, route, EDITOR_CANCEL_SELECTOR);
         click(&mut visual, UNSAVED_DISCARD_SELECTOR);
         assert_eq!(stored_preset(creative).params.temperature, 1.3);
         if matches!(route, Route::CloseButton) {

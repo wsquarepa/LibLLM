@@ -6,40 +6,12 @@ use adamantine_app::sessions::roll_back_provisional_group;
 use adamantine_app::{probes, prompt, sessions};
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::session::{Message, Role, Session};
-use adamantine_core::worldinfo::RuntimeWorldBook;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 // ---------------------------------------------------------------------------
 // inject_loaded_worldbook_entries
 // ---------------------------------------------------------------------------
-
-#[test]
-fn inject_worldbook_entries_requires_an_attached_character() {
-    let worldbooks = [RuntimeWorldBook::from_worldbook(&common::worldbook(
-        "lore",
-        vec![common::worldbook_entry(
-            vec!["dragon"],
-            "Dragons hoard gold.",
-        )],
-    ))];
-    let messages = [
-        Message::new(Role::User, "Tell me about the dragon".to_owned()),
-        Message::new(Role::Assistant, "Which one?".to_owned()),
-    ];
-    let refs: Vec<&Message> = messages.iter().collect();
-
-    let injected =
-        prompt::inject_loaded_worldbook_entries(&refs, Some("TestChar"), "User", &worldbooks);
-    assert!(
-        injected.iter().any(|m| m.content == "Dragons hoard gold."),
-        "a keyword hit with a character attached must inject the entry"
-    );
-
-    let unchanged = prompt::inject_loaded_worldbook_entries(&refs, None, "User", &worldbooks);
-    let contents: Vec<&str> = unchanged.iter().map(|m| m.content.as_str()).collect();
-    assert_eq!(contents, ["Tell me about the dragon", "Which one?"]);
-}
 
 #[test]
 fn inject_worldbook_entries_empty_worldbooks_unchanged() {
@@ -49,9 +21,9 @@ fn inject_worldbook_entries_empty_worldbooks_unchanged() {
     ];
     let refs: Vec<&Message> = messages.iter().collect();
 
-    // No worldbooks, so messages pass through unchanged regardless of character.
-    let result = prompt::inject_loaded_worldbook_entries(&refs, Some("TestChar"), "User", &[]);
+    let (result, activations) = prompt::inject_loaded_worldbook_entries(&refs, &[]);
     assert_eq!(result.len(), messages.len());
+    assert!(activations.is_empty());
 }
 
 // ---------------------------------------------------------------------------

@@ -1,14 +1,17 @@
 //! Library row lists, whatever kind they list. [`RowList`] keeps a list's state: the stored
 //! objects, the ones the name filter keeps, the keyboard cursor among them, and the row whose
-//! context menu is open. [`RowListView`] draws a list as a virtualized list box with the
-//! Library's row keys, and [`row_frame`] draws one of its rows.
+//! context menu is open. [`RenamableList`] adds renaming a row in place and a note on the
+//! selected row. [`RowListView`] draws a list as a virtualized list box with the Library's row
+//! keys, [`row_frame`] draws one of its rows, and [`renamable_row`] the row of a renamable list.
 
 use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, Context, Div, Entity, FocusHandle, MouseButton, MouseDownEvent, Pixels,
-    Point, Role, ScrollStrategy, SharedString, Stateful, Window, div, point, prelude::*, px, size,
+    Point, Role, ScrollStrategy, SharedString, Stateful, Subscription, Window, div, point,
+    prelude::*, px, size,
 };
+use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme as _, VirtualListScrollHandle, v_flex, v_virtual_list};
 use uuid::Uuid;
@@ -247,6 +250,243 @@ impl<T: Row> RowList<T> {
             Some(Ok(_)) => None,
         }
     }
+}
+
+/// The height of a renamable list's row.
+const RENAMABLE_ROW_HEIGHT: Pixels = px(52.);
+/// A row being renamed makes room for why the new name was refused.
+const REFUSED_ROW_HEIGHT: Pixels = px(88.);
+
+/// A row whose name is replaced by an input while it is renamed.
+struct Renaming {
+    id: Uuid,
+    input: Entity<InputState>,
+    error: Option<SharedString>,
+    _enter_subscription: Subscription,
+}
+
+/// A row list whose rows are renamed in place, which says on the selected row why the last
+/// action on it did nothing.
+pub(super) struct RenamableList<T> {
+    pub(super) rows: RowList<T>,
+    renaming: Option<Renaming>,
+    /// Why the last action on the selected row did nothing.
+    pub(super) note: Option<SharedString>,
+}
+
+impl<T: Row> RenamableList<T> {
+    pub(super) fn new(cx: &mut App) -> Self {
+        Self {
+            rows: RowList::new(cx),
+            renaming: None,
+            note: None,
+        }
+    }
+
+    /// Ends whatever was in progress on a row.
+    pub(super) fn settle(&mut self, cx: &mut App) {
+        self.renaming = None;
+        self.rows.close_menu(cx);
+        self.note = None;
+    }
+
+    /// Puts the cursor on the object, or on the first row when the filter hides it. Leaving a
+    /// row dismisses its note.
+    pub(super) fn select_id(&mut self, id: Uuid) {
+        if self.rows.select_id(id) {
+            self.note = None;
+        }
+    }
+
+    /// Moves the cursor one row in `direction` as [`RowList::step`] does. Leaving a row dismisses
+    /// its note.
+    pub(super) fn step(&mut self, direction: CursorDirection) -> Option<bool> {
+        let moved = self.rows.step(direction);
+        if moved == Some(true) {
+            self.note = None;
+        }
+        moved
+    }
+
+    /// Lists the rows whose name holds `query`, ending whatever was in progress on a row.
+    pub(super) fn filter(&mut self, query: String, cx: &mut App) {
+        self.settle(cx);
+        self.rows.filter(query);
+    }
+
+    pub(super) fn is_renaming(&self) -> bool {
+        self.renaming.is_some()
+    }
+
+    pub(super) fn is_renaming_row(&self, id: Uuid) -> bool {
+        self.renaming
+            .as_ref()
+            .is_some_and(|renaming| renaming.id == id)
+    }
+
+    pub(super) fn row_height(&self, position: usize) -> Pixels {
+        let refused = self.renaming.as_ref().is_some_and(|renaming| {
+            renaming.error.is_some()
+                && self
+                    .rows
+                    .at(position)
+                    .is_some_and(|row| row.id() == renaming.id)
+        });
+        if refused {
+            REFUSED_ROW_HEIGHT
+        } else {
+            RENAMABLE_ROW_HEIGHT
+        }
+    }
+
+    /// Replaces the name of the row `id` with an input holding it and focuses it. `committed`
+    /// runs when Enter is pressed in it. Returns whether the rename began.
+    pub(super) fn begin_rename(
+        &mut self,
+        id: Uuid,
+        committed: fn(&mut Library, &mut Context<Library>),
+        window: &mut Window,
+        cx: &mut Context<Library>,
+    ) -> bool {
+        if self.is_renaming_row(id) {
+            return false;
+        }
+        let Some(name) = self.rows.get(id).map(|row| row.name().to_owned()) else {
+            return false;
+        };
+        let input = cx.new(|cx| InputState::new(window, cx));
+        input.update(cx, |input, cx| {
+            input.set_value(name, window, cx);
+            input.focus(window, cx);
+        });
+        let enter_subscription = cx.subscribe(&input, move |library, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                committed(library, cx);
+            }
+        });
+        self.settle(cx);
+        self.select_id(id);
+        self.renaming = Some(Renaming {
+            id,
+            input,
+            error: None,
+            _enter_subscription: enter_subscription,
+        });
+        true
+    }
+
+    /// The row being renamed and the name typed into it.
+    pub(super) fn typed_name(&self, cx: &App) -> Option<(Uuid, String)> {
+        let renaming = self.renaming.as_ref()?;
+        Some((renaming.id, renaming.input.read(cx).value().to_string()))
+    }
+
+    /// Ends the rename, accepted or cancelled, giving the list the focus back. Returns whether
+    /// one was under way.
+    pub(super) fn end_rename(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        if self.renaming.take().is_some() {
+            window.focus(&self.rows.focus, cx);
+            return true;
+        }
+        false
+    }
+
+    /// Stops a rename without moving the focus, as a click on another row does.
+    pub(super) fn drop_rename(&mut self) {
+        self.renaming = None;
+    }
+
+    /// Shows why the name typed was refused. Returns whether a rename was under way.
+    pub(super) fn fail_rename(&mut self, message: String) -> bool {
+        match &mut self.renaming {
+            Some(renaming) => {
+                renaming.error = Some(message.into());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Why the name typed into the row being renamed was refused.
+    pub(super) fn rename_error(&self) -> Option<&str> {
+        self.renaming.as_ref()?.error.as_deref()
+    }
+}
+
+/// How [`renamable_row`] draws one kind's rows.
+pub(super) struct RenamableRow {
+    pub(super) selector: String,
+    /// The row's accessible name.
+    pub(super) label: String,
+    /// The muted line under the name.
+    pub(super) summary: String,
+    /// Names the line saying why a new name was refused.
+    pub(super) error_selector: &'static str,
+    pub(super) show_menu: ShowMenu,
+    /// Escape in the rename input.
+    pub(super) cancel: fn(&mut Library, &mut Window, &mut Context<Library>),
+}
+
+/// The row at `position` of `list`: its name, or the input renaming it, over `row.summary` or
+/// why the new name was refused.
+pub(super) fn renamable_row<T: Row>(
+    list: &RenamableList<T>,
+    position: usize,
+    row: RenamableRow,
+    cx: &Context<Library>,
+) -> Option<Stateful<Div>> {
+    let object = list.rows.at(position)?;
+    let id = object.id();
+    let selected = list.rows.cursor == Some(position);
+    let renaming = list.renaming.as_ref().filter(|renaming| renaming.id == id);
+    let cancel = row.cancel;
+    let name = match renaming {
+        Some(renaming) => div()
+            .capture_action(cx.listener(move |library, _: &Escape, window, cx| {
+                cancel(library, window, cx);
+                cx.stop_propagation();
+            }))
+            .child(Input::new(&renaming.input).aria_label("New name"))
+            .into_any_element(),
+        None => div()
+            .truncate()
+            .child(object.name().to_owned())
+            .into_any_element(),
+    };
+    let error = renaming.and_then(|renaming| renaming.error.clone());
+    let error_selector = row.error_selector;
+    Some(
+        row_frame(
+            row.selector,
+            row.label,
+            list.row_height(position),
+            selected,
+            id,
+            row.show_menu,
+            cx,
+        )
+        .child(name)
+        .when(renaming.is_none(), |frame| {
+            frame.child(
+                div()
+                    .truncate()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(row.summary),
+            )
+        })
+        .when_some(error, |frame, error| {
+            frame.child(
+                div()
+                    .id(error_selector)
+                    .debug_selector(move || error_selector.to_owned())
+                    .role(Role::Alert)
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(error),
+            )
+        }),
+    )
 }
 
 /// Where a menu opened by key goes: the top left corner of the row at `position`, or of the part

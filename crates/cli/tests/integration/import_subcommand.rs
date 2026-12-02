@@ -152,7 +152,7 @@ fn import_worldbook_from_json() {
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
     let worldbooks = db.list_worldbooks().expect("list worldbooks");
     assert_eq!(worldbooks.len(), 1);
-    assert_eq!(worldbooks[0].1, "TestBook");
+    assert_eq!(worldbooks[0].name, "TestBook");
 }
 
 #[test]

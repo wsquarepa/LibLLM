@@ -140,9 +140,14 @@ async fn library_rail_switches_kinds_with_arrows_and_shows_an_empty_kind(cx: &mu
     );
     assert!(card_labels(&view, &visual).is_empty());
 
+    keys(&mut visual, "down");
+    assert!(
+        rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_some(),
+        "no world books are stored"
+    );
     keys(&mut visual, "down down");
     assert_eq!(preset_names(&view, &visual), ["Default"]);
-    keys(&mut visual, "down down up up up up");
+    keys(&mut visual, "down down up up up up up");
     assert_eq!(card_labels(&view, &visual), ["Card 000, In 0 sessions"]);
     assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_none());
 }
@@ -196,6 +201,7 @@ async fn library_rail_keeps_every_kind_name_on_one_line(cx: &mut TestAppContext)
     let heights = [
         Kind::Character,
         Kind::Persona,
+        Kind::WorldBook,
         Kind::SystemPrompt,
         Kind::SamplingPreset,
         Kind::RegexRule,
@@ -206,7 +212,7 @@ async fn library_rail_keeps_every_kind_name_on_one_line(cx: &mut TestAppContext)
             .height
     });
 
-    assert_eq!(heights, [heights[0]; 5]);
+    assert_eq!(heights, [heights[0]; 6]);
 }
 
 fn rail_labels(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
@@ -220,13 +226,14 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
     wait_until(&mut visual, |visual| {
-        rail_labels(&view, visual)[2] == "System prompts, 2"
+        rail_labels(&view, visual)[3] == "System prompts, 2"
     });
     assert_eq!(
         rail_labels(&view, &visual),
         [
             "Characters, 2",
             "Personas, 1",
+            "World books, 0",
             "System prompts, 2",
             "Sampling presets, 1",
             "Regex rules, 0"
@@ -235,6 +242,7 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
     for kind in [
         Kind::Character,
         Kind::Persona,
+        Kind::WorldBook,
         Kind::SystemPrompt,
         Kind::SamplingPreset,
         Kind::RegexRule,
@@ -249,12 +257,12 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
 
     show_presets(&mut visual);
     click(&mut visual, PRESET_DUPLICATE_SELECTOR);
-    assert_eq!(rail_labels(&view, &visual)[3], "Sampling presets, 2");
+    assert_eq!(rail_labels(&view, &visual)[4], "Sampling presets, 2");
 
     // The cursor is on the copy.
     click(&mut visual, PRESET_DELETE_SELECTOR);
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    assert_eq!(rail_labels(&view, &visual)[3], "Sampling presets, 1");
+    assert_eq!(rail_labels(&view, &visual)[4], "Sampling presets, 1");
 }
 
 #[gpui::test]
@@ -1068,7 +1076,7 @@ async fn system_prompt_drafts_create_validate_and_rename_in_place(cx: &mut TestA
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
     wait_until(&mut visual, |visual| {
-        rail_labels(&view, visual)[2] == "System prompts, 2"
+        rail_labels(&view, visual)[3] == "System prompts, 2"
     });
     click(&mut visual, "library-rail-system-prompt");
     click(&mut visual, LIBRARY_NEW_SELECTOR);
@@ -1188,7 +1196,7 @@ async fn system_prompt_list_filters_and_delete_relinks_plain_and_group_sessions(
 
     click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
     wait_until(&mut visual, |visual| {
-        rail_labels(&view, visual)[2] == "System prompts, 4"
+        rail_labels(&view, visual)[3] == "System prompts, 4"
     });
     let order = [
         ASSISTANT_SYSTEM_PROMPT_ID,

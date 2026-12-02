@@ -32,6 +32,8 @@ mod updates;
 mod verify;
 mod window_geometry;
 mod worker;
+mod world_book_chip;
+mod world_books;
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -66,8 +68,8 @@ use self::closing::{CloseProgress, CloseRequest};
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
     BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR,
-    FeedbackText, REGEX_RULES_SKIPPED_SELECTOR, REMEMBERED_DEVICE_SETTINGS_SELECTOR,
-    observe_feedback_text,
+    FEEDBACK_REVEAL_SELECTOR, FeedbackText, REGEX_RULES_SKIPPED_SELECTOR,
+    REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text, observe_path_reveals,
 };
 use self::hourly_backup::HourlyBackupTimer;
 use self::presets::StoredLibrary;
@@ -77,6 +79,7 @@ use self::row_operation::RunningRowOperation;
 use self::sampling_presets::PresetWork;
 use self::sessions::{OpenSession, Opening, SessionsReading};
 pub(crate) use self::settings::ReturnFocus;
+use self::world_books::WorldBookWork;
 use crate::chain_passkey_dialog::ChainPasskeyDialog;
 use crate::chat_view::{ChatView, ChatViewEvent, PendingWrite};
 use crate::composer_chips::{ChipEvent, ChipKind};
@@ -270,6 +273,19 @@ pub struct AppView {
     prompt_chip_session: Option<String>,
     /// The editor the Library opens once its presets are listed, by whichever listing lands.
     pending_preset_editor: Option<EditorStart>,
+    /// The change to the World books, or the question about one, that is under way.
+    world_book_work: Option<WorldBookWork>,
+    /// The latest reading of the Library's World books. Replacing it drops what it would still
+    /// have shown.
+    library_world_books_reading: Option<Task<()>>,
+    /// The latest reading for the World books chip. Replacing it drops what it would still have
+    /// shown.
+    world_book_chip_reading: Option<Task<()>>,
+    /// The session whose attached books the World books chip was last asked to show.
+    world_book_chip_session: Option<String>,
+    /// The session that "+ New world book…" opened the editor for, which attaches the book that
+    /// editor saves. Forgotten when the Library closes.
+    world_book_for_chat: Option<String>,
     /// `config.toml` as Settings last read it: what Settings shows, how messages are shown and
     /// whether hourly backups run. A turn reads the file itself, through its `ChatConnection`.
     saved_config: Config,
@@ -445,6 +461,11 @@ impl AppView {
             prompt_chip_reading: None,
             prompt_chip_session: None,
             pending_preset_editor: None,
+            world_book_work: None,
+            library_world_books_reading: None,
+            world_book_chip_reading: None,
+            world_book_chip_session: None,
+            world_book_for_chat: None,
             sidebar,
             portraits: PortraitCache::default(),
             chat,
@@ -574,6 +595,11 @@ impl AppView {
             Some(Action::Note) => {
                 self.chat
                     .update(cx, |chat, cx| chat.open_note_menu(window, cx));
+            }
+            Some(Action::WorldBooks) => {
+                self.chat.update(cx, |chat, cx| {
+                    chat.open_chip_menu(ChipKind::WorldBooks, window, cx);
+                });
             }
             Some(Action::Library) => self.open_library(window, cx),
             Some(Action::RegexRules) => self.open_regex_rules(window, cx),

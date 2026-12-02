@@ -134,6 +134,7 @@ impl AppView {
         if self.library.take().is_some() {
             self._library_subscription = None;
             self.preset_for_wizard = None;
+            self.world_book_for_chat = None;
             window.close_dialog(cx);
             self.publish_prompt_chip(cx);
         }
@@ -209,6 +210,9 @@ impl AppView {
                 LibraryEvent::RegexRule(request) => {
                     view.library_regex_request(library, request, window, cx);
                 }
+                LibraryEvent::WorldBook(request) => {
+                    view.library_world_book_request(library, request, window, cx);
+                }
                 LibraryEvent::Close => view.close_library(window, cx),
                 LibraryEvent::CloseWindow(target) => view.close_window(*target, window, cx),
                 LibraryEvent::OpenSettings(section, return_focus) => {
@@ -241,6 +245,7 @@ impl AppView {
                             view._library_subscription = None;
                             view.preset_for_wizard = None;
                             view.publish_prompt_chip(cx);
+                            view.world_book_for_chat = None;
                         })
                         .ok();
                 })
@@ -254,6 +259,7 @@ impl AppView {
         self.show_library_presets(&library, preset, window, cx);
         self.show_library_system_prompts(&library, prompt, window, cx);
         self.show_library_regex_rules(&library, window, cx);
+        self.show_library_world_books(&library, window, cx);
         self.reload_library_entries(&library, cx);
         self.library = Some(library);
     }

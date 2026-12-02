@@ -21,6 +21,11 @@ mod sampling_editor;
 mod system_prompt_editor;
 mod system_prompts;
 mod toolbar;
+mod world_book_detail;
+mod world_book_draft;
+mod world_book_editing;
+mod world_book_editor;
+mod world_book_list;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -75,11 +80,29 @@ pub use self::sampling_editor::{
 pub use self::system_prompt_editor::{SystemPromptEditorStart, SystemPromptSaved};
 use self::system_prompts::SystemPromptList;
 pub(crate) use self::system_prompts::SystemPromptRequest;
+pub use self::world_book_detail::{
+    WORLD_BOOK_DELETE_SELECTOR, WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR,
+    WORLD_BOOK_EXPORT_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR,
+};
+pub(crate) use self::world_book_draft::{WorldBookDraft, entry_name};
+pub use self::world_book_editor::{
+    ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR,
+    ENTRY_DEPTH_ERROR_SELECTOR, ENTRY_DEPTH_SELECTOR, ENTRY_ENABLED_SELECTOR,
+    ENTRY_EXPAND_SELECTOR, ENTRY_FILTER_SELECTOR, ENTRY_HINT_SELECTOR, ENTRY_KEYS_SELECTOR,
+    ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR, ENTRY_SECONDARY_KEYS_SELECTOR,
+    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart, NEW_ENTRY_SELECTOR,
+    WORLD_BOOK_EDITOR_CANCEL_SELECTOR, WORLD_BOOK_EDITOR_ERROR_SELECTOR,
+    WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR, WORLD_BOOK_EDITOR_NAME_SELECTOR,
+    WORLD_BOOK_EDITOR_SAVE_SELECTOR, WorldBookEditor, entry_row_selector, key_chip_selector,
+};
+use self::world_book_list::WorldBookList;
+pub use self::world_book_list::{WORLD_BOOK_RENAME_ERROR_SELECTOR, world_book_row_selector};
 use crate::app_view::{CloseTarget, ReturnFocus};
 use crate::detail_panel;
 use crate::dialog_controls::{DIALOG_BORDER, close_button, inner_corner, tab_stop_focus};
 use crate::import_view::file_drop_layer;
 use crate::keyboard::{LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT};
+pub use crate::ordered_list::row_selector as ordered_row_selector;
 use crate::portrait_card::CardState;
 use crate::settings_modal::Section;
 use crate::theme::type_scale::HEADING_SIZE;
@@ -139,6 +162,7 @@ actions!(
 pub enum Kind {
     Character,
     Persona,
+    WorldBook,
     SamplingPreset,
     SystemPrompt,
     RegexRule,
@@ -156,6 +180,7 @@ impl Kind {
         match self {
             Self::Character => "Characters",
             Self::Persona => "Personas",
+            Self::WorldBook => "World books",
             Self::SamplingPreset => "Sampling presets",
             Self::SystemPrompt => "System prompts",
             Self::RegexRule => "Regex rules",
@@ -166,6 +191,7 @@ impl Kind {
         match self {
             Self::Character => "character",
             Self::Persona => "persona",
+            Self::WorldBook => "world-book",
             Self::SamplingPreset => "sampling-preset",
             Self::SystemPrompt => "system-prompt",
             Self::RegexRule => "regex-rule",
@@ -176,6 +202,7 @@ impl Kind {
         match self {
             Self::Character => "No characters",
             Self::Persona => "No personas",
+            Self::WorldBook => "No world books",
             Self::SamplingPreset => "No sampling presets",
             Self::SystemPrompt => "No system prompts",
             Self::RegexRule => "No regex rules",
@@ -186,6 +213,7 @@ impl Kind {
         match self {
             Self::Character => "Filter characters",
             Self::Persona => "Filter personas",
+            Self::WorldBook => "Filter world books",
             Self::SamplingPreset => "Filter sampling presets",
             Self::SystemPrompt => "Filter system prompts",
             Self::RegexRule => "Filter regex rules",
@@ -196,7 +224,7 @@ impl Kind {
         match self {
             Self::Character => Some(CardKind::Character),
             Self::Persona => Some(CardKind::Persona),
-            Self::SamplingPreset | Self::SystemPrompt | Self::RegexRule => None,
+            Self::WorldBook | Self::SamplingPreset | Self::SystemPrompt | Self::RegexRule => None,
         }
     }
 }
@@ -284,6 +312,7 @@ pub(crate) enum LibraryEvent {
     SamplingPreset(PresetRequest),
     SystemPrompt(SystemPromptRequest),
     RegexRule(RegexRequest),
+    WorldBook(WorldBookRequest),
     /// The user is done with what brought them into the Library.
     Close,
     /// A window close that was held back for a draft may go ahead.
@@ -337,6 +366,32 @@ pub(crate) enum RegexRequest {
     },
 }
 
+/// A change to the stored World books that the user asked for.
+pub(crate) enum WorldBookRequest {
+    /// Open the editor on the stored book. Answered by [`Library::open_world_book_editor`], or
+    /// by a toast when the book cannot be read.
+    Edit(Uuid),
+    /// Answered by [`Library::world_book_saved`] or [`Library::draft_save_failed`].
+    Save(WorldBookDraft),
+    /// Answered by [`Library::finish_world_book_rename`] or
+    /// [`Library::fail_world_book_rename`].
+    Rename {
+        id: Uuid,
+        name: String,
+    },
+    Duplicate(Uuid),
+    /// Write the book to a file the user chooses, then toast its path.
+    Export(Uuid),
+    /// Attach the book to every chat, or stop. A failure is answered by
+    /// [`Library::fail_world_book_switch`].
+    SetGlobal {
+        id: Uuid,
+        global: bool,
+    },
+    /// Delete the book once the user confirms it.
+    Delete(Uuid),
+}
+
 struct PictureFailure {
     target: PictureTarget,
     message: SharedString,
@@ -359,6 +414,7 @@ pub struct Library {
     presets: PresetList,
     system_prompts: SystemPromptList,
     regex: RegexList,
+    world_books: WorldBookList,
     editor: Option<OpenEditor>,
     import: Option<OpenImport>,
     /// The import waiting while the unsaved-changes guard asks about the draft.
@@ -395,6 +451,7 @@ impl Library {
             library.presets.rows.close_orphaned_menu(window, cx);
             library.system_prompts.rows.close_orphaned_menu(window, cx);
             library.regex.rows.close_orphaned_menu(window, cx);
+            library.world_books.rows.close_orphaned_menu(window, cx);
         });
         Self {
             entries: None,
@@ -412,6 +469,7 @@ impl Library {
             presets: PresetList::new(cx),
             system_prompts: SystemPromptList::new(cx),
             regex: RegexList::new(cx),
+            world_books: WorldBookList::new(cx),
             editor: None,
             import: None,
             held_import: None,
@@ -460,6 +518,7 @@ impl Library {
             Kind::SamplingPreset => self.presets.rows.count(),
             Kind::SystemPrompt => self.system_prompts.rows.count(),
             Kind::RegexRule => self.regex.rows.count(),
+            Kind::WorldBook => self.world_books.rows.count(),
         }
     }
 
@@ -567,6 +626,7 @@ impl Library {
             Kind::SamplingPreset => return self.filter_presets(query, cx),
             Kind::SystemPrompt => return self.filter_system_prompts(query, cx),
             Kind::RegexRule => return self.filter_regex_rules(query, cx),
+            Kind::WorldBook => return self.filter_world_books(query, cx),
             Kind::Character | Kind::Persona => {}
         }
         self.set_cursor(None, cx);
@@ -585,6 +645,7 @@ impl Library {
         self.presets.settle(cx);
         self.system_prompts.rows.close_menu(cx);
         self.regex.settle(cx);
+        self.world_books.settle(cx);
         self.kind = kind;
         self.filter.update(cx, |filter, cx| {
             filter.set_value("", window, cx);
@@ -594,10 +655,17 @@ impl Library {
     }
 
     fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // An open editor has taken the filter off screen.
-        if self.editor.is_some() {
-            cx.propagate();
-            return;
+        // An open editor has taken the filter off screen, except for the one of its own.
+        match self.world_book_editor() {
+            Some(editor) => {
+                editor.update(cx, |editor, cx| editor.focus_filter(window, cx));
+                return;
+            }
+            None if self.editor.is_some() => {
+                cx.propagate();
+                return;
+            }
+            None => {}
         }
         self.detail_view = false;
         window.focus(&self.filter_focus(cx), cx);
@@ -612,6 +680,7 @@ impl Library {
         }
         match self.kind {
             Kind::Character | Kind::Persona => self.grid.focus(),
+            Kind::WorldBook => &self.world_books.rows.focus,
             Kind::SamplingPreset => &self.presets.rows.focus,
             Kind::SystemPrompt => &self.system_prompts.rows.focus,
             Kind::RegexRule => self.regex.focus(),
@@ -733,6 +802,7 @@ impl Library {
                 Kind::Character | Kind::Persona => items.children(self.kind.cards().map(|cards| {
                     render_card_grid(self, cards, width + GRID_RING * 2., layout, cx)
                 })),
+                Kind::WorldBook => items.child(self.world_book_list(width, layout, cx)),
                 Kind::SamplingPreset => items.child(self.preset_list(width, layout, cx)),
                 Kind::SystemPrompt => items.child(self.system_prompt_rows(width, layout, cx)),
                 Kind::RegexRule => items.child(self.regex_list(layout, cx)),
@@ -746,6 +816,7 @@ impl Library {
             Kind::Character | Kind::Persona => self
                 .card_detail(layout, window, cx)
                 .map(|details| vec![details.into_any_element()]),
+            Kind::WorldBook => self.world_book_detail(layout, cx).map(Vec::from),
             Kind::SamplingPreset => self.preset_detail(layout, cx).map(Vec::from),
             Kind::SystemPrompt => self.system_prompt_detail(layout, window, cx),
             Kind::RegexRule => self.regex_detail(layout, cx).map(Vec::from),
@@ -778,7 +849,9 @@ impl CardGridHost for Library {
             Ok(entries) => Ok(match self.kind {
                 Kind::Character => entries.characters.as_slice(),
                 Kind::Persona => entries.personas.as_slice(),
-                Kind::SamplingPreset | Kind::SystemPrompt | Kind::RegexRule => &[],
+                Kind::WorldBook | Kind::SamplingPreset | Kind::SystemPrompt | Kind::RegexRule => {
+                    &[]
+                }
             }),
             Err(error) => Err(error.as_str()),
         })
@@ -890,6 +963,7 @@ impl Render for Library {
             .child(self.presets.rows.row_menu.clone())
             .child(self.system_prompts.rows.row_menu.clone())
             .child(self.regex.rows.row_menu.clone())
+            .child(self.world_books.rows.row_menu.clone())
             .child(content)
             .children(overlay)
     }

@@ -1,6 +1,8 @@
 //! System prompt assembly, worldbook hydration and injection, template substitution, and the
 //! chat turn's prompt fitted to the context.
 
+use std::collections::HashSet;
+
 use adamantine_core::author_note::{AuthorNote, inject_author_notes};
 use adamantine_core::character::CharacterCard;
 use adamantine_core::config::FilesConfig;
@@ -13,11 +15,15 @@ use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::system_block::{SystemBlockInputs, render_system_block};
 use adamantine_core::template::apply_template_vars;
 use adamantine_core::text::error_chain;
-use adamantine_core::worldinfo::{ActivatedEntry, RuntimeWorldBook};
+use adamantine_core::worldinfo::{
+    ActivatedEntry, RuntimeWorldBook, WorldBook, names_legacy_worldbooks,
+    resolve_configured_worldbooks,
+};
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::optional;
+use uuid::Uuid;
 
 use crate::message_header::role_name;
 use crate::sessions::{load_active_card_author_note, load_active_persona};
@@ -139,78 +145,164 @@ pub(crate) fn rendered_branch(
         .collect())
 }
 
-/// The world books `configured` for every session followed by the session's own, each once.
-pub fn enabled_worldbook_names(session: &Session, configured: &[String]) -> Vec<String> {
-    let mut enabled = configured.to_vec();
-    for name in &session.worldbooks {
-        if !enabled.iter().any(|existing| existing == name) {
-            enabled.push(name.clone());
-        }
+/// The global World books the `config.toml` `worldbooks` `entries` name, each once, in order:
+/// each UUID as is, and each 3.x name the config rewrite has not replaced yet resolved among the
+/// stored books as the rewrite resolves it. A name that names no book is skipped with a warning
+/// naming it. Errors when the stored books cannot be listed, which only a 3.x name needs.
+pub fn global_worldbook_ids(entries: &[String], db: &Database) -> Result<Vec<Uuid>, DbError> {
+    let stored: HashSet<Uuid> = if names_legacy_worldbooks(entries) {
+        db.list_worldbooks()?
+            .into_iter()
+            .map(|book| book.id)
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let (ids, unresolved) = resolve_configured_worldbooks(entries, &stored);
+    for entry in unresolved {
+        tracing::warn!(entry, "worldbook.unresolved_name");
     }
-    enabled
+    Ok(ids)
 }
 
-/// The world books named in `enabled`, ready to scan. A name no stored world book has is
-/// skipped; one that exists but cannot be read is the error.
-pub fn load_runtime_worldbooks(
-    enabled: &[String],
+/// The World books that apply to `session`: the `global` ones followed by the session's own,
+/// each once.
+fn applying_worldbook_ids(session: &Session, global: &[Uuid]) -> Vec<Uuid> {
+    let mut applying: Vec<Uuid> = Vec::with_capacity(global.len() + session.worldbooks.len());
+    for &id in global.iter().chain(&session.worldbooks) {
+        if !applying.contains(&id) {
+            applying.push(id);
+        }
+    }
+    applying
+}
+
+/// A World book that applies to a turn: its UUID and the book as stored, which name its Active
+/// entries in the app, and its scan-ready form.
+pub struct LoadedWorldBook {
+    id: Uuid,
+    book: WorldBook,
+    runtime: RuntimeWorldBook,
+}
+
+impl LoadedWorldBook {
+    fn new(id: Uuid, book: WorldBook) -> Self {
+        Self {
+            id,
+            runtime: RuntimeWorldBook::from_worldbook(&book),
+            book,
+        }
+    }
+
+    /// The Active entry that entry `index` of the book is reported as.
+    fn activation(&self, index: usize) -> Activation {
+        let entry = &self.book.entries[index];
+        Activation {
+            book: self.id,
+            book_name: self.book.name.clone(),
+            entry: index,
+            title: entry.title.clone(),
+            keys: entry.keys.clone(),
+        }
+    }
+}
+
+/// An Active entry: a World book entry that a turn prompt injected, with what names it in the
+/// app. None of it reaches the model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Activation {
+    pub book: Uuid,
+    pub book_name: String,
+    /// The entry's position in its book's list.
+    pub entry: usize,
+    pub title: String,
+    pub keys: Vec<String>,
+}
+
+/// A rendered turn prompt: the text to send and its Active entries in injection order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenderedPrompt {
+    pub text: String,
+    pub activations: Vec<Activation>,
+}
+
+/// The World books a turn prompt applies, read from the database.
+struct RuntimeWorldBooks {
+    /// The books that exist, in order, ready to scan.
+    loaded: Vec<LoadedWorldBook>,
+    /// The UUIDs with no book, which only a global entry of the config can hold.
+    missing: Vec<Uuid>,
+}
+
+/// The World books `ids`, in order, ready to scan, and the UUIDs among them that name no book.
+/// A book that exists but cannot be read is the error.
+fn load_runtime_worldbooks(
+    ids: &[Uuid],
     db: Option<&Database>,
-) -> Result<Vec<RuntimeWorldBook>, DbError> {
+) -> Result<RuntimeWorldBooks, DbError> {
     let _span = tracing::info_span!(
         "worldbook.runtime",
         phase = "hydrate",
-        enabled_count = enabled.len()
+        enabled_count = ids.len()
     )
     .entered();
-    let Some(db) = db else { return Ok(Vec::new()) };
-    let mut books = Vec::new();
-    for name in enabled {
-        if let Some(book) = optional(db.load_worldbook(name))? {
-            books.push(RuntimeWorldBook::from_worldbook(&book));
+    let mut books = RuntimeWorldBooks {
+        loaded: Vec::new(),
+        missing: Vec::new(),
+    };
+    let Some(db) = db else { return Ok(books) };
+    for &id in ids {
+        match optional(db.get_worldbook(id))? {
+            Some(book) => books.loaded.push(LoadedWorldBook::new(id, book)),
+            None => books.missing.push(id),
         }
     }
     Ok(books)
 }
 
 /// Scans all loaded worldbooks against recent messages and injects activated entries as system
-/// messages at the appropriate depth positions in the message list. `character` is the name
-/// that fills `{{char}}` in the entries; a session with no character (`None`) gets none.
+/// messages at the appropriate depth positions in the message list. Entries are injected as
+/// stored: the turn prompt's name pass fills their `{{char}}` and `{{user}}` with every other
+/// message's. Returns the messages with the entries injected, and the entries as Active entries
+/// in injection order: by order, ties in book order and then each book's list order.
 pub fn inject_loaded_worldbook_entries(
     messages: &[&Message],
-    character: Option<&str>,
-    user_name: &str,
-    worldbooks: &[RuntimeWorldBook],
-) -> Vec<Message> {
-    let Some(char_name) = character.filter(|_| !worldbooks.is_empty()) else {
-        return messages.iter().map(|m| (*m).clone()).collect();
-    };
+    worldbooks: &[LoadedWorldBook],
+) -> (Vec<Message>, Vec<Activation>) {
     let msg_texts: Vec<&str> = messages.iter().map(|m| m.content.as_str()).collect();
 
-    let mut all_activated: Vec<ActivatedEntry> = worldbooks
+    let mut all_activated: Vec<(&LoadedWorldBook, ActivatedEntry)> = worldbooks
         .iter()
-        .flat_map(|wb| adamantine_core::worldinfo::scan_runtime_entries(wb, &msg_texts))
+        .flat_map(|wb| {
+            adamantine_core::worldinfo::scan_runtime_entries(&wb.runtime, &msg_texts)
+                .into_iter()
+                .map(move |entry| (wb, entry))
+        })
         .collect();
 
+    let mut result: Vec<Message> = messages.iter().map(|m| (*m).clone()).collect();
     if all_activated.is_empty() {
-        return messages.iter().map(|m| (*m).clone()).collect();
+        return (result, Vec::new());
     }
 
-    all_activated.sort_by_key(|e| e.order);
+    all_activated.sort_by_key(|(_, e)| e.order);
+    let activations = all_activated
+        .iter()
+        .map(|(wb, entry)| wb.activation(entry.index))
+        .collect();
 
-    let mut result: Vec<Message> = messages.iter().map(|m| (*m).clone()).collect();
     let len = result.len();
 
     let mut insertions: Vec<(usize, usize, Message)> = all_activated
         .into_iter()
         .enumerate()
-        .map(|(i, entry)| {
-            let content = apply_template_vars(&entry.content, char_name, user_name);
+        .map(|(i, (_, entry))| {
             let pos = if entry.depth == 0 || entry.depth >= len {
                 0
             } else {
                 len - entry.depth
             };
-            (pos, i, Message::new(Role::System, content))
+            (pos, i, Message::new(Role::System, entry.content))
         })
         .collect();
 
@@ -220,7 +312,7 @@ pub fn inject_loaded_worldbook_entries(
         result.insert(pos, msg);
     }
 
-    result
+    (result, activations)
 }
 
 /// The presets a turn's prompt is rendered with: the instruct preset frames it, the reasoning
@@ -261,11 +353,9 @@ pub struct TurnPrompt {
     messages: Vec<Message>,
     system_prompt: Option<String>,
     names: Option<RoleNames>,
-    /// The name that fills `{{char}}` in world book entries, `None` for a session with no
-    /// character.
-    lore_character: Option<String>,
-    user_name: String,
-    worldbooks: Vec<RuntimeWorldBook>,
+    worldbooks: Vec<LoadedWorldBook>,
+    /// The applying World book UUIDs that name no book, reported when the prompt is sent.
+    missing_worldbooks: Vec<Uuid>,
     card_note: Option<AuthorNote>,
     session_note: Option<AuthorNote>,
     rules: Vec<CompiledRule>,
@@ -278,8 +368,9 @@ pub struct TurnPrompt {
 }
 
 impl TurnPrompt {
-    /// Reads what the turn's prompt needs for `session` from `db`. `configured_worldbooks` are
-    /// the world books the config enables for every session, and `regex` the stored rules.
+    /// Reads what the turn's prompt needs for `session` from `db`. `global_worldbooks` are the
+    /// World books the config applies to every session, and `regex` the stored rules. A World
+    /// book UUID that names no book is skipped, and [`Self::fitted`] warns about it.
     /// The system block is rendered from `presets.context` and `system` with the session's
     /// Persona, and its `{{char}}` and `{{user}}` are filled like the messages'. Errors when a
     /// card, persona or world book the prompt names exists but cannot be read.
@@ -287,19 +378,14 @@ impl TurnPrompt {
         session: &Session,
         db: Option<&Database>,
         context: &ContextManager,
-        configured_worldbooks: &[String],
+        global_worldbooks: &[Uuid],
         regex: &[RegexRule],
         presets: &TurnPresets<'_>,
         system: &SystemSources<'_>,
     ) -> Result<Self, DbError> {
         let branch = session.tree.branch_path();
         let persona = load_active_persona(session, db)?;
-        let user_name = user_name(persona.as_ref());
-        let names = RoleNames::with_user(session, db, user_name.clone())?;
-        let lore_character = match &names {
-            Some(names) => Some(names.character.clone()),
-            None => session.characters.first().map(|c| c.slug.clone()),
-        };
+        let names = RoleNames::with_user(session, db, user_name(persona.as_ref()))?;
         let block_text = render_system_block(
             presets.context,
             &SystemBlockInputs {
@@ -313,7 +399,8 @@ impl TurnPrompt {
             Some(names) => block_text.map(|text| names.fill(&text)),
             None => block_text,
         };
-        let enabled = enabled_worldbook_names(session, configured_worldbooks);
+        let applying = applying_worldbook_ids(session, global_worldbooks);
+        let worldbooks = load_runtime_worldbooks(&applying, db)?;
         Ok(Self {
             messages: context
                 .summary_aware_path(&branch)
@@ -321,10 +408,9 @@ impl TurnPrompt {
                 .cloned()
                 .collect(),
             system_prompt,
-            lore_character,
-            user_name,
             names,
-            worldbooks: load_runtime_worldbooks(&enabled, db)?,
+            worldbooks: worldbooks.loaded,
+            missing_worldbooks: worldbooks.missing,
             card_note: load_active_card_author_note(session, db)?,
             session_note: session.author_note.clone(),
             rules: compile_rules(regex),
@@ -358,8 +444,15 @@ impl TurnPrompt {
     /// The prompt with as few of the oldest messages left out as makes it fit in `token_limit`
     /// tokens counted by `counter`. A summary is never left out, nor the newest message, so the
     /// prompt can still be over the limit. When the tokens cannot be counted the whole prompt is
-    /// sent, as 3.x did, and the failure is logged.
-    pub async fn fitted(&self, counter: &TokenCounter, token_limit: usize) -> String {
+    /// sent, as 3.x did, and the failure is logged. Its Active entries are those of this render,
+    /// never of the renders tried while fitting it.
+    ///
+    /// This is the render a turn sends, so each applying World book UUID that names no book is
+    /// warned about here: loading a prompt to count it or to decide on condensing warns nothing.
+    pub async fn fitted(&self, counter: &TokenCounter, token_limit: usize) -> RenderedPrompt {
+        for id in &self.missing_worldbooks {
+            tracing::warn!(%id, "worldbook.missing");
+        }
         let dropped = match self.drop_to_fit(counter, token_limit, 0).await {
             Ok(dropped) => dropped,
             Err(error) => {
@@ -388,7 +481,7 @@ impl TurnPrompt {
     ) -> adamantine_protocol::error::Result<usize> {
         let max_drop = self.droppable().saturating_sub(1);
         smallest_drop(max_drop, likely_drop, |k| {
-            fits_within(counter, token_limit, self.render(k))
+            fits_within(counter, token_limit, self.render(k).text)
         })
         .await
     }
@@ -398,17 +491,13 @@ impl TurnPrompt {
         droppable_count(&refs)
     }
 
-    /// The prompt with the `dropped` oldest messages other than summaries left out.
-    pub fn render(&self, dropped: usize) -> String {
+    /// The prompt with the `dropped` oldest messages other than summaries left out, and the
+    /// World book entries it injects.
+    pub fn render(&self, dropped: usize) -> RenderedPrompt {
         let refs: Vec<&Message> = self.messages.iter().collect();
         let kept = drop_oldest_non_summary(&refs, dropped);
         let mut attachments = attached_basenames(&kept).into_iter();
-        let with_lore = inject_loaded_worldbook_entries(
-            &kept,
-            self.lore_character.as_deref(),
-            &self.user_name,
-            &self.worldbooks,
-        );
+        let (with_lore, activations) = inject_loaded_worldbook_entries(&kept, &self.worldbooks);
         let mut named: Vec<Message> = match &self.names {
             Some(names) => with_lore
                 .into_iter()
@@ -437,7 +526,7 @@ impl TurnPrompt {
             })
             .collect();
         let outgoing_refs: Vec<&Message> = outgoing.iter().collect();
-        match self.end {
+        let text = match self.end {
             PromptEnd::NewReply => {
                 let rendered = self
                     .instruct_preset
@@ -450,7 +539,8 @@ impl TurnPrompt {
             PromptEnd::ContinueReply => self
                 .instruct_preset
                 .render_continuation(&outgoing_refs, self.system_prompt.as_deref()),
-        }
+        };
+        RenderedPrompt { text, activations }
     }
 
     /// `reply`, the whole text of an assistant reply, as it is stored: rewritten by the prompt
@@ -598,9 +688,10 @@ where
 mod tests {
     use super::*;
     use adamantine_core::character::CharacterCard;
-    use adamantine_core::config::{Config, FilesConfig};
+    use adamantine_core::config::FilesConfig;
     use adamantine_core::files::build_snapshot_body;
     use adamantine_core::preset::builtin_context_presets;
+    use adamantine_core::worldinfo::Entry;
     use adamantine_storage::DbError;
 
     fn session_with_user_message(content: &str) -> Session {
@@ -666,7 +757,8 @@ mod tests {
             &SystemSources::default(),
         )
         .expect("prompt loads")
-        .render(0);
+        .render(0)
+        .text;
 
         assert!(prompt.ends_with("<think>\n"));
     }
@@ -703,6 +795,7 @@ mod tests {
         .expect("prompt loads")
         .with_files(files)
         .render(0)
+        .text
     }
 
     #[test]
@@ -755,7 +848,7 @@ mod tests {
         .expect("prompt loads")
         .with_files(&FilesConfig::default());
 
-        let fitted = prompt.render(1);
+        let fitted = prompt.render(1).text;
 
         assert!(!fitted.contains("<<<FILE notes.md>>>"), "{fitted}");
         assert!(fitted.contains("read @notes.md"), "{fitted}");
@@ -908,6 +1001,7 @@ mod tests {
             )
             .expect("prompt loads")
             .render(0)
+            .text
         };
 
         let named = prompt(&character_session("ada", None), Some(&card));
@@ -923,46 +1017,85 @@ mod tests {
         );
     }
 
-    #[test]
-    fn enabled_worldbook_names_session_only() {
-        let session = Session {
-            worldbooks: vec!["lore_a".to_owned(), "lore_b".to_owned()],
-            ..Session::default()
-        };
-        let cfg = Config::default();
-
-        let names = enabled_worldbook_names(&session, &cfg.worldbooks);
-        assert_eq!(names, vec!["lore_a", "lore_b"]);
+    fn constant(title: &str, order: i64, enabled: bool) -> Entry {
+        Entry {
+            title: title.to_owned(),
+            content: format!("{title}-LORE"),
+            constant: true,
+            enabled,
+            order,
+            ..Entry::blank()
+        }
     }
 
     #[test]
-    fn enabled_worldbook_names_merged_dedup() {
+    fn the_active_entries_are_listed_in_injection_order_by_their_place_in_the_book() {
+        let (_dir, db) = database();
+        let global = db
+            .insert_worldbook(&WorldBook {
+                name: "Global".to_owned(),
+                entries: vec![
+                    constant("Off", 1, false),
+                    constant("Tie in global", 5, true),
+                    constant("First", 1, true),
+                ],
+            })
+            .expect("book is stored");
+        let own = db
+            .insert_worldbook(&WorldBook {
+                name: "Own".to_owned(),
+                entries: vec![constant("Tie in own", 5, true)],
+            })
+            .expect("book is stored");
         let session = Session {
-            worldbooks: vec!["shared".to_owned(), "session_only".to_owned()],
-            ..Session::default()
-        };
-        let cfg = Config {
-            worldbooks: vec!["shared".to_owned(), "cfg_only".to_owned()],
-            ..Config::default()
+            worldbooks: vec![own],
+            ..session_with_user_message("hello")
         };
 
-        let names = enabled_worldbook_names(&session, &cfg.worldbooks);
-        assert!(names.contains(&"shared".to_owned()));
-        assert!(names.contains(&"cfg_only".to_owned()));
-        assert!(names.contains(&"session_only".to_owned()));
+        let rendered = TurnPrompt::load(
+            &session,
+            Some(&db),
+            &ContextManager::new(4096),
+            &[global],
+            &[],
+            &TurnPresets {
+                instruct: &InstructPreset::default(),
+                reasoning: None,
+                context: &default_context(),
+            },
+            &SystemSources::default(),
+        )
+        .expect("prompt loads")
+        .render(0);
+
+        let listed: Vec<(&str, Uuid, usize)> = rendered
+            .activations
+            .iter()
+            .map(|active| (active.title.as_str(), active.book, active.entry))
+            .collect();
         assert_eq!(
-            names.iter().filter(|n| *n == "shared").count(),
-            1,
-            "shared should appear exactly once"
+            listed,
+            [
+                ("First", global, 2),
+                ("Tie in global", global, 1),
+                ("Tie in own", own, 0)
+            ]
         );
+        assert!(!rendered.text.contains("Off-LORE"), "{}", rendered.text);
     }
 
     #[test]
-    fn enabled_worldbook_names_both_empty() {
-        let session = Session::default();
-        let cfg = Config::default();
+    fn global_books_apply_first_and_each_book_applies_once() {
+        let [shared, own, global] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        let session = Session {
+            worldbooks: vec![own, shared],
+            ..Session::default()
+        };
 
-        let names = enabled_worldbook_names(&session, &cfg.worldbooks);
-        assert!(names.is_empty());
+        assert_eq!(
+            applying_worldbook_ids(&session, &[global, shared]),
+            [global, shared, own]
+        );
+        assert_eq!(applying_worldbook_ids(&session, &[]), [own, shared]);
     }
 }

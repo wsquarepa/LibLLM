@@ -252,6 +252,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "clap",
+ "dirs 6.0.0",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",

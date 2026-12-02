@@ -20,8 +20,8 @@ use adamantine_gui::library::{
     REGEX_EDITOR_CANCEL_SELECTOR, REGEX_EDITOR_ENABLED_SELECTOR, REGEX_EDITOR_NAME_SELECTOR,
     REGEX_EDITOR_PATTERN_ERROR_SELECTOR, REGEX_EDITOR_PATTERN_SELECTOR,
     REGEX_EDITOR_PREVIEW_SELECTOR, REGEX_EDITOR_REPLACEMENT_SELECTOR, REGEX_EDITOR_SAMPLE_SELECTOR,
-    REGEX_ERROR_SELECTOR, rail_selector, regex_rule_row_selector, regex_rule_switch_selector,
-    regex_scope_selector, regex_target_selector,
+    REGEX_ERROR_SELECTOR, ordered_row_selector, rail_selector, regex_rule_row_selector,
+    regex_rule_switch_selector, regex_scope_selector, regex_target_selector,
 };
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use uuid::Uuid;
@@ -154,8 +154,18 @@ async fn slash_regex_opens_the_rules_in_the_order_they_run_with_a_filter_and_cur
             "shout, off, Display, Prompt receive · Assistant",
         ]
     );
+    // The ordered list's row, which takes the focus, carries the label and wraps the rule's row.
+    for (id, label) in ids.iter().zip(rule_labels(&view, &visual)) {
+        let labelled = rendered(&mut visual, leak(ordered_row_selector(&label)))
+            .unwrap_or_else(|| panic!("no row is announced as {label:?}"));
+        let content = rendered(&mut visual, rule_row(*id)).expect("the rule's row is drawn");
+        assert!(
+            labelled.contains(&content.center()),
+            "{label:?} names its rule"
+        );
+    }
     assert_eq!(
-        library(&view, &visual).read_with(&visual, |library, _| library.rail_labels())[4],
+        library(&view, &visual).read_with(&visual, |library, _| library.rail_labels())[5],
         "Regex rules, 3"
     );
     assert!(rendered(&mut visual, NEW_SELECTOR).is_some());

@@ -24,8 +24,9 @@ use adamantine_gui::composer_chips::{
     PROMPT_DEPTH_ERROR_SELECTOR, PROMPT_DEPTH_SELECTOR, PROMPT_DUPLICATE_SELECTOR,
     PROMPT_EACH_SPEAKER_NOTE, PROMPT_EDIT_CHARACTER_SELECTOR, PROMPT_EDIT_SELECTOR,
     PROMPT_FOOTER_SELECTOR, PROMPT_NEW_SELECTOR, PROMPT_NOTE_EXPAND_SELECTOR, PROMPT_NOTE_SELECTOR,
-    PROMPT_PIN_SELECTOR, SAMPLING_CHIP_SELECTOR, character_option_selector,
-    persona_option_selector, prompt_option_selector, sampling_option_selector,
+    PROMPT_PIN_SELECTOR, SAMPLING_CHIP_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR,
+    character_option_selector, persona_option_selector, prompt_option_selector,
+    sampling_option_selector,
 };
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
@@ -79,6 +80,7 @@ async fn the_chips_sit_under_the_composer_and_list_the_stored_characters(cx: &mu
         CHARACTER_CHIP_SELECTOR,
         PERSONA_CHIP_SELECTOR,
         SAMPLING_CHIP_SELECTOR,
+        WORLD_BOOKS_CHIP_SELECTOR,
         PROMPT_CHIP_SELECTOR,
     ] {
         let chip = rendered(&mut visual, selector).expect("the chip renders");
@@ -1134,6 +1136,7 @@ async fn the_composer_controls_stay_inside_the_chat_at_the_minimum_window_width(
         CHARACTER_CHIP_SELECTOR,
         PERSONA_CHIP_SELECTOR,
         SAMPLING_CHIP_SELECTOR,
+        WORLD_BOOKS_CHIP_SELECTOR,
         SEND_SELECTOR,
     ] {
         let control = rendered(&mut visual, selector).expect("the control renders");
@@ -1553,7 +1556,7 @@ async fn slash_prompt_and_its_alias_open_the_prompt_chip_menu(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn the_prompt_chip_follows_the_sampling_chip_in_tab_order(cx: &mut TestAppContext) {
+async fn the_prompt_chip_follows_the_world_books_chip_in_tab_order(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _, muse) = startup_with_prompts();
     let (view, mut visual) = open_visual_app_with(cx, startup);
@@ -1564,7 +1567,7 @@ async fn the_prompt_chip_follows_the_sampling_chip_in_tab_order(cx: &mut TestApp
     );
     focus_composer(&mut visual);
 
-    press(&mut visual, "tab tab tab tab tab");
+    press(&mut visual, "tab tab tab tab tab tab");
     assert!(chip_focused(&view, &mut visual, ChipKind::Prompt));
     activate_focused(&mut visual);
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Prompt));
@@ -1578,7 +1581,7 @@ async fn the_prompt_chip_follows_the_sampling_chip_in_tab_order(cx: &mut TestApp
         Some(muse)
     );
     press(&mut visual, "shift-tab");
-    assert!(chip_focused(&view, &mut visual, ChipKind::Sampling));
+    assert!(chip_focused(&view, &mut visual, ChipKind::WorldBooks));
 }
 
 #[gpui::test]

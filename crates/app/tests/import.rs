@@ -500,7 +500,9 @@ fn every_other_kind_replaces_a_stored_item_in_place() {
 
     let book = insert(&db, &only_item(&old_book, None)).unwrap();
     replace(&mut db, &book, &only_item(&new_book, None)).unwrap();
-    let stored = db.load_worldbook(book.key()).unwrap();
+    let stored = db
+        .get_worldbook(uuid::Uuid::parse_str(book.key()).unwrap())
+        .unwrap();
     assert_eq!((stored.name.as_str(), stored.entries.len()), ("LORE", 1));
 
     let persona = insert(&db, &only_item(&old_text, Some(ImportKind::Persona))).unwrap();
@@ -980,7 +982,7 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
             CharacterAttachment::new("bob"),
             CharacterAttachment::new("ada"),
         ],
-        worldbooks: vec![lore.key().to_owned()],
+        worldbooks: vec![uuid::Uuid::parse_str(lore.key()).unwrap()],
         ..Session::default()
     };
     db.insert_session(&generate_session_id(), &group).unwrap();

@@ -32,7 +32,7 @@ use crate::characters::{CharacterImportError, import_character, read_character_c
 use crate::chat::{ChatContext, StopHandle, estimating_token_counter, system_clock};
 use crate::condensing::{self, CONDENSING_STATUS, Condensed};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
-use crate::prompt::{SystemSources, TurnPresets, TurnPrompt, session_card};
+use crate::prompt::{SystemSources, TurnPresets, TurnPrompt, global_worldbook_ids, session_card};
 use crate::settings::{Environment, effective_settings};
 use crate::{regex_rules, sampling_presets};
 
@@ -247,11 +247,15 @@ pub async fn send_one_shot(
         Some(db) => session_card(&session, Some(db))?,
         None => file_card,
     };
+    let global_worldbooks = match db.as_deref() {
+        Some(db) => global_worldbook_ids(&config.worldbooks, db)?,
+        None => Vec::new(),
+    };
     let mut prompt = TurnPrompt::load(
         &session,
         db.as_deref(),
         &ContextManager::new(context_limit),
-        &config.worldbooks,
+        &global_worldbooks,
         &rules,
         &TurnPresets {
             instruct,
@@ -277,7 +281,7 @@ pub async fn send_one_shot(
     let stops = instruct.stop_tokens();
     let stops: Vec<_> = stops.iter().map(String::as_str).collect();
     let reply = client
-        .stream_completion(&fitted, &stops, &sampling, writer)
+        .stream_completion(&fitted.text, &stops, &sampling, writer)
         .await
         .map_err(|source| OneShotError::Completion {
             url: redact_error_text(&client.completions_url()),

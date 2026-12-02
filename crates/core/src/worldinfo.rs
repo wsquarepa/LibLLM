@@ -1,10 +1,67 @@
 //! World info / lorebook types with keyword-triggered entry activation.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
+use crate::character::slugify;
+use crate::identity::migrated_id;
 use crate::redact::JsonError;
+
+/// The kind World books are migrated under: a 3.x book stored under slug `s` was given
+/// [`migrated_id`]`(WORLDBOOK_KIND, s)`, the slug taken verbatim. Stored slugs were the 3.x primary
+/// key, so the UUIDs are distinct.
+pub const WORLDBOOK_KIND: &str = "worldbook";
+
+/// The migrated World book among `stored` that the 3.x name `legacy_name` names: the book whose
+/// stored slug is the name itself, else the one whose stored slug is the name's 3.x slug. 3.x
+/// stored a book's slug or its name wherever it referred to it, and its file-to-database tool
+/// stored raw file stems as slugs, so the exact match is tried first.
+pub fn legacy_worldbook_id(legacy_name: &str, stored: &HashSet<Uuid>) -> Option<Uuid> {
+    [legacy_name.to_owned(), slugify(legacy_name)]
+        .iter()
+        .map(|slug| migrated_id(WORLDBOOK_KIND, slug))
+        .find(|id| stored.contains(id))
+}
+
+/// The World book one entry of the `config.toml` `worldbooks` list names: the entry itself when
+/// it is a UUID, otherwise a 3.x name the config rewrite after the migration has not replaced
+/// yet, resolved among the `stored` books by [`legacy_worldbook_id`]. `None` for a name that
+/// names none of them.
+pub fn configured_worldbook_id(entry: &str, stored: &HashSet<Uuid>) -> Option<Uuid> {
+    match Uuid::parse_str(entry) {
+        Ok(id) => Some(id),
+        Err(_) => legacy_worldbook_id(entry, stored),
+    }
+}
+
+/// Whether one of the `config.toml` `worldbooks` `entries` is a 3.x name rather than a UUID,
+/// which only a list the config rewrite after the migration has not replaced yet holds.
+pub fn names_legacy_worldbooks<S: AsRef<str>>(entries: &[S]) -> bool {
+    entries
+        .iter()
+        .any(|entry| Uuid::parse_str(entry.as_ref()).is_err())
+}
+
+/// The `config.toml` `worldbooks` `entries` resolved among the `stored` books by
+/// [`configured_worldbook_id`]: the books they name, each once, in order, and the entries that
+/// name none. A list of UUIDs alone needs no `stored` books.
+pub fn resolve_configured_worldbooks<'a, S: AsRef<str>>(
+    entries: &'a [S],
+    stored: &HashSet<Uuid>,
+) -> (Vec<Uuid>, Vec<&'a str>) {
+    let mut ids = Vec::new();
+    let mut unresolved = Vec::new();
+    for entry in entries.iter().map(AsRef::as_ref) {
+        match configured_worldbook_id(entry, stored) {
+            Some(id) if !ids.contains(&id) => ids.push(id),
+            Some(_) => {}
+            None => unresolved.push(entry),
+        }
+    }
+    (ids, unresolved)
+}
 
 /// A named collection of lorebook entries with keyword-activated content injection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -15,6 +72,10 @@ pub struct WorldBook {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
+    /// Names the entry in the app and is never sent to the model. Normalized JSON written before
+    /// titles existed has none, so it reads as empty.
+    #[serde(default)]
+    pub title: String,
     pub keys: Vec<String>,
     pub secondary_keys: Vec<String>,
     pub selective: bool,
@@ -26,17 +87,76 @@ pub struct Entry {
     pub case_sensitive: bool,
 }
 
+impl Entry {
+    /// An entry with the defaults a new one starts from: no title, keys or content, not
+    /// selective, not constant, enabled, order 10, depth 4 and not case-sensitive.
+    pub fn blank() -> Self {
+        Self {
+            title: String::new(),
+            keys: Vec::new(),
+            secondary_keys: Vec::new(),
+            selective: false,
+            content: String::new(),
+            constant: false,
+            enabled: true,
+            order: 10,
+            depth: 4,
+            case_sensitive: false,
+        }
+    }
+
+    /// Whether no turn can activate the entry: it is not constant, and it either has no
+    /// non-empty primary key or a depth of 0, which scans no messages. This matches
+    /// [`scan_runtime_entries`], and ignores `enabled`, which the editor shows on its own.
+    pub fn never_activates(&self) -> bool {
+        !self.constant && (self.depth == 0 || self.keys.iter().all(String::is_empty))
+    }
+}
+
 #[derive(Deserialize)]
 struct RawWorldBook {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
     scan_depth: Option<usize>,
-    entries: HashMap<String, RawEntry>,
+    #[serde(deserialize_with = "entries_in_file_order")]
+    entries: Vec<RawEntry>,
+}
+
+/// Reads the legacy `entries` object as its values in the order the file lists them. A hash map
+/// would list them in an order that differs on every run, and that order breaks ties between
+/// entries of equal `order`.
+fn entries_in_file_order<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<RawEntry>, D::Error> {
+    struct InFileOrder;
+
+    impl<'de> serde::de::Visitor<'de> for InFileOrder {
+        type Value = Vec<RawEntry>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an object of entries")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut entries = Vec::new();
+            while let Some((_, entry)) = map.next_entry::<serde::de::IgnoredAny, RawEntry>()? {
+                entries.push(entry);
+            }
+            Ok(entries)
+        }
+    }
+
+    deserializer.deserialize_map(InFileOrder)
 }
 
 #[derive(Deserialize)]
 struct RawEntry {
+    #[serde(default)]
+    comment: Option<String>,
     #[serde(default)]
     key: Option<Vec<String>>,
     #[serde(default)]
@@ -81,8 +201,8 @@ impl From<serde_json::Error> for ParseWorldBookError {
 /// Parses a worldbook from JSON, accepting both the normalized format and the SillyTavern legacy format.
 ///
 /// Normalized books keep every entry, disabled ones included, so the editor can re-enable
-/// them. Legacy books drop disabled and empty-content entries. Uses `fallback_name` when
-/// the legacy JSON does not include a `name` field.
+/// them. Legacy books drop disabled and empty-content entries, and title each entry with its
+/// `comment`. Uses `fallback_name` when the legacy JSON does not include a `name` field.
 pub fn parse_worldbook_json(
     contents: &str,
     fallback_name: &str,
@@ -110,7 +230,7 @@ pub fn parse_worldbook_json(
 
         let mut entries: Vec<Entry> = raw
             .entries
-            .into_values()
+            .into_iter()
             .map(|raw_entry| {
                 let keys = raw_entry.keys.or(raw_entry.key).unwrap_or_default();
                 let secondary_keys = raw_entry
@@ -122,6 +242,7 @@ pub fn parse_worldbook_json(
                     .unwrap_or_else(|| !raw_entry.disable.unwrap_or(false));
 
                 Entry {
+                    title: raw_entry.comment.unwrap_or_default(),
                     keys,
                     secondary_keys,
                     selective: raw_entry.selective.unwrap_or(false),
@@ -149,8 +270,17 @@ pub fn parse_worldbook_json(
     })
 }
 
+/// The normalized JSON of `book`: its name and every entry, titles and disabled entries
+/// included, with no UUID. [`parse_worldbook_json`] reads it back unchanged, and detects it as a
+/// World book by its `entries` field.
+pub fn serialize_worldbook_json(book: &WorldBook) -> Result<String, serde_json::Error> {
+    serde_json::to_string_pretty(book)
+}
+
 /// A worldbook entry whose keywords matched the recent message window.
 pub struct ActivatedEntry {
+    /// The entry's position in its book's list, disabled entries included.
+    pub index: usize,
     pub content: String,
     pub depth: usize,
     pub order: i64,
@@ -164,6 +294,7 @@ pub struct RuntimeWorldBook {
 
 #[derive(Clone)]
 struct RuntimeEntry {
+    index: usize,
     primary_keys: Vec<String>,
     secondary_keys: Vec<String>,
     content: String,
@@ -180,8 +311,10 @@ impl RuntimeWorldBook {
         let entries: Vec<RuntimeEntry> = worldbook
             .entries
             .iter()
-            .filter(|entry| entry.enabled)
-            .map(|entry| RuntimeEntry {
+            .enumerate()
+            .filter(|(_, entry)| entry.enabled)
+            .map(|(index, entry)| RuntimeEntry {
+                index,
                 primary_keys: if entry.case_sensitive {
                     entry.keys.clone()
                 } else {
@@ -245,6 +378,7 @@ pub fn scan_runtime_entries(
     for entry in &worldbook.entries {
         if entry.constant {
             activated.push(ActivatedEntry {
+                index: entry.index,
                 content: entry.content.clone(),
                 depth: entry.depth,
                 order: entry.order,
@@ -287,6 +421,7 @@ pub fn scan_runtime_entries(
         }
 
         activated.push(ActivatedEntry {
+            index: entry.index,
             content: entry.content.clone(),
             depth: entry.depth,
             order: entry.order,
@@ -313,8 +448,100 @@ fn build_window(messages: &[&str], depth: usize) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn legacy_entries_of_equal_order_keep_the_order_of_the_file() {
+        let entries: Vec<String> = (0..40)
+            .rev()
+            .map(|n| format!(r#""{n}": {{"key": ["k"], "content": "c{n}"}}"#))
+            .collect();
+        let json = format!(
+            r#"{{"name": "Lore", "entries": {{{}}}}}"#,
+            entries.join(",")
+        );
+
+        let book = parse_worldbook_json(&json, "fallback").unwrap();
+
+        let contents: Vec<&str> = book.entries.iter().map(|e| e.content.as_str()).collect();
+        let expected: Vec<String> = (0..40).rev().map(|n| format!("c{n}")).collect();
+        assert_eq!(contents, expected);
+    }
+
+    #[test]
+    fn serialized_json_parses_back_with_every_field() {
+        let book = WorldBook {
+            name: "Atlas".to_owned(),
+            entries: vec![
+                Entry {
+                    title: "Harbour".to_owned(),
+                    keys: vec!["harbour".to_owned()],
+                    secondary_keys: vec!["moon".to_owned()],
+                    selective: true,
+                    content: "Gulls.".to_owned(),
+                    constant: true,
+                    enabled: false,
+                    order: -3,
+                    depth: 7,
+                    case_sensitive: true,
+                },
+                Entry::blank(),
+            ],
+        };
+
+        let json = serialize_worldbook_json(&book).unwrap();
+        let parsed = parse_worldbook_json(&json, "fallback").unwrap();
+
+        assert_eq!(parsed.name, book.name);
+        assert_eq!(parsed.entries, book.entries);
+    }
+
+    #[test]
+    fn a_3x_name_names_the_book_stored_under_it_before_the_book_stored_under_its_slug() {
+        // UUIDv5 of `worldbook:<slug>` in ADR-0018's namespace, computed outside this codebase.
+        let my_lore_exact = Uuid::parse_str("1bd04abd-6c33-5bd5-ad6d-505863e2c91b").unwrap();
+        let my_lore_slug = Uuid::parse_str("fd7dae52-4fb3-539a-b7fa-9b366a903f04").unwrap();
+        assert_eq!(migrated_id(WORLDBOOK_KIND, "My Lore"), my_lore_exact);
+        assert_eq!(migrated_id(WORLDBOOK_KIND, "my-lore"), my_lore_slug);
+
+        let both = HashSet::from([my_lore_exact, my_lore_slug]);
+        let slug_only = HashSet::from([my_lore_slug]);
+        assert_eq!(legacy_worldbook_id("My Lore", &both), Some(my_lore_exact));
+        assert_eq!(
+            legacy_worldbook_id("My Lore", &slug_only),
+            Some(my_lore_slug)
+        );
+        assert_eq!(legacy_worldbook_id("Other", &both), None);
+        assert_eq!(
+            configured_worldbook_id("fd7dae52-4fb3-539a-b7fa-9b366a903f04", &HashSet::new()),
+            Some(my_lore_slug)
+        );
+        assert_eq!(
+            configured_worldbook_id("my lore", &slug_only),
+            Some(my_lore_slug)
+        );
+    }
+
+    #[test]
+    fn a_configured_list_resolves_each_book_once_and_reports_the_names_that_name_none() {
+        let my_lore = Uuid::parse_str("fd7dae52-4fb3-539a-b7fa-9b366a903f04").unwrap();
+        let other = Uuid::parse_str("0b9e4c2a-6f1d-4e8b-9a35-2c7d1f0e8b64").unwrap();
+        let uuids = [other.to_string(), my_lore.to_string()];
+        assert!(!names_legacy_worldbooks(&uuids));
+        assert_eq!(
+            resolve_configured_worldbooks(&uuids, &HashSet::new()),
+            (vec![other, my_lore], vec![])
+        );
+
+        let mixed = ["my lore", "Missing", "fd7dae52-4fb3-539a-b7fa-9b366a903f04"];
+        assert!(names_legacy_worldbooks(&mixed));
+        assert_eq!(
+            resolve_configured_worldbooks(&mixed, &HashSet::from([my_lore])),
+            (vec![my_lore], vec!["Missing"])
+        );
+    }
+
     fn make_entry(keys: Vec<&str>, content: &str) -> Entry {
         Entry {
+            title: String::new(),
             keys: keys.into_iter().map(String::from).collect(),
             secondary_keys: Vec::new(),
             selective: false,
@@ -329,6 +556,7 @@ mod tests {
 
     fn make_constant_entry(content: &str) -> Entry {
         Entry {
+            title: String::new(),
             keys: Vec::new(),
             secondary_keys: Vec::new(),
             selective: false,
@@ -367,6 +595,7 @@ mod tests {
     #[test]
     fn selective_entries() {
         let selective_entry = Entry {
+            title: String::new(),
             keys: vec!["king".to_string()],
             secondary_keys: vec!["castle".to_string()],
             selective: true,
@@ -434,6 +663,7 @@ mod tests {
     #[test]
     fn case_sensitivity() {
         let case_sensitive = Entry {
+            title: String::new(),
             keys: vec!["Dragon".to_string()],
             secondary_keys: Vec::new(),
             selective: false,
@@ -445,6 +675,7 @@ mod tests {
             case_sensitive: true,
         };
         let case_insensitive = Entry {
+            title: String::new(),
             keys: vec!["Elf".to_string()],
             secondary_keys: Vec::new(),
             selective: false,
@@ -600,5 +831,23 @@ mod tests {
         let messages = vec!["hello", "world"];
         let window = build_window(&messages, 5);
         assert_eq!(window, "hello\nworld");
+    }
+
+    #[test]
+    fn an_entry_that_is_not_constant_never_activates_without_a_key_or_a_depth() {
+        let keyed = |keys: &[&str], depth: usize, constant: bool| Entry {
+            keys: keys.iter().map(|key| (*key).to_owned()).collect(),
+            depth,
+            constant,
+            ..Entry::blank()
+        };
+
+        assert!(!keyed(&["sword"], 4, false).never_activates());
+        assert!(keyed(&[], 4, false).never_activates());
+        assert!(keyed(&[""], 4, false).never_activates());
+        assert!(keyed(&["sword"], 0, false).never_activates());
+        assert!(!keyed(&[], 0, true).never_activates());
+        assert_eq!(Entry::blank().order, 10);
+        assert_eq!(Entry::blank().depth, 4);
     }
 }

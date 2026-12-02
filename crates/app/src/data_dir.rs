@@ -9,6 +9,7 @@
 //! [`OpenedDataDir`], so a caller can move them onto a worker thread: passkey derivation is
 //! deliberately slow. They do not take the lock themselves; the caller must hold it.
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -20,10 +21,12 @@ use adamantine_core::preset::{
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::text::error_chain;
+use adamantine_core::worldinfo::{names_legacy_worldbooks, resolve_configured_worldbooks};
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, MigrationInputs, PRESET_IMPORT_VERSION};
 use rusqlite::ErrorCode;
 use thiserror::Error;
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::data_dir_validation::has_legacy_data;
@@ -468,9 +471,10 @@ fn finish_migrations(path: &Path, opening: Opening) -> MainDatabase {
 }
 
 /// Drops the imported `[sampling]` section and `[[regex]]` table from `config.toml` and turns
-/// preset names into identities. Each step changes nothing once it has been done. The database has
-/// already committed by now, so a file that cannot be read, parsed or replaced is logged and left
-/// for the next open to retry. Settings loading reports an unreadable file on its own.
+/// preset and World book names into identities. Each step changes nothing once it has been done.
+/// The database has already committed by now, so a file that cannot be read, parsed or replaced is
+/// logged and left for the next open to retry. Settings loading reports an unreadable file on its
+/// own.
 ///
 /// Returns the `[[regex]]` entries the database does not hold, once the file without them has
 /// been written. Right after the import the database holds every entry, so this is only ever an
@@ -479,6 +483,11 @@ fn rewrite_config_after_migrations(path: &Path, database: &Database) -> Vec<Rege
     let library = PresetLibrary::load(database)
         .inspect_err(|error| tracing::warn!(error = %error_chain(&error), "preset_migration.library_unreadable"))
         .ok();
+    let worldbooks = database
+        .list_worldbooks()
+        .inspect_err(|error| tracing::warn!(error = %error_chain(&error), "worldbook_migration.books_unreadable"))
+        .ok()
+        .map(|books| books.into_iter().map(|book| book.id).collect::<HashSet<_>>());
     let mut unimported = Vec::new();
     let config = path.join("config.toml");
     let rewritten = adamantine_config::rewrite_config(&config, |document| {
@@ -493,6 +502,11 @@ fn rewrite_config_after_migrations(path: &Path, database: &Database) -> Vec<Rege
             document.remove(adamantine_config::LEGACY_REGEX_KEY);
             unimported = found;
             changed = true;
+        }
+        if let Some(worldbooks) = &worldbooks {
+            changed |= adamantine_config::replace_string_array(document, "worldbooks", |entries| {
+                rewritten_worldbook_list(entries, worldbooks)
+            });
         }
         changed
     });
@@ -536,6 +550,24 @@ fn regex_entries_to_remove(
             .filter(|rule| !stored.contains(rule))
             .collect(),
     )
+}
+
+/// The `config.toml` `worldbooks` entries with each 3.x name replaced by the UUID of the book in
+/// `stored` it names, resolved by [`resolve_configured_worldbooks`], and the names that name none
+/// dropped with one warning counting them. `None` when every entry is already a UUID, so a
+/// rewritten list is never changed again.
+fn rewritten_worldbook_list(entries: &[&str], stored: &HashSet<Uuid>) -> Option<Vec<String>> {
+    if !names_legacy_worldbooks(entries) {
+        return None;
+    }
+    let (ids, dropped) = resolve_configured_worldbooks(entries, stored);
+    if !dropped.is_empty() {
+        tracing::warn!(
+            dropped = dropped.len(),
+            "worldbook_migration.global_names_dropped"
+        );
+    }
+    Some(ids.iter().map(Uuid::to_string).collect())
 }
 
 fn delete_imported_files(files: &[PathBuf]) {
@@ -879,6 +911,10 @@ mod tests {
             .unwrap()
             .execute_batch(
                 "DELETE FROM schema_version WHERE version >= 20;
+                 DROP TABLE session_worldbooks;
+                 DROP TABLE worldbooks;
+                 CREATE TABLE worldbooks (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, entries TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE TABLE session_worldbooks (session_id TEXT NOT NULL, worldbook_slug TEXT NOT NULL, PRIMARY KEY (session_id, worldbook_slug), FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE);
                  DROP TABLE regex_rules;",
             )
             .unwrap();

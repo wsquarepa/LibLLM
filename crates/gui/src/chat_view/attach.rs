@@ -28,6 +28,8 @@ use crate::tokio_bridge;
 /// What the chat says when an attach path is used while `[files] enabled` is off.
 const ATTACHMENTS_OFF: &str = "Attachments are turned off.";
 const DIALOG_PROMPT: &str = "Attach";
+/// What a screen reader calls the list of the draft's thumbnails.
+const ATTACHMENT_LIST_LABEL: &str = "Attachments";
 /// Why a file cannot be counted while the chat has no server to count it with.
 pub(super) const NOT_CONNECTED: &str = "the app is not connected to a server";
 const AREA_PADDING_X: Pixels = px(12.);
@@ -340,7 +342,15 @@ impl ChatView {
                 .px(AREA_PADDING_X)
                 .gap(AREA_GAP)
                 .when(!thumbnails.is_empty(), |area| {
-                    area.child(h_flex().flex_wrap().gap(AREA_GAP).children(thumbnails))
+                    area.child(
+                        h_flex()
+                            .id("chat-attachment-list")
+                            .role(gpui::Role::List)
+                            .aria_label(ATTACHMENT_LIST_LABEL)
+                            .flex_wrap()
+                            .gap(AREA_GAP)
+                            .children(thumbnails),
+                    )
                 })
                 .children(refusal_lines),
         )
@@ -365,7 +375,7 @@ impl ChatView {
             .debug_selector(|| thumbnail_selector(index))
             .key_context(ATTACHMENT_CONTEXT)
             .track_focus(&entry.focus)
-            .role(gpui::Role::ListItem)
+            .role(gpui::Role::Button)
             .aria_label(label.clone())
             .map(|element| theme::focus_ring(element, false, cx))
             .focus(|style| theme::focus_ring(style, true, cx))

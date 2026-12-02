@@ -1,10 +1,8 @@
-//! Reading one file as an attachment, or refusing it. Both binaries attach through
-//! [`read_attachment`], so a file is refused for the same reasons wherever it is attached.
+//! Reading one file's text for attachment, or refusing it: every check that needs no tokenizer.
+//! The app crate's attachment reader counts the text against the context and is the one way
+//! callers attach a file.
 
-use std::error::Error;
 use std::path::Path;
-
-use crate::text::error_chain;
 
 use super::classify::classify;
 use super::error::FileError;
@@ -14,67 +12,33 @@ use super::snapshot::check_delimiter_collision;
 /// names it in an `admc` message.
 pub const STDIN_NAME: &str = "stdin";
 
-/// What a single file may be. A file exactly at a limit is accepted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AttachmentLimits {
-    /// The most bytes a file may have on disk.
-    pub per_file_bytes: usize,
-    /// The most tokens a file's extracted text may count; the turn's context limit.
-    pub context_tokens: usize,
-}
-
-/// A file accepted as an attachment: the text its snapshot stores, counted by the server's
-/// tokenizer.
+/// A file's text as it would be attached, read and checked but not yet counted against the
+/// context, so not yet an attachment.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Attachment {
+pub struct ExtractedFile {
     /// The file's name, which names its snapshot.
     pub basename: String,
     /// The file's text, or a PDF's extracted text.
     pub text: String,
-    /// The tokens `text` counts.
-    pub tokens: usize,
 }
 
-impl Attachment {
-    /// The bytes of the extracted text: what the per-message cap
-    /// ([`check_message_total`]) measures.
-    pub fn byte_size(&self) -> usize {
-        self.text.len()
-    }
-}
-
-/// Reads the file at `path` as an attachment, counting its extracted text with `count_tokens`.
-///
-/// `count_tokens` must count with the server's tokenizer and fail when it cannot, never fall
-/// back to an estimate: a file is accepted only when the server's count is within the context
-/// limit. `adamantine_protocol`'s `TokenCounter::count_by_server` is that counter.
-///
-/// Refuses the file, as a [`FileError`] that names it by its basename, when it is missing or a
-/// directory, cannot be read, is over `limits.per_file_bytes` on disk, is neither UTF-8 text nor
-/// a PDF with a text layer, contains one of its own snapshot delimiter lines, counts more than
-/// `limits.context_tokens`, or cannot be counted. Reading blocks on the file and on PDF
-/// extraction.
-pub async fn read_attachment<E: Error>(
-    path: &Path,
-    limits: AttachmentLimits,
-    count_tokens: impl AsyncFnOnce(&str) -> Result<usize, E>,
-) -> Result<Attachment, FileError> {
+/// Reads the file at `path`, refusing it, as a [`FileError`] that names it by its basename,
+/// when it is missing or a directory, cannot be read, is over `per_file_bytes` on disk (a file
+/// exactly at the cap is accepted), is neither UTF-8 text nor a PDF with a text layer, or
+/// contains one of its own snapshot delimiter lines. Blocks on the file and on PDF extraction.
+pub fn extract_file(path: &Path, per_file_bytes: usize) -> Result<ExtractedFile, FileError> {
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let bytes = read_capped(path, &name, limits.per_file_bytes)?;
-    admit(name, &bytes, limits, count_tokens).await
+    let bytes = read_capped(path, &name, per_file_bytes)?;
+    extract(name, &bytes, per_file_bytes)
 }
 
-/// Reads bytes piped to stdin as an attachment named `stdin`, refused for the same reasons as
-/// [`read_attachment`].
-pub async fn read_stdin_attachment<E: Error>(
-    bytes: Vec<u8>,
-    limits: AttachmentLimits,
-    count_tokens: impl AsyncFnOnce(&str) -> Result<usize, E>,
-) -> Result<Attachment, FileError> {
-    admit(STDIN_NAME.to_owned(), &bytes, limits, count_tokens).await
+/// Reads bytes piped to stdin as a file named `stdin`, refused for the same reasons as
+/// [`extract_file`].
+pub fn extract_stdin(bytes: &[u8], per_file_bytes: usize) -> Result<ExtractedFile, FileError> {
+    extract(STDIN_NAME.to_owned(), bytes, per_file_bytes)
 }
 
 /// Refuses a message whose attachments' extracted text totals `total_bytes`, over `cap`.
@@ -120,72 +84,30 @@ fn check_file_size(name: &str, size: u64, cap: usize) -> Result<(), FileError> {
     Ok(())
 }
 
-async fn admit<E: Error>(
-    name: String,
-    bytes: &[u8],
-    limits: AttachmentLimits,
-    count_tokens: impl AsyncFnOnce(&str) -> Result<usize, E>,
-) -> Result<Attachment, FileError> {
+fn extract(name: String, bytes: &[u8], per_file_bytes: usize) -> Result<ExtractedFile, FileError> {
     // A file read from disk was measured before it was read; it is measured again here in case
     // it grew in between.
-    check_file_size(&name, bytes.len() as u64, limits.per_file_bytes)?;
+    check_file_size(&name, bytes.len() as u64, per_file_bytes)?;
     let text = classify(&name, bytes)?;
     check_delimiter_collision(&name, &text)?;
-    let tokens = count_tokens(&text)
-        .await
-        .map_err(|error| FileError::Tokenize {
-            name: name.clone(),
-            reason: error_chain(&error),
-        })?;
-    if tokens > limits.context_tokens {
-        return Err(FileError::OverContext {
-            name,
-            tokens,
-            limit: limits.context_tokens,
-        });
-    }
-    Ok(Attachment {
+    Ok(ExtractedFile {
         basename: name,
         text,
-        tokens,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::convert::Infallible;
     use std::path::Path;
-    use std::pin::pin;
-    use std::task::{Context, Poll, Waker};
 
     use tempfile::TempDir;
 
     use super::*;
 
-    const LIMITS: AttachmentLimits = AttachmentLimits {
-        per_file_bytes: 100,
-        context_tokens: 1_000,
-    };
-
-    /// Runs `future`, which must not wait: the counters in these tests answer at once.
-    fn ready<F: Future>(future: F) -> F::Output {
-        match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(output) => output,
-            Poll::Pending => panic!("the future waited"),
-        }
-    }
-
-    /// Counts one token per byte, so a test can choose a file's count by its length.
-    async fn byte_tokens(text: &str) -> Result<usize, Infallible> {
-        Ok(text.len())
-    }
-
-    fn attach(path: &Path, limits: AttachmentLimits) -> Result<Attachment, FileError> {
-        ready(read_attachment(path, limits, byte_tokens))
-    }
+    const CAP: usize = 100;
 
     fn refusal(path: &Path) -> String {
-        attach(path, LIMITS)
+        extract_file(path, CAP)
             .expect_err("the file is refused")
             .to_string()
     }
@@ -232,16 +154,17 @@ mod tests {
     }
 
     #[test]
-    fn a_text_file_is_attached_as_its_text_with_its_size_and_token_count() {
+    fn a_text_file_is_read_as_its_text_under_its_basename() {
         let dir = TempDir::new().unwrap();
         let path = file(&dir, "notes.md", "héllo".as_bytes());
 
-        let attachment = attach(&path, LIMITS).unwrap();
-
-        assert_eq!(attachment.basename, "notes.md");
-        assert_eq!(attachment.text, "héllo");
-        assert_eq!(attachment.byte_size(), 6);
-        assert_eq!(attachment.tokens, 6);
+        assert_eq!(
+            extract_file(&path, CAP).unwrap(),
+            ExtractedFile {
+                basename: "notes.md".to_owned(),
+                text: "héllo".to_owned(),
+            }
+        );
     }
 
     #[test]
@@ -249,7 +172,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = file(&dir, "Dockerfile", b"FROM alpine:3\n");
 
-        assert_eq!(attach(&path, LIMITS).unwrap().text, "FROM alpine:3\n");
+        assert_eq!(extract_file(&path, CAP).unwrap().text, "FROM alpine:3\n");
     }
 
     #[test]
@@ -293,7 +216,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = file(&dir, "edge.md", &[b'x'; 100]);
 
-        assert_eq!(attach(&path, LIMITS).unwrap().byte_size(), 100);
+        assert_eq!(extract_file(&path, CAP).unwrap().text.len(), 100);
     }
 
     #[test]
@@ -331,13 +254,9 @@ mod tests {
     fn a_pdf_with_no_text_layer_is_refused_as_scanned() {
         let dir = TempDir::new().unwrap();
         let path = file(&dir, "scan.pdf", &pdf(""));
-        let limits = AttachmentLimits {
-            per_file_bytes: 4096,
-            ..LIMITS
-        };
 
         assert_eq!(
-            attach(&path, limits).unwrap_err().to_string(),
+            extract_file(&path, 4096).unwrap_err().to_string(),
             "scan.pdf is a PDF with no text layer (scanned?)"
         );
     }
@@ -347,15 +266,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let bytes = pdf("BT /F1 12 Tf 72 720 Td (Hello PDF) Tj ET");
         let path = file(&dir, "doc.pdf", &bytes);
-        let limits = AttachmentLimits {
-            per_file_bytes: bytes.len(),
-            ..LIMITS
-        };
 
-        let attachment = attach(&path, limits).unwrap();
+        let extracted = extract_file(&path, bytes.len()).unwrap();
 
-        assert_eq!(attachment.text.trim(), "Hello PDF");
-        assert_eq!(attachment.byte_size(), attachment.text.len());
+        assert_eq!(extracted.text.trim(), "Hello PDF");
     }
 
     #[test]
@@ -377,49 +291,9 @@ mod tests {
     }
 
     #[test]
-    fn a_file_whose_text_alone_is_over_the_context_limit_is_refused_with_its_count() {
-        let dir = TempDir::new().unwrap();
-        let at_limit = file(&dir, "fits.md", b"abcd");
-        let over = file(&dir, "long.md", b"abcde");
-        let limits = AttachmentLimits {
-            context_tokens: 4,
-            ..LIMITS
-        };
-
-        assert_eq!(attach(&at_limit, limits).unwrap().tokens, 4);
-        assert_eq!(
-            attach(&over, limits).unwrap_err().to_string(),
-            "long.md is 5 tokens; the context limit is 4"
-        );
-    }
-
-    #[test]
-    fn a_tokenizer_failure_refuses_the_file_with_its_reason() {
-        let dir = TempDir::new().unwrap();
-        let path = file(&dir, "notes.md", b"hello");
-
-        let error = ready(read_attachment(&path, LIMITS, async |_: &str| {
-            Err::<usize, _>(std::io::Error::other("connection refused"))
-        }))
-        .unwrap_err();
-
-        assert_eq!(
-            error.to_string(),
-            "notes.md can't be tokenized: connection refused"
-        );
-    }
-
-    #[test]
-    fn piped_stdin_is_attached_as_stdin_under_the_same_refusals() {
-        let attached = ready(read_stdin_attachment(
-            b"piped".to_vec(),
-            LIMITS,
-            byte_tokens,
-        ))
-        .unwrap();
-        let refused = ready(read_stdin_attachment(vec![b'x'; 101], LIMITS, byte_tokens))
-            .unwrap_err()
-            .to_string();
+    fn piped_stdin_is_read_as_stdin_under_the_same_refusals() {
+        let attached = extract_stdin(b"piped", CAP).unwrap();
+        let refused = extract_stdin(&[b'x'; 101], CAP).unwrap_err().to_string();
 
         assert_eq!(
             (attached.basename.as_str(), attached.text.as_str()),

@@ -3,6 +3,7 @@
 //! Depends on domain and infrastructure crates; UI and terminal dependencies belong in callers.
 
 pub mod askpass;
+pub mod attachments;
 pub mod backup_points;
 pub mod backup_rebuild;
 pub mod backup_restore;

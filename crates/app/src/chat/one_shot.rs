@@ -8,8 +8,8 @@ use adamantine_core::character::{self, CharacterCard};
 use adamantine_core::config::{CliOverrides, Config};
 use adamantine_core::context::ContextManager;
 use adamantine_core::files::{
-    Attachment, AttachmentLimits, FileError, STDIN_NAME, build_snapshot_body, check_message_total,
-    expand_path, file_reference_ranges, read_attachment, read_stdin_attachment,
+    FileError, STDIN_NAME, build_snapshot_body, check_message_total, expand_path,
+    file_reference_ranges,
 };
 use adamantine_core::group_chat::{
     CharacterAttachment, GroupChatValidationError, validate_group_chat_args,
@@ -25,6 +25,7 @@ use adamantine_storage::db::{Database, save_session_for_mode};
 use adamantine_storage::error::optional;
 use thiserror::Error;
 
+use crate::attachments::{Attachment, AttachmentLimits, read_attachment, read_stdin_attachment};
 use crate::characters::{CharacterImportError, import_character, read_character_card};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
 use crate::prompt::TurnPrompt;
@@ -175,7 +176,7 @@ pub async fn send_one_shot(
     )
     .await?;
     for attachment in attachments {
-        let snapshot = build_snapshot_body(&attachment.basename, &attachment.text);
+        let snapshot = build_snapshot_body(attachment.basename(), attachment.text());
         session
             .tree
             .push(session.tree.head(), Message::new(Role::System, snapshot));
@@ -242,14 +243,13 @@ async fn read_attachments(
     per_message_bytes: usize,
     counter: &TokenCounter,
 ) -> Result<Vec<Attachment>, FileError> {
-    let count = async |text: &str| counter.count_by_server(text).await;
     let mut attachments = Vec::new();
     if let Some(bytes) = stdin {
-        attachments.push(read_stdin_attachment(bytes, limits, count).await?);
+        attachments.push(read_stdin_attachment(bytes, limits, counter).await?);
         check_message_total(total_bytes(&attachments), per_message_bytes)?;
     }
     for path in paths {
-        attachments.push(read_attachment(path, limits, count).await?);
+        attachments.push(read_attachment(path, limits, counter).await?);
         check_message_total(total_bytes(&attachments), per_message_bytes)?;
     }
     Ok(attachments)

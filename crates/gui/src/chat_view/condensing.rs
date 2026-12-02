@@ -17,8 +17,6 @@ use super::{ChatView, ChatViewEvent};
 use crate::app_view::feedback::show_report;
 use crate::tokio_bridge;
 
-/// What the line over the composer reads while a request waits for the summary.
-pub(super) const CONDENSING_STATUS: &str = "Condensing conversation\u{2026}";
 /// The title of the docked banner, and of its report, about a condensing that failed.
 pub(super) const CONDENSE_FAILED_TITLE: &str = "Couldn't condense the conversation";
 

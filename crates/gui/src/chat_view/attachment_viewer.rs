@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use adamantine_app::chat::ChatConnection;
 use adamantine_app::file_summarizer::Regeneration;
-use adamantine_core::text::{error_chain, format_size};
+use adamantine_core::text::error_chain;
 use gpui::{
     AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
@@ -24,8 +24,7 @@ use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, v
 
 use super::ChatView;
 use super::attach::NOT_CONNECTED;
-use super::composer::thousands_separated;
-use super::file_rows::AttachedFile;
+use super::file_rows::{AttachedFile, sized, token_count};
 use super::viewer_summary::{self, SummaryState, SummaryTarget};
 use crate::theme::type_scale::SECONDARY_SIZE;
 use crate::tokio_bridge;
@@ -47,7 +46,6 @@ const DIALOG_TITLE: &str = "Attachment";
 const DIALOG_WIDTH: Pixels = px(720.);
 const TEXT_HEIGHT: Pixels = px(420.);
 const SUMMARY_MAX_HEIGHT: Pixels = px(120.);
-const SEPARATOR: &str = "\u{b7}";
 
 /// What the viewer says of the token count while it has none.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -265,16 +263,12 @@ impl AttachmentViewer {
     }
 
     fn details(&self) -> String {
-        let size = format_size(self.file.size as u64);
-        match &self.tokens {
-            TokenCount::Counting => format!("{size} {SEPARATOR} Counting tokens\u{2026}"),
-            TokenCount::Counted(tokens) => {
-                format!("{size} {SEPARATOR} {} tokens", thousands_separated(*tokens))
-            }
-            TokenCount::Unavailable(reason) => {
-                format!("{size} {SEPARATOR} Tokens not counted: {reason}")
-            }
-        }
+        let detail = match &self.tokens {
+            TokenCount::Counting => "Counting tokens\u{2026}".to_owned(),
+            TokenCount::Counted(tokens) => token_count(*tokens),
+            TokenCount::Unavailable(reason) => format!("Tokens not counted: {reason}"),
+        };
+        sized(self.file.size, &detail)
     }
 
     pub(super) fn shown(&self, cx: &gpui::App) -> ViewedAttachment {

@@ -29,14 +29,11 @@ use crate::attachments::{
 };
 use crate::characters::{CharacterImportError, import_character, read_character_card};
 use crate::chat::{ChatContext, StopHandle, estimating_token_counter, system_clock};
-use crate::condensing::{self, Condensed};
+use crate::condensing::{self, CONDENSING_STATUS, Condensed};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
 use crate::prompt::TurnPrompt;
 use crate::sampling_presets;
 use crate::settings::{Environment, effective_settings};
-
-/// What `admc` prints to stderr, as the desktop app's status line reads, while condensing runs.
-const CONDENSING_PROGRESS: &str = "Condensing conversation\u{2026}";
 
 pub struct OneShotRequest<'a> {
     pub text: String,
@@ -283,7 +280,7 @@ async fn condense_before_send(
     let outcome = match condensing::plan(ctx, session_id, None, sent).await {
         Ok(None) => return Ok(false),
         Ok(Some(plan)) => {
-            writeln!(diagnostics, "{CONDENSING_PROGRESS}").map_err(OneShotError::Diagnostics)?;
+            writeln!(diagnostics, "{CONDENSING_STATUS}").map_err(OneShotError::Diagnostics)?;
             plan.run(ctx, &StopHandle::default()).await
         }
         Err(error) => Err(error),

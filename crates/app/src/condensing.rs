@@ -21,6 +21,10 @@ use crate::chat::{ChatContext, ChatError, StopHandle, load_turn_prompt, open_ses
 use crate::file_summarizer::{FileSummarizer, FileSummaryError};
 use crate::prompt::{RoleNames, TurnPrompt};
 
+/// What a front end tells the user while condensing runs: the desktop app's status line, and
+/// `admc`'s stderr.
+pub const CONDENSING_STATUS: &str = "Condensing conversation\u{2026}";
+
 /// What condensing did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Condensed {

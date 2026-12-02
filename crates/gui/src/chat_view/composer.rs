@@ -1,6 +1,7 @@
 //! The composer: the card that holds the text and the chips, the line over it while a reply
 //! generates, and the context strip under it.
 
+use adamantine_app::condensing::CONDENSING_STATUS;
 use adamantine_core::session::Role;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FontWeight,
@@ -14,7 +15,6 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
-use super::condensing::CONDENSING_STATUS;
 use super::{
     COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, ChatView,
     SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR,

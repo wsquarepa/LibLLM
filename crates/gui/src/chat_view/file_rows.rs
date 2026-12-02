@@ -17,18 +17,30 @@ use gpui::{
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex};
 use gpui_kit_assets::IconName;
 
+use super::composer::thousands_separated;
 use super::{ChatMessage, ChatView};
 use crate::theme;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 /// What a "File" row is called, in its label line and to a screen reader.
 pub(super) const FILE_ROW_LABEL: &str = "File";
-const SEPARATOR: &str = "\u{b7}";
+/// What separates the parts of a file's description on its thumbnail, its chip and the viewer.
+pub(super) const SEPARATOR: &str = "\u{b7}";
 const CHIP_HEIGHT: Pixels = px(22.);
 const CHIP_PADDING_X: Pixels = px(6.);
 const CHIP_GAP: Pixels = px(4.);
 const CHIP_ICON_SIZE: Pixels = px(12.);
 const CHIP_MAX_WIDTH: Pixels = px(240.);
+
+/// A file of `size` bytes as its thumbnail and the viewer describe it: its size, then `detail`.
+pub(super) fn sized(size: usize, detail: &str) -> String {
+    format!("{} {SEPARATOR} {detail}", format_size(size as u64))
+}
+
+/// A file's count of `tokens`, as its thumbnail and the viewer read it.
+pub(super) fn token_count(tokens: usize) -> String {
+    format!("{} tokens", thousands_separated(tokens))
+}
 
 /// Names chip `chip` of message row `index`.
 pub fn attachment_chip_selector(index: usize, chip: usize) -> String {

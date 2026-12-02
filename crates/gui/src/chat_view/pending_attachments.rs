@@ -9,13 +9,10 @@ use std::rc::Rc;
 
 use adamantine_app::attachments::Attachment;
 use adamantine_core::files::check_message_total;
-use adamantine_core::text::format_size;
 use gpui::{FocusHandle, SharedString, Task};
 
-use super::composer::thousands_separated;
-use super::file_rows::AttachedFile;
+use super::file_rows::{AttachedFile, SEPARATOR, sized, token_count};
 
-const SEPARATOR: &str = "\u{b7}";
 const READING: &str = "Reading\u{2026}";
 /// What a thumbnail says in place of the count of a kept file that could not be counted.
 const NOT_COUNTED: &str = "tokens not counted";
@@ -65,14 +62,13 @@ impl PendingEntry {
                 format!("{} {SEPARATOR} {READING}", attachment.basename())
             }
             EntryState::Read(attachment) => {
-                let tokens = attachment.tokens().map_or_else(
-                    || NOT_COUNTED.to_owned(),
-                    |tokens| format!("{} tokens", thousands_separated(tokens)),
-                );
+                let tokens = attachment
+                    .tokens()
+                    .map_or_else(|| NOT_COUNTED.to_owned(), token_count);
                 format!(
-                    "{} {SEPARATOR} {} {SEPARATOR} {tokens}",
+                    "{} {SEPARATOR} {}",
                     attachment.basename(),
-                    format_size(attachment.byte_size() as u64),
+                    sized(attachment.byte_size(), &tokens),
                 )
             }
         }

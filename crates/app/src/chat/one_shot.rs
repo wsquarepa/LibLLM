@@ -65,6 +65,8 @@ pub enum OneShotError {
     EmptyMessage,
     #[error("The model returned an empty reply")]
     EmptyReply,
+    #[error("The prompt receive rules removed the whole reply")]
+    ReplyRemovedByRules,
     #[error(
         "cannot continue session {id} without opening its database; supply a passkey or use --no-encrypt for a plaintext directory"
     )]
@@ -290,8 +292,11 @@ pub async fn send_one_shot(
             source,
         })?;
     let received = prompt.received_reply(&reply);
-    if reply.trim().is_empty() || received.trim().is_empty() {
+    if reply.trim().is_empty() {
         return Err(OneShotError::EmptyReply);
+    }
+    if received.trim().is_empty() {
+        return Err(OneShotError::ReplyRemovedByRules);
     }
     session.tree.push(
         session.tree.head(),

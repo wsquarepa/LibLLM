@@ -6,6 +6,7 @@ use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::NewChat;
 use adamantine_cli::cli::{Args, Command};
 use adamantine_core::author_note::AuthorNote;
+use adamantine_core::regex_rules::{RegexRule, Scope, Target};
 use adamantine_core::sampling::{
     DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingParams,
 };
@@ -1373,6 +1374,50 @@ async fn a_failed_one_shot_leaves_the_existing_branch_unchanged() {
     assert_eq!(stored.tree.head(), Some(head));
     assert_eq!(stored.tree.node_count(), 1);
     assert_eq!(stored.tree.branch_path()[0].content, "Already here.");
+}
+
+#[tokio::test]
+async fn a_one_shot_reply_the_receive_rules_remove_says_so_without_saving_a_session() {
+    let data = tempfile::tempdir().unwrap();
+    let db = Database::open(&data.path().join("data.db"), None).unwrap();
+    db.append_regex_rule(
+        uuid::Uuid::new_v4(),
+        &RegexRule {
+            name: "Drop everything".to_owned(),
+            pattern: "(?s).*".to_owned(),
+            replacement: String::new(),
+            scopes: [Scope::PromptRecv].into(),
+            targets: [Target::Assistant].into(),
+            enabled: true,
+        },
+    )
+    .unwrap();
+    drop(db);
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "data: {\"choices\":[{\"text\":\"reply-marker\"}]}\n\ndata: [DONE]\n\n",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut command = plaintext_run(data.path());
+    command.args(["--api-url", &server.uri(), "-m", "hello"]);
+    let output = tokio::task::spawn_blocking(move || command.output())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("The prompt receive rules removed the whole reply"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("empty reply"), "{stderr}");
+    let db = Database::open_for_reading(&data.path().join("data.db"), None).unwrap();
+    assert!(db.list_sessions().unwrap().is_empty());
 }
 
 #[tokio::test]

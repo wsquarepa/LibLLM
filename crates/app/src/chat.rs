@@ -5,8 +5,8 @@
 //! reports it as [`ChatEvent`]s. A generation that gets as far as sending its prompt first
 //! reports [`ChatEvent::PromptSent`], just before the request goes out. Each generation ends
 //! with exactly one terminal event ([`ChatEvent::Finished`], [`ChatEvent::Failed`],
-//! [`ChatEvent::EmptyReply`], [`ChatEvent::Stopped`] or [`ChatEvent::StorageFailed`]) and then
-//! the channel closes.
+//! [`ChatEvent::EmptyReply`], [`ChatEvent::ReplyRemovedByRules`], [`ChatEvent::Stopped`] or
+//! [`ChatEvent::StorageFailed`]) and then the channel closes.
 
 pub mod one_shot;
 
@@ -204,9 +204,11 @@ pub enum ChatEvent {
     ReasoningFinished { seconds: Option<u32> },
     /// The reply is complete and stored as this node.
     Finished { node_id: NodeId },
-    /// The request completed without reply text, or the prompt receive rules removed all of it.
-    /// No reply node exists.
+    /// The request completed without reply text. No reply node exists.
     EmptyReply,
+    /// The request completed with reply text, and the prompt receive rules removed all of it. No
+    /// reply node exists.
+    ReplyRemovedByRules,
     /// The request did not complete. The user message stays stored; no reply node exists.
     /// `status` is the HTTP status when the server answered, and `body_excerpt` its body, or
     /// the connection error text when it did not.
@@ -876,10 +878,9 @@ impl GenerationTask {
         let outcome = self.stream().await;
         let message = self.storage.reply_message(&self.reply, &self.prompt);
         let terminal = match outcome {
-            Outcome::Completed
-                if self.reply.raw().trim().is_empty() || message.content.trim().is_empty() =>
-            {
-                ChatEvent::EmptyReply
+            Outcome::Completed if self.reply.raw().trim().is_empty() => ChatEvent::EmptyReply,
+            Outcome::Completed if message.content.trim().is_empty() => {
+                ChatEvent::ReplyRemovedByRules
             }
             Outcome::Completed => match store_reply(self.storage, message).await {
                 Ok(node_id) => ChatEvent::Finished { node_id },
@@ -1848,7 +1849,7 @@ pub(crate) mod tests {
 
         assert_eq!(
             all_events(&mut generation).await.last(),
-            Some(&ChatEvent::EmptyReply)
+            Some(&ChatEvent::ReplyRemovedByRules)
         );
         assert_eq!(
             contents(&stored(&store)),

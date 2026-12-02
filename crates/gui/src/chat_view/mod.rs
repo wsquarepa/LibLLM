@@ -1853,6 +1853,9 @@ impl ChatView {
             ChatEvent::EmptyReply => {
                 self.generation_failed("The model returned an empty reply", cx);
             }
+            ChatEvent::ReplyRemovedByRules => {
+                self.generation_failed("The prompt receive rules removed the whole reply", cx);
+            }
             ChatEvent::StorageFailed { message, reply } => {
                 self.unsaved_reply = self.draft.is_some().then_some(reply);
                 self.generation_failed(format!("The reply could not be saved: {message}"), cx);

@@ -308,8 +308,8 @@ impl Choice {
 
 /// The Prompt chip's prompts, as far as they are read.
 enum PromptState {
-    /// The open session's prompts are being read, or no session is open. The chip shows its
-    /// icon alone.
+    /// The open session's prompts are being read, or no session is open, which the label tells
+    /// apart. The chip shows its icon alone.
     Loading,
     Loaded {
         /// The session the prompts and the note were read for.
@@ -441,6 +441,7 @@ impl ComposerChips {
         let Some(role) = kind.role() else {
             if kind == ChipKind::Prompt {
                 return match &self.prompt {
+                    PromptState::Loading if self.chosen.is_none() => kind.nothing_chosen().into(),
                     PromptState::Loading => PROMPTS_LOADING.into(),
                     PromptState::Failed => kind.nothing_chosen().into(),
                     PromptState::Loaded { choices, .. } => self.linked_prompt().map_or_else(

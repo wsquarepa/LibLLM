@@ -2090,6 +2090,20 @@ async fn the_prompt_chip_shows_its_icon_while_another_sessions_prompts_load(
 }
 
 #[gpui::test]
+async fn with_no_session_open_the_prompt_chip_says_there_is_no_prompt_not_that_one_loads(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_window, view, visual) = open_visual_app(cx, Config::default());
+
+    assert_eq!(chosen_roles(&view, &visual), None);
+    assert_eq!(
+        chip_label(&view, &visual, ChipKind::Prompt),
+        "No system prompt"
+    );
+}
+
+#[gpui::test]
 async fn the_prompt_menu_stays_inside_a_short_window_and_scrolls(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _, _) = startup_with_prompts();

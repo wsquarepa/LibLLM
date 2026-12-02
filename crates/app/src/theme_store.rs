@@ -558,6 +558,25 @@ pub enum ThemeWriteError {
     },
 }
 
+/// `theme`, a theme object read from the file at `path` to be imported, once it passes the
+/// checks a file of the themes folder passes on its own: a non-empty name, a light or dark mode
+/// and known app colours. A name a built-in or stored theme has is a collision for the import to
+/// resolve, not a fault. Errors with the [`ThemeFileError`] naming the key and value at fault.
+pub fn check_import(
+    path: &Path,
+    theme: &Map<String, Value>,
+) -> Result<StoredTheme, ThemeFileError> {
+    match theme.get(NAME_KEY) {
+        Some(Value::String(name)) if !name.trim().is_empty() => {
+            check_theme(path.to_owned(), name.clone(), theme.clone(), &[])
+        }
+        value => Err(ThemeFileError::Name {
+            path: path.to_owned(),
+            value: value.cloned(),
+        }),
+    }
+}
+
 /// The theme object `theme` called `name`, to be written to `path`, once it passes the checks a
 /// file of the folder passes on its own beside the built-in themes named `built_ins`.
 fn named_theme(

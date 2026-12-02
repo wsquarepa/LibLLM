@@ -5,7 +5,7 @@ mod install;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use adamantine_app::theme_store::{Mode, ThemeFileError, ThemeStore, same_theme_name};
+use adamantine_app::theme_store::{self, Mode, ThemeFileError, ThemeStore, same_theme_name};
 use adamantine_core::config::{AppearanceConfig, ThemeMode};
 use adamantine_core::text::error_chain;
 use gpui::{App, Global, Pixels, Styled, Window, WindowAppearance, px};
@@ -387,6 +387,29 @@ pub(crate) fn load_custom(store: &ThemeStore, cx: &App) -> CustomThemes {
         tracing::warn!(path = %error.path().display(), error = %error_chain(error.as_ref()), "theme.invalid");
     }
     CustomThemes { themes, invalid }
+}
+
+/// Checks `theme`, a theme object read from the file at `path` to be imported, as a file of the
+/// themes folder is checked: the theme store's checks, then whether it builds over what it
+/// inherits, which checks each colour against the toolkit's grammar. A name a built-in or stored
+/// theme has is a collision for the import to resolve, not a fault. Returns the
+/// [`InvalidTheme`] naming the key and value at fault.
+pub(crate) fn check_import(
+    path: &Path,
+    theme: &Map<String, Value>,
+    cx: &App,
+) -> Result<(), Box<InvalidTheme>> {
+    let checked = theme_store::check_import(path, theme).map_err(|error| Box::new(error.into()))?;
+    let built_in = &cx.global::<BuiltInThemes>().get(checked.mode).theme;
+    build_custom(&checked.theme, built_in)
+        .map(drop)
+        .map_err(|source| {
+            Box::new(InvalidTheme::Build {
+                path: checked.path,
+                name: checked.name,
+                source,
+            })
+        })
 }
 
 fn bundled_theme_object(bundled: &BundledTheme) -> Result<Map<String, Value>, BuiltInThemeError> {

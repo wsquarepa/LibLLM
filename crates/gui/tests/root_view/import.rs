@@ -1406,3 +1406,60 @@ async fn replace_overwrites_a_custom_themes_file_keeping_its_name_and_shows_it_a
 fn active_background(visual: &mut VisualTestContext) -> gpui::Hsla {
     visual.update(|_, cx| gpui_component::Theme::global(cx).colors.background)
 }
+
+#[gpui::test]
+async fn a_theme_row_that_fails_validation_shows_why_and_is_not_written(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let set = theme_set(&[
+        OCEAN_THEME,
+        r#"{"name": "Murky", "mode": "dark", "colors": {"background": "not-a-colour"}}"#,
+        r#"{"name": "Odd", "mode": "sepia"}"#,
+    ]);
+    let (_files, paths) = files_to_import(&[("mixed.json", &set)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+
+    let rows = import_rows(&view, &mut visual);
+    let shown: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|row| (row.name.as_str(), row.preview.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("Ocean", "Theme · Dark"),
+            ("Murky", "Theme · Dark"),
+            ("Odd", "Theme")
+        ]
+    );
+    assert_eq!(rows[0].state, RowState::Ready);
+    let reason = |row: &ImportRow| match &row.state {
+        RowState::Unreadable(reason) => reason.clone(),
+        state => panic!("{} is not refused: {state:?}", row.name),
+    };
+    let murky = reason(&rows[1]);
+    assert!(
+        murky.contains(r#"`background` is "not-a-colour""#),
+        "the reason names the key and value: {murky}"
+    );
+    let odd = reason(&rows[2]);
+    assert!(
+        odd.contains(r#"`mode` "sepia""#),
+        "the reason names the key and value: {odd}"
+    );
+    assert_eq!(ready_count(&view, &visual), 1);
+
+    commit_import(&view, &mut visual);
+
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 1 of 1")
+    );
+    assert_eq!(
+        theme_files(),
+        [("ocean.json".to_owned(), vec![theme_value(OCEAN_THEME)])]
+    );
+}

@@ -9,7 +9,7 @@
 mod drop;
 mod rows;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use adamantine_app::data_operation::DataOperations;
@@ -111,7 +111,7 @@ pub fn collision_option_selector(file: usize, item: usize, choice: CollisionChoi
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowState {
     Reading,
-    /// The file cannot be imported, for this reason.
+    /// The file, or this item of it, cannot be imported, for this reason.
     Unreadable(String),
     /// "Import N" will store it.
     Ready,
@@ -187,6 +187,9 @@ struct Item {
     preview: String,
     /// What a commit stores, kept so that a commit that stored nothing can be tried again.
     content: ImportItem,
+    /// Why the item cannot be stored, when it fails its kind's checks. It takes no name and is
+    /// never committed.
+    refused: Option<String>,
     choice: CollisionChoice,
     choice_select: ChoiceSelect<CollisionChoice>,
     /// Whether `choice_select` lists Replace.
@@ -346,7 +349,17 @@ impl ImportView {
                 )),
                 Content::Read(items) => {
                     for item in items {
-                        let live = resolutions.next();
+                        let live = resolutions.next().flatten();
+                        if let Some(reason) = &item.refused {
+                            rows.push(row(
+                                Some(item.kind),
+                                item.name.clone(),
+                                item.preview.clone(),
+                                None,
+                                RowState::Unreadable(reason.clone()),
+                            ));
+                            continue;
+                        }
                         let (resolution, outcome) = match &item.committed {
                             Some((resolution, outcome)) => (Some(resolution), Some(outcome)),
                             None => (live.as_ref(), None),
@@ -370,6 +383,7 @@ impl ImportView {
     pub fn ready_count(&self) -> usize {
         self.resolutions()
             .iter()
+            .flatten()
             .filter(|resolution| {
                 matches!(
                     resolution,
@@ -436,22 +450,30 @@ impl ImportView {
         self.ready_to_commit() && self.data_operations.running().is_none()
     }
 
-    /// What committing would do with each item that was read, in row order.
-    fn resolutions(&self) -> Vec<Resolution> {
+    /// What committing would do with each item that was read, in row order: `None` for an item
+    /// that is refused. Empty until the stored names arrive.
+    fn resolutions(&self) -> Vec<Option<Resolution>> {
         let Some(Ok(stored)) = &self.stored else {
             return Vec::new();
         };
-        let entries: Vec<BatchEntry<'_>> = self
-            .files
+        let items: Vec<&Item> = self.files.iter().flat_map(ImportFile::items).collect();
+        let entries: Vec<BatchEntry<'_>> = items
             .iter()
-            .flat_map(ImportFile::items)
+            .filter(|item| item.refused.is_none())
             .map(|item| BatchEntry {
                 kind: item.kind,
                 name: &item.name,
                 choice: item.choice,
             })
             .collect();
-        import::resolve(&entries, stored)
+        let mut resolved = import::resolve(&entries, stored).into_iter();
+        items
+            .iter()
+            .map(|item| match item.refused {
+                Some(_) => None,
+                None => resolved.next(),
+            })
+            .collect()
     }
 
     /// Shows the stored names the collision rules compare against, or why they are missing.
@@ -478,6 +500,9 @@ impl ImportView {
             for (item_index, item) in items.iter_mut().enumerate() {
                 let Some(resolution) = resolutions.next() else {
                     return;
+                };
+                let Some(resolution) = resolution else {
+                    continue;
                 };
                 let offers_replace = resolution.offers_replace();
                 if item.offers_replace != offers_replace {
@@ -574,6 +599,7 @@ impl ImportView {
                                     file: index,
                                     item: position,
                                 },
+                                &path,
                                 item,
                                 window,
                                 cx,
@@ -595,13 +621,22 @@ impl ImportView {
         cx.notify();
     }
 
+    /// The row of `item`, read from the file at `path`. A theme is checked here, since its
+    /// colours are checked against the toolkit's grammar, which only the desktop app knows.
     fn item(
         &self,
         id: ItemId,
+        path: &Path,
         item: ImportItem,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Item {
+        let refused = match &item {
+            ImportItem::Theme(theme) => crate::theme::check_import(path, theme, cx)
+                .err()
+                .map(|error| error_chain(&error)),
+            _ => None,
+        };
         let (choice_select, subscription) = choice_select(
             collision_choices(id, false),
             window,
@@ -616,6 +651,7 @@ impl ImportView {
             name: item.name().to_owned(),
             preview: item.preview(),
             content: item,
+            refused,
             choice: CollisionChoice::default(),
             choice_select,
             offers_replace: false,
@@ -638,7 +674,7 @@ impl ImportView {
             for item_index in 0..file.items().len() {
                 let resolution = resolutions.next()?;
                 if (file_index, item_index) == (id.file, id.item) {
-                    return Some(resolution);
+                    return resolution;
                 }
             }
         }
@@ -724,7 +760,7 @@ impl ImportView {
                 continue;
             };
             for (item_index, item) in items.iter_mut().enumerate() {
-                let Some(resolution) = resolutions.next() else {
+                let Some(Some(resolution)) = resolutions.next() else {
                     continue;
                 };
                 let id = ItemId {

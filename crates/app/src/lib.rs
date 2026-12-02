@@ -41,6 +41,7 @@ pub mod sessions;
 pub mod sessions_store;
 pub mod settings;
 pub mod system_prompts;
+pub mod theme_store;
 pub mod update_check;
 pub mod worldbooks;
 pub mod writer_lock;

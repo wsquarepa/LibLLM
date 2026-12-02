@@ -1,5 +1,5 @@
 //! The work behind the World books chip: what it offers the open session, attaching and
-//! detaching a book, and the Library editor that Edit and "+ New world book…" open.
+//! detaching a book, and the Library editor that Edit and "+ New World book…" open.
 
 use adamantine_app::worldbooks;
 use adamantine_core::text::error_chain;
@@ -33,7 +33,7 @@ impl AppView {
         self.world_book_chip_reading = Some(cx.spawn(async move |this, cx| {
             let listed = reading.await.map_err(|error| {
                 tracing::error!(error = %error_chain(error.as_ref()), "app_view.list_chip_world_books");
-                error.context("The world books cannot be listed")
+                error.context("The World books cannot be listed")
             });
             this.update(cx, |view, cx| {
                 view.composer_chips(cx)
@@ -126,7 +126,7 @@ impl AppView {
     ) {
         tracing::warn!(error = %error_chain(error), "app_view.world_book_attach");
         feedback::failure(
-            "The world book was saved but not attached to this chat",
+            "The World book was saved but not attached to this chat",
             format!("{error:#}"),
             window,
             cx,

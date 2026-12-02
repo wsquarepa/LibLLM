@@ -14,7 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use adamantine_core::character::slugify;
-use adamantine_core::text::error_chain;
+use adamantine_core::text::{error_chain, first_free_name};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use serde_json::{Map, Value};
 use tokio::sync::mpsc::error::TrySendError;
@@ -102,13 +102,11 @@ impl ThemeEdit {
 /// unique.
 pub fn copy_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
     let taken: Vec<String> = taken.into_iter().map(theme_name_key).collect();
-    let mut candidate = format!("{source} (copy)");
-    let mut number = 1_u64;
-    while taken.contains(&theme_name_key(&candidate)) {
-        number += 1;
-        candidate = format!("{source} (copy {number})");
-    }
-    candidate
+    first_free_name(
+        format!("{source} (copy)"),
+        |number| format!("{source} (copy {number})"),
+        |name| taken.contains(&theme_name_key(name)),
+    )
 }
 
 /// One custom theme as its file holds it, with a valid name and mode.

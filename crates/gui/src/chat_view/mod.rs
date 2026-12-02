@@ -1888,6 +1888,9 @@ impl ChatView {
             ChatEvent::EmptyReply => {
                 self.generation_failed("The model returned an empty reply", cx);
             }
+            ChatEvent::ReplyRemovedByRules => {
+                self.generation_failed("The prompt receive rules removed the whole reply", cx);
+            }
             ChatEvent::StorageFailed { message, reply } => {
                 self.unsaved_reply = self.draft.is_some().then_some(reply);
                 self.generation_failed(format!("The reply could not be saved: {message}"), cx);
@@ -2610,6 +2613,29 @@ mod tests {
         );
         chat.update_in(visual, |chat, window, cx| chat.cancel_edit(window, cx));
         assert_eq!(editor_text(visual), None);
+    }
+
+    #[gpui::test]
+    fn only_the_active_entries_of_sessions_still_listed_are_kept(cx: &mut TestAppContext) {
+        let (chat, visual) = chat_showing(Vec::new(), cx);
+        chat.update_in(visual, |chat, _, cx| {
+            chat.apply(
+                ChatEvent::PromptSent {
+                    activations: Vec::new(),
+                },
+                cx,
+            );
+            chat.active_entries.insert("deleted".to_owned(), Vec::new());
+        });
+
+        chat.update(visual, |chat, _| {
+            chat.forget_active_entries_except(&["session", "never sent"]);
+        });
+
+        let kept: Vec<String> = chat.read_with(visual, |chat, _| {
+            chat.active_entries.keys().cloned().collect()
+        });
+        assert_eq!(kept, ["session"]);
     }
 
     #[gpui::test]

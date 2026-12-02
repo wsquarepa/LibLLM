@@ -230,7 +230,7 @@ impl Kind {
         match self {
             Self::Character => "No characters",
             Self::Persona => "No personas",
-            Self::WorldBook => "No world books",
+            Self::WorldBook => "No World books",
             Self::SamplingPreset => "No sampling presets",
             Self::SystemPrompt => "No system prompts",
             Self::RegexRule => "No regex rules",
@@ -242,7 +242,7 @@ impl Kind {
         match self {
             Self::Character => "Filter characters",
             Self::Persona => "Filter personas",
-            Self::WorldBook => "Filter world books",
+            Self::WorldBook => "Filter World books",
             Self::SamplingPreset => "Filter sampling presets",
             Self::SystemPrompt => "Filter system prompts",
             Self::RegexRule => "Filter regex rules",

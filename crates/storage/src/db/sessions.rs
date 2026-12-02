@@ -230,15 +230,19 @@ fn write_messages_and_worldbooks(conn: &Connection, id: &str, session: &Session)
     // A book deleted while this copy of the session was open has had its attachment removed
     // with it, so an id with no book is not written back.
     for worldbook_id in &session.worldbooks {
-        conn.execute(
-            "INSERT INTO session_worldbooks (session_id, worldbook_id)
-             SELECT ?1, id FROM worldbooks WHERE id = ?2",
-            params![id, worldbook_id.to_string()],
-        )
-        .map_err(|source| DbError::Query {
-            context: "failed to insert session_worldbooks row".to_owned(),
-            source,
-        })?;
+        let inserted = conn
+            .execute(
+                "INSERT INTO session_worldbooks (session_id, worldbook_id)
+                 SELECT ?1, id FROM worldbooks WHERE id = ?2",
+                params![id, worldbook_id.to_string()],
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to insert session_worldbooks row".to_owned(),
+                source,
+            })?;
+        if inserted == 0 {
+            tracing::debug!(session = %id, worldbook = %worldbook_id, "db.session.worldbook_link_dropped");
+        }
     }
 
     Ok(())
@@ -718,7 +722,7 @@ pub fn set_session_worldbook(
         };
         conn.execute(sql, params![id, worldbook.to_string()])
             .map_err(|source| DbError::Query {
-                context: "failed to set a session world book".to_owned(),
+                context: "failed to set a session World book".to_owned(),
                 source,
             })?;
         if attached && !load_session_worldbooks(conn, id)?.contains(&worldbook) {
@@ -781,6 +785,30 @@ fn load_session_characters(
     }
 
     Ok(characters)
+}
+
+/// The session `id` with only its character and cast read, every other field left at its
+/// default: what deciding its type and card needs, without its message tree. Errors with
+/// [`DbError::SessionNotFound`] when no such session exists.
+pub fn load_session_cast(conn: &Connection, id: &str) -> Result<Session> {
+    let character: Option<String> = conn
+        .query_row(
+            "SELECT character FROM sessions WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|source| DbError::Query {
+            context: format!("failed to load the character of session {id}"),
+            source,
+        })?
+        .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })?;
+    let characters = load_session_characters(conn, id, character.as_deref())?;
+    Ok(Session {
+        character,
+        characters,
+        ..Session::default()
+    })
 }
 
 pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {

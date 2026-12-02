@@ -55,7 +55,7 @@ pub fn with_worldbook(conn: &Connection, id: Uuid) -> Result<usize> {
         conn,
         "SELECT COUNT(*) FROM session_worldbooks WHERE worldbook_id = ?1",
         &[&id.to_string()],
-        "failed to count the sessions with a world book",
+        "failed to count the sessions with a World book",
     )
 }
 

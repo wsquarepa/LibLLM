@@ -61,6 +61,7 @@ use gpui::{
 use gpui_component::input::Escape;
 use gpui_component::resizable::{ResizablePanelEvent, ResizableState};
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
+use tokio::sync::oneshot;
 
 pub use self::backend::{BackendState, ModelStatus};
 pub(crate) use self::closing::CloseTarget;
@@ -262,6 +263,8 @@ pub struct AppView {
     deleted_row: Option<String>,
     /// How many changes to the sessions are being stored.
     session_writes: usize,
+    /// Told when `session_writes` next falls to zero.
+    writes_settled: Vec<oneshot::Sender<()>>,
     /// The latest change to the sessions, which the next one and every request wait for.
     last_session_write: Option<PendingWrite>,
     /// Whether a fork is being stored.
@@ -294,7 +297,7 @@ pub struct AppView {
     world_book_chip_reading: Option<Task<()>>,
     /// The session whose attached books the World books chip was last asked to show.
     world_book_chip_session: Option<String>,
-    /// The session that "+ New world book…" opened the editor for, which attaches the book that
+    /// The session that "+ New World book…" opened the editor for, which attaches the book that
     /// editor saves. Forgotten when the Library closes.
     world_book_for_chat: Option<String>,
     /// `config.toml` as Settings last read it: what Settings shows, how messages are shown and
@@ -477,6 +480,7 @@ impl AppView {
             roles_reading: None,
             deleted_row: None,
             session_writes: 0,
+            writes_settled: Vec::new(),
             last_session_write: None,
             forking: false,
             creating_chat: false,

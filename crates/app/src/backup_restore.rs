@@ -202,6 +202,7 @@ mod tests {
     use adamantine_core::sampling::{
         DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingParams,
     };
+    use adamantine_storage::db::migrations::rewind::rewind_schema;
     use tempfile::TempDir;
     use uuid::Uuid;
     use zeroize::Zeroizing;
@@ -216,69 +217,14 @@ mod tests {
     const BEFORE_THE_PRESET_IMPORT: i64 = 15;
     /// The last schema with no regex rules in the database.
     const BEFORE_REGEX_RULES: i64 = 19;
-    /// The last schema with system prompts keyed by slug and copied into each session.
-    const BEFORE_SYSTEM_PROMPT_LINKS: i64 = 17;
 
-    /// Rewinds a current database to one of the schemas above. It undoes only the changes that
-    /// separate those schemas from the current one, so any other version is refused.
+    /// Rewinds a current database to schema `version`.
     fn rewind(database: &Path, key: Option<&DerivedKey>, version: i64) {
-        assert!(
-            [
-                BEFORE_SAMPLING_PRESETS,
-                BEFORE_THE_PRESET_IMPORT,
-                BEFORE_SYSTEM_PROMPT_LINKS,
-                BEFORE_REGEX_RULES,
-            ]
-            .contains(&version),
-            "no rewind to schema {version} is written"
-        );
         let connection = Connection::open(database).unwrap();
         if let Some(key) = key {
             connection.execute_batch(&key.key_pragma()).unwrap();
         }
-        connection
-            .execute_batch(&format!(
-                "DELETE FROM schema_version WHERE version > {version};
-                 DROP TABLE session_worldbooks;
-                 DROP TABLE worldbooks;
-                 CREATE TABLE worldbooks (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, entries TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-                 CREATE TABLE session_worldbooks (session_id TEXT NOT NULL, worldbook_slug TEXT NOT NULL, PRIMARY KEY (session_id, worldbook_slug), FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE);
-                 DROP TABLE regex_rules;"
-            ))
-            .unwrap();
-        if version <= BEFORE_SYSTEM_PROMPT_LINKS {
-            connection
-                .execute_batch(
-                    "DROP INDEX idx_sessions_system_prompt;
-                     ALTER TABLE sessions DROP COLUMN system_prompt_id;
-                     ALTER TABLE sessions ADD COLUMN system_prompt TEXT;
-                     DROP TABLE system_prompts;
-                     CREATE TABLE system_prompts (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
-                         content TEXT NOT NULL, builtin INTEGER NOT NULL, created_at TEXT NOT NULL,
-                         updated_at TEXT NOT NULL);",
-                )
-                .unwrap();
-        }
-        if version <= BEFORE_THE_PRESET_IMPORT {
-            connection
-                .execute_batch(
-                    "DROP TRIGGER keep_default_sampling_preset;
-                     DROP TABLE instruct_presets;
-                     DROP TABLE context_presets;
-                     DROP TABLE reasoning_presets;",
-                )
-                .unwrap();
-        }
-        if version == BEFORE_SAMPLING_PRESETS {
-            connection
-                .execute_batch(
-                    "ALTER TABLE personas DROP COLUMN picture_key;
-                     DROP INDEX idx_sessions_sampling_preset;
-                     ALTER TABLE sessions DROP COLUMN sampling_preset_id;
-                     DROP TABLE sampling_presets;",
-                )
-                .unwrap();
-        }
+        rewind_schema(&connection, version).unwrap();
     }
 
     /// A plaintext directory with one backup at `version`, and its live database upgraded.

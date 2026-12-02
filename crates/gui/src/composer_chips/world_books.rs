@@ -1,5 +1,5 @@
 //! The World books chip's menu: a checkbox row per stored book with its entry count and an Edit
-//! action, and "+ New world book…" below them. A book attached to every chat is checked and
+//! action, and "+ New World book…" below them. A book attached to every chat is checked and
 //! cannot be unchecked here; it keeps its Edit. Under them, the "Active in last turn" section
 //! lists the open session's Active entries, each with Open, when the last turn had any.
 //!
@@ -26,7 +26,7 @@ use crate::theme::type_scale::SECONDARY_SIZE;
 pub const WORLD_BOOK_NEW_SELECTOR: &str = "world-book-new";
 /// Names the "Active in last turn" section of the menu.
 pub const ACTIVE_ENTRIES_SELECTOR: &str = "world-book-active-entries";
-const NEW_BOOK_LABEL: &str = "New world book\u{2026}";
+const NEW_BOOK_LABEL: &str = "New World book\u{2026}";
 const ALL_CHATS: &str = "All chats";
 const ACTIVE_HEADING: &str = "ACTIVE IN LAST TURN";
 const ACTIVE_ROW_HEIGHT_PX: f32 = 44.;
@@ -35,12 +35,12 @@ const ACTIVE_ROW_HEIGHT: Pixels = px(ACTIVE_ROW_HEIGHT_PX);
 const ACTIVE_VISIBLE_ROWS: f32 = 3.;
 const ACTIVE_LIST_MAX_HEIGHT: Pixels = px(ACTIVE_VISIBLE_ROWS * ACTIVE_ROW_HEIGHT_PX);
 
-/// Names a world book's menu entry so headless tests can click it.
+/// Names a World book's menu entry so headless tests can click it.
 pub fn world_book_option_selector(id: Uuid) -> String {
     format!("world-book-option-{id}")
 }
 
-/// Names a world book's Edit action in the menu.
+/// Names a World book's Edit action in the menu.
 pub fn world_book_edit_selector(id: Uuid) -> String {
     format!("world-book-edit-{id}")
 }
@@ -50,7 +50,7 @@ pub fn active_entry_open_selector(position: usize) -> String {
     format!("world-book-active-open-{position}")
 }
 
-/// Names the "All chats" caption of a world book attached to every chat.
+/// Names the "All chats" caption of a World book attached to every chat.
 pub fn world_book_all_chats_selector(id: Uuid) -> String {
     format!("world-book-all-chats-{id}")
 }
@@ -143,7 +143,7 @@ pub(super) fn announced(active: &Activation) -> String {
     )
 }
 
-/// The divider and the "+ New world book…" row under the books, then the section of the
+/// The divider and the "+ New World book…" row under the books, then the section of the
 /// `active` entries when there are any.
 pub(super) fn below_rows(
     active: &[Activation],

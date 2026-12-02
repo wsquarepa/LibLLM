@@ -90,7 +90,7 @@ admc -d ./data --no-encrypt --continue <session-id> -m "continue it"
 
 Without `--data`, `-m` does not save the session. With a writable session, the user message,
 attachments and reply are saved together after a successful completion. The prompt uses the
-session's author's note, prompt-send regex rules, context trimming and any applicable world books
+session's author's note, prompt-send regex rules, context trimming and any applicable World books
 from the open database. Prompt-receive regex rules apply to the stored reply. A run without
 `--data` reads the regex rules of the default data directory when it can read that database
 without asking for a passkey, as it reads the presets; when it cannot, no regex rules apply.
@@ -153,7 +153,7 @@ admc import card.json lore.json card2.png
 
 Supported forced types are `character`, `char`, `worldbook`, `wb`, `book`, `persona`, `prompt`, and `system-prompt`.
 
-Without `--type`, a `.png` is a character card and a `.json` file is recognised by what it holds: a world book by its `entries`, a character card by a `spec` field, a `data` object or a field such as `description` or `first_mes`. A JSON file that matches neither, such as one with only a `name`, fails with `could not detect the content type` and the `--type` values to choose from. A `.txt` file always needs `--type`. A persona or system prompt is named by its file name without the extension and surrounding spaces, as written. Each item of a file is reported on its own line, and an item whose name is already stored is reported as an error and never overwritten.
+Without `--type`, a `.png` is a character card and a `.json` file is recognised by what it holds: a World book by its `entries`, a character card by a `spec` field, a `data` object or a field such as `description` or `first_mes`. A JSON file that matches neither, such as one with only a `name`, fails with `could not detect the content type` and the `--type` values to choose from. A `.txt` file always needs `--type`. A persona or system prompt is named by its file name without the extension and surrounding spaces, as written. Each item of a file is reported on its own line, and an item whose name is already stored is reported as an error and never overwritten.
 
 ### `search`
 

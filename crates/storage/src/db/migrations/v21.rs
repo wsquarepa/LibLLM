@@ -8,12 +8,12 @@
 //!
 //! The 3.x file-to-database tool keyed books by raw file stem, so, as ADR-0018 records for World
 //! books, two rows can share a folded name, and a name can be blank. A blank name becomes the
-//! book's old slug, and a name whose folded form an earlier row already has gets the first free
+//! book's old slug, trimmed, and a name whose folded form an earlier row already has gets the first free
 //! " (2)", " (3)" suffix; the renames are counted in one warning.
 
 use std::collections::HashSet;
 
-use adamantine_core::text::folded_name;
+use adamantine_core::text::{first_free_name, folded_name};
 use adamantine_core::worldinfo::{WORLDBOOK_KIND, legacy_worldbook_id};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
@@ -71,7 +71,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
          CREATE INDEX idx_session_worldbooks_worldbook ON session_worldbooks(worldbook_id);",
     )
     .map_err(|source| DbError::Query {
-        context: "failed to rebuild the world book tables keyed by UUID".to_owned(),
+        context: "failed to rebuild the World book tables keyed by UUID".to_owned(),
         source,
     })?;
 
@@ -92,7 +92,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
             ],
         )
         .map_err(|source| DbError::Query {
-            context: format!("failed to key the world book {:?} by UUID {id}", book.slug),
+            context: format!("failed to key the World book {:?} by UUID {id}", book.slug),
             source,
         })?;
         ids.insert(id);
@@ -108,8 +108,8 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The name each of `books` is stored under, in row order: its name trimmed, or its old slug when
-/// that leaves nothing, with the first " (2)", " (3)" suffix whose folded form no earlier book has
+/// The name each of `books` is stored under, in row order: its name trimmed, or its old slug
+/// trimmed when that leaves nothing, with the first " (2)", " (3)" suffix whose folded form no earlier book has
 /// when its own folded form is taken. Returns the names and how many were suffixed.
 fn distinct_names(books: &[LegacyBook]) -> (Vec<String>, usize) {
     let mut taken = HashSet::new();
@@ -118,16 +118,16 @@ fn distinct_names(books: &[LegacyBook]) -> (Vec<String>, usize) {
         .iter()
         .map(|book| {
             let base = match book.name.trim() {
-                "" => book.slug.as_str(),
+                "" => book.slug.trim(),
                 trimmed => trimmed,
             };
-            let mut name = base.to_owned();
-            let mut suffix = 2;
-            while !taken.insert(folded_name(&name)) {
-                name = format!("{base} ({suffix})");
-                suffix += 1;
-            }
-            if suffix > 2 {
+            let name = first_free_name(
+                base.to_owned(),
+                |number| format!("{base} ({number})"),
+                |name| taken.contains(&folded_name(name)),
+            );
+            taken.insert(folded_name(&name));
+            if name != base {
                 renamed += 1;
             }
             name
@@ -158,7 +158,7 @@ fn attach(
             params![session_id, id.to_string()],
         )
         .map_err(|source| DbError::Query {
-            context: format!("failed to attach world book {id} to session {session_id}"),
+            context: format!("failed to attach World book {id} to session {session_id}"),
             source,
         })?;
     }
@@ -176,7 +176,7 @@ fn read_rows<T>(
             .collect::<rusqlite::Result<_>>()
     };
     query().map_err(|source| DbError::Query {
-        context: format!("failed to read the 3.x world books: {sql}"),
+        context: format!("failed to read the 3.x World books: {sql}"),
         source,
     })
 }

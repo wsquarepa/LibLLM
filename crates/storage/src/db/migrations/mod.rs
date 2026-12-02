@@ -7,6 +7,8 @@
 //! new file, a `mod vN;` declaration, an entry in the `MIGRATIONS` table below,
 //! and a bump of `CURRENT_VERSION`.
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod rewind;
 mod v1;
 mod v10;
 mod v11;

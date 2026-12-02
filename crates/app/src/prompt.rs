@@ -165,32 +165,40 @@ pub fn global_worldbook_ids(entries: &[String], db: &Database) -> Result<Vec<Uui
     Ok(ids)
 }
 
-/// A World book that applies to a turn: its UUID and the book as stored, which name its Active
-/// entries in the app, and its scan-ready form.
-pub struct LoadedWorldBook {
+/// A World book that applies to a turn: its UUID, its scan-ready form, and the name and entry
+/// labels that name its Active entries in the app.
+struct LoadedWorldBook {
     id: Uuid,
-    book: WorldBook,
+    name: String,
+    /// Each entry's title and keys, in the book's list order.
+    labels: Vec<(String, Vec<String>)>,
     runtime: RuntimeWorldBook,
 }
 
 impl LoadedWorldBook {
     fn new(id: Uuid, book: WorldBook) -> Self {
+        let runtime = RuntimeWorldBook::from_worldbook(&book);
         Self {
             id,
-            runtime: RuntimeWorldBook::from_worldbook(&book),
-            book,
+            name: book.name,
+            labels: book
+                .entries
+                .into_iter()
+                .map(|entry| (entry.title, entry.keys))
+                .collect(),
+            runtime,
         }
     }
 
     /// The Active entry that entry `index` of the book is reported as.
     fn activation(&self, index: usize) -> Activation {
-        let entry = &self.book.entries[index];
+        let (title, keys) = &self.labels[index];
         Activation {
             book: self.id,
-            book_name: self.book.name.clone(),
+            book_name: self.name.clone(),
             entry: index,
-            title: entry.title.clone(),
-            keys: entry.keys.clone(),
+            title: title.clone(),
+            keys: keys.clone(),
         }
     }
 }
@@ -253,7 +261,7 @@ fn load_runtime_worldbooks(
 /// stored: the turn prompt's name pass fills their `{{char}}` and `{{user}}` with every other
 /// message's. Returns the messages with the entries injected, and the entries as Active entries
 /// in injection order: by order, ties in book order and then each book's list order.
-pub fn inject_loaded_worldbook_entries(
+fn inject_loaded_worldbook_entries(
     messages: &[&Message],
     worldbooks: &[LoadedWorldBook],
 ) -> (Vec<Message>, Vec<Activation>) {
@@ -312,17 +320,6 @@ pub struct TurnPresets<'a> {
     pub context: &'a ContextPreset,
 }
 
-/// What a turn's system block is rendered from besides the session's Persona (ADR-0028).
-#[derive(Clone, Copy, Default)]
-pub struct SystemSources<'a> {
-    /// The body of the system prompt the session links.
-    pub linked_prompt: &'a str,
-    /// The session's character card, as [`session_card`] finds it.
-    pub card: Option<&'a CharacterCard>,
-    /// Replaces the system slot for one run, winning over the card.
-    pub run_override: Option<&'a str>,
-}
-
 enum PromptEnd {
     NewReply,
     ContinueReply,
@@ -332,7 +329,7 @@ enum PromptEnd {
 /// rendered again with fewer messages while it is fitted to the context.
 ///
 /// This is the 3.x chat's prompt: the visible branch from its last summary on, with the
-/// activated world book entries and the card's and session's author's notes placed at their
+/// activated World book entries and the card's and session's author's notes placed at their
 /// depths, the names filled in, the prompt-send regex rules applied, and, once
 /// [`Self::with_files`] allows it, `@` tokens that name a user message's own attachments
 /// rewritten.
@@ -359,9 +356,9 @@ impl TurnPrompt {
     /// Reads what the turn's prompt needs for `session` from `db`. `global_worldbooks` are the
     /// World books the config applies to every session, and `regex` the stored rules. A World
     /// book UUID that names no book is skipped, and [`Self::fitted`] warns about it.
-    /// The system block is rendered from `presets.context` and `system` with the session's
-    /// Persona, and its `{{char}}` and `{{user}}` are filled like the messages'. Errors when a
-    /// card, persona or world book the prompt names exists but cannot be read.
+    /// The system block is rendered from `presets.context` and `system`, whose `persona` is
+    /// replaced by the session's Persona, and its `{{char}}` and `{{user}}` are filled like the messages'. Errors when a
+    /// card, persona or World book the prompt names exists but cannot be read.
     pub fn load(
         session: &Session,
         db: Option<&Database>,
@@ -369,7 +366,7 @@ impl TurnPrompt {
         global_worldbooks: &[Uuid],
         regex: &[RegexRule],
         presets: &TurnPresets<'_>,
-        system: &SystemSources<'_>,
+        system: &SystemBlockInputs<'_>,
     ) -> Result<Self, DbError> {
         let branch = session.tree.branch_path();
         let persona = load_active_persona(session, db)?;
@@ -377,10 +374,8 @@ impl TurnPrompt {
         let block_text = render_system_block(
             presets.context,
             &SystemBlockInputs {
-                linked_prompt: system.linked_prompt,
-                card: system.card,
                 persona: persona.as_ref().map(|persona| persona.persona.as_str()),
-                run_override: system.run_override,
+                ..*system
             },
         );
         let system_prompt = match &names {
@@ -742,7 +737,7 @@ mod tests {
                 reasoning: Some(&reasoning),
                 context: &default_context(),
             },
-            &SystemSources::default(),
+            &SystemBlockInputs::default(),
         )
         .expect("prompt loads")
         .render(0)
@@ -778,7 +773,7 @@ mod tests {
                 reasoning: None,
                 context: &default_context(),
             },
-            &SystemSources::default(),
+            &SystemBlockInputs::default(),
         )
         .expect("prompt loads")
         .with_files(files)
@@ -831,7 +826,7 @@ mod tests {
                 reasoning: None,
                 context: &default_context(),
             },
-            &SystemSources::default(),
+            &SystemBlockInputs::default(),
         )
         .expect("prompt loads")
         .with_files(&FilesConfig::default());
@@ -949,7 +944,7 @@ mod tests {
                 reasoning: None,
                 context: &default_context(),
             },
-            &SystemSources::default(),
+            &SystemBlockInputs::default(),
         )
         .err()
         .expect("the unreadable persona is reported");
@@ -982,9 +977,9 @@ mod tests {
                     reasoning: None,
                     context: &context,
                 },
-                &SystemSources {
+                &SystemBlockInputs {
                     card,
-                    ..SystemSources::default()
+                    ..SystemBlockInputs::default()
                 },
             )
             .expect("prompt loads")
@@ -1051,7 +1046,7 @@ mod tests {
                 reasoning: None,
                 context: &default_context(),
             },
-            &SystemSources::default(),
+            &SystemBlockInputs::default(),
         )
         .expect("prompt loads")
         .render(0);
@@ -1115,7 +1110,7 @@ mod tests {
                 reasoning: None,
                 context: &default_context(),
             },
-            &SystemSources::default(),
+            &SystemBlockInputs::default(),
         )
         .expect("prompt loads")
         .with_files(&FilesConfig::default())

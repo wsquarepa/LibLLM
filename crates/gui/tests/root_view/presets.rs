@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use adamantine_app::data_operation::DataOperation;
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sampling_presets;
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
@@ -460,6 +461,36 @@ async fn closing_the_window_over_a_changed_draft_asks_before_it_closes(cx: &mut 
 
     assert_eq!(stored_preset(creative).params.temperature, 0.1);
     wait_until(&mut visual, |_| backups.exists());
+}
+
+#[gpui::test]
+async fn a_close_waiting_for_its_backup_asks_about_a_draft_changed_meanwhile(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    let rebuilding = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::RebuildIndex)
+        })
+        .expect("nothing else runs");
+    assert!(!visual.simulate_close(), "the close waits for the backup");
+    visual.run_until_parked();
+    edit_from_list(&mut visual, creative);
+    set_parameter(&mut visual, Parameter::Temperature, "0.1");
+
+    let backups = adamantine_config::data_dir()
+        .join("backups")
+        .join("index.json");
+    drop(rebuilding);
+    wait_until(&mut visual, |_| backups.exists());
+    visual.run_until_parked();
+
+    assert!(guard_open(&mut visual), "the draft is asked about");
+    assert!(!cx.update(|cx| cx.windows().is_empty()), "the window waits");
+    click(&mut visual, UNSAVED_SAVE_SELECTOR);
+    assert_eq!(stored_preset(creative).params.temperature, 0.1);
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 }
 
 #[gpui::test]

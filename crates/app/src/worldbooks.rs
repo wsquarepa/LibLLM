@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 
 use adamantine_config::ConfigError;
 use adamantine_core::crypto::{CryptoError, write_atomic_shared};
-use adamantine_core::text::folded_name;
+use adamantine_core::text::{first_free_name, folded_name};
 use adamantine_core::worldinfo::{WorldBook, configured_worldbook_id, serialize_worldbook_json};
 use adamantine_storage::DbError;
-use adamantine_storage::db::{Database, WorldBookListing};
+use adamantine_storage::db::Database;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -47,7 +47,7 @@ pub struct WorldBookExport {
 pub enum ExportError {
     #[error(transparent)]
     Database(#[from] DbError),
-    #[error("the world book could not be written as JSON")]
+    #[error("the World book could not be written as JSON")]
     Serialize(#[from] serde_json::Error),
 }
 
@@ -65,30 +65,10 @@ pub enum DeleteError {
     #[error(transparent)]
     Database(#[from] DbError),
     #[error(
-        "the world book was deleted, but config.toml still lists it as attached to every chat, \
-         where it is skipped"
+        "the World book was deleted, but config.toml could not be checked or updated to stop \
+         attaching it to every chat"
     )]
     Config(#[source] ConfigError),
-}
-
-/// The summary of the book `listing` names. This reads and parses the book's whole entry list to
-/// count its entries, and every list and chip refresh summarizes every book, so a library of
-/// many large books makes each refresh slower. Counting in one aggregate query over the stored
-/// JSON, returned with the listing, removes that cost.
-fn summarize(
-    db: &Database,
-    listing: WorldBookListing,
-    global: &[Uuid],
-) -> Result<WorldBookSummary, DbError> {
-    let book = db.get_worldbook(listing.id)?;
-    Ok(WorldBookSummary {
-        id: listing.id,
-        name: listing.name,
-        entries: book.entries.len(),
-        enabled: book.entries.iter().filter(|entry| entry.enabled).count(),
-        chats: db.count_sessions_with_worldbook(listing.id)?,
-        global: global.contains(&listing.id),
-    })
 }
 
 /// Every stored World book in name order, each marked global when the config at `config_path`
@@ -97,12 +77,18 @@ fn summarize(
 pub fn list(db: &Database, config_path: &Path) -> Result<Vec<WorldBookSummary>, WorldBookError> {
     let config = adamantine_config::load_at(config_path)?;
     let global = global_worldbook_ids(&config.worldbooks, db)?;
-    let summaries = db
-        .list_worldbooks()?
+    Ok(db
+        .list_worldbook_counts()?
         .into_iter()
-        .map(|listing| summarize(db, listing, &global))
-        .collect::<Result<_, _>>()?;
-    Ok(summaries)
+        .map(|counts| WorldBookSummary {
+            global: global.contains(&counts.id),
+            id: counts.id,
+            name: counts.name,
+            entries: counts.entries,
+            enabled: counts.enabled,
+            chats: counts.sessions,
+        })
+        .collect())
 }
 
 /// A stored World book as the composer's chip offers it to one Session.
@@ -233,10 +219,16 @@ pub fn write_export(path: &Path, json: &str) -> Result<(), ExportFileError> {
 const EXPORT_EXTENSION: &str = ".json";
 const FALLBACK_EXPORT_STEM: &str = "world-book";
 
+/// The device names Windows reserves in any capitalisation, with or without an extension.
+const WINDOWS_RESERVED_NAMES: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
 /// The file name for exporting a book named `name`: the name with every character that a major
 /// file system refuses in a file name replaced by `_` (the path separators, the Windows reserved
 /// characters and control characters), then `.json`. A name left blank or made of dots only
-/// becomes "world-book".
+/// becomes "world-book", and a `_` follows a Windows reserved device name before its first dot.
 fn export_file_name(name: &str) -> String {
     let stem: String = name
         .trim()
@@ -250,12 +242,19 @@ fn export_file_name(name: &str) -> String {
         })
         .collect();
     let stem = stem.trim_end_matches(['.', ' ']);
-    let stem = if stem.is_empty() {
-        FALLBACK_EXPORT_STEM
+    if stem.is_empty() {
+        return format!("{FALLBACK_EXPORT_STEM}{EXPORT_EXTENSION}");
+    }
+    let (device, rest) = stem.split_at(stem.find('.').unwrap_or(stem.len()));
+    let device = device.trim_end();
+    if WINDOWS_RESERVED_NAMES
+        .iter()
+        .any(|reserved| device.eq_ignore_ascii_case(reserved))
+    {
+        format!("{device}_{rest}{EXPORT_EXTENSION}")
     } else {
-        stem
-    };
-    format!("{stem}{EXPORT_EXTENSION}")
+        format!("{stem}{EXPORT_EXTENSION}")
+    }
 }
 
 /// The World book `id` as the file the Library exports: its normalized JSON and the file name to
@@ -272,13 +271,11 @@ pub fn export(db: &Database, id: Uuid) -> Result<WorldBookExport, ExportError> {
 /// The first of "`source` (copy)", "`source` (copy 2)", "`source` (copy 3)" and so on whose
 /// folded name is not in `taken`.
 fn copy_name(source: &str, taken: &HashSet<String>) -> String {
-    let mut candidate = format!("{source} (copy)");
-    let mut number = 1_u64;
-    while taken.contains(&folded_name(&candidate)) {
-        number += 1;
-        candidate = format!("{source} (copy {number})");
-    }
-    candidate
+    first_free_name(
+        format!("{source} (copy)"),
+        |number| format!("{source} (copy {number})"),
+        |name| taken.contains(&folded_name(name)),
+    )
 }
 
 /// Stores a copy of the World book `id` under a new UUID, with its entries and the first copy
@@ -369,6 +366,7 @@ pub fn delete(db: &Database, config_path: &Path, id: Uuid) -> Result<(), DeleteE
 
 #[cfg(test)]
 mod tests {
+    use adamantine_core::text::error_chain;
     use std::collections::BTreeSet;
 
     use super::*;
@@ -383,7 +381,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "later");
 
         let missing = dir.path().join("missing").join("atlas.json");
-        assert!(write_export(&missing, "x").is_err());
+        let error = write_export(&missing, "x").expect_err("a missing directory fails the write");
+        let reported = error_chain(&error);
+        assert!(
+            reported.starts_with(&format!("could not write the file {}: ", missing.display())),
+            "{reported}"
+        );
         assert!(!missing.exists());
         std::fs::create_dir(dir.path().join("taken")).unwrap();
         assert!(write_export(&dir.path().join("taken"), "x").is_err());
@@ -420,6 +423,17 @@ mod tests {
         assert_eq!(export_file_name("Etc..."), "Etc.json");
         assert_eq!(export_file_name(".."), "world-book.json");
         assert_eq!(export_file_name(""), "world-book.json");
+    }
+
+    #[test]
+    fn an_export_file_name_suffixes_a_windows_reserved_device_name() {
+        assert_eq!(export_file_name("con"), "con_.json");
+        assert_eq!(export_file_name("LPT1"), "LPT1_.json");
+        assert_eq!(export_file_name("Nul.old"), "Nul_.old.json");
+        assert_eq!(export_file_name("aux ."), "aux_.json");
+        assert_eq!(export_file_name("Aux .notes"), "Aux_.notes.json");
+        assert_eq!(export_file_name("console"), "console.json");
+        assert_eq!(export_file_name("COM10"), "COM10.json");
     }
 
     #[test]

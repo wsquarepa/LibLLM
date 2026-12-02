@@ -32,9 +32,10 @@ use crate::characters::{CharacterImportError, import_character, read_character_c
 use crate::chat::{ChatContext, StopHandle, estimating_token_counter, system_clock};
 use crate::condensing::{self, CONDENSING_STATUS, Condensed};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
-use crate::prompt::{SystemSources, TurnPresets, TurnPrompt, global_worldbook_ids, session_card};
+use crate::prompt::{TurnPresets, TurnPrompt, global_worldbook_ids, session_card};
 use crate::settings::{Environment, effective_settings};
 use crate::{regex_rules, sampling_presets};
+use adamantine_core::system_block::SystemBlockInputs;
 
 pub struct OneShotRequest<'a> {
     pub text: String,
@@ -64,6 +65,8 @@ pub enum OneShotError {
     EmptyMessage,
     #[error("The model returned an empty reply")]
     EmptyReply,
+    #[error("The prompt receive rules removed the whole reply")]
+    ReplyRemovedByRules,
     #[error(
         "cannot continue session {id} without opening its database; supply a passkey or use --no-encrypt for a plaintext directory"
     )]
@@ -262,9 +265,10 @@ pub async fn send_one_shot(
             reasoning: Some(reasoning),
             context: &presets.context(config).preset,
         },
-        &SystemSources {
+        &SystemBlockInputs {
             linked_prompt: &linked_prompt,
             card: card.as_ref(),
+            persona: None,
             run_override: overrides.system_prompt.as_deref(),
         },
     )?
@@ -288,8 +292,11 @@ pub async fn send_one_shot(
             source,
         })?;
     let received = prompt.received_reply(&reply);
-    if reply.trim().is_empty() || received.trim().is_empty() {
+    if reply.trim().is_empty() {
         return Err(OneShotError::EmptyReply);
+    }
+    if received.trim().is_empty() {
+        return Err(OneShotError::ReplyRemovedByRules);
     }
     session.tree.push(
         session.tree.head(),

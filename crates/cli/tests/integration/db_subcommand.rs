@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_core::persona::PersonaFile;
 use adamantine_storage::db::Database;
+use adamantine_storage::db::migrations::rewind::rewind_schema;
 use common::client_bin;
 
 #[test]
@@ -57,36 +58,8 @@ fn import_rejects_schema_version_mismatch() {
 )]
 fn rewind_to_schema_v11(db_path: &std::path::Path) {
     drop(Database::open(db_path, None).expect("database is created"));
-    rusqlite::Connection::open(db_path)
-        .expect("database opens")
-        .execute_batch(
-            "DELETE FROM schema_version WHERE version > 11; \
-             DROP TABLE session_worldbooks; \
-             DROP TABLE worldbooks; \
-             CREATE TABLE worldbooks (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, entries TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); \
-             CREATE TABLE session_worldbooks (session_id TEXT NOT NULL, worldbook_slug TEXT NOT NULL, PRIMARY KEY (session_id, worldbook_slug), FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE); \
-             DROP TABLE regex_rules; \
-             DROP INDEX idx_sessions_system_prompt; \
-             ALTER TABLE sessions DROP COLUMN system_prompt_id; \
-             ALTER TABLE sessions ADD COLUMN system_prompt TEXT; \
-             DROP TABLE system_prompts; \
-             CREATE TABLE system_prompts (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, \
-                 content TEXT NOT NULL, builtin INTEGER NOT NULL, created_at TEXT NOT NULL, \
-                 updated_at TEXT NOT NULL); \
-             DROP INDEX idx_sessions_sampling_preset; \
-             ALTER TABLE sessions DROP COLUMN sampling_preset_id; \
-             DROP TABLE sampling_presets; \
-             DROP TABLE instruct_presets; \
-             DROP TABLE context_presets; \
-             DROP TABLE reasoning_presets; \
-             ALTER TABLE sessions DROP COLUMN custom_name; \
-             ALTER TABLE characters DROP COLUMN creator_notes; \
-             ALTER TABLE characters DROP COLUMN picture_png; \
-             ALTER TABLE characters DROP COLUMN picture_key; \
-             ALTER TABLE personas DROP COLUMN picture_png; \
-             ALTER TABLE personas DROP COLUMN picture_key;",
-        )
-        .expect("schema is rewound to v11");
+    let connection = rusqlite::Connection::open(db_path).expect("database opens");
+    rewind_schema(&connection, 11).expect("schema is rewound to v11");
 }
 
 #[expect(

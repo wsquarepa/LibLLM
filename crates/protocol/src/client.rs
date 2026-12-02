@@ -147,6 +147,9 @@ struct SseEvent {
 
 /// A token event from a streaming completion response.
 pub enum StreamToken {
+    /// The server accepted the request: its response arrived with a success status, so it has
+    /// the prompt. Sent once, before any fragment.
+    Accepted,
     /// An incremental text fragment received during generation.
     Token(String),
     /// Generation completed; contains the full concatenated response text.
@@ -323,6 +326,16 @@ impl ApiClient {
                 return Err(err);
             }
         };
+        if sender.send(StreamToken::Accepted).await.is_err() {
+            tracing::info!(
+                phase = "done",
+                result = "ok",
+                reason = "receiver_dropped",
+                elapsed_ms = start.elapsed().as_secs_f64() * 1000.0,
+                "client.stream"
+            );
+            return Ok(String::new());
+        }
         let mut stream = resp.bytes_stream();
         let mut buffer = Vec::<u8>::new();
         let mut consumed = 0usize;

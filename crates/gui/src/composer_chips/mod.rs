@@ -77,7 +77,7 @@ const PROMPTS_UNLISTED: &str = "The system prompts cannot be listed";
 const PROMPTS_LOADING: &str = "The system prompts are loading";
 const NO_SYSTEM_PROMPT: &str = "No system prompt";
 const NO_SAMPLING_PRESET: &str = "No sampling preset";
-const WORLD_BOOKS_UNLISTED: &str = "The world books cannot be listed";
+const WORLD_BOOKS_UNLISTED: &str = "The World books cannot be listed";
 /// The gap between a chip and the menu that opens above it.
 const MENU_OFFSET: Pixels = px(9.);
 /// The toolkit's popover keeps this far inside the window, moving over its trigger if it must.
@@ -191,7 +191,7 @@ impl ChipKind {
             Self::Character => Some("Filter characters"),
             Self::Persona => Some("Filter personas"),
             Self::Sampling | Self::Prompt => None,
-            Self::WorldBooks => Some("Filter world books"),
+            Self::WorldBooks => Some("Filter World books"),
         }
     }
 }
@@ -248,7 +248,7 @@ pub enum ChipEvent {
         note: AuthorNote,
     },
     EditCharacter,
-    /// The open session attaches the world book itself, or stops.
+    /// The open session attaches the World book itself, or stops.
     WorldBook {
         id: Uuid,
         attached: bool,
@@ -352,7 +352,7 @@ pub struct ComposerChips {
     unavailable: bool,
     /// `None` when the presets could not be listed, which disables the Sampling preset chip.
     sampling: Option<SamplingChoices>,
-    /// Every stored world book as the open session sees it, or `None` when they could not be
+    /// Every stored World book as the open session sees it, or `None` when they could not be
     /// listed, which disables the World books chip.
     world_books: Option<Vec<SessionBook>>,
     /// The open session's Active entries, in injection order.
@@ -425,7 +425,7 @@ impl ComposerChips {
         self.sampling.as_ref()
     }
 
-    /// The world books on offer, or `None` when they could not be listed.
+    /// The World books on offer, or `None` when they could not be listed.
     pub fn world_books(&self) -> Option<&[SessionBook]> {
         self.world_books.as_deref()
     }
@@ -575,7 +575,7 @@ impl ComposerChips {
             }
     }
 
-    /// Replaces the world books on offer, or shows why they could not be listed.
+    /// Replaces the World books on offer, or shows why they could not be listed.
     pub fn show_world_books(
         &mut self,
         listed: anyhow::Result<Vec<SessionBook>>,

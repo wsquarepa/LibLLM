@@ -41,7 +41,7 @@ pub use migrations::{
     CONTENT_TABLES, CURRENT_VERSION, ContentTable, MigrationInputs, PRESET_IMPORT_VERSION,
 };
 pub use sessions::{CharacterBinding, LastMessage, SessionListEntry};
-pub use worldbooks::WorldBookListing;
+pub use worldbooks::{WorldBookCounts, WorldBookListing};
 
 static CIPHER_LOG_SUPPRESSED: OnceLock<()> = OnceLock::new();
 
@@ -479,6 +479,13 @@ impl Database {
 
     pub fn load_session(&self, id: &str) -> Result<Session> {
         sessions::load_session(&self.conn, id)
+    }
+
+    /// The session `id` with only its character and cast read, every other field left at its
+    /// default: what deciding its type and card needs, without its message tree. Errors with
+    /// [`DbError::SessionNotFound`] when no such session exists.
+    pub fn load_session_cast(&self, id: &str) -> Result<Session> {
+        sessions::load_session_cast(&self.conn, id)
     }
 
     /// The session's author's note as stored, with empty text when it has none. Errors with

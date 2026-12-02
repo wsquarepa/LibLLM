@@ -100,7 +100,7 @@ pub(crate) fn listing_of(command: &CommandInfo) -> Option<Listing> {
         "/continue" => (IconName::StepForward, SESSION),
         "/branch" => (IconName::GitBranch, SESSION),
         "/chat" => (IconName::MessageSquare, SESSION),
-        "/export" => (IconName::Download, SESSION),
+        "/export" => (IconName::Upload, SESSION),
         "/character" => (IconName::UserRound, "Characters"),
         "/persona" => (IconName::Users, "Personas"),
         "/preset" => (IconName::SlidersHorizontal, "Sampling presets"),

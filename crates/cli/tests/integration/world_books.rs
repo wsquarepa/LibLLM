@@ -16,6 +16,7 @@ use adamantine_core::persona::PersonaFile;
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::worldinfo::WorldBook;
 use adamantine_storage::db::Database;
+use adamantine_storage::db::migrations::rewind::rewind_schema;
 use common::client_bin;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
@@ -25,26 +26,6 @@ const SESSION: &str = "existing";
 const MIDDLE_EARTH_LORE: &str = "The Shire lies in the north-west.";
 /// UUIDv5 of `worldbook:middle-earth` in ADR-0018's namespace, computed outside this codebase.
 const MIDDLE_EARTH_ID: &str = "317b8b02-4bc4-5788-86d5-a0acff4a2bc3";
-
-/// What 3.x left on disk: World books keyed by slug, and session attachments holding whatever
-/// name the attaching code stored, which was not always the slug.
-const SCHEMA_3X_WORLD_BOOKS: &str = "
-    DELETE FROM schema_version WHERE version > 20;
-    DROP TABLE session_worldbooks;
-    DROP TABLE worldbooks;
-    CREATE TABLE worldbooks (
-        slug TEXT PRIMARY KEY NOT NULL,
-        name TEXT NOT NULL,
-        entries TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-    );
-    CREATE TABLE session_worldbooks (
-        session_id TEXT NOT NULL,
-        worldbook_slug TEXT NOT NULL,
-        PRIMARY KEY (session_id, worldbook_slug),
-        FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-    );";
 
 /// Stores, in the current schema, a session `SESSION` led by a character and attaching the World
 /// books `attached`.
@@ -85,7 +66,9 @@ fn seed_3x_books(data: &Path, books: &[(&str, &str, &WorldBook)], attached: &[&s
     seed_session(&mut Database::open(&db_path, None).unwrap(), Vec::new());
 
     let connection = rusqlite::Connection::open(&db_path).unwrap();
-    connection.execute_batch(SCHEMA_3X_WORLD_BOOKS).unwrap();
+    // What 3.x left on disk: World books keyed by slug, and session attachments holding
+    // whatever name the attaching code stored, which was not always the slug.
+    rewind_schema(&connection, 20).unwrap();
     for (slug, name, book) in books {
         connection
             .execute(
@@ -351,7 +334,7 @@ fn a_rename_onto_a_taken_name_is_refused_and_leaves_both_books_unchanged() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "stderr: {stderr}");
     assert!(
-        stderr.contains("a world book named \"ARDA\" already exists"),
+        stderr.contains("a World book named \"ARDA\" already exists"),
         "stderr: {stderr}"
     );
     let after = (
@@ -426,6 +409,7 @@ async fn books_the_3x_migrate_tool_keyed_by_file_stem_migrate_to_distinct_uuids_
         ("My Lore", "My Lore", "Lore from My Lore.json."),
         ("my-lore", "my lore", "Lore from my-lore.json."),
         ("blank-book", "  ", "Lore from blank-book.json."),
+        (" padded stem ", "", "Lore from  padded stem .json."),
     ];
     let books: Vec<WorldBook> = rows
         .iter()
@@ -460,6 +444,7 @@ async fn books_the_3x_migrate_tool_keyed_by_file_stem_migrate_to_distinct_uuids_
         ("My Lore", "Lore from My Lore.json."),
         ("my lore (2)", "Lore from my-lore.json."),
         ("blank-book", "Lore from blank-book.json."),
+        ("padded stem", "Lore from  padded stem .json."),
     ] {
         let json = edited_json(dir.path(), name);
         assert_eq!(json["name"], name);
@@ -476,7 +461,8 @@ async fn books_the_3x_migrate_tool_keyed_by_file_stem_migrate_to_distinct_uuids_
          \"790cd001-6f49-553f-93ab-50f96bf336b5\", \
          \"1bd04abd-6c33-5bd5-ad6d-505863e2c91b\", \
          \"fd7dae52-4fb3-539a-b7fa-9b366a903f04\", \
-         \"c720fe48-f8ac-536c-8586-5c419a443cda\"]\n"
+         \"c720fe48-f8ac-536c-8586-5c419a443cda\", \
+         \"b61d1097-4bfb-52a9-bd58-047e6a8926c5\"]\n"
     );
 }
 

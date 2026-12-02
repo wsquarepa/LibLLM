@@ -6,6 +6,7 @@ use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::NewChat;
 use adamantine_cli::cli::{Args, Command};
 use adamantine_core::author_note::AuthorNote;
+use adamantine_core::regex_rules::{RegexRule, Scope, Target};
 use adamantine_core::sampling::{
     DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingParams,
 };
@@ -479,7 +480,7 @@ fn note_placement_flags_require_note_text() {
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{stderr}");
-        assert!(stderr.contains("  --note <NOTE>"), "{stderr}");
+        assert!(stderr.contains("--note <NOTE>"), "{stderr}");
     }
 }
 
@@ -1376,6 +1377,50 @@ async fn a_failed_one_shot_leaves_the_existing_branch_unchanged() {
 }
 
 #[tokio::test]
+async fn a_one_shot_reply_the_receive_rules_remove_says_so_without_saving_a_session() {
+    let data = tempfile::tempdir().unwrap();
+    let db = Database::open(&data.path().join("data.db"), None).unwrap();
+    db.append_regex_rule(
+        uuid::Uuid::new_v4(),
+        &RegexRule {
+            name: "Drop everything".to_owned(),
+            pattern: "(?s).*".to_owned(),
+            replacement: String::new(),
+            scopes: [Scope::PromptRecv].into(),
+            targets: [Target::Assistant].into(),
+            enabled: true,
+        },
+    )
+    .unwrap();
+    drop(db);
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "data: {\"choices\":[{\"text\":\"reply-marker\"}]}\n\ndata: [DONE]\n\n",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut command = plaintext_run(data.path());
+    command.args(["--api-url", &server.uri(), "-m", "hello"]);
+    let output = tokio::task::spawn_blocking(move || command.output())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("The prompt receive rules removed the whole reply"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("empty reply"), "{stderr}");
+    let db = Database::open_for_reading(&data.path().join("data.db"), None).unwrap();
+    assert!(db.list_sessions().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn an_empty_one_shot_exits_unsuccessfully_without_saving_a_session() {
     let data = tempfile::tempdir().unwrap();
     let server = MockServer::start().await;
@@ -1578,6 +1623,45 @@ async fn a_run_note_at_the_cards_depth_follows_the_card_note_and_preserves_the_s
     assert_eq!(
         db.load_session("existing").unwrap().author_note,
         Some(saved_note)
+    );
+}
+
+#[tokio::test]
+async fn a_stored_session_note_at_the_cards_depth_follows_the_card_note() {
+    let data = tempfile::tempdir().unwrap();
+    let mut db = Database::open(&data.path().join("data.db"), None).unwrap();
+    let mut card = common::simple_character("Ada", "Counts numbers.");
+    card.author_note = Some(AuthorNote {
+        text: "Card note.".to_owned(),
+        depth: 1,
+        at_top: false,
+    });
+    db.insert_character("ada", &card).unwrap();
+    let mut session = Session {
+        character: Some("ada".to_owned()),
+        author_note: Some(AuthorNote {
+            text: "Saved note.".to_owned(),
+            depth: 1,
+            at_top: false,
+        }),
+        ..Session::default()
+    };
+    session
+        .tree
+        .push(None, Message::new(Role::Assistant, "Welcome.".to_owned()));
+    db.insert_session("existing", &session).unwrap();
+    drop(db);
+
+    let (prompt, _) = sent_prompt(data.path(), &["--continue", "existing", "-t", "ChatML"]).await;
+
+    assert!(
+        prompt.ends_with(
+            "<|im_start|>assistant\nWelcome.<|im_end|>\n\
+             <|im_start|>system\nCard note.<|im_end|>\n\
+             <|im_start|>system\nSaved note.<|im_end|>\n\
+             <|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n"
+        ),
+        "{prompt}"
     );
 }
 

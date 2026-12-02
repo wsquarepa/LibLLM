@@ -1,6 +1,7 @@
 //! Streaming chat: sending, stopping, continuing, failures, following new text, and the context
 //! strip with the server probes that feed it.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -9,6 +10,7 @@ use adamantine_app::sessions_store;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::config::{AuthKind, Config, SummarizationConfig};
 use adamantine_core::persona::PersonaFile;
+use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
 use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
@@ -522,6 +524,38 @@ async fn an_empty_reply_shows_a_retry_and_keeps_only_the_user_message(cx: &mut T
     wait_for_idle_chat(&view, &mut visual);
     assert_eq!(shown_texts(&view, &visual), ["Are you there?", "Here now"]);
     assert!(chat_error(&view, &visual).is_none());
+}
+
+#[gpui::test]
+async fn a_reply_the_receive_rules_remove_says_so_and_keeps_only_the_user_message(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["<junk>"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat_configured_with_rules(
+        cx,
+        Config::default(),
+        &format!("{}/v1", server.uri()),
+        &[],
+        &[RegexRule {
+            scopes: BTreeSet::from([Scope::PromptRecv]),
+            ..display_rule("<junk>", "", RuleTarget::Assistant)
+        }],
+    );
+
+    submit(&mut visual, "Are you there?");
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+    assert_eq!(
+        chat_error(&view, &visual).as_deref(),
+        Some("The prompt receive rules removed the whole reply")
+    );
+    assert_eq!(
+        stored_messages(&id),
+        [(Role::User, "Are you there?".to_owned())]
+    );
 }
 
 #[gpui::test]

@@ -1262,6 +1262,10 @@ async fn with_attachments_turned_off_a_drop_and_a_paste_never_attach(cx: &mut Te
         chat_note(&view, &visual).as_deref(),
         Some("Attachments are turned off.")
     );
+    assert!(
+        view.read_with(&visual, |view, _| view.library().is_none()),
+        "a drop on the composer never opens the Library"
+    );
     paste_files(&mut visual, &paths);
     select_all_and_clear(&mut visual);
     let text = paths[0].display().to_string();
@@ -1657,4 +1661,59 @@ async fn a_pending_thumbnail_shows_the_sessions_summary_of_the_same_text_and_off
 
     assert_eq!(summary_shown(&view, &visual).1, None);
     assert_eq!(file_summary_requests(&runtime, &server), 0);
+}
+
+#[gpui::test]
+async fn a_pasted_path_whose_file_is_refused_at_attach_says_so_and_attaches_nothing(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    let (_files, paths) = files_on_disk(&[("blob.bin", "\u{0}")]);
+    std::fs::write(&paths[0], [0xff, 0xfe, 0x00]).expect("binary file is written");
+    let text = paths[0].display().to_string();
+
+    paste_path(&view, &mut visual, &text);
+    click(&mut visual, PASTE_ATTACH_SELECTOR);
+    wait_until(&mut visual, |visual| !refusals(&view, visual).is_empty());
+
+    assert_eq!(refusals(&view, &visual), ["blob.bin isn't text or a PDF"]);
+    assert_eq!(thumbnails(&view, &visual), Vec::<String>::new());
+    assert_eq!(paste_confirm(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_drop_of_several_files_keeps_them_under_the_cap_in_the_order_dropped(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
+    slow_tokenizer(&runtime, &server, "slow", 7, Duration::from_millis(1000));
+    cx.executor().allow_parking();
+    let mut config = Config::default();
+    config.files.per_message_bytes = 10;
+    let (view, mut visual, _) = open_chat_configured(cx, config, &mock_backend_url(&server), &[]);
+    wait_for_strip_reading(&view, &mut visual, "7 / 8,192 tokens");
+    let (_files, paths) = files_on_disk(&[("first.md", "slow12"), ("second.md", "78901")]);
+    let composer = composer_center(&mut visual);
+
+    drop_files(&mut visual, composer, &paths);
+    wait_until(&mut visual, |visual| {
+        !refusals(&view, visual).is_empty()
+            && thumbnails(&view, visual)
+                .iter()
+                .all(|label| label.ends_with("tokens"))
+    });
+
+    assert_eq!(
+        thumbnails(&view, &visual),
+        ["first.md \u{b7} 6 B \u{b7} 7 tokens"],
+        "the file dropped first is kept though it was read last"
+    );
+    assert_eq!(
+        refusals(&view, &visual),
+        ["Attachments would total 11 B; the limit per message is 10 B"]
+    );
 }

@@ -5,9 +5,10 @@
 //! [`plan_edit`] plans the same for the edit of a user message.
 //! [`plan_regeneration`] supplies the existing Summary's range to the same runner.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
-use adamantine_core::files::{files_to_summarize_from_messages, is_snapshot};
+use adamantine_core::files::{FileToSummarize, files_to_summarize_from_messages, is_snapshot};
 use adamantine_core::session::{Message, Node, NodeId, Role, Session};
 use adamantine_core::text::error_chain;
 use adamantine_protocol::ApiError;
@@ -403,6 +404,10 @@ impl CondensePlan {
         ctx: &ChatContext,
         stop: &StopHandle,
     ) -> Result<Condensed, CondenseError> {
+        let files = files_to_summarize_from_messages(&self.request);
+        if files.is_empty() {
+            return self.summarize_and_store(ctx, stop, None).await;
+        }
         let open_ctx = ctx.clone();
         let mut file_summarizer =
             tokio::task::spawn_blocking(move || FileSummarizer::open(&open_ctx))
@@ -410,7 +415,7 @@ impl CondensePlan {
                 .map_err(CondenseError::Interrupted)?
                 .map_err(CondenseError::FileSummaries)?;
         let outcome = self
-            .summarize_and_store(ctx, stop, &mut file_summarizer)
+            .summarize_and_store(ctx, stop, Some((&mut file_summarizer, files)))
             .await;
         if matches!(outcome, Ok(Condensed::Stored { .. })) {
             return outcome;
@@ -426,18 +431,17 @@ impl CondensePlan {
         outcome
     }
 
-    /// [`Self::run`] once `file_summarizer` is open, without deleting the file summaries it
-    /// started when it does not store the Summary.
+    /// [`Self::run`] with the file summarizer open on the request's `files`, when it has any,
+    /// without deleting the file summaries it started when it does not store the Summary.
     async fn summarize_and_store(
         self,
         ctx: &ChatContext,
         stop: &StopHandle,
-        file_summarizer: &mut FileSummarizer,
+        files: Option<(&mut FileSummarizer, Vec<FileToSummarize>)>,
     ) -> Result<Condensed, CondenseError> {
         let client = ctx.summarization_client();
         let url = client.completions_url();
         let summarizer = Summarizer::new(client, ctx.summarization.prompt.clone());
-        let files = files_to_summarize_from_messages(&self.request);
         let request: Vec<&Message> = self.request.iter().collect();
         let budget = ctx
             .context_limit
@@ -446,7 +450,12 @@ impl CondensePlan {
             biased;
             () = stop.stopped() => None,
             summarized = async {
-                let file_summaries = file_summarizer.ensure_ready(&self.session_id, &files).await?;
+                let file_summaries = match files {
+                    Some((file_summarizer, files)) => {
+                        file_summarizer.ensure_ready(&self.session_id, &files).await?
+                    }
+                    None => HashMap::new(),
+                };
                 Ok::<_, FileSummaryError>(
                     summarizer
                         .summarize(

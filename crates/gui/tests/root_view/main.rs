@@ -32,6 +32,7 @@ mod sidebar;
 mod slash_commands;
 mod startup;
 mod support;
+mod themes;
 mod update_notice;
 mod verify;
 mod window;

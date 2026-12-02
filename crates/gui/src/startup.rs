@@ -14,6 +14,7 @@ use adamantine_app::settings::Environment;
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_core::config::{Config, WindowConfig};
 use adamantine_core::text::error_chain;
+use anyhow::Context as _;
 #[cfg(windows)]
 use gpui::Window;
 use gpui::{
@@ -99,14 +100,13 @@ pub fn window_options(window: &WindowConfig, cx: &App) -> WindowOptions {
     }
 }
 
-/// Registers the bundled fonts and themes and initialises the component toolkit, key bindings
-/// and tokio bridge. Call once before opening a window. Returns an error if asset registration
-/// or runtime startup fails.
+/// Registers the bundled fonts, initialises the component toolkit, builds the built-in themes and
+/// sets up the key bindings and tokio bridge. Call once before opening a window. Returns an error
+/// if asset registration, a built-in theme or runtime startup fails.
 pub fn init(cx: &mut App) -> gpui::Result<()> {
     assets::register_fonts(cx)?;
     gpui_component::init(cx);
-    theme::register_built_in_themes(cx)
-        .map_err(|error| error.context("failed to register the bundled Light and Dark themes"))?;
+    theme::load_built_ins(cx).context("failed to load the bundled Light and Dark themes")?;
     crate::app_view::feedback::configure(cx);
     keyboard::bind_keys(cx);
     Ok(tokio_bridge::init(cx)?)

@@ -21,7 +21,7 @@ use gpui_component::dialog::DialogEntrance;
 use thiserror::Error;
 
 use super::presets::{StoredLibrary, read_library};
-use super::{AppView, OpenDirectory, RegexRule, RejectedPresetFile, feedback};
+use super::{AppView, OpenDirectory, RejectedPresetFile, UnimportedRegexRules, feedback};
 use crate::launch::Failure;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
@@ -42,7 +42,7 @@ struct Reopened {
     open: OpenDirectory,
     library: StoredLibrary,
     rejected_presets: Vec<RejectedPresetFile>,
-    unimported_regex_rules: Vec<RegexRule>,
+    unimported_regex_rules: Option<UnimportedRegexRules>,
 }
 
 /// What the worker hands back: the keys it was lent, the database reopened after the work with

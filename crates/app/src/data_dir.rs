@@ -32,6 +32,7 @@ use zeroize::Zeroizing;
 use crate::data_dir_validation::has_legacy_data;
 use crate::presets::PresetLibrary;
 use crate::regex_rules;
+use crate::unimported_regex::{self, UnimportedRegexRules};
 use crate::writer_lock::{WriterLock, WriterLockError};
 
 pub(crate) const DATABASE_FILE: &str = "data.db";
@@ -131,9 +132,9 @@ pub struct MainDatabase {
     pub database: Database,
     /// The preset files a migration run by this call could not import. They are still on disk.
     pub rejected_presets: Vec<RejectedPresetFile>,
-    /// The `[[regex]]` entries this call found in `config.toml` after the regex rule import and
-    /// removed from it without importing them, each one the database did not already hold.
-    pub unimported_regex_rules: Vec<RegexRule>,
+    /// The `[[regex]]` entries this call found in `config.toml` after the regex rule import that
+    /// the database did not already hold, and where their text went.
+    pub unimported_regex_rules: Option<UnimportedRegexRules>,
 }
 
 /// A database that has just been opened.
@@ -479,10 +480,13 @@ fn finish_migrations(path: &Path, opening: Opening) -> MainDatabase {
 /// Returns the `[[regex]]` entries the database does not hold, once the file without them has
 /// been written. Right after the import the database holds every entry, so this is only ever an
 /// entry added after it.
-fn rewrite_config_after_migrations(path: &Path, database: &Database) -> Vec<RegexRule> {
+fn rewrite_config_after_migrations(
+    path: &Path,
+    database: &Database,
+) -> Option<UnimportedRegexRules> {
     let config = path.join("config.toml");
     rewrite_config_identities(&config, database);
-    remove_config_regex_rules(&config, database)
+    remove_config_regex_rules(path, &config, database)
 }
 
 /// Drops `[sampling]` from `config`, and names its presets and World books by their identities.
@@ -514,43 +518,83 @@ fn rewrite_config_identities(config: &Path, database: &Database) {
     }
 }
 
-/// Drops the `[[regex]]` table from `config` and returns its entries `database` does not hold,
-/// once the file without them is written.
-fn remove_config_regex_rules(config: &Path, database: &Database) -> Vec<RegexRule> {
-    let mut unimported = Vec::new();
+/// Drops the `[[regex]]` table from `config`, the file of the data `directory`. The text of the
+/// entries `database` does not hold is first written to a new file in `directory`, so removing
+/// them loses nothing; when that fails the table stays where it is. Returns those entries and
+/// where their text went, once the file without them is written.
+fn remove_config_regex_rules(
+    directory: &Path,
+    config: &Path,
+    database: &Database,
+) -> Option<UnimportedRegexRules> {
+    let mut unimported = None;
     let rewritten = adamantine_config::rewrite_config(config, |document| {
         let found = adamantine_config::legacy_regex_rules(config, document);
         let Some(found) = found.and_then(|found| regex_entries_to_remove(found, database)) else {
             return false;
         };
+        if !found.is_empty() {
+            let text = adamantine_config::legacy_regex_text(document, |position| {
+                found.iter().any(|(index, _)| *index == position)
+            })
+            .unwrap_or_default();
+            let saved = unimported_regex::save_removed_entries(
+                directory,
+                &adamantine_core::session::now_compact(),
+                &text,
+            );
+            let kept = saved.is_err();
+            unimported = Some(match saved {
+                Ok(file) => UnimportedRegexRules::Saved {
+                    rules: rules_of(found),
+                    file,
+                },
+                Err(error) => UnimportedRegexRules::Kept {
+                    rules: rules_of(found),
+                    error,
+                },
+            });
+            if kept {
+                return false;
+            }
+        }
         document.remove(adamantine_config::LEGACY_REGEX_KEY);
-        unimported = found;
         true
     });
     match rewritten {
         Ok(()) => {
-            if !unimported.is_empty() {
-                tracing::warn!(
-                    count = unimported.len(),
+            match &unimported {
+                Some(UnimportedRegexRules::Saved { rules, file }) => tracing::warn!(
+                    count = rules.len(),
+                    file = %file.display(),
                     "regex_migration.config_entries_not_imported"
-                );
+                ),
+                Some(UnimportedRegexRules::Kept { error, .. }) => tracing::warn!(
+                    error = %error_chain(error),
+                    "regex_migration.config_entries_not_saved"
+                ),
+                None => {}
             }
             unimported
         }
         Err(error) => {
             tracing::warn!(error = %error_chain(&error), "regex_migration.config_rewrite_failed");
-            Vec::new()
+            None
         }
     }
 }
 
-/// The `[[regex]]` entries `found` that `database` does not hold, when the table can be removed.
-/// A table that cannot be read as 3.x rules, or compared because the stored rules cannot be read,
-/// is logged and kept, so no entry goes unreported.
+fn rules_of(found: Vec<(usize, RegexRule)>) -> Vec<RegexRule> {
+    found.into_iter().map(|(_, rule)| rule).collect()
+}
+
+/// The `[[regex]]` entries `found` that `database` does not hold, each with its position in the
+/// table, when the table can be removed. A table that cannot be read as 3.x rules, or compared
+/// because the stored rules cannot be read, is logged and kept, so no entry goes unreported.
 fn regex_entries_to_remove(
     found: Result<Vec<RegexRule>, ConfigError>,
     database: &Database,
-) -> Option<Vec<RegexRule>> {
+) -> Option<Vec<(usize, RegexRule)>> {
     let found = found
         .inspect_err(|error| {
             tracing::warn!(error = %error_chain(error), "regex_migration.config_table_unreadable");
@@ -564,7 +608,8 @@ fn regex_entries_to_remove(
     Some(
         found
             .into_iter()
-            .filter(|rule| !stored.contains(rule))
+            .enumerate()
+            .filter(|(_, rule)| !stored.contains(rule))
             .collect(),
     )
 }
@@ -656,7 +701,7 @@ fn discard_partial_setup(path: &Path) {
 mod tests {
     use std::collections::BTreeSet;
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
     use zeroize::Zeroizing;
@@ -667,6 +712,7 @@ mod tests {
         set_up_plaintext, unlock,
     };
     use crate::regex_rules;
+    use crate::unimported_regex::UnimportedRegexRules;
     use crate::writer_lock::{WriterLock, WriterLockError};
 
     const PASSKEY: &str = "correct horse battery staple";
@@ -1008,7 +1054,7 @@ target = ["assistant", "system"]
             legacy_rules()
         );
         assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
-        assert!(opened.unimported_regex_rules.is_empty());
+        assert!(opened.unimported_regex_rules.is_none());
     }
 
     #[test]
@@ -1028,7 +1074,7 @@ target = ["assistant", "system"]
             legacy_rules()
         );
         assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
-        assert!(opened.unimported_regex_rules.is_empty());
+        assert!(opened.unimported_regex_rules.is_none());
     }
 
     #[cfg(unix)]
@@ -1067,14 +1113,67 @@ target = ["assistant", "system"]
         set_mode(0o700);
         let retried = open_plaintext(dir.path()).unwrap();
 
-        assert!(failed.unwrap().is_empty());
+        assert!(failed.unwrap().is_none());
         assert_eq!(kept.unwrap(), legacy);
         assert_eq!(
             regex_rules::rules(&retried.database).unwrap(),
             legacy_rules()
         );
         assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
-        assert!(retried.unimported_regex_rules.is_empty());
+        assert!(retried.unimported_regex_rules.is_none());
+    }
+
+    fn saved_regex_rules(report: Option<UnimportedRegexRules>) -> (Vec<RegexRule>, PathBuf) {
+        match report {
+            Some(UnimportedRegexRules::Saved { rules, file }) => (rules, file),
+            other => panic!("expected the entries to be saved, got {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn entries_that_cannot_be_saved_stay_in_the_config_and_are_saved_by_a_later_open() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        drop(set_up_plaintext(dir.path()).unwrap());
+        let config = dir.path().join("config.toml");
+        let original = format!("{KEPT_CONFIG}{LEGACY_REGEX}");
+        fs::write(&config, &original).unwrap();
+        let set_mode = |mode| {
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // A held connection keeps the WAL sidecars, so the database stays openable while the
+        // read-only directory refuses the file for the removed entries.
+        let sidecar_holder = rusqlite::Connection::open(dir.path().join("data.db")).unwrap();
+        sidecar_holder
+            .execute_batch("PRAGMA journal_mode = WAL; SELECT * FROM sessions;")
+            .unwrap();
+        set_mode(0o500);
+        if fs::write(dir.path().join("write-probe"), "").is_ok() {
+            set_mode(0o700);
+            eprintln!(
+                "skipped: this user can write into a read-only directory, so the file for the \
+                 removed entries cannot be made to fail"
+            );
+            return;
+        }
+
+        let failed = open_plaintext(dir.path()).map(|opened| opened.unimported_regex_rules);
+        let kept = fs::read_to_string(&config);
+        set_mode(0o700);
+        let retried = open_plaintext(dir.path()).unwrap();
+
+        let Some(UnimportedRegexRules::Kept { rules, error }) = failed.unwrap() else {
+            panic!("expected the entries to be reported as kept");
+        };
+        assert_eq!(rules, legacy_rules());
+        assert_eq!(error.directory, dir.path());
+        assert_eq!(kept.unwrap(), original);
+        let (saved, file) = saved_regex_rules(retried.unimported_regex_rules);
+        assert_eq!(saved, legacy_rules());
+        assert_eq!(fs::read_to_string(file).unwrap(), LEGACY_REGEX);
+        assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
     }
 
     #[test]
@@ -1092,7 +1191,20 @@ target = ["assistant", "system"]
         assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
         assert_eq!(regex_rules::rules(&opened.database).unwrap(), [held]);
         let broken = legacy_rules().swap_remove(1);
-        assert_eq!(opened.unimported_regex_rules, [broken, colour]);
+        let (rules, file) = saved_regex_rules(opened.unimported_regex_rules);
+        assert_eq!(rules, [broken, colour]);
+        let from_broken = LEGACY_REGEX.find("\n[[regex]]\nname = \"broken\"").unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            LEGACY_REGEX[from_broken..]
+        );
+        assert_eq!(file.parent().unwrap(), dir.path());
+        assert!(
+            file.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("regex-rules-not-imported-")
+        );
     }
 
     #[test]
@@ -1112,8 +1224,9 @@ target = ["assistant", "system"]
 
         let opened = open_plaintext(dir.path()).unwrap();
 
+        let (rules, _) = saved_regex_rules(opened.unimported_regex_rules);
         assert_eq!(
-            opened.unimported_regex_rules,
+            rules,
             [RegexRule {
                 enabled: false,
                 ..stored
@@ -1135,7 +1248,7 @@ target = ["assistant", "system"]
         let opened = open_plaintext(dir.path()).unwrap();
 
         assert_eq!(fs::read_to_string(&config).unwrap(), unparsable);
-        assert!(opened.unimported_regex_rules.is_empty());
+        assert!(opened.unimported_regex_rules.is_none());
     }
 
     #[test]
@@ -1155,7 +1268,7 @@ target = ["assistant", "system"]
         let opened = open_plaintext(dir.path()).unwrap();
 
         assert_eq!(fs::read_to_string(&config).unwrap(), legacy);
-        assert!(opened.unimported_regex_rules.is_empty());
+        assert!(opened.unimported_regex_rules.is_none());
     }
 
     #[test]

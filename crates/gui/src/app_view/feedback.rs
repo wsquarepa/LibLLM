@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use adamantine_app::unimported_regex::UnimportedRegexRules;
 use adamantine_core::preset::RejectedPresetFile;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::text::error_chain;
@@ -123,14 +124,18 @@ pub(super) fn file_written(
 ) {
     let message = message.into();
     observe(cx, || FeedbackText::Toast(message.clone()));
-    let notification = Notification::success(message).action(move |_, _, _| {
-        let path = path.clone();
-        Button::new(FEEDBACK_REVEAL_SELECTOR)
-            .debug_selector(|| FEEDBACK_REVEAL_SELECTOR.to_owned())
-            .label("Show in folder")
-            .on_click(move |_, _, cx| reveal(&path, cx))
-    });
+    let notification =
+        Notification::success(message).action(move |_, _, _| show_in_folder_button(&path));
     window.push_notification(notification, cx);
+}
+
+/// The toast action that reveals `path` in the platform's file manager.
+fn show_in_folder_button(path: &Path) -> Button {
+    let path = path.to_path_buf();
+    Button::new(FEEDBACK_REVEAL_SELECTOR)
+        .debug_selector(|| FEEDBACK_REVEAL_SELECTOR.to_owned())
+        .label("Show in folder")
+        .on_click(move |_, _, cx| reveal(&path, cx))
 }
 
 /// The sticky warning for a renamed theme whose old file at `path` could not be removed: the
@@ -145,13 +150,7 @@ pub(super) fn theme_file_left_over(path: PathBuf, window: &mut Window, cx: &mut 
     observe(cx, || FeedbackText::Toast(message.clone()));
     let notification = Notification::warning(message)
         .autohide(false)
-        .action(move |_, _, _| {
-            let path = path.clone();
-            Button::new(FEEDBACK_REVEAL_SELECTOR)
-                .debug_selector(|| FEEDBACK_REVEAL_SELECTOR.to_owned())
-                .label("Show in folder")
-                .on_click(move |_, _, cx| reveal(&path, cx))
-        });
+        .action(move |_, _, _| show_in_folder_button(&path));
     window.push_notification(notification, cx);
 }
 
@@ -239,22 +238,55 @@ pub(super) fn presets_not_imported(
 }
 
 /// One sticky failure toast that names every `[[regex]]` entry removed from `config.toml` without
-/// being imported, with what it takes to add it again.
-pub(super) fn regex_rules_not_imported(rules: &[RegexRule], window: &mut Window, cx: &mut App) {
+/// being imported, with what it takes to add it again. When their text was saved to a file, the
+/// toast names it and offers Show in folder; when it could not be, the entries stay in
+/// `config.toml` and the toast says why.
+pub(super) fn regex_rules_not_imported(
+    report: &UnimportedRegexRules,
+    window: &mut Window,
+    cx: &mut App,
+) {
     const TITLE: &str = "Regex rules were removed from config.toml";
-    let entries: Vec<String> = rules
-        .iter()
-        .map(|rule| format!("{}: {:?} → {:?}", rule.name, rule.pattern, rule.replacement))
-        .collect();
-    let report: SharedString = format!(
-        "Regex rules live in the database now, so these [[regex]] entries were removed from \
-         config.toml without being imported. Add them again in Library › Regex rules.\n{}",
-        entries.join("\n")
-    )
-    .into();
-    observe(cx, || FeedbackText::Toast(report.clone()));
-    let notification = Notification::error(report.clone()).title(TITLE);
-    push_with_details(notification, TITLE, report, window, cx);
+    const KEPT_TITLE: &str = "Regex rules could not be saved";
+    let listing = |rules: &[RegexRule]| {
+        rules
+            .iter()
+            .map(|rule| format!("{}: {:?} → {:?}", rule.name, rule.pattern, rule.replacement))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let (title, message, saved_file) = match report {
+        UnimportedRegexRules::Saved { rules, file } => (
+            TITLE,
+            format!(
+                "Regex rules live in the database now, so these [[regex]] entries were removed \
+                 from config.toml without being imported. Their original text is saved in {}. \
+                 Add them again in Library › Regex rules.\n{}",
+                file.display(),
+                listing(rules)
+            ),
+            Some(file.clone()),
+        ),
+        UnimportedRegexRules::Kept { rules, error } => (
+            KEPT_TITLE,
+            format!(
+                "Regex rules live in the database now, so these [[regex]] entries in config.toml \
+                 are not applied, and they stay there because their text could not be saved \
+                 first: {}\n{}",
+                error_chain(error),
+                listing(rules)
+            ),
+            None,
+        ),
+    };
+    let message: SharedString = message.into();
+    observe(cx, || FeedbackText::Toast(message.clone()));
+    let notification = Notification::error(message).title(title).autohide(false);
+    let notification = match saved_file {
+        Some(file) => notification.action(move |_, _, _| show_in_folder_button(&file)),
+        None => notification,
+    };
+    window.push_notification(notification, cx);
 }
 
 /// The sticky toast for `count` enabled regex rules whose patterns do not compile and so are

@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use adamantine_app::chat::system_clock;
@@ -13,7 +14,8 @@ use adamantine_app::settings::Environment;
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::config::Config;
 use adamantine_gui::app_view::{
-    AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText, REMEMBERED_DEVICE_SETTINGS_SELECTOR, Screen,
+    AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REVEAL_SELECTOR, FeedbackText,
+    REMEMBERED_DEVICE_SETTINGS_SELECTOR, Screen, observe_path_reveals,
 };
 use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::panes::CHAT_SELECTOR;
@@ -664,32 +666,54 @@ async fn a_remembered_device_unlock_names_the_preset_files_that_were_not_importe
 }
 
 #[gpui::test]
-async fn a_regex_table_added_after_the_import_is_removed_and_named_in_a_sticky_toast(
+async fn a_regex_table_added_after_the_import_is_saved_beside_the_config_and_named_in_a_sticky_toast(
     cx: &mut TestAppContext,
 ) {
     let feedback = capture_feedback(cx);
+    let revealed = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
+    let observed = revealed.clone();
+    cx.update(|cx| {
+        observe_path_reveals(cx, move |path| observed.borrow_mut().push(path.to_owned()))
+    });
     let _data_dir = isolated_data_dir();
     let startup = plaintext_startup();
-    let config = adamantine_config::data_dir().join("config.toml");
-    std::fs::write(
-        &config,
-        "[[regex]]\nname = \"late\"\npattern = \"colour\"\nreplacement = \"color\"\n",
-    )
-    .expect("the config is written");
+    let directory = adamantine_config::data_dir();
+    let config = directory.join("config.toml");
+    let table =
+        "# added late\n[[regex]]\nname = \"late\"\npattern = \"colour\"\nreplacement = \"color\"\n";
+    std::fs::write(&config, table).expect("the config is written");
 
     let (view, mut visual) = open_visual_app_with(cx, startup);
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
 
-    let expected = [r#"late: "colour" → "color""#, "Library › Regex rules"];
+    let saved: Vec<PathBuf> = std::fs::read_dir(&directory)
+        .expect("the data directory is listed")
+        .map(|entry| entry.expect("an entry is read").path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("regex-rules-not-imported-"))
+        })
+        .collect();
+    let [file] = saved.as_slice() else {
+        panic!("expected one file for the removed entries, found {saved:?}");
+    };
+    assert_eq!(
+        std::fs::read_to_string(file).expect("the saved entries are read"),
+        table
+    );
     advance_feedback_clock(&visual, Duration::from_secs(60));
     assert_eq!(toast_count(&mut visual), 1);
-    assert_toast_mentions(&feedback, &expected);
-    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
-    assert_report_text(
+    assert_toast_mentions(
         &feedback,
-        "Regex rules were removed from config.toml",
-        &expected,
+        &[
+            r#"late: "colour" → "color""#,
+            "Library › Regex rules",
+            &file.display().to_string(),
+        ],
     );
+    click(&mut visual, FEEDBACK_REVEAL_SELECTOR);
+    assert_eq!(*revealed.borrow(), [file.clone()]);
     assert_eq!(
         std::fs::read_to_string(&config).expect("the config is read"),
         ""

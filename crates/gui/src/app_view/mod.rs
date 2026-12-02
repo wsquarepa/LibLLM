@@ -45,12 +45,12 @@ use adamantine_app::data_operation::DataOperations;
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::settings::{EffectiveConnectionConfig, EffectiveSettings};
 use adamantine_app::theme_store::ThemeStore;
+use adamantine_app::unimported_regex::UnimportedRegexRules;
 use adamantine_app::update_check::{NewerRelease, UpdateCheck};
 use adamantine_core::commands::CommandInfo;
 use adamantine_core::config::{CliOverrides, Config};
 use adamantine_core::crypto::KeySet;
 use adamantine_core::preset::RejectedPresetFile;
-use adamantine_core::regex_rules::RegexRule;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::db::Database;
@@ -224,7 +224,7 @@ pub struct AppView {
     rejected_presets: Vec<RejectedPresetFile>,
     /// `[[regex]]` entries removed from the config unimported that the user has not been told
     /// about yet.
-    unimported_regex_rules: Vec<RegexRule>,
+    unimported_regex_rules: Vec<UnimportedRegexRules>,
     library: Option<Entity<Library>>,
     _library_subscription: Option<Subscription>,
     new_chat: Option<Entity<NewChatWizard>>,

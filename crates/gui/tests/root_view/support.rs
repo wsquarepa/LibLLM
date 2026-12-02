@@ -30,8 +30,8 @@ use adamantine_gui::app_view::{
     observe_feedback_text,
 };
 use adamantine_gui::chat_view::{
-    COMMAND_DRAWER_SELECTOR, COMPOSER_SELECTOR, ChatView, author_selector, body_selector,
-    header_portrait_selector, shown_actions_selector, timestamp_selector,
+    ATTACH_SELECTOR, COMMAND_DRAWER_SELECTOR, COMPOSER_SELECTOR, ChatView, author_selector,
+    body_selector, header_portrait_selector, shown_actions_selector, timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
     ChipKind, Chosen, ComposerChips, chip_chevron_selector, sampling_option_selector,
@@ -2530,4 +2530,29 @@ pub(crate) fn ask_to_replace_with(visual: &mut VisualTestContext, path: &Path) {
     wait_until(visual, |visual| {
         rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
     });
+}
+
+/// Writes `files` (name, contents) to a directory of their own and returns their paths in order.
+pub(crate) fn files_on_disk(files: &[(&str, &str)]) -> (TempDir, Vec<PathBuf>) {
+    let dir = TempDir::new().expect("a directory for the files");
+    let paths = files
+        .iter()
+        .map(|(name, contents)| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, contents).expect("the file is written");
+            path
+        })
+        .collect();
+    (dir, paths)
+}
+
+pub(crate) fn thumbnails(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
+    chat_value(view, visual, |chat, _| chat.thumbnails())
+}
+
+/// Opens the dialog with the Attach button and chooses `paths` in it.
+pub(crate) fn attach(visual: &mut VisualTestContext, paths: &[PathBuf]) {
+    click(visual, ATTACH_SELECTOR);
+    let paths = paths.to_vec();
+    visual.simulate_path_prompt_response(move |_| Some(paths));
 }

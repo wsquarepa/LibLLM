@@ -49,14 +49,19 @@ fn condensing() -> Config {
 /// A backend that streams `reply` to every chat request and has no summary endpoint yet.
 fn backend(runtime: &Runtime, reply: &str) -> MockServer {
     let server = start_mock_backend(runtime);
+    stream_replies(runtime, &server, reply);
+    server
+}
+
+/// Streams `reply` to every chat request `server` receives.
+fn stream_replies(runtime: &Runtime, server: &MockServer, reply: &str) {
     runtime.block_on(
         Mock::given(method("POST"))
             .and(path("/v1/completions"))
             .and(body_partial_json(json!({ "stream": true })))
             .respond_with(ResponseTemplate::new(200).set_body_string(sse_body(&[reply])))
-            .mount(&server),
+            .mount(server),
     );
-    server
 }
 
 /// Answers summary requests with `response`, at most `times` times when given.
@@ -504,6 +509,48 @@ async fn a_send_over_the_trigger_condenses_first_without_splitting_a_message_fro
         sent.contains("NOTES TEXT"),
         "the kept file is sent whole: {sent}"
     );
+}
+
+#[gpui::test]
+async fn a_send_whose_files_alone_cross_the_trigger_condenses_first(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, 0);
+    stream_replies(&runtime, &server, "Fine.");
+    summaries(&runtime, &server, summary_reply(), None);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[
+            (Role::User, "Hello"),
+            (Role::Assistant, "Hi"),
+            (Role::User, "How are you"),
+            (Role::Assistant, "Well"),
+        ],
+    );
+    // The tokenizer counts only the file's words, 700 of a 614-token trigger.
+    let words = format!("{COUNTED_WORD} ").repeat(700);
+    let (_files, paths) = files_on_disk(&[("zebras.txt", &words)]);
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual)
+            .iter()
+            .any(|label| label.ends_with("700 tokens"))
+    });
+
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |_| {
+        !prompts(&runtime, &server, true).is_empty()
+    });
+
+    let sent = &prompts(&runtime, &server, true)[0];
+    assert!(
+        sent.contains(SUMMARY),
+        "the send is condensed first because of its file: {sent}"
+    );
+    assert!(!sent.contains("Hello"), "{sent}");
 }
 
 #[gpui::test]

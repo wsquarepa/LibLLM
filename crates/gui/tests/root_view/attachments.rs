@@ -1,7 +1,6 @@
 //! Attaching files to the composer from the dialog, and sending them as file snapshots ahead of
 //! the user message.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use adamantine_core::config::Config;
@@ -14,7 +13,6 @@ use adamantine_gui::chat_view::{
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
-use tempfile::TempDir;
 use tokio::runtime::Runtime;
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -24,24 +22,6 @@ use crate::support::*;
 /// What every tokenize request counts besides the words, so a count by the server tokenizer can
 /// never be mistaken for the character estimate.
 const BASE_TOKENS: usize = 7;
-
-/// Writes `files` (name, contents) to a directory of their own and returns their paths in order.
-fn files_on_disk(files: &[(&str, &str)]) -> (TempDir, Vec<PathBuf>) {
-    let dir = TempDir::new().expect("a directory for the files");
-    let paths = files
-        .iter()
-        .map(|(name, contents)| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, contents).expect("the file is written");
-            path
-        })
-        .collect();
-    (dir, paths)
-}
-
-fn thumbnails(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    chat_value(view, visual, |chat, _| chat.thumbnails())
-}
 
 /// Opens a chat on a server whose tokenizer answers, and waits until the chat counts with it.
 fn open_counting_chat(
@@ -143,13 +123,6 @@ async fn with_attachments_turned_off_no_way_of_attaching_is_offered(cx: &mut Tes
 
 fn refusals(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
     chat_value(view, visual, |chat, _| chat.attach_refusals())
-}
-
-/// Opens the dialog with the Attach button and chooses `paths` in it.
-fn attach(visual: &mut VisualTestContext, paths: &[PathBuf]) {
-    click(visual, ATTACH_SELECTOR);
-    let paths = paths.to_vec();
-    visual.simulate_path_prompt_response(move |_| Some(paths));
 }
 
 #[gpui::test]
@@ -525,4 +498,42 @@ async fn a_send_that_is_refused_puts_the_text_and_the_files_back(cx: &mut TestAp
         ["notes.md \u{b7} 10 B \u{b7} 7 tokens"]
     );
     assert_eq!(stored_messages(&id), Vec::new());
+}
+
+#[gpui::test]
+async fn a_send_refused_while_its_prompt_is_built_stores_nothing(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
+    mount_replies(&runtime, &server, &["Read it."]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    save_chat_config(&server, None);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    new_chat_with(&view, &mut visual, ADA_SLUG);
+    let id = open_id(&view, &visual).expect("the new chat is open");
+    let greeting = stored_messages(&id);
+    let (_files, paths) = files_on_disk(&[("notes.md", "NOTES TEXT")]);
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual)
+            .iter()
+            .any(|label| label.ends_with("tokens"))
+    });
+    corrupt_stored_card(ADA_SLUG);
+
+    type_message(&mut visual, "Summarise it");
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+
+    assert_eq!(
+        stored_messages(&id),
+        greeting,
+        "a send whose prompt cannot be built stores neither the file nor the text"
+    );
+    assert_eq!(composer_text(&view, &visual), "Summarise it");
+    assert_eq!(
+        thumbnails(&view, &visual),
+        ["notes.md \u{b7} 10 B \u{b7} 7 tokens"]
+    );
 }

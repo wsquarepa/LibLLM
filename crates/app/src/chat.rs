@@ -290,7 +290,8 @@ pub struct Generation {
 /// next messages of the session's visible branch, and starts streaming the reply to it. No file
 /// is read: each snapshot stores the text its attachment was read with.
 ///
-/// Storing is done before this returns, all or nothing. Must be called from within a tokio
+/// The prompt is built before anything is stored, and storing is done before this returns, all
+/// or nothing, so an error means nothing was stored. Must be called from within a tokio
 /// runtime, which also runs the stream. `stop` is supplied by the caller so that a stop requested
 /// while this call is still storing is not lost: a generation whose handle was already stopped
 /// ends as soon as it starts, with [`ChatEvent::Stopped`] and no reply. Errors with
@@ -308,7 +309,34 @@ pub fn send(
     }
     let (mut db, mut session) = open_session(ctx, session_id)?;
     let head = session.tree.head();
-    let snapshots = attachments
+    let (user_node, nodes) = push_nodes(
+        &mut session,
+        head,
+        snapshot_messages(attachments),
+        Message::new(Role::User, user_text.to_owned()),
+    );
+    let prepared = prepare_generation(
+        ctx,
+        &db,
+        &session,
+        session_id,
+        ReplyTarget::Answer(user_node),
+    )?;
+    db.append_nodes(session_id, &nodes)?;
+    Ok(start_prepared(ctx, db, session_id, prepared, stop))
+}
+
+/// The messages a send of `user_text` with `attachments` stores, in order: a file snapshot of
+/// each attachment, then `user_text` as it is.
+pub fn sent_messages(user_text: &str, attachments: &[Attachment]) -> Vec<Message> {
+    let mut messages = snapshot_messages(attachments);
+    messages.push(Message::new(Role::User, user_text.to_owned()));
+    messages
+}
+
+/// A file snapshot of each of `attachments`, in order, holding the text it was read with.
+fn snapshot_messages(attachments: &[Attachment]) -> Vec<Message> {
+    attachments
         .iter()
         .map(|attachment| {
             Message::new(
@@ -316,23 +344,7 @@ pub fn send(
                 build_snapshot_body(attachment.basename(), attachment.text()),
             )
         })
-        .collect();
-    let user_node = append_messages(
-        &mut db,
-        session_id,
-        &mut session,
-        head,
-        snapshots,
-        Message::new(Role::User, user_text.to_owned()),
-    )?;
-    start_generation(
-        ctx,
-        db,
-        session,
-        session_id,
-        ReplyTarget::Answer(user_node),
-        stop,
-    )
+        .collect()
 }
 
 /// Generates a reply to the user message that ends the session's visible branch, without adding
@@ -552,7 +564,30 @@ pub(crate) fn start_generation(
     target: ReplyTarget,
     stop: StopHandle,
 ) -> Result<Generation, ChatError> {
-    let prompt = load_turn_prompt(ctx, &db, &session)?;
+    let prepared = prepare_generation(ctx, &db, &session, session_id, target)?;
+    Ok(start_prepared(ctx, db, session_id, prepared, stop))
+}
+
+/// What a generation is started with once everything it reads has been read.
+struct PreparedGeneration {
+    prompt_head: NodeId,
+    parent: Option<NodeId>,
+    original: Option<Message>,
+    prompt: TurnPrompt,
+    reasoning: Option<ReasoningPreset>,
+    sampling: SamplingParams,
+}
+
+/// Builds the prompt of the reply to `target` in `session` as it is in memory, and resolves the
+/// sampling of `session_id`. Writes nothing.
+fn prepare_generation(
+    ctx: &ChatContext,
+    db: &Database,
+    session: &Session,
+    session_id: &str,
+    target: ReplyTarget,
+) -> Result<PreparedGeneration, ChatError> {
+    let prompt = load_turn_prompt(ctx, db, session)?;
     let (prompt_head, parent, original, prompt, reasoning) = match target {
         ReplyTarget::Answer(head) => (head, Some(head), None, prompt, ctx.reasoning_preset.clone()),
         ReplyTarget::Continue {
@@ -561,32 +596,49 @@ pub(crate) fn start_generation(
             original,
         } => (head, parent, Some(original), prompt.continuing(), None),
     };
+    let sampling = sampling_presets::resolve(db, Some(session_id), &ctx.sampling_overrides)?;
+    Ok(PreparedGeneration {
+        prompt_head,
+        parent,
+        original,
+        prompt,
+        reasoning,
+        sampling,
+    })
+}
 
-    let sampling = sampling_presets::resolve(&db, Some(session_id), &ctx.sampling_overrides)?;
+/// Starts streaming `prepared`, storing the reply through `db`.
+fn start_prepared(
+    ctx: &ChatContext,
+    db: Database,
+    session_id: &str,
+    prepared: PreparedGeneration,
+    stop: StopHandle,
+) -> Generation {
     let (events_tx, events) = mpsc::channel(EVENT_BUFFER);
     let task = GenerationTask {
         storage: ReplyStorage {
             db,
             session_id: session_id.to_owned(),
-            parent,
-            original,
+            parent: prepared.parent,
+            original: prepared.original,
         },
-        prompt,
+        prompt: prepared.prompt,
         token_counter: ctx.token_counter.clone(),
         context_limit: ctx.context_limit,
         client: ctx.client.clone(),
         instruct_preset: ctx.instruct_preset.clone(),
-        sampling,
-        reply: ReplyStream::new(reasoning),
+        sampling: prepared.sampling,
+        reply: ReplyStream::new(prepared.reasoning),
         clock: ctx.clock.clone(),
         events: events_tx,
         stop,
     };
     tokio::spawn(task.run());
-    Ok(Generation {
+    Generation {
         events,
-        prompt_head,
-    })
+        prompt_head: prepared.prompt_head,
+    }
 }
 
 /// Pushes `message` under `parent` and stores the node, the branch choice at its parent, and the
@@ -612,14 +664,26 @@ pub(crate) fn append_messages(
     preceding: Vec<Message>,
     message: Message,
 ) -> Result<NodeId, DbError> {
+    let (id, nodes) = push_nodes(session, parent, preceding, message);
+    db.append_nodes(session_id, &nodes)?;
+    Ok(id)
+}
+
+/// Pushes `preceding` under `parent` in `session`'s tree, each under the one before, then
+/// `message` under the last of them. Returns `message`'s id and the pushed nodes, in order.
+fn push_nodes(
+    session: &mut Session,
+    parent: Option<NodeId>,
+    preceding: Vec<Message>,
+    message: Message,
+) -> (NodeId, Vec<Node>) {
     let mut nodes = Vec::with_capacity(preceding.len() + 1);
     let mut parent = parent;
     for message in preceding {
         parent = Some(push_node(session, &mut nodes, parent, message));
     }
     let id = push_node(session, &mut nodes, parent, message);
-    db.append_nodes(session_id, &nodes)?;
-    Ok(id)
+    (id, nodes)
 }
 
 /// Pushes `message` under `parent` in `session`'s tree and adds its node to `nodes`.

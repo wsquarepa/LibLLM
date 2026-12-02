@@ -19,7 +19,7 @@ use adamantine_app::display::{DisplaySettings, ShownMessage};
 use adamantine_app::message_header::{MessageAuthors, PortraitOf, sent_label};
 use adamantine_app::prompt::RoleNames;
 use adamantine_core::commands::{self, CommandInfo, Input};
-use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
+use adamantine_core::session::{Message, NodeId, Role, Session, now_iso8601};
 use adamantine_core::text::error_chain;
 use gpui::{
     AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
@@ -463,22 +463,24 @@ impl Request {
         )
     }
 
-    /// What condensing before this request reads, as [`condensing::plan`] takes it: the message
-    /// the request replaces with a sibling, if any, and the message it sends. `None` for a
-    /// request that asks for no reply, which only waits for condensing under way.
+    /// What condensing before this request reads, as [`condensing::plan_with_sent`] takes it: the
+    /// message the request replaces with a sibling, if any, and the messages it stores. `None`
+    /// for a request that asks for no reply, which only waits for condensing under way.
     ///
-    /// [`condensing::plan`]: adamantine_app::condensing::plan
-    fn condensing_target(&self) -> Option<(Option<NodeId>, String)> {
+    /// [`condensing::plan_with_sent`]: adamantine_app::condensing::plan_with_sent
+    fn condensing_target(&self) -> Option<(Option<NodeId>, Vec<Message>)> {
         match self {
-            Self::Send { text, .. } => Some((None, text.clone())),
-            Self::Retry | Self::Continue => Some((None, String::new())),
-            Self::RetryReply(node_id) => Some((Some(*node_id), String::new())),
+            Self::Send { text, attachments } => {
+                Some((None, chat::sent_messages(text, attachments)))
+            }
+            Self::Retry | Self::Continue => Some((None, Vec::new())),
+            Self::RetryReply(node_id) => Some((Some(*node_id), Vec::new())),
             Self::Edit {
                 node_id,
                 role: Role::User,
                 text,
                 ..
-            } => Some((Some(*node_id), text.clone())),
+            } => Some((Some(*node_id), vec![Message::new(Role::User, text.clone())])),
             Self::Edit { .. } => None,
         }
     }
@@ -1466,8 +1468,8 @@ impl ChatView {
         // Every request waits for condensing: both store messages, so they never run side by
         // side, and a reply then carries the summary. A request that asks for a reply condenses
         // first when it finds condensing due.
-        if let Some((replaced, draft)) = request.condensing_target() {
-            self.start_condensing(replaced, draft, cx);
+        if let Some((replaced, sent)) = request.condensing_target() {
+            self.start_condensing(replaced, sent, cx);
         }
         let released = self.condensing_released();
         let awaits_condensing = released.is_some();
@@ -1623,7 +1625,7 @@ impl ChatView {
             }
             ChatEvent::Finished { .. } => {
                 self.finish_generation(cx);
-                self.start_condensing(None, String::new(), cx);
+                self.start_condensing(None, Vec::new(), cx);
             }
             ChatEvent::Stopped { .. } => self.finish_generation(cx),
             ChatEvent::Failed {

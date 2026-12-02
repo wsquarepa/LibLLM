@@ -6,7 +6,7 @@
 
 use adamantine_app::chat::StopHandle;
 use adamantine_app::condensing::{self, Condensed};
-use adamantine_core::session::NodeId;
+use adamantine_core::session::{Message, NodeId};
 use adamantine_core::text::error_chain;
 use adamantine_protocol::error::user_text;
 use gpui::{Context, Task, Window};
@@ -24,7 +24,7 @@ pub(super) const CONDENSE_FAILED_TITLE: &str = "Couldn't condense the conversati
 enum CondensingRequest {
     Automatic {
         replaced: Option<NodeId>,
-        draft: String,
+        sent: Vec<Message>,
     },
     Regenerate(NodeId),
 }
@@ -54,15 +54,15 @@ impl ChatView {
     }
 
     /// Condenses the branch the shown session's next request is answered from if it is due, as
-    /// [`condensing::plan`] reads it from `replaced` and `draft`. Nothing starts while condensing
-    /// already runs, or while a request runs, since both may store a message.
+    /// [`condensing::plan_with_sent`] reads it from `replaced` and `sent`. Nothing starts while
+    /// condensing already runs, or while a request runs, since both may store a message.
     pub(super) fn start_condensing(
         &mut self,
         replaced: Option<NodeId>,
-        draft: String,
+        sent: Vec<Message>,
         cx: &mut Context<Self>,
     ) {
-        self.start_condensing_request(CondensingRequest::Automatic { replaced, draft }, cx);
+        self.start_condensing_request(CondensingRequest::Automatic { replaced, sent }, cx);
     }
 
     pub(super) fn regenerate_summary(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
@@ -103,8 +103,8 @@ impl ChatView {
             })
             .await??;
             let plan = match request {
-                CondensingRequest::Automatic { replaced, draft } => {
-                    condensing::plan(&ctx, &session_id, replaced, &draft).await?
+                CondensingRequest::Automatic { replaced, sent } => {
+                    condensing::plan_with_sent(&ctx, &session_id, replaced, sent).await?
                 }
                 CondensingRequest::Regenerate(summary) => {
                     Some(condensing::plan_regeneration(&ctx, &session_id, summary).await?)
@@ -221,7 +221,7 @@ impl ChatView {
         }
         self.condense_failure = None;
         window.focus(&self.composer_focus(cx), cx);
-        self.start_condensing(None, String::new(), cx);
+        self.start_condensing(None, Vec::new(), cx);
         cx.notify();
     }
 

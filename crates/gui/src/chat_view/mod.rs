@@ -5,7 +5,7 @@
 //! reports [`ChatViewEvent::Settled`] when a generation has ended so the owner can reload the
 //! stored session and hand it back through [`ChatView::show`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -35,8 +35,10 @@ pub use self::command_drawer::{
     COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, drawer_category_selector,
     drawer_row_selector,
 };
+use self::condensing::ActiveCondensing;
 pub(crate) use self::pending_write::PendingWrite;
 pub(crate) use self::prompt_reads::PromptReads;
+pub use self::summary_row::{NOT_SENT_DIVIDER_SELECTOR, summary_toggle_selector};
 use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
@@ -48,11 +50,13 @@ use crate::tokio_bridge::{self, TokioBridgeError};
 
 mod command_drawer;
 mod composer;
+mod condensing;
 mod dock;
 mod message_actions;
 mod message_row;
 mod pending_write;
 mod prompt_reads;
+mod summary_row;
 
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
 pub const DRAFT_SELECTOR: &str = "chat-draft";
@@ -60,6 +64,8 @@ pub const COMPOSER_SELECTOR: &str = "chat-composer";
 pub const DOCKED_BANNER_SELECTOR: &str = "docked-banner";
 /// Names the close button of the docked banner.
 pub const BANNER_DISMISS_SELECTOR: &str = "docked-banner-dismiss";
+pub const CONDENSE_RETRY_SELECTOR: &str = "condense-retry";
+pub const CONDENSE_DETAILS_SELECTOR: &str = "condense-details";
 pub const REVIEW_SESSION_ROLES_SELECTOR: &str = "review-session-roles";
 pub const RETRY_SELECTOR: &str = "chat-retry";
 pub const SEND_SELECTOR: &str = "chat-send";
@@ -319,6 +325,8 @@ pub enum ChatViewEvent {
     /// hand edit to the regex rules or the reasoning preset shows from the turn that uses it.
     /// The owner shows the sessions it lists and opens the same way.
     DisplayRead,
+    /// Condensing stored a Summary in the open session. The owner shows the session again.
+    Condensed,
 }
 
 /// The header over one message row.
@@ -550,6 +558,8 @@ pub struct ChatView {
     /// The messages whose stored text is shown instead of the rendered message, each in a
     /// read-only field so it can be selected.
     raw: HashMap<NodeId, Entity<TextareaState>>,
+    /// The Summaries whose whole text is shown rather than its first lines.
+    expanded_summaries: HashSet<NodeId>,
     /// The messages whose reasoning the user opened or closed, and which of the two. The others
     /// follow `show_thinking`.
     reasoning_choices: HashMap<NodeId, bool>,
@@ -565,6 +575,11 @@ pub struct ChatView {
     /// through it.
     connection: Option<ChatConnection>,
     generation: Option<ActiveGeneration>,
+    /// Condensing the shown session's branch, while it runs.
+    condensing: Option<ActiveCondensing>,
+    /// Why the last condensing failed, which the docked banner reports until a later one
+    /// succeeds or another session is shown.
+    condense_failure: Option<SharedString>,
     draft: Option<String>,
     /// The reply `draft` shows when it arrived but could not be stored. It stays on screen, so
     /// the user keeps what they read, until it is saved, or the next request or session.
@@ -678,6 +693,7 @@ impl ChatView {
             draft_shown: None,
             drawn_status: None,
             raw: HashMap::new(),
+            expanded_summaries: HashSet::new(),
             reasoning_choices: HashMap::new(),
             draft_reasoning_choice: None,
             draft_reasoning: DraftReasoning::Thinking,
@@ -687,6 +703,8 @@ impl ChatView {
             shown: None,
             connection: None,
             generation: None,
+            condensing: None,
+            condense_failure: None,
             draft: None,
             unsaved_reply: None,
             reply_save: None,
@@ -1073,6 +1091,7 @@ impl ChatView {
         }
         if !same_session {
             self.abandon_generation();
+            self.forget_condensing();
             self.error = None;
             self.retry = None;
             self.note = None;
@@ -1081,6 +1100,7 @@ impl ChatView {
             self.editing = None;
             self.held_edit = None;
             self.raw.clear();
+            self.expanded_summaries.clear();
             self.reasoning_choices.clear();
             self.hovered_row = None;
             self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
@@ -1359,7 +1379,7 @@ impl ChatView {
         let sent = request.clone();
         let blocking_stop = stop.clone();
         let session_write = self.session_write.clone();
-        let started = tokio_bridge::spawn_blocking(cx, move || {
+        let work = move || {
             if let Some(write) = session_write {
                 write.wait();
             }
@@ -1367,9 +1387,27 @@ impl ChatView {
             let display = Arc::new(DisplaySettings::of_turn(&context));
             run_request(&context, &session_id, &sent, blocking_stop)
                 .map(|started| (display, started))
-        });
+        };
+        // A reply waits for condensing, so that it carries the summary and the two never compete
+        // for the server. A send that finds condensing due starts it here.
+        let released = if request.generates() {
+            if let Request::Send(text) = &request {
+                self.start_condensing(text.clone(), cx);
+            }
+            self.condensing_released()
+        } else {
+            None
+        };
         let refused = request.clone();
         let events = cx.spawn_in(window, async move |this, cx| {
+            if let Some(mut released) = released {
+                // Nothing is ever sent: this ends with an error once condensing has ended.
+                released.changed().await.ok();
+            }
+            let Ok(started) = this.update(cx, |_, cx| tokio_bridge::spawn_blocking(cx, work))
+            else {
+                return;
+            };
             let started = match started.await {
                 Ok(started) => started.map_err(anyhow::Error::from),
                 Err(error) => Err(anyhow::Error::from(error)),
@@ -1426,12 +1464,15 @@ impl ChatView {
         })
     }
 
-    /// Ends the generation in progress; the partial reply is kept as a branch.
+    /// Ends the generation in progress; the partial reply is kept as a branch. A request still
+    /// waiting for condensing cancels the condensing instead, and then goes out.
     pub fn stop_generation(&mut self, cx: &mut Context<Self>) {
         let Some(generation) = self.generation.as_ref() else {
             return;
         };
-        generation.stop.stop();
+        if !self.cancel_condensing() {
+            generation.stop.stop();
+        }
         cx.notify();
     }
 
@@ -1500,9 +1541,11 @@ impl ChatView {
                 self.draft_reasoning = DraftReasoning::Finished { seconds };
                 cx.notify();
             }
-            ChatEvent::Finished { .. } | ChatEvent::Stopped { .. } => {
+            ChatEvent::Finished { .. } => {
                 self.finish_generation(cx);
+                self.start_condensing(String::new(), cx);
             }
+            ChatEvent::Stopped { .. } => self.finish_generation(cx),
             ChatEvent::Failed {
                 url,
                 status,
@@ -2038,6 +2081,7 @@ impl Render for ChatView {
             .enumerate()
             .map(|(index, (message, body))| self.stored_row(index, message, body, window, cx))
             .collect();
+        let divider = (self.unsent_count() > 0).then(|| Self::not_sent_divider(cx));
         let list = v_flex()
             .id("chat-message-list")
             .role(gpui::Role::Log)
@@ -2065,6 +2109,7 @@ impl Render for ChatView {
                 // order, so look after the event is fully handled.
                 cx.defer_in(window, |view, _, _| view.sync_follow());
             }))
+            .children(divider)
             .children(rows)
             .when(self.draft.is_some(), |list| {
                 list.child(self.streaming_row(window, cx))

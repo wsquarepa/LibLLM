@@ -2,15 +2,17 @@
 //! docked banner about the open session.
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, Styled as _, Window, div, px,
+    AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, SharedString, Styled as _, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
+use super::condensing::CONDENSE_FAILED_TITLE;
 use super::{
-    BANNER_DISMISS_SELECTOR, ChatView, DOCKED_BANNER_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
+    BANNER_DISMISS_SELECTOR, CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR, ChatView,
+    DOCKED_BANNER_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
 };
 use crate::composer_chips::ChipKind;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
@@ -40,6 +42,8 @@ const TEXT_LINE_HEIGHT: Pixels = px(16.);
 const ROLE_BANNER_TITLE: &str = "Check this session's roles";
 const REVIEW_ROLES_LABEL: &str = "Review roles";
 const DISMISS_LABEL: &str = "Dismiss banner";
+const RETRY_LABEL: &str = "Retry";
+const DETAILS_LABEL: &str = "Details";
 
 /// The shape of what is docked on the card, which the caller colours. It has no bottom border,
 /// because the card's top border closes it.
@@ -53,10 +57,12 @@ pub(super) fn docked_surface() -> Div {
 }
 
 impl ChatView {
-    /// What rests on the card: the open command drawer, or else the banner.
+    /// What rests on the card: the open command drawer, or else a banner, the one about a failed
+    /// condensing first.
     pub(super) fn docked_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.drawer_element(cx)
             .map(IntoElement::into_any_element)
+            .or_else(|| self.condense_banner(cx).map(IntoElement::into_any_element))
             .or_else(|| self.role_banner(cx).map(IntoElement::into_any_element))
     }
 
@@ -78,7 +84,7 @@ impl ChatView {
 
     fn role_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         let problem = self.undismissed_role_problem()?;
-        let theme = cx.theme();
+        let muted = cx.theme().muted_foreground;
         let dismiss = Button::new(BANNER_DISMISS_SELECTOR)
             .debug_selector(|| BANNER_DISMISS_SELECTOR.to_owned())
             .ghost()
@@ -90,64 +96,91 @@ impl ChatView {
             .child(
                 Icon::new(IconName::Close)
                     .with_size(DISMISS_ICON_SIZE)
-                    .text_color(theme.muted_foreground),
+                    .text_color(muted),
             )
             .on_click(cx.listener(|view, _, window, cx| view.dismiss_role_banner(window, cx)));
-        let title = h_flex()
-            .gap(TITLE_GAP)
-            .items_center()
-            .child(
-                Icon::new(IconName::TriangleAlert)
-                    .with_size(WARNING_ICON_SIZE)
-                    .flex_shrink_0()
-                    .text_color(theme.warning),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(SUPPORTING_SIZE)
-                    .line_height(TITLE_LINE_HEIGHT)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.foreground)
-                    .child(ROLE_BANNER_TITLE),
-            )
-            .child(dismiss);
-        let review = Button::new(REVIEW_SESSION_ROLES_SELECTOR)
-            .debug_selector(|| REVIEW_SESSION_ROLES_SELECTOR.to_owned())
+        let review = banner_button(REVIEW_SESSION_ROLES_SELECTOR, REVIEW_ROLES_LABEL)
             .primary()
-            .h(BUTTON_HEIGHT)
-            .px(BUTTON_PADDING_X)
-            .rounded(BUTTON_RADIUS)
-            .accessibility_label(REVIEW_ROLES_LABEL)
-            .child(
-                div()
-                    .text_size(SECONDARY_SIZE)
-                    .line_height(TEXT_LINE_HEIGHT)
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(REVIEW_ROLES_LABEL),
-            )
             .on_click(cx.listener(|view, _, window, cx| {
                 view.open_chip_menu(ChipKind::Character, window, cx);
             }));
         Some(
-            docked_surface()
-                .debug_selector(|| DOCKED_BANNER_SELECTOR.to_owned())
-                .bg(theme.foreground.alpha(BANNER_FILL_ALPHA))
-                .border_color(theme.foreground.alpha(BANNER_BORDER_ALPHA))
-                .pt(BANNER_PADDING_TOP)
-                .pb(BANNER_PADDING_BOTTOM)
-                .px(BANNER_PADDING_X)
-                .gap(BANNER_GAP)
-                .child(title)
+            banner(ROLE_BANNER_TITLE, Some(dismiss), cx)
                 .child(
                     div()
                         .text_size(SECONDARY_SIZE)
                         .line_height(TEXT_LINE_HEIGHT)
-                        .text_color(theme.muted_foreground)
+                        .text_color(muted)
                         .child(problem),
                 )
                 .child(h_flex().child(review)),
         )
     }
+
+    /// The banner about a condensing that failed, with Retry and Details.
+    fn condense_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+        self.condense_failure()?;
+        let retry = banner_button(CONDENSE_RETRY_SELECTOR, RETRY_LABEL)
+            .primary()
+            .on_click(cx.listener(|view, _, window, cx| view.retry_condensing(window, cx)));
+        let details = banner_button(CONDENSE_DETAILS_SELECTOR, DETAILS_LABEL)
+            .outline()
+            .on_click(cx.listener(|view, _, window, cx| view.show_condense_details(window, cx)));
+        Some(
+            banner(CONDENSE_FAILED_TITLE, None, cx)
+                .child(h_flex().gap(BANNER_GAP).child(retry).child(details)),
+        )
+    }
+}
+
+/// A docked banner reading `title` beside a warning sign, with `trailing` at the end of that
+/// line. The caller adds what goes under it.
+fn banner(title: &'static str, trailing: Option<Button>, cx: &App) -> Div {
+    let theme = cx.theme();
+    let title = h_flex()
+        .gap(TITLE_GAP)
+        .items_center()
+        .child(
+            Icon::new(IconName::TriangleAlert)
+                .with_size(WARNING_ICON_SIZE)
+                .flex_shrink_0()
+                .text_color(theme.warning),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(SUPPORTING_SIZE)
+                .line_height(TITLE_LINE_HEIGHT)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.foreground)
+                .child(title),
+        )
+        .children(trailing);
+    docked_surface()
+        .debug_selector(|| DOCKED_BANNER_SELECTOR.to_owned())
+        .bg(theme.foreground.alpha(BANNER_FILL_ALPHA))
+        .border_color(theme.foreground.alpha(BANNER_BORDER_ALPHA))
+        .pt(BANNER_PADDING_TOP)
+        .pb(BANNER_PADDING_BOTTOM)
+        .px(BANNER_PADDING_X)
+        .gap(BANNER_GAP)
+        .child(title)
+}
+
+/// An action button of a banner, labelled `label` and found by `selector`.
+fn banner_button(selector: &'static str, label: &'static str) -> Button {
+    Button::new(selector)
+        .debug_selector(|| selector.to_owned())
+        .h(BUTTON_HEIGHT)
+        .px(BUTTON_PADDING_X)
+        .rounded(BUTTON_RADIUS)
+        .accessibility_label(label)
+        .child(
+            div()
+                .text_size(SECONDARY_SIZE)
+                .line_height(TEXT_LINE_HEIGHT)
+                .font_weight(FontWeight::MEDIUM)
+                .child(label),
+        )
 }

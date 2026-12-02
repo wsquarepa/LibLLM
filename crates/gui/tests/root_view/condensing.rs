@@ -1,0 +1,467 @@
+//! Condensing a long conversation: the trigger after a reply, a send that condenses first or
+//! waits, cancelling, failure with its banner, the unit boundary, the rolling summary, and how
+//! the Summary row and the messages above it are shown.
+
+use std::time::Duration;
+
+use adamantine_app::sessions_store;
+use adamantine_core::config::{Config, SummarizationConfig};
+use adamantine_core::files::build_snapshot_body;
+use adamantine_core::session::{Role, Session};
+use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
+use adamantine_gui::chat_view::{
+    CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR, DOCKED_BANNER_SELECTOR,
+    NOT_SENT_DIVIDER_SELECTOR, STATUS_STOP_SELECTOR, body_selector, message_selector,
+    summary_toggle_selector,
+};
+use adamantine_storage::db::Database;
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use serde_json::{Value, json};
+use tokio::runtime::Runtime;
+use wiremock::matchers::{body_partial_json, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use crate::support::*;
+
+const SUMMARY: &str = "They greeted each other and talked at length.";
+const CONDENSING_STATUS: &str = "Condensing conversation\u{2026}";
+
+/// About 240 estimated tokens: two of them stay under the trigger of [`condensing`], three cross
+/// it.
+fn long(word: &str) -> String {
+    format!("{word} ").repeat(160)
+}
+
+/// Condensing at 30% of a 2048-token context, keeping the last two units.
+fn condensing() -> Config {
+    Config {
+        summarization: SummarizationConfig {
+            context_size: 2048,
+            trigger_percent: 30,
+            keep_last: 2,
+            ..SummarizationConfig::default()
+        },
+        ..Config::default()
+    }
+}
+
+/// A backend that streams `reply` to every chat request and has no summary endpoint yet.
+fn backend(runtime: &Runtime, reply: &str) -> MockServer {
+    let server = start_mock_backend(runtime);
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .and(body_partial_json(json!({ "stream": true })))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse_body(&[reply])))
+            .mount(&server),
+    );
+    server
+}
+
+/// Answers summary requests with `response`, at most `times` times when given.
+fn summaries(
+    runtime: &Runtime,
+    server: &MockServer,
+    response: ResponseTemplate,
+    times: Option<u64>,
+) {
+    let mock = Mock::given(method("POST"))
+        .and(path("/v1/completions"))
+        .and(body_partial_json(json!({ "stream": false })))
+        .respond_with(response);
+    let mock = match times {
+        Some(times) => mock.up_to_n_times(times),
+        None => mock,
+    };
+    runtime.block_on(mock.mount(server));
+}
+
+fn summary_reply() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({ "choices": [{ "text": SUMMARY }] }))
+}
+
+/// The prompts of the requests the server received that ask for `stream`ed text, oldest first.
+fn prompts(runtime: &Runtime, server: &MockServer, stream: bool) -> Vec<String> {
+    runtime
+        .block_on(server.received_requests())
+        .expect("requests are recorded")
+        .iter()
+        .filter(|request| request.url.path() == "/v1/completions")
+        .filter_map(|request| {
+            let body: Value = request.body_json().expect("the request is JSON");
+            (body["stream"].as_bool() == Some(stream))
+                .then(|| body["prompt"].as_str().expect("a prompt").to_owned())
+        })
+        .collect()
+}
+
+fn stored_session(id: &str) -> Session {
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    sessions_store::open_session(&db, id).expect("session opens")
+}
+
+/// The stored Summary nodes with their parent and children.
+fn stored_summaries(id: &str) -> Vec<(String, Option<usize>, Vec<usize>)> {
+    stored_session(id)
+        .tree
+        .nodes()
+        .iter()
+        .filter(|node| node.message.role == Role::Summary)
+        .map(|node| {
+            (
+                node.message.content.clone(),
+                node.parent,
+                node.children.clone(),
+            )
+        })
+        .collect()
+}
+
+fn status(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    chat_value(view, visual, |chat, _| {
+        chat.drawn_writing_status().map(str::to_owned)
+    })
+}
+
+fn condense_failure(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    chat_value(view, visual, |chat, _| {
+        chat.condense_failure().map(str::to_owned)
+    })
+}
+
+fn send(visual: &mut VisualTestContext, text: &str) {
+    type_message(visual, text);
+    press_enter(visual);
+}
+
+#[gpui::test]
+async fn a_reply_that_crosses_the_trigger_is_condensed_and_shown_as_a_summary_row(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, &long("story").repeat(3));
+    summaries(&runtime, &server, summary_reply(), None);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
+    );
+
+    send(&mut visual, "Tell me a story");
+    wait_until(&mut visual, |_| !stored_summaries(&id).is_empty());
+    wait_until(&mut visual, |visual| {
+        shown_messages(&view, visual).len() == 5
+    });
+
+    assert_eq!(
+        stored_summaries(&id),
+        [(SUMMARY.to_owned(), Some(1), vec![2])]
+    );
+    let prompt = &prompts(&runtime, &server, false)[0];
+    assert!(prompt.contains("User: Hello\nAssistant: Hi\n"), "{prompt}");
+    assert!(!prompt.contains("Tell me a story"), "{prompt}");
+    assert_eq!(
+        chat_value(&view, &visual, |chat, _| chat.unsent_count()),
+        2,
+        "the messages above the summary are not sent"
+    );
+    assert_eq!(
+        chat_value(&view, &visual, |chat, _| chat.summary_label(2)),
+        Some("Summary \u{b7} condensed 2 messages".to_owned())
+    );
+    let divider = rendered(&mut visual, NOT_SENT_DIVIDER_SELECTOR).expect("the divider renders");
+    let first = rendered(&mut visual, leak(message_selector(0))).expect("the first row renders");
+    assert!(divider.origin.y < first.origin.y);
+}
+
+#[gpui::test]
+async fn a_send_during_condensing_waits_and_carries_the_new_summary(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, &long("story").repeat(3));
+    summaries(
+        &runtime,
+        &server,
+        summary_reply().set_delay(Duration::from_secs(3)),
+        None,
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
+    );
+    send(&mut visual, "Tell me a story");
+    wait_until(&mut visual, |_| {
+        stored_messages(&id).len() == 4 && prompts(&runtime, &server, false).len() == 1
+    });
+
+    send(&mut visual, "Another");
+    wait_until(&mut visual, |visual| {
+        status(&view, visual).as_deref() == Some(CONDENSING_STATUS)
+    });
+
+    assert_eq!(
+        prompts(&runtime, &server, true).len(),
+        1,
+        "the send waits for condensing"
+    );
+    wait_until(&mut visual, |_| prompts(&runtime, &server, true).len() == 2);
+    let sent = &prompts(&runtime, &server, true)[1];
+    assert!(sent.contains(SUMMARY), "{sent}");
+    assert!(!sent.contains("Hello"), "{sent}");
+    assert_eq!(stored_summaries(&id).len(), 1);
+}
+
+#[gpui::test]
+async fn stop_while_a_send_waits_cancels_condensing_and_sends(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, &long("story").repeat(3));
+    summaries(
+        &runtime,
+        &server,
+        summary_reply().set_delay(Duration::from_secs(60)),
+        None,
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
+    );
+    send(&mut visual, "Tell me a story");
+    wait_until(&mut visual, |_| {
+        prompts(&runtime, &server, false).len() == 1
+    });
+    send(&mut visual, "Another");
+    wait_until(&mut visual, |visual| {
+        status(&view, visual).as_deref() == Some(CONDENSING_STATUS)
+    });
+
+    click(&mut visual, STATUS_STOP_SELECTOR);
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 6);
+
+    assert!(stored_summaries(&id).is_empty(), "no summary is stored");
+    let sent = &prompts(&runtime, &server, true)[1];
+    assert!(sent.contains("Hello"), "{sent}");
+    assert_eq!(condense_failure(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_failed_condensing_lets_the_send_through_and_offers_retry_and_details(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, "Fine.");
+    summaries(
+        &runtime,
+        &server,
+        ResponseTemplate::new(500).set_body_string("summarizer down"),
+        Some(2),
+    );
+    summaries(&runtime, &server, summary_reply(), None);
+    let feedback = capture_feedback(cx);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (first, second) = (long("one"), long("two"));
+    let (third, fourth) = (long("three"), long("four"));
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[
+            (Role::User, &first),
+            (Role::Assistant, &second),
+            (Role::User, &third),
+            (Role::Assistant, &fourth),
+        ],
+    );
+
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |_| {
+        prompts(&runtime, &server, false).len() == 2
+    });
+    wait_until(&mut visual, |visual| {
+        condense_failure(&view, visual).is_some()
+    });
+
+    assert_eq!(stored_messages(&id).len(), 6, "the send went through");
+    assert!(stored_summaries(&id).is_empty());
+    let banner = rendered(&mut visual, DOCKED_BANNER_SELECTOR);
+    assert!(banner.is_some(), "the docked banner shows");
+    let failure = condense_failure(&view, &visual).expect("a failure is shown");
+    assert!(failure.contains("500"), "{failure}");
+    click(&mut visual, CONDENSE_DETAILS_SELECTOR);
+    assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
+    assert_report_text(
+        &feedback,
+        "Couldn't condense the conversation",
+        &["summarizer down"],
+    );
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    click(&mut visual, CONDENSE_RETRY_SELECTOR);
+    wait_until(&mut visual, |_| !stored_summaries(&id).is_empty());
+    wait_until(&mut visual, |visual| {
+        condense_failure(&view, visual).is_none()
+    });
+    assert_eq!(rendered(&mut visual, CONDENSE_RETRY_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn a_send_over_the_trigger_condenses_first_without_splitting_a_message_from_its_files(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, "Fine.");
+    summaries(&runtime, &server, summary_reply(), None);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (first, second, fifth) = (long("one"), long("two"), long("five"));
+    let snapshot = build_snapshot_body("notes.txt", "NOTES TEXT");
+    let (_view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[
+            (Role::User, &first),
+            (Role::Assistant, &second),
+            (Role::System, &snapshot),
+            (Role::User, "About the file"),
+            (Role::Assistant, &fifth),
+        ],
+    );
+
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 8);
+
+    assert_eq!(
+        stored_summaries(&id),
+        [(SUMMARY.to_owned(), Some(1), vec![2])],
+        "the summary sits above the file snapshot of the kept user message"
+    );
+    let sent = &prompts(&runtime, &server, true)[0];
+    assert!(
+        sent.contains(SUMMARY),
+        "the send carries the summary: {sent}"
+    );
+    assert!(
+        sent.contains("NOTES TEXT"),
+        "the kept file is sent whole: {sent}"
+    );
+}
+
+#[gpui::test]
+async fn a_second_condensing_sends_the_previous_summary(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, "Fine.");
+    summaries(&runtime, &server, summary_reply(), None);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let texts = [long("one"), long("two"), long("three"), long("four")];
+    let (_view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[
+            (Role::User, "An ancient question"),
+            (Role::Summary, "Earlier, they met."),
+            (Role::User, &texts[0]),
+            (Role::Assistant, &texts[1]),
+            (Role::User, &texts[2]),
+            (Role::Assistant, &texts[3]),
+        ],
+    );
+
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |_| stored_summaries(&id).len() == 2);
+
+    let prompt = &prompts(&runtime, &server, false)[0];
+    assert!(
+        prompt.contains("Previous summary: Earlier, they met.\nUser: one"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("ancient"), "{prompt}");
+}
+
+#[gpui::test]
+async fn with_condensing_off_nothing_is_condensed(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, &long("story").repeat(3));
+    summaries(&runtime, &server, summary_reply(), None);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let mut config = condensing();
+    config.summarization.enabled = false;
+    let texts = [long("one"), long("two"), long("three"), long("four")];
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        config,
+        &mock_backend_url(&server),
+        &[
+            (Role::User, &texts[0]),
+            (Role::Assistant, &texts[1]),
+            (Role::User, &texts[2]),
+            (Role::Assistant, &texts[3]),
+        ],
+    );
+
+    send(&mut visual, "Go on");
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(stored_messages(&id).len(), 6);
+    assert!(stored_summaries(&id).is_empty());
+    assert!(prompts(&runtime, &server, false).is_empty());
+    let sent = &prompts(&runtime, &server, true)[0];
+    assert!(sent.contains("one one"), "nothing is condensed: {sent}");
+}
+
+#[gpui::test]
+async fn the_summary_row_is_announced_collapsed_and_expandable(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let summary = "They met at the harbour. ".repeat(400);
+    let (view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[
+            (Role::User, "Old question"),
+            (Role::Assistant, "Old answer"),
+            (Role::Summary, &summary),
+            (Role::User, "New question"),
+            (Role::System, "Be terse."),
+        ],
+    );
+    draw_again(&mut visual);
+    let label = |visual: &VisualTestContext, index| {
+        view.read_with(visual, |view, cx| view.chat().read(cx).row_label(index, cx))
+    };
+
+    assert_eq!(label(&visual, 2).as_deref(), Some("Summary"));
+    assert_eq!(label(&visual, 4).as_deref(), Some("System message"));
+    assert_eq!(label(&visual, 3).as_deref(), Some("User message by User"));
+    assert_eq!(
+        chat_value(&view, &visual, |chat, _| chat.summary_label(2)),
+        Some("Summary \u{b7} condensed 2 messages".to_owned())
+    );
+    assert_eq!(chat_value(&view, &visual, |chat, _| chat.unsent_count()), 2);
+    let collapsed = rendered(&mut visual, leak(body_selector(2))).expect("the summary renders");
+
+    click(&mut visual, leak(summary_toggle_selector(2)));
+    draw_again(&mut visual);
+
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_summary_expanded(2)));
+
+    let expanded = rendered(&mut visual, leak(body_selector(2))).expect("the summary renders");
+    assert!(
+        expanded.size.height > collapsed.size.height * 2.,
+        "collapsed {collapsed:?}, expanded {expanded:?}"
+    );
+}

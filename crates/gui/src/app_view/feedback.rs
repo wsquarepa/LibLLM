@@ -184,7 +184,7 @@ fn push_with_details(
     window.push_notification(notification, cx);
 }
 
-pub(super) fn show_report(
+pub(crate) fn show_report(
     title: &'static str,
     report: SharedString,
     window: &mut Window,

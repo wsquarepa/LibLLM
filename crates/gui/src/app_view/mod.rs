@@ -341,7 +341,7 @@ impl AppView {
             &chat,
             window,
             |view, _, event: &ChatViewEvent, window, cx| match *event {
-                ChatViewEvent::Settled => view.refresh_open_session(cx),
+                ChatViewEvent::Settled | ChatViewEvent::Condensed => view.refresh_open_session(cx),
                 ChatViewEvent::SwitchBranch { node_id, direction } => {
                     view.switch_branch(node_id, direction, cx);
                 }

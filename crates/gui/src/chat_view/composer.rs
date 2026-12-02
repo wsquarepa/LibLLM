@@ -14,6 +14,7 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
+use super::condensing::CONDENSING_STATUS;
 use super::{
     COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, ChatView,
     SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR,
@@ -136,6 +137,9 @@ impl ChatView {
     /// The text of the line over the composer while a reply generates.
     pub fn writing_status(&self, cx: &App) -> Option<String> {
         let generation = self.generation.as_ref().filter(|_| self.draft.is_some())?;
+        if self.waits_for_summary() {
+            return Some(CONDENSING_STATUS.to_owned());
+        }
         let writer = self.shown.as_ref().map_or_else(Default::default, |shown| {
             shown.authors.author(Role::Assistant, None).name.to_owned()
         });

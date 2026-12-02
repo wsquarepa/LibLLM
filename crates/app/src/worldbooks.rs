@@ -119,7 +119,7 @@ pub struct SessionBook {
 }
 
 impl SessionBook {
-    /// Whether the book applies to the Session's turns: whether [`applying_ids`] holds it.
+    /// Whether the book applies to the Session's turns: whether `applying_ids` holds it.
     pub fn applies(&self) -> bool {
         self.global || self.attached
     }

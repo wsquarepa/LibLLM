@@ -6,14 +6,14 @@
 
 use adamantine_app::attachments::Attachment;
 use adamantine_app::chat::StopHandle;
-use adamantine_app::condensing::{self, Condensed};
-use adamantine_core::session::{Message, NodeId};
+use adamantine_app::condensing::{self, CondenseError, Condensed};
+use adamantine_core::session::{Message, NodeId, Role};
 use adamantine_core::text::error_chain;
 use adamantine_protocol::error::user_text;
 use gpui::{Context, Task, Window};
 use tokio::sync::{oneshot, watch};
 
-use super::{ChatView, ChatViewEvent};
+use super::{ChatView, ChatViewEvent, Request};
 use crate::app_view::feedback::show_report;
 use crate::tokio_bridge;
 
@@ -41,6 +41,8 @@ pub(super) enum CondensingRequest {
 /// releases the requests waiting on it.
 pub(super) struct ActiveCondensing {
     stop: StopHandle,
+    /// The Summary whose text this run asks for again, which keeps its place; `None` when the
+    /// run condenses the branch into a new Summary.
     regenerating: Option<NodeId>,
     /// Whether the summary is being asked for, rather than whether one is due.
     summarizing: bool,
@@ -89,9 +91,13 @@ impl ChatView {
         request: CondensingRequest,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_condense() {
-            return;
+        if self.can_condense() {
+            self.run_condensing(request, cx);
         }
+    }
+
+    /// Runs `request`, for a caller that knows nothing else stores messages meanwhile.
+    fn run_condensing(&mut self, request: CondensingRequest, cx: &mut Context<Self>) {
         let (Some(shown), Some(connection)) = (&self.shown, self.connection.clone()) else {
             return;
         };
@@ -157,9 +163,10 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Whether condensing can start now: neither it nor a request is running.
+    /// Whether condensing can start now: neither it, a request, nor saving an unsaved reply is
+    /// running, since each of them stores messages.
     pub(super) fn can_condense(&self) -> bool {
-        self.condensing.is_none() && self.generation.is_none()
+        self.condensing.is_none() && self.generation.is_none() && self.reply_save.is_none()
     }
 
     fn condensing_summarizes(&mut self, cx: &mut Context<Self>) {
@@ -174,6 +181,11 @@ impl ChatView {
             .condensing
             .take()
             .and_then(|active| active.regenerating);
+        // A Stop from here on stops the waiting request itself, since there is no condensing
+        // left to cancel.
+        if let Some(generation) = self.generation.as_mut() {
+            generation.awaits_condensing = false;
+        }
         match outcome {
             Ok(Condensed::Stored { .. }) => {
                 if regenerating.is_none() {
@@ -183,6 +195,10 @@ impl ChatView {
             }
             Ok(Condensed::NotNeeded | Condensed::Cancelled) => {}
             Err(error) => {
+                let uncounted = matches!(
+                    error.downcast_ref::<CondenseError>(),
+                    Some(CondenseError::Count(_))
+                );
                 let error: &(dyn std::error::Error + 'static) = error.as_ref();
                 tracing::warn!(summary = ?regenerating, error = %error_chain(error), "chat.condense");
                 if let Some(node_id) = regenerating {
@@ -190,6 +206,10 @@ impl ChatView {
                         node_id,
                         format!("Couldn't regenerate the summary. {}", user_text(error)).into(),
                     );
+                } else if uncounted {
+                    // A prompt the server could not count asked for no summary, so the banner
+                    // has nothing to report: the next request counts again, and goes out with
+                    // the oldest messages left out meanwhile.
                 } else {
                     self.condense_failure = Some(user_text(error).into());
                 }
@@ -203,6 +223,24 @@ impl ChatView {
         self.condensing
             .as_ref()
             .map(|condensing| condensing.released.subscribe())
+    }
+
+    /// Starts the condensing the waiting request asks for now that the one it waited for has
+    /// ended, and returns what resolves once that ends, or `None` when none started.
+    pub(super) fn condense_after_wait(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<watch::Receiver<()>> {
+        let target = self.generation.as_mut()?.condense_after_wait.take()?;
+        // The waiting request is the one that stores next, so only condensing could be running.
+        if self.condensing.is_none() {
+            self.run_condensing(target, cx);
+        }
+        let released = self.condensing_released();
+        if let Some(generation) = self.generation.as_mut() {
+            generation.awaits_condensing = released.is_some();
+        }
+        released
     }
 
     /// Cancels the condensing under way, if any.
@@ -222,6 +260,19 @@ impl ChatView {
                 .condensing
                 .as_ref()
                 .is_some_and(|condensing| condensing.summarizing)
+    }
+
+    /// Forgets why the last regeneration of a Summary failed once `stored`, an edit of that
+    /// Summary, has stored the user's own text in its place.
+    pub(super) fn forget_fixed_summary_failure(&mut self, stored: &Request) {
+        if let Request::Edit {
+            node_id,
+            role: Role::Summary,
+            ..
+        } = stored
+        {
+            self.summary_failures.remove(node_id);
+        }
     }
 
     /// Forgets the condensing of the session no longer shown.

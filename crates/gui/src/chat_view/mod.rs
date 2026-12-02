@@ -52,8 +52,8 @@ use self::pending_attachments::PendingAttachments;
 pub(crate) use self::pending_write::PendingWrite;
 pub(crate) use self::prompt_reads::PromptReads;
 pub use self::summary_row::{
-    NOT_SENT_DIVIDER_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, summary_failure_selector,
-    summary_regenerate_selector, summary_toggle_selector,
+    NOT_SENT_DIVIDER_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, SUMMARY_SAVE_WAITS,
+    summary_failure_selector, summary_regenerate_selector, summary_toggle_selector,
 };
 use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
@@ -592,6 +592,9 @@ struct ActiveGeneration {
     started_at: Instant,
     /// Whether the request still waits for condensing, which Stop then cancels instead.
     awaits_condensing: bool,
+    /// The condensing the request asks for once the condensing it waits for has ended, unless
+    /// Stop cancels the wait first.
+    condense_after_wait: Option<CondensingRequest>,
     _events: Task<()>,
     /// Redraws that line as the seconds pass, while a reply is wanted.
     _tick: Option<Task<()>>,
@@ -671,6 +674,10 @@ pub struct ChatView {
     raw: HashMap<NodeId, Entity<TextareaState>>,
     /// The Summaries whose whole text is shown rather than its first lines.
     expanded_summaries: HashSet<NodeId>,
+    /// The Summaries whose first lines, as last drawn, leave some of their text out.
+    cut_summaries: HashSet<NodeId>,
+    /// Why the last regeneration of each Summary failed, shown on its row until it is
+    /// regenerated or edited, or another session is shown.
     summary_failures: HashMap<NodeId, SharedString>,
     /// The messages whose reasoning the user opened or closed, and which of the two. The others
     /// follow `show_thinking`.
@@ -711,8 +718,8 @@ pub struct ChatView {
     /// since. Until it does, the reply stays on screen as it streamed, so the row that has the
     /// focus keeps it, and nothing new is started from what is on screen.
     awaiting_reload: bool,
-    /// What a slash command wants to tell the user, shown under the messages until they type,
-    /// send or switch session.
+    /// What a slash command, or an action that cannot be done yet, wants to tell the user, shown
+    /// under the messages until they type, send or switch session.
     note: Option<SharedString>,
     /// The role problem whose banner the user closed.
     dismissed_role_problem: Option<SharedString>,
@@ -833,6 +840,7 @@ impl ChatView {
             drawn_status: None,
             raw: HashMap::new(),
             expanded_summaries: HashSet::new(),
+            cut_summaries: HashSet::new(),
             summary_failures: HashMap::new(),
             reasoning_choices: HashMap::new(),
             draft_reasoning_choice: None,
@@ -964,15 +972,21 @@ impl ChatView {
         self.unsaved_reply.is_some()
     }
 
+    /// Whether Save can store the unsaved reply now: neither a save nor condensing is running.
+    fn can_save_unsaved_reply(&self) -> bool {
+        self.reply_save.is_none() && self.condensing.is_none()
+    }
+
     /// Stores the reply that arrived but could not be stored, as it arrived, off the foreground.
     /// Once it is stored the owner shows it with the session; a reply that still cannot be
-    /// stored stays on screen and says why.
+    /// stored stays on screen and says why. Nothing is saved while condensing runs, which may
+    /// store a Summary on the same branch; Save is disabled until it ends.
     pub fn save_unsaved_reply(&mut self, cx: &mut Context<Self>) {
-        let (Some(reply), Some(connection), None) = (
-            self.unsaved_reply.clone(),
-            self.connection.clone(),
-            self.reply_save.as_ref(),
-        ) else {
+        if !self.can_save_unsaved_reply() {
+            return;
+        }
+        let (Some(reply), Some(connection)) = (self.unsaved_reply.clone(), self.connection.clone())
+        else {
             return;
         };
         let saving = reply.clone();
@@ -1274,6 +1288,7 @@ impl ChatView {
             self.held_edit = None;
             self.raw.clear();
             self.expanded_summaries.clear();
+            self.cut_summaries.clear();
             self.reasoning_choices.clear();
             self.hovered_row = None;
             self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
@@ -1604,17 +1619,29 @@ impl ChatView {
         };
         // Every request waits for condensing: both store messages, so they never run side by
         // side, and a reply then carries the summary. A request that asks for a reply condenses
-        // first when it finds condensing due.
+        // first when it finds condensing due. One that finds condensing already running waits
+        // for it and then checks again, since that run did not count what the request stores.
+        let mut condense_after_wait = None;
         if let Some(target) = request.condensing_target() {
-            self.start_condensing_request(target, cx);
+            if self.condensing.is_some() {
+                condense_after_wait = Some(target);
+            } else {
+                self.start_condensing_request(target, cx);
+            }
         }
         let released = self.condensing_released();
         let awaits_condensing = released.is_some();
-        let refused = request.clone();
+        let made = request.clone();
         let events = cx.spawn_in(window, async move |this, cx| {
             if let Some(mut released) = released {
                 // Nothing is ever sent: this ends with an error once condensing has ended.
                 released.changed().await.ok();
+                let Ok(released) = this.update(cx, |view, cx| view.condense_after_wait(cx)) else {
+                    return;
+                };
+                if let Some(mut released) = released {
+                    released.changed().await.ok();
+                }
             }
             let Ok(started) = this.update(cx, |view, cx| {
                 if let Some(generation) = view.generation.as_mut() {
@@ -1633,12 +1660,16 @@ impl ChatView {
             let mut generation = match started {
                 Ok(Started::Generating(generation)) => generation,
                 Ok(Started::Stored) => {
-                    this.update(cx, |view, cx| view.finish_generation(cx)).ok();
+                    this.update(cx, |view, cx| {
+                        view.forget_fixed_summary_failure(&made);
+                        view.finish_generation(cx);
+                    })
+                    .ok();
                     return;
                 }
                 Err(error) => {
                     this.update_in(cx, |view, window, cx| {
-                        view.request_refused(&refused, format!("{error:#}"), window, cx);
+                        view.request_refused(&made, format!("{error:#}"), window, cx);
                     })
                     .ok();
                     return;
@@ -1660,6 +1691,7 @@ impl ChatView {
             before,
             started_at: cx.background_executor().now(),
             awaits_condensing,
+            condense_after_wait,
             _events: events,
             _tick: tick,
         });
@@ -1686,6 +1718,9 @@ impl ChatView {
         };
         if generation.awaits_condensing {
             self.cancel_condensing();
+            if let Some(generation) = self.generation.as_mut() {
+                generation.condense_after_wait = None;
+            }
         } else {
             generation.stop.stop();
         }
@@ -2113,6 +2148,7 @@ impl ChatView {
             return;
         }
         if editing.role == Role::Summary && !self.can_condense() {
+            self.show_note(SUMMARY_SAVE_WAITS, cx);
             return;
         }
         let request = Request::Edit {

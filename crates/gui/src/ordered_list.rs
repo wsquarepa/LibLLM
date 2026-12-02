@@ -70,6 +70,11 @@ impl OrderedList {
     /// focus carries the row's label and selected state, since a list item's name is not built
     /// from its content. Supply all rows in order unless the filter hides some. The host applies
     /// each emitted move by inserting the removed row at its final index.
+    ///
+    /// The rows are list items, unlike the Library's other lists, whose rows are list box
+    /// options: an ordered row holds controls of its own, such as the drag handle and a host's
+    /// switch, and a list box option's children are presentational, which hides those controls
+    /// from assistive technology.
     pub(crate) fn render<E: IntoElement, R: IntoIterator<Item = OrderedRow<E>>>(
         list: &Entity<Self>,
         rows: R,

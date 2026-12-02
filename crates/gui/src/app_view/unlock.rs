@@ -25,7 +25,7 @@ use crate::tokio_bridge;
 /// remembering them.
 struct Unlocked {
     opened: MainDatabase,
-    presets: StoredLibrary,
+    library: StoredLibrary,
     keys: KeySet,
     remembering: Remembering,
 }
@@ -172,15 +172,15 @@ impl AppView {
         self.screen = Screen::Opening;
         let work = run_blocking(cx, move || {
             data_dir::open_plaintext(directory.path()).map(|opened| {
-                let presets = read_library(&opened.database);
-                (opened, presets)
+                let library = read_library(&opened.database);
+                (opened, library)
             })
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             this.update_in(cx, |view, window, cx| {
                 match result {
-                    Ok((opened, presets)) => view.show_layout(opened, presets, None, window, cx),
+                    Ok((opened, library)) => view.show_layout(opened, library, None, window, cx),
                     Err(error) => {
                         view.show_failure(Failure::fatal(format!("{error:#}")), window, cx);
                     }
@@ -217,7 +217,7 @@ impl AppView {
     fn show_layout(
         &mut self,
         opened: MainDatabase,
-        presets: StoredLibrary,
+        library: StoredLibrary,
         keys: Option<KeySet>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -237,7 +237,7 @@ impl AppView {
             database,
             keys,
         });
-        self.session.library = Some(presets);
+        self.session.library = Some(library);
         self.settings.allow_writes();
         self.settings.flush();
         self.load_display(cx);
@@ -323,7 +323,7 @@ impl AppView {
             data_dir::unlock(&path, passkey).map(|(opened, keys)| {
                 let remembering = remember_if_asked(store.as_deref(), &path, &keys);
                 Unlocked {
-                    presets: read_library(&opened.database),
+                    library: read_library(&opened.database),
                     opened,
                     keys,
                     remembering,
@@ -365,18 +365,18 @@ impl AppView {
             first
                 .unlock_with_fallbacks(&path, remaining.as_slice())
                 .map(|unlocked| {
-                    let presets = read_library(&unlocked.database.database);
-                    (unlocked, presets)
+                    let library = read_library(&unlocked.database.database);
+                    (unlocked, library)
                 })
         });
         self.finish_unlock(
             screen,
             async move {
                 match work.await {
-                    Ok(Ok((unlocked, presets))) => (
+                    Ok(Ok((unlocked, library))) => (
                         Ok(Unlocked {
                             opened: unlocked.database,
-                            presets,
+                            library,
                             keys: unlocked.keys,
                             remembering: Remembering::NotAsked,
                         }),
@@ -447,11 +447,11 @@ impl AppView {
     fn open_unlocked(&mut self, unlocked: Unlocked, window: &mut Window, cx: &mut Context<Self>) {
         let Unlocked {
             opened,
-            presets,
+            library,
             keys,
             remembering,
         } = unlocked;
-        self.show_layout(opened, presets, Some(keys), window, cx);
+        self.show_layout(opened, library, Some(keys), window, cx);
         let remembered_problem = self.remembered_device_problem.take();
         match remembering {
             Remembering::NotAsked => {
@@ -518,7 +518,7 @@ impl AppView {
             data_dir::set_up_passkey(&path, passkey).map(|(opened, keys)| {
                 let remembering = remember_if_asked(store.as_deref(), &path, &keys);
                 Unlocked {
-                    presets: read_library(&opened.database),
+                    library: read_library(&opened.database),
                     opened,
                     keys,
                     remembering,
@@ -556,8 +556,8 @@ impl AppView {
         screen.update(cx, |screen, cx| screen.begin_plaintext(cx));
         match data_dir::set_up_plaintext(&path) {
             Ok(opened) => {
-                let presets = read_library(&opened.database);
-                self.show_layout(opened, presets, None, window, cx);
+                let library = read_library(&opened.database);
+                self.show_layout(opened, library, None, window, cx);
             }
             Err(error) => screen.update(cx, |screen, cx| {
                 screen.fail(error_chain(&error), window, cx);

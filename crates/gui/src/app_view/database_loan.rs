@@ -38,12 +38,12 @@ const BLOCKING_DIALOG_WIDTH: gpui::Pixels = px(380.);
 pub(super) struct NothingToLend;
 
 /// The database open again with its chat library, and what opening it left for the user to hear.
-type Reopened = (
-    OpenDirectory,
-    StoredLibrary,
-    Vec<RejectedPresetFile>,
-    Vec<RegexRule>,
-);
+struct Reopened {
+    open: OpenDirectory,
+    library: StoredLibrary,
+    rejected_presets: Vec<RejectedPresetFile>,
+    unimported_regex_rules: Vec<RegexRule>,
+}
 
 /// What the worker hands back: the keys it was lent, the database reopened after the work with
 /// its preset library, and the work's outcome.
@@ -122,18 +122,17 @@ impl AppView {
             let outcome = work(path, keys.as_ref());
             let reopened =
                 data_dir::open_database(path, keys.as_ref().map(KeySet::db_key)).map(|opened| {
-                    let presets = read_library(&opened.database);
-                    let open = OpenDirectory {
-                        directory,
-                        database: opened.database,
-                        keys,
-                    };
-                    (
-                        open,
-                        presets,
-                        opened.rejected_presets,
-                        opened.unimported_regex_rules,
-                    )
+                    let library = read_library(&opened.database);
+                    Reopened {
+                        open: OpenDirectory {
+                            directory,
+                            database: opened.database,
+                            keys,
+                        },
+                        library,
+                        rejected_presets: opened.rejected_presets,
+                        unimported_regex_rules: opened.unimported_regex_rules,
+                    }
                 });
             Returned { reopened, outcome }
         });
@@ -192,11 +191,17 @@ impl AppView {
         window.close_dialog(cx);
         let failure = match returned {
             Ok(Returned {
-                reopened: Ok((open, presets, rejected_presets, unimported_regex_rules)),
+                reopened:
+                    Ok(Reopened {
+                        open,
+                        library,
+                        rejected_presets,
+                        unimported_regex_rules,
+                    }),
                 outcome,
             }) => {
                 self.session.open = Some(open);
-                self.session.library = Some(presets);
+                self.session.library = Some(library);
                 self.rejected_presets.extend(rejected_presets);
                 self.unimported_regex_rules.extend(unimported_regex_rules);
                 self.reload_after_loan(window, cx);

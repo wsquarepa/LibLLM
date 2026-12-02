@@ -1069,6 +1069,43 @@ target = ["assistant", "system"]
     }
 
     #[test]
+    fn a_regex_table_that_is_not_valid_rules_stays_in_the_config_and_nothing_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(set_up_plaintext(dir.path()).unwrap());
+        let config = dir.path().join("config.toml");
+        let unparsable = format!(
+            "{KEPT_CONFIG}[[regex]]\nname = \"typo\"\npattern = \"a\"\nreplacement = \"b\"\n\
+             scope = [\"bogus\"]\ntarget = [\"assistant\"]\n"
+        );
+        fs::write(&config, &unparsable).unwrap();
+
+        let opened = open_plaintext(dir.path()).unwrap();
+
+        assert_eq!(fs::read_to_string(&config).unwrap(), unparsable);
+        assert!(opened.unimported_regex_rules.is_empty());
+    }
+
+    #[test]
+    fn a_regex_table_stays_in_the_config_while_the_stored_rules_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = set_up_plaintext(dir.path()).unwrap().database;
+        regex_rules::create(&db, &legacy_rules().remove(0)).unwrap();
+        drop(db);
+        rusqlite::Connection::open(dir.path().join("data.db"))
+            .unwrap()
+            .execute_batch("UPDATE regex_rules SET scopes = 'not json';")
+            .unwrap();
+        let config = dir.path().join("config.toml");
+        let legacy = format!("{KEPT_CONFIG}{LEGACY_REGEX}");
+        fs::write(&config, &legacy).unwrap();
+
+        let opened = open_plaintext(dir.path()).unwrap();
+
+        assert_eq!(fs::read_to_string(&config).unwrap(), legacy);
+        assert!(opened.unimported_regex_rules.is_empty());
+    }
+
+    #[test]
     fn dev_gate_opens_only_for_data_flag_or_exact_opt_in() {
         assert!(dev_build_refuses_default_data_dir("unknown", false, None));
         assert!(dev_build_refuses_default_data_dir(

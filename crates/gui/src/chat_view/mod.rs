@@ -1068,6 +1068,13 @@ impl ChatView {
         self.branch_focus.is_focused(window)
     }
 
+    /// Whether message row `index` itself has the keyboard focus.
+    pub fn message_focused(&self, index: usize, window: &Window) -> bool {
+        self.message_focus
+            .get(index)
+            .is_some_and(|focus| focus.is_focused(window))
+    }
+
     pub fn composer_focus(&self, cx: &App) -> FocusHandle {
         self.composer.read(cx).focus_handle(cx)
     }
@@ -2012,7 +2019,10 @@ impl ChatView {
             return;
         };
         if message.role == Role::User {
-            self.open_composer_edit(index, window, cx);
+            // Edit is offered only with a connection, which counts the files the edit keeps.
+            if let Some(connection) = self.connection.clone() {
+                self.open_composer_edit(index, &connection, window, cx);
+            }
             return;
         }
         let (role, original) = (message.role, message.stored_text.clone());
@@ -2564,33 +2574,6 @@ mod tests {
         );
         chat.update_in(visual, |chat, window, cx| chat.cancel_edit(window, cx));
         assert_eq!(editor_text(visual), None);
-    }
-
-    #[gpui::test]
-    fn an_edit_opened_without_a_connection_keeps_its_files_uncounted(cx: &mut TestAppContext) {
-        let notes = AttachedFile {
-            name: "notes.md".to_owned(),
-            size: 10,
-            text: "NOTES TEXT".into(),
-            tokens: None,
-        };
-        let question = ChatMessage {
-            attachments: vec![notes],
-            ..stored(1, Role::User, "Summarise it")
-        };
-        let (chat, visual) = chat_showing(vec![question], cx);
-
-        chat.update_in(visual, |chat, window, cx| chat.open_editor(0, window, cx));
-
-        let (thumbnails, refusals) = chat.read_with(visual, |chat, _| {
-            (chat.thumbnails(), chat.attach_refusals())
-        });
-        assert_eq!(
-            thumbnails,
-            ["notes.md \u{b7} 10 B \u{b7} tokens not counted"],
-            "a kept file needs no server to be kept, only to be counted"
-        );
-        assert_eq!(refusals, Vec::<String>::new());
     }
 
     #[gpui::test]

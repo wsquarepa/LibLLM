@@ -1425,13 +1425,6 @@ async fn the_tls_switch_keeps_an_api_url_still_being_typed(cx: &mut TestAppConte
     );
 }
 
-/// Narrows Settings to the rows whose title contains `query`.
-fn find_setting(visual: &mut VisualTestContext, query: &str) {
-    keys(visual, filter_shortcut());
-    keys(visual, "ctrl-a");
-    type_text(visual, query);
-}
-
 fn settings_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     settings_modal(view, visual).read_with(visual, |s, _| s.error().map(str::to_owned))
 }

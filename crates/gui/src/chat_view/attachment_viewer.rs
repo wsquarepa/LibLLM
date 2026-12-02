@@ -23,9 +23,9 @@ use gpui_component::input::{Editor, EditorState};
 use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 
 use super::ChatView;
-use super::attach::NOT_CONNECTED;
+use super::attach::{NOT_CONNECTED, read_context};
 use super::file_rows::{AttachedFile, sized, token_count};
-use super::viewer_summary::{self, SummaryState, SummaryTarget};
+use super::viewer_summary::{self, Holding, Requested, SummaryState, SummaryTarget};
 use crate::theme::type_scale::SECONDARY_SIZE;
 use crate::tokio_bridge;
 
@@ -62,7 +62,7 @@ pub struct ViewedAttachment {
     pub name: String,
     /// The extracted size and token count line.
     pub details: String,
-    /// The extracted text, in full.
+    /// The text the text view holds, the extracted text in full.
     pub text: String,
     /// The rows of the text view laid out last, `None` before its first layout.
     pub shown_rows: Option<Range<usize>>,
@@ -83,8 +83,8 @@ pub(super) struct AttachmentViewer {
     /// The count of a stored chip's tokens. Dropping the task forgets the count.
     counting: Option<Task<()>>,
     connection: Option<ChatConnection>,
-    /// The file as its Session holds it, `None` for a pending attachment, which has no summary
-    /// to ask for.
+    /// The file as its Session holds it, `None` for a pending attachment of a draft with no
+    /// Session.
     target: Option<SummaryTarget>,
     summary: SummaryState,
     /// Why the last Regenerate failed, while the summary it left in place is shown.
@@ -135,9 +135,9 @@ impl AttachmentViewer {
         matches!(self.summary, SummaryState::Done(_)).then(|| viewer_summary::failure_text(reason))
     }
 
-    /// The action offered for the summary: none for a file that is in no Session.
+    /// The action offered for the summary: none for a file that is not stored in a Session.
     fn summary_action(&self) -> Option<&'static str> {
-        self.target.as_ref()?;
+        self.target.as_ref().filter(|target| target.is_stored())?;
         if self.regenerating {
             return None;
         }
@@ -201,15 +201,16 @@ impl AttachmentViewer {
         cx.notify();
     }
 
-    fn summary_requested(&mut self, outcome: Result<Regeneration, String>, cx: &mut Context<Self>) {
+    fn summary_requested(&mut self, outcome: Result<Requested, String>, cx: &mut Context<Self>) {
         self.regenerating = false;
         match outcome {
-            Ok(regeneration) => {
+            Ok(Requested::Made(regeneration)) => {
                 if let Regeneration::KeptPrevious(reason) = regeneration {
                     self.kept_failure = Some(reason);
                 }
                 self.follow_summary(cx);
             }
+            Ok(Requested::CondensingOff) => self.summary_is(SummaryState::Absent, cx),
             Err(reason) => {
                 tracing::warn!(reason = %reason, "chat_view.viewer_summary_request");
                 if matches!(self.summary, SummaryState::Done(_)) {
@@ -228,7 +229,7 @@ impl AttachmentViewer {
             div()
                 .debug_selector(|| ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR.to_owned())
                 .child(
-                    Button::new("attachment-viewer-summarize")
+                    Button::new(ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR)
                         .label(label)
                         .on_click(cx.listener(|viewer, _, _, cx| viewer.summarize(cx))),
                 )
@@ -275,7 +276,7 @@ impl AttachmentViewer {
         ViewedAttachment {
             name: self.file.name.clone(),
             details: self.details(),
-            text: self.file.text.to_string(),
+            text: self.text_view.read(cx).value().to_string(),
             shown_rows: self.text_view.read(cx).visible_row_range(),
             summary: self.summary.text(),
             summary_action: self.summary_action(),
@@ -340,7 +341,7 @@ impl Render for AttachmentViewer {
                         div()
                             .debug_selector(|| ATTACHMENT_VIEWER_COPY_SELECTOR.to_owned())
                             .child(
-                                Button::new("attachment-viewer-copy")
+                                Button::new(ATTACHMENT_VIEWER_COPY_SELECTOR)
                                     .label("Copy")
                                     .on_click(cx.listener(|viewer, _, _, cx| viewer.copy(cx))),
                             ),
@@ -354,14 +355,13 @@ impl Render for AttachmentViewer {
     }
 }
 
-/// Counts `text` with the tokenizer `connection` reads now. Blocks on the settings and the
-/// count, so it runs off the UI thread, inside the GUI's tokio runtime.
-fn count_tokens(connection: &ChatConnection, text: &str) -> Result<usize, String> {
-    let context = connection
-        .read_context()
-        .map_err(|error| error_chain(&error))?;
-    tokio::runtime::Handle::current()
-        .block_on(context.token_counter.count_by_server(text))
+/// Counts `text` with the tokenizer `connection` reads now. Runs inside the GUI's tokio runtime.
+async fn count_tokens(connection: ChatConnection, text: Arc<str>) -> Result<usize, String> {
+    let context = read_context(connection).await?;
+    context
+        .token_counter
+        .count_by_server(&text)
+        .await
         .map_err(|error| error_chain(&error))
 }
 
@@ -372,27 +372,36 @@ impl ChatView {
         Some(viewer.read(cx).shown(cx))
     }
 
-    /// Opens the viewer on `file`. Closing it gives the focus to `return_focus`. A file whose
-    /// tokens were not counted yet is counted with the connection's tokenizer, not read from
-    /// disk again. `session_id` is the Session that holds the file, or `None` for a file not
-    /// yet attached to a message, which has no summary to ask for.
+    /// Opens the viewer on `file`, held as `holding` in the shown Session. Closing it gives the
+    /// focus to `return_focus`. A file whose tokens were not counted yet is counted with the
+    /// connection's tokenizer, not read from disk again.
     pub(super) fn open_attachment_viewer(
         &mut self,
         file: AttachedFile,
-        session_id: Option<&str>,
+        holding: Holding,
         return_focus: &FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let count_needed = file.tokens.is_none();
         let text = file.text.clone();
-        let target = session_id.and_then(|id| SummaryTarget::of(id, &file));
+        let target = self
+            .shown
+            .as_ref()
+            .and_then(|shown| SummaryTarget::of(&shown.id, &file, holding));
         let connection = self.connection.clone();
         let viewer = cx.new(|cx| AttachmentViewer::new(file, connection, target, window, cx));
         viewer.update(cx, |viewer, cx| viewer.follow_summary(cx));
         if count_needed {
-            let counting = self.count_viewed_tokens(&viewer, text, cx);
-            viewer.update(cx, |viewer, _| viewer.counting = Some(counting));
+            match self.connection.clone() {
+                Some(connection) => {
+                    let counting = count_viewed_tokens(&viewer, connection, text, cx);
+                    viewer.update(cx, |viewer, _| viewer.counting = Some(counting));
+                }
+                None => viewer.update(cx, |viewer, cx| {
+                    viewer.counted(Err(NOT_CONNECTED.to_owned()), cx);
+                }),
+            }
         }
         self.viewer = Some(viewer.downgrade());
         window.focus(return_focus, cx);
@@ -406,34 +415,26 @@ impl ChatView {
         });
         window.focus(&text_focus, cx);
     }
+}
 
-    fn count_viewed_tokens(
-        &self,
-        viewer: &Entity<AttachmentViewer>,
-        text: Arc<str>,
-        cx: &mut Context<Self>,
-    ) -> Task<()> {
-        let viewer = viewer.downgrade();
-        let Some(connection) = self.connection.clone() else {
-            return cx.spawn(async move |_, cx| {
-                viewer
-                    .update(cx, |viewer, cx| {
-                        viewer.counted(Err(NOT_CONNECTED.to_owned()), cx);
-                    })
-                    .ok();
-            });
-        };
-        let counted = tokio_bridge::spawn_blocking(cx, move || count_tokens(&connection, &text));
-        cx.spawn(async move |_, cx| {
-            let outcome = counted
-                .await
-                .unwrap_or_else(|error| Err(error_chain(&error)));
-            if let Err(reason) = &outcome {
-                tracing::warn!(reason = %reason, "chat_view.viewer_token_count");
-            }
-            viewer
-                .update(cx, |viewer, cx| viewer.counted(outcome, cx))
-                .ok();
-        })
-    }
+/// Counts `text` for `viewer` with the tokenizer `connection` reads now, off the UI thread.
+fn count_viewed_tokens(
+    viewer: &Entity<AttachmentViewer>,
+    connection: ChatConnection,
+    text: Arc<str>,
+    cx: &mut Context<ChatView>,
+) -> Task<()> {
+    let viewer = viewer.downgrade();
+    let counted = tokio_bridge::spawn(cx, count_tokens(connection, text));
+    cx.spawn(async move |_, cx| {
+        let outcome = counted
+            .await
+            .unwrap_or_else(|error| Err(error_chain(&error)));
+        if let Err(reason) = &outcome {
+            tracing::warn!(reason = %reason, "chat_view.viewer_token_count");
+        }
+        viewer
+            .update(cx, |viewer, cx| viewer.counted(outcome, cx))
+            .ok();
+    })
 }

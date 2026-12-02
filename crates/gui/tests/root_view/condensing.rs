@@ -7,7 +7,6 @@ use std::time::Duration;
 use adamantine_app::sessions_store;
 use adamantine_core::files::{FileSummaryStatus, build_snapshot_body, content_hash_hex};
 use adamantine_core::session::{Message, Role};
-use adamantine_core::text::format_size;
 use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR,
@@ -474,9 +473,9 @@ async fn a_refused_send_puts_its_files_back_first_and_under_the_cap(cx: &mut Tes
     assert_eq!(
         chat_value(&view, &visual, |chat, _| chat.attach_refusals()),
         [format!(
-            "Attachments would total {}; the limit per message is {}",
-            format_size(words.len() as u64 + 10),
-            format_size(words.len() as u64 + 5)
+            "Attachments would total {} B; the limit per message is {} B",
+            words.len() + 10,
+            words.len() + 5
         )]
     );
 }

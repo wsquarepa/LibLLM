@@ -107,16 +107,31 @@ enum RowKind<'a> {
     },
 }
 
-/// The actions of a row, in the order shown, and whether each can run.
-fn offered_actions(row: RowKind<'_>, view: &ChatView) -> Vec<Offered> {
+/// The state of the chat and of one row that the row's actions depend on.
+#[derive(Clone, Copy, Debug, Default)]
+struct ActionState {
+    /// No request runs.
+    idle: bool,
+    connected: bool,
+    /// Condensing could start now.
+    can_condense: bool,
+    /// The row is a Summary being regenerated.
+    regenerating: bool,
+    /// The row is open in the row editor.
+    editing: bool,
+}
+
+/// The actions of a row, in the order shown, and whether each can run in `state`.
+fn offered_actions(row: RowKind<'_>, state: ActionState) -> Vec<Offered> {
     let offer = |action, enabled| Offered { action, enabled };
     let message = match row {
         RowKind::Streaming { has_text } => return vec![offer(MessageAction::Copy, has_text)],
         RowKind::Message(message) => message,
     };
     let stored = message.node_id.is_some();
-    let idle = view.generation.is_none();
-    let connected = view.connection.is_some();
+    let ActionState {
+        idle, connected, ..
+    } = state;
     let mut actions = Vec::new();
     // A "File" row stands for its file snapshots, which have no text of their own to copy or
     // edit; the branch can still be forked from it.
@@ -140,21 +155,11 @@ fn offered_actions(row: RowKind<'_>, view: &ChatView) -> Vec<Offered> {
         actions.push(offer(MessageAction::Retry, connected));
     }
     actions.push(offer(MessageAction::Copy, true));
-    if let Some(node_id) = message.node_id
-        && message.role == Role::Summary
-    {
-        actions.push(offer(
-            MessageAction::Edit,
-            connected && !view.is_regenerating_summary(node_id),
-        ));
+    if stored && message.role == Role::Summary {
+        actions.push(offer(MessageAction::Edit, connected && !state.regenerating));
         actions.push(offer(
             MessageAction::Regenerate,
-            connected
-                && view.can_condense()
-                && view
-                    .editing
-                    .as_ref()
-                    .is_none_or(|edit| edit.node_id != node_id),
+            connected && state.can_condense && !state.editing,
         ));
     } else if stored {
         actions.push(offer(MessageAction::Edit, connected));
@@ -184,6 +189,18 @@ impl ChatView {
     /// The actions of row `index`. The row after the last message is the streaming reply, and
     /// there are none for a row that is neither.
     pub(super) fn message_actions(&self, index: usize) -> Vec<Offered> {
+        let node_id = self.message_node(index);
+        let state = ActionState {
+            idle: self.generation.is_none(),
+            connected: self.connection.is_some(),
+            can_condense: self.can_condense(),
+            regenerating: node_id.is_some_and(|node_id| self.is_regenerating_summary(node_id)),
+            editing: node_id.is_some_and(|node_id| {
+                self.editing
+                    .as_ref()
+                    .is_some_and(|edit| edit.node_id == node_id)
+            }),
+        };
         let row = match self.messages().get(index) {
             Some(message) => RowKind::Message(message),
             None => match &self.draft_shown {
@@ -193,7 +210,7 @@ impl ChatView {
                 _ => return Vec::new(),
             },
         };
-        offered_actions(row, self)
+        offered_actions(row, state)
     }
 
     /// Runs `action` on row `index`, if the row offers it and it can run.
@@ -425,5 +442,61 @@ impl ChatView {
         .on_action(cx.listener(move |view, _: &ForkMessage, window, cx| {
             view.run_message_action(index, MessageAction::Fork, window, cx);
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use adamantine_app::display::DisplaySettings;
+    use adamantine_core::session::Role;
+
+    use super::{ActionState, ChatMessage, MessageAction, Offered, RowKind, offered_actions};
+
+    fn summary() -> ChatMessage {
+        ChatMessage {
+            node_id: Some(4),
+            ..ChatMessage::pending(
+                Role::Summary,
+                "Earlier, they met.",
+                &DisplaySettings::new(&[], None),
+                None,
+            )
+        }
+    }
+
+    fn enabled(offered: &[Offered], action: MessageAction) -> Option<bool> {
+        offered
+            .iter()
+            .find(|offered| offered.action == action)
+            .map(|offered| offered.enabled)
+    }
+
+    #[test]
+    fn a_summary_cannot_be_edited_while_regenerated_nor_regenerated_while_edited() {
+        let summary = summary();
+        let ready = ActionState {
+            idle: true,
+            connected: true,
+            can_condense: true,
+            ..ActionState::default()
+        };
+        let regenerating = offered_actions(
+            RowKind::Message(&summary),
+            ActionState {
+                regenerating: true,
+                ..ready
+            },
+        );
+        let editing = offered_actions(
+            RowKind::Message(&summary),
+            ActionState {
+                editing: true,
+                ..ready
+            },
+        );
+
+        assert_eq!(enabled(&regenerating, MessageAction::Edit), Some(false));
+        assert_eq!(enabled(&editing, MessageAction::Regenerate), Some(false));
+        assert_eq!(enabled(&editing, MessageAction::Edit), Some(true));
     }
 }

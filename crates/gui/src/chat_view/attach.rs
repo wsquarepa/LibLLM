@@ -4,9 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use adamantine_app::attachments::{
-    AttachmentLimits, kept_attachment, read_attachment, stored_attachment,
-};
+use adamantine_app::attachments::{AttachmentLimits, read_attachment, stored_attachment};
 use adamantine_app::chat::{ChatConnection, ChatContext};
 use adamantine_core::config::FilesConfig;
 use adamantine_core::text::error_chain;
@@ -21,6 +19,7 @@ use gpui_kit_assets::IconName;
 
 use super::file_rows::AttachedFile;
 use super::pending_attachments::{EntryId, PendingEntry, ReadOutcome};
+use super::viewer_summary::Holding;
 use super::{ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENTS_SELECTOR, ChatView};
 use crate::keyboard::{ATTACHMENT_CONTEXT, RemoveChip};
 use crate::theme;
@@ -30,6 +29,8 @@ use crate::tokio_bridge;
 /// What the chat says when an attach path is used while `[files] enabled` is off.
 const ATTACHMENTS_OFF: &str = "Attachments are turned off.";
 const DIALOG_PROMPT: &str = "Attach";
+/// What a screen reader calls the list of the draft's thumbnails.
+const ATTACHMENT_LIST_LABEL: &str = "Attachments";
 /// Why a file cannot be counted while the chat has no server to count it with.
 pub(super) const NOT_CONNECTED: &str = "the app is not connected to a server";
 const AREA_PADDING_X: Pixels = px(12.);
@@ -54,7 +55,7 @@ pub(super) fn basename(path: &Path) -> String {
 }
 
 /// The settings `connection` reads now, read on the runtime's blocking pool.
-async fn read_context(connection: ChatConnection) -> Result<ChatContext, String> {
+pub(super) async fn read_context(connection: ChatConnection) -> Result<ChatContext, String> {
     tokio::task::spawn_blocking(move || connection.read_context())
         .await
         .map_err(|error| error_chain(&error))?
@@ -111,6 +112,15 @@ impl ChatView {
             .iter()
             .map(PendingEntry::label)
             .collect()
+    }
+
+    /// Whether the read of thumbnail `index`'s file has ended, though its thumbnail may still say
+    /// it is being read while it waits for a file attached before it.
+    pub fn thumbnail_read(&self, index: usize) -> bool {
+        self.attachments
+            .entries()
+            .get(index)
+            .is_some_and(PendingEntry::is_read)
     }
 
     /// Whether thumbnail `index` has the keyboard focus.
@@ -195,22 +205,14 @@ impl ChatView {
     }
 
     /// Adds a thumbnail for each of `files`, kept from a stored message with its stored text,
-    /// which is never read from disk. Keeping a file is not attaching one, so neither `[files]
-    /// enabled` nor the connection refuses it: with a connection its text is counted again,
-    /// and without one it keeps the count it had, if any.
-    pub(super) fn keep_stored_files(&mut self, files: Vec<AttachedFile>, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
-            let kept = files
-                .into_iter()
-                .map(|file| kept_attachment(file.name, file.text.to_string(), file.tokens))
-                .collect();
-            self.attachments.restore(
-                kept,
-                || cx.focus_handle().tab_stop(true),
-                self.files.per_message_bytes,
-            );
-            return;
-        };
+    /// which is never read from disk but counted again with `connection`'s tokenizer. Keeping a
+    /// file is not attaching one, so `[files] enabled` does not refuse it.
+    pub(super) fn keep_stored_files(
+        &mut self,
+        files: Vec<AttachedFile>,
+        connection: &ChatConnection,
+        cx: &mut Context<Self>,
+    ) {
         for file in files {
             let name = file.name.clone();
             self.start_read(
@@ -299,7 +301,7 @@ impl ChatView {
         else {
             return;
         };
-        self.open_attachment_viewer(file, None, &focus, window, cx);
+        self.open_attachment_viewer(file, Holding::Pending, &focus, window, cx);
     }
 
     /// The paperclip at the start of the composer footer, while attachments are turned on.
@@ -350,7 +352,15 @@ impl ChatView {
                 .px(AREA_PADDING_X)
                 .gap(AREA_GAP)
                 .when(!thumbnails.is_empty(), |area| {
-                    area.child(h_flex().flex_wrap().gap(AREA_GAP).children(thumbnails))
+                    area.child(
+                        h_flex()
+                            .id("chat-attachment-list")
+                            .role(gpui::Role::List)
+                            .aria_label(ATTACHMENT_LIST_LABEL)
+                            .flex_wrap()
+                            .gap(AREA_GAP)
+                            .children(thumbnails),
+                    )
                 })
                 .children(refusal_lines),
         )
@@ -375,7 +385,7 @@ impl ChatView {
             .debug_selector(|| thumbnail_selector(index))
             .key_context(ATTACHMENT_CONTEXT)
             .track_focus(&entry.focus)
-            .role(gpui::Role::ListItem)
+            .role(gpui::Role::Button)
             .aria_label(label.clone())
             .map(|element| theme::focus_ring(element, false, cx))
             .focus(|style| theme::focus_ring(style, true, cx))

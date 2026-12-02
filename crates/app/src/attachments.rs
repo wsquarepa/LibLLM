@@ -20,8 +20,8 @@ pub struct AttachmentLimits {
 
 /// A file accepted as an attachment: the text its file snapshot stores, counted by the server's
 /// tokenizer within the context limit, or, for a file an edit keeps from a stored message, with
-/// no count when none could be had. Only [`read_attachment`], [`read_stdin_attachment`],
-/// [`stored_attachment`] and [`kept_attachment`] make one.
+/// no count when none could be had. Only [`read_attachment`], [`read_stdin_attachment`] and
+/// [`stored_attachment`] make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attachment {
     basename: String,
@@ -146,18 +146,6 @@ pub async fn stored_attachment(
         },
         context_tokens,
     )
-}
-
-/// The attachment a file snapshot stores, named `basename` and holding `text`, as an edit of its
-/// message keeps it while there is no server: its count is `known_tokens`, and without a server
-/// there is no context limit to hold it to. The file was accepted when it was sent, so it is
-/// never refused.
-pub fn kept_attachment(basename: String, text: String, known_tokens: Option<usize>) -> Attachment {
-    Attachment {
-        basename,
-        text,
-        tokens: known_tokens,
-    }
 }
 
 async fn count(

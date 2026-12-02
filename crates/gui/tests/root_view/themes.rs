@@ -685,6 +685,56 @@ async fn a_theme_with_a_colour_that_does_not_parse_could_not_be_loaded(cx: &mut 
                     "highlight": { "syntax": { "keyword": { "color": "#zzz" } } }
                 })),
             ),
+            (
+                "highlight-number.json",
+                theme_file(json!({
+                    "name": "Highlight Number",
+                    "mode": "light",
+                    "highlight": { "syntax": { "link_text": { "color": 7 } } }
+                })),
+            ),
+            (
+                // The toolkit reads a gradient only under its background keys; under a plain
+                // colour key it would drop one without a word.
+                "gradient-foreground.json",
+                theme_file(json!({
+                    "name": "Gradient Foreground",
+                    "mode": "light",
+                    "colors": { "foreground": "linear-gradient(#ffffff, #000000)" }
+                })),
+            ),
+        ],
+    );
+}
+
+#[gpui::test]
+async fn a_namesake_with_its_own_fault_still_makes_a_valid_theme_of_that_name_invalid(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    assert_not_loaded(
+        cx,
+        &[
+            (
+                "paper.json",
+                theme_file(json!({ "name": "Paper", "mode": "light" })),
+            ),
+            (
+                "paper-sepia.json",
+                theme_file(json!({ "name": "paper", "mode": "sepia" })),
+            ),
+            (
+                "ash.json",
+                theme_file(json!({ "name": "Ash", "mode": "dark" })),
+            ),
+            (
+                "ash-speakers.json",
+                theme_file(json!({
+                    "name": "Ash",
+                    "mode": "dark",
+                    "colors": { "adamantine.speaker.1": "#123456" }
+                })),
+            ),
         ],
     );
 }

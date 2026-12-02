@@ -154,8 +154,10 @@ impl ThemeStore {
     /// Reads and checks every `.json` file in the themes folder. A folder that does not exist
     /// holds no themes. Returns an error only when the folder exists and cannot be listed; a file
     /// that is not a valid theme is listed in [`ThemeListing::invalid`] instead, without stopping
-    /// the others. Each file is checked on its own first; then every theme that passes and
-    /// shares its name, ignoring case, with another that passes is invalid.
+    /// the others. Every file whose name can be read takes part in the clash check, whatever
+    /// other fault it has: a theme that passes its own checks but shares its name, ignoring case,
+    /// with another such file is invalid by that clash. Each invalid file has one reason, its own
+    /// fault before the clash.
     pub fn list(&self) -> Result<ThemeListing, ThemeStoreError> {
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
@@ -175,19 +177,32 @@ impl ThemeStore {
             }
         }
         paths.sort();
-        let mut read = Vec::new();
-        let mut invalid = Vec::new();
-        for path in paths {
-            match read_theme(path, &self.built_ins) {
-                Ok(theme) => read.push(theme),
-                Err(error) => invalid.push(error),
+        let checked: Vec<CheckedFile> = paths
+            .into_iter()
+            .map(|path| check_file(path, &self.built_ins))
+            .collect();
+        let names: Vec<(String, PathBuf)> = checked
+            .iter()
+            .filter_map(|file| Some((file.name.clone()?, file.path().to_owned())))
+            .collect();
+        let mut listing = ThemeListing::default();
+        for file in checked {
+            match file.theme {
+                Err(error) => listing.invalid.push(error),
+                Ok(theme) => match namesake(&names, &theme) {
+                    Some(with) => listing.invalid.push(ThemeFileError::NameClash {
+                        path: theme.path,
+                        name: theme.name,
+                        with: with.to_owned(),
+                    }),
+                    None => listing.themes.push(theme),
+                },
             }
         }
-        let (mut themes, clashes) = without_clashes(read);
-        invalid.extend(clashes);
-        invalid.sort_by(|a, b| a.path().cmp(b.path()));
-        themes.sort_by_cached_key(|theme| theme.name.to_lowercase());
-        Ok(ThemeListing { themes, invalid })
+        listing
+            .themes
+            .sort_by_cached_key(|theme| theme.name.to_lowercase());
+        Ok(listing)
     }
 
     fn error(&self, source: io::Error) -> ThemeStoreError {
@@ -198,9 +213,52 @@ impl ThemeStore {
     }
 }
 
+/// One theme file after the checks it can pass on its own.
+struct CheckedFile {
+    /// The theme's name, whenever the file holds one, whatever other fault it has.
+    name: Option<String>,
+    theme: Result<StoredTheme, ThemeFileError>,
+}
+
+impl CheckedFile {
+    fn path(&self) -> &Path {
+        match &self.theme {
+            Ok(theme) => &theme.path,
+            Err(error) => error.path(),
+        }
+    }
+}
+
 /// The theme in the file at `path`, checked on its own: beside nothing but the built-in themes
 /// named `built_ins`.
-fn read_theme(path: PathBuf, built_ins: &[String]) -> Result<StoredTheme, ThemeFileError> {
+fn check_file(path: PathBuf, built_ins: &[String]) -> CheckedFile {
+    let theme = match read_theme_object(path.clone()) {
+        Ok(theme) => theme,
+        Err(error) => {
+            return CheckedFile {
+                name: None,
+                theme: Err(error),
+            };
+        }
+    };
+    let name = match theme.get(NAME_KEY) {
+        Some(Value::String(name)) if !name.trim().is_empty() => name.clone(),
+        value => {
+            let value = value.cloned();
+            return CheckedFile {
+                name: None,
+                theme: Err(ThemeFileError::Name { path, value }),
+            };
+        }
+    };
+    CheckedFile {
+        name: Some(name.clone()),
+        theme: check_theme(path, name, theme, built_ins),
+    }
+}
+
+/// The one theme object of the theme set file at `path`.
+fn read_theme_object(path: PathBuf) -> Result<Map<String, Value>, ThemeFileError> {
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(source) => return Err(ThemeFileError::Read { path, source }),
@@ -209,18 +267,21 @@ fn read_theme(path: PathBuf, built_ins: &[String]) -> Result<StoredTheme, ThemeF
         Ok(set) => set,
         Err(source) => return Err(ThemeFileError::Json { path, source }),
     };
-    let theme = match only_theme(set) {
-        Ok(theme) => theme,
-        Err(OnlyTheme::NotThemeSet) => return Err(ThemeFileError::NotThemeSet { path }),
-        Err(OnlyTheme::Count(count)) => return Err(ThemeFileError::ThemeCount { path, count }),
-    };
-    let name = match theme.get(NAME_KEY) {
-        Some(Value::String(name)) if !name.trim().is_empty() => name.clone(),
-        value => {
-            let value = value.cloned();
-            return Err(ThemeFileError::Name { path, value });
-        }
-    };
+    match only_theme(set) {
+        Ok(theme) => Ok(theme),
+        Err(OnlyTheme::NotThemeSet) => Err(ThemeFileError::NotThemeSet { path }),
+        Err(OnlyTheme::Count(count)) => Err(ThemeFileError::ThemeCount { path, count }),
+    }
+}
+
+/// The theme object `theme` called `name`, from the file at `path`, once its name is no built-in's,
+/// its mode is light or dark and its app colours are known.
+fn check_theme(
+    path: PathBuf,
+    name: String,
+    theme: Map<String, Value>,
+    built_ins: &[String],
+) -> Result<StoredTheme, ThemeFileError> {
     if built_ins
         .iter()
         .any(|built_in| same_theme_name(built_in, &name))
@@ -257,29 +318,13 @@ fn unknown_app_colour(theme: &Map<String, Value>) -> Option<(&String, &Value)> {
         .find(|(key, _)| key.starts_with(APP_COLOUR_PREFIX) && !APP_COLOURS.contains(&key.as_str()))
 }
 
-/// Splits `themes` into those whose name no other theme in `themes` shares, ignoring case, and
-/// the errors of those that share one.
-fn without_clashes(themes: Vec<StoredTheme>) -> (Vec<StoredTheme>, Vec<ThemeFileError>) {
-    let names: Vec<(String, PathBuf)> = themes
+/// The file of another theme in `names`, each a theme name and its file, that shares `theme`'s
+/// name, ignoring case.
+fn namesake<'a>(names: &'a [(String, PathBuf)], theme: &StoredTheme) -> Option<&'a Path> {
+    names
         .iter()
-        .map(|theme| (theme.name.clone(), theme.path.clone()))
-        .collect();
-    let mut unique = Vec::new();
-    let mut clashes = Vec::new();
-    for theme in themes {
-        let other = names
-            .iter()
-            .find(|(name, path)| theme.is_named(name) && *path != theme.path);
-        match other {
-            Some((_, with)) => clashes.push(ThemeFileError::NameClash {
-                path: theme.path,
-                name: theme.name,
-                with: with.clone(),
-            }),
-            None => unique.push(theme),
-        }
-    }
-    (unique, clashes)
+        .find(|(name, path)| theme.is_named(name) && *path != theme.path)
+        .map(|(_, path)| path.as_path())
 }
 
 /// Why a theme set does not hold exactly one theme.

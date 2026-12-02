@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use gpui::App;
 use gpui_component::highlighter::HighlightTheme;
-use gpui_component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, try_parse_background};
+use gpui_component::{
+    Theme, ThemeConfig, ThemeConfigColors, ThemeMode, try_parse_background, try_parse_color,
+};
 use serde_json::{Map, Value};
 
 const MODE_KEY: &str = "mode";
@@ -29,6 +31,91 @@ const INHERITED_KEYS: [&str; 8] = [
     "radius.lg",
     "window.radius",
     "shadow",
+];
+
+/// The toolkit colour keys read with the background grammar: a colour or a two-stop
+/// `linear-gradient`. The toolkit reads every other colour key with the plain colour grammar and
+/// drops a gradient there without a word. Copied from the `apply_background_color!` calls in
+/// gpui-component 0.11's `theme/schema.rs`; a toolkit bump must check this list again.
+const BACKGROUND_KEYS: [&str; 78] = [
+    "background",
+    "muted.background",
+    "button.background",
+    "button.hover.background",
+    "button.active.background",
+    "primary.background",
+    "primary.hover.background",
+    "primary.active.background",
+    "button.primary.background",
+    "button.primary.hover.background",
+    "button.primary.active.background",
+    "secondary.background",
+    "secondary.hover.background",
+    "secondary.active.background",
+    "button.secondary.background",
+    "button.secondary.hover.background",
+    "button.secondary.active.background",
+    "success.background",
+    "success.hover.background",
+    "success.active.background",
+    "button.success.background",
+    "button.success.hover.background",
+    "button.success.active.background",
+    "info.background",
+    "info.hover.background",
+    "info.active.background",
+    "button.info.background",
+    "button.info.hover.background",
+    "button.info.active.background",
+    "warning.background",
+    "warning.hover.background",
+    "warning.active.background",
+    "button.warning.background",
+    "button.warning.hover.background",
+    "button.warning.active.background",
+    "accent.background",
+    "accordion.background",
+    "group_box.background",
+    "danger.background",
+    "danger.active.background",
+    "danger.hover.background",
+    "button.danger.background",
+    "button.danger.hover.background",
+    "button.danger.active.background",
+    "description_list.label.background",
+    "drop_target.background",
+    "list.background",
+    "list.active.background",
+    "list.even.background",
+    "list.head.background",
+    "list.hover.background",
+    "popover.background",
+    "progress.bar.background",
+    "scrollbar.background",
+    "scrollbar.thumb.background",
+    "scrollbar.thumb.hover.background",
+    "selection.background",
+    "sidebar.background",
+    "sidebar.accent.background",
+    "sidebar.primary.background",
+    "skeleton.background",
+    "slider.background",
+    "slider.thumb.background",
+    "switch.background",
+    "switch.thumb.background",
+    "tab.background",
+    "tab.active.background",
+    "tab_bar.background",
+    "tab_bar.segmented.background",
+    "table.background",
+    "table.active.background",
+    "table.even.background",
+    "table.head.background",
+    "table.foot.background",
+    "table.hover.background",
+    "title_bar.background",
+    "status_bar.background",
+    "overlay",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -65,7 +152,7 @@ pub(super) struct BuiltTheme(Rc<ThemeConfig>);
 /// stay unset, so the toolkit derives them.
 ///
 /// Returns [`ThemeError::MissingMode`] when `theme` has no `mode`, [`ThemeError::Colour`] when a
-/// colour the toolkit knows is not one in its colour grammar, [`ThemeError::NotAnObject`] when
+/// colour the toolkit knows does not fit the toolkit's grammar for its key, [`ThemeError::NotAnObject`] when
 /// `highlight` is neither an object nor `null`, and [`ThemeError::Setting`] naming the key when a
 /// value, an unknown mode among them, does not fit the toolkit theme schema
 /// ([`ThemeError::Schema`] if no one key is at fault). Colour keys the toolkit does not know are
@@ -87,14 +174,8 @@ pub(super) fn build(theme: &Map<String, Value>) -> Result<BuiltTheme, ThemeError
     }
 }
 
-/// Checks each colour of `theme` the toolkit knows against the toolkit's colour grammar, which
-/// would otherwise turn a colour it cannot read into the default without a word. A `null` colour
-/// counts as absent.
-///
-/// Deliberate simplification: every known key accepts the background grammar (a colour or a
-/// two-stop `linear-gradient`), though the toolkit reads gradients only for its background-like
-/// keys and drops one under a plain colour key. The upgrade path is checking the keys the
-/// toolkit reads as plain colours against `try_parse_color` alone.
+/// Checks each colour of `theme` the toolkit knows with [`check_colour`]. Colour keys the toolkit
+/// does not know are left as they are.
 fn check_colours(theme: &Map<String, Value>) -> Result<(), ThemeError> {
     let Some(Value::Object(colors)) = theme.get(COLORS_KEY) else {
         return Ok(());
@@ -102,19 +183,33 @@ fn check_colours(theme: &Map<String, Value>) -> Result<(), ThemeError> {
     let known: Map<String, Value> = serde_json::to_value(ThemeConfigColors::default())
         .and_then(serde_json::from_value)
         .map_err(ThemeError::ColourKeys)?;
-    for (key, value) in colors.iter().filter(|(key, _)| known.contains_key(*key)) {
-        match value {
-            Value::Null => {}
-            Value::String(colour) if try_parse_background(colour).is_ok() => {}
-            _ => {
-                return Err(ThemeError::Colour {
-                    key: key.clone(),
-                    value: value.clone(),
-                });
-            }
+    colors
+        .iter()
+        .filter(|(key, _)| known.contains_key(*key))
+        .try_for_each(|(key, value)| check_colour(key, value))
+}
+
+/// Checks `value`, the colour under the toolkit colour key `key`, against the toolkit's grammar
+/// for that key, which would otherwise turn a colour it cannot read into the default without a
+/// word: the background grammar for [`BACKGROUND_KEYS`], the plain colour grammar for the rest.
+/// A `null` colour counts as absent. Returns [`ThemeError::Colour`] naming `key` and `value`.
+fn check_colour(key: &str, value: &Value) -> Result<(), ThemeError> {
+    let reads = match value {
+        Value::Null => true,
+        Value::String(colour) if BACKGROUND_KEYS.contains(&key) => {
+            try_parse_background(colour).is_ok()
         }
+        Value::String(colour) => try_parse_color(colour).is_ok(),
+        _ => false,
+    };
+    if reads {
+        Ok(())
+    } else {
+        Err(ThemeError::Colour {
+            key: key.to_owned(),
+            value: value.clone(),
+        })
     }
-    Ok(())
 }
 
 /// The error naming the first key of `resolved` whose value alone, beside its mode, does not fit

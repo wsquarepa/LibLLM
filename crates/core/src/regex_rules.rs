@@ -65,10 +65,49 @@ pub struct RegexRule {
     pub enabled: bool,
 }
 
+/// Why a rule cannot be saved, in the order the editor checks them.
+#[derive(Debug, thiserror::Error)]
+pub enum RuleError {
+    #[error("Name the rule")]
+    EmptyName,
+    #[error("The pattern does not compile")]
+    InvalidPattern(#[source] regex::Error),
+    #[error("Choose at least one scope")]
+    NoScope,
+    #[error("Choose at least one target")]
+    NoTarget,
+}
+
 impl RegexRule {
     /// Why the pattern does not compile, or `None` when it does.
     pub fn pattern_error(&self) -> Option<regex::Error> {
         Regex::new(&self.pattern).err()
+    }
+
+    /// Whether the rule may be saved: it has a name that is not blank, a pattern that compiles,
+    /// and at least one scope and one target. Returns the first thing that is wrong.
+    pub fn validate(&self) -> Result<(), RuleError> {
+        if self.name.trim().is_empty() {
+            return Err(RuleError::EmptyName);
+        }
+        if let Some(error) = self.pattern_error() {
+            return Err(RuleError::InvalidPattern(error));
+        }
+        if self.scopes.is_empty() {
+            return Err(RuleError::NoScope);
+        }
+        if self.targets.is_empty() {
+            return Err(RuleError::NoTarget);
+        }
+        Ok(())
+    }
+
+    /// What `sample` becomes under this rule's pattern and replacement alone: scopes, targets,
+    /// the enabled flag and every other rule are ignored. Returns the compile error of a
+    /// pattern that does not compile.
+    pub fn preview<'a>(&self, sample: &'a str) -> Result<Cow<'a, str>, regex::Error> {
+        let re = Regex::new(&self.pattern)?;
+        Ok(re.replace_all(sample, self.replacement.as_str()))
     }
 }
 
@@ -237,6 +276,49 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    fn a_rule_is_refused_for_the_first_thing_wrong_with_it() {
+        let valid = rule("a", "b", &[Scope::Display], &[Target::Assistant]);
+        assert!(valid.validate().is_ok());
+
+        let blank = RegexRule {
+            name: "  ".to_owned(),
+            ..valid.clone()
+        };
+        let broken = RegexRule {
+            pattern: "(unclosed".to_owned(),
+            ..valid.clone()
+        };
+        let no_scope = rule("a", "b", &[], &[Target::Assistant]);
+        let no_target = rule("a", "b", &[Scope::Display], &[]);
+
+        assert!(matches!(blank.validate(), Err(RuleError::EmptyName)));
+        assert!(matches!(
+            broken.validate(),
+            Err(RuleError::InvalidPattern(_))
+        ));
+        assert!(matches!(no_scope.validate(), Err(RuleError::NoScope)));
+        assert!(matches!(no_target.validate(), Err(RuleError::NoTarget)));
+        let nothing = rule("(unclosed", "", &[], &[]);
+        assert!(matches!(
+            nothing.validate(),
+            Err(RuleError::InvalidPattern(_))
+        ));
+    }
+
+    #[test]
+    fn a_preview_applies_only_the_pattern_and_replacement_of_a_disabled_rule_with_no_scope() {
+        let mut disabled = rule(r"(?i)(\w+)@", "${1} at ", &[], &[]);
+        disabled.enabled = false;
+
+        assert_eq!(disabled.preview("Ann@home").unwrap(), "Ann at home");
+        assert!(matches!(
+            disabled.preview("none"),
+            Ok(Cow::Borrowed("none"))
+        ));
+        assert!(rule("(unclosed", "", &[], &[]).preview("x").is_err());
     }
 
     #[test]

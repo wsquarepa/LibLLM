@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::row_list::{Row, RowList, menu_item};
 use super::{
-    DeleteItem, EMPTY_SELECTOR, Layout, Library, LibraryEvent, OpenCard, RegexRequest,
+    DeleteItem, EMPTY_SELECTOR, Layout, Library, LibraryEvent, OpenCard, RegexRequest, RenameItem,
     ShowItemMenu, ToggleItem,
 };
 use crate::keyboard::{CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem};
@@ -124,6 +124,10 @@ impl RegexList {
         self.rows.selected().map(|listed| &listed.stored)
     }
 
+    pub(super) fn stored(&self, id: Uuid) -> Option<StoredRegexRule> {
+        self.rows.get(id).map(|listed| listed.stored.clone())
+    }
+
     /// The rule's place in the order the rules run, counting from 1, whatever the filter hides.
     fn number_of(&self, id: Uuid) -> Option<usize> {
         let index = self
@@ -191,8 +195,12 @@ impl Library {
         message: String,
         cx: &mut Context<Self>,
     ) {
-        if let RegexRequest::SetEnabled { id, enabled } = request {
-            self.regex.set_enabled(*id, !enabled);
+        match request {
+            RegexRequest::SetEnabled { id, enabled } => {
+                self.regex.set_enabled(*id, !enabled);
+            }
+            RegexRequest::Save(_) => return self.save_refused(message, cx),
+            RegexRequest::Duplicate(_) | RegexRequest::Delete { .. } => {}
         }
         self.regex.error = Some(message.into());
         cx.notify();
@@ -276,6 +284,9 @@ impl Library {
         window.focus(&self.regex.rows.focus, cx);
         let library = cx.weak_entity();
         let items = vec![
+            menu_item(&library, id, "Edit\u{2026}", |library, id, window, cx| {
+                library.edit_regex_rule(id, window, cx);
+            }),
             menu_item(&library, id, "Duplicate", |library, id, _, cx| {
                 library.duplicate_regex_rule(id, cx);
             }),
@@ -317,6 +328,11 @@ impl Library {
             .on_action(cx.listener(|library, _: &ToggleItem, _, cx| {
                 if let Some(id) = library.selected_regex_rule() {
                     library.toggle_regex_rule(id, cx);
+                }
+            }))
+            .on_action(cx.listener(|library, _: &RenameItem, window, cx| {
+                if let Some(id) = library.selected_regex_rule() {
+                    library.edit_regex_rule(id, window, cx);
                 }
             }))
             .on_action(cx.listener(|library, _: &DeleteItem, _, cx| {

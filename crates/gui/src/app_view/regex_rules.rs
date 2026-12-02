@@ -14,7 +14,7 @@ use super::sampling_presets::DATABASE_CLOSED;
 use super::worker::{read_database, run_blocking};
 use super::{AppView, feedback};
 use crate::confirm;
-use crate::library::{Kind, Library, RegexRequest};
+use crate::library::{Kind, Library, RegexDraft, RegexRequest};
 
 const REGEX_WORK_BUSY: &str =
     "Another change to the regex rules is under way. Try again once it ends.";
@@ -44,6 +44,7 @@ fn failure_message(request: &RegexRequest, error: &anyhow::Error) -> String {
     let what = match request {
         RegexRequest::SetEnabled { enabled: true, .. } => "Could not turn the rule on",
         RegexRequest::SetEnabled { enabled: false, .. } => "Could not turn the rule off",
+        RegexRequest::Save(_) => "Could not save the rule",
         RegexRequest::Duplicate(_) => "Could not duplicate the rule",
         RegexRequest::Delete { .. } => "Could not delete the rule",
     };
@@ -56,6 +57,11 @@ fn store(db: &mut Database, request: &RegexRequest) -> Result<Stored, DbError> {
             regex_rules::set_enabled(db, *id, *enabled)?;
             None
         }
+        RegexRequest::Save(RegexDraft { id: Some(id), rule }) => {
+            regex_rules::update(db, *id, rule)?;
+            Some(*id)
+        }
+        RegexRequest::Save(RegexDraft { id: None, rule }) => Some(regex_rules::create(db, rule)?),
         RegexRequest::Duplicate(id) => Some(regex_rules::duplicate(db, *id)?),
         RegexRequest::Delete { id, .. } => {
             regex_rules::delete(db, *id)?;
@@ -178,7 +184,10 @@ impl AppView {
                     Ok(Stored { listed, select }) => {
                         view.regex_rules_changed(listed, cx);
                         if let Some(id) = select {
-                            library.update(cx, |library, cx| library.select_regex_rule(id, cx));
+                            library.update(cx, |library, cx| match request {
+                                RegexRequest::Save(_) => library.regex_rule_saved(id, window, cx),
+                                _ => library.select_regex_rule(id, cx),
+                            });
                         }
                     }
                     Err(error) => view.regex_change_failed(&library, &request, &error, window, cx),
@@ -245,6 +254,10 @@ mod tests {
             (
                 RegexRequest::Duplicate(id),
                 "Could not duplicate the rule: the disk is full",
+            ),
+            (
+                RegexRequest::Save(RegexDraft::default()),
+                "Could not save the rule: the disk is full",
             ),
             (
                 RegexRequest::Delete {

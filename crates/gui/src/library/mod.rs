@@ -14,6 +14,7 @@ mod preset_detail;
 mod preset_list;
 mod rail;
 mod regex_detail;
+mod regex_editor;
 mod regex_list;
 mod row_list;
 mod sampling_editor;
@@ -49,7 +50,17 @@ pub use self::preset_detail::{
 };
 use self::preset_list::PresetList;
 pub use self::preset_list::{PRESET_RENAME_ERROR_SELECTOR, preset_row_selector};
-pub use self::regex_detail::{REGEX_DELETE_SELECTOR, REGEX_DUPLICATE_SELECTOR};
+pub use self::regex_detail::{
+    REGEX_DELETE_SELECTOR, REGEX_DUPLICATE_SELECTOR, REGEX_EDIT_SELECTOR,
+};
+pub(crate) use self::regex_editor::RegexDraft;
+pub use self::regex_editor::{
+    REGEX_EDITOR_CANCEL_SELECTOR, REGEX_EDITOR_ENABLED_SELECTOR, REGEX_EDITOR_ERROR_SELECTOR,
+    REGEX_EDITOR_NAME_SELECTOR, REGEX_EDITOR_PATTERN_ERROR_SELECTOR, REGEX_EDITOR_PATTERN_SELECTOR,
+    REGEX_EDITOR_PREVIEW_SELECTOR, REGEX_EDITOR_REPLACEMENT_SELECTOR, REGEX_EDITOR_SAMPLE_SELECTOR,
+    REGEX_EDITOR_SAVE_SELECTOR, REGEX_EDITOR_SELECTOR, RegexEditor, regex_scope_selector,
+    regex_target_selector,
+};
 use self::regex_list::RegexList;
 pub use self::regex_list::{
     REGEX_ERROR_SELECTOR, regex_rule_row_selector, regex_rule_switch_selector,
@@ -287,6 +298,9 @@ pub(crate) enum RegexRequest {
         id: Uuid,
         enabled: bool,
     },
+    /// Store the editor's draft. Answered by [`Library::regex_rule_saved`] or, when it is not
+    /// stored, by [`Library::regex_change_failed`], which says why in the editor.
+    Save(RegexDraft),
     Duplicate(Uuid),
     /// Delete the rule once the user confirms it. `number` is its place in the order the rules
     /// run, counting from 1, and `name` its name, as the list shows them.
@@ -558,8 +572,12 @@ impl Library {
         cx.notify();
     }
 
-    /// The focus of what the kind's entries are shown in: the card grid, or a row list.
+    /// The focus of what the kind's entries are shown in: the card grid, or a row list. The
+    /// Library's own for a kind that holds nothing, which shows no entries to focus.
     fn items_focus(&self) -> &FocusHandle {
+        if self.stored_count(self.kind) == Some(0) {
+            return &self.focus;
+        }
         match self.kind {
             Kind::Character | Kind::Persona => self.grid.focus(),
             Kind::SamplingPreset => &self.presets.rows.focus,

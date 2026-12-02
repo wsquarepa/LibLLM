@@ -493,6 +493,8 @@ impl Library {
             .on_action(cx.listener(|library, _: &NewItem, window, cx| {
                 if library.browsing_presets() {
                     library.new_preset(window, cx);
+                } else if library.browsing_regex_rules() {
+                    library.new_regex_rule(window, cx);
                 } else {
                     cx.propagate();
                 }

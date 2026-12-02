@@ -3,15 +3,16 @@
 
 use adamantine_core::text::error_chain;
 use gpui::{
-    App, AppContext as _, Context, Entity, Role, SharedString, Subscription, Window, div,
-    prelude::*,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Role,
+    SharedString, Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex};
 use uuid::Uuid;
 
-use super::sampling_editor::{EditorEvent, PresetDraft, SamplingEditor};
-use super::{Kind, Library, LibraryEvent, PresetRequest, SaveDraft};
+use super::regex_editor::{RegexDraft, RegexEditor};
+use super::sampling_editor::{PresetDraft, SamplingEditor};
+use super::{Kind, Library, LibraryEvent, PresetRequest, RegexRequest, SaveDraft};
 use crate::app_view::{CloseTarget, ReturnFocus};
 use crate::confirm::{self, UnsavedChoice};
 use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
@@ -59,8 +60,66 @@ pub(crate) enum EditorStart {
     Unsaved(PresetDraft),
 }
 
+/// What an editor's form asks of the Library.
+pub(super) enum EditorEvent {
+    Save,
+    Cancel,
+}
+
+/// The form of the editor that is open: the one of the kind the Library shows.
+pub(super) enum EditorForm {
+    Sampling(Entity<SamplingEditor>),
+    Regex(Entity<RegexEditor>),
+}
+
+impl EditorForm {
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Sampling(_) => Kind::SamplingPreset,
+            Self::Regex(_) => Kind::RegexRule,
+        }
+    }
+
+    /// The name the draft started with, or that it is a new one.
+    fn title(&self, cx: &App) -> String {
+        match self {
+            Self::Sampling(form) => form.read(cx).title().to_owned(),
+            Self::Regex(form) => form.read(cx).title().to_owned(),
+        }
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        match self {
+            Self::Sampling(form) => form.read(cx).is_dirty(cx),
+            Self::Regex(form) => form.read(cx).is_dirty(cx),
+        }
+    }
+
+    fn name_focus(&self, cx: &App) -> FocusHandle {
+        match self {
+            Self::Sampling(form) => form.read(cx).name_focus(cx),
+            Self::Regex(form) => form.read(cx).name_focus(cx),
+        }
+    }
+
+    /// Says inside the form why the draft was not stored.
+    fn fail(&self, message: String, cx: &mut App) {
+        match self {
+            Self::Sampling(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+            Self::Regex(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+        }
+    }
+
+    fn element(&self) -> AnyElement {
+        match self {
+            Self::Sampling(form) => form.clone().into_any_element(),
+            Self::Regex(form) => form.clone().into_any_element(),
+        }
+    }
+}
+
 pub(super) struct OpenEditor {
-    pub(super) form: Entity<SamplingEditor>,
+    form: EditorForm,
     arrival: Arrival,
     /// Where to go once the save in progress succeeds.
     after_save: Option<Leave>,
@@ -79,7 +138,18 @@ impl OpenEditor {
 impl Library {
     /// The sampling preset editor, while it is open.
     pub fn sampling_editor(&self) -> Option<&Entity<SamplingEditor>> {
-        self.editor.as_ref().map(|editor| &editor.form)
+        match &self.editor.as_ref()?.form {
+            EditorForm::Sampling(form) => Some(form),
+            EditorForm::Regex(_) => None,
+        }
+    }
+
+    /// The regex rule editor, while it is open.
+    pub fn regex_editor(&self) -> Option<&Entity<RegexEditor>> {
+        match &self.editor.as_ref()?.form {
+            EditorForm::Regex(form) => Some(form),
+            EditorForm::Sampling(_) => None,
+        }
     }
 
     /// The open editor's place in the Library, as its breadcrumb reads.
@@ -87,18 +157,33 @@ impl Library {
         let editor = self.editor.as_ref()?;
         Some(format!(
             "Library / {} / {}",
-            Kind::SamplingPreset.label(),
-            editor.form.read(cx).title()
+            editor.form.kind().label(),
+            editor.form.title(cx)
         ))
     }
 
     pub(super) fn new_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_editor(PresetDraft::default(), Arrival::FromList, window, cx);
+        self.open_preset_draft(PresetDraft::default(), Arrival::FromList, window, cx);
     }
 
     pub(super) fn edit_preset(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(preset) = self.presets.rows.get(id).cloned() {
-            self.open_editor(preset.into(), Arrival::FromList, window, cx);
+            self.open_preset_draft(preset.into(), Arrival::FromList, window, cx);
+        }
+    }
+
+    pub(super) fn new_regex_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_regex_draft(RegexDraft::default(), window, cx);
+    }
+
+    pub(super) fn edit_regex_rule(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(stored) = self.regex.stored(id) {
+            self.open_regex_draft(stored.into(), window, cx);
         }
     }
 
@@ -121,10 +206,10 @@ impl Library {
             }
             EditorStart::Unsaved(draft) => draft,
         };
-        self.open_editor(draft, Arrival::FromOutside, window, cx);
+        self.open_preset_draft(draft, Arrival::FromOutside, window, cx);
     }
 
-    fn open_editor(
+    fn open_preset_draft(
         &mut self,
         draft: PresetDraft,
         arrival: Arrival,
@@ -136,8 +221,41 @@ impl Library {
         }
         self.presets.settle(cx);
         let form = cx.new(|cx| SamplingEditor::new(draft, window, cx));
-        let subscription = cx.subscribe_in(
-            &form,
+        let subscription = self.subscribe_to_form(&form, window, cx);
+        self.open_editor(
+            EditorForm::Sampling(form),
+            arrival,
+            subscription,
+            window,
+            cx,
+        );
+    }
+
+    fn open_regex_draft(&mut self, draft: RegexDraft, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_some() {
+            return;
+        }
+        self.regex.settle(cx);
+        let form = cx.new(|cx| RegexEditor::new(draft, window, cx));
+        let subscription = self.subscribe_to_form(&form, window, cx);
+        self.open_editor(
+            EditorForm::Regex(form),
+            Arrival::FromList,
+            subscription,
+            window,
+            cx,
+        );
+    }
+
+    /// Carries out what a form asks for, as Save or Cancel.
+    fn subscribe_to_form<T: EventEmitter<EditorEvent>>(
+        &mut self,
+        form: &Entity<T>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(
+            form,
             window,
             |library, _, event: &EditorEvent, window, cx| {
                 let Some(finished) = library.editor.as_ref().map(OpenEditor::finished) else {
@@ -148,8 +266,18 @@ impl Library {
                     EditorEvent::Cancel => library.request_leave(finished, window, cx),
                 }
             },
-        );
-        window.focus(&form.read(cx).name_focus(cx), cx);
+        )
+    }
+
+    fn open_editor(
+        &mut self,
+        form: EditorForm,
+        arrival: Arrival,
+        subscription: Subscription,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&form.name_focus(cx), cx);
         self.editor = Some(OpenEditor {
             form,
             arrival,
@@ -163,7 +291,7 @@ impl Library {
     pub(crate) fn has_unsaved_draft(&self, cx: &App) -> bool {
         self.editor
             .as_ref()
-            .is_some_and(|editor| editor.form.read(cx).is_dirty(cx))
+            .is_some_and(|editor| editor.form.is_dirty(cx))
     }
 
     /// Answers the dialog's own dismissal: whether the Library may close now. With an editor
@@ -197,7 +325,7 @@ impl Library {
             return;
         }
         editor.asking = true;
-        let name = editor.form.read(cx).title().to_owned();
+        let name = editor.form.title(cx);
         let library = cx.weak_entity();
         confirm::unsaved_changes(&name, window, cx, move |choice, window, cx| {
             library
@@ -232,14 +360,25 @@ impl Library {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
-        match editor.form.read(cx).draft(cx) {
-            Ok(draft) => {
+        let request = match &editor.form {
+            EditorForm::Sampling(form) => form
+                .read(cx)
+                .draft(cx)
+                .map(|draft| LibraryEvent::SamplingPreset(PresetRequest::Save(draft)))
+                .map_err(|error| error_chain(&error)),
+            EditorForm::Regex(form) => form
+                .read(cx)
+                .draft(cx)
+                .map(|draft| LibraryEvent::RegexRule(RegexRequest::Save(draft)))
+                .map_err(|error| error.to_string()),
+        };
+        match request {
+            Ok(request) => {
                 editor.after_save = Some(then);
-                cx.emit(LibraryEvent::SamplingPreset(PresetRequest::Save(draft)));
+                cx.emit(request);
             }
-            Err(error) => {
-                let message = error_chain(&error);
-                editor.form.update(cx, |form, cx| form.fail(message, cx));
+            Err(message) => {
+                editor.form.fail(message, cx);
                 self.forget_held_import();
             }
         }
@@ -247,21 +386,40 @@ impl Library {
 
     /// Records that the draft was stored under `id`, and leaves for where the save was headed.
     pub(crate) fn preset_saved(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(then) = self
-            .editor
-            .as_mut()
-            .and_then(|editor| editor.after_save.take())
-        else {
+        let Some(then) = self.finish_save() else {
             return;
         };
         self.select_preset(id, cx);
         self.leave(then, window, cx);
     }
 
+    /// Records that the draft was stored as rule `id`, and leaves for where the save was headed.
+    pub(crate) fn regex_rule_saved(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(then) = self.finish_save() else {
+            return;
+        };
+        self.select_regex_rule(id, cx);
+        self.leave(then, window, cx);
+    }
+
+    fn finish_save(&mut self) -> Option<Leave> {
+        self.editor.as_mut()?.after_save.take()
+    }
+
     pub(crate) fn preset_save_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        self.save_refused(message, cx);
+    }
+
+    /// Says inside the open editor why its draft was not stored, and keeps it open.
+    pub(super) fn save_refused(&mut self, message: String, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor.as_mut() {
             editor.after_save = None;
-            editor.form.update(cx, |form, cx| form.fail(message, cx));
+            editor.form.fail(message, cx);
         }
         self.forget_held_import();
     }
@@ -272,15 +430,15 @@ impl Library {
         match leave {
             Leave::ToList => {
                 self.detail_view = false;
-                window.focus(&self.presets.rows.focus, cx);
+                window.focus(self.items_focus(), cx);
             }
             Leave::CloseLibrary => cx.emit(LibraryEvent::Close),
             Leave::CloseWindow(target) => {
-                window.focus(&self.presets.rows.focus, cx);
+                window.focus(self.items_focus(), cx);
                 cx.emit(LibraryEvent::CloseWindow(target));
             }
             Leave::OpenSettings(section, return_focus) => {
-                window.focus(&self.presets.rows.focus, cx);
+                window.focus(self.items_focus(), cx);
                 cx.emit(LibraryEvent::OpenSettings(section, return_focus));
             }
             Leave::Import => self.import_held(window, cx),
@@ -333,6 +491,6 @@ impl Library {
             .size_full()
             .gap(super::GAP)
             .child(header)
-            .child(div().flex_1().min_h_0().child(editor.form.clone()))
+            .child(div().flex_1().min_h_0().child(editor.form.element()))
     }
 }

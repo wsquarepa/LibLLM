@@ -6,13 +6,16 @@ use gpui_component::ActiveTheme as _;
 use gpui_component::button::ButtonVariants as _;
 use gpui_kit_assets::IconName;
 
+use super::detail::marked;
 use super::preset_detail::icon_button;
 use super::regex_list::{scope_label, target_label};
 use super::{Layout, Library};
 use crate::detail_panel::{self, section_label};
+use crate::dialog_controls::labelled_button;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 use crate::tooltip::tooltipped;
 
+pub const REGEX_EDIT_SELECTOR: &str = "library-regex-edit";
 pub const REGEX_DUPLICATE_SELECTOR: &str = "library-regex-duplicate";
 pub const REGEX_DELETE_SELECTOR: &str = "library-regex-delete";
 const NO_REPLACEMENT: &str = "Nothing: matches are removed";
@@ -78,6 +81,16 @@ impl Library {
                 .into_any_element(),
         );
 
+        let edit = labelled_button(
+            REGEX_EDIT_SELECTOR,
+            Some(IconName::Pencil),
+            "Edit\u{2026}",
+            None,
+        )
+        .secondary()
+        .on_click(cx.listener(move |library, _, window, cx| {
+            library.edit_regex_rule(id, window, cx);
+        }));
         let duplicate = icon_button(
             REGEX_DUPLICATE_SELECTOR,
             IconName::Copy,
@@ -100,6 +113,7 @@ impl Library {
         }));
         // Delete is held apart from the other actions.
         let actions = detail_panel::footer()
+            .child(marked(REGEX_EDIT_SELECTOR, edit))
             .child(tooltipped(REGEX_DUPLICATE_SELECTOR, "Duplicate", duplicate))
             .child(div().flex_1())
             .child(tooltipped(REGEX_DELETE_SELECTOR, "Delete", delete));

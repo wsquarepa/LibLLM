@@ -5,12 +5,13 @@ use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::system_block::SystemSlot;
 use adamantine_core::system_prompt::{SystemPrompt, built_in_for};
+use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::prompt::session_card;
-use crate::sessions_store::{SessionStoreError, open_session};
+use crate::sessions_store::SessionStoreError;
 
 /// What fills the session's system slot, for the line the chip shows when the linked prompt is
 /// not what the model reads.
@@ -24,6 +25,8 @@ pub enum CardSlot {
     Overridden { character: String },
     /// The one character's card uses the linked prompt through `{{original}}`.
     Extended { character: String },
+    /// The one character's card exists but cannot be read, so what it does is unknown.
+    Unreadable,
 }
 
 /// The largest depth an author's note can be inserted at.
@@ -38,6 +41,8 @@ pub enum CardNote {
     /// A group chat, where each speaker's own card note is added on that speaker's turn.
     EachSpeaker,
     Card(AuthorNote),
+    /// The session's card exists but cannot be read.
+    Unreadable,
 }
 
 /// Text that is not a depth an author's note can be inserted at.
@@ -75,12 +80,8 @@ pub struct PromptChoices {
     pub card_note: CardNote,
 }
 
-/// How a single character's `card`, if any, bears on the system slot of a session that is a group
-/// when `group` holds.
-fn card_slot(group: bool, card: Option<&CharacterCard>) -> CardSlot {
-    if group {
-        return CardSlot::EachSpeaker;
-    }
+/// How a single character's `card`, if any, bears on the system slot.
+fn card_slot(card: Option<&CharacterCard>) -> CardSlot {
     let character = || card.map(|card| card.name.clone()).unwrap_or_default();
     match SystemSlot::of(card, None) {
         SystemSlot::CardExtends => CardSlot::Extended {
@@ -94,26 +95,35 @@ fn card_slot(group: bool, card: Option<&CharacterCard>) -> CardSlot {
 }
 
 /// The prompts the stored session `session_id` can link, the one it links, and what its card does
-/// to the system slot. Errors with [`SessionStoreError::NotFound`] for an unknown session, and
-/// with [`SessionStoreError::Storage`] when a prompt or the card cannot be read.
+/// to the system slot. A card that exists but cannot be read makes the card's slot and note
+/// [`CardSlot::Unreadable`] and [`CardNote::Unreadable`], and is logged. Errors with
+/// [`SessionStoreError::NotFound`] for an unknown session, and with
+/// [`SessionStoreError::Storage`] when the session or a prompt cannot be read.
 pub fn choices_for_session(
     db: &Database,
     session_id: &str,
 ) -> Result<PromptChoices, SessionStoreError> {
-    let session = open_session(db, session_id)?;
-    let card = session_card(&session, Some(db))?;
-    let card_note = if session.is_group() {
-        CardNote::EachSpeaker
+    let session = db.load_session_cast(session_id)?;
+    let (card, card_note) = if session.is_group() {
+        (CardSlot::EachSpeaker, CardNote::EachSpeaker)
     } else {
-        card.as_ref()
-            .and_then(|card| card.author_note.clone())
-            .map_or(CardNote::None, CardNote::Card)
+        match session_card(&session, Some(db)) {
+            Ok(card) => (
+                card_slot(card.as_ref()),
+                card.and_then(|card| card.author_note)
+                    .map_or(CardNote::None, CardNote::Card),
+            ),
+            Err(error) => {
+                tracing::warn!(session_id, error = %error_chain(&error), "session_prompt.card_unreadable");
+                (CardSlot::Unreadable, CardNote::Unreadable)
+            }
+        }
     };
     Ok(PromptChoices {
         prompts: db.list_system_prompts()?,
         linked: db.session_system_prompt(session_id)?.id,
         built_in: built_in_for(session.character_presence()),
-        card: card_slot(session.is_group(), card.as_ref()),
+        card,
         note: db.session_author_note(session_id)?,
         card_note,
     })
@@ -165,21 +175,20 @@ mod tests {
         let extends = card("{{original}} Stay Ada.");
         let overrides = card("Only Ada.");
 
-        assert_eq!(card_slot(false, None), CardSlot::Linked);
-        assert_eq!(card_slot(false, Some(&blank)), CardSlot::Linked);
+        assert_eq!(card_slot(None), CardSlot::Linked);
+        assert_eq!(card_slot(Some(&blank)), CardSlot::Linked);
         assert_eq!(
-            card_slot(false, Some(&extends)),
+            card_slot(Some(&extends)),
             CardSlot::Extended {
                 character: "Ada".to_owned()
             }
         );
         assert_eq!(
-            card_slot(false, Some(&overrides)),
+            card_slot(Some(&overrides)),
             CardSlot::Overridden {
                 character: "Ada".to_owned()
             }
         );
-        assert_eq!(card_slot(true, Some(&overrides)), CardSlot::EachSpeaker);
     }
 
     #[test]
@@ -238,6 +247,28 @@ mod tests {
             set_note_for_session(&db, "nope", &note),
             Err(SessionStoreError::NotFound { .. })
         ));
+    }
+
+    #[test]
+    fn a_card_that_cannot_be_read_degrades_only_the_card_line_and_note() {
+        let (dir, mut db) = database();
+        db.insert_character("ada", &card("Only Ada.")).unwrap();
+        db.insert_session("solo", &Session::default()).unwrap();
+        set_session_character(&mut db, "solo", Some("ada")).unwrap();
+        rusqlite::Connection::open(dir.path().join("data.db"))
+            .unwrap()
+            .execute(
+                "UPDATE characters SET alternate_greetings = 'not json' WHERE slug = 'ada'",
+                [],
+            )
+            .unwrap();
+
+        let solo = choices_for_session(&db, "solo").unwrap();
+
+        assert_eq!(solo.card, CardSlot::Unreadable);
+        assert_eq!(solo.card_note, CardNote::Unreadable);
+        assert_eq!(solo.linked, ROLEPLAY_SYSTEM_PROMPT_ID);
+        assert_eq!(solo.prompts.len(), 2);
     }
 
     #[test]

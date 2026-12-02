@@ -29,6 +29,7 @@ pub const PROMPT_FOOTER_SELECTOR: &str = "prompt-footer";
 
 const NEXT_TURN_NOTE: &str = "Changes apply from the next turn.";
 const EACH_SPEAKER_NOTE: &str = "Each speaker's card may override this";
+const UNREADABLE_CARD_LINE: &str = "The character's card cannot be read, so it may change this";
 const ACTIONS_GAP: Pixels = px(4.);
 const SECTION_GAP: Pixels = px(6.);
 
@@ -45,6 +46,7 @@ pub fn card_line(card: &CardSlot) -> Option<String> {
         CardSlot::EachSpeaker => Some(EACH_SPEAKER_NOTE.to_owned()),
         CardSlot::Overridden { character } => Some(format!("Overridden by {character}'s card")),
         CardSlot::Extended { character } => Some(format!("Extended by {character}'s card")),
+        CardSlot::Unreadable => Some(UNREADABLE_CARD_LINE.to_owned()),
     }
 }
 
@@ -226,6 +228,10 @@ mod tests {
         assert_eq!(
             card_line(&CardSlot::EachSpeaker).as_deref(),
             Some("Each speaker's card may override this")
+        );
+        assert_eq!(
+            card_line(&CardSlot::Unreadable).as_deref(),
+            Some("The character's card cannot be read, so it may change this")
         );
     }
 }

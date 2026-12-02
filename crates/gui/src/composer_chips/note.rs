@@ -29,6 +29,7 @@ pub const PROMPT_PIN_SELECTOR: &str = "prompt-note-pin";
 pub const PROMPT_CARD_NOTE_SELECTOR: &str = "prompt-card-note";
 pub const PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR: &str = "prompt-card-note-edit-character";
 pub const PROMPT_EACH_SPEAKER_NOTE: &str = "Each speaker's card note is added on their turn";
+const UNREADABLE_CARD_NOTE: &str = "The character's card cannot be read, so its note is unknown";
 
 const NOTE_SELECTORS: LongTextSelectors = LongTextSelectors {
     field: PROMPT_NOTE_SELECTOR,
@@ -282,6 +283,9 @@ impl NoteSection {
                 Some(muted_line(PROMPT_EACH_SPEAKER_NOTE.into(), cx).into_any_element())
             }
             CardNote::Card(note) => Some(card_note(note, chips, cx)),
+            CardNote::Unreadable => {
+                Some(muted_line(UNREADABLE_CARD_NOTE.into(), cx).into_any_element())
+            }
         };
         [
             Some(

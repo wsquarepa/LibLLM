@@ -787,6 +787,30 @@ fn load_session_characters(
     Ok(characters)
 }
 
+/// The session `id` with only its character and cast read, every other field left at its
+/// default: what deciding its type and card needs, without its message tree. Errors with
+/// [`DbError::SessionNotFound`] when no such session exists.
+pub fn load_session_cast(conn: &Connection, id: &str) -> Result<Session> {
+    let character: Option<String> = conn
+        .query_row(
+            "SELECT character FROM sessions WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|source| DbError::Query {
+            context: format!("failed to load the character of session {id}"),
+            source,
+        })?
+        .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })?;
+    let characters = load_session_characters(conn, id, character.as_deref())?;
+    Ok(Session {
+        character,
+        characters,
+        ..Session::default()
+    })
+}
+
 pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.session.load", session_id = id ; {
             let (

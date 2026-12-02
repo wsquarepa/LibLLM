@@ -71,7 +71,7 @@ impl Database {
                 params![id.to_string(), name, folded_name(name), entries, now],
             )
             .map_err(|source| named_write_error(source, id, name, "insert"))?;
-        tracing::info!(%id, entry_count = book.entries.len(), "db.worldbook.insert");
+        tracing::debug!(%id, entry_count = book.entries.len(), "db.worldbook.insert");
         Ok(id)
     }
 
@@ -160,7 +160,7 @@ impl Database {
                 ],
             )
             .map_err(|source| named_write_error(source, id, name, "save"))?;
-        tracing::info!(%id, entry_count = book.entries.len(), changed, "db.worldbook.save");
+        tracing::debug!(%id, entry_count = book.entries.len(), changed, "db.worldbook.save");
         require_book(changed, id)
     }
 
@@ -191,7 +191,7 @@ impl Database {
                 context: format!("failed to delete world book {id}"),
                 source,
             })?;
-        tracing::info!(%id, changed, "db.worldbook.delete");
+        tracing::debug!(%id, changed, "db.worldbook.delete");
         require_book(changed, id)
     }
 }

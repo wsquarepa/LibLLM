@@ -13,7 +13,8 @@ use adamantine_gui::chat_view::{
     ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENT_VIEWER_COPY_SELECTOR,
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_SUMMARY_SELECTOR, AttachedFile,
     COMPOSER_CARD_SELECTOR, DROP_TO_ATTACH_SELECTOR, PASTE_AS_TEXT_SELECTOR, PASTE_ATTACH_SELECTOR,
-    RETRY_SELECTOR, attachment_chip_selector, author_selector, body_selector, thumbnail_selector,
+    RETRY_SELECTOR, STATUS_STOP_SELECTOR, attachment_chip_selector, author_selector, body_selector,
+    thumbnail_selector,
 };
 use adamantine_gui::settings_modal::{SHOW_THINKING_SELECTOR, limit_selector, prompt_selector};
 use gpui::{
@@ -1866,4 +1867,65 @@ async fn a_file_summary_prompt_changed_in_settings_is_sent_with_the_next_summary
         sent.len() == 1 && sent[0].contains(PROMPT),
         "the summary request carries the new prompt: {sent:?}"
     );
+}
+
+/// The state of the stored summary of [`STORED_TEXT`] in session `id`.
+fn stored_summary_status(id: &str) -> Option<(FileSummaryStatus, String)> {
+    stored_database()
+        .file_summary(id, &content_hash_hex(STORED_TEXT.as_bytes()))
+        .expect("file summaries are read")
+        .map(|row| (row.status, row.summary))
+}
+
+#[gpui::test]
+async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Fine.");
+    let slow = file_summary_reply(FIRST_SUMMARY).set_delay(Duration::from_secs(4));
+    file_summaries(&runtime, &server, slow, None);
+    summaries(&runtime, &server, summary_reply(), None);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let texts = [long("one"), long("two"), long("three"), long("four")];
+    let snapshot = build_snapshot_body("notes.md", STORED_TEXT);
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[
+            (Role::System, &snapshot),
+            (Role::User, &texts[0]),
+            (Role::Assistant, &texts[1]),
+            (Role::User, &texts[2]),
+            (Role::Assistant, &texts[3]),
+        ],
+    );
+    open_stored_viewer(&view, &mut visual);
+    wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
+    click(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
+    wait_until(&mut visual, |_| {
+        file_summary_requests(&runtime, &server) == 1
+    });
+    press(&mut visual, "escape");
+
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| {
+            chat.drawn_writing_status() == Some("Condensing conversation\u{2026}")
+        })
+    });
+    click(&mut visual, STATUS_STOP_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        stored_summary_status(&id).map(|(status, _)| status),
+        Some(FileSummaryStatus::Pending),
+        "the summary the viewer asked for is not discarded with the condensing"
+    );
+    wait_until(&mut visual, |_| {
+        stored_summary_status(&id) == Some((FileSummaryStatus::Done, FIRST_SUMMARY.to_owned()))
+    });
+    assert_eq!(file_summary_requests(&runtime, &server), 1);
 }

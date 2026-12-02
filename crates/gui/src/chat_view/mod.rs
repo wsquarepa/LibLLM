@@ -210,6 +210,7 @@ pub struct ChatMessage {
     /// The text as shown and copied: the stored text with the display rules applied and the
     /// character and persona names filled in, without the thinking that is shown apart.
     pub text: String,
+    /// Names of the display rules matching the stored text, in rule list order.
     matched_display_rules: Vec<String>,
     /// The model's thinking, shown above the text and collapsible.
     pub reasoning: Option<String>,

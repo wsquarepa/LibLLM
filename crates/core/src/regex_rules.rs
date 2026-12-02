@@ -119,23 +119,34 @@ pub fn compile_rules(rules: &[RegexRule]) -> Vec<CompiledRule> {
     compiled
 }
 
-/// Apply every compiled rule whose `scope` and `target` match, top-to-bottom.
+/// Yields compiled rules for `scope` and `role` in list order. The caller evaluates the patterns.
+///
+/// A file snapshot (a system message [`is_snapshot`] accepts) is exempt at every
+/// scope. Its delimiter lines were validated when the file was attached, and a rule could turn
+/// its content into a delimiter line or forge one.
+pub fn applicable_rules<'a>(
+    rules: &'a [CompiledRule],
+    scope: Scope,
+    role: Role,
+    text: &str,
+) -> impl Iterator<Item = &'a CompiledRule> + use<'a> {
+    let rules = if !rules.is_empty() && role == Role::System && is_snapshot(text) {
+        &[]
+    } else {
+        rules
+    };
+    let target = Target::from_role(role);
+    rules.iter().filter(move |compiled| {
+        compiled.rule.scopes.contains(&scope) && compiled.rule.targets.contains(&target)
+    })
+}
+
+/// Applies the rules yielded by [`applicable_rules`], top-to-bottom.
 /// Each rule sees the previous rule's output. Returns `Cow::Borrowed` on the
 /// no-rule-fired path so callers pay zero copy cost when no rule matches.
-///
-/// A file snapshot (a system message [`is_snapshot`] accepts) is returned untouched at every
-/// scope: its delimiter lines were validated when the file was attached, and a rule could turn
-/// its content into a delimiter line or forge one.
 pub fn apply<'a>(rules: &[CompiledRule], scope: Scope, role: Role, text: &'a str) -> Cow<'a, str> {
-    if rules.is_empty() || (role == Role::System && is_snapshot(text)) {
-        return Cow::Borrowed(text);
-    }
-    let target = Target::from_role(role);
     let mut current: Cow<'a, str> = Cow::Borrowed(text);
-    for cr in rules {
-        if !cr.rule.scopes.contains(&scope) || !cr.rule.targets.contains(&target) {
-            continue;
-        }
+    for cr in applicable_rules(rules, scope, role, text) {
         let replaced = cr.re.replace_all(&current, cr.rule.replacement.as_str());
         if let Cow::Owned(s) = replaced {
             current = Cow::Owned(s);
@@ -148,6 +159,7 @@ pub fn apply<'a>(rules: &[CompiledRule], scope: Scope, role: Role, text: &'a str
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::files::build_snapshot_body;
 
     #[test]
     fn config_with_no_regex_table_parses_to_empty() {
@@ -180,6 +192,51 @@ mod tests {
             "{:?}",
             invalid.pattern_error()
         );
+    }
+
+    #[test]
+    fn applicable_rules_keep_list_order_and_filter_by_scope_and_role() {
+        let rules = compile_rules(&[
+            rule("z", "", &[Scope::Display], &[Target::Assistant]),
+            rule(
+                "wrong scope",
+                "",
+                &[Scope::PromptRecv],
+                &[Target::Assistant],
+            ),
+            rule("wrong role", "", &[Scope::Display], &[Target::User]),
+            rule("a", "", &[Scope::Display], &[Target::Assistant]),
+        ]);
+
+        let patterns: Vec<_> = applicable_rules(&rules, Scope::Display, Role::Assistant, "hello")
+            .map(|compiled| compiled.re.as_str())
+            .collect();
+
+        assert_eq!(patterns, ["z", "a"]);
+    }
+
+    #[test]
+    fn no_rules_apply_to_file_snapshots_at_any_scope() {
+        let scopes = [
+            Scope::Display,
+            Scope::PromptSend,
+            Scope::PromptRecv,
+            Scope::Export,
+        ];
+        let rules = compile_rules(&[rule("colour", "color", &scopes, &[Target::System])]);
+        let snapshot = build_snapshot_body("notes.txt", "the colour chart");
+
+        for scope in scopes {
+            assert!(
+                applicable_rules(&rules, scope, Role::System, &snapshot)
+                    .next()
+                    .is_none()
+            );
+            assert_eq!(
+                applicable_rules(&rules, scope, Role::System, "the colour chart").count(),
+                1
+            );
+        }
     }
 
     #[test]

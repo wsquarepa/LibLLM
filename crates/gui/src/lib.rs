@@ -45,3 +45,4 @@ pub mod slash_commands;
 pub mod startup;
 pub mod theme;
 pub mod tokio_bridge;
+mod tooltip;

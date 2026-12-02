@@ -2,9 +2,8 @@
 
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
-use gpui::{AnyElement, Context, Div, Hsla, Pixels, SharedString, Stateful, div, prelude::*, px};
+use gpui::{AnyElement, Context, Hsla, Pixels, SharedString, div, prelude::*, px};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex};
 use gpui_kit_assets::IconName;
 
@@ -14,6 +13,7 @@ use super::{Layout, Library};
 use crate::detail_panel::{self, section_label};
 use crate::dialog_controls::{CONTROL_SIZE, labelled_button};
 use crate::theme::type_scale::SUPPORTING_SIZE;
+use crate::tooltip::tooltipped;
 
 pub const PRESET_EDIT_SELECTOR: &str = "library-preset-edit";
 pub const PRESET_DUPLICATE_SELECTOR: &str = "library-preset-duplicate";
@@ -112,26 +112,6 @@ impl Library {
             actions.into_any_element(),
         ])
     }
-}
-
-/// `button` marked with `selector`, showing `tooltip` while the pointer rests on it. The
-/// tooltip's text is its selector, because a button's own tooltip would leave tests nothing to
-/// find.
-pub(super) fn tooltipped(
-    selector: &'static str,
-    tooltip: &'static str,
-    button: Button,
-) -> Stateful<Div> {
-    marked(selector, button)
-        .id(SharedString::from(format!("{selector}-tooltip")))
-        .tooltip(move |window, cx| {
-            Tooltip::element(move |_, _| {
-                div()
-                    .debug_selector(move || tooltip.to_owned())
-                    .child(tooltip)
-            })
-            .build(window, cx)
-        })
 }
 
 /// A square button named `name` that holds only `icon`, drawn in `color`. Without a colour the

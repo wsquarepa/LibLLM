@@ -9,9 +9,8 @@
 //! stored. A file snapshot is never touched by a rule.
 
 use adamantine_core::config::Config;
-use adamantine_core::files::is_snapshot;
 use adamantine_core::preset::ReasoningPreset;
-use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, Target, compile_rules};
+use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile_rules};
 use adamantine_core::session::{Role, Session};
 use adamantine_core::thought::split_first_think_block;
 
@@ -57,17 +56,8 @@ impl DisplaySettings {
     }
 
     fn matched_display_rules(&self, role: Role, raw: &str) -> Vec<String> {
-        if self.rules.is_empty() || (role == Role::System && is_snapshot(raw)) {
-            return Vec::new();
-        }
-        let target = Target::from_role(role);
-        self.rules
-            .iter()
-            .filter(|compiled| {
-                compiled.rule.scopes.contains(&Scope::Display)
-                    && compiled.rule.targets.contains(&target)
-                    && compiled.re.is_match(raw)
-            })
+        regex_rules::applicable_rules(&self.rules, Scope::Display, role, raw)
+            .filter(|compiled| compiled.re.is_match(raw))
             .map(|compiled| compiled.rule.name.clone())
             .collect()
     }

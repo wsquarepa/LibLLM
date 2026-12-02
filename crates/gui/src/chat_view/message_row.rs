@@ -28,6 +28,7 @@ use crate::markdown::{literal_markdown, read_only_markdown};
 use crate::portrait::{MonogramText, rounded_portrait};
 use crate::theme;
 use crate::theme::type_scale::{MESSAGE_BODY_SIZE, SECONDARY_SIZE, THOUGHT_SIZE};
+use crate::tooltip::tooltipped;
 
 const PORTRAIT_WIDTH: Pixels = px(40.);
 const PORTRAIT_GAP: Pixels = px(12.);
@@ -306,22 +307,7 @@ impl ChatView {
             .selected(raw)
             .toggled(raw)
             .on_click(cx.listener(move |view, _, window, cx| view.toggle_raw(index, window, cx)));
-        Some(
-            div()
-                .id(("chat-display-rules-tooltip", index))
-                .flex_shrink_0()
-                .debug_selector(|| display_rules_badge_selector(index))
-                .tooltip(move |window, cx| {
-                    let label = label.clone();
-                    Tooltip::element(move |_, _| {
-                        div()
-                            .debug_selector(|| label.to_string())
-                            .child(label.clone())
-                    })
-                    .build(window, cx)
-                })
-                .child(button),
-        )
+        Some(tooltipped(display_rules_badge_selector(index), label, button).flex_shrink_0())
     }
 
     pub(super) fn stored_row(

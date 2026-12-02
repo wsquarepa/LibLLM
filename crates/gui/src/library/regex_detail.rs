@@ -6,11 +6,12 @@ use gpui_component::ActiveTheme as _;
 use gpui_component::button::ButtonVariants as _;
 use gpui_kit_assets::IconName;
 
-use super::preset_detail::{icon_button, tooltipped};
+use super::preset_detail::icon_button;
 use super::regex_list::{scope_label, target_label};
 use super::{Layout, Library};
 use crate::detail_panel::{self, section_label};
 use crate::theme::type_scale::SUPPORTING_SIZE;
+use crate::tooltip::tooltipped;
 
 pub const REGEX_DUPLICATE_SELECTOR: &str = "library-regex-duplicate";
 pub const REGEX_DELETE_SELECTOR: &str = "library-regex-delete";

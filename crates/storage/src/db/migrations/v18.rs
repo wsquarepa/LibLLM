@@ -231,10 +231,7 @@ mod tests {
 
         for built_in in [ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID] {
             let error = delete(built_in).expect_err("a built-in is kept");
-            assert!(
-                error.to_string().contains("cannot be deleted"),
-                "{error}"
-            );
+            assert!(error.to_string().contains("cannot be deleted"), "{error}");
         }
         assert_eq!(delete(muse).unwrap(), 1);
     }

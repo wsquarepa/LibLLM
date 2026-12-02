@@ -6,11 +6,11 @@
 use std::collections::HashMap;
 
 use adamantine_app::display::DisplaySettings;
-use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{
     SessionStoreError, create_session, delete_session, fork_session, list_sessions, open_session,
     rename_session,
 };
+use adamantine_app::{sampling_presets, session_prompt, system_prompts};
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::crypto::DerivedKey;
@@ -337,6 +337,8 @@ fn store_configured_session(db: &mut Database) -> uuid::Uuid {
     rename_session(db, "configured", "Dragon plans").unwrap();
     let preset = sampling_presets::create(db, "Terse", &SamplingParams::default()).unwrap();
     sampling_presets::set_for_session(db, "configured", preset).unwrap();
+    let prompt = system_prompts::create(db, "Terse prompt", "Be terse.").unwrap();
+    session_prompt::set_for_session(db, "configured", prompt).unwrap();
     preset
 }
 
@@ -384,6 +386,10 @@ fn a_fork_keeps_the_originals_character_persona_presets_and_settings() {
     assert_eq!(
         sampling_presets::for_session(&db, &fork).unwrap().id,
         preset
+    );
+    assert_eq!(
+        db.session_system_prompt(&fork).unwrap().name,
+        "Terse prompt"
     );
 }
 

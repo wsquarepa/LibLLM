@@ -541,6 +541,13 @@ mod tests {
         db.insert_session("solo", &solo).unwrap();
         db.insert_session("cast", &cast).unwrap();
         db.save_session("saved-new", &solo).unwrap();
+        assert_eq!(
+            db.session_system_prompt("plain").unwrap().id,
+            ASSISTANT_SYSTEM_PROMPT_ID
+        );
+        let muse = Uuid::new_v4();
+        db.insert_system_prompt(muse, "Muse", "Be poetic.").unwrap();
+        db.set_session_system_prompt("plain", muse).unwrap();
         db.fork_session("plain", "fork", 0, |name| format!("{name} (fork)"))
             .unwrap();
         db.save_session("plain", &solo).unwrap();
@@ -549,11 +556,11 @@ mod tests {
         assert_eq!(
             ["plain", "solo", "cast", "saved-new", "fork"].map(linked),
             [
-                ASSISTANT_SYSTEM_PROMPT_ID,
+                muse,
                 ROLEPLAY_SYSTEM_PROMPT_ID,
                 ROLEPLAY_SYSTEM_PROMPT_ID,
                 ROLEPLAY_SYSTEM_PROMPT_ID,
-                ASSISTANT_SYSTEM_PROMPT_ID,
+                muse,
             ]
         );
         assert!(matches!(

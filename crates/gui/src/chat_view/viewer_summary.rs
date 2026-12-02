@@ -179,6 +179,7 @@ pub(super) async fn request(
     if made.is_err() {
         summarizer
             .discard_started()
+            .await
             .map_err(|discard| user_text(&discard))?;
     }
     made.map_err(|error| user_text(&error))

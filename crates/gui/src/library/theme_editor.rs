@@ -11,12 +11,13 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::radio::RadioGroup;
+use gpui_component::radio::{Radio, RadioGroup};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use serde_json::{Map, Value};
 
 use super::colour_field::{ColourChanged, ColourField, ColourKey};
 use super::editing::EditorEvent;
+use crate::theme::mode_label;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
 pub const THEME_EDITOR_SELECTOR: &str = "theme-editor";
@@ -26,6 +27,14 @@ pub const THEME_EDITOR_MODE_SELECTOR: &str = "theme-editor-mode";
 pub const THEME_EDITOR_ERROR_SELECTOR: &str = "theme-editor-error";
 pub const THEME_EDITOR_CANCEL_SELECTOR: &str = "theme-editor-cancel";
 pub const THEME_EDITOR_SAVE_SELECTOR: &str = "theme-editor-save";
+
+/// Names the Mode option for `mode`.
+pub fn theme_mode_selector(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Light => "theme-editor-mode-light",
+        Mode::Dark => "theme-editor-mode-dark",
+    }
+}
 
 const NEW_THEME_TITLE: &str = "New theme";
 const COLORS_KEY: &str = "colors";
@@ -377,7 +386,11 @@ impl ThemeEditor {
                 .debug_selector(|| THEME_EDITOR_MODE_SELECTOR.to_owned())
                 .child(
                     RadioGroup::horizontal(THEME_EDITOR_MODE_SELECTOR)
-                        .children(["Light", "Dark"])
+                        .children(MODES.map(|mode| {
+                            Radio::new(mode.as_str())
+                                .label(mode_label(mode))
+                                .debug_selector(move || theme_mode_selector(mode).to_owned())
+                        }))
                         .selected_index(selected)
                         .on_click(cx.listener(|editor, index: &usize, _, cx| {
                             if let Some(mode) = MODES.get(*index) {

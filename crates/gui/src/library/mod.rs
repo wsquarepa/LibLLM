@@ -92,7 +92,7 @@ pub(crate) use self::theme_editor::ThemeDraft;
 pub use self::theme_editor::{
     THEME_EDITOR_CANCEL_SELECTOR, THEME_EDITOR_ERROR_SELECTOR, THEME_EDITOR_MODE_SELECTOR,
     THEME_EDITOR_NAME_ERROR_SELECTOR, THEME_EDITOR_NAME_SELECTOR, THEME_EDITOR_SAVE_SELECTOR,
-    THEME_EDITOR_SELECTOR, ThemeEditor,
+    THEME_EDITOR_SELECTOR, ThemeEditor, theme_mode_selector,
 };
 use self::theme_list::ThemeList;
 pub(crate) use self::theme_list::{ThemeEditorStart, ThemeRequest};

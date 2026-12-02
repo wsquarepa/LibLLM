@@ -11,12 +11,12 @@ use super::editing::Arrival;
 use super::row_list::Row;
 use super::theme_list::{COLOUR_LABELS, ListedTheme, ThemeRequest, swatch};
 use super::{Layout, Library, LibraryEvent};
-
-pub const THEME_EDIT_SELECTOR: &str = "library-theme-edit";
-pub const THEME_DUPLICATE_SELECTOR: &str = "library-theme-duplicate";
 use crate::detail_panel;
 use crate::dialog_controls::labelled_button;
 use crate::theme::mode_label;
+
+pub const THEME_EDIT_SELECTOR: &str = "library-theme-edit";
+pub const THEME_DUPLICATE_SELECTOR: &str = "library-theme-duplicate";
 
 impl Library {
     pub(super) fn theme_detail(

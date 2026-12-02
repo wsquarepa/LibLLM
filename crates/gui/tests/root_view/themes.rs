@@ -20,7 +20,7 @@ use adamantine_gui::library::{
     EDITOR_BACK_SELECTOR, SystemPromptEditorStart, THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR,
     THEME_EDITOR_CANCEL_SELECTOR, THEME_EDITOR_ERROR_SELECTOR, THEME_EDITOR_NAME_ERROR_SELECTOR,
     THEME_EDITOR_NAME_SELECTOR, colour_derived_selector, colour_error_selector,
-    colour_field_selector,
+    colour_field_selector, theme_mode_selector,
 };
 use adamantine_gui::settings_modal::{Section, theme_slot_edit_selector};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -1593,6 +1593,25 @@ async fn a_draft_of_the_other_mode_previews_in_its_mode_and_back_or_escape_resto
     keys(&mut visual, "escape");
     assert_eq!(editor_breadcrumb(&view, &visual), None);
     assert_eq!(active_look(&mut visual), light);
+}
+
+#[gpui::test]
+async fn switching_the_mode_previews_the_window_in_that_mode_and_saving_writes_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened { mut visual, .. } =
+        open_with_theme_files(cx, Config::default(), &[("paper.json", paper("#123456"))]);
+    edit_theme(&mut visual, "Paper");
+    assert_eq!(active_look(&mut visual).mode, ToolkitThemeMode::Light);
+
+    click(&mut visual, theme_mode_selector(Mode::Dark));
+
+    let preview = active_look(&mut visual);
+    assert_eq!(preview.mode, ToolkitThemeMode::Dark);
+    assert_eq!(preview.colors.background, rgb(0x123456).into());
+    save_draft(&mut visual);
+    assert_eq!(stored_theme("paper.json")["mode"], "dark");
 }
 
 #[gpui::test]

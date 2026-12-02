@@ -1203,3 +1203,111 @@ async fn a_fork_carries_the_file_summaries_so_it_asks_for_none_again(cx: &mut Te
         .expect("the fork condensed");
     assert!(prompt.contains(NOTES_SUMMARY), "{prompt}");
 }
+
+/// Opens, with condensing off so nothing condenses on its own, a chat whose Summary stands in for
+/// a message with the file snapshot of notes.txt above it. Returns the row of the Summary too.
+fn open_summary_over_a_file(
+    cx: &mut TestAppContext,
+    server: &MockServer,
+) -> (Entity<AppView>, VisualTestContext, String, usize) {
+    let mut config = condensing();
+    config.summarization.enabled = false;
+    let snapshot = build_snapshot_body("notes.txt", "NOTES TEXT");
+    let (view, visual, id) = open_chat_configured(
+        cx,
+        config,
+        &mock_backend_url(server),
+        &[
+            (Role::System, &snapshot),
+            (Role::User, "Covered question"),
+            (Role::Assistant, "Covered answer"),
+            (Role::Summary, "Old summary text"),
+            (Role::User, "Kept question"),
+        ],
+    );
+    let row = shown_messages(&view, &visual)
+        .iter()
+        .position(|(role, _)| *role == Role::Summary)
+        .expect("the summary is shown");
+    (view, visual, id, row)
+}
+
+#[gpui::test]
+async fn regenerating_a_summary_carries_the_file_summary_of_a_snapshot_in_its_range(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, "Fine.");
+    file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
+    summaries(&runtime, &server, summary_reply(), None);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, id, row) = open_summary_over_a_file(cx, &server);
+
+    click(&mut visual, leak(summary_regenerate_selector(row)));
+    wait_until(&mut visual, |_| {
+        stored_summaries(&id)
+            .first()
+            .map(|summary| summary.0.as_str())
+            == Some(SUMMARY)
+    });
+
+    assert_eq!(file_prompts(&runtime, &server).len(), 1);
+    let prompt = &conversation_prompts(&runtime, &server)[0];
+    assert!(prompt.contains(NOTES_SUMMARY), "{prompt}");
+    assert!(!prompt.contains("NOTES TEXT"), "{prompt}");
+    assert_eq!(
+        stored_file_summary(&id, "NOTES TEXT"),
+        Some((FileSummaryStatus::Done, NOTES_SUMMARY.to_owned()))
+    );
+}
+
+#[gpui::test]
+async fn cancelling_a_regeneration_leaves_no_pending_file_summary_and_the_next_retries_it(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, "Fine.");
+    file_summaries(
+        &runtime,
+        &server,
+        file_summary_reply(NOTES_SUMMARY).set_delay(Duration::from_secs(60)),
+        Some(1),
+    );
+    file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
+    summaries(&runtime, &server, summary_reply(), None);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id, row) = open_summary_over_a_file(cx, &server);
+    click(&mut visual, leak(summary_regenerate_selector(row)));
+    wait_until(&mut visual, |_| !file_prompts(&runtime, &server).is_empty());
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |visual| {
+        status(&view, visual).as_deref() == Some(CONDENSING_STATUS)
+    });
+
+    click(&mut visual, STATUS_STOP_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        stored_file_summary(&id, "NOTES TEXT"),
+        None,
+        "the cancelled summary is not left pending"
+    );
+    assert_eq!(
+        stored_summaries(&id)[0].0,
+        "Old summary text",
+        "the summary is unchanged"
+    );
+    click(&mut visual, leak(summary_regenerate_selector(row)));
+    wait_until(&mut visual, |_| stored_summaries(&id)[0].0 == SUMMARY);
+    assert_eq!(
+        file_prompts(&runtime, &server).len(),
+        2,
+        "it is asked for again"
+    );
+    assert_eq!(
+        stored_file_summary(&id, "NOTES TEXT"),
+        Some((FileSummaryStatus::Done, NOTES_SUMMARY.to_owned()))
+    );
+}

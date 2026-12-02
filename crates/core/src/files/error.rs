@@ -11,10 +11,10 @@ pub enum FileError {
     NotFound { name: String },
     #[error("{name} can't be read: {error}")]
     Unreadable { name: String, error: std::io::Error },
-    #[error("{name} is {}; the limit per file is {}", format_size(*.size), format_size(*.cap as u64))]
+    #[error("{name} is {}; the limit per file is {}", size_beside(*.size, *.cap as u64), size_beside(*.cap as u64, *.size))]
     TooLarge { name: String, size: u64, cap: usize },
     /// The extracted text of a message's attachments together is over the per-message cap.
-    #[error("Attachments would total {}; the limit per message is {}", format_size(*.total as u64), format_size(*.cap as u64))]
+    #[error("Attachments would total {}; the limit per message is {}", size_beside(*.total as u64, *.cap as u64), size_beside(*.cap as u64, *.total as u64))]
     MessageTooLarge { total: usize, cap: usize },
     /// Neither UTF-8 text nor a PDF that text can be extracted from, which includes a malformed
     /// PDF.
@@ -37,4 +37,54 @@ pub enum FileError {
     /// The text could not be counted; `reason` is the counter's error chain.
     #[error("{name} can't be tokenized: {reason}")]
     Tokenize { name: String, reason: String },
+}
+
+/// `bytes` as [`format_size`] writes it, or in exact bytes when `other` would read the same, so
+/// a size never reads as equal to the limit it is over.
+fn size_beside(bytes: u64, other: u64) -> String {
+    let shown = format_size(bytes);
+    if bytes != other && shown == format_size(other) {
+        format!("{bytes} B")
+    } else {
+        shown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FileError;
+
+    #[test]
+    fn a_size_just_over_its_limit_reads_in_exact_bytes() {
+        let refused = FileError::TooLarge {
+            name: "big.md".to_owned(),
+            size: 512 * 1024 + 1,
+            cap: 512 * 1024,
+        };
+        assert_eq!(
+            refused.to_string(),
+            "big.md is 524289 B; the limit per file is 524288 B"
+        );
+        let total = FileError::MessageTooLarge {
+            total: 4 * 1024 * 1024 + 7,
+            cap: 4 * 1024 * 1024,
+        };
+        assert_eq!(
+            total.to_string(),
+            "Attachments would total 4194311 B; the limit per message is 4194304 B"
+        );
+    }
+
+    #[test]
+    fn sizes_that_read_apart_keep_their_rounded_form() {
+        let refused = FileError::TooLarge {
+            name: "big.md".to_owned(),
+            size: 600 * 1024,
+            cap: 512 * 1024,
+        };
+        assert_eq!(
+            refused.to_string(),
+            "big.md is 600.0 KB; the limit per file is 512.0 KB"
+        );
+    }
 }

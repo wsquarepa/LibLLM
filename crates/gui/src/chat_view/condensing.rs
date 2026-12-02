@@ -7,13 +7,13 @@
 use adamantine_app::attachments::Attachment;
 use adamantine_app::chat::StopHandle;
 use adamantine_app::condensing::{self, CondenseError, Condensed};
-use adamantine_core::session::{Message, NodeId};
+use adamantine_core::session::{Message, NodeId, Role};
 use adamantine_core::text::error_chain;
 use adamantine_protocol::error::user_text;
 use gpui::{Context, Task, Window};
 use tokio::sync::{oneshot, watch};
 
-use super::{ChatView, ChatViewEvent};
+use super::{ChatView, ChatViewEvent, Request};
 use crate::app_view::feedback::show_report;
 use crate::tokio_bridge;
 
@@ -258,6 +258,19 @@ impl ChatView {
                 .condensing
                 .as_ref()
                 .is_some_and(|condensing| condensing.summarizing)
+    }
+
+    /// Forgets why the last regeneration of a Summary failed once `stored`, an edit of that
+    /// Summary, has stored the user's own text in its place.
+    pub(super) fn forget_fixed_summary_failure(&mut self, stored: &Request) {
+        if let Request::Edit {
+            node_id,
+            role: Role::Summary,
+            ..
+        } = stored
+        {
+            self.summary_failures.remove(node_id);
+        }
     }
 
     /// Forgets the condensing of the session no longer shown.

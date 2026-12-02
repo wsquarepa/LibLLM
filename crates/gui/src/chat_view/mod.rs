@@ -1618,7 +1618,7 @@ impl ChatView {
         }
         let released = self.condensing_released();
         let awaits_condensing = released.is_some();
-        let refused = request.clone();
+        let made = request.clone();
         let events = cx.spawn_in(window, async move |this, cx| {
             if let Some(mut released) = released {
                 // Nothing is ever sent: this ends with an error once condensing has ended.
@@ -1647,12 +1647,16 @@ impl ChatView {
             let mut generation = match started {
                 Ok(Started::Generating(generation)) => generation,
                 Ok(Started::Stored) => {
-                    this.update(cx, |view, cx| view.finish_generation(cx)).ok();
+                    this.update(cx, |view, cx| {
+                        view.forget_fixed_summary_failure(&made);
+                        view.finish_generation(cx);
+                    })
+                    .ok();
                     return;
                 }
                 Err(error) => {
                     this.update_in(cx, |view, window, cx| {
-                        view.request_refused(&refused, format!("{error:#}"), window, cx);
+                        view.request_refused(&made, format!("{error:#}"), window, cx);
                     })
                     .ok();
                     return;

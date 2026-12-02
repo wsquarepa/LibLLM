@@ -1071,6 +1071,43 @@ async fn a_failed_summary_regeneration_keeps_the_text_and_reports_on_its_row(
 }
 
 #[gpui::test]
+async fn editing_a_summary_whose_regeneration_failed_clears_the_failure(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Fine.");
+    summaries(
+        &runtime,
+        &server,
+        ResponseTemplate::new(500).set_body_string("summarizer down"),
+        None,
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(
+        cx,
+        &mock_backend_url(&server),
+        &[
+            (Role::User, "Covered question"),
+            (Role::Summary, SUMMARY),
+            (Role::User, "Kept question"),
+        ],
+    );
+    click(&mut visual, leak(summary_regenerate_selector(1)));
+    let failure = leak(summary_failure_selector(1));
+    wait_until(&mut visual, |visual| rendered(visual, failure).is_some());
+
+    click(&mut visual, leak(edit_selector(1)));
+    visual.simulate_input(" Corrected.");
+    click(&mut visual, EDIT_SAVE_SELECTOR);
+    let edited = format!("{SUMMARY} Corrected.");
+    wait_until(&mut visual, |visual| {
+        shown_texts(&view, visual)[1] == edited
+    });
+
+    draw_again(&mut visual);
+    assert_eq!(rendered(&mut visual, failure), None);
+}
+
+#[gpui::test]
 async fn the_condensing_request_carries_each_files_summary_in_place_of_its_file_snapshot(
     cx: &mut TestAppContext,
 ) {

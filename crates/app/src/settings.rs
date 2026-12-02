@@ -8,7 +8,8 @@
 
 use adamantine_config::ConfigError;
 use adamantine_core::config::{
-    Auth, AuthKind, AuthOverrides, BackupConfig, CliOverrides, Config, resolve_auth,
+    Auth, AuthKind, AuthOverrides, BackupConfig, CliOverrides, Config, FilesConfig,
+    SummarizationConfig, resolve_auth,
 };
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::{ApiClient, validate_header_name};
@@ -17,6 +18,7 @@ use uuid::Uuid;
 
 use crate::presets::PresetKind;
 
+const SUMMARY_API_URL_FIELD: &str = "summarization.api_url";
 pub const API_URL_ENV: &str = "ADAMANTINE_API_URL";
 pub const AUTH_BASIC_PASSWORD_ENV: &str = "ADAMANTINE_AUTH_BASIC_PASSWORD";
 pub const AUTH_BEARER_TOKEN_ENV: &str = "ADAMANTINE_AUTH_BEARER_TOKEN";
@@ -389,6 +391,117 @@ impl RetentionNumber {
     }
 }
 
+/// A whole-number limit of `[files]` or `[summarization]`, typed as text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitNumber {
+    PerFileBytes,
+    PerMessageBytes,
+    ContextSize,
+    TriggerPercent,
+    KeptMessages,
+}
+
+impl LimitNumber {
+    /// Every limit, in the order of the variants.
+    pub const ALL: [LimitNumber; 5] = [
+        LimitNumber::PerFileBytes,
+        LimitNumber::PerMessageBytes,
+        LimitNumber::ContextSize,
+        LimitNumber::TriggerPercent,
+        LimitNumber::KeptMessages,
+    ];
+
+    /// The setting's name in `config.toml` and in error messages.
+    pub fn field(self) -> &'static str {
+        match self {
+            Self::PerFileBytes => "files.per_file_bytes",
+            Self::PerMessageBytes => "files.per_message_bytes",
+            Self::ContextSize => "summarization.context_size",
+            Self::TriggerPercent => "summarization.trigger_percent",
+            Self::KeptMessages => "summarization.keep_last",
+        }
+    }
+
+    pub fn value(self, config: &Config) -> usize {
+        match self {
+            Self::PerFileBytes => config.files.per_file_bytes,
+            Self::PerMessageBytes => config.files.per_message_bytes,
+            Self::ContextSize => config.summarization.context_size,
+            Self::TriggerPercent => usize::from(config.summarization.trigger_percent),
+            Self::KeptMessages => config.summarization.keep_last,
+        }
+    }
+
+    /// The largest value the setting accepts. Every limit's smallest is 1.
+    fn max(self) -> usize {
+        match self {
+            Self::TriggerPercent => 100,
+            _ => usize::MAX,
+        }
+    }
+
+    fn set(self, config: &mut Config, value: usize) -> Result<(), SettingsWriteError> {
+        match self {
+            Self::PerFileBytes => config.files.per_file_bytes = value,
+            Self::PerMessageBytes => config.files.per_message_bytes = value,
+            Self::ContextSize => config.summarization.context_size = value,
+            Self::TriggerPercent => {
+                config.summarization.trigger_percent =
+                    u8::try_from(value).map_err(|_| SettingsWriteError::Invalid {
+                        field: self.field(),
+                        reason: format!("{value} does not fit a percentage"),
+                    })?;
+            }
+            Self::KeptMessages => config.summarization.keep_last = value,
+        }
+        Ok(())
+    }
+}
+
+/// A summary prompt of the config.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptKind {
+    /// `[files] summary_prompt`, which summarizes one attached file.
+    File,
+    /// `[summarization] prompt`, which condenses the conversation.
+    Conversation,
+}
+
+impl PromptKind {
+    /// Every prompt, in the order of the variants.
+    pub const ALL: [PromptKind; 2] = [PromptKind::File, PromptKind::Conversation];
+
+    /// The setting's name in `config.toml` and in error messages.
+    pub fn field(self) -> &'static str {
+        match self {
+            Self::File => "files.summary_prompt",
+            Self::Conversation => "summarization.prompt",
+        }
+    }
+
+    pub fn value(self, config: &Config) -> &str {
+        match self {
+            Self::File => &config.files.summary_prompt,
+            Self::Conversation => &config.summarization.prompt,
+        }
+    }
+
+    /// What "Reset to default" restores.
+    pub fn default_text(self) -> String {
+        match self {
+            Self::File => FilesConfig::default().summary_prompt,
+            Self::Conversation => SummarizationConfig::default().prompt,
+        }
+    }
+
+    fn slot(self, config: &mut Config) -> &mut String {
+        match self {
+            Self::File => &mut config.files.summary_prompt,
+            Self::Conversation => &mut config.summarization.prompt,
+        }
+    }
+}
+
 /// One edit to a file-backed setting. A change to an auth field applies to the auth mode the file
 /// is in; switch the mode first with [`SettingChange::AuthKind`], which starts the new mode with
 /// empty fields.
@@ -419,6 +532,22 @@ pub enum SettingChange {
     /// A retention number as typed: a whole number of 0 or more, surrounding spaces ignored.
     /// Nothing outside the file sets it, so it is never refused as overridden.
     Retention(RetentionNumber, String),
+    /// Whether files can be attached. Nothing outside the file sets it, so it is never refused as
+    /// overridden.
+    FilesEnabled(bool),
+    /// Whether long conversations are condensed. Nothing outside the file sets it, so it is
+    /// never refused as overridden.
+    CondensingEnabled(bool),
+    /// Where summaries are requested; empty means the main URL. Nothing outside the file sets
+    /// it, so it is never refused as overridden.
+    SummaryApiUrl(String),
+    /// A limit as typed: a whole number of 1 or more, and at most 100 for the trigger,
+    /// surrounding spaces ignored. Nothing outside the file sets it, so it is never refused as
+    /// overridden.
+    Limit(LimitNumber, String),
+    /// A summary prompt, which must not be blank. Nothing outside the file sets it, so it is
+    /// never refused as overridden.
+    Prompt(PromptKind, String),
 }
 
 impl SettingChange {
@@ -440,6 +569,11 @@ impl SettingChange {
             Self::DefaultPreset(kind, _) => kind.setting(),
             Self::BackupsEnabled(_) => "backup.enabled",
             Self::Retention(number, _) => number.field(),
+            Self::FilesEnabled(_) => "files.enabled",
+            Self::CondensingEnabled(_) => "summarization.enabled",
+            Self::SummaryApiUrl(_) => SUMMARY_API_URL_FIELD,
+            Self::Limit(number, _) => number.field(),
+            Self::Prompt(kind, _) => kind.field(),
         }
     }
 
@@ -459,7 +593,12 @@ impl SettingChange {
             | Self::ShowThinking(_)
             | Self::DefaultPreset(..)
             | Self::BackupsEnabled(_)
-            | Self::Retention(..) => Source::File,
+            | Self::Retention(..)
+            | Self::FilesEnabled(_)
+            | Self::CondensingEnabled(_)
+            | Self::SummaryApiUrl(_)
+            | Self::Limit(..)
+            | Self::Prompt(..) => Source::File,
         }
     }
 }
@@ -481,7 +620,7 @@ pub enum SettingsWriteError {
     Config(#[from] ConfigError),
 }
 
-fn checked_api_url(raw: &str) -> Result<Option<String>, SettingsWriteError> {
+fn checked_api_url(field: &'static str, raw: &str) -> Result<Option<String>, SettingsWriteError> {
     let url = raw.trim();
     if url.is_empty() {
         return Ok(None);
@@ -490,7 +629,7 @@ fn checked_api_url(raw: &str) -> Result<Option<String>, SettingsWriteError> {
         Ok(Some(url.to_owned()))
     } else {
         Err(SettingsWriteError::Invalid {
-            field: "api_url",
+            field,
             reason: format!("{url:?} must start with http:// or https://"),
         })
     }
@@ -502,6 +641,31 @@ fn checked_retention(number: RetentionNumber, text: &str) -> Result<u32, Setting
         field: number.field(),
         reason: format!("{text:?} is not a whole number of 0 or more"),
     })
+}
+
+fn checked_limit(number: LimitNumber, text: &str) -> Result<usize, SettingsWriteError> {
+    let text = text.trim();
+    let max = number.max();
+    text.parse()
+        .ok()
+        .filter(|value| (1..=max).contains(value))
+        .ok_or_else(|| SettingsWriteError::Invalid {
+            field: number.field(),
+            reason: match max {
+                usize::MAX => format!("{text:?} is not a whole number of 1 or more"),
+                max => format!("{text:?} is not a whole number from 1 to {max}"),
+            },
+        })
+}
+
+fn checked_prompt(kind: PromptKind, text: String) -> Result<String, SettingsWriteError> {
+    if text.trim().is_empty() {
+        return Err(SettingsWriteError::Invalid {
+            field: kind.field(),
+            reason: "the prompt cannot be empty; use Reset to default to restore it".to_owned(),
+        });
+    }
+    Ok(text)
 }
 
 fn set_auth_field(auth: &mut Auth, change: SettingChange) -> Result<(), SettingsWriteError> {
@@ -531,7 +695,7 @@ fn set_auth_field(auth: &mut Auth, change: SettingChange) -> Result<(), Settings
 
 fn apply_change(cfg: &mut Config, change: SettingChange) -> Result<(), SettingsWriteError> {
     match change {
-        SettingChange::ApiUrl(url) => cfg.api_url = checked_api_url(&url)?,
+        SettingChange::ApiUrl(url) => cfg.api_url = checked_api_url("api_url", &url)?,
         SettingChange::TlsSkipVerify(skip) => cfg.tls_skip_verify = skip,
         SettingChange::AuthKind(kind) => {
             let switched = AuthOverrides {
@@ -554,6 +718,15 @@ fn apply_change(cfg: &mut Config, change: SettingChange) -> Result<(), SettingsW
         SettingChange::Retention(number, text) => {
             *number.slot(&mut cfg.backup) = checked_retention(number, &text)?;
         }
+        SettingChange::FilesEnabled(enabled) => cfg.files.enabled = enabled,
+        SettingChange::CondensingEnabled(enabled) => cfg.summarization.enabled = enabled,
+        SettingChange::SummaryApiUrl(url) => {
+            cfg.summarization.api_url = checked_api_url(SUMMARY_API_URL_FIELD, &url)?;
+        }
+        SettingChange::Limit(number, text) => {
+            number.set(cfg, checked_limit(number, &text)?)?;
+        }
+        SettingChange::Prompt(kind, text) => *kind.slot(cfg) = checked_prompt(kind, text)?,
         auth_field => set_auth_field(&mut cfg.auth, auth_field)?,
     }
     Ok(())
@@ -917,6 +1090,45 @@ mod tests {
             }
         );
         assert_eq!(saved.api_url.as_deref(), Some("http://file.test/v1"));
+    }
+
+    #[test]
+    fn limits_accept_their_bounds_and_refuse_zero_negatives_and_the_trigger_over_100() {
+        let settings = effective_settings(
+            &Config::default(),
+            &Environment::default(),
+            &CliOverrides::default(),
+        );
+        let apply = |number, text: &str| {
+            apply_changes(
+                Config::default(),
+                &settings,
+                &[SettingChange::Limit(number, text.to_owned())],
+            )
+        };
+
+        let saved = apply(LimitNumber::TriggerPercent, " 100 ").unwrap();
+        assert_eq!(saved.summarization.trigger_percent, 100);
+        assert_eq!(
+            apply(LimitNumber::TriggerPercent, "1")
+                .unwrap()
+                .summarization
+                .trigger_percent,
+            1
+        );
+        for (number, text) in [
+            (LimitNumber::TriggerPercent, "0"),
+            (LimitNumber::TriggerPercent, "101"),
+            (LimitNumber::TriggerPercent, "256"),
+            (LimitNumber::KeptMessages, "0"),
+            (LimitNumber::ContextSize, "-4"),
+            (LimitNumber::PerFileBytes, "0"),
+            (LimitNumber::PerMessageBytes, "1.5"),
+            (LimitNumber::PerMessageBytes, ""),
+        ] {
+            let refused = apply(number, text).unwrap_err().to_string();
+            assert!(refused.contains(number.field()), "{text:?}: {refused}");
+        }
     }
 
     #[test]

@@ -25,17 +25,17 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-const SUMMARY: &str = "They greeted each other and talked at length.";
+pub(crate) const SUMMARY: &str = "They greeted each other and talked at length.";
 const CONDENSING_STATUS: &str = "Condensing conversation\u{2026}";
 
 /// About 240 estimated tokens: two of them stay under the trigger of [`condensing`], three cross
 /// it.
-fn long(word: &str) -> String {
+pub(crate) fn long(word: &str) -> String {
     format!("{word} ").repeat(160)
 }
 
 /// Condensing at 30% of a 2048-token context, keeping the last two units.
-fn condensing() -> Config {
+pub(crate) fn condensing() -> Config {
     Config {
         summarization: SummarizationConfig {
             context_size: 2048,
@@ -48,7 +48,7 @@ fn condensing() -> Config {
 }
 
 /// A backend that streams `reply` to every chat request and has no summary endpoint yet.
-fn backend(runtime: &Runtime, reply: &str) -> MockServer {
+pub(crate) fn backend(runtime: &Runtime, reply: &str) -> MockServer {
     let server = start_mock_backend(runtime);
     stream_replies(runtime, &server, reply);
     server
@@ -66,7 +66,7 @@ fn stream_replies(runtime: &Runtime, server: &MockServer, reply: &str) {
 }
 
 /// Answers summary requests with `response`, at most `times` times when given.
-fn summaries(
+pub(crate) fn summaries(
     runtime: &Runtime,
     server: &MockServer,
     response: ResponseTemplate,
@@ -121,19 +121,19 @@ fn file_prompts(runtime: &Runtime, server: &MockServer) -> Vec<String> {
 }
 
 /// The prompts of the conversation summary requests the server received, oldest first.
-fn conversation_prompts(runtime: &Runtime, server: &MockServer) -> Vec<String> {
+pub(crate) fn conversation_prompts(runtime: &Runtime, server: &MockServer) -> Vec<String> {
     prompts(runtime, server, false)
         .into_iter()
         .filter(|prompt| !prompt.starts_with(FILE_REQUEST_START))
         .collect()
 }
 
-fn summary_reply() -> ResponseTemplate {
+pub(crate) fn summary_reply() -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({ "choices": [{ "text": SUMMARY }] }))
 }
 
 /// The prompts of the requests the server received that ask for `stream`ed text, oldest first.
-fn prompts(runtime: &Runtime, server: &MockServer, stream: bool) -> Vec<String> {
+pub(crate) fn prompts(runtime: &Runtime, server: &MockServer, stream: bool) -> Vec<String> {
     runtime
         .block_on(server.received_requests())
         .expect("requests are recorded")
@@ -154,7 +154,7 @@ fn stored_session(id: &str) -> Session {
 }
 
 /// The stored Summary nodes with their parent and children.
-fn stored_summaries(id: &str) -> Vec<(String, Option<usize>, Vec<usize>)> {
+pub(crate) fn stored_summaries(id: &str) -> Vec<(String, Option<usize>, Vec<usize>)> {
     stored_session(id)
         .tree
         .nodes()
@@ -182,7 +182,7 @@ fn condense_failure(view: &Entity<AppView>, visual: &VisualTestContext) -> Optio
     })
 }
 
-fn send(visual: &mut VisualTestContext, text: &str) {
+pub(crate) fn send(visual: &mut VisualTestContext, text: &str) {
     type_message(visual, text);
     press_enter(visual);
 }

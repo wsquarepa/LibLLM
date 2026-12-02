@@ -16,6 +16,7 @@ pub(crate) mod choices;
 mod field;
 mod navigation;
 mod page;
+mod prompt;
 mod rebuild_index;
 mod row_operation;
 mod rows;
@@ -26,7 +27,9 @@ use adamantine_app::backup_verify::VerifyScope;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::presets::{PresetKind, PresetLibrary};
 use adamantine_app::probes::ConnectionReport;
-use adamantine_app::settings::{EffectiveSettings, RetentionNumber, SettingChange};
+use adamantine_app::settings::{
+    EffectiveSettings, LimitNumber, PromptKind, RetentionNumber, SettingChange,
+};
 use adamantine_core::config::{AuthKind, BackupConfig, Config, ThemeMode};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Role, ScrollHandle,
@@ -48,6 +51,7 @@ pub use self::choices::option_title_selector;
 use self::choices::{Choice, ChoiceSelect, choice_select, show_choice};
 use self::field::Inputs;
 pub use self::field::{Field, FieldView};
+use self::prompt::PromptField;
 pub use self::rebuild_index::REBUILD_INDEX_SELECTOR;
 use self::rebuild_index::RebuildRow;
 pub use self::row_operation::CANCEL_OPERATION_SELECTOR;
@@ -77,6 +81,9 @@ pub const SWITCH_AUTH_DIALOG_SELECTOR: &str = "settings-switch-auth-dialog";
 pub const OPEN_PASSKEY_DIALOG_SELECTOR: &str = "settings-change-passkey";
 pub const FORGET_DEVICE_SELECTOR: &str = "settings-forget-device";
 pub const BACKUPS_ENABLED_SELECTOR: &str = "settings-backups-enabled";
+pub const FILES_ENABLED_SELECTOR: &str = "settings-files-enabled";
+pub const CONDENSING_ENABLED_SELECTOR: &str = "settings-condensing-enabled";
+pub const SUMMARY_API_URL_SELECTOR: &str = "settings-summary-api-url";
 
 /// The modal's preferred width; the dialog shrinks it to fit the window.
 pub(crate) const DIALOG_WIDTH: Pixels = px(820.);
@@ -137,6 +144,41 @@ pub fn retention_selector(number: RetentionNumber) -> &'static str {
         RetentionNumber::KeepWeeklyDays => "settings-keep-weekly-days",
         RetentionNumber::RebaseThresholdPercent => "settings-rebase-threshold-percent",
         RetentionNumber::RebaseHardCeiling => "settings-rebase-hard-ceiling",
+    }
+}
+
+/// Names the input of a limit.
+pub fn limit_selector(number: LimitNumber) -> &'static str {
+    match number {
+        LimitNumber::PerFileBytes => "settings-per-file-limit",
+        LimitNumber::PerMessageBytes => "settings-per-message-limit",
+        LimitNumber::ContextSize => "settings-context-size",
+        LimitNumber::TriggerPercent => "settings-trigger-percent",
+        LimitNumber::KeptMessages => "settings-kept-messages",
+    }
+}
+
+/// Names the text area of a summary prompt.
+pub fn prompt_selector(kind: PromptKind) -> &'static str {
+    match kind {
+        PromptKind::File => "settings-file-summary-prompt",
+        PromptKind::Conversation => "settings-conversation-summary-prompt",
+    }
+}
+
+/// Names the button that expands or collapses a summary prompt.
+pub fn prompt_expand_selector(kind: PromptKind) -> &'static str {
+    match kind {
+        PromptKind::File => "settings-file-summary-prompt-expand",
+        PromptKind::Conversation => "settings-conversation-summary-prompt-expand",
+    }
+}
+
+/// Names the button that restores the default of a summary prompt.
+pub fn prompt_reset_selector(kind: PromptKind) -> &'static str {
+    match kind {
+        PromptKind::File => "settings-file-summary-prompt-reset",
+        PromptKind::Conversation => "settings-conversation-summary-prompt-reset",
     }
 }
 
@@ -321,6 +363,14 @@ pub struct SettingsModal {
     /// The `[backup]` settings as saved.
     backup: BackupConfig,
     retention: RetentionInputs,
+    /// The `[files]` and `[summarization]` settings as saved, which the limits, the summary URL
+    /// and the prompts are compared with.
+    saved: Config,
+    /// The input of each limit, indexed by the limit's position in [`LimitNumber::ALL`].
+    limits: [CommitInput; LimitNumber::ALL.len()],
+    summary_url: CommitInput,
+    /// The text area of each prompt, indexed by the prompt's position in [`PromptKind::ALL`].
+    prompts: [PromptField; PromptKind::ALL.len()],
     focus: FocusHandle,
     rail_focus: FocusHandle,
     scroll: ScrollHandle,
@@ -354,6 +404,19 @@ impl SettingsModal {
         let retention = RetentionInputs::new(|number| {
             CommitInput::new(false, window, cx, move |view: &mut Self, text, _, cx| {
                 view.commit_retention(number, text, cx);
+            })
+        });
+        let limits = LimitNumber::ALL.map(|number| {
+            CommitInput::new(false, window, cx, move |view: &mut Self, text, _, cx| {
+                view.commit_limit(number, text, cx);
+            })
+        });
+        let summary_url = CommitInput::new(false, window, cx, |view: &mut Self, text, _, cx| {
+            view.commit_summary_url(text, cx);
+        });
+        let prompts = PromptKind::ALL.map(|kind| {
+            PromptField::new(window, cx, move |view: &mut Self, text, _, cx| {
+                view.commit_prompt(kind, text, cx);
             })
         });
 
@@ -412,6 +475,10 @@ impl SettingsModal {
             operation: None,
             backup: BackupConfig::default(),
             retention,
+            saved: Config::default(),
+            limits,
+            summary_url,
+            prompts,
             focus: cx.focus_handle(),
             rail_focus: tab_stop_focus(cx),
             scroll: ScrollHandle::new(),
@@ -562,6 +629,25 @@ impl SettingsModal {
         self.retention.get(number)
     }
 
+    fn limit_input(&self, number: LimitNumber) -> &CommitInput {
+        // `LimitNumber::ALL` lists the variants in declaration order.
+        &self.limits[number as usize]
+    }
+
+    fn prompt_field(&self, kind: PromptKind) -> &PromptField {
+        &self.prompts[kind as usize]
+    }
+
+    /// What the text area of the `kind` prompt holds now, saved or not.
+    pub fn prompt_text(&self, kind: PromptKind, cx: &App) -> String {
+        self.prompt_field(kind).text(cx)
+    }
+
+    /// Whether the text area of the `kind` prompt is expanded.
+    pub fn prompt_expanded(&self, kind: PromptKind) -> bool {
+        self.prompt_field(kind).is_expanded()
+    }
+
     /// Why the control of `row` cannot be used, such as "Set by ADAMANTINE_API_URL".
     pub fn locked_reason(&self, row: Row) -> Option<String> {
         match row {
@@ -607,6 +693,17 @@ impl SettingsModal {
             self.retention_input(number).set_text(&value, window, cx);
         }
         self.backup = backup.clone();
+        for number in LimitNumber::ALL {
+            let value = number.value(config).to_string();
+            self.limit_input(number).set_text(&value, window, cx);
+        }
+        let summary_url = config.summarization.api_url.as_deref().unwrap_or_default();
+        self.summary_url.set_text(summary_url, window, cx);
+        for kind in PromptKind::ALL {
+            self.prompt_field(kind)
+                .set_text(kind.value(config), window, cx);
+        }
+        self.saved = config.clone();
         show_choice(&self.theme_select, &theme_mode, window, cx);
         show_choice(&self.auth_select, &settings.auth.kind.value, window, cx);
         self.effective = Some(settings);
@@ -697,7 +794,70 @@ impl SettingsModal {
             .filter(|field| *field == Field::ApiUrl || field.belongs_to(kind))
             .filter_map(|field| field.edit(self.inputs.get(field).text(cx), settings))
             .chain(retention)
+            .chain(self.generation_edits(cx))
             .collect()
+    }
+
+    /// The changes typed into the limits, the summary URL and the prompts but not yet committed.
+    fn generation_edits(&self, cx: &App) -> Vec<SettingChange> {
+        let limits = LimitNumber::ALL
+            .into_iter()
+            .filter_map(|number| self.limit_edit(number, self.limit_input(number).text(cx)));
+        let url = self.summary_url_edit(self.summary_url.text(cx));
+        let prompts = PromptKind::ALL
+            .into_iter()
+            .filter_map(|kind| self.prompt_edit(kind, self.prompt_field(kind).text(cx)));
+        limits.chain(url).chain(prompts).collect()
+    }
+
+    /// The change that saves `text` as `number`, or `None` if it reads as the saved value.
+    fn limit_edit(&self, number: LimitNumber, text: String) -> Option<SettingChange> {
+        let saved = number.value(&self.saved).to_string();
+        (text.trim() != saved).then_some(SettingChange::Limit(number, text))
+    }
+
+    fn summary_url_edit(&self, text: String) -> Option<SettingChange> {
+        let saved = self
+            .saved
+            .summarization
+            .api_url
+            .as_deref()
+            .unwrap_or_default();
+        (text.trim() != saved).then_some(SettingChange::SummaryApiUrl(text))
+    }
+
+    fn prompt_edit(&self, kind: PromptKind, text: String) -> Option<SettingChange> {
+        (text != kind.value(&self.saved)).then_some(SettingChange::Prompt(kind, text))
+    }
+
+    fn commit_limit(&mut self, number: LimitNumber, text: String, cx: &mut Context<Self>) {
+        if let Some(change) = self.limit_edit(number, text) {
+            cx.emit(SettingsEvent::Change(change));
+        }
+    }
+
+    fn commit_summary_url(&mut self, text: String, cx: &mut Context<Self>) {
+        if let Some(change) = self.summary_url_edit(text) {
+            cx.emit(SettingsEvent::Change(change));
+        }
+    }
+
+    fn commit_prompt(&mut self, kind: PromptKind, text: String, cx: &mut Context<Self>) {
+        if let Some(change) = self.prompt_edit(kind, text) {
+            cx.emit(SettingsEvent::Change(change));
+        }
+    }
+
+    /// Puts the default into the text area of `kind` and saves it.
+    fn reset_prompt(&mut self, kind: PromptKind, window: &mut Window, cx: &mut Context<Self>) {
+        let default = kind.default_text();
+        self.prompt_field(kind).set_text(&default, window, cx);
+        self.commit_prompt(kind, default, cx);
+    }
+
+    fn toggle_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
+        self.prompts[kind as usize].toggle_expanded();
+        cx.notify();
     }
 
     /// The change that saves `text` as `number`, or `None` if it reads as the saved value.

@@ -1,7 +1,7 @@
 //! What Settings offers: its sections, the rows each one holds and which rows a search keeps.
 
 use adamantine_app::presets::PresetKind;
-use adamantine_app::settings::RetentionNumber;
+use adamantine_app::settings::{LimitNumber, PromptKind, RetentionNumber};
 use adamantine_core::config::AuthKind;
 
 use super::field::Field;
@@ -76,6 +76,11 @@ pub enum Row {
     TlsSkipVerify,
     TestConnection,
     DefaultPreset(PresetKind),
+    FilesEnabled,
+    Limit(LimitNumber),
+    Prompt(PromptKind),
+    CondensingEnabled,
+    SummaryApiUrl,
     Passkey,
     RememberedDevice,
     BackUpNow,
@@ -103,6 +108,16 @@ impl Row {
             Row::DefaultPreset(PresetKind::Instruct) => "Instruct preset",
             Row::DefaultPreset(PresetKind::Context) => "Context preset",
             Row::DefaultPreset(PresetKind::Reasoning) => "Reasoning preset",
+            Row::FilesEnabled => "Allow attachments",
+            Row::Limit(LimitNumber::PerFileBytes) => "Per-file limit",
+            Row::Limit(LimitNumber::PerMessageBytes) => "Per-message limit",
+            Row::Prompt(PromptKind::File) => "File summary prompt",
+            Row::Limit(LimitNumber::ContextSize) => "Context size",
+            Row::CondensingEnabled => "Condense long conversations",
+            Row::Limit(LimitNumber::TriggerPercent) => "Trigger at % of context",
+            Row::Limit(LimitNumber::KeptMessages) => "Messages kept verbatim",
+            Row::SummaryApiUrl => "Summary API URL",
+            Row::Prompt(PromptKind::Conversation) => "Conversation summary prompt",
             Row::Passkey => "Passkey",
             Row::RememberedDevice => "Remembered device",
             Row::BackUpNow => "Back up now",
@@ -130,6 +145,15 @@ impl Row {
             Row::Authentication | Row::AuthField(_) => "Authentication",
             Row::TlsSkipVerify | Row::TestConnection => "Verification",
             Row::DefaultPreset(_) => "Default presets",
+            Row::FilesEnabled
+            | Row::Limit(LimitNumber::PerFileBytes | LimitNumber::PerMessageBytes)
+            | Row::Prompt(PromptKind::File) => "Attachments",
+            Row::Limit(
+                LimitNumber::ContextSize | LimitNumber::TriggerPercent | LimitNumber::KeptMessages,
+            )
+            | Row::CondensingEnabled
+            | Row::SummaryApiUrl
+            | Row::Prompt(PromptKind::Conversation) => "Context",
             Row::Passkey | Row::RememberedDevice => "Encryption",
             Row::BackUpNow
             | Row::Verify
@@ -161,6 +185,26 @@ impl Row {
             }
             Row::DefaultPreset(PresetKind::Context) => "How each prompt is put together",
             Row::DefaultPreset(PresetKind::Reasoning) => "How a model's thinking is recognised",
+            Row::FilesEnabled => "Attach files from the dialog, by drop and by paste",
+            Row::Limit(LimitNumber::PerFileBytes) => "The largest single file, in bytes",
+            Row::Limit(LimitNumber::PerMessageBytes) => {
+                "The most one message's files may total, in bytes"
+            }
+            Row::Prompt(PromptKind::File) => {
+                "How a file is summarized when a conversation is condensed"
+            }
+            Row::Limit(LimitNumber::ContextSize) => {
+                "In tokens; a smaller size the server reports wins"
+            }
+            Row::CondensingEnabled => "Summarize older messages as a conversation nears the limit",
+            Row::Limit(LimitNumber::TriggerPercent) => {
+                "Condense at this share of the context size, 1 to 100"
+            }
+            Row::Limit(LimitNumber::KeptMessages) => {
+                "Newest messages left word for word, at least 1"
+            }
+            Row::SummaryApiUrl => "Empty uses the main API URL",
+            Row::Prompt(PromptKind::Conversation) => "How the conversation is summarized",
             Row::Passkey => "Encrypts everything in this data directory",
             Row::RememberedDevice => "Unlocks here without asking for the passkey",
             Row::BackUpNow => "Takes a backup point, even with automatic backups off",
@@ -220,6 +264,16 @@ impl Row {
             Row::DefaultPreset(PresetKind::Instruct) => "instruct-preset",
             Row::DefaultPreset(PresetKind::Context) => "context-preset",
             Row::DefaultPreset(PresetKind::Reasoning) => "reasoning-preset",
+            Row::FilesEnabled => "files-enabled",
+            Row::Limit(LimitNumber::PerFileBytes) => "per-file-limit",
+            Row::Limit(LimitNumber::PerMessageBytes) => "per-message-limit",
+            Row::Prompt(PromptKind::File) => "file-summary-prompt",
+            Row::Limit(LimitNumber::ContextSize) => "context-size",
+            Row::CondensingEnabled => "condensing-enabled",
+            Row::Limit(LimitNumber::TriggerPercent) => "trigger-percent",
+            Row::Limit(LimitNumber::KeptMessages) => "kept-messages",
+            Row::SummaryApiUrl => "summary-api-url",
+            Row::Prompt(PromptKind::Conversation) => "conversation-summary-prompt",
             Row::Passkey => "passkey",
             Row::RememberedDevice => "remembered-device",
             Row::BackUpNow => "back-up-now",
@@ -273,7 +327,20 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
             PresetKind::Reasoning,
         ]
         .map(Row::DefaultPreset)
-        .to_vec(),
+        .into_iter()
+        .chain([
+            Row::FilesEnabled,
+            Row::Limit(LimitNumber::PerFileBytes),
+            Row::Limit(LimitNumber::PerMessageBytes),
+            Row::Prompt(PromptKind::File),
+            Row::Limit(LimitNumber::ContextSize),
+            Row::CondensingEnabled,
+            Row::Limit(LimitNumber::TriggerPercent),
+            Row::Limit(LimitNumber::KeptMessages),
+            Row::SummaryApiUrl,
+            Row::Prompt(PromptKind::Conversation),
+        ])
+        .collect(),
         Section::DataSecurity => std::iter::once(Row::Passkey)
             .chain(
                 conditions
@@ -376,6 +443,33 @@ mod tests {
             .expect("the row is listed");
         assert_eq!(rows[at - 1], Row::RebuildIndex);
         assert_eq!(Row::ReplaceDatabase.heading(), "Backups");
+    }
+
+    #[test]
+    fn generation_ends_with_the_attachments_group_then_the_context_group() {
+        let rows = section_rows(Section::Generation, NOTHING);
+
+        let headings: Vec<_> = rows
+            .chunk_by(|a, b| a.heading() == b.heading())
+            .map(|group| group[0].heading())
+            .collect();
+        assert_eq!(headings, ["Default presets", "Attachments", "Context"]);
+        let titles: Vec<_> = rows[3..].iter().map(|row| row.title()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Allow attachments",
+                "Per-file limit",
+                "Per-message limit",
+                "File summary prompt",
+                "Context size",
+                "Condense long conversations",
+                "Trigger at % of context",
+                "Messages kept verbatim",
+                "Summary API URL",
+                "Conversation summary prompt",
+            ]
+        );
     }
 
     #[test]

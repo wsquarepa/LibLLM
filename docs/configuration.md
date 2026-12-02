@@ -206,6 +206,8 @@ enabled = false
 
 `admc --no-summarize` turns condensing off for one run.
 
+In the desktop app, Settings › Generation has a **Context** group with these values: Context size, Condense long conversations, Trigger at % of context, Messages kept verbatim, Summary API URL (empty means the main URL) and Conversation summary prompt, which has Expand and Reset to default. They save as soon as they are entered and apply to the next send. The trigger must be a whole number from 1 to 100, and the context size and the messages kept verbatim a whole number of 1 or more; Settings refuses anything else and keeps the saved value. The prompt cannot be empty.
+
 ## File Attachments
 
 File attachments use `@<path>` tokens in messages. Configure limits under `[files]`:
@@ -217,6 +219,8 @@ per_file_bytes = 524288
 per_message_bytes = 4194304
 summary_prompt = "Summarize this file. Focus on facts useful for answering questions."
 ```
+
+In the desktop app, Settings › Generation has an **Attachments** group with Allow attachments, Per-file limit and Per-message limit (both in bytes, 1 or more) and File summary prompt, which has Expand and Reset to default. They save as soon as they are entered and apply at once: turning attachments off removes the attach button and the shortcut, and files still being read are refused.
 
 `summary_prompt` is the instruction of a file summary: the short summary that stands in for an attached file when the conversation is condensed. A file is summarized only when condensing first needs it, once per session for the same text, and a file whose summary fails, or that is too large to summarize, is condensed as "summary unavailable". The `summarize_mode` setting of 3.x is ignored and dropped the next time the settings are saved.
 

@@ -4,19 +4,26 @@
 use adamantine_app::data_dir::DEV_CHANNEL;
 use adamantine_app::presets::PresetKind;
 use adamantine_app::probes::ConnectionReport;
-use adamantine_app::settings::{Environment, RetentionNumber};
-use adamantine_core::config::{Auth, AuthKind, Config, ThemeMode};
+use adamantine_app::settings::{Environment, LimitNumber, PromptKind, RetentionNumber};
+use adamantine_core::config::{
+    Auth, AuthKind, Config, FilesConfig, SummarizationConfig, ThemeMode,
+};
 use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID,
     builtin_instruct_presets,
 };
+use adamantine_core::session::Role;
+use adamantine_gui::app_view::ATTACH_FILES_KEYS;
 use adamantine_gui::app_view::AppView;
+use adamantine_gui::chat_view::ATTACH_SELECTOR;
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::{
-    BREADCRUMB_SELECTOR, CLOSE_SELECTOR, ConnectionTest, EMPTY_SEARCH_SELECTOR, Field,
-    NAV_SELECTOR, Row, SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR,
+    BREADCRUMB_SELECTOR, CLOSE_SELECTOR, CONDENSING_ENABLED_SELECTOR, ConnectionTest,
+    EMPTY_SEARCH_SELECTOR, FILES_ENABLED_SELECTOR, Field, NAV_SELECTOR, Row, SEARCH_SELECTOR,
+    SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR,
     SWITCH_AUTH_DIALOG_SELECTOR, Section, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
-    option_title_selector, preset_option_selector, preset_select_selector, section_selector,
+    limit_selector, option_title_selector, preset_option_selector, preset_select_selector,
+    prompt_expand_selector, prompt_reset_selector, prompt_selector, section_selector,
     settings_row_selector, theme_mode_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
@@ -27,6 +34,10 @@ use tokio::runtime::Runtime;
 use wiremock::matchers::{basic_auth, header, method, path, query_param};
 use wiremock::{Match, Mock, MockServer, ResponseTemplate};
 
+use crate::condensing::{
+    SUMMARY, backend, condensing, conversation_prompts, long, prompts, send, stored_summaries,
+    summaries, summary_reply,
+};
 use crate::support::*;
 
 fn confirm_dialog(visual: &mut VisualTestContext) {
@@ -170,6 +181,16 @@ const SECTION_ROWS: [(Section, &str, &[Row]); 5] = [
             Row::DefaultPreset(PresetKind::Instruct),
             Row::DefaultPreset(PresetKind::Context),
             Row::DefaultPreset(PresetKind::Reasoning),
+            Row::FilesEnabled,
+            Row::Limit(LimitNumber::PerFileBytes),
+            Row::Limit(LimitNumber::PerMessageBytes),
+            Row::Prompt(PromptKind::File),
+            Row::Limit(LimitNumber::ContextSize),
+            Row::CondensingEnabled,
+            Row::Limit(LimitNumber::TriggerPercent),
+            Row::Limit(LimitNumber::KeptMessages),
+            Row::SummaryApiUrl,
+            Row::Prompt(PromptKind::Conversation),
         ],
     ),
     (
@@ -315,7 +336,7 @@ async fn every_settings_row_without_a_note_fits_the_frames_row_height(cx: &mut T
         // point list is as tall as its points.
         for &row in rows
             .iter()
-            .filter(|&&row| row != Row::Passkey && row != Row::BackupPoints)
+            .filter(|&&row| !matches!(row, Row::Passkey | Row::BackupPoints | Row::Prompt(_)))
         {
             let bounds =
                 rendered(&mut visual, leak(settings_row_selector(row))).expect("row is shown");
@@ -366,7 +387,14 @@ const SECTION_HEADINGS: [(Section, &[&str]); 5] = [
             "settings-heading-Verification",
         ],
     ),
-    (Section::Generation, &["settings-heading-Default presets"]),
+    (
+        Section::Generation,
+        &[
+            "settings-heading-Default presets",
+            "settings-heading-Attachments",
+            "settings-heading-Context",
+        ],
+    ),
     (
         Section::DataSecurity,
         &[
@@ -425,15 +453,12 @@ async fn searching_filters_rows_across_sections_and_the_breadcrumb_follows(
     assert!(!row_shown(&mut visual, Row::Theme));
 
     keys(&mut visual, "ctrl-a");
-    type_text(&mut visual, "VER");
+    type_text(&mut visual, "VERI");
     assert!(
         row_shown(&mut visual, Row::TlsSkipVerify),
         "any case matches"
     );
-    assert!(
-        row_shown(&mut visual, Row::Version),
-        "sections are combined"
-    );
+    assert!(row_shown(&mut visual, Row::Verify), "sections are combined");
     assert!(!row_shown(&mut visual, Row::ApiUrl));
     assert_eq!(
         breadcrumb(&view, &visual),
@@ -1239,4 +1264,408 @@ async fn the_tls_switch_keeps_an_api_url_still_being_typed(cx: &mut TestAppConte
         saved_config().api_url.as_deref(),
         Some("http://typed.test/v1")
     );
+}
+
+/// Narrows Settings to the rows whose title contains `query`.
+fn find_setting(visual: &mut VisualTestContext, query: &str) {
+    keys(visual, filter_shortcut());
+    keys(visual, "ctrl-a");
+    type_text(visual, query);
+}
+
+fn settings_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    settings_modal(view, visual).read_with(visual, |s, _| s.error().map(str::to_owned))
+}
+
+#[gpui::test]
+async fn the_attachments_switch_and_limits_are_saved_to_config(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+
+    find_setting(&mut visual, "allow attachments");
+    click(&mut visual, FILES_ENABLED_SELECTOR);
+    assert!(!saved_config().files.enabled);
+    click(&mut visual, FILES_ENABLED_SELECTOR);
+    assert!(saved_config().files.enabled);
+
+    find_setting(&mut visual, "per-file");
+    type_into(
+        &mut visual,
+        limit_selector(LimitNumber::PerFileBytes),
+        " 1048576 ",
+    );
+    assert_eq!(saved_config().files.per_file_bytes, 1_048_576);
+
+    find_setting(&mut visual, "per-message");
+    type_into(
+        &mut visual,
+        limit_selector(LimitNumber::PerMessageBytes),
+        "2000000",
+    );
+    assert_eq!(saved_config().files.per_message_bytes, 2_000_000);
+}
+
+#[gpui::test]
+async fn the_context_values_are_saved_to_config(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+
+    find_setting(&mut visual, "context size");
+    type_into(
+        &mut visual,
+        limit_selector(LimitNumber::ContextSize),
+        "8192",
+    );
+    find_setting(&mut visual, "condense");
+    click(&mut visual, CONDENSING_ENABLED_SELECTOR);
+    find_setting(&mut visual, "trigger");
+    type_into(
+        &mut visual,
+        limit_selector(LimitNumber::TriggerPercent),
+        "100",
+    );
+    find_setting(&mut visual, "kept verbatim");
+    type_into(&mut visual, limit_selector(LimitNumber::KeptMessages), "6");
+    find_setting(&mut visual, "summary api");
+    type_into(
+        &mut visual,
+        SUMMARY_API_URL_SELECTOR,
+        "http://summary.test/v1",
+    );
+
+    let saved = saved_config().summarization;
+    assert_eq!(saved.context_size, 8192);
+    assert!(!saved.enabled);
+    assert_eq!(saved.trigger_percent, 100);
+    assert_eq!(saved.keep_last, 6);
+    assert_eq!(saved.api_url.as_deref(), Some("http://summary.test/v1"));
+
+    type_into(&mut visual, SUMMARY_API_URL_SELECTOR, "");
+    assert_eq!(saved_config().summarization.api_url, None);
+}
+
+#[gpui::test]
+async fn an_out_of_range_limit_is_refused_inline_and_not_saved(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    let before = format!("{:?}", saved_config());
+
+    let refused = [
+        (
+            "trigger",
+            LimitNumber::TriggerPercent,
+            "0",
+            "summarization.trigger_percent",
+        ),
+        (
+            "trigger",
+            LimitNumber::TriggerPercent,
+            "101",
+            "summarization.trigger_percent",
+        ),
+        (
+            "trigger",
+            LimitNumber::TriggerPercent,
+            "-5",
+            "summarization.trigger_percent",
+        ),
+        (
+            "kept verbatim",
+            LimitNumber::KeptMessages,
+            "0",
+            "summarization.keep_last",
+        ),
+        (
+            "context size",
+            LimitNumber::ContextSize,
+            "0",
+            "summarization.context_size",
+        ),
+        (
+            "per-file",
+            LimitNumber::PerFileBytes,
+            "0",
+            "files.per_file_bytes",
+        ),
+        (
+            "per-file",
+            LimitNumber::PerFileBytes,
+            "-1",
+            "files.per_file_bytes",
+        ),
+        (
+            "per-message",
+            LimitNumber::PerMessageBytes,
+            "0",
+            "files.per_message_bytes",
+        ),
+        (
+            "per-message",
+            LimitNumber::PerMessageBytes,
+            "many",
+            "files.per_message_bytes",
+        ),
+    ];
+    for (query, number, text, field) in refused {
+        find_setting(&mut visual, query);
+        type_into(&mut visual, limit_selector(number), text);
+
+        let error = settings_error(&view, &visual).expect("the refusal is shown");
+        assert!(error.contains(field), "{text:?}: {error}");
+        assert_eq!(
+            format!("{:?}", saved_config()),
+            before,
+            "{text:?} was saved"
+        );
+    }
+}
+
+#[gpui::test]
+async fn an_invalid_summary_url_is_refused_inline_and_names_its_own_setting(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    find_setting(&mut visual, "summary api");
+
+    type_into(&mut visual, SUMMARY_API_URL_SELECTOR, "not a url");
+
+    let error = settings_error(&view, &visual).expect("the refusal is shown");
+    assert!(error.contains("summarization.api_url"), "{error}");
+    assert_eq!(saved_config().summarization.api_url, None);
+}
+
+#[gpui::test]
+async fn a_prompt_is_saved_on_leaving_expanded_and_reset_to_its_default(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    find_setting(&mut visual, "file summary prompt");
+    activate_window(&mut visual);
+
+    click(&mut visual, prompt_selector(PromptKind::File));
+    keys(&mut visual, "ctrl-a");
+    type_text(&mut visual, "Two lines");
+    keys(&mut visual, "enter");
+    type_text(&mut visual, "of advice.");
+    assert_eq!(
+        saved_config().files.summary_prompt,
+        FilesConfig::default().summary_prompt,
+        "nothing is saved while the field is being typed in"
+    );
+    keys(&mut visual, filter_shortcut());
+    assert_eq!(saved_config().files.summary_prompt, "Two lines\nof advice.");
+
+    let collapsed = rendered(&mut visual, prompt_selector(PromptKind::File)).expect("shown");
+    click(&mut visual, prompt_expand_selector(PromptKind::File));
+    let expanded = rendered(&mut visual, prompt_selector(PromptKind::File)).expect("shown");
+    assert!(expanded.size.height > collapsed.size.height);
+    click(&mut visual, prompt_expand_selector(PromptKind::File));
+    let collapsed_again = rendered(&mut visual, prompt_selector(PromptKind::File)).expect("shown");
+    assert_eq!(collapsed_again.size.height, collapsed.size.height);
+
+    click(&mut visual, prompt_reset_selector(PromptKind::File));
+    assert_eq!(
+        saved_config().files.summary_prompt,
+        FilesConfig::default().summary_prompt
+    );
+    let shown = settings_modal(&view, &visual)
+        .read_with(&visual, |s, cx| s.prompt_text(PromptKind::File, cx));
+    assert_eq!(shown, FilesConfig::default().summary_prompt);
+}
+
+#[gpui::test]
+async fn the_conversation_prompt_is_saved_reset_and_refused_when_blank(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    find_setting(&mut visual, "conversation summary prompt");
+    activate_window(&mut visual);
+
+    click(&mut visual, prompt_selector(PromptKind::Conversation));
+    keys(&mut visual, "ctrl-a");
+    type_text(&mut visual, "Be terse.");
+    keys(&mut visual, filter_shortcut());
+    assert_eq!(saved_config().summarization.prompt, "Be terse.");
+
+    click(&mut visual, prompt_selector(PromptKind::Conversation));
+    keys(&mut visual, "ctrl-a");
+    keys(&mut visual, "backspace");
+    keys(&mut visual, filter_shortcut());
+    let error = settings_error(&view, &visual).expect("the refusal is shown");
+    assert!(error.contains("summarization.prompt"), "{error}");
+    assert_eq!(saved_config().summarization.prompt, "Be terse.");
+
+    click(&mut visual, prompt_reset_selector(PromptKind::Conversation));
+    assert_eq!(
+        saved_config().summarization.prompt,
+        SummarizationConfig::default().prompt
+    );
+    assert_eq!(settings_error(&view, &visual), None);
+}
+
+/// Sets the limit in the open Settings, which is closed afterwards as a user leaves it.
+fn set_limit(visual: &mut VisualTestContext, query: &str, number: LimitNumber, text: &str) {
+    open_settings(visual);
+    find_setting(visual, query);
+    type_into(visual, limit_selector(number), text);
+    keys(visual, "escape");
+}
+
+#[gpui::test]
+async fn turning_attachments_off_in_settings_ends_every_way_of_attaching_and_on_restores_them(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    assert!(rendered(&mut visual, ATTACH_SELECTOR).is_some());
+
+    open_settings(&mut visual);
+    find_setting(&mut visual, "allow attachments");
+    click(&mut visual, FILES_ENABLED_SELECTOR);
+    keys(&mut visual, "escape");
+
+    assert_eq!(rendered(&mut visual, ATTACH_SELECTOR), None);
+    focus_composer(&mut visual);
+    press(&mut visual, ATTACH_FILES_KEYS);
+    assert!(!visual.did_prompt_for_paths(), "the shortcut does nothing");
+    submit(&mut visual, "/attach");
+    assert!(!visual.did_prompt_for_paths(), "/attach opens no dialog");
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some("Attachments are turned off.")
+    );
+
+    open_settings(&mut visual);
+    find_setting(&mut visual, "allow attachments");
+    click(&mut visual, FILES_ENABLED_SELECTOR);
+    keys(&mut visual, "escape");
+
+    assert!(rendered(&mut visual, ATTACH_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn the_trigger_set_in_settings_changes_when_the_next_send_condenses(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, "Fine.");
+    summaries(&runtime, &server, summary_reply(), None);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let texts = [long("one"), long("two"), long("three"), long("four")];
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[
+            (Role::User, &texts[0]),
+            (Role::Assistant, &texts[1]),
+            (Role::User, &texts[2]),
+            (Role::Assistant, &texts[3]),
+        ],
+    );
+
+    set_limit(&mut visual, "trigger", LimitNumber::TriggerPercent, "100");
+    send(&mut visual, "Go on");
+    wait_for_idle_chat(&view, &mut visual);
+    assert!(stored_summaries(&id).is_empty(), "100% is not reached");
+    assert!(prompts(&runtime, &server, false).is_empty());
+
+    set_limit(&mut visual, "trigger", LimitNumber::TriggerPercent, "30");
+    send(&mut visual, "And then");
+    wait_until(&mut visual, |_| !stored_summaries(&id).is_empty());
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(stored_summaries(&id).len(), 1, "30% is crossed");
+}
+
+#[gpui::test]
+async fn the_kept_messages_set_in_settings_change_how_much_is_condensed(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, &long("story").repeat(3));
+    summaries(&runtime, &server, summary_reply(), None);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
+    );
+
+    set_limit(&mut visual, "kept verbatim", LimitNumber::KeptMessages, "1");
+    send(&mut visual, "Tell me a story");
+    wait_until(&mut visual, |_| !stored_summaries(&id).is_empty());
+
+    assert_eq!(
+        stored_summaries(&id),
+        [(SUMMARY.to_owned(), Some(2), vec![3])],
+        "one kept message leaves the question above the summary, where two kept leave it below"
+    );
+}
+
+#[gpui::test]
+async fn turning_condensing_off_in_settings_stops_it_at_once(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, &long("story").repeat(3));
+    summaries(&runtime, &server, summary_reply(), None);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
+    );
+
+    open_settings(&mut visual);
+    find_setting(&mut visual, "condense");
+    click(&mut visual, CONDENSING_ENABLED_SELECTOR);
+    keys(&mut visual, "escape");
+    send(&mut visual, "Tell me a story");
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert!(stored_summaries(&id).is_empty());
+    assert!(prompts(&runtime, &server, false).is_empty());
+}
+
+#[gpui::test]
+async fn the_summary_url_and_prompt_set_in_settings_shape_the_next_summary_request(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, &long("story").repeat(3));
+    let summarizer = start_mock_backend(&runtime);
+    summaries(&runtime, &summarizer, summary_reply(), None);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
+    );
+
+    open_settings(&mut visual);
+    find_setting(&mut visual, "summary api");
+    type_into(
+        &mut visual,
+        SUMMARY_API_URL_SELECTOR,
+        &mock_backend_url(&summarizer),
+    );
+    find_setting(&mut visual, "conversation summary prompt");
+    activate_window(&mut visual);
+    click(&mut visual, prompt_selector(PromptKind::Conversation));
+    keys(&mut visual, "ctrl-a");
+    type_text(&mut visual, "Answer in haiku.");
+    keys(&mut visual, "escape");
+    send(&mut visual, "Tell me a story");
+    wait_until(&mut visual, |_| !stored_summaries(&id).is_empty());
+
+    assert!(prompts(&runtime, &server, false).is_empty());
+    let asked = conversation_prompts(&runtime, &summarizer);
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].contains("Answer in haiku."), "{}", asked[0]);
 }

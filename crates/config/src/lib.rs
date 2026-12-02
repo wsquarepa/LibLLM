@@ -491,6 +491,26 @@ mod tests {
     }
 
     #[test]
+    fn save_keeps_the_regex_table_the_database_has_yet_to_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = "tls_skip_verify = false\n\n[[regex]]\nname = \"colour\"\n\
+                        pattern = \"colour\"\nreplacement = \"color\"\n\
+                        scope = [\"prompt_recv\"]\ntarget = [\"assistant\"]\n";
+        std::fs::write(&path, original).unwrap();
+        let mut config = load_at(&path).unwrap();
+        assert_eq!(config.regex.len(), 1);
+        config.tls_skip_verify = true;
+
+        save_at(&path, &config).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            original.replace("= false", "= true")
+        );
+    }
+
+    #[test]
     fn byte_offsets_report_one_based_character_positions() {
         assert_eq!(line_column("abc", 0), (1, 1));
         assert_eq!(line_column("abc", 2), (1, 3));

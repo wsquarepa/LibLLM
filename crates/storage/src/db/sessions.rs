@@ -230,15 +230,19 @@ fn write_messages_and_worldbooks(conn: &Connection, id: &str, session: &Session)
     // A book deleted while this copy of the session was open has had its attachment removed
     // with it, so an id with no book is not written back.
     for worldbook_id in &session.worldbooks {
-        conn.execute(
-            "INSERT INTO session_worldbooks (session_id, worldbook_id)
-             SELECT ?1, id FROM worldbooks WHERE id = ?2",
-            params![id, worldbook_id.to_string()],
-        )
-        .map_err(|source| DbError::Query {
-            context: "failed to insert session_worldbooks row".to_owned(),
-            source,
-        })?;
+        let inserted = conn
+            .execute(
+                "INSERT INTO session_worldbooks (session_id, worldbook_id)
+                 SELECT ?1, id FROM worldbooks WHERE id = ?2",
+                params![id, worldbook_id.to_string()],
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to insert session_worldbooks row".to_owned(),
+                source,
+            })?;
+        if inserted == 0 {
+            tracing::debug!(session = %id, worldbook = %worldbook_id, "db.session.worldbook_link_dropped");
+        }
     }
 
     Ok(())

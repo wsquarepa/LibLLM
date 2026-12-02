@@ -358,7 +358,8 @@ impl ThemeStore {
     }
 
     /// A temporary file in the themes folder holding `contents`, whose name the folder listing
-    /// skips.
+    /// skips. Its contents reach the disk before it is returned, so renaming it over a theme file
+    /// never leaves that file empty or partial after a crash; no backup covers themes.
     fn staged(&self, contents: &[u8]) -> Result<tempfile::NamedTempFile, ThemeWriteError> {
         let mut staged = tempfile::Builder::new()
             .prefix(".theme-")
@@ -367,6 +368,7 @@ impl ThemeStore {
             .map_err(|source| self.write_error(&self.dir, source))?;
         staged
             .write_all(contents)
+            .and_then(|()| staged.as_file().sync_all())
             .map_err(|source| self.write_error(staged.path(), source))?;
         Ok(staged)
     }

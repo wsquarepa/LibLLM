@@ -1980,7 +1980,6 @@ impl ChatView {
             shown,
             bodies,
             draft,
-            generation,
             draft_body,
             draft_shown,
             reasoning,
@@ -1997,14 +1996,7 @@ impl ChatView {
         }
         *draft_shown = draft.as_ref().map(|draft| {
             let names = shown.as_ref().and_then(|shown| shown.names.as_ref());
-            if generation
-                .as_ref()
-                .is_some_and(|running| matches!(running.request, Request::Continue))
-            {
-                display.shown(Role::Assistant, draft, names)
-            } else {
-                display.shown_draft(names, reasoning, draft)
-            }
+            display.shown_draft(names, reasoning, draft)
         });
         if let Some(draft) = draft_shown {
             let text = if draft.text.is_empty() {

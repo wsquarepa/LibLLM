@@ -3,7 +3,7 @@
 
 use adamantine_core::author_note::{AuthorNote, inject_author_notes};
 use adamantine_core::context::{ContextManager, drop_oldest_non_summary, droppable_count};
-use adamantine_core::files::{is_snapshot, rewrite_user_message};
+use adamantine_core::files::rewrite_user_message;
 use adamantine_core::preset::{InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile_rules};
 use adamantine_core::session::{Message, Role, Session};
@@ -428,6 +428,9 @@ impl TurnPrompt {
         }
     }
 
+    /// `reply`, the whole text of an assistant reply, as it is stored: rewritten by the prompt
+    /// receive rules. Every path that stores a reply calls this once, never on a reply already
+    /// stored.
     pub(crate) fn received_reply<'a>(&self, reply: &'a str) -> std::borrow::Cow<'a, str> {
         regex_rules::apply(&self.rules, Scope::PromptRecv, Role::Assistant, reply)
     }
@@ -435,19 +438,13 @@ impl TurnPrompt {
     /// `message` as it is sent: rewritten by the prompt-send rules and, for a user message, with
     /// its file references rewritten.
     fn outgoing(&self, message: Message) -> Message {
-        // A file snapshot's delimiter lines were validated when the file was attached; a rule
-        // could turn escaped content into a delimiter line, so system snapshots skip the rules.
-        let ruled = if message.role == Role::System && is_snapshot(&message.content) {
-            message.content
-        } else {
-            regex_rules::apply(
-                &self.rules,
-                Scope::PromptSend,
-                message.role,
-                &message.content,
-            )
-            .into_owned()
-        };
+        let ruled = regex_rules::apply(
+            &self.rules,
+            Scope::PromptSend,
+            message.role,
+            &message.content,
+        )
+        .into_owned();
         let content = match message.role {
             Role::User => rewrite_user_message(&ruled),
             _ => ruled,

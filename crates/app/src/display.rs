@@ -4,8 +4,9 @@
 //!
 //! The order is the one the 3.x chat used: rules run on the whole text, thinking markers
 //! included, then the names are filled in, then an assistant message's thinking is split off.
-//! A reply that is still streaming goes through the same steps, so it reads the way it will once
-//! it is stored.
+//! A reply that is still streaming is first rewritten by the prompt receive rules, as storing it
+//! will rewrite it, then goes through the same steps, so it reads the way it will once it is
+//! stored. A file snapshot is never touched by a rule.
 
 use adamantine_core::config::Config;
 use adamantine_core::preset::ReasoningPreset;
@@ -61,9 +62,10 @@ impl DisplaySettings {
 
     /// An assistant reply that is still arriving, as it will be shown once stored. `reasoning`
     /// and `reply` are the two streams a generation reports; they are put back together the way
-    /// the reply is stored, with the thinking markers around the thinking, and shown like any
-    /// stored message. The thinking is taken as closed at the end of what has arrived, so a rule
-    /// that spans the markers already applies while the model is still thinking.
+    /// the reply is stored, with the thinking markers around the thinking, rewritten by the
+    /// prompt receive rules as storing it will rewrite it, and shown like any stored message. The
+    /// thinking is taken as closed at the end of what has arrived, so a rule that spans the
+    /// markers already applies while the model is still thinking.
     pub fn shown_draft(
         &self,
         names: Option<&RoleNames>,
@@ -81,7 +83,13 @@ impl DisplaySettings {
                     preset.suffix.trim()
                 )
             });
-        self.shown(Role::Assistant, tagged.as_deref().unwrap_or(reply), names)
+        let received = regex_rules::apply(
+            &self.rules,
+            Scope::PromptRecv,
+            Role::Assistant,
+            tagged.as_deref().unwrap_or(reply),
+        );
+        self.shown(Role::Assistant, &received, names)
     }
 }
 
@@ -134,6 +142,7 @@ fn split_reasoning(content: String, preset: Option<&ReasoningPreset>) -> ShownMe
 mod tests {
     use std::collections::BTreeSet;
 
+    use adamantine_core::files::build_snapshot_body;
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
     use adamantine_core::session::{Message, Role, Session};
 
@@ -326,6 +335,45 @@ mod tests {
 
         assert_eq!(streaming.reasoning, None);
         assert_eq!(streaming.text, "hello");
+    }
+
+    fn receive_rule(pattern: &str, replacement: &str) -> RegexRule {
+        RegexRule {
+            scopes: BTreeSet::from([Scope::PromptRecv]),
+            ..display_rule(pattern, replacement, Target::Assistant)
+        }
+    }
+
+    /// The display rule comes first in the list, so only the draft operation, not the list
+    /// order, can put the receive rule before it.
+    #[test]
+    fn a_streaming_reply_shows_the_receive_rules_and_then_the_display_rules() {
+        let display = DisplaySettings::new(
+            &[
+                display_rule("color", "COLOR", Target::Assistant),
+                receive_rule("colour", "color"),
+            ],
+            None,
+        );
+
+        assert_eq!(
+            display.shown_draft(None, "", "the colour").text,
+            "the COLOR"
+        );
+        assert_eq!(stored_view(&display, "the colour").text, "the colour");
+    }
+
+    #[test]
+    fn a_file_snapshot_is_shown_untouched_by_display_rules() {
+        let snapshot = build_snapshot_body("notes.txt", "the colour chart");
+        let display =
+            DisplaySettings::new(&[display_rule("colour", "color", Target::System)], None);
+
+        assert_eq!(display.shown(Role::System, &snapshot, None).text, snapshot);
+        assert_eq!(
+            display.shown(Role::System, "the colour", None).text,
+            "the color"
+        );
     }
 
     #[test]

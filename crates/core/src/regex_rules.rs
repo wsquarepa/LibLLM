@@ -9,6 +9,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::files::is_snapshot;
 use crate::session::Role;
 use crate::text::error_chain;
 
@@ -114,8 +115,12 @@ pub fn compile_rules(rules: &[RegexRule]) -> Vec<CompiledRule> {
 /// Apply every compiled rule whose `scope` and `target` match, top-to-bottom.
 /// Each rule sees the previous rule's output. Returns `Cow::Borrowed` on the
 /// no-rule-fired path so callers pay zero copy cost when no rule matches.
+///
+/// A file snapshot (a system message [`is_snapshot`] accepts) is returned untouched at every
+/// scope: its delimiter lines were validated when the file was attached, and a rule could turn
+/// its content into a delimiter line or forge one.
 pub fn apply<'a>(rules: &[CompiledRule], scope: Scope, role: Role, text: &'a str) -> Cow<'a, str> {
-    if rules.is_empty() {
+    if rules.is_empty() || (role == Role::System && is_snapshot(text)) {
         return Cow::Borrowed(text);
     }
     let target = Target::from_role(role);

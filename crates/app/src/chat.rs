@@ -609,18 +609,22 @@ struct ReplyStorage {
 
 impl ReplyStorage {
     /// The message `reply` is stored as: a new reply, or the continued one with what arrived
-    /// added to it.
-    fn reply_message(&self, reply: &ReplyStream) -> Message {
-        let content = reply.stored_content();
+    /// added to it, rewritten as a whole by the prompt receive rules of `prompt`.
+    fn reply_message(&self, reply: &ReplyStream, prompt: &TurnPrompt) -> Message {
+        let arrived = reply.stored_content();
         match &self.original {
             Some(original) => Message {
-                content: format!("{}{content}", original.content),
+                content: prompt
+                    .received_reply(&format!("{}{arrived}", original.content))
+                    .into_owned(),
                 timestamp: adamantine_core::session::now_iso8601(),
                 ..original.clone()
             },
-            None => {
-                Message::new(Role::Assistant, content).with_thought_seconds(reply.thought_seconds())
-            }
+            None => Message::new(
+                Role::Assistant,
+                prompt.received_reply(&arrived).into_owned(),
+            )
+            .with_thought_seconds(reply.thought_seconds()),
         }
     }
 
@@ -660,24 +664,26 @@ struct GenerationTask {
 impl GenerationTask {
     async fn run(mut self) {
         let outcome = self.stream().await;
+        let message = self.storage.reply_message(&self.reply, &self.prompt);
         let terminal = match outcome {
-            Outcome::Completed if self.reply.raw().trim().is_empty() => ChatEvent::EmptyReply,
-            Outcome::Completed => match store_reply(self.storage, &self.reply).await {
+            Outcome::Completed
+                if self.reply.raw().trim().is_empty() || message.content.trim().is_empty() =>
+            {
+                ChatEvent::EmptyReply
+            }
+            Outcome::Completed => match store_reply(self.storage, message).await {
                 Ok(node_id) => ChatEvent::Finished { node_id },
                 Err((error, reply)) => storage_failed(&error, reply),
             },
-            Outcome::Stopped => {
-                if self.reply.raw().is_empty() {
-                    ChatEvent::Stopped { node_id: None }
-                } else {
-                    match store_reply(self.storage, &self.reply).await {
-                        Ok(node_id) => ChatEvent::Stopped {
-                            node_id: Some(node_id),
-                        },
-                        Err((error, reply)) => storage_failed(&error, reply),
-                    }
-                }
+            Outcome::Stopped if self.reply.raw().is_empty() || message.content.is_empty() => {
+                ChatEvent::Stopped { node_id: None }
             }
+            Outcome::Stopped => match store_reply(self.storage, message).await {
+                Ok(node_id) => ChatEvent::Stopped {
+                    node_id: Some(node_id),
+                },
+                Err((error, reply)) => storage_failed(&error, reply),
+            },
             Outcome::Failed(error) => self.failure_event(&error),
         };
         // A receiver that is gone has nobody left to tell.
@@ -763,13 +769,12 @@ enum StoreError {
     Interrupted(#[source] tokio::task::JoinError),
 }
 
-/// Stores the reply on the blocking pool, where SQLite may wait on the disk. A reply that could
+/// Stores `message` on the blocking pool, where SQLite may wait on the disk. A reply that could
 /// not be stored comes back with the error.
 async fn store_reply(
     storage: ReplyStorage,
-    reply: &ReplyStream,
+    message: Message,
 ) -> Result<NodeId, (StoreError, UnsavedReply)> {
-    let message = storage.reply_message(reply);
     let unsaved = storage.unsaved(message.clone());
     match tokio::task::spawn_blocking(move || storage.append_reply(message)).await {
         Ok(Ok(node_id)) => Ok(node_id),
@@ -902,6 +907,7 @@ pub(crate) mod tests {
     use adamantine_core::author_note::AuthorNote;
     use adamantine_core::character::CharacterCard;
     use adamantine_core::config::Auth;
+    use adamantine_core::files::build_snapshot_body;
     use adamantine_core::persona::PersonaFile;
     use adamantine_core::preset::builtin_context_presets;
     use adamantine_core::regex_rules::{Scope, Target};
@@ -1444,6 +1450,208 @@ pub(crate) mod tests {
         assert_eq!(
             contents(&stored(&store))[0],
             (Role::User, "the secret word".to_owned())
+        );
+    }
+
+    fn rule(pattern: &str, replacement: &str, scopes: &[Scope], targets: &[Target]) -> RegexRule {
+        RegexRule {
+            name: pattern.to_owned(),
+            pattern: pattern.to_owned(),
+            replacement: replacement.to_owned(),
+            scopes: scopes.iter().copied().collect(),
+            targets: targets.iter().copied().collect(),
+            enabled: true,
+        }
+    }
+
+    fn american_spelling() -> RegexRule {
+        rule(
+            "colour",
+            "color",
+            &[Scope::PromptRecv],
+            &[Target::Assistant],
+        )
+    }
+
+    #[tokio::test]
+    async fn a_receive_rule_rewrites_the_new_reply_as_it_is_stored_and_never_an_earlier_one() {
+        let mut store = store();
+        seed(
+            &mut store,
+            vec![
+                Message::new(Role::User, "hi".to_owned()),
+                Message::new(Role::Assistant, "an old colour".to_owned()),
+            ],
+        );
+        let server = mock_completions(
+            ResponseTemplate::new(200).set_body_string(sse_body(&["the col", "our red"])),
+        )
+        .await;
+        let mut ctx = context(&store, &api_url(&server));
+        ctx.regex = vec![american_spelling()];
+
+        let mut generation = send(
+            &ctx,
+            &store.session_id,
+            "which colour?",
+            StopHandle::default(),
+        )
+        .unwrap();
+        let events = all_events(&mut generation).await;
+
+        assert!(
+            matches!(events.last(), Some(ChatEvent::Finished { .. })),
+            "{events:?}"
+        );
+        assert_eq!(
+            contents(&stored(&store)),
+            [
+                (Role::User, "hi".to_owned()),
+                (Role::Assistant, "an old colour".to_owned()),
+                (Role::User, "which colour?".to_owned()),
+                (Role::Assistant, "the color red".to_owned()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_receive_rule_rewrites_a_retried_reply() {
+        let mut store = store();
+        seed(
+            &mut store,
+            vec![Message::new(Role::User, "which colour?".to_owned())],
+        );
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["colour"])))
+                .await;
+        let mut ctx = context(&store, &api_url(&server));
+        ctx.regex = vec![american_spelling()];
+
+        let mut generation = retry(&ctx, &store.session_id, StopHandle::default()).unwrap();
+        all_events(&mut generation).await;
+
+        assert_eq!(
+            contents(&stored(&store)),
+            [
+                (Role::User, "which colour?".to_owned()),
+                (Role::Assistant, "color".to_owned()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_receive_rule_rewrites_the_partial_reply_a_stop_keeps() {
+        let store = store();
+        let (url, _closed) = stalled_stream(&["the col", "our"]).await;
+        let stop = StopHandle::default();
+        let mut ctx = context(&store, &url);
+        ctx.regex = vec![american_spelling()];
+        let mut generation = send(&ctx, &store.session_id, "which colour?", stop.clone()).unwrap();
+        next_event(&mut generation).await;
+        next_event(&mut generation).await;
+
+        stop.stop();
+        let events = all_events(&mut generation).await;
+
+        assert!(
+            matches!(events.as_slice(), [ChatEvent::Stopped { node_id: Some(_) }]),
+            "{events:?}"
+        );
+        assert_eq!(
+            contents(&stored(&store)),
+            [
+                (Role::User, "which colour?".to_owned()),
+                (Role::Assistant, "the color".to_owned()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_receive_rule_rewrites_a_continued_reply_across_the_old_and_new_text() {
+        let mut store = store();
+        seed(
+            &mut store,
+            vec![Message::new(Role::Assistant, "It is col".to_owned())],
+        );
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["our red."])))
+                .await;
+        let mut ctx = context(&store, &api_url(&server));
+        ctx.regex = vec![american_spelling()];
+
+        let mut generation =
+            continue_reply(&ctx, &store.session_id, StopHandle::default()).unwrap();
+        all_events(&mut generation).await;
+
+        assert_eq!(
+            contents(&stored(&store)),
+            [
+                (Role::Assistant, "It is col".to_owned()),
+                (Role::Assistant, "It is color red.".to_owned()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reply_the_receive_rules_empty_is_not_stored() {
+        let store = store();
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["<junk>"])))
+                .await;
+        let mut ctx = context(&store, &api_url(&server));
+        ctx.regex = vec![rule(
+            "<junk>",
+            "",
+            &[Scope::PromptRecv],
+            &[Target::Assistant],
+        )];
+
+        let mut generation = send(&ctx, &store.session_id, "Hello", StopHandle::default()).unwrap();
+
+        assert_eq!(
+            all_events(&mut generation).await.last(),
+            Some(&ChatEvent::EmptyReply)
+        );
+        assert_eq!(
+            contents(&stored(&store)),
+            [(Role::User, "Hello".to_owned())]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_snapshot_is_untouched_by_send_and_receive_rules() {
+        let mut store = store();
+        let snapshot = build_snapshot_body("notes.txt", "the colour chart");
+        seed(
+            &mut store,
+            vec![Message::new(Role::System, snapshot.clone())],
+        );
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["colour"])))
+                .await;
+        let mut ctx = context(&store, &api_url(&server));
+        ctx.regex = vec![rule(
+            "colour",
+            "color",
+            &[Scope::PromptSend, Scope::PromptRecv],
+            &[Target::System, Target::Assistant],
+        )];
+
+        let mut generation =
+            send(&ctx, &store.session_id, "read it", StopHandle::default()).unwrap();
+        all_events(&mut generation).await;
+
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let prompt = body["prompt"].as_str().unwrap();
+        assert!(prompt.contains(&snapshot), "{prompt}");
+        assert_eq!(
+            contents(&stored(&store)),
+            [
+                (Role::System, snapshot),
+                (Role::User, "read it".to_owned()),
+                (Role::Assistant, "color".to_owned()),
+            ]
         );
     }
 

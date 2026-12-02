@@ -674,6 +674,8 @@ pub struct ChatView {
     raw: HashMap<NodeId, Entity<TextareaState>>,
     /// The Summaries whose whole text is shown rather than its first lines.
     expanded_summaries: HashSet<NodeId>,
+    /// Why the last regeneration of each Summary failed, shown on its row until it is
+    /// regenerated or edited, or another session is shown.
     summary_failures: HashMap<NodeId, SharedString>,
     /// The messages whose reasoning the user opened or closed, and which of the two. The others
     /// follow `show_thinking`.

@@ -41,6 +41,8 @@ pub(super) enum CondensingRequest {
 /// releases the requests waiting on it.
 pub(super) struct ActiveCondensing {
     stop: StopHandle,
+    /// The Summary whose text this run asks for again, which keeps its place; `None` when the
+    /// run condenses the branch into a new Summary.
     regenerating: Option<NodeId>,
     /// Whether the summary is being asked for, rather than whether one is due.
     summarizing: bool,

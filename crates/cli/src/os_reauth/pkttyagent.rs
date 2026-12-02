@@ -161,6 +161,8 @@ fn arguments(pid: u32, start_time: u64) -> [String; 5] {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::process::ExitStatusExt as _;
+
     use super::*;
 
     /// A real `/proc/<pid>/stat` line, whose 22nd field is `538274`.
@@ -188,8 +190,6 @@ mod tests {
 
     #[test]
     fn an_agent_that_exits_early_is_reported_with_what_it_wrote_on_stderr() {
-        use std::os::unix::process::ExitStatusExt;
-
         let error = exited(
             ExitStatus::from_raw(1 << 8),
             b"Authorization not available. Check if polkit service is running.\n",

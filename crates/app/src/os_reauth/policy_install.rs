@@ -18,9 +18,12 @@ pub enum PolicyInstallError {
     /// the copy failed. `code` is `None` when a signal ended it.
     #[error("pkexec exited with {}: {stderr}", exit_description(*.code))]
     Failed { code: Option<i32>, stderr: String },
-    /// The policy file could not be written for `pkexec`, or `pkexec` could not be started.
-    #[error("the policy file could not be handed to pkexec")]
-    Io(#[from] io::Error),
+    /// The policy file could not be written to the temporary file `pkexec` copies.
+    #[error("the policy file could not be staged for pkexec")]
+    Stage(#[source] io::Error),
+    /// `pkexec` is on `PATH` but could not be started.
+    #[error("pkexec could not be started")]
+    Spawn(#[source] io::Error),
 }
 
 fn exit_description(code: Option<i32>) -> String {

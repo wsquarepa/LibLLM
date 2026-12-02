@@ -16,6 +16,8 @@
 use std::ffi::c_void;
 use std::num::NonZeroIsize;
 
+use adamantine_core::text::error_chain;
+use thiserror::Error;
 use windows::Security::Credentials::UI::{UserConsentVerificationResult, UserConsentVerifier};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Console::GetConsoleWindow;
@@ -29,11 +31,24 @@ use super::{Availability, OsAuthenticator, OsReauthError, PromptOwner};
 
 /// What the prompt says the check is for.
 const MESSAGE: &str = "Use the remembered key to open your chats";
-const NO_INTEROP_REASON: &str =
-    "Windows Hello's window-owned prompt needs Windows 11 (build 22000 or later)";
-const NO_APP_WINDOW_REASON: &str = "the app window that owns the Windows Hello prompt is not open";
-const NO_TERMINAL_WINDOW_REASON: &str =
-    "no console or foreground window can own the Windows Hello prompt";
+
+/// Why Windows Hello could not be asked. Its message, with its sources, is the reason the check
+/// is unavailable.
+#[derive(Debug, Error)]
+enum WindowsHelloError {
+    #[error("the app window that owns the Windows Hello prompt is not open")]
+    NoAppWindow,
+    #[error("no console or foreground window can own the Windows Hello prompt")]
+    NoTerminalWindow,
+    #[error("Windows Hello's window-owned prompt needs Windows 11 (build 22000 or later)")]
+    NoInterop(#[source] windows::core::Error),
+    #[error("Windows Hello's availability check failed")]
+    CheckAvailability(#[source] windows::core::Error),
+    #[error("Windows Hello's prompt failed to start")]
+    StartPrompt(#[source] windows::core::Error),
+    #[error("Windows Hello's prompt failed")]
+    Prompt(#[source] windows::core::Error),
+}
 
 /// Windows Hello through `UserConsentVerifier`, its prompt owned by the [`PromptOwner`] chosen
 /// at construction.
@@ -48,28 +63,26 @@ impl WindowsHelloAuthenticator {
     }
 
     /// The window to own the prompt, or why there is none.
-    fn owner_window(&self) -> Result<HWND, String> {
+    fn owner_window(&self) -> Result<HWND, WindowsHelloError> {
         match &self.owner {
             PromptOwner::AppWindow(slot) => slot
                 .win32_handle()
                 .map(hwnd)
-                .ok_or_else(|| NO_APP_WINDOW_REASON.to_owned()),
-            PromptOwner::Terminal => {
-                terminal_window().ok_or_else(|| NO_TERMINAL_WINDOW_REASON.to_owned())
-            }
+                .ok_or(WindowsHelloError::NoAppWindow),
+            PromptOwner::Terminal => terminal_window().ok_or(WindowsHelloError::NoTerminalWindow),
         }
     }
 
-    fn check_availability(&self) -> Result<Availability, String> {
+    fn check_availability(&self) -> Result<Availability, WindowsHelloError> {
         self.owner_window()?;
         interop()?;
         let availability = UserConsentVerifier::CheckAvailabilityAsync()
             .and_then(|operation| operation.join())
-            .map_err(|error| format!("Windows Hello's availability check failed: {error}"))?;
+            .map_err(WindowsHelloError::CheckAvailability)?;
         Ok(user_consent::availability(availability.0))
     }
 
-    fn verify(&self) -> Result<UserConsentVerificationResult, String> {
+    fn verify(&self) -> Result<UserConsentVerificationResult, WindowsHelloError> {
         let owner = self.owner_window()?;
         let interop = interop()?;
         let message = HSTRING::from(MESSAGE);
@@ -79,10 +92,8 @@ impl WindowsHelloAuthenticator {
         // binding requests from it matches the object returned.
         let request: IAsyncOperation<UserConsentVerificationResult> =
             unsafe { interop.RequestVerificationForWindowAsync(owner, &message) }
-                .map_err(|error| format!("Windows Hello's prompt failed to start: {error}"))?;
-        request
-            .join()
-            .map_err(|error| format!("Windows Hello's prompt failed: {error}"))
+                .map_err(WindowsHelloError::StartPrompt)?;
+        request.join().map_err(WindowsHelloError::Prompt)
     }
 }
 
@@ -93,13 +104,15 @@ impl OsAuthenticator for WindowsHelloAuthenticator {
 
     fn availability(&self) -> Availability {
         self.check_availability()
-            .unwrap_or_else(|reason| Availability::Unavailable { reason })
+            .unwrap_or_else(|error| Availability::Unavailable {
+                reason: error_chain(&error),
+            })
     }
 
     fn authenticate(&self) -> Result<(), OsReauthError> {
-        let result = self
-            .verify()
-            .map_err(|reason| OsReauthError::Unavailable { reason })?;
+        let result = self.verify().map_err(|error| OsReauthError::Unavailable {
+            reason: error_chain(&error),
+        })?;
         user_consent::verification_outcome(result.0)
     }
 }
@@ -109,9 +122,9 @@ fn hwnd(handle: NonZeroIsize) -> HWND {
 }
 
 /// The interop's factory, which only Windows 11 (build 22000 or later) provides.
-fn interop() -> Result<IUserConsentVerifierInterop, String> {
+fn interop() -> Result<IUserConsentVerifierInterop, WindowsHelloError> {
     factory::<UserConsentVerifier, IUserConsentVerifierInterop>()
-        .map_err(|error| format!("{NO_INTEROP_REASON}: {error}"))
+        .map_err(WindowsHelloError::NoInterop)
 }
 
 /// The console window, else the foreground window, so the prompt sits over the terminal `admc`

@@ -61,7 +61,7 @@ fn on_path(search_path: &OsStr, program: &str) -> bool {
 fn result_of(ran: io::Result<Output>) -> Result<(), PolicyInstallError> {
     let output = ran.map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => PolicyInstallError::NoPkexec,
-        _ => PolicyInstallError::Io(error),
+        _ => PolicyInstallError::Spawn(error),
     })?;
     if output.status.success() {
         return Ok(());
@@ -82,7 +82,7 @@ impl PolicyInstaller for PkexecInstaller {
     }
 
     fn install(&self) -> Result<(), PolicyInstallError> {
-        let staged = staged_policy()?;
+        let staged = staged_policy().map_err(PolicyInstallError::Stage)?;
         result_of(install_command(staged.path()).output())
     }
 }

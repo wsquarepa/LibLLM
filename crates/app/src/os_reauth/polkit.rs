@@ -6,6 +6,8 @@
 
 use std::collections::HashMap;
 
+use adamantine_core::text::error_chain;
+use thiserror::Error;
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::Value;
 
@@ -69,28 +71,36 @@ fn outcome((authorized, challenge, details): &AuthorizationResult) -> Result<(),
 
 /// Why the check cannot run. Only a missing action can be fixed from the app, by installing
 /// [`POLICY`].
-#[derive(Debug)]
+#[derive(Debug, Error)]
 enum Unreachable {
+    #[error("the polkit action {ACTION_ID} is not installed")]
     ActionMissing,
-    Other(String),
+    #[error("the system bus cannot be reached")]
+    SystemBus(#[source] zbus::Error),
+    #[error("no polkit authority answered")]
+    NoAuthority(#[source] zbus::Error),
+    #[error("the system bus gave this process no name")]
+    NoBusName,
+    #[error("the polkit check failed")]
+    Check(#[source] zbus::Error),
 }
 
 impl Unreachable {
-    fn reason(self) -> String {
-        match self {
-            Self::ActionMissing => format!("the polkit action {ACTION_ID} is not installed"),
-            Self::Other(reason) => reason,
-        }
+    /// The reason to show the user: this error with its sources.
+    fn reason(&self) -> String {
+        error_chain(self)
     }
 }
 
 impl From<Unreachable> for Availability {
     fn from(unreachable: Unreachable) -> Self {
+        let reason = unreachable.reason();
         match unreachable {
-            Unreachable::ActionMissing => Self::PolkitActionMissing {
-                reason: unreachable.reason(),
-            },
-            Unreachable::Other(reason) => Self::Unavailable { reason },
+            Unreachable::ActionMissing => Self::PolkitActionMissing { reason },
+            Unreachable::SystemBus(_)
+            | Unreachable::NoAuthority(_)
+            | Unreachable::NoBusName
+            | Unreachable::Check(_) => Self::Unavailable { reason },
         }
     }
 }
@@ -108,34 +118,28 @@ fn registration(actions: &[ActionDescription]) -> Result<(), Unreachable> {
 /// registered. Errors with why the check cannot run: no system bus, no polkit authority, or the
 /// action not installed.
 fn authority_with_action() -> Result<(Connection, Proxy<'static>), Unreachable> {
-    let connection = Connection::system().map_err(|error| {
-        Unreachable::Other(format!("the system bus cannot be reached ({error})"))
-    })?;
-    let no_authority =
-        |error: zbus::Error| Unreachable::Other(format!("no polkit authority answered ({error})"));
+    let connection = Connection::system().map_err(Unreachable::SystemBus)?;
     let authority = Proxy::new(
         &connection,
         AUTHORITY_NAME,
         AUTHORITY_PATH,
         AUTHORITY_INTERFACE,
     )
-    .map_err(no_authority)?;
+    .map_err(Unreachable::NoAuthority)?;
     let actions: Vec<ActionDescription> = authority
         .call("EnumerateActions", &("",))
-        .map_err(no_authority)?;
+        .map_err(Unreachable::NoAuthority)?;
     registration(&actions)?;
     Ok((connection, authority))
 }
 
-/// Asks polkit, which can block while its agent prompts the user. Errors with the reason the
-/// check could not be made.
+/// Asks polkit, which can block while its agent prompts the user. Errors with why the check
+/// could not be made.
 fn check_authorization(
     connection: &Connection,
     authority: &Proxy<'_>,
-) -> Result<AuthorizationResult, String> {
-    let name = connection
-        .unique_name()
-        .ok_or_else(|| "the system bus gave this process no name".to_owned())?;
+) -> Result<AuthorizationResult, Unreachable> {
+    let name = connection.unique_name().ok_or(Unreachable::NoBusName)?;
     let subject = (
         "system-bus-name",
         HashMap::from([("name", Value::from(name.as_str()))]),
@@ -146,7 +150,7 @@ fn check_authorization(
             "CheckAuthorization",
             &(subject, ACTION_ID, details, ALLOW_USER_INTERACTION, ""),
         )
-        .map_err(|error| format!("the polkit check failed ({error})"))
+        .map_err(Unreachable::Check)
 }
 
 /// polkit, through whichever agent the session runs. Each call opens its own system bus
@@ -168,9 +172,10 @@ impl OsAuthenticator for PolkitAuthenticator {
 
     fn authenticate(&self) -> Result<(), OsReauthError> {
         let answer = authority_with_action()
-            .map_err(Unreachable::reason)
             .and_then(|(connection, authority)| check_authorization(&connection, &authority))
-            .map_err(|reason| OsReauthError::Unavailable { reason })?;
+            .map_err(|unreachable| OsReauthError::Unavailable {
+                reason: unreachable.reason(),
+            })?;
         outcome(&answer)
     }
 }
@@ -275,13 +280,15 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_authority_is_unavailable_and_offers_no_install() {
+    fn a_missing_authority_is_unavailable_with_the_bus_error_and_offers_no_install() {
+        let bus_error =
+            zbus::Error::Failure("org.freedesktop.PolicyKit1 is not running".to_owned());
+
         assert_eq!(
-            Availability::from(Unreachable::Other(
-                "no polkit authority answered".to_owned()
-            )),
+            Availability::from(Unreachable::NoAuthority(bus_error)),
             Availability::Unavailable {
-                reason: "no polkit authority answered".to_owned()
+                reason: "no polkit authority answered: org.freedesktop.PolicyKit1 is not running"
+                    .to_owned()
             }
         );
     }

@@ -164,7 +164,8 @@ pub enum ChatEvent {
     ReasoningFinished { seconds: Option<u32> },
     /// The reply is complete and stored as this node.
     Finished { node_id: NodeId },
-    /// The request completed without reply text. No reply node exists.
+    /// The request completed without reply text, or the prompt receive rules removed all of it.
+    /// No reply node exists.
     EmptyReply,
     /// The request did not complete. The user message stays stored; no reply node exists.
     /// `status` is the HTTP status when the server answered, and `body_excerpt` its body, or
@@ -675,7 +676,9 @@ impl GenerationTask {
                 Ok(node_id) => ChatEvent::Finished { node_id },
                 Err((error, reply)) => storage_failed(&error, reply),
             },
-            Outcome::Stopped if self.reply.raw().is_empty() || message.content.is_empty() => {
+            Outcome::Stopped
+                if self.reply.raw().is_empty() || message.content.trim().is_empty() =>
+            {
                 ChatEvent::Stopped { node_id: None }
             }
             Outcome::Stopped => match store_reply(self.storage, message).await {

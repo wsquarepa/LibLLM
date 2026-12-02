@@ -228,7 +228,7 @@ impl AttachmentViewer {
             div()
                 .debug_selector(|| ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR.to_owned())
                 .child(
-                    Button::new("attachment-viewer-summarize")
+                    Button::new(ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR)
                         .label(label)
                         .on_click(cx.listener(|viewer, _, _, cx| viewer.summarize(cx))),
                 )
@@ -340,7 +340,7 @@ impl Render for AttachmentViewer {
                         div()
                             .debug_selector(|| ATTACHMENT_VIEWER_COPY_SELECTOR.to_owned())
                             .child(
-                                Button::new("attachment-viewer-copy")
+                                Button::new(ATTACHMENT_VIEWER_COPY_SELECTOR)
                                     .label("Copy")
                                     .on_click(cx.listener(|viewer, _, _, cx| viewer.copy(cx))),
                             ),
@@ -391,8 +391,15 @@ impl ChatView {
         let viewer = cx.new(|cx| AttachmentViewer::new(file, connection, target, window, cx));
         viewer.update(cx, |viewer, cx| viewer.follow_summary(cx));
         if count_needed {
-            let counting = self.count_viewed_tokens(&viewer, text, cx);
-            viewer.update(cx, |viewer, _| viewer.counting = Some(counting));
+            match self.connection.clone() {
+                Some(connection) => {
+                    let counting = count_viewed_tokens(&viewer, connection, text, cx);
+                    viewer.update(cx, |viewer, _| viewer.counting = Some(counting));
+                }
+                None => viewer.update(cx, |viewer, cx| {
+                    viewer.counted(Err(NOT_CONNECTED.to_owned()), cx);
+                }),
+            }
         }
         self.viewer = Some(viewer.downgrade());
         window.focus(return_focus, cx);
@@ -406,34 +413,26 @@ impl ChatView {
         });
         window.focus(&text_focus, cx);
     }
+}
 
-    fn count_viewed_tokens(
-        &self,
-        viewer: &Entity<AttachmentViewer>,
-        text: Arc<str>,
-        cx: &mut Context<Self>,
-    ) -> Task<()> {
-        let viewer = viewer.downgrade();
-        let Some(connection) = self.connection.clone() else {
-            return cx.spawn(async move |_, cx| {
-                viewer
-                    .update(cx, |viewer, cx| {
-                        viewer.counted(Err(NOT_CONNECTED.to_owned()), cx);
-                    })
-                    .ok();
-            });
-        };
-        let counted = tokio_bridge::spawn_blocking(cx, move || count_tokens(&connection, &text));
-        cx.spawn(async move |_, cx| {
-            let outcome = counted
-                .await
-                .unwrap_or_else(|error| Err(error_chain(&error)));
-            if let Err(reason) = &outcome {
-                tracing::warn!(reason = %reason, "chat_view.viewer_token_count");
-            }
-            viewer
-                .update(cx, |viewer, cx| viewer.counted(outcome, cx))
-                .ok();
-        })
-    }
+/// Counts `text` for `viewer` with the tokenizer `connection` reads now, off the UI thread.
+fn count_viewed_tokens(
+    viewer: &Entity<AttachmentViewer>,
+    connection: ChatConnection,
+    text: Arc<str>,
+    cx: &mut Context<ChatView>,
+) -> Task<()> {
+    let viewer = viewer.downgrade();
+    let counted = tokio_bridge::spawn_blocking(cx, move || count_tokens(&connection, &text));
+    cx.spawn(async move |_, cx| {
+        let outcome = counted
+            .await
+            .unwrap_or_else(|error| Err(error_chain(&error)));
+        if let Err(reason) = &outcome {
+            tracing::warn!(reason = %reason, "chat_view.viewer_token_count");
+        }
+        viewer
+            .update(cx, |viewer, cx| viewer.counted(outcome, cx))
+            .ok();
+    })
 }

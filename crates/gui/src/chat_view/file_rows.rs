@@ -168,9 +168,7 @@ impl ChatView {
             self.file_chips(index, files, cx).into_any_element(),
         ]
     }
-}
 
-impl ChatView {
     /// The chips of `files` on row `index`, each its name and size, and each a tab stop that
     /// opens the attachment viewer on Enter, Space or a click.
     pub(super) fn file_chips(

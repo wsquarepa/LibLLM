@@ -220,10 +220,16 @@ pub fn write_export(path: &Path, json: &str) -> Result<(), ExportFileError> {
 const EXPORT_EXTENSION: &str = ".json";
 const FALLBACK_EXPORT_STEM: &str = "world-book";
 
+/// The device names Windows reserves in any capitalisation, with or without an extension.
+const WINDOWS_RESERVED_NAMES: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
 /// The file name for exporting a book named `name`: the name with every character that a major
 /// file system refuses in a file name replaced by `_` (the path separators, the Windows reserved
 /// characters and control characters), then `.json`. A name left blank or made of dots only
-/// becomes "world-book".
+/// becomes "world-book", and a `_` follows a Windows reserved device name before its first dot.
 fn export_file_name(name: &str) -> String {
     let stem: String = name
         .trim()
@@ -237,12 +243,19 @@ fn export_file_name(name: &str) -> String {
         })
         .collect();
     let stem = stem.trim_end_matches(['.', ' ']);
-    let stem = if stem.is_empty() {
-        FALLBACK_EXPORT_STEM
+    if stem.is_empty() {
+        return format!("{FALLBACK_EXPORT_STEM}{EXPORT_EXTENSION}");
+    }
+    let (device, rest) = stem.split_at(stem.find('.').unwrap_or(stem.len()));
+    let device = device.trim_end();
+    if WINDOWS_RESERVED_NAMES
+        .iter()
+        .any(|reserved| device.eq_ignore_ascii_case(reserved))
+    {
+        format!("{device}_{rest}{EXPORT_EXTENSION}")
     } else {
-        stem
-    };
-    format!("{stem}{EXPORT_EXTENSION}")
+        format!("{stem}{EXPORT_EXTENSION}")
+    }
 }
 
 /// The World book `id` as the file the Library exports: its normalized JSON and the file name to
@@ -405,6 +418,17 @@ mod tests {
         assert_eq!(export_file_name("Etc..."), "Etc.json");
         assert_eq!(export_file_name(".."), "world-book.json");
         assert_eq!(export_file_name(""), "world-book.json");
+    }
+
+    #[test]
+    fn an_export_file_name_suffixes_a_windows_reserved_device_name() {
+        assert_eq!(export_file_name("con"), "con_.json");
+        assert_eq!(export_file_name("LPT1"), "LPT1_.json");
+        assert_eq!(export_file_name("Nul.old"), "Nul_.old.json");
+        assert_eq!(export_file_name("aux ."), "aux_.json");
+        assert_eq!(export_file_name("Aux .notes"), "Aux_.notes.json");
+        assert_eq!(export_file_name("console"), "console.json");
+        assert_eq!(export_file_name("COM10"), "COM10.json");
     }
 
     #[test]

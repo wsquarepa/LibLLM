@@ -1822,6 +1822,43 @@ async fn toggling_a_book_in_the_chip_changes_the_next_request_and_the_count(
     assert!(!prompts[1].contains(ALPHA_LORE), "{}", prompts[1]);
 }
 
+#[gpui::test]
+async fn a_chat_without_a_card_sends_its_entries_with_char_left_as_written(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let mut db = stored_database();
+    let book = store_book(
+        &db,
+        "Keepers",
+        vec![entry("{{char}} keeps the lighthouse.", true)],
+    );
+    let session = Session {
+        worldbooks: vec![book],
+        ..Session::default()
+    };
+    let id = adamantine_core::session::generate_session_id();
+    db.insert_session(&id, &session).expect("session is stored");
+    sessions_store::rename_session(&db, &id, "No card").expect("session is renamed");
+    drop(db);
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    click_row(&mut visual, &id);
+
+    send_message(&view, &mut visual, "hello");
+
+    let prompts = completion_prompts(&runtime, &server);
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        prompts[0].contains("{{char}} keeps the lighthouse."),
+        "{}",
+        prompts[0]
+    );
+}
+
 fn back_in_the_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
     library_closed(view, visual)
         && !dialog_open(visual)

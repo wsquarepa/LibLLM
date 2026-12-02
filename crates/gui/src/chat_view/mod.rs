@@ -37,6 +37,7 @@ pub use self::attach::thumbnail_selector;
 use self::attachment_viewer::AttachmentViewer;
 pub use self::attachment_viewer::{
     ATTACHMENT_VIEWER_COPY_SELECTOR, ATTACHMENT_VIEWER_NAME_SELECTOR, ATTACHMENT_VIEWER_SELECTOR,
+    ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_SUMMARY_SELECTOR,
     ATTACHMENT_VIEWER_TEXT_SELECTOR, ViewedAttachment,
 };
 pub use self::command_drawer::{
@@ -75,6 +76,7 @@ mod pending_attachments;
 mod pending_write;
 mod prompt_reads;
 mod summary_row;
+mod viewer_summary;
 
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
 pub const DRAFT_SELECTOR: &str = "chat-draft";

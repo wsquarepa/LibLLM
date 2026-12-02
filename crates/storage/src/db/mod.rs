@@ -429,6 +429,15 @@ impl Database {
         file_summaries::delete_pending(&self.conn, session_id, content_hash)
     }
 
+    /// As [`file_summaries::delete_settled`].
+    pub fn delete_settled_file_summary(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+    ) -> Result<usize> {
+        file_summaries::delete_settled(&self.conn, session_id, content_hash)
+    }
+
     pub fn load_session(&self, id: &str) -> Result<Session> {
         sessions::load_session(&self.conn, id)
     }

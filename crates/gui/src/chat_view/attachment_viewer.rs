@@ -4,8 +4,8 @@
 //! never rendered as markdown, and which lays out only the rows in view, so a 4 MiB attachment
 //! scrolls without being laid out whole.
 //!
-//! The file summary state of a file (ticket 09) goes between the details line and the text, in
-//! [`AttachmentViewer::render`].
+//! While condensing is on, the file's summary state sits between the details line and the text
+//! (see [`super::viewer_summary`]), with the action that asks for a summary.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use adamantine_core::text::{error_chain, format_size};
 use gpui::{
     AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    Styled as _, Task, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
 };
 use gpui_component::button::Button;
 use gpui_component::input::{Editor, EditorState};
@@ -25,6 +25,7 @@ use super::ChatView;
 use super::attach::NOT_CONNECTED;
 use super::composer::thousands_separated;
 use super::file_rows::AttachedFile;
+use super::viewer_summary::{self, SummaryState, SummaryTarget};
 use crate::theme::type_scale::SECONDARY_SIZE;
 use crate::tokio_bridge;
 
@@ -36,10 +37,15 @@ pub const ATTACHMENT_VIEWER_NAME_SELECTOR: &str = "attachment-viewer-name";
 pub const ATTACHMENT_VIEWER_TEXT_SELECTOR: &str = "attachment-viewer-text";
 /// Names the button that copies the extracted text.
 pub const ATTACHMENT_VIEWER_COPY_SELECTOR: &str = "attachment-viewer-copy";
+/// Names the file summary section.
+pub const ATTACHMENT_VIEWER_SUMMARY_SELECTOR: &str = "attachment-viewer-summary";
+/// Names the Summarize now or Regenerate button.
+pub const ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR: &str = "attachment-viewer-summarize";
 
 const DIALOG_TITLE: &str = "Attachment";
 const DIALOG_WIDTH: Pixels = px(720.);
 const TEXT_HEIGHT: Pixels = px(420.);
+const SUMMARY_MAX_HEIGHT: Pixels = px(120.);
 const SEPARATOR: &str = "\u{b7}";
 
 /// What the viewer says of the token count while it has none.
@@ -61,6 +67,10 @@ pub struct ViewedAttachment {
     pub text: String,
     /// The rows of the text view laid out last, `None` before its first layout.
     pub shown_rows: Option<Range<usize>>,
+    /// The file summary state as it reads, `None` while the section is absent.
+    pub summary: Option<String>,
+    /// The label of the summary action, `None` while there is none.
+    pub summary_action: Option<&'static str>,
 }
 
 pub(super) struct AttachmentViewer {
@@ -69,10 +79,25 @@ pub(super) struct AttachmentViewer {
     text_view: Entity<EditorState>,
     /// The count of a stored chip's tokens. Dropping the task forgets the count.
     counting: Option<Task<()>>,
+    connection: Option<ChatConnection>,
+    /// The file as its Session holds it, `None` for a pending attachment, which has no summary
+    /// to ask for.
+    target: Option<SummaryTarget>,
+    summary: SummaryState,
+    /// Following the summary's state. Dropping the task stops it.
+    following: Option<Task<()>>,
+    /// The request for a summary that Summarize now or Regenerate made, while it runs.
+    requesting: Option<Task<()>>,
 }
 
 impl AttachmentViewer {
-    fn new(file: AttachedFile, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        file: AttachedFile,
+        connection: Option<ChatConnection>,
+        target: Option<SummaryTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let tokens = file
             .tokens
             .map_or(TokenCount::Counting, TokenCount::Counted);
@@ -87,7 +112,112 @@ impl AttachmentViewer {
             tokens,
             text_view,
             counting: None,
+            connection,
+            target,
+            summary: SummaryState::Absent,
+            following: None,
+            requesting: None,
         }
+    }
+
+    /// The action offered for the summary: none for a file that is in no Session.
+    fn summary_action(&self) -> Option<&'static str> {
+        self.target.as_ref()?;
+        self.summary.action()
+    }
+
+    /// Reads the summary's state, and follows it while a summary is being made.
+    fn follow_summary(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let (states, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let following = tokio_bridge::spawn(
+            cx,
+            viewer_summary::follow(connection, self.target.clone(), states),
+        );
+        self.following = Some(cx.spawn(async move |viewer, cx| {
+            while let Some(state) = received.recv().await {
+                if viewer
+                    .update(cx, |viewer, cx| viewer.summary_is(state, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            if let Err(error) = following.await {
+                tracing::warn!(error = %error_chain(&error), "chat_view.viewer_summary_follow");
+            }
+        }));
+    }
+
+    fn summary_is(&mut self, state: SummaryState, cx: &mut Context<Self>) {
+        self.summary = state;
+        cx.notify();
+    }
+
+    /// Asks for a summary of the file: Summarize now, or Regenerate over the one it has.
+    fn summarize(&mut self, cx: &mut Context<Self>) {
+        let (Some(connection), Some(target)) = (self.connection.clone(), self.target.clone())
+        else {
+            return;
+        };
+        if self.summary_action().is_none() {
+            return;
+        }
+        self.summary = SummaryState::Summarizing;
+        self.following = None;
+        let request = tokio_bridge::spawn(cx, viewer_summary::request(connection, target));
+        self.requesting = Some(cx.spawn(async move |viewer, cx| {
+            let outcome = request
+                .await
+                .unwrap_or_else(|error| Err(error_chain(&error)));
+            viewer
+                .update(cx, |viewer, cx| viewer.summary_requested(outcome, cx))
+                .ok();
+        }));
+        cx.notify();
+    }
+
+    fn summary_requested(&mut self, outcome: Result<(), String>, cx: &mut Context<Self>) {
+        match outcome {
+            Ok(()) => self.follow_summary(cx),
+            Err(reason) => {
+                tracing::warn!(reason = %reason, "chat_view.viewer_summary_request");
+                self.summary_is(SummaryState::Failed(reason), cx);
+            }
+        }
+    }
+
+    fn summary_section(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let text = self.summary.text()?;
+        let action = self.summary_action().map(|label| {
+            div()
+                .debug_selector(|| ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR.to_owned())
+                .child(
+                    Button::new("attachment-viewer-summarize")
+                        .label(label)
+                        .on_click(cx.listener(|viewer, _, _, cx| viewer.summarize(cx))),
+                )
+        });
+        Some(
+            h_flex()
+                .debug_selector(|| ATTACHMENT_VIEWER_SUMMARY_SELECTOR.to_owned())
+                .gap_2()
+                .items_start()
+                .justify_between()
+                .child(
+                    div()
+                        .id("attachment-viewer-summary-text")
+                        .flex_1()
+                        .min_w_0()
+                        .max_h(SUMMARY_MAX_HEIGHT)
+                        .overflow_y_scroll()
+                        .text_size(SECONDARY_SIZE)
+                        .child(text),
+                )
+                .children(action),
+        )
     }
 
     fn details(&self) -> String {
@@ -109,6 +239,8 @@ impl AttachmentViewer {
             details: self.details(),
             text: self.file.text.to_string(),
             shown_rows: self.text_view.read(cx).visible_row_range(),
+            summary: self.summary.text(),
+            summary_action: self.summary_action(),
         }
     }
 
@@ -148,6 +280,7 @@ impl Render for AttachmentViewer {
                             .child(self.details()),
                     ),
             )
+            .children(self.summary_section(cx))
             .child(
                 div()
                     .debug_selector(|| ATTACHMENT_VIEWER_TEXT_SELECTOR.to_owned())
@@ -201,17 +334,22 @@ impl ChatView {
 
     /// Opens the viewer on `file`. Closing it gives the focus to `return_focus`. A file whose
     /// tokens were not counted yet is counted with the connection's tokenizer, not read from
-    /// disk again.
+    /// disk again. `session_id` is the Session that holds the file, or `None` for a file not
+    /// yet attached to a message, which has no summary to ask for.
     pub(super) fn open_attachment_viewer(
         &mut self,
         file: AttachedFile,
+        session_id: Option<&str>,
         return_focus: &FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let count_needed = file.tokens.is_none();
         let text = file.text.clone();
-        let viewer = cx.new(|cx| AttachmentViewer::new(file, window, cx));
+        let target = session_id.and_then(|id| SummaryTarget::of(id, &file));
+        let connection = self.connection.clone();
+        let viewer = cx.new(|cx| AttachmentViewer::new(file, connection, target, window, cx));
+        viewer.update(cx, |viewer, cx| viewer.follow_summary(cx));
         if count_needed {
             let counting = self.count_viewed_tokens(&viewer, text, cx);
             viewer.update(cx, |viewer, _| viewer.counting = Some(counting));

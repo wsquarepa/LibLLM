@@ -145,6 +145,28 @@ pub fn delete_pending(conn: &Connection, session_id: &str, content_hash: &str) -
     Ok(n)
 }
 
+/// Deletes the row when it is `done` or `failed`, so that a new summary can be asked for. A
+/// `pending` row is left to whoever is making it. Returns the number of rows deleted.
+pub fn delete_settled(conn: &Connection, session_id: &str, content_hash: &str) -> Result<usize> {
+    let n = conn
+        .execute(
+            "DELETE FROM file_summaries
+             WHERE session_id = ?1 AND content_hash = ?2 AND status != 'pending'",
+            params![session_id, content_hash],
+        )
+        .map_err(|source| DbError::Query {
+            context: "failed to delete settled file_summaries row".to_owned(),
+            source,
+        })?;
+    tracing::debug!(
+        session_id = %session_id,
+        content_hash = %content_hash,
+        deleted = n,
+        "db.file_summaries.delete_settled"
+    );
+    Ok(n)
+}
+
 /// Copies into `fork_id` the `done` and `failed` rows of `source_id` for the file snapshots
 /// `fork_id` holds. A `pending` row is left out, since nothing in the fork would resolve it.
 pub(crate) fn copy_for_fork(conn: &Connection, source_id: &str, fork_id: &str) -> Result<()> {

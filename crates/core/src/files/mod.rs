@@ -44,12 +44,7 @@ pub fn files_to_summarize_from_messages(
             if inner.is_empty() {
                 return None;
             }
-            let content_hash = content_hash_hex(inner.as_bytes());
-            Some(summary::FileToSummarize {
-                basename,
-                content_hash,
-                body: inner,
-            })
+            Some(summary::FileToSummarize::new(basename, inner))
         })
         .collect()
 }

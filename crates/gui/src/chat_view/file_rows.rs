@@ -249,7 +249,8 @@ impl ChatView {
         else {
             return;
         };
-        self.open_attachment_viewer(file, &focus, window, cx);
+        let session_id = self.shown.as_ref().map(|shown| shown.id.clone());
+        self.open_attachment_viewer(file, session_id.as_deref(), &focus, window, cx);
     }
 
     /// Opens the viewer on file `chip` of row `index` from the row's context menu, and gives
@@ -272,6 +273,7 @@ impl ChatView {
         let Some(focus) = self.message_focus.get(index).cloned() else {
             return;
         };
-        self.open_attachment_viewer(file, &focus, window, cx);
+        let session_id = self.shown.as_ref().map(|shown| shown.id.clone());
+        self.open_attachment_viewer(file, session_id.as_deref(), &focus, window, cx);
     }
 }

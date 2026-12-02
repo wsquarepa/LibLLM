@@ -57,6 +57,17 @@ pub struct FileToSummarize {
     pub body: String,
 }
 
+impl FileToSummarize {
+    /// The file named `basename` whose extracted text is `body`, keyed by the hash of that text.
+    pub fn new(basename: String, body: String) -> Self {
+        Self {
+            content_hash: super::content_hash_hex(body.as_bytes()),
+            basename,
+            body,
+        }
+    }
+}
+
 /// Look up a cached summary by `content_hash`. Implementations carry their
 /// own session scope.
 pub trait FileSummaryLookup: Send + Sync {

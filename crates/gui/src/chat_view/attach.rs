@@ -218,7 +218,7 @@ impl ChatView {
         else {
             return;
         };
-        self.open_attachment_viewer(file, &focus, window, cx);
+        self.open_attachment_viewer(file, None, &focus, window, cx);
     }
 
     /// The paperclip at the start of the composer footer, while attachments are turned on.

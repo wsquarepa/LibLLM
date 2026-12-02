@@ -144,6 +144,18 @@ impl FileSummarizer {
         self.resolve(session_id, &file.content_hash, outcome)
     }
 
+    /// Replaces the stored summary of `file` in `session_id` with a new one, for the user's
+    /// Summarize now on a failed summary and Regenerate on a done one: the settled row is
+    /// deleted, then the file is summarized as [`Self::summarize`] does. A row that is `pending`,
+    /// made by someone else, is left as it is. Errors with [`FileSummaryError::Storage`] when a
+    /// row cannot be deleted or written.
+    pub async fn regenerate(&mut self, session_id: &str, file: &FileToSummarize) -> Result<()> {
+        self.db
+            .delete_settled_file_summary(session_id, &file.content_hash)
+            .map_err(FileSummaryError::Storage)?;
+        self.summarize(session_id, file).await
+    }
+
     /// Makes sure each of `files` has a `done` or `failed` summary in `session_id`, and returns
     /// those summaries by content hash. A missing one is summarized as [`Self::summarize`] does,
     /// and a `pending` one, made elsewhere, is waited on. A file still `pending` after 60 seconds
@@ -482,5 +494,67 @@ mod tests {
         summarizer.discard_started().expect("the row is deleted");
 
         assert_eq!(stored(&store), None);
+    }
+
+    #[tokio::test]
+    async fn regenerating_replaces_a_failed_summary_with_a_new_one() {
+        let store = store();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "choices": [{ "text": " new " }] })),
+            )
+            .mount(&server)
+            .await;
+        let file = notes();
+        let reader = &store.reader;
+        reader
+            .insert_pending_file_summary(&store.session_id, &file.content_hash, "notes.md")
+            .expect("the row is stored");
+        reader
+            .set_file_summary_failed(&store.session_id, &file.content_hash, "old reason")
+            .expect("the row is failed");
+        let mut summarizer = summarizer(&store, &server);
+
+        summarizer
+            .regenerate(&store.session_id, &file)
+            .await
+            .expect("the summary is made");
+
+        assert_eq!(
+            stored(&store),
+            Some((FileSummaryStatus::Done, "new".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn regenerating_leaves_a_summary_pending_elsewhere_and_discarding_never_deletes_it() {
+        let store = store();
+        let server = MockServer::start().await;
+        store
+            .reader
+            .insert_pending_file_summary(&store.session_id, &notes().content_hash, "notes.md")
+            .expect("the row is stored");
+        let mut summarizer = summarizer(&store, &server);
+
+        summarizer
+            .regenerate(&store.session_id, &notes())
+            .await
+            .expect("the summary is left alone");
+        summarizer.discard_started().expect("nothing is discarded");
+
+        assert_eq!(
+            stored(&store).map(|(status, _)| status),
+            Some(FileSummaryStatus::Pending)
+        );
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .is_empty()
+        );
     }
 }

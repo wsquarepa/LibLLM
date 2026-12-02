@@ -64,7 +64,6 @@ keep_last = 4
 enabled = true
 per_file_bytes = 524288
 per_message_bytes = 4194304
-summarize_mode = "eager"
 
 [backup]
 enabled = true
@@ -214,14 +213,10 @@ File attachments use `@<path>` tokens in messages. Configure limits under `[file
 enabled = true
 per_file_bytes = 524288
 per_message_bytes = 4194304
-summarize_mode = "eager"
 summary_prompt = "Summarize this file. Focus on facts useful for answering questions."
 ```
 
-`summarize_mode` can be:
-
-- `eager`: start summaries when files are attached.
-- `lazy`: summarize only when needed.
+`summary_prompt` is the instruction of a file summary: the short summary that stands in for an attached file when the conversation is condensed. A file is summarized only when condensing first needs it, once per session for the same text, and a file whose summary fails, or that is too large to summarize, is condensed as "summary unavailable". The `summarize_mode` setting of 3.x is ignored and dropped the next time the settings are saved.
 
 ## Backups
 

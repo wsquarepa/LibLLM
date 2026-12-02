@@ -1105,6 +1105,30 @@ fn saved_config_text() -> String {
 }
 
 #[gpui::test]
+async fn a_summarize_mode_left_from_3x_loads_and_is_dropped_by_the_next_save(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    std::fs::write(
+        adamantine_config::config_path(),
+        "[files]\nsummarize_mode = \"eager\"\nsummary_prompt = \"Be brief.\"\n",
+    )
+    .expect("config.toml is written");
+    let config = adamantine_config::load().expect("the config loads");
+    let (window, _view) = open_app_in(cx, config, startup, Environment::default());
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    open_settings(&mut visual);
+
+    click(&mut visual, SEND_WITH_ENTER_SELECTOR);
+
+    let saved = saved_config_text();
+    assert!(!saved.contains("summarize_mode"), "{saved}");
+    assert!(saved.contains("summary_prompt = \"Be brief.\""), "{saved}");
+}
+
+#[gpui::test]
 async fn cancelling_a_mode_switch_keeps_the_saved_credentials(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let bearer = Auth::Bearer {

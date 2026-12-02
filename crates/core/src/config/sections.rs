@@ -155,20 +155,8 @@ fn default_files_per_message_bytes() -> usize {
 
 const DEFAULT_FILES_SUMMARY_PROMPT: &str = "Summarize this file. Focus on its purpose, structure, and key facts useful for answering questions about its contents. Be concise.";
 
-fn default_files_summarize_mode() -> FileSummarizeMode {
-    FileSummarizeMode::Eager
-}
-
 fn default_files_summary_prompt() -> String {
     DEFAULT_FILES_SUMMARY_PROMPT.to_owned()
-}
-
-/// When the file-summary cache generates summaries.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum FileSummarizeMode {
-    Eager,
-    Lazy,
 }
 
 /// File-ingestion size caps and feature toggle, nested under `[files]` in config.toml.
@@ -180,8 +168,6 @@ pub struct FilesConfig {
     pub per_file_bytes: usize,
     #[serde(default = "default_files_per_message_bytes")]
     pub per_message_bytes: usize,
-    #[serde(default = "default_files_summarize_mode")]
-    pub summarize_mode: FileSummarizeMode,
     #[serde(default = "default_files_summary_prompt")]
     pub summary_prompt: String,
 }
@@ -192,7 +178,6 @@ impl Default for FilesConfig {
             enabled: DEFAULT_FILES_ENABLED,
             per_file_bytes: DEFAULT_FILES_PER_FILE_BYTES,
             per_message_bytes: DEFAULT_FILES_PER_MESSAGE_BYTES,
-            summarize_mode: FileSummarizeMode::Eager,
             summary_prompt: DEFAULT_FILES_SUMMARY_PROMPT.to_owned(),
         }
     }
@@ -285,10 +270,6 @@ mod tests {
         assert!(config.files.enabled);
         assert_eq!(config.files.per_file_bytes, 524_288);
         assert_eq!(config.files.per_message_bytes, 4_194_304);
-        assert_eq!(
-            config.files.summarize_mode,
-            crate::config::FileSummarizeMode::Eager
-        );
         assert!(config.files.summary_prompt.contains("Summarize this file"));
     }
 
@@ -309,30 +290,10 @@ mod tests {
 enabled = true
 per_file_bytes = 1024
 per_message_bytes = 4096
-summarize_mode = "lazy"
 summary_prompt = "custom prompt"
 "#;
         let config: Config = toml::from_str(toml_text).unwrap();
-        assert_eq!(
-            config.files.summarize_mode,
-            crate::config::FileSummarizeMode::Lazy
-        );
         assert_eq!(config.files.summary_prompt, "custom prompt");
-    }
-
-    #[test]
-    fn files_config_summarize_mode_only_keeps_other_defaults() {
-        let toml_text = "[files]\nsummarize_mode = \"eager\"\n";
-        let config: Config = toml::from_str(toml_text).unwrap();
-        let defaults = crate::config::FilesConfig::default();
-        assert_eq!(
-            config.files.summarize_mode,
-            crate::config::FileSummarizeMode::Eager
-        );
-        assert_eq!(config.files.enabled, defaults.enabled);
-        assert_eq!(config.files.per_file_bytes, defaults.per_file_bytes);
-        assert_eq!(config.files.per_message_bytes, defaults.per_message_bytes);
-        assert_eq!(config.files.summary_prompt, defaults.summary_prompt);
     }
 
     #[test]

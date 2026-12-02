@@ -688,6 +688,36 @@ async fn with_condensing_off_nothing_is_condensed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_summary_counts_the_file_snapshots_it_condensed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (a, b, c) = (
+        build_snapshot_body("a.md", "A"),
+        build_snapshot_body("b.md", "B"),
+        build_snapshot_body("c.md", "C"),
+    );
+    let (view, visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[
+            (Role::System, &a),
+            (Role::User, "About a"),
+            (Role::Assistant, "Noted."),
+            (Role::System, &b),
+            (Role::System, &c),
+            (Role::Assistant, "More."),
+            (Role::Summary, "They read three files."),
+            (Role::User, "Go on"),
+        ],
+    );
+
+    assert_eq!(
+        chat_value(&view, &visual, |chat, _| chat.summary_label(4)),
+        Some("Summary \u{b7} condensed 6 messages".to_owned()),
+        "a user message with its file and a File row of two count as the messages they stand for"
+    );
+}
+
+#[gpui::test]
 async fn the_summary_row_is_announced_collapsed_and_expandable(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let summary = "They met at the harbour. ".repeat(400);

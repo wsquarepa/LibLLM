@@ -9,7 +9,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex};
 
-use super::{ChatView, body_selector};
+use super::{ChatMessage, ChatView, body_selector};
 use crate::theme::type_scale::{MESSAGE_BODY_SIZE, SECONDARY_SIZE};
 
 pub const NOT_SENT_DIVIDER_SELECTOR: &str = "chat-not-sent-divider";
@@ -49,8 +49,8 @@ impl ChatView {
     }
 
     /// What the header of the Summary at row `index` reads, "Summary · condensed N messages",
-    /// where N counts the messages between it and the Summary before it. `None` for any other
-    /// row.
+    /// where N counts the stored messages between it and the Summary before it, file snapshots
+    /// included. `None` for any other row.
     pub fn summary_label(&self, index: usize) -> Option<String> {
         let messages = self.messages();
         if messages.get(index)?.role != Role::Summary {
@@ -60,7 +60,10 @@ impl ChatView {
             .iter()
             .rposition(|message| message.role == Role::Summary)
             .map_or(0, |previous| previous + 1);
-        let condensed = index - since;
+        let condensed: usize = messages[since..index]
+            .iter()
+            .map(ChatMessage::stored_count)
+            .sum();
         let noun = if condensed == 1 {
             "message"
         } else {

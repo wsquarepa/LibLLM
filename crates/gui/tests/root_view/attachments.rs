@@ -1717,3 +1717,48 @@ async fn a_drop_of_several_files_keeps_them_under_the_cap_in_the_order_dropped(
         ["Attachments would total 11 B; the limit per message is 10 B"]
     );
 }
+
+#[gpui::test]
+async fn attaching_without_a_connection_refuses_each_file_as_uncountable(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    let (_files, paths) = files_on_disk(&[("notes.md", "zebra zebra")]);
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    chat.update(&mut visual, |chat, cx| {
+        chat.disconnect("the server went away".to_owned(), cx);
+    });
+
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| !refusals(&view, visual).is_empty());
+
+    assert_eq!(
+        refusals(&view, &visual),
+        ["notes.md can't be tokenized: the app is not connected to a server"]
+    );
+    assert_eq!(thumbnails(&view, &visual), Vec::<String>::new());
+}
+
+#[gpui::test]
+async fn a_file_dialog_that_fails_says_so_in_the_attachment_area(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    type_message(&mut visual, "Draft");
+
+    click(&mut visual, ATTACH_SELECTOR);
+    // The test platform answers a path prompt only with a choice; dropping its answer
+    // unanswered, as a panic inside the response does, is how a dialog that fails reaches the
+    // app.
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        visual.simulate_path_prompt_response(|_| panic!("the platform dialog fails"));
+    }));
+    assert!(dropped.is_err());
+    wait_until(&mut visual, |visual| !refusals(&view, visual).is_empty());
+
+    let shown = refusals(&view, &visual);
+    assert!(
+        shown.len() == 1 && shown[0].starts_with("Could not open the file dialog: "),
+        "{shown:?}"
+    );
+    assert_eq!(composer_text(&view, &visual), "Draft");
+}

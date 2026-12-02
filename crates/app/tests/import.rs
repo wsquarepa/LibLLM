@@ -22,6 +22,7 @@ use adamantine_core::system_prompt::{ROLEPLAY_SYSTEM_PROMPT_ID, SystemPrompt};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use tempfile::TempDir;
+use uuid::Uuid;
 
 fn write(dir: &TempDir, file_name: &str, contents: &[u8]) -> PathBuf {
     let path = dir.path().join(file_name);
@@ -312,9 +313,11 @@ fn an_empty_trimmed_stem_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(&dir, "   .txt", b"text");
 
-    let error = read_file(&path, Some(ImportKind::Persona)).unwrap_err();
+    for kind in [ImportKind::Persona, ImportKind::SystemPrompt] {
+        let error = read_file(&path, Some(kind)).unwrap_err();
 
-    assert!(matches!(error, ImportError::EmptyName { .. }), "{error:?}");
+        assert!(matches!(error, ImportError::EmptyName { .. }), "{error:?}");
+    }
 }
 
 #[test]
@@ -896,6 +899,47 @@ fn a_built_in_system_prompt_is_replaced_in_place_and_keeps_its_name() {
             builtin: true,
         }
     );
+}
+
+#[test]
+fn replacing_a_custom_system_prompt_overwrites_its_name_and_keeps_its_id_and_session_links() {
+    let (dir, mut db) = database();
+    let muse = insert(
+        &db,
+        &only_item(
+            &write(&dir, "Muse.txt", b"Be poetic."),
+            Some(ImportKind::SystemPrompt),
+        ),
+    )
+    .unwrap();
+    let id: Uuid = muse.key().parse().unwrap();
+    let session = generate_session_id();
+    db.insert_session(&session, &Session::default()).unwrap();
+    db.set_session_system_prompt(&session, id).unwrap();
+    let found = find_by_name(&db, ImportKind::SystemPrompt, "MUSE")
+        .unwrap()
+        .expect("the name matches ignoring case");
+
+    replace(
+        &mut db,
+        &found,
+        &only_item(
+            &write(&dir, "MUSE.txt", b"Be loud."),
+            Some(ImportKind::SystemPrompt),
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(
+        db.load_system_prompt(id).unwrap(),
+        SystemPrompt {
+            id,
+            name: "MUSE".to_owned(),
+            content: "Be loud.".to_owned(),
+            builtin: false,
+        }
+    );
+    assert_eq!(db.count_sessions_with_system_prompt(id).unwrap(), 1);
 }
 
 #[test]

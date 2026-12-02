@@ -1333,6 +1333,7 @@ pub(crate) mod tests {
             .insert_worldbook(&WorldBook {
                 name: "Lore".to_owned(),
                 entries: vec![Entry {
+                    title: String::new(),
                     keys: vec!["dragon".to_owned()],
                     secondary_keys: Vec::new(),
                     selective: false,

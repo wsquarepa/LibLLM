@@ -1,6 +1,6 @@
 //! Subprocess tests for World books keyed by UUID: the migration of a 3.x data directory, the
-//! config rewrite that follows it, the turn prompt's book loading, `admc edit worldbook` and
-//! `admc import` of a World book.
+//! config rewrite that follows it, the turn prompt's book loading and entry injection, `admc edit
+//! worldbook` and `admc import` of a World book.
 
 #![expect(
     clippy::unwrap_used,
@@ -12,6 +12,7 @@ use crate::common;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use adamantine_core::persona::PersonaFile;
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::worldinfo::WorldBook;
 use adamantine_storage::db::Database;
@@ -50,14 +51,22 @@ const SCHEMA_3X_WORLD_BOOKS: &str = "
 fn seed_session(db: &mut Database, attached: Vec<Uuid>) {
     db.insert_character("guide", &common::simple_character("Guide", ""))
         .unwrap();
-    let mut session = Session {
-        character: Some("guide".to_owned()),
-        worldbooks: attached,
-        ..Session::default()
-    };
+    store_session(
+        db,
+        Session {
+            character: Some("guide".to_owned()),
+            worldbooks: attached,
+            ..Session::default()
+        },
+        "Welcome.",
+    );
+}
+
+/// Stores `session` as `SESSION`, opened by the assistant message `greeting`.
+fn store_session(db: &mut Database, mut session: Session, greeting: &str) {
     session
         .tree
-        .push(None, Message::new(Role::Assistant, "Welcome.".to_owned()));
+        .push(None, Message::new(Role::Assistant, greeting.to_owned()));
     db.insert_session(SESSION, &session).unwrap();
 }
 
@@ -469,4 +478,153 @@ async fn books_the_3x_migrate_tool_keyed_by_file_stem_migrate_to_distinct_uuids_
          \"fd7dae52-4fb3-539a-b7fa-9b366a903f04\", \
          \"c720fe48-f8ac-536c-8586-5c419a443cda\"]\n"
     );
+}
+
+const NAMED_LORE: &str = "{{char}} knows that {{user}} loves the shire.";
+const NAMED_LORE_TITLE: &str = "Who loves the Shire";
+
+/// A book whose one entry, titled [`NAMED_LORE_TITLE`], injects [`NAMED_LORE`] on "shire".
+fn named_lore_book() -> WorldBook {
+    let mut entry = common::worldbook_entry(vec!["shire"], NAMED_LORE);
+    entry.title = NAMED_LORE_TITLE.to_owned();
+    common::worldbook("Named", vec![entry])
+}
+
+#[tokio::test]
+async fn a_session_with_no_card_gets_its_entries_with_the_names_left_raw() {
+    let dir = common::temp_dir();
+    let mut db = Database::open(&dir.path().join("data.db"), None).unwrap();
+    let book = db.insert_worldbook(&named_lore_book()).unwrap();
+    store_session(
+        &mut db,
+        Session {
+            worldbooks: vec![book],
+            ..Session::default()
+        },
+        "Hello, {{user}}.",
+    );
+    drop(db);
+
+    let (_, prompt) = continue_session(dir.path(), &dir.path().join("debug.log")).await;
+
+    assert!(prompt.contains(NAMED_LORE), "{prompt}");
+    assert!(prompt.contains("Hello, {{user}}."), "{prompt}");
+    assert!(!prompt.contains(NAMED_LORE_TITLE), "{prompt}");
+}
+
+#[tokio::test]
+async fn a_session_with_a_card_fills_its_entries_with_the_names_of_the_rest_of_the_prompt() {
+    let dir = common::temp_dir();
+    let mut db = Database::open(&dir.path().join("data.db"), None).unwrap();
+    let book = db.insert_worldbook(&named_lore_book()).unwrap();
+    db.insert_character("guide", &common::simple_character("Gandalf", ""))
+        .unwrap();
+    db.insert_persona(
+        "frodo",
+        &PersonaFile {
+            name: "Frodo".to_owned(),
+            persona: String::new(),
+        },
+    )
+    .unwrap();
+    store_session(
+        &mut db,
+        Session {
+            character: Some("guide".to_owned()),
+            persona: Some("frodo".to_owned()),
+            worldbooks: vec![book],
+            ..Session::default()
+        },
+        "I am {{char}}; welcome, {{user}}.",
+    );
+    drop(db);
+
+    let (_, prompt) = continue_session(dir.path(), &dir.path().join("debug.log")).await;
+
+    assert!(prompt.contains("I am Gandalf; welcome, Frodo."), "{prompt}");
+    assert!(
+        prompt.contains("Gandalf knows that Frodo loves the shire."),
+        "{prompt}"
+    );
+    assert!(!prompt.contains(NAMED_LORE_TITLE), "{prompt}");
+}
+
+/// A SillyTavern World book using each legacy spelling of a field once: `key` and `keys`,
+/// `keysecondary` and `secondary_keys`, `caseSensitive` and `case_sensitive`, and `enabled` and
+/// `disable` both ways.
+const LEGACY_BOOK: &str = r#"{
+  "name": "Legacy",
+  "scan_depth": 6,
+  "entries": {
+    "0": {"comment": "Dragons", "key": ["dragon"], "keysecondary": ["fire"],
+          "selective": true, "caseSensitive": true, "enabled": true,
+          "content": "Dragons breathe fire.", "order": 1},
+    "1": {"comment": "Elves", "keys": ["elf"], "secondary_keys": ["wood"],
+          "case_sensitive": true, "disable": false,
+          "content": "Elves live long.", "order": 2, "depth": 2},
+    "2": {"comment": "Off by enabled", "keys": ["x"], "enabled": false,
+          "content": "hidden", "order": 3},
+    "3": {"comment": "Off by disable", "keys": ["y"], "disable": true,
+          "content": "hidden", "order": 4},
+    "4": {"keys": ["z"], "content": "Untitled.", "order": 5}
+  }
+}"#;
+
+#[cfg(unix)]
+#[test]
+fn a_legacy_import_names_its_entries_by_their_comments() {
+    let dir = common::temp_dir();
+    let data = dir.path().join("data");
+    let file = dir.path().join("legacy.json");
+    std::fs::write(&file, LEGACY_BOOK).unwrap();
+
+    let output = import(&data, &file);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        edited_json(&data, "Legacy")["entries"],
+        serde_json::json!([
+            {"title": "Dragons", "keys": ["dragon"], "secondary_keys": ["fire"],
+             "selective": true, "content": "Dragons breathe fire.", "constant": false,
+             "enabled": true, "order": 1, "depth": 6, "case_sensitive": true},
+            {"title": "Elves", "keys": ["elf"], "secondary_keys": ["wood"],
+             "selective": false, "content": "Elves live long.", "constant": false,
+             "enabled": true, "order": 2, "depth": 2, "case_sensitive": true},
+            {"title": "", "keys": ["z"], "secondary_keys": [],
+             "selective": false, "content": "Untitled.", "constant": false,
+             "enabled": true, "order": 5, "depth": 6, "case_sensitive": false}
+        ])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_normalized_import_without_titles_has_empty_titles() {
+    let dir = common::temp_dir();
+    let data = dir.path().join("data");
+    let file = dir.path().join("plain.json");
+    std::fs::write(
+        &file,
+        r#"{"name": "Plain", "entries": [
+            {"keys": ["k"], "secondary_keys": [], "selective": false, "content": "c",
+             "constant": false, "enabled": false, "order": 3, "depth": 4,
+             "case_sensitive": false}
+        ]}"#,
+    )
+    .unwrap();
+
+    let output = import(&data, &file);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json = edited_json(&data, "Plain");
+    assert_eq!(json["entries"][0]["title"], "");
+    assert_eq!(json["entries"][0]["enabled"], false);
 }

@@ -96,6 +96,7 @@ pub fn worldbook(name: &str, entries: Vec<Entry>) -> WorldBook {
 /// Build a single worldbook `Entry` with keyword triggers and content.
 pub fn worldbook_entry(keys: Vec<&str>, content: &str) -> Entry {
     Entry {
+        title: String::new(),
         keys: keys.into_iter().map(String::from).collect(),
         secondary_keys: Vec::new(),
         selective: false,

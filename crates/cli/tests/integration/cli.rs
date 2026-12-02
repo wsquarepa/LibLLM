@@ -1455,6 +1455,7 @@ async fn a_continued_one_shot_includes_world_book_entries_and_positions_the_auth
         .insert_worldbook(&adamantine_core::worldinfo::WorldBook {
             name: "Lore".to_owned(),
             entries: vec![adamantine_core::worldinfo::Entry {
+                title: String::new(),
                 keys: vec!["hello".to_owned()],
                 content: "The forest is enchanted.".to_owned(),
                 secondary_keys: Vec::new(),

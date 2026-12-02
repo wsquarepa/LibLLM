@@ -213,6 +213,7 @@ mod tests {
         WorldBook {
             name: name.to_owned(),
             entries: vec![Entry {
+                title: "Dragons".to_owned(),
                 keys: vec!["dragon".to_owned()],
                 secondary_keys: vec!["fire".to_owned()],
                 selective: true,

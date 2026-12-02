@@ -53,6 +53,10 @@ pub struct WorldBook {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
+    /// Names the entry in the app and is never sent to the model. Normalized JSON written before
+    /// titles existed has none, so it reads as empty.
+    #[serde(default)]
+    pub title: String,
     pub keys: Vec<String>,
     pub secondary_keys: Vec<String>,
     pub selective: bool,
@@ -75,6 +79,8 @@ struct RawWorldBook {
 
 #[derive(Deserialize)]
 struct RawEntry {
+    #[serde(default)]
+    comment: Option<String>,
     #[serde(default)]
     key: Option<Vec<String>>,
     #[serde(default)]
@@ -119,8 +125,8 @@ impl From<serde_json::Error> for ParseWorldBookError {
 /// Parses a worldbook from JSON, accepting both the normalized format and the SillyTavern legacy format.
 ///
 /// Normalized books keep every entry, disabled ones included, so the editor can re-enable
-/// them. Legacy books drop disabled and empty-content entries. Uses `fallback_name` when
-/// the legacy JSON does not include a `name` field.
+/// them. Legacy books drop disabled and empty-content entries, and title each entry with its
+/// `comment`. Uses `fallback_name` when the legacy JSON does not include a `name` field.
 pub fn parse_worldbook_json(
     contents: &str,
     fallback_name: &str,
@@ -160,6 +166,7 @@ pub fn parse_worldbook_json(
                     .unwrap_or_else(|| !raw_entry.disable.unwrap_or(false));
 
                 Entry {
+                    title: raw_entry.comment.unwrap_or_default(),
                     keys,
                     secondary_keys,
                     selective: raw_entry.selective.unwrap_or(false),
@@ -379,6 +386,7 @@ mod tests {
 
     fn make_entry(keys: Vec<&str>, content: &str) -> Entry {
         Entry {
+            title: String::new(),
             keys: keys.into_iter().map(String::from).collect(),
             secondary_keys: Vec::new(),
             selective: false,
@@ -393,6 +401,7 @@ mod tests {
 
     fn make_constant_entry(content: &str) -> Entry {
         Entry {
+            title: String::new(),
             keys: Vec::new(),
             secondary_keys: Vec::new(),
             selective: false,
@@ -431,6 +440,7 @@ mod tests {
     #[test]
     fn selective_entries() {
         let selective_entry = Entry {
+            title: String::new(),
             keys: vec!["king".to_string()],
             secondary_keys: vec!["castle".to_string()],
             selective: true,
@@ -498,6 +508,7 @@ mod tests {
     #[test]
     fn case_sensitivity() {
         let case_sensitive = Entry {
+            title: String::new(),
             keys: vec!["Dragon".to_string()],
             secondary_keys: Vec::new(),
             selective: false,
@@ -509,6 +520,7 @@ mod tests {
             case_sensitive: true,
         };
         let case_insensitive = Entry {
+            title: String::new(),
             keys: vec!["Elf".to_string()],
             secondary_keys: Vec::new(),
             selective: false,

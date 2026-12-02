@@ -247,17 +247,13 @@ pub fn load_runtime_worldbooks(
 }
 
 /// Scans all loaded worldbooks against recent messages and injects activated entries as system
-/// messages at the appropriate depth positions in the message list. `character` is the name
-/// that fills `{{char}}` in the entries; a session with no character (`None`) gets none.
+/// messages at the appropriate depth positions in the message list. Entries are injected as
+/// stored: the turn prompt's name pass fills their `{{char}}` and `{{user}}` with every other
+/// message's.
 pub fn inject_loaded_worldbook_entries(
     messages: &[&Message],
-    character: Option<&str>,
-    user_name: &str,
     worldbooks: &[RuntimeWorldBook],
 ) -> Vec<Message> {
-    let Some(char_name) = character.filter(|_| !worldbooks.is_empty()) else {
-        return messages.iter().map(|m| (*m).clone()).collect();
-    };
     let msg_texts: Vec<&str> = messages.iter().map(|m| m.content.as_str()).collect();
 
     let mut all_activated: Vec<ActivatedEntry> = worldbooks
@@ -278,13 +274,12 @@ pub fn inject_loaded_worldbook_entries(
         .into_iter()
         .enumerate()
         .map(|(i, entry)| {
-            let content = apply_template_vars(&entry.content, char_name, user_name);
             let pos = if entry.depth == 0 || entry.depth >= len {
                 0
             } else {
                 len - entry.depth
             };
-            (pos, i, Message::new(Role::System, content))
+            (pos, i, Message::new(Role::System, entry.content))
         })
         .collect();
 
@@ -314,10 +309,6 @@ pub struct TurnPrompt {
     messages: Vec<Message>,
     system_prompt: Option<String>,
     names: Option<RoleNames>,
-    /// The name that fills `{{char}}` in world book entries, `None` for a session with no
-    /// character.
-    lore_character: Option<String>,
-    user_name: String,
     worldbooks: Vec<RuntimeWorldBook>,
     card_note: Option<AuthorNote>,
     session_note: Option<AuthorNote>,
@@ -343,10 +334,6 @@ impl TurnPrompt {
     ) -> Result<Self, DbError> {
         let branch = session.tree.branch_path();
         let names = RoleNames::of(session, db)?;
-        let lore_character = match &names {
-            Some(names) => Some(names.character.clone()),
-            None => session.characters.first().map(|c| c.slug.clone()),
-        };
         let applying = applying_worldbook_ids(session, global_worldbooks);
         Ok(Self {
             messages: context
@@ -355,8 +342,6 @@ impl TurnPrompt {
                 .cloned()
                 .collect(),
             system_prompt: build_effective_system_prompt(session, db)?,
-            lore_character,
-            user_name: persona_name(session, db)?,
             names,
             worldbooks: load_runtime_worldbooks(&applying, db)?,
             card_note: load_active_card_author_note(session, db)?,
@@ -420,12 +405,7 @@ impl TurnPrompt {
     pub fn render(&self, dropped: usize) -> String {
         let refs: Vec<&Message> = self.messages.iter().collect();
         let kept = drop_oldest_non_summary(&refs, dropped);
-        let with_lore = inject_loaded_worldbook_entries(
-            &kept,
-            self.lore_character.as_deref(),
-            &self.user_name,
-            &self.worldbooks,
-        );
+        let with_lore = inject_loaded_worldbook_entries(&kept, &self.worldbooks);
         let mut named: Vec<Message> = match &self.names {
             Some(names) => with_lore
                 .into_iter()

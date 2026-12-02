@@ -2610,6 +2610,47 @@ mod tests {
         assert_eq!(added.parent, Some(1));
     }
 
+    fn summary_message() -> Message {
+        Message::new(Role::Summary, "They said hello.".to_owned())
+    }
+
+    #[test]
+    fn splicing_under_a_message_not_stored_names_it_and_stores_nothing() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess-splice", &make_session_with_messages()).unwrap();
+
+        let error = splice_message(&mut conn, "sess-splice", 2, 7, &summary_message()).unwrap_err();
+
+        assert!(
+            matches!(
+                &error,
+                DbError::MessageNotFound { session_id, node_id: 7 } if session_id == "sess-splice"
+            ),
+            "{error:?}"
+        );
+        let loaded = load_session(&conn, "sess-splice").unwrap();
+        assert_eq!(loaded.tree.node_count(), 2);
+        assert_eq!(loaded.tree.node(0).unwrap().children, vec![1]);
+    }
+
+    #[test]
+    fn splicing_under_an_id_already_taken_fails_and_leaves_the_session_as_it_was() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess-splice", &make_session_with_messages()).unwrap();
+
+        let error = splice_message(&mut conn, "sess-splice", 1, 0, &summary_message()).unwrap_err();
+
+        assert!(matches!(error, DbError::Query { .. }), "{error:?}");
+        let loaded = load_session(&conn, "sess-splice").unwrap();
+        assert_eq!(loaded.tree.node_count(), 2);
+        let reply = loaded.tree.node(1).unwrap();
+        assert_eq!(
+            (reply.parent, reply.message.content.as_str()),
+            (Some(0), "Hi there!")
+        );
+        assert_eq!(loaded.tree.node(0).unwrap().children, vec![1]);
+    }
+
     #[test]
     fn session_author_note_round_trip_some() {
         let mut conn = setup_db();

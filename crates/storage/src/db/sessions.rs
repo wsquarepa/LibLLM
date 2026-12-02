@@ -1014,6 +1014,10 @@ fn replace_message(conn: &Connection, session_id: &str, node: &Node) -> Result<(
         context: "failed to delete message before upsert".to_owned(),
         source,
     })?;
+    insert_message(conn, session_id, node)
+}
+
+fn insert_message(conn: &Connection, session_id: &str, node: &Node) -> Result<()> {
     conn.execute(
         "INSERT INTO messages (id, session_id, parent_id, preferred_child_id, role, content, timestamp, thought_seconds, speaker_slug, pre_turn_action_points)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -1031,7 +1035,7 @@ fn replace_message(conn: &Connection, session_id: &str, node: &Node) -> Result<(
         ],
     )
     .map_err(|source| DbError::Query {
-        context: "failed to insert message during upsert".to_owned(),
+        context: format!("failed to insert message {}", node.id),
         source,
     })?;
     Ok(())
@@ -1061,10 +1065,28 @@ pub fn upsert_message(conn: &mut Connection, session_id: &str, node: &Node) -> R
 }
 
 /// Stores `node`, makes it the preferred child of its parent, and makes it the session head, as
-/// one transaction so that a failure in any step leaves the session as it was.
+/// one transaction so that a failure in any step leaves the session as it was. Errors with
+/// [`DbError::MessageIdTaken`] when another writer stored a message under `node.id` since the
+/// caller read the session, so the message stored there is never overwritten.
 pub fn append_node(conn: &mut Connection, session_id: &str, node: &Node) -> Result<()> {
     let tx = begin_write(conn)?;
-    replace_message(&tx, session_id, node)?;
+    let taken: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE session_id = ?1 AND id = ?2)",
+            params![session_id, node.id as i64],
+            |row| row.get(0),
+        )
+        .map_err(|source| DbError::Query {
+            context: format!("failed to check whether message {} exists", node.id),
+            source,
+        })?;
+    if taken {
+        return Err(DbError::MessageIdTaken {
+            session_id: session_id.to_owned(),
+            node_id: node.id,
+        });
+    }
+    insert_message(&tx, session_id, node)?;
     if let Some(parent) = node.parent {
         update_preferred_child(&tx, session_id, parent, node.id)?;
     }
@@ -1489,6 +1511,30 @@ mod tests {
             before,
             "the parent's branch choice is not moved to the node that was rolled back"
         );
+    }
+
+    #[test]
+    fn append_node_refuses_an_id_already_taken_and_leaves_its_message() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess-append", &make_session_with_messages()).unwrap();
+        let taken = Node {
+            id: 1,
+            ..reply_node(0)
+        };
+
+        let error = append_node(&mut conn, "sess-append", &taken).unwrap_err();
+
+        assert!(
+            matches!(
+                &error,
+                DbError::MessageIdTaken { session_id, node_id: 1 } if session_id == "sess-append"
+            ),
+            "{error:?}"
+        );
+        let loaded = load_session(&conn, "sess-append").unwrap();
+        assert_eq!(loaded.tree.node_count(), 2);
+        assert_eq!(loaded.tree.head(), Some(1));
+        assert_eq!(loaded.tree.node(1).unwrap().message.content, "Hi there!");
     }
 
     fn branching_session(conn: &mut Connection) {

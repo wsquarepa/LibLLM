@@ -28,6 +28,10 @@ pub enum DbError {
     #[error("message {node_id} does not exist in session {session_id}")]
     MessageNotFound { session_id: String, node_id: NodeId },
 
+    /// The session already has a message with this ID, so a new one cannot take it.
+    #[error("message {node_id} already exists in session {session_id}")]
+    MessageIdTaken { session_id: String, node_id: NodeId },
+
     /// The sampling preset ID does not exist.
     #[error("sampling preset not found: {id}")]
     SamplingPresetNotFound { id: Uuid },

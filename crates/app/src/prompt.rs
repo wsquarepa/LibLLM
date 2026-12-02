@@ -312,6 +312,12 @@ impl TurnPrompt {
         })
     }
 
+    /// Replaces the session note for this turn. `None` clears it for the turn.
+    pub(crate) fn with_session_note(mut self, note: Option<AuthorNote>) -> Self {
+        self.session_note = note;
+        self
+    }
+
     pub(crate) fn continuing(mut self) -> Self {
         self.end = PromptEnd::ContinueReply;
         self

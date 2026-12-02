@@ -166,7 +166,7 @@ pub async fn send_one_shot(
         Some(db) => session_card(&session, Some(db))?,
         None => file_card,
     };
-    let prompt = TurnPrompt::load(
+    let mut prompt = TurnPrompt::load(
         &session,
         db.as_deref(),
         &ContextManager::new(context_limit),
@@ -183,6 +183,13 @@ pub async fn send_one_shot(
             run_override: overrides.system_prompt.as_deref(),
         },
     )?;
+    if let Some(note) = overrides.author_note {
+        prompt = prompt.with_session_note(AuthorNote::from_row_parts(
+            Some(note),
+            overrides.author_note_depth.unwrap_or(DEFAULT_DEPTH),
+            overrides.author_note_at_top.unwrap_or_default(),
+        ));
+    }
 
     let fitted = prompt.fitted(&counter, context_limit).await;
     let stops = instruct.stop_tokens();
@@ -211,13 +218,6 @@ fn apply_session_overrides(session: &mut Session, config: &Config, overrides: &C
         session.persona = Some(persona.clone());
     } else if session.persona.is_none() && session.tree.head().is_none() {
         session.persona = config.default_persona.clone();
-    }
-    if let Some(note) = &overrides.author_note {
-        session.author_note = (!note.trim().is_empty()).then(|| AuthorNote {
-            text: note.clone(),
-            depth: overrides.author_note_depth.unwrap_or(DEFAULT_DEPTH),
-            at_top: overrides.author_note_at_top.unwrap_or_default(),
-        });
     }
     if let Some(scenario) = &overrides.scenario {
         session.scenario = Some(scenario.clone());

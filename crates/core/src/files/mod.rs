@@ -19,7 +19,7 @@ pub use rewrite::rewrite_user_message;
 pub use snapshot::{build_snapshot_body, is_snapshot, snapshot_basename, snapshot_inner_text};
 pub use summary::{
     FileSummary, FileSummaryLookup, FileSummaryStatus, FileToSummarize, NullFileSummaryLookup,
-    ParseFileSummaryStatusError, ReadyEvent, ScopedFileSummaryLookup, SessionScopedLookup,
+    ParseFileSummaryStatusError,
 };
 
 /// Content-addressed hash of `bytes`, rendered as lowercase hex.
@@ -30,14 +30,14 @@ pub fn content_hash_hex(bytes: &[u8]) -> String {
     format!("{:032x}", xxh3_128(bytes))
 }
 
-/// Extract `FileToSummarize` inputs from the snapshot messages in `messages`.
-/// Non-snapshot messages are skipped.
+/// Extract `FileToSummarize` inputs from the file snapshots in `messages`, as [`is_snapshot`]
+/// recognises them, in order. Other messages, and file snapshots with no text, are skipped.
 pub fn files_to_summarize_from_messages(
     messages: &[crate::session::Message],
 ) -> Vec<summary::FileToSummarize> {
     messages
         .iter()
-        .filter(|m| m.role == crate::session::Role::System)
+        .filter(|m| m.role == crate::session::Role::System && snapshot::is_snapshot(&m.content))
         .filter_map(|m| {
             let basename = snapshot::snapshot_basename(&m.content)?;
             let inner = snapshot::snapshot_inner_text(&m.content).to_owned();

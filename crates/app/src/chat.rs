@@ -78,6 +78,23 @@ pub struct ChatContext {
     pub summarization: SummarizationConfig,
 }
 
+impl ChatContext {
+    /// The client summary requests go to: the main one, at `[summarization] api_url` when that
+    /// is set.
+    pub(crate) fn summarization_client(&self) -> ApiClient {
+        match self
+            .summarization
+            .api_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        {
+            Some(url) => self.client.at_base_url(url),
+            None => self.client.clone(),
+        }
+    }
+}
+
 /// What the startup probes have learned about the server so far.
 #[derive(Clone, Default)]
 pub struct ServerReports {

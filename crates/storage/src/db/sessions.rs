@@ -497,6 +497,7 @@ pub fn fork_session(
                 source,
             })?;
             copy_path(&tx, source_id, fork_id, &path)?;
+            super::file_summaries::copy_for_fork(&tx, source_id, fork_id)?;
             for links in [
                 "INSERT INTO session_characters (session_id, slug, attach_index, talkativeness, action_points)
                  SELECT ?1, slug, attach_index, talkativeness, action_points
@@ -1262,6 +1263,7 @@ pub fn update_preferred_child(
 mod tests {
     use rusqlite::{Connection, params};
 
+    use crate::db::FileSummaryStatus;
     use crate::db::migrations::run_migrations;
     use adamantine_core::session::{Message, MessageTree, Node, Role, Session};
 
@@ -1450,6 +1452,63 @@ mod tests {
                 "{table}"
             );
         }
+    }
+
+    #[test]
+    fn a_fork_gets_the_resolved_file_summaries_of_the_file_snapshots_it_copies() {
+        use crate::db::file_summaries::{insert_pending, lookup, set_done, set_failed};
+        use adamantine_core::files::{build_snapshot_body, content_hash_hex};
+
+        let mut conn = setup_db();
+        let mut session = Session::default();
+        let snapshot = |name: &str| Message::new(Role::System, build_snapshot_body(name, name));
+        let done = session.tree.push(None, snapshot("done.txt"));
+        let failed = session.tree.push(Some(done), snapshot("failed.txt"));
+        let pending = session.tree.push(Some(failed), snapshot("pending.txt"));
+        let leaf = session.tree.push(
+            Some(pending),
+            Message::new(Role::User, "Read these".to_owned()),
+        );
+        session.tree.push(Some(pending), snapshot("elsewhere.txt"));
+        insert_session(&mut conn, "source", &session).unwrap();
+        let hash = |name: &str| content_hash_hex(name.as_bytes());
+        for name in ["done.txt", "failed.txt", "pending.txt", "elsewhere.txt"] {
+            insert_pending(&conn, "source", &hash(name), name).unwrap();
+        }
+        set_done(&conn, "source", &hash("done.txt"), "A summary").unwrap();
+        set_done(&conn, "source", &hash("elsewhere.txt"), "Another").unwrap();
+        set_failed(
+            &conn,
+            "source",
+            &hash("failed.txt"),
+            "Too large to summarize",
+        )
+        .unwrap();
+
+        fork_session(&mut conn, "source", "fork", leaf, str::to_owned).unwrap();
+
+        let copied = |name: &str| {
+            lookup(&conn, "fork", &hash(name))
+                .unwrap()
+                .map(|row| (row.status, row.summary))
+        };
+        assert_eq!(
+            copied("done.txt"),
+            Some((FileSummaryStatus::Done, "A summary".to_owned()))
+        );
+        assert_eq!(
+            copied("failed.txt"),
+            Some((
+                FileSummaryStatus::Failed,
+                "Too large to summarize".to_owned()
+            ))
+        );
+        assert_eq!(
+            copied("pending.txt"),
+            None,
+            "nothing in the fork resolves it"
+        );
+        assert_eq!(copied("elsewhere.txt"), None, "the fork holds no such file");
     }
 
     #[test]

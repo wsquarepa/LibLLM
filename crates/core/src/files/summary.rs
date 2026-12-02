@@ -1,7 +1,9 @@
 //! Pure file-summary types and lookup traits consumed by `Summarizer::format_prompt`.
 //!
-//! The stateful orchestrator lives in `client::file_summarizer` because it
-//! depends on both the database and the HTTP client.
+//! The stateful summarizer lives in `adamantine_app::file_summarizer` because it depends on
+//! both the database and the HTTP client.
+
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -46,22 +48,13 @@ pub struct FileSummary {
     pub status: FileSummaryStatus,
 }
 
-/// Input passed to the orchestrator's schedule / ensure_ready methods:
-/// everything needed to dedupe and, if necessary, summarise a file.
+/// A file snapshot's file as the summarizer takes it: everything needed to dedupe and, if
+/// necessary, summarise it.
 #[derive(Debug, Clone)]
 pub struct FileToSummarize {
     pub basename: String,
     pub content_hash: String,
     pub body: String,
-}
-
-/// Broadcast when a row transitions out of `pending` so consumers can invalidate
-/// cached file-summary state.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReadyEvent {
-    pub session_id: String,
-    pub content_hash: String,
-    pub status: FileSummaryStatus,
 }
 
 /// Look up a cached summary by `content_hash`. Implementations carry their
@@ -80,62 +73,9 @@ impl FileSummaryLookup for NullFileSummaryLookup {
     }
 }
 
-/// Object-safe view into a store that can look up summaries given both a
-/// session id and a hash.
-pub trait SessionScopedLookup: Send + Sync {
-    fn lookup(&self, session_id: &str, content_hash: &str) -> Option<FileSummary>;
-}
-
-/// Pairs a session id with a store that implements `SessionScopedLookup`,
-/// producing an unscoped `FileSummaryLookup` usable by the summariser.
-pub struct ScopedFileSummaryLookup<'a> {
-    pub session_id: &'a str,
-    pub resolver: &'a dyn SessionScopedLookup,
-}
-
-impl FileSummaryLookup for ScopedFileSummaryLookup<'_> {
+/// Summaries already read, keyed by content hash.
+impl FileSummaryLookup for HashMap<String, FileSummary> {
     fn lookup(&self, content_hash: &str) -> Option<FileSummary> {
-        self.resolver.lookup(self.session_id, content_hash)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct FakeResolver;
-    impl SessionScopedLookup for FakeResolver {
-        fn lookup(&self, session_id: &str, hash: &str) -> Option<FileSummary> {
-            if session_id == "s1" && hash == "h1" {
-                Some(FileSummary {
-                    basename: "a.md".to_owned(),
-                    summary: "S".to_owned(),
-                    status: FileSummaryStatus::Done,
-                })
-            } else {
-                None
-            }
-        }
-    }
-
-    #[test]
-    fn scoped_lookup_forwards_to_resolver() {
-        let resolver = FakeResolver;
-        let scoped = ScopedFileSummaryLookup {
-            session_id: "s1",
-            resolver: &resolver,
-        };
-        assert!(scoped.lookup("h1").is_some());
-        assert!(scoped.lookup("nope").is_none());
-    }
-
-    #[test]
-    fn scoped_lookup_other_session_returns_none() {
-        let resolver = FakeResolver;
-        let scoped = ScopedFileSummaryLookup {
-            session_id: "s2",
-            resolver: &resolver,
-        };
-        assert!(scoped.lookup("h1").is_none());
+        self.get(content_hash).cloned()
     }
 }

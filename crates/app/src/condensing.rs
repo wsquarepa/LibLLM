@@ -6,15 +6,15 @@
 
 use std::ops::Range;
 
-use adamantine_core::files::{NullFileSummaryLookup, is_snapshot};
+use adamantine_core::files::{files_to_summarize_from_messages, is_snapshot};
 use adamantine_core::session::{Message, Node, NodeId, Role, Session};
 use adamantine_protocol::ApiError;
-use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::summarize::{MAX_CONVERSATION_SUMMARY_TOKENS, SAFETY_PAD, Summarizer};
 use adamantine_storage::{DbError, db::Database};
 use thiserror::Error;
 
 use crate::chat::{ChatContext, ChatError, StopHandle, load_turn_prompt, open_session};
+use crate::file_summarizer::{FileSummarizer, FileSummaryError};
 use crate::prompt::{RoleNames, TurnPrompt};
 
 /// What condensing did.
@@ -52,6 +52,8 @@ pub enum CondenseError {
     BranchChanged { session_id: String, node_id: NodeId },
     #[error("the summary could not be stored")]
     Storage(#[source] DbError),
+    #[error("the summaries of the attached files could not be made")]
+    FileSummaries(#[source] FileSummaryError),
     #[error("the condensing task did not finish")]
     Interrupted(#[source] tokio::task::JoinError),
 }
@@ -314,12 +316,16 @@ fn summary_request(
 ) -> Vec<Message> {
     branch[span.start.saturating_sub(1)..span.end]
         .iter()
-        .map(|&message| Message {
-            content: names.map_or_else(
-                || message.content.clone(),
-                |names| names.fill(&message.content),
-            ),
-            ..message.clone()
+        .map(|&message| {
+            // A file snapshot keeps its file's text as stored, which its summary is keyed by.
+            let content = match names {
+                Some(names) if !is_file_snapshot(message) => names.fill(&message.content),
+                _ => message.content.clone(),
+            };
+            Message {
+                content,
+                ..message.clone()
+            }
         })
         .collect()
 }
@@ -364,42 +370,64 @@ impl CondensePlan {
     /// or replaces the existing node's text for a regeneration.
     /// The request goes to `[summarization] api_url`, or the main URL when it
     /// is unset, with the main authentication and `[summarization] prompt`. The previous Summary
-    /// is sent as "Previous summary", and each file snapshot as a note that its summary is
-    /// unavailable. Messages are left out oldest first until the request fits the context.
+    /// is sent as "Previous summary", and each file snapshot as its file summary, made first
+    /// where it is missing (see [`FileSummarizer::ensure_ready`]), or as a note that its summary
+    /// is unavailable when that failed. Messages are left out oldest first until the request
+    /// fits the context.
     ///
     /// Returns [`Condensed::Cancelled`] when `stop` is called before the Summary arrives, and
-    /// then nothing is stored. Errors with [`CondenseError::Request`] when the request fails,
-    /// [`CondenseError::EmptySummary`] when it returns only whitespace,
-    /// [`CondenseError::BranchChanged`] when the node being spliced after or updated changed,
-    /// [`CondenseError::Read`] or [`CondenseError::Storage`] when the session cannot be read or
-    /// written, and [`CondenseError::Interrupted`] when the blocking write does not finish.
+    /// then nothing is stored and the file summaries it started are deleted, not failed. Errors
+    /// with [`CondenseError::Request`] when the request fails, [`CondenseError::EmptySummary`]
+    /// when it returns only whitespace, [`CondenseError::BranchChanged`] when the node being
+    /// spliced after or updated changed, [`CondenseError::FileSummaries`] when file summaries
+    /// cannot be read or stored, [`CondenseError::Read`] or [`CondenseError::Storage`] when the
+    /// session cannot be read or written, and [`CondenseError::Interrupted`] when the blocking
+    /// write does not finish.
     pub async fn run(
         self,
         ctx: &ChatContext,
         stop: &StopHandle,
     ) -> Result<Condensed, CondenseError> {
-        let client = summarization_client(ctx);
+        let client = ctx.summarization_client();
         let url = client.completions_url();
         let summarizer = Summarizer::new(client, ctx.summarization.prompt.clone());
+        let mut file_summarizer =
+            FileSummarizer::open(ctx).map_err(CondenseError::FileSummaries)?;
+        let files = files_to_summarize_from_messages(&self.request);
         let request: Vec<&Message> = self.request.iter().collect();
         let budget = ctx
             .context_limit
             .saturating_sub(MAX_CONVERSATION_SUMMARY_TOKENS + SAFETY_PAD);
         let summarized = tokio::select! {
             biased;
-            () = stop.stopped() => return Ok(Condensed::Cancelled),
-            summarized = summarizer.summarize(
-                self.scenario.as_deref(),
-                &request,
-                budget,
-                &ctx.token_counter,
-                &NullFileSummaryLookup,
-            ) => summarized,
+            () = stop.stopped() => None,
+            summarized = async {
+                let file_summaries = file_summarizer.ensure_ready(&self.session_id, &files).await?;
+                Ok::<_, FileSummaryError>(
+                    summarizer
+                        .summarize(
+                            self.scenario.as_deref(),
+                            &request,
+                            budget,
+                            &ctx.token_counter,
+                            &file_summaries,
+                        )
+                        .await,
+                )
+            } => Some(summarized),
         };
-        let text = summarized.map_err(|source| CondenseError::Request {
-            url: url.clone(),
-            source,
-        })?;
+        let Some(summarized) = summarized else {
+            file_summarizer
+                .discard_started()
+                .map_err(CondenseError::FileSummaries)?;
+            return Ok(Condensed::Cancelled);
+        };
+        let text = summarized
+            .map_err(CondenseError::FileSummaries)?
+            .map_err(|source| CondenseError::Request {
+                url: url.clone(),
+                source,
+            })?;
         let text = text.trim();
         if text.is_empty() {
             return Err(CondenseError::EmptySummary { url });
@@ -441,21 +469,6 @@ impl CondensePlan {
                 Ok(current.id)
             }
         }
-    }
-}
-
-/// The client summary requests go to: the main one, at `[summarization] api_url` when that is
-/// set.
-fn summarization_client(ctx: &ChatContext) -> ApiClient {
-    match ctx
-        .summarization
-        .api_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|url| !url.is_empty())
-    {
-        Some(url) => ctx.client.at_base_url(url),
-        None => ctx.client.clone(),
     }
 }
 
@@ -632,8 +645,17 @@ mod tests {
         let node = session.tree.node(summary).expect("the summary is stored");
         assert_eq!(node.parent, Some(ids[2]));
         assert_eq!(node.children, [ids[3]]);
-        let prompt = &prompts(&server).await[0];
-        assert!(prompt.contains("The user attached a file \"old.txt\"; summary unavailable."));
+        let prompts = prompts(&server).await;
+        assert_eq!(
+            prompts.len(),
+            2,
+            "one file summary, then the summary: {prompts:?}"
+        );
+        assert!(prompts[0].starts_with("--- FILE ---\nOLD FILE TEXT\n"));
+        let prompt = &prompts[1];
+        assert!(prompt.contains(
+            "The user attached a file \"old.txt\". Summary of its contents:\nFiles were shared."
+        ));
         assert!(!prompt.contains("OLD FILE TEXT"));
         assert!(!prompt.contains("first file") && !prompt.contains("cherry"));
     }

@@ -11,8 +11,6 @@ use adamantine_core::crypto::DerivedKey;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::session::{Message, MessageTree, Role, Session};
 use adamantine_core::worldinfo::{Entry, WorldBook};
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// Create a temporary directory for a single test.
 ///
@@ -170,20 +168,6 @@ pub fn copy_executable(source: &Path, destination: &Path) {
     );
 }
 
-/// Start a mock LLM server that returns a successful `/completions` response
-/// containing `summary_text` in the `choices[0].text` field.
-pub async fn start_mock_summarize_server(summary_text: &str) -> MockServer {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "choices": [{"text": summary_text}]
-        })))
-        .mount(&server)
-        .await;
-    server
-}
-
 /// Seed a fresh plain-text database with the given (display_name, role, content) rows.
 ///
 /// Opens `Database` first to run migrations, drops it, then inserts rows via a raw
@@ -235,17 +219,6 @@ pub fn seed_persona_db(db_path: &Path) {
         },
     )
     .expect("insert alice");
-}
-
-/// Start a mock LLM server that returns HTTP 500 for every `/completions` request.
-pub async fn start_mock_failing_server() -> MockServer {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/completions"))
-        .respond_with(ResponseTemplate::new(500))
-        .mount(&server)
-        .await;
-    server
 }
 
 /// Import a character card (minimal JSON) into `data_dir` using the CLI binary.

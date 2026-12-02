@@ -79,7 +79,7 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 use wiremock::matchers::{body_partial_json, body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -718,30 +718,6 @@ impl ScriptedStream {
         }
     }
 
-    /// The connection that asks for a completion. Anything else, such as the app's probes, is
-    /// told there is no such endpoint.
-    async fn accept_completion(listener: &TcpListener) -> (tokio::net::TcpStream, Vec<u8>) {
-        loop {
-            let (mut socket, _) = listener.accept().await.expect("client connects");
-            let mut buffer = [0u8; 4096];
-            let mut request = Vec::new();
-            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                let read = socket.read(&mut buffer).await.expect("request is read");
-                assert!(read > 0, "a request ended before its head did");
-                request.extend_from_slice(&buffer[..read]);
-            }
-            if request.starts_with(b"POST /v1/completions ") {
-                return (socket, request);
-            }
-            socket
-                .write_all(
-                    b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-                )
-                .await
-                .expect("the refusal is written");
-        }
-    }
-
     async fn serve(
         listener: TcpListener,
         phases: Vec<Vec<String>>,
@@ -749,7 +725,7 @@ impl ScriptedStream {
         client_left: Arc<AtomicBool>,
         following_prompt: Arc<std::sync::Mutex<Option<String>>>,
     ) {
-        let (mut socket, _) = Self::accept_completion(&listener).await;
+        let (mut socket, _) = accept_completion(&listener).await;
         let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
         socket
             .write_all(head.as_bytes())
@@ -788,30 +764,10 @@ impl ScriptedStream {
             () = writing => {}
         }
         // The request that takes over from a stopped one is recorded and left unanswered.
-        let (mut socket, mut request) = Self::accept_completion(&listener).await;
-        let prompt = Self::read_prompt(&mut socket, &mut request).await;
+        let (mut socket, mut request) = accept_completion(&listener).await;
+        let prompt = read_prompt(&mut socket, &mut request).await;
         *following_prompt.lock().expect("the prompt is not poisoned") = Some(prompt);
         std::future::pending::<()>().await;
-    }
-
-    /// Reads the rest of `request`, whose head is complete, and returns the prompt in its body.
-    async fn read_prompt(socket: &mut tokio::net::TcpStream, request: &mut Vec<u8>) -> String {
-        loop {
-            let head = request
-                .windows(4)
-                .position(|window| window == b"\r\n\r\n")
-                .expect("the head is complete");
-            if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&request[head + 4..]) {
-                return body["prompt"]
-                    .as_str()
-                    .expect("the prompt is text")
-                    .to_owned();
-            }
-            let mut buffer = [0u8; 4096];
-            let read = socket.read(&mut buffer).await.expect("the body is read");
-            assert!(read > 0, "a request ended before its body did");
-            request.extend_from_slice(&buffer[..read]);
-        }
     }
 
     /// The prompt of the request that followed the one the client left, once it has arrived.
@@ -829,6 +785,121 @@ impl ScriptedStream {
 
     pub(crate) fn client_left(&self) -> bool {
         self.client_left.load(Ordering::SeqCst)
+    }
+}
+
+/// The connection that asks for a completion. Anything else, such as the app's probes, is
+/// told there is no such endpoint.
+async fn accept_completion(listener: &TcpListener) -> (tokio::net::TcpStream, Vec<u8>) {
+    loop {
+        let (mut socket, _) = listener.accept().await.expect("client connects");
+        let mut buffer = [0u8; 4096];
+        let mut request = Vec::new();
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = socket.read(&mut buffer).await.expect("request is read");
+            assert!(read > 0, "a request ended before its head did");
+            request.extend_from_slice(&buffer[..read]);
+        }
+        if request.starts_with(b"POST /v1/completions ") {
+            return (socket, request);
+        }
+        socket
+            .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .await
+            .expect("the refusal is written");
+    }
+}
+
+/// Reads the rest of `request`, whose head is complete, and returns the prompt in its body.
+async fn read_prompt(socket: &mut tokio::net::TcpStream, request: &mut Vec<u8>) -> String {
+    loop {
+        let head = request
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("the head is complete");
+        if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&request[head + 4..]) {
+            return body["prompt"]
+                .as_str()
+                .expect("the prompt is text")
+                .to_owned();
+        }
+        let mut buffer = [0u8; 4096];
+        let read = socket.read(&mut buffer).await.expect("the body is read");
+        assert!(read > 0, "a request ended before its body did");
+        request.extend_from_slice(&buffer[..read]);
+    }
+}
+
+/// A summary endpoint, for `[summarization] api_url`, that holds every request until
+/// [`HeldSummaries::release`] and then answers each with [`SUMMARY`], so a test acts while
+/// condensing waits on its summary instead of racing a delay.
+pub(crate) struct HeldSummaries {
+    pub(crate) api_url: String,
+    prompts: Arc<std::sync::Mutex<Vec<String>>>,
+    released: watch::Sender<bool>,
+}
+
+impl HeldSummaries {
+    pub(crate) fn start(runtime: &Runtime) -> Self {
+        let listener = runtime
+            .block_on(TcpListener::bind("127.0.0.1:0"))
+            .expect("port is bound");
+        let api_url = format!(
+            "http://{}/v1",
+            listener.local_addr().expect("local address")
+        );
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (released, waiting) = watch::channel(false);
+        runtime.spawn(Self::serve(listener, prompts.clone(), waiting));
+        Self {
+            api_url,
+            prompts,
+            released,
+        }
+    }
+
+    async fn serve(
+        listener: TcpListener,
+        prompts: Arc<std::sync::Mutex<Vec<String>>>,
+        released: watch::Receiver<bool>,
+    ) {
+        loop {
+            let (mut socket, mut request) = accept_completion(&listener).await;
+            let prompts = prompts.clone();
+            let mut released = released.clone();
+            tokio::spawn(async move {
+                let prompt = read_prompt(&mut socket, &mut request).await;
+                prompts
+                    .lock()
+                    .expect("the prompts are not poisoned")
+                    .push(prompt);
+                if released.wait_for(|released| *released).await.is_err() {
+                    // The test ended without releasing it.
+                    return;
+                }
+                let body = json!({ "choices": [{ "text": SUMMARY }] }).to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                // A condensing that was cancelled has closed the connection already, and that is
+                // what the test checks instead.
+                socket.write_all(response.as_bytes()).await.ok();
+            });
+        }
+    }
+
+    /// The prompts of the summary requests received so far, oldest first.
+    pub(crate) fn prompts(&self) -> Vec<String> {
+        self.prompts
+            .lock()
+            .expect("the prompts are not poisoned")
+            .clone()
+    }
+
+    /// Answers every request held so far, and every later one at once.
+    pub(crate) fn release(&self) {
+        self.released.send_replace(true);
     }
 }
 

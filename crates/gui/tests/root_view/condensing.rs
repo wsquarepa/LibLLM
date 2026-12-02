@@ -40,6 +40,13 @@ fn status(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> 
     })
 }
 
+/// [`condensing`] with its summary requests sent to `held`.
+fn condensing_at(held: &HeldSummaries) -> adamantine_core::config::Config {
+    let mut config = condensing();
+    config.summarization.api_url = Some(held.api_url.clone());
+    config
+}
+
 fn condense_failure(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     chat_value(view, visual, |chat, _| {
         chat.condense_failure().map(str::to_owned)
@@ -93,23 +100,18 @@ async fn a_reply_that_crosses_the_trigger_is_condensed_and_shown_as_a_summary_ro
 async fn a_send_during_condensing_waits_and_carries_the_new_summary(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, &long("story").repeat(3));
-    summaries(
-        &runtime,
-        &server,
-        summary_reply().set_delay(Duration::from_secs(3)),
-        None,
-    );
+    let held = HeldSummaries::start(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat_configured(
         cx,
-        condensing(),
+        condensing_at(&held),
         &mock_backend_url(&server),
         &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
     );
     send(&mut visual, "Tell me a story");
     wait_until(&mut visual, |_| {
-        stored_messages(&id).len() == 4 && prompts(&runtime, &server, false).len() == 1
+        stored_messages(&id).len() == 4 && held.prompts().len() == 1
     });
 
     send(&mut visual, "Another");
@@ -122,11 +124,12 @@ async fn a_send_during_condensing_waits_and_carries_the_new_summary(cx: &mut Tes
         1,
         "the send waits for condensing"
     );
+    held.release();
     wait_until(&mut visual, |_| prompts(&runtime, &server, true).len() == 2);
     let sent = &prompts(&runtime, &server, true)[1];
     assert!(sent.contains(SUMMARY), "{sent}");
     assert!(!sent.contains("Hello"), "{sent}");
-    assert_eq!(stored_summaries(&id).len(), 1);
+    assert_eq!(stored_summaries(&id)[0].0, SUMMARY);
 }
 
 #[gpui::test]
@@ -706,15 +709,10 @@ async fn regenerating_a_summary_reuses_its_range_and_a_waiting_send_sees_it(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");
-    summaries(
-        &runtime,
-        &server,
-        summary_reply().set_delay(Duration::from_secs(3)),
-        None,
-    );
+    let held = HeldSummaries::start(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let mut config = condensing();
+    let mut config = condensing_at(&held);
     config.summarization.enabled = false;
     let (view, mut visual, id) = open_chat_configured(
         cx,
@@ -733,15 +731,15 @@ async fn regenerating_a_summary_reuses_its_range_and_a_waiting_send_sees_it(
     focus_message(&mut visual, 4);
     keys(&mut visual, "shift-f10");
     choose_from_menu(&mut visual, 3);
-    wait_until(&mut visual, |_| {
-        prompts(&runtime, &server, false).len() == 1
-    });
+    wait_until(&mut visual, |_| held.prompts().len() == 1);
     send(&mut visual, "Go on");
     wait_until(&mut visual, |visual| {
         status(&view, visual).as_deref() == Some(CONDENSING_STATUS)
     });
     assert!(prompts(&runtime, &server, true).is_empty());
 
+    held.release();
+    wait_until(&mut visual, |_| prompts(&runtime, &server, true).len() == 1);
     wait_for_idle_chat(&view, &mut visual);
     assert_eq!(
         stored_summaries(&id),
@@ -752,7 +750,7 @@ async fn regenerating_a_summary_reuses_its_range_and_a_waiting_send_sees_it(
     );
     let summary = stored_session(&id);
     assert_eq!(&summary.tree.node(4).unwrap().message.content, SUMMARY);
-    let requests = prompts(&runtime, &server, false);
+    let requests = held.prompts();
     assert_eq!(requests.len(), 1);
     let regenerated = &requests[0];
     assert!(

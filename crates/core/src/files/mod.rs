@@ -1,34 +1,25 @@
-//! File-ingestion pipeline: tokenises `@<path>` references out of a chat
-//! message, resolves and classifies them, and produces the snapshot
-//! `Role::System` messages that get pushed alongside the user message.
-//!
-//! See the file-ingestion design spec for the full contract.
+//! File attachments: reading one file as an attachment or refusing it, the snapshot
+//! `Role::System` messages that store attachments above their user message (ADR-0030), and the
+//! `@<path>` tokens that name files in an `admc` message.
 
 use xxhash_rust::xxh3::xxh3_128;
 
+mod attach;
 mod classify;
 mod error;
 mod parse;
-mod resolve;
 mod rewrite;
 mod snapshot;
 mod summary;
 
-pub use classify::{Classified, classify};
-pub use error::{DelimiterKind, FileError};
-pub use parse::{FileReference, file_reference_ranges, unescape_at};
-pub use resolve::{
-    ResolvedFile, assemble_snapshot_messages, expand_path, resolve_all, resolve_all_resolved,
-    resolve_with_prepended, resolve_with_prepended_resolved, stdin_attachment,
-};
+pub use attach::{ExtractedFile, STDIN_NAME, check_message_total, extract_file, extract_stdin};
+pub use error::FileError;
+pub use parse::{FileReference, expand_path, file_reference_ranges};
 pub use rewrite::rewrite_user_message;
-pub use snapshot::{
-    build_snapshot_body, check_delimiter_collision, is_snapshot, snapshot_basename,
-    snapshot_inner_text,
-};
+pub use snapshot::{build_snapshot_body, is_snapshot, snapshot_basename, snapshot_inner_text};
 pub use summary::{
     FileSummary, FileSummaryLookup, FileSummaryStatus, FileToSummarize, NullFileSummaryLookup,
-    ParseFileSummaryStatusError, ReadyEvent, ScopedFileSummaryLookup, SessionScopedLookup,
+    ParseFileSummaryStatusError,
 };
 
 /// Content-addressed hash of `bytes`, rendered as lowercase hex.
@@ -39,27 +30,21 @@ pub fn content_hash_hex(bytes: &[u8]) -> String {
     format!("{:032x}", xxh3_128(bytes))
 }
 
-/// Extract `FileToSummarize` inputs from a slice of freshly-resolved
-/// messages (the `Vec<Message>` returned by `resolve_all` / similar).
-/// Non-snapshot messages are skipped.
+/// Extract `FileToSummarize` inputs from the file snapshots in `messages`, as [`is_snapshot`]
+/// recognises them, in order. Other messages, and file snapshots with no text, are skipped.
 pub fn files_to_summarize_from_messages(
     messages: &[crate::session::Message],
 ) -> Vec<summary::FileToSummarize> {
     messages
         .iter()
-        .filter(|m| m.role == crate::session::Role::System)
+        .filter(|m| m.role == crate::session::Role::System && snapshot::is_snapshot(&m.content))
         .filter_map(|m| {
             let basename = snapshot::snapshot_basename(&m.content)?;
             let inner = snapshot::snapshot_inner_text(&m.content).to_owned();
             if inner.is_empty() {
                 return None;
             }
-            let content_hash = content_hash_hex(inner.as_bytes());
-            Some(summary::FileToSummarize {
-                basename,
-                content_hash,
-                body: inner,
-            })
+            Some(summary::FileToSummarize::new(basename, inner))
         })
         .collect()
 }

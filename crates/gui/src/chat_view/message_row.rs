@@ -11,9 +11,13 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
 use gpui_component::text::TextView;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex,
+};
 use gpui_kit_assets::IconName;
 
+use super::file_rows::FILE_ROW_LABEL;
+use super::summary_row::UNSENT_OPACITY;
 use super::{
     CHAT_ERROR_SELECTOR, ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
@@ -85,9 +89,15 @@ fn portrait_tile(index: usize, header: &MessageHeader, cx: &App) -> Div {
         ))
 }
 
-/// The name with the timestamp beside it. The user's own header is the mirror image, ending at
-/// the right.
-fn header_line(index: usize, role: Role, header: MessageHeader, cx: &App) -> Div {
+/// The name with the timestamp and the chips of `files` beside it. The user's own header is the
+/// mirror image, ending at the right.
+fn header_line(
+    index: usize,
+    role: Role,
+    header: MessageHeader,
+    chips: Option<Div>,
+    cx: &App,
+) -> Div {
     let MessageHeader { name, sent_at, .. } = header;
     h_flex()
         .items_baseline()
@@ -111,6 +121,7 @@ fn header_line(index: usize, role: Role, header: MessageHeader, cx: &App) -> Div
                     .child(sent_at),
             )
         })
+        .when_some(chips, |line, chips| line.child(chips))
 }
 
 /// What the toggle over the reasoning of row `index` shows: a brain, `label` and a chevron that
@@ -184,9 +195,29 @@ fn message_text(placement: TextPlacement, selector: String, markdown: impl IntoE
     text_slot(placement).child(text_box().debug_selector(|| selector).child(markdown))
 }
 
+/// What a screen reader announces for a row of `role` whose header is `header`.
+fn announced(role: Role, header: Option<&MessageHeader>) -> Option<String> {
+    match role {
+        Role::Summary => Some(role_name(role).to_owned()),
+        Role::System => Some(format!("{} message", role_name(role))),
+        Role::User | Role::Assistant => {
+            header.map(|header| format!("{} message by {}", role_name(role), header.name))
+        }
+    }
+}
+
 impl ChatView {
-    fn row_label(role: Role, header: &MessageHeader) -> String {
-        format!("{} message by {}", role_name(role), header.name)
+    /// What a screen reader announces for row `index`: "Summary", "File", "System message", or
+    /// the role and author of any other message, the reply streaming in after the last message
+    /// included. A row that is none of these has no label.
+    pub fn row_label(&self, index: usize, cx: &App) -> Option<String> {
+        let role = match self.messages().get(index) {
+            Some(message) if message.is_file_row() => return Some(FILE_ROW_LABEL.to_owned()),
+            Some(message) => message.role,
+            None if self.draft.is_some() && index == self.messages().len() => Role::Assistant,
+            None => return None,
+        };
+        announced(role, self.message_header(index, cx).as_ref())
     }
 
     /// What every message row is, stored or still streaming: an article that takes the keyboard
@@ -203,14 +234,25 @@ impl ChatView {
         actions: Div,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let header = self.message_header(index, cx);
+        let label = self.row_label(index, cx);
+        let message = self.messages().get(index);
+        let file_row = message.is_some_and(ChatMessage::is_file_row);
+        let files = message
+            .filter(|_| !file_row)
+            .map_or(&[][..], |message| &message.attachments);
+        // A Summary and a "File" row name themselves in their own label line and have no author.
+        let header = (role != Role::Summary && !file_row)
+            .then(|| self.message_header(index, cx))
+            .flatten();
+        let chips = (!files.is_empty()).then(|| self.file_chips(index, files, cx));
         let mirrored = role == Role::User;
         h_flex()
             .id(("chat-message", index))
             .flex_shrink_0()
             .role(gpui::Role::Article)
-            .when_some(header.as_ref(), |row, header| {
-                row.aria_label(Self::row_label(role, header))
+            .when_some(label, |row, label| row.aria_label(label))
+            .when(index < self.unsent_count(), |row| {
+                row.opacity(UNSENT_OPACITY)
             })
             .track_focus(&self.message_focus[index])
             .map(|element| theme::focus_ring(element, false, cx))
@@ -256,7 +298,7 @@ impl ChatView {
                         v_flex()
                             .gap(COLUMN_GAP)
                             .when_some(header, |content, header| {
-                                content.child(header_line(index, role, header, cx))
+                                content.child(header_line(index, role, header, chips, cx))
                             })
                             .children(parts),
                     )
@@ -284,45 +326,72 @@ impl ChatView {
             .editing
             .as_ref()
             .filter(|editing| message.node_id == Some(editing.node_id));
-        let shown = match editing_here {
-            Some(editing) => text_field_area()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .debug_selector(|| EDITOR_SELECTOR.to_owned())
-                        .child(Textarea::new(&editing.state).aria_label("Edit message")),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| EDIT_SAVE_SELECTOR.to_owned())
-                        .child(
-                            Button::new(("chat-edit-save", index))
-                                .label("Save")
-                                .xsmall()
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.commit_edit(window, cx);
-                                })),
+        let shown: Vec<AnyElement> = match editing_here {
+            Some(editing) => vec![
+                text_field_area()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().debug_selector(|| EDITOR_SELECTOR.to_owned()).child(
+                        Textarea::new(&editing.state).aria_label(
+                            if message.role == Role::Summary {
+                                "Edit summary"
+                            } else {
+                                "Edit message"
+                            },
                         ),
-                )
-                .into_any_element(),
-            None => match self.raw_state(index) {
-                Some(raw) => text_field_area()
-                    .debug_selector(|| raw_selector(index))
-                    .font_family(cx.theme().mono_font_family.clone())
+                    ))
                     .child(
-                        Textarea::new(raw)
-                            .aria_label("Stored message text")
-                            .readonly(true),
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .debug_selector(|| EDIT_SAVE_SELECTOR.to_owned())
+                                    .child(
+                                        Button::new(("chat-edit-save", index))
+                                            .label("Save")
+                                            .xsmall()
+                                            .disabled(
+                                                message.role == Role::Summary
+                                                    && !self.can_condense(),
+                                            )
+                                            .on_click(cx.listener(|view, _, window, cx| {
+                                                view.commit_edit(window, cx);
+                                            })),
+                                    ),
+                            )
+                            .when(message.role == Role::Summary, |buttons| {
+                                buttons.child(Self::summary_cancel_button(index, cx))
+                            }),
                     )
                     .into_any_element(),
-                None => message_text(
-                    TextPlacement::of(message.role, body.has_table),
-                    body_selector(index),
-                    read_only_markdown(&body.state, window, cx),
-                )
-                .into_any_element(),
+            ],
+            None => match self.raw_state(index) {
+                Some(raw) => vec![
+                    text_field_area()
+                        .debug_selector(|| raw_selector(index))
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child(
+                            Textarea::new(raw)
+                                .aria_label("Stored message text")
+                                .readonly(true),
+                        )
+                        .into_any_element(),
+                ],
+                None if message.role == Role::Summary => {
+                    self.summary_parts(index, &message.text, cx)
+                }
+                None if message.is_file_row() => {
+                    self.file_row_parts(index, &message.attachments, cx)
+                }
+                None => vec![
+                    message_text(
+                        TextPlacement::of(message.role, body.has_table),
+                        body_selector(index),
+                        read_only_markdown(&body.state, window, cx),
+                    )
+                    .into_any_element(),
+                ],
             },
         };
         let mut parts = message
@@ -342,7 +411,15 @@ impl ChatView {
                     cx,
                 )
             });
-        parts.push(shown);
+        if message.role == Role::Summary {
+            parts.push(self.summary_heading(index, cx).into_any_element());
+        }
+        parts.extend(shown);
+        if message.role == Role::Summary
+            && let Some(failure) = self.summary_failure_part(index, cx)
+        {
+            parts.push(failure);
+        }
         let row = self.row_frame(
             index,
             message.role,

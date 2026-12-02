@@ -1,18 +1,18 @@
-//! Rewrites `@<path>` tokens in a user message body to `[basename]` form
-//! for the LLM-facing representation. Storage remains unchanged.
+//! The text of a user message as it is sent: `@<path>` tokens that name one of the message's
+//! own attachments become `[basename]`. What is stored is never changed.
 
 use std::path::Path;
 
-use super::parse::file_reference_ranges;
+use super::parse::{FileReference, file_reference_ranges};
 
-/// Substitute every `@<path>` token in `body` with `[basename]`, where
-/// `basename` is the final path component of `<path>`.
-///
-/// Escaped tokens (`\@<path>`) are not matched by the tokeniser and pass
-/// through unmodified. If a path has no file name component, the full raw
-/// path string is used as the label instead.
-pub fn rewrite_user_message(body: &str) -> String {
-    let refs = file_reference_ranges(body);
+/// `body` with every `@<path>` token whose basename is in `attached`, the basenames of the
+/// message's own file snapshots, replaced by `[basename]`. Every other `@` text, including an
+/// e-mail address and a `\@` with its backslash, is returned as typed.
+pub fn rewrite_user_message(body: &str, attached: &[String]) -> String {
+    let refs: Vec<FileReference> = file_reference_ranges(body)
+        .into_iter()
+        .filter(|r| attached.iter().any(|name| *name == token_basename(r)))
+        .collect();
     if refs.is_empty() {
         return body.to_owned();
     }
@@ -28,12 +28,7 @@ pub fn rewrite_user_message(body: &str) -> String {
         while ref_idx < refs.len() && refs[ref_idx].line == line_idx {
             let r = &refs[ref_idx];
             out.push_str(&line[cursor_col..r.start]);
-            let raw_path = r.path();
-            let basename = Path::new(raw_path)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(raw_path);
-            out.push_str(&format!("[{basename}]"));
+            out.push_str(&format!("[{}]", token_basename(r)));
             cursor_col = r.end;
             ref_idx += 1;
         }
@@ -42,73 +37,82 @@ pub fn rewrite_user_message(body: &str) -> String {
     out
 }
 
+/// The final component of the token's path, or the whole path when it has none.
+fn token_basename(reference: &FileReference) -> &str {
+    let raw_path = reference.path();
+    Path::new(raw_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(raw_path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn no_tokens_passes_through() {
-        assert_eq!(rewrite_user_message("just text"), "just text");
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
     }
 
     #[test]
-    fn single_relative_path() {
+    fn a_message_with_no_attachments_is_sent_as_typed() {
         assert_eq!(
-            rewrite_user_message("summarise @./src/notes.md please"),
-            "summarise [notes.md] please",
+            rewrite_user_message("read @notes.md and @/tmp/a.md", &[]),
+            "read @notes.md and @/tmp/a.md"
         );
     }
 
     #[test]
-    fn absolute_path_uses_basename() {
+    fn a_token_naming_an_attached_file_becomes_its_basename() {
         assert_eq!(
-            rewrite_user_message("read @/home/alice/notes.md"),
-            "read [notes.md]",
+            rewrite_user_message(
+                "summarise @./src/notes.md then @/home/alice/plan.md",
+                &names(&["notes.md", "plan.md"])
+            ),
+            "summarise [notes.md] then [plan.md]"
         );
     }
 
     #[test]
-    fn stdin_synthetic_path_maps_to_stdin() {
+    fn only_tokens_whose_basename_is_attached_are_rewritten() {
         assert_eq!(
-            rewrite_user_message("summarise @stdin"),
-            "summarise [stdin]",
+            rewrite_user_message("cmp @a.md with @b.md", &names(&["a.md"])),
+            "cmp [a.md] with @b.md"
         );
     }
 
     #[test]
-    fn multiple_tokens_on_same_line() {
+    fn email_addresses_and_escaped_tokens_are_sent_as_typed() {
         assert_eq!(
-            rewrite_user_message("cmp @a.md and @b.md"),
-            "cmp [a.md] and [b.md]",
+            rewrite_user_message("mail me@notes.md about \\@notes.md", &names(&["notes.md"])),
+            "mail me@notes.md about \\@notes.md"
         );
     }
 
     #[test]
-    fn tokens_across_lines() {
+    fn the_stdin_token_becomes_stdin_when_stdin_is_attached() {
         assert_eq!(
-            rewrite_user_message("start\n@a.md\nmid @b.md end"),
-            "start\n[a.md]\nmid [b.md] end",
+            rewrite_user_message("summarise @stdin", &names(&["stdin"])),
+            "summarise [stdin]"
         );
     }
 
     #[test]
-    fn escaped_token_is_not_rewritten() {
-        assert_eq!(rewrite_user_message("literal \\@keep"), "literal \\@keep",);
-    }
-
-    #[test]
-    fn quoted_path_rewrites_to_basename_without_quotes() {
+    fn tokens_across_lines_are_rewritten_in_place() {
         assert_eq!(
-            rewrite_user_message(r#"summarise @"Lecture 29 notes.pdf" now"#),
-            "summarise [Lecture 29 notes.pdf] now",
+            rewrite_user_message("start\n@a.md\nmid @b.md end", &names(&["a.md", "b.md"])),
+            "start\n[a.md]\nmid [b.md] end"
         );
     }
 
     #[test]
-    fn quoted_absolute_path_rewrites_to_basename() {
+    fn a_quoted_token_becomes_its_basename_without_quotes() {
         assert_eq!(
-            rewrite_user_message(r#"read @"/home/alice/My Docs/plan.md""#),
-            "read [plan.md]",
+            rewrite_user_message(
+                r#"read @"/home/alice/My Docs/Lecture 29.pdf" now"#,
+                &names(&["Lecture 29.pdf"])
+            ),
+            "read [Lecture 29.pdf] now"
         );
     }
 }

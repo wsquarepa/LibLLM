@@ -293,11 +293,11 @@ pub async fn run() -> anyhow::Result<()> {
         );
     }
 
-    let (text, attachments) = read_message(message, &cfg.files)?;
+    let (text, stdin) = read_message(message)?;
     let working_dir = std::env::current_dir().context("read current working directory")?;
     let request = OneShotRequest {
         text,
-        attachments,
+        stdin,
         working_dir: &working_dir,
         config: &cfg,
         environment: &environment,
@@ -306,9 +306,11 @@ pub async fn run() -> anyhow::Result<()> {
         sessionless_sampling,
         continue_session: args.continue_session.as_deref(),
         save_mode,
+        database_key: keys.as_ref().map(KeySet::db_key),
     };
     let mut stdout = io::stdout().lock();
-    let save_mode = match send_one_shot(request, db.as_mut(), &mut stdout).await {
+    let save_mode = match send_one_shot(request, db.as_mut(), &mut stdout, &mut io::stderr()).await
+    {
         Ok(mode) => mode,
         Err(OneShotError::Group(error)) => {
             eprintln!("error: {}", error_chain(&error));
@@ -330,24 +332,22 @@ pub async fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn read_message(
-    message: &str,
-    files: &adamantine_core::config::FilesConfig,
-) -> Result<(String, Vec<adamantine_core::files::ResolvedFile>)> {
+/// The message `-m` gives, and the bytes piped to stdin when there are any to attach. `-m -`
+/// reads the message itself from stdin, leaving nothing to attach.
+fn read_message(message: &str) -> Result<(String, Option<Vec<u8>>)> {
     if message == "-" {
         let mut text = String::new();
         io::stdin().read_to_string(&mut text)?;
-        return Ok((text, Vec::new()));
+        return Ok((text, None));
     }
     if !io::stdin().is_terminal() {
         let mut bytes = Vec::new();
         io::stdin().read_to_end(&mut bytes)?;
         if !bytes.is_empty() {
-            let attachment = adamantine_core::files::stdin_attachment(bytes, files)?;
-            return Ok((format!("{message} @stdin"), vec![attachment]));
+            return Ok((message.to_owned(), Some(bytes)));
         }
     }
-    Ok((message.to_owned(), Vec::new()))
+    Ok((message.to_owned(), None))
 }
 
 fn redact_cli_args(args: impl IntoIterator<Item = String>) -> String {

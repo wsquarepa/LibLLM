@@ -22,18 +22,22 @@ use adamantine_app::sessions_store::{self, NewChat, SessionSummary};
 use adamantine_app::settings::{Environment, RetentionNumber};
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_backup::index::BackupType;
-use adamantine_core::config::{AuthKind, BackupConfig, ComposerConfig, Config, ThemeMode};
+use adamantine_core::config::{
+    AuthKind, BackupConfig, ComposerConfig, Config, SummarizationConfig, ThemeMode,
+};
+use adamantine_core::files::{FileSummaryStatus, content_hash_hex};
 use adamantine_core::preset::DEEPSEEK_REASONING_PRESET_ID;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
-use adamantine_core::session::Role;
+use adamantine_core::session::{Role, Session};
 use adamantine_gui::app_view::{
     AppView, BackendState, FeedbackText, OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS, Screen,
     observe_feedback_text,
 };
 use adamantine_gui::chat_view::{
-    COMMAND_DRAWER_SELECTOR, COMPOSER_SELECTOR, ChatView, author_selector, body_selector,
-    header_portrait_selector, shown_actions_selector, timestamp_selector,
+    ATTACH_SELECTOR, COMMAND_DRAWER_SELECTOR, COMPOSER_SELECTOR, ChatView, ViewedAttachment,
+    author_selector, body_selector, header_portrait_selector, shown_actions_selector,
+    timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
     ChipKind, Chosen, ComposerChips, chip_chevron_selector, sampling_option_selector,
@@ -67,14 +71,14 @@ use gpui::{
     VisualTestContext, WindowHandle, point, px, size,
 };
 use gpui_component::{Root, WindowExt as _};
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
 use uuid::Uuid;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_partial_json, body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// Points the config crate at a fresh data directory for this test's thread, so the view writes
@@ -1496,6 +1500,14 @@ pub(crate) fn wait_for_idle_chat(view: &Entity<AppView>, visual: &mut VisualTest
 /// window or an `admc` writing at the same time would. The lock is held until the returned
 /// sender is used or dropped; the handle ends once it is released.
 pub(crate) fn hold_write_lock() -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    hold_write_lock_then(String::new())
+}
+
+/// [`hold_write_lock`], running `sql` while the lock is held, so its writes land just before a
+/// write that waited for the lock.
+pub(crate) fn hold_write_lock_then(
+    sql: String,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
     let path = adamantine_config::data_dir().join("data.db");
     let (held_tx, held_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
@@ -1504,6 +1516,7 @@ pub(crate) fn hold_write_lock() -> (std::sync::mpsc::Sender<()>, std::thread::Jo
         other
             .execute_batch("BEGIN IMMEDIATE")
             .expect("the write lock is taken");
+        other.execute_batch(&sql).expect("the held write runs");
         held_tx.send(()).expect("the test waits for the lock");
         release_rx.recv().ok();
         other
@@ -1923,6 +1936,19 @@ pub(crate) fn highlighted_command(
 
 /// Pastes `text` into the composer and presses Enter. Typing a leading slash a letter at a time
 /// would complete the command name on Enter rather than run it.
+pub(crate) const SELECT_ALL_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-a"
+} else {
+    "ctrl-a"
+};
+
+/// Empties the composer.
+pub(crate) fn select_all_and_clear(visual: &mut VisualTestContext) {
+    focus_composer(visual);
+    press(visual, SELECT_ALL_KEYS);
+    press(visual, "backspace");
+}
+
 pub(crate) fn submit(visual: &mut VisualTestContext, text: &str) {
     paste_into_composer(visual, text);
     press_enter(visual);
@@ -2401,10 +2427,11 @@ pub(crate) fn action_focused(view: &Entity<AppView>, visual: &mut VisualTestCont
     visual.update(|window, cx| chat.read(cx).action_focused(window))
 }
 
-/// Tabs from the composer past the last chip, to whatever takes the focus after it.
+/// Tabs from the composer past the Attach button and the last chip, to whatever takes the focus
+/// after it.
 pub(crate) fn tab_past_the_chips(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     focus_composer(visual);
-    for _ in 0..3 {
+    for _ in 0..4 {
         press(visual, "tab");
         if chip_focused(view, visual, ChipKind::Sampling) {
             press(visual, "tab");
@@ -2600,4 +2627,271 @@ pub(crate) fn ask_to_replace_with(visual: &mut VisualTestContext, path: &Path) {
     wait_until(visual, |visual| {
         rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
     });
+}
+
+/// Writes `files` (name, contents) to a directory of their own and returns their paths in order.
+pub(crate) fn files_on_disk(files: &[(&str, &str)]) -> (TempDir, Vec<PathBuf>) {
+    let dir = TempDir::new().expect("a directory for the files");
+    let paths = files
+        .iter()
+        .map(|(name, contents)| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, contents).expect("the file is written");
+            path
+        })
+        .collect();
+    (dir, paths)
+}
+
+pub(crate) fn thumbnails(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
+    chat_value(view, visual, |chat, _| chat.thumbnails())
+}
+
+/// Whether the composer's thumbnail `index` has the focus.
+pub(crate) fn thumbnail_focused(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    index: usize,
+) -> bool {
+    let chat = view.read_with(visual, |view, _| view.chat().clone());
+    visual.update(|window, cx| chat.read(cx).thumbnail_focused(index, window))
+}
+
+/// What every tokenize request counts besides the words, so a count by the server tokenizer can
+/// never be mistaken for the character estimate.
+pub(crate) const BASE_TOKENS: usize = 7;
+
+/// Opens a chat on a server whose tokenizer answers, and waits until the chat counts with it.
+pub(crate) fn open_counting_chat(
+    cx: &mut TestAppContext,
+    runtime: &Runtime,
+    messages: &[(Role, &str)],
+) -> (
+    Entity<AppView>,
+    VisualTestContext,
+    String,
+    wiremock::MockServer,
+) {
+    let server = probed_server(runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
+    mount_replies(runtime, &server, &["Read it."]);
+    cx.executor().allow_parking();
+    let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), messages);
+    wait_for_strip(&view, &mut visual, |strip| {
+        strip == format!("{BASE_TOKENS} / 8,192 tokens")
+    });
+    (view, visual, id, server)
+}
+
+/// Opens the dialog with the Attach button and chooses `paths` in it.
+pub(crate) fn attach(visual: &mut VisualTestContext, paths: &[PathBuf]) {
+    click(visual, ATTACH_SELECTOR);
+    let paths = paths.to_vec();
+    visual.simulate_path_prompt_response(move |_| Some(paths));
+}
+
+// Condensing set-up shared by the condensing and settings modules.
+
+pub(crate) const SUMMARY: &str = "They greeted each other and talked at length.";
+
+/// About 240 estimated tokens: two of them stay under the trigger of [`condensing`], three cross
+/// it.
+pub(crate) fn long(word: &str) -> String {
+    format!("{word} ").repeat(160)
+}
+
+/// Condensing at 30% of a 2048-token context, keeping the last two units.
+pub(crate) fn condensing() -> Config {
+    Config {
+        summarization: SummarizationConfig {
+            context_size: 2048,
+            trigger_percent: 30,
+            keep_last: 2,
+            ..SummarizationConfig::default()
+        },
+        ..Config::default()
+    }
+}
+
+/// A backend that streams `reply` to every chat request and has no summary endpoint yet.
+pub(crate) fn streaming_backend(runtime: &Runtime, reply: &str) -> MockServer {
+    let server = start_mock_backend(runtime);
+    stream_replies(runtime, &server, reply);
+    server
+}
+
+/// Streams `reply` to every chat request `server` receives.
+pub(crate) fn stream_replies(runtime: &Runtime, server: &MockServer, reply: &str) {
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .and(body_partial_json(json!({ "stream": true })))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse_body(&[reply])))
+            .mount(server),
+    );
+}
+
+/// Answers summary requests with `response`, at most `times` times when given.
+pub(crate) fn summaries(
+    runtime: &Runtime,
+    server: &MockServer,
+    response: ResponseTemplate,
+    times: Option<u64>,
+) {
+    let mock = Mock::given(method("POST"))
+        .and(path("/v1/completions"))
+        .and(body_partial_json(json!({ "stream": false })))
+        .respond_with(response);
+    let mock = match times {
+        Some(times) => mock.up_to_n_times(times),
+        None => mock,
+    };
+    runtime.block_on(mock.mount(server));
+}
+
+/// The line a file summary request opens with, before the file's text.
+pub(crate) const FILE_REQUEST_START: &str = "--- FILE ---";
+
+/// The prompts of the conversation summary requests the server received, oldest first.
+pub(crate) fn conversation_prompts(runtime: &Runtime, server: &MockServer) -> Vec<String> {
+    prompts(runtime, server, false)
+        .into_iter()
+        .filter(|prompt| !prompt.starts_with(FILE_REQUEST_START))
+        .collect()
+}
+
+pub(crate) fn summary_reply() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({ "choices": [{ "text": SUMMARY }] }))
+}
+
+/// The prompts of the requests the server received that ask for `stream`ed text, oldest first.
+pub(crate) fn prompts(runtime: &Runtime, server: &MockServer, stream: bool) -> Vec<String> {
+    runtime
+        .block_on(server.received_requests())
+        .expect("requests are recorded")
+        .iter()
+        .filter(|request| request.url.path() == "/v1/completions")
+        .filter_map(|request| {
+            let body: Value = request.body_json().expect("the request is JSON");
+            (body["stream"].as_bool() == Some(stream))
+                .then(|| body["prompt"].as_str().expect("a prompt").to_owned())
+        })
+        .collect()
+}
+
+pub(crate) fn stored_session(id: &str) -> Session {
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    sessions_store::open_session(&db, id).expect("session opens")
+}
+
+/// The stored Summary nodes with their parent and children.
+pub(crate) fn stored_summaries(id: &str) -> Vec<(String, Option<usize>, Vec<usize>)> {
+    stored_session(id)
+        .tree
+        .nodes()
+        .iter()
+        .filter(|node| node.message.role == Role::Summary)
+        .map(|node| {
+            (
+                node.message.content.clone(),
+                node.parent,
+                node.children.clone(),
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn send(visual: &mut VisualTestContext, text: &str) {
+    type_message(visual, text);
+    press_enter(visual);
+}
+
+// The attachment viewer and the summary state it shows.
+
+/// The attachment the open viewer shows, if one is open.
+pub(crate) fn viewed(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Option<ViewedAttachment> {
+    chat_value(view, visual, |chat, cx| chat.viewed_attachment(cx))
+}
+
+pub(crate) const SUMMARIZE_NOW: &str = "Summarize now";
+pub(crate) const REGENERATE: &str = "Regenerate";
+pub(crate) const NOT_SUMMARIZED: &str = "Not summarized yet";
+pub(crate) const SUMMARIZING: &str = "Summarizing\u{2026}";
+pub(crate) const STORED_TEXT: &str = "zebra zebra";
+pub(crate) const FIRST_SUMMARY: &str = "The notes are about zebras.";
+
+pub(crate) fn open_stored_viewer(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    focus_message(visual, 0);
+    press(visual, "tab");
+    activate_focused(visual);
+    assert!(viewed(view, visual).is_some(), "the chip opens the viewer");
+}
+
+/// What the open viewer says of the file summary, and its action.
+pub(crate) fn summary_shown(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> (Option<String>, Option<&'static str>) {
+    viewed(view, visual)
+        .map(|viewed| (viewed.summary, viewed.summary_action))
+        .expect("the viewer is open")
+}
+
+pub(crate) fn wait_for_summary(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    wanted: &str,
+) {
+    wait_until(visual, |visual| {
+        summary_shown(view, visual).0.as_deref() == Some(wanted)
+    });
+}
+
+pub(crate) fn seed_file_summary(id: &str, status: FileSummaryStatus, summary: &str) {
+    let db = stored_database();
+    let hash = content_hash_hex(STORED_TEXT.as_bytes());
+    db.insert_pending_file_summary(id, &hash, "notes.md")
+        .expect("the row is stored");
+    match status {
+        FileSummaryStatus::Done => db.set_file_summary_done(id, &hash, summary),
+        FileSummaryStatus::Failed => db.set_file_summary_failed(id, &hash, summary),
+        FileSummaryStatus::Pending => Ok(0),
+    }
+    .expect("the row is resolved");
+}
+
+/// Answers file summary requests with `response`, at most `times` times when given, ahead of
+/// other non-streamed completions.
+pub(crate) fn file_summaries(
+    runtime: &Runtime,
+    server: &MockServer,
+    response: ResponseTemplate,
+    times: Option<u64>,
+) {
+    let mock = Mock::given(method("POST"))
+        .and(path("/v1/completions"))
+        .and(body_partial_json(json!({ "stream": false })))
+        .and(body_string_contains(FILE_REQUEST_START))
+        .respond_with(response)
+        .with_priority(1);
+    let mock = match times {
+        Some(times) => mock.up_to_n_times(times),
+        None => mock,
+    };
+    runtime.block_on(mock.mount(server));
+}
+
+pub(crate) fn file_summary_reply(text: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({ "choices": [{ "text": text }] }))
+}
+
+/// Why the last Regenerate failed, as the open viewer says it.
+pub(crate) fn summary_failure(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Option<String> {
+    viewed(view, visual).and_then(|viewed| viewed.summary_failure)
 }

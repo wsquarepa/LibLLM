@@ -76,19 +76,24 @@ impl AppView {
         }
     }
 
-    /// Imports files dropped on the window outside the composer, in the Library it opens. A
-    /// drop on the composer attaches instead, so it imports nothing.
+    /// Takes the files dropped on the window: onto the composer they attach, anywhere else they
+    /// import, in the Library it opens.
     pub(super) fn files_dropped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(paths) = self.file_drag.take() else {
             return;
         };
         cx.notify();
-        if self.chat.read(cx).file_drag_over_composer() || !self.window_accepts_drop(window, cx) {
+        if !self.window_accepts_drop(window, cx) {
             tracing::info!(
                 files = paths.paths().len(),
                 result = "ignored",
                 "app_view.drop"
             );
+            return;
+        }
+        if self.chat.read(cx).file_drag_over_composer() {
+            self.chat
+                .update(cx, |chat, cx| chat.attach_paths(paths.paths().to_vec(), cx));
             return;
         }
         self.import_files(

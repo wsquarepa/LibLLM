@@ -4,24 +4,32 @@ use adamantine_app::sessions_store::{self};
 use adamantine_core::config::Config;
 use adamantine_core::regex_rules::Target as RuleTarget;
 use adamantine_core::session::Role;
+use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    EDIT_SAVE_SELECTOR, RETRY_SELECTOR, branch_indicator_selector, copy_selector, edit_selector,
-    next_selector, previous_selector, retry_row_selector,
+    COMPOSER_EDIT_SELECTOR, RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
+    branch_indicator_selector, copy_selector, edit_selector, next_selector, previous_selector,
+    retry_row_selector,
 };
 use adamantine_gui::composer_chips::{PERSONA_CHIP_SELECTOR, persona_option_selector};
+use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_storage::db::Database;
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use crate::support::*;
 
-/// Opens the editor of message `index` and appends `addition` to its text.
+/// Opens the editor of message `index`, in its row for a reply and in the composer for a user
+/// message, and appends `addition` to its text.
 fn open_editor_and_append(visual: &mut VisualTestContext, index: usize, addition: &str) {
     click(visual, leak(edit_selector(index)));
     visual.simulate_input(addition);
     visual.run_until_parked();
+}
+
+fn editing_in_composer(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
+    chat_value(view, visual, |chat, _| chat.is_editing_in_composer())
 }
 
 #[gpui::test]
@@ -105,7 +113,7 @@ async fn editing_a_user_message_branches_and_answers_it_and_the_old_branch_stays
 }
 
 #[gpui::test]
-async fn the_save_button_commits_an_edit_and_escape_cancels_it(cx: &mut TestAppContext) {
+async fn send_commits_a_user_messages_edit_and_escape_cancels_it(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &["alpha", "beta"]);
@@ -115,39 +123,51 @@ async fn the_save_button_commits_an_edit_and_escape_cancels_it(cx: &mut TestAppC
     send_message(&view, &mut visual, "Tell me");
 
     open_editor_and_append(&mut visual, 0, " nothing");
+    assert_eq!(composer_text(&view, &visual), "Tell me nothing");
     visual.simulate_keystrokes("escape");
 
-    assert!(!chat_value(&view, &visual, |chat, _| chat.is_editing()));
-    assert_eq!(rendered(&mut visual, EDIT_SAVE_SELECTOR), None);
+    assert!(!editing_in_composer(&view, &visual));
+    assert_eq!(rendered(&mut visual, COMPOSER_EDIT_SELECTOR), None);
+    assert_eq!(composer_text(&view, &visual), "");
     assert_eq!(stored_messages(&id).len(), 2, "cancelling stores nothing");
     assert_eq!(completion_prompts(&runtime, &server).len(), 1);
 
     open_editor_and_append(&mut visual, 0, " a story");
-    assert!(chat_value(&view, &visual, |chat, _| chat.is_editing()));
-    click(&mut visual, EDIT_SAVE_SELECTOR);
+    assert!(editing_in_composer(&view, &visual));
+    assert!(!chat_value(&view, &visual, |chat, _| chat.is_editing()));
+    click(&mut visual, SEND_SELECTOR);
     wait_for_idle_chat(&view, &mut visual);
 
     assert_eq!(shown_texts(&view, &visual), ["Tell me a story", "beta"]);
-    assert!(!chat_value(&view, &visual, |chat, _| chat.is_editing()));
+    assert!(!editing_in_composer(&view, &visual));
+    assert_eq!(composer_text(&view, &visual), "");
 }
 
 #[gpui::test]
-async fn saving_an_edit_that_changed_nothing_stores_nothing(cx: &mut TestAppContext) {
+async fn sending_an_unchanged_edit_of_the_last_message_resends_it_as_a_new_version(
+    cx: &mut TestAppContext,
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
-    mount_replies(&runtime, &server, &["alpha"]);
+    mount_replies(&runtime, &server, &["alpha", "beta"]);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     send_message(&view, &mut visual, "Tell me");
 
     click(&mut visual, leak(edit_selector(0)));
-    click(&mut visual, EDIT_SAVE_SELECTOR);
-    visual.run_until_parked();
+    click(&mut visual, SEND_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
 
-    assert_eq!(stored_messages(&id).len(), 2);
-    assert!(!chat_value(&view, &visual, |chat, _| chat.is_editing()));
-    assert_eq!(completion_prompts(&runtime, &server).len(), 1);
+    assert_eq!(shown_texts(&view, &visual), ["Tell me", "beta"]);
+    assert_eq!(
+        branch_labels(&view, &visual),
+        [Some("2/2".to_owned()), None]
+    );
+    assert_eq!(stored_messages(&id).len(), 4);
+    let prompts = completion_prompts(&runtime, &server);
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[1], prompts[0], "the same message is asked again");
 }
 
 #[gpui::test]
@@ -289,7 +309,7 @@ async fn copying_a_message_puts_its_stored_text_on_the_clipboard(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn editing_while_a_reply_streams_stops_it_and_keeps_the_partial_as_a_branch(
+async fn an_edit_made_while_a_reply_streams_is_sent_once_the_reply_is_stopped(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -305,6 +325,16 @@ async fn editing_while_a_reply_streams_stops_it_and_keeps_the_partial_as_a_branc
     wait_for_draft(&view, &mut visual, "Half of an answer");
 
     open_editor_and_append(&mut visual, 0, " again");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    assert!(
+        editing_in_composer(&view, &visual),
+        "an edit waits for the reply as a send does"
+    );
+    assert_eq!(stored_messages(&id).len(), 2);
+    click(&mut visual, STOP_SELECTOR);
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 3);
+    wait_for_idle_chat(&view, &mut visual);
     press_enter(&mut visual);
     wait_until(&mut visual, |_| stored_messages(&id).len() == 4);
 
@@ -403,7 +433,7 @@ async fn a_failed_retry_of_a_reply_offers_retry_that_asks_for_a_sibling_again(
 }
 
 #[gpui::test]
-async fn a_refused_edit_leaves_the_typed_text_in_the_editor(cx: &mut TestAppContext) {
+async fn a_refused_edit_goes_back_to_the_composer_with_its_typed_text(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &["alpha"]);
@@ -421,13 +451,142 @@ async fn a_refused_edit_leaves_the_typed_text_in_the_editor(cx: &mut TestAppCont
     press_enter(&mut visual);
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
 
-    assert!(chat_value(&view, &visual, |chat, _| chat.is_editing()));
-    assert_eq!(
-        chat_value(&view, &visual, |chat, cx| chat.editor_text(cx)),
-        Some("Tell me a story".to_owned())
-    );
+    assert!(editing_in_composer(&view, &visual));
+    assert_eq!(composer_text(&view, &visual), "Tell me a story");
     assert_eq!(stored_messages(&id).len(), 2, "nothing was stored");
     assert_eq!(completion_prompts(&runtime, &server).len(), 1);
+}
+
+/// Holds the write lock while another writer stores a message under `taken` in session `id`, at
+/// the end of its current branch, so the next message stored under that id is refused once the
+/// lock is released.
+fn take_message_id(
+    id: &str,
+    taken: usize,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    hold_write_lock_then(format!(
+        "INSERT INTO messages (id, session_id, parent_id, role, content, timestamp) \
+         SELECT {taken}, session_id, id, 'system', 'Stored elsewhere', timestamp FROM messages \
+         WHERE session_id = '{id}' AND id = {taken} - 1"
+    ))
+}
+
+/// Sends an edit of the message in row 2 that is refused, and opens the message in row 0 in the
+/// composer while it waits.
+fn refuse_an_edit_while_another_is_open(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    id: &str,
+    taken: usize,
+) {
+    open_editor_and_append(visual, 2, " too");
+    let (release, holder) = take_message_id(id, taken);
+    press_enter(visual);
+    click(visual, leak(edit_selector(0)));
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(visual, |visual| chat_error(view, visual).is_some());
+    assert!(editing_in_composer(view, visual));
+    assert_eq!(composer_text(view, visual), "Tell me");
+}
+
+#[gpui::test]
+async fn an_edit_refused_while_another_is_in_the_composer_opens_once_that_one_is_cancelled(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha", "beta"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Tell me");
+    send_message(&view, &mut visual, "And then");
+    refuse_an_edit_while_another_is_open(&view, &mut visual, &id, 4);
+
+    keys(&mut visual, "escape");
+
+    assert!(editing_in_composer(&view, &visual));
+    assert_eq!(composer_text(&view, &visual), "And then too");
+}
+
+#[gpui::test]
+async fn an_edit_refused_while_another_is_in_the_composer_is_dropped_when_that_one_is_sent(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha", "beta", "gamma"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Tell me");
+    send_message(&view, &mut visual, "And then");
+    refuse_an_edit_while_another_is_open(&view, &mut visual, &id, 4);
+
+    visual.simulate_input(" a story");
+    press_enter(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+    assert!(!editing_in_composer(&view, &visual));
+    // Back on the version the refused edit was made on, its message is shown again.
+    click(&mut visual, leak(previous_selector(0)));
+    wait_until(&mut visual, |visual| {
+        shown_texts(&view, visual).get(2).map(String::as_str) == Some("And then")
+    });
+    click(&mut visual, leak(edit_selector(0)));
+    keys(&mut visual, "escape");
+
+    assert!(
+        !editing_in_composer(&view, &visual),
+        "the refused edit went with the send"
+    );
+    assert_eq!(composer_text(&view, &visual), "");
+}
+
+#[gpui::test]
+async fn opening_the_library_drops_an_edit_refused_while_another_is_in_the_composer(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha", "beta"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Tell me");
+    send_message(&view, &mut visual, "And then");
+    refuse_an_edit_while_another_is_open(&view, &mut visual, &id, 4);
+
+    click(&mut visual, LIBRARY_BUTTON_SELECTOR);
+
+    assert!(!editing_in_composer(&view, &visual));
+    assert_eq!(composer_text(&view, &visual), "");
+}
+
+#[gpui::test]
+async fn a_message_refused_while_an_edit_is_in_the_composer_goes_back_to_the_draft_it_set_aside(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Tell me");
+    let (release, holder) = take_message_id(&id, 2);
+    type_message(&mut visual, "Next question");
+    press_enter(&mut visual);
+    click(&mut visual, leak(edit_selector(0)));
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+    assert_eq!(composer_text(&view, &visual), "Tell me");
+
+    keys(&mut visual, "escape");
+
+    assert!(!editing_in_composer(&view, &visual));
+    assert_eq!(composer_text(&view, &visual), "Next question");
 }
 
 #[gpui::test]
@@ -510,4 +669,58 @@ async fn a_display_rule_changes_the_shown_text_but_not_the_stored_text_or_the_ne
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("The colour is red"), "{}", prompts[0]);
     assert!(!prompts[0].contains("The color is red"), "{}", prompts[0]);
+}
+
+#[gpui::test]
+async fn during_an_edit_attach_is_the_only_command_that_runs(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, "Question"), (Role::Assistant, "Answer")],
+    );
+    click(&mut visual, leak(edit_selector(0)));
+    select_all_and_clear(&mut visual);
+
+    submit(&mut visual, "/retry");
+
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some("Commands other than /attach are unavailable while editing a message.")
+    );
+    assert_eq!(composer_text(&view, &visual), "/retry", "the text is kept");
+    assert!(editing_in_composer(&view, &visual));
+    assert_eq!(stored_messages(&id).len(), 2);
+
+    select_all_and_clear(&mut visual);
+    submit(&mut visual, "/attach");
+
+    assert!(visual.did_prompt_for_paths(), "/attach opens the dialog");
+    visual.simulate_path_prompt_response(|_| None);
+    assert!(editing_in_composer(&view, &visual));
+}
+
+#[gpui::test]
+async fn switching_sessions_or_opening_the_library_cancels_an_edit_and_brings_back_the_draft(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("First", 1), ("Second", 1)]);
+    let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+    click_row(&mut visual, &ids[0]);
+    type_message(&mut visual, "my draft");
+    click(&mut visual, leak(edit_selector(0)));
+    assert_eq!(composer_text(&view, &visual), "message 0");
+
+    click_row(&mut visual, &ids[1]);
+
+    assert!(!editing_in_composer(&view, &visual));
+    assert_eq!(composer_text(&view, &visual), "my draft");
+
+    click(&mut visual, leak(edit_selector(0)));
+    assert!(editing_in_composer(&view, &visual));
+    click(&mut visual, LIBRARY_BUTTON_SELECTOR);
+
+    assert!(!editing_in_composer(&view, &visual));
+    assert_eq!(composer_text(&view, &visual), "my draft");
 }

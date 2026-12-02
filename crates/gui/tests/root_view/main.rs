@@ -6,12 +6,15 @@
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
+mod attachment_edits;
+mod attachments;
 mod backups;
 mod branching;
 mod chat;
 mod command_drawer;
 mod composer;
 mod composer_chips;
+mod condensing;
 mod import;
 mod library;
 mod messages;

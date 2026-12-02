@@ -16,8 +16,7 @@ pub use composer::ComposerConfig;
 pub use messages::MessagesConfig;
 pub use overrides::CliOverrides;
 pub use sections::{
-    BackupConfig, FileSummarizeMode, FilesConfig, GroupChatConfig, MAX_SUMMARIZATION_CONTEXT_SIZE,
-    SummarizationConfig,
+    BackupConfig, FilesConfig, GroupChatConfig, MAX_SUMMARIZATION_CONTEXT_SIZE, SummarizationConfig,
 };
 pub use unlock::UnlockConfig;
 pub use window::WindowConfig;

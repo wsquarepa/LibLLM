@@ -1,5 +1,7 @@
 //! Tokenise `@<path>` references at word boundaries.
 
+use std::path::{Path, PathBuf};
+
 /// Byte range of one `@<path>` token within the raw multi-line input,
 /// expressed as (`line`, `start`..`end`) where offsets index into the
 /// line returned by `raw.split('\n')`. `end` is exclusive and points one
@@ -112,17 +114,25 @@ fn is_empty_token(raw: &str) -> bool {
     false
 }
 
-/// Strip the leading backslash from every `\@` sequence in `text`,
-/// turning each into a literal `@`. Use after the tokeniser has
-/// decided which `@` tokens to act on. Escaped `@`s are emitted as
-/// plain characters here.
-///
-/// Simple global replace: `text.replace("\\@", "@")`. This does not
-/// implement a backslash escape ladder: `\\@` becomes `@`, not
-/// `\@` or `\\ + @`. A message that needs a literal `\` immediately
-/// before `@` must use a space or another character to separate them.
-pub fn unescape_at(text: &str) -> String {
-    text.replace("\\@", "@")
+/// Expands `~` and `~/...` against the home directory and joins a relative
+/// path onto `cwd`; absolute paths are returned unchanged.
+pub fn expand_path(raw: &str, cwd: &Path) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest);
+    }
+    if raw == "~"
+        && let Some(home) = dirs::home_dir()
+    {
+        return home;
+    }
+    let p = Path::new(raw);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        cwd.join(p)
+    }
 }
 
 #[cfg(test)]
@@ -195,13 +205,6 @@ mod tests {
     }
 
     #[test]
-    fn unescape_at_strips_backslash() {
-        assert_eq!(unescape_at("\\@literal"), "@literal");
-        assert_eq!(unescape_at("plain"), "plain");
-        assert_eq!(unescape_at("\\@a and \\@b"), "@a and @b");
-    }
-
-    #[test]
     fn empty_input_has_no_ranges() {
         assert!(file_reference_ranges("").is_empty());
     }
@@ -263,5 +266,41 @@ mod tests {
         assert!(!refs[0].is_quoted());
         assert_eq!(refs[1].path(), "b c.md");
         assert!(refs[1].is_quoted());
+    }
+
+    #[test]
+    fn expand_path_resolves_a_relative_path_against_the_working_directory() {
+        let cwd = Path::new("/work");
+        assert_eq!(
+            expand_path("notes/plan.md", cwd),
+            PathBuf::from("/work/notes/plan.md")
+        );
+        assert_eq!(expand_path("./a.md", cwd), PathBuf::from("/work/./a.md"));
+        assert_eq!(
+            expand_path("Lecture 29 notes.pdf", cwd),
+            PathBuf::from("/work/Lecture 29 notes.pdf")
+        );
+        assert_eq!(
+            expand_path("~other/a.md", cwd),
+            PathBuf::from("/work/~other/a.md"),
+            "only the user's own home is expanded"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn expand_path_keeps_an_absolute_path() {
+        assert_eq!(
+            expand_path("/etc/notes.md", Path::new("/work")),
+            PathBuf::from("/etc/notes.md")
+        );
+    }
+
+    #[test]
+    fn expand_path_expands_a_tilde_against_the_home_directory() {
+        let home = dirs::home_dir().expect("the test runs with a home directory");
+        let cwd = Path::new("/work");
+        assert_eq!(expand_path("~/notes/a.md", cwd), home.join("notes/a.md"));
+        assert_eq!(expand_path("~", cwd), home);
     }
 }

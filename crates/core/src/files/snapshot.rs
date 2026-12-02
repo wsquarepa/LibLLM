@@ -2,7 +2,7 @@
 //! detection helpers for identifying file-snapshot `Role::System`
 //! nodes in a loaded session tree.
 
-use super::error::{DelimiterKind, FileError};
+use super::error::FileError;
 
 /// Compose the wire-and-storage body for one attached file.
 pub fn build_snapshot_body(basename: &str, text: &str) -> String {
@@ -11,28 +11,18 @@ pub fn build_snapshot_body(basename: &str, text: &str) -> String {
     )
 }
 
-/// Fail with `FileError::Collision` if `text` contains either delimiter
-/// for the given basename on its own line.
-pub fn check_delimiter_collision(
-    path: &std::path::Path,
-    basename: &str,
-    text: &str,
-) -> Result<(), FileError> {
+/// Refuses `text` with [`FileError::DelimiterCollision`] when one of its lines equals either
+/// delimiter of a snapshot named `basename`.
+pub(super) fn check_delimiter_collision(basename: &str, text: &str) -> Result<(), FileError> {
     let start_marker = format!("<<<FILE {basename}>>>");
     let end_marker = format!("<<<END {basename}>>>");
-    for line in text.lines() {
-        if line == start_marker {
-            return Err(FileError::Collision {
-                path: path.to_path_buf(),
-                kind: DelimiterKind::Start,
-            });
-        }
-        if line == end_marker {
-            return Err(FileError::Collision {
-                path: path.to_path_buf(),
-                kind: DelimiterKind::End,
-            });
-        }
+    if text
+        .lines()
+        .any(|line| line == start_marker || line == end_marker)
+    {
+        return Err(FileError::DelimiterCollision {
+            name: basename.to_owned(),
+        });
     }
     Ok(())
 }
@@ -138,7 +128,6 @@ pub fn snapshot_inner_text(content: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn build_snapshot_body_has_matched_delimiters() {
@@ -149,50 +138,32 @@ mod tests {
 
     #[test]
     fn check_collision_accepts_clean_content() {
-        let path = Path::new("/tmp/clean.md");
-        assert!(check_delimiter_collision(path, "clean.md", "just text").is_ok());
+        assert!(check_delimiter_collision("clean.md", "just text").is_ok());
     }
 
     #[test]
     fn check_collision_flags_start_marker() {
-        let path = Path::new("/tmp/evil.md");
         let body = "normal\n<<<FILE evil.md>>>\nmore";
-        let err = check_delimiter_collision(path, "evil.md", body).unwrap_err();
-        match err {
-            FileError::Collision {
-                kind: DelimiterKind::Start,
-                ..
-            } => (),
-            other => panic!("expected Start collision, got {other:?}"),
-        }
+        let err = check_delimiter_collision("evil.md", body).unwrap_err();
+        assert!(matches!(err, FileError::DelimiterCollision { name } if name == "evil.md"));
     }
 
     #[test]
     fn check_collision_flags_end_marker() {
-        let path = Path::new("/tmp/evil.md");
-        let body = "<<<END evil.md>>>";
-        let err = check_delimiter_collision(path, "evil.md", body).unwrap_err();
-        match err {
-            FileError::Collision {
-                kind: DelimiterKind::End,
-                ..
-            } => (),
-            other => panic!("expected End collision, got {other:?}"),
-        }
+        let err = check_delimiter_collision("evil.md", "<<<END evil.md>>>").unwrap_err();
+        assert!(matches!(err, FileError::DelimiterCollision { .. }));
     }
 
     #[test]
     fn check_collision_ignores_mismatched_basename() {
-        let path = Path::new("/tmp/ok.md");
         let body = "<<<FILE other.md>>>\nnot about us";
-        assert!(check_delimiter_collision(path, "ok.md", body).is_ok());
+        assert!(check_delimiter_collision("ok.md", body).is_ok());
     }
 
     #[test]
     fn check_collision_requires_whole_line_match() {
-        let path = Path::new("/tmp/ok.md");
         let body = "look at <<<FILE ok.md>>> in text";
-        assert!(check_delimiter_collision(path, "ok.md", body).is_ok());
+        assert!(check_delimiter_collision("ok.md", body).is_ok());
     }
 
     #[test]
@@ -259,16 +230,9 @@ mod tests {
 
     #[test]
     fn check_collision_detects_crlf_line_endings() {
-        let path = std::path::Path::new("/tmp/evil.md");
         let body = "prefix\r\n<<<FILE evil.md>>>\r\nmore\r\n";
-        let err = check_delimiter_collision(path, "evil.md", body).unwrap_err();
-        match err {
-            FileError::Collision {
-                kind: DelimiterKind::Start,
-                ..
-            } => (),
-            other => panic!("expected Start collision, got {other:?}"),
-        }
+        let err = check_delimiter_collision("evil.md", body).unwrap_err();
+        assert!(matches!(err, FileError::DelimiterCollision { .. }));
     }
 
     #[test]

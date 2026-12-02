@@ -3,23 +3,29 @@
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
-//! Integration tests for the file-summary cache feature.
+//! Integration tests for how file summaries stand in for file snapshots in a summary prompt, and
+//! for their rows going with their session, and for `admc` condensing a continued session before
+//! its send.
+
+use std::collections::HashMap;
+use std::process::Stdio;
+
+use adamantine_core::files::{
+    FileSummary, FileSummaryStatus, NullFileSummaryLookup, build_snapshot_body, content_hash_hex,
+    snapshot_inner_text,
+};
+use adamantine_core::session::{Message, Role, Session};
+use adamantine_protocol::summarize::Summarizer;
+use adamantine_storage::db::Database;
+use adamantine_storage::db::file_summaries;
+use rusqlite::Connection;
+use tempfile::TempDir;
+use wiremock::matchers::{body_partial_json, method, path};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use crate::common;
 
-use adamantine_app::file_summarizer::FileSummarizer;
-use adamantine_core::files::{
-    FileToSummarize, NullFileSummaryLookup, build_snapshot_body, content_hash_hex,
-    snapshot_inner_text,
-};
-use adamantine_core::session::{Message, Role};
-use adamantine_protocol::summarize::Summarizer;
-use adamantine_storage::db::file_summaries::{self, FileSummaryStatus};
-use rusqlite::Connection;
-use std::sync::{Arc, Mutex};
-use tokio::sync::mpsc;
-
-fn setup_summarizer_conn(session_id: &str) -> Arc<Mutex<Connection>> {
+fn setup_conn(session_id: &str) -> Connection {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
     adamantine_storage::db::migrations::run_migrations(&conn).unwrap();
@@ -28,143 +34,30 @@ fn setup_summarizer_conn(session_id: &str) -> Arc<Mutex<Connection>> {
         rusqlite::params![session_id],
     )
     .unwrap();
-    Arc::new(Mutex::new(conn))
+    conn
 }
 
-#[tokio::test]
-async fn eager_schedule_transitions_to_done_with_mocked_summary() {
-    let mock = common::start_mock_summarize_server("This is the summary.").await;
-    let conn = setup_summarizer_conn("s1");
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let summarizer = FileSummarizer::new(
-        Arc::clone(&conn),
-        adamantine_protocol::client::ApiClient::new(
-            &mock.uri(),
-            true,
-            adamantine_core::config::Auth::None,
-        ),
-        "Summarize the file.".to_owned(),
-        tx,
-    );
-
-    let file = FileToSummarize {
-        basename: "a.md".to_owned(),
-        content_hash: "hash-a".to_owned(),
-        body: "raw file body".to_owned(),
-    };
-    summarizer.schedule("s1", &file);
-
-    let event = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
-        .await
-        .expect("summarizer should emit a ReadyEvent")
-        .expect("channel not closed");
-    assert_eq!(event.status, FileSummaryStatus::Done);
-
-    let row = file_summaries::lookup(&conn.lock().unwrap(), "s1", "hash-a")
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.status, FileSummaryStatus::Done);
-    assert_eq!(row.summary, "This is the summary.");
+/// The summaries of `snapshot_body`'s file, as `status` with `summary`.
+fn lookup_of(
+    snapshot_body: &str,
+    status: FileSummaryStatus,
+    summary: &str,
+) -> HashMap<String, FileSummary> {
+    let hash = content_hash_hex(snapshot_inner_text(snapshot_body).as_bytes());
+    HashMap::from([(
+        hash,
+        FileSummary {
+            basename: "doc.md".to_owned(),
+            summary: summary.to_owned(),
+            status,
+        },
+    )])
 }
 
-#[tokio::test]
-async fn permanent_failure_transitions_to_failed() {
-    let mock = common::start_mock_failing_server().await;
-    let conn = setup_summarizer_conn("s1");
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let summarizer = FileSummarizer::new(
-        Arc::clone(&conn),
-        adamantine_protocol::client::ApiClient::new(
-            &mock.uri(),
-            true,
-            adamantine_core::config::Auth::None,
-        ),
-        "Summarize the file.".to_owned(),
-        tx,
-    );
-
-    let file = FileToSummarize {
-        basename: "a.md".to_owned(),
-        content_hash: "hash-a".to_owned(),
-        body: "raw file body".to_owned(),
-    };
-    summarizer.schedule("s1", &file);
-
-    let event = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
-        .await
-        .expect("summarizer should emit a ReadyEvent")
-        .expect("channel not closed");
-    assert_eq!(event.status, FileSummaryStatus::Failed);
-
-    let row = file_summaries::lookup(&conn.lock().unwrap(), "s1", "hash-a")
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.status, FileSummaryStatus::Failed);
-}
-
-#[tokio::test]
-async fn ensure_ready_waits_for_pending_then_resolves() {
-    let mock = common::start_mock_summarize_server("delayed summary").await;
-    let conn = setup_summarizer_conn("s1");
-    let (tx, _rx) = mpsc::unbounded_channel();
-    let summarizer = FileSummarizer::new(
-        Arc::clone(&conn),
-        adamantine_protocol::client::ApiClient::new(
-            &mock.uri(),
-            true,
-            adamantine_core::config::Auth::None,
-        ),
-        "Summarize the file.".to_owned(),
-        tx,
-    );
-
-    let file = FileToSummarize {
-        basename: "a.md".to_owned(),
-        content_hash: "hash-a".to_owned(),
-        body: "raw file body".to_owned(),
-    };
-    summarizer.schedule("s1", &file);
-    summarizer
-        .ensure_ready("s1", std::slice::from_ref(&file))
-        .await
-        .unwrap();
-
-    let row = file_summaries::lookup(&conn.lock().unwrap(), "s1", "hash-a")
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.status, FileSummaryStatus::Done);
-    assert_eq!(row.summary, "delayed summary");
-}
-
-#[tokio::test]
-async fn summary_substitution_in_summarize_prompt_hides_raw_body() {
-    let mock = common::start_mock_summarize_server("FILE_SUMMARY").await;
-    let conn = setup_summarizer_conn("s1");
-    let (tx, _rx) = mpsc::unbounded_channel();
-    let summarizer = FileSummarizer::new(
-        Arc::clone(&conn),
-        adamantine_protocol::client::ApiClient::new(
-            &mock.uri(),
-            true,
-            adamantine_core::config::Auth::None,
-        ),
-        "Summarize the file.".to_owned(),
-        tx,
-    );
-
+#[test]
+fn summary_substitution_in_summarize_prompt_hides_raw_body() {
     let snapshot_body = build_snapshot_body("doc.md", "SECRET_RAW_CONTENT");
-    let inner = snapshot_inner_text(&snapshot_body).to_owned();
-    let hash = content_hash_hex(inner.as_bytes());
-    let file = FileToSummarize {
-        basename: "doc.md".to_owned(),
-        content_hash: hash,
-        body: inner,
-    };
-    summarizer.schedule("s1", &file);
-    summarizer
-        .ensure_ready("s1", std::slice::from_ref(&file))
-        .await
-        .unwrap();
+    let lookup = lookup_of(&snapshot_body, FileSummaryStatus::Done, "FILE_SUMMARY");
 
     let msgs = [
         Message::new(Role::User, "hi".to_owned()),
@@ -172,82 +65,49 @@ async fn summary_substitution_in_summarize_prompt_hides_raw_body() {
         Message::new(Role::Assistant, "reply".to_owned()),
     ];
     let refs: Vec<&Message> = msgs.iter().collect();
-    let lookup = adamantine_core::files::ScopedFileSummaryLookup {
-        session_id: "s1",
-        resolver: &summarizer,
-    };
     let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &lookup);
     assert!(prompt.contains("FILE_SUMMARY"));
     assert!(!prompt.contains("SECRET_RAW_CONTENT"));
 }
 
-#[tokio::test]
-async fn failed_summary_produces_placeholder_in_prompt() {
-    let mock = common::start_mock_failing_server().await;
-    let conn = setup_summarizer_conn("s1");
-    let (tx, _rx) = mpsc::unbounded_channel();
-    let summarizer = FileSummarizer::new(
-        Arc::clone(&conn),
-        adamantine_protocol::client::ApiClient::new(
-            &mock.uri(),
-            true,
-            adamantine_core::config::Auth::None,
-        ),
-        "Summarize the file.".to_owned(),
-        tx,
-    );
-
+#[test]
+fn failed_summary_produces_placeholder_in_prompt() {
     let snapshot_body = build_snapshot_body("doc.md", "SECRET_RAW_CONTENT");
-    let inner = snapshot_inner_text(&snapshot_body).to_owned();
-    let hash = content_hash_hex(inner.as_bytes());
-    let file = FileToSummarize {
-        basename: "doc.md".to_owned(),
-        content_hash: hash,
-        body: inner,
-    };
-    summarizer.schedule("s1", &file);
-    summarizer
-        .ensure_ready("s1", std::slice::from_ref(&file))
-        .await
-        .unwrap();
+    let lookup = lookup_of(
+        &snapshot_body,
+        FileSummaryStatus::Failed,
+        "Too large to summarize",
+    );
 
     let msgs = [Message::new(Role::System, snapshot_body)];
     let refs: Vec<&Message> = msgs.iter().collect();
-    let lookup = adamantine_core::files::ScopedFileSummaryLookup {
-        session_id: "s1",
-        resolver: &summarizer,
-    };
     let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &lookup);
     assert!(prompt.contains("summary unavailable"));
+    assert!(!prompt.contains("Too large to summarize"));
     assert!(!prompt.contains("SECRET_RAW_CONTENT"));
 }
 
-#[tokio::test]
-async fn cascade_delete_removes_summary_rows() {
-    let conn = setup_summarizer_conn("s1");
-    {
-        let guard = conn.lock().unwrap();
-        file_summaries::insert_pending(&guard, "s1", "hash-a", "a.md").unwrap();
-    }
+#[test]
+fn cascade_delete_removes_summary_rows() {
+    let conn = setup_conn("s1");
+    file_summaries::insert_pending(&conn, "s1", "hash-a", "a.md").unwrap();
     assert!(
-        file_summaries::lookup(&conn.lock().unwrap(), "s1", "hash-a")
+        file_summaries::lookup(&conn, "s1", "hash-a")
             .unwrap()
             .is_some()
     );
 
-    conn.lock()
-        .unwrap()
-        .execute("DELETE FROM sessions WHERE id = 's1'", [])
+    conn.execute("DELETE FROM sessions WHERE id = 's1'", [])
         .unwrap();
     assert!(
-        file_summaries::lookup(&conn.lock().unwrap(), "s1", "hash-a")
+        file_summaries::lookup(&conn, "s1", "hash-a")
             .unwrap()
             .is_none()
     );
 }
 
-#[tokio::test]
-async fn null_lookup_renders_placeholder() {
+#[test]
+fn null_lookup_renders_placeholder() {
     let snapshot_body = build_snapshot_body("doc.md", "RAW_BODY_PRESENT");
     let msgs = [Message::new(Role::System, snapshot_body)];
     let refs: Vec<&Message> = msgs.iter().collect();
@@ -256,161 +116,302 @@ async fn null_lookup_renders_placeholder() {
     assert!(!prompt.contains("RAW_BODY_PRESENT"));
 }
 
-#[tokio::test]
-async fn fresh_encrypted_session_schedules_after_unlock_save() {
-    let mock = common::start_mock_summarize_server("fresh session summary").await;
+const SESSION: &str = "existing";
+const SUMMARY_TEXT: &str = "SUMMARY-MARKER";
+const REPLY_TEXT: &str = "reply-marker";
+/// A context of 2048 tokens triggers at 10%, which three of the six stored messages cross, and
+/// keeps two units verbatim.
+const CONDENSING_CONFIG: &str =
+    "[summarization]\ncontext_size = 2048\ntrigger_percent = 10\nkeep_last = 2\n";
 
-    let tmp = tempfile::tempdir().unwrap();
-    let db_path = tmp.path().join("data.db");
-    let salt = [0u8; 16];
-    let key = Arc::new(adamantine_core::crypto::derive_key("test-passkey", &salt).unwrap());
-    let session_id = "fresh-session";
+/// The history of `existing`: six messages of ninety tokens each, oldest first.
+fn long_history() -> Vec<(Role, String)> {
+    ["apple", "banana", "cherry", "date", "elder", "fig"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, word)| {
+            let role = if index % 2 == 0 {
+                Role::User
+            } else {
+                Role::Assistant
+            };
+            (role, format!("{word} ").repeat(60))
+        })
+        .collect()
+}
 
-    {
-        let mut db = adamantine_storage::db::Database::open(&db_path, Some(&key)).unwrap();
-        let empty_session = adamantine_core::session::Session {
-            tree: adamantine_core::session::MessageTree::new(),
-            model: None,
-            template: None,
-            system_prompt: None,
-            character: None,
-            worldbooks: Vec::new(),
-            persona: None,
-            scenario: None,
-            characters: Vec::new(),
-            chat_mode: adamantine_core::group_chat::ChatMode::default(),
-            author_note: None,
-        };
-        db.save_session(session_id, &empty_session).unwrap();
+struct Run {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+/// A data directory holding the session `existing`, and the directory the runs start from.
+struct Fixture {
+    files: TempDir,
+    data: TempDir,
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test helper fails the test when its fixture cannot be built or observed"
+)]
+impl Fixture {
+    fn new(history: &[(Role, String)], config: &str) -> Self {
+        let data = tempfile::tempdir().unwrap();
+        let mut session = Session::default();
+        for (role, text) in history {
+            session
+                .tree
+                .push(session.tree.head(), Message::new(*role, text.clone()));
+        }
+        Database::open(&data.path().join("data.db"), None)
+            .unwrap()
+            .insert_session(SESSION, &session)
+            .unwrap();
+        std::fs::write(data.path().join("config.toml"), config).unwrap();
+        Self {
+            files: tempfile::tempdir().unwrap(),
+            data,
+        }
     }
 
-    let mut config = adamantine_core::config::Config::default();
-    config.summarization.api_url = Some(mock.uri());
-    let cli_overrides = adamantine_core::config::CliOverrides::default();
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let summarizer = adamantine_app::file_summarizer::build_file_summarizer(
-        &db_path,
-        Some(&key),
-        &config,
-        &cli_overrides,
-        tx,
-    )
-    .unwrap();
+    /// Continues `existing` with `message` against `server`, with `flags` added.
+    async fn send(&self, server: &MockServer, message: &str, flags: &[&str]) -> Run {
+        let mut command = std::process::Command::new(common::client_bin());
+        command
+            .current_dir(self.files.path())
+            .arg("-d")
+            .arg(self.data.path())
+            .args(["--no-encrypt", "--api-url", &server.uri()])
+            .args(["--continue", SESSION, "-m", message])
+            .args(flags)
+            .env_remove("ADAMANTINE_PASSKEY")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = tokio::task::spawn_blocking(move || command.output().unwrap())
+            .await
+            .unwrap();
+        Run {
+            code: output.status.code(),
+            stdout: String::from_utf8(output.stdout).unwrap(),
+            stderr: String::from_utf8(output.stderr).unwrap(),
+        }
+    }
 
-    let file = FileToSummarize {
-        basename: "a.md".to_owned(),
-        content_hash: "hash-a".to_owned(),
-        body: "raw file body".to_owned(),
+    fn stored_branch(&self) -> Vec<(Role, String)> {
+        let db = Database::open_for_reading(&self.data.path().join("data.db"), None).unwrap();
+        db.load_session(SESSION)
+            .unwrap()
+            .tree
+            .branch_path()
+            .into_iter()
+            .map(|message| (message.role, message.content.clone()))
+            .collect()
+    }
+}
+
+/// How the server answers the summary request, which is the one that does not stream.
+enum SummaryAnswer {
+    Text(&'static str),
+    Failure,
+}
+
+/// A server whose tokenizer counts a token per four bytes, whose streamed reply is
+/// [`REPLY_TEXT`], and whose non-streamed request, which only condensing makes, gets `answer`.
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test helper fails the test when its fixture cannot be built or observed"
+)]
+async fn server(answer: SummaryAnswer) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/tokenize"))
+        .respond_with(|request: &Request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            let bytes = body["content"].as_str().unwrap_or_default().len();
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "tokens": vec![0; bytes / 4] }))
+        })
+        .mount(&server)
+        .await;
+    let summary = match answer {
+        SummaryAnswer::Text(text) => ResponseTemplate::new(200)
+            .set_body_json(serde_json::json!({ "choices": [{ "text": text }] })),
+        SummaryAnswer::Failure => ResponseTemplate::new(500).set_body_string("summary broke"),
     };
-    summarizer.schedule(session_id, &file);
+    Mock::given(method("POST"))
+        .and(path("/completions"))
+        .and(body_partial_json(serde_json::json!({ "stream": false })))
+        .respond_with(summary)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/completions"))
+        .and(body_partial_json(serde_json::json!({ "stream": true })))
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+            "data: {{\"choices\":[{{\"text\":\"{REPLY_TEXT}\"}}]}}\n\ndata: [DONE]\n\n"
+        )))
+        .mount(&server)
+        .await;
+    server
+}
 
-    let event = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+/// The prompts of the completion requests that stream (the send) or do not (the summary).
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test helper fails the test when its fixture cannot be built or observed"
+)]
+async fn prompts(server: &MockServer, streaming: bool) -> Vec<String> {
+    server
+        .received_requests()
         .await
-        .expect("summarizer should emit a ReadyEvent")
-        .expect("channel not closed");
-    assert_eq!(event.status, FileSummaryStatus::Done);
-    assert_eq!(event.session_id, session_id);
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path() == "/completions")
+        .map(|request| serde_json::from_slice::<serde_json::Value>(&request.body).unwrap())
+        .filter(|body| body["stream"] == streaming)
+        .map(|body| body["prompt"].as_str().unwrap().to_owned())
+        .collect()
 }
 
-#[test]
-fn build_file_summarizer_opens_encrypted_db() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db_path = tmp.path().join("data.db");
-    let salt = [0u8; 16];
-    let key = Arc::new(adamantine_core::crypto::derive_key("test-passkey", &salt).unwrap());
-
-    let _ = adamantine_storage::db::Database::open(&db_path, Some(&key)).unwrap();
-
-    let (tx, _rx) = mpsc::unbounded_channel();
-    let config = adamantine_core::config::Config::default();
-    let cli_overrides = adamantine_core::config::CliOverrides::default();
-
-    let summarizer = adamantine_app::file_summarizer::build_file_summarizer(
-        &db_path,
-        Some(&key),
-        &config,
-        &cli_overrides,
-        tx,
-    )
-    .expect("helper must open the encrypted DB");
-
-    assert!(
-        summarizer
-            .lookup("nonexistent-session", "nonexistent-hash")
-            .is_none()
-    );
+fn summary_position(branch: &[(Role, String)]) -> Option<usize> {
+    branch.iter().position(|(role, _)| *role == Role::Summary)
 }
 
-/// Destroy All always quiesces the summarizer before snapshot. When the
-/// snapshot then fails, the UI re-inits a fresh instance on the same connection
-/// so scheduling works again without a process restart.
 #[tokio::test]
-async fn reinit_after_shutdown_restores_schedule() {
-    let conn = setup_summarizer_conn("s-reinit");
-    let (tx, _rx) = mpsc::unbounded_channel();
-    let summarizer = FileSummarizer::new(
-        Arc::clone(&conn),
-        adamantine_protocol::client::ApiClient::new(
-            "http://127.0.0.1:1",
-            true,
-            adamantine_core::config::Auth::None,
-        ),
-        "Summarize the file.".to_owned(),
-        tx.clone(),
-    );
+async fn a_continued_session_over_the_trigger_is_condensed_before_the_send() {
+    let fixture = Fixture::new(&long_history(), CONDENSING_CONFIG);
+    let server = server(SummaryAnswer::Text(SUMMARY_TEXT)).await;
 
-    let file_pre = FileToSummarize {
-        basename: "pre.md".to_owned(),
-        content_hash: "hash-pre".to_owned(),
-        body: "body pre".to_owned(),
-    };
-    summarizer.schedule("s-reinit", &file_pre);
-    assert!(
-        file_summaries::lookup(&conn.lock().unwrap(), "s-reinit", "hash-pre")
-            .unwrap()
-            .is_some(),
-        "pre-condition: schedule must work before shutdown"
-    );
+    let run = fixture.send(&server, "and then?", &[]).await;
 
-    // Destroy All quiesce step.
-    summarizer.shutdown().await;
-    let file_dead = FileToSummarize {
-        basename: "dead.md".to_owned(),
-        content_hash: "hash-dead".to_owned(),
-        body: "body dead".to_owned(),
-    };
-    summarizer.schedule("s-reinit", &file_dead);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, format!("{REPLY_TEXT}\n"));
     assert!(
-        file_summaries::lookup(&conn.lock().unwrap(), "s-reinit", "hash-dead")
-            .unwrap()
-            .is_none(),
-        "shut-down instance must refuse new work"
+        run.stderr.contains("Condensing conversation\u{2026}"),
+        "{}",
+        run.stderr
     );
+    assert!(
+        run.stderr.contains("Condensed 4 messages"),
+        "{}",
+        run.stderr
+    );
+    let branch = fixture.stored_branch();
+    assert_eq!(summary_position(&branch), Some(4), "{branch:?}");
+    assert_eq!(branch[4].1, SUMMARY_TEXT);
+    assert!(branch[3].1.starts_with("date"), "{branch:?}");
+    assert!(branch[5].1.starts_with("elder"), "{branch:?}");
+    let summary_prompts = prompts(&server, false).await;
+    assert_eq!(summary_prompts.len(), 1);
+    assert!(summary_prompts[0].contains("apple") && summary_prompts[0].contains("date"));
+    assert!(!summary_prompts[0].contains("elder"));
+    let sent = prompts(&server, true).await;
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains(SUMMARY_TEXT), "{}", sent[0]);
+    assert!(
+        !sent[0].contains("apple") && sent[0].contains("elder"),
+        "{}",
+        sent[0]
+    );
+}
 
-    let config = adamantine_core::config::Config {
-        api_url: Some("http://127.0.0.1:1".to_owned()),
-        tls_skip_verify: true,
-        files: adamantine_core::config::FilesConfig {
-            summary_prompt: "Summarize the file.".to_owned(),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let restored = adamantine_app::file_summarizer::reload_file_summarizer(
-        &summarizer,
-        &config,
-        &adamantine_core::config::CliOverrides::default(),
-    );
-    let file_post = FileToSummarize {
-        basename: "post.md".to_owned(),
-        content_hash: "hash-post".to_owned(),
-        body: "body post".to_owned(),
-    };
-    restored.schedule("s-reinit", &file_post);
+#[tokio::test]
+async fn the_file_attached_to_the_message_counts_toward_the_trigger_and_is_kept_verbatim() {
+    let history = [
+        (Role::User, "one".to_owned()),
+        (Role::Assistant, "two".to_owned()),
+        (Role::User, "three".to_owned()),
+        (Role::Assistant, "four".to_owned()),
+    ];
+    let fixture = Fixture::new(&history, CONDENSING_CONFIG);
+    std::fs::write(fixture.files.path().join("notes.md"), "lemon ".repeat(100)).unwrap();
+    let server = server(SummaryAnswer::Text(SUMMARY_TEXT)).await;
+
+    let without = fixture.send(&server, "again", &[]).await;
+    assert!(!without.stderr.contains("Condensing"), "{}", without.stderr);
+    assert_eq!(summary_position(&fixture.stored_branch()), None);
+
+    let run = fixture.send(&server, "read @notes.md", &[]).await;
+
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
     assert!(
-        file_summaries::lookup(&conn.lock().unwrap(), "s-reinit", "hash-post")
-            .unwrap()
-            .is_some(),
-        "re-inited summarizer must accept schedule after failed destroy-all snapshot"
+        run.stderr.contains("Condensing conversation\u{2026}"),
+        "{}",
+        run.stderr
     );
+    let sent = prompts(&server, true).await;
+    assert!(
+        sent.last().unwrap().contains("lemon"),
+        "{}",
+        sent.last().unwrap()
+    );
+    let summary_prompts = prompts(&server, false).await;
+    assert_eq!(summary_prompts.len(), 1);
+    assert!(
+        !summary_prompts[0].contains("lemon"),
+        "{}",
+        summary_prompts[0]
+    );
+}
+
+#[tokio::test]
+async fn a_failing_summary_request_warns_and_the_send_still_succeeds() {
+    let fixture = Fixture::new(&long_history(), CONDENSING_CONFIG);
+    let server = server(SummaryAnswer::Failure).await;
+
+    let run = fixture.send(&server, "and then?", &[]).await;
+
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, format!("{REPLY_TEXT}\n"));
+    assert!(
+        run.stderr.contains("Condensing conversation\u{2026}"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr
+            .contains("Warning: could not condense the conversation"),
+        "{}",
+        run.stderr
+    );
+    let branch = fixture.stored_branch();
+    assert_eq!(summary_position(&branch), None, "{branch:?}");
+    assert_eq!(branch.len(), 8);
+    assert_eq!(branch[7].1, REPLY_TEXT);
+    assert_eq!(prompts(&server, true).await.len(), 1);
+}
+
+#[tokio::test]
+async fn no_summarize_sends_without_condensing() {
+    let fixture = Fixture::new(&long_history(), CONDENSING_CONFIG);
+    let server = server(SummaryAnswer::Text(SUMMARY_TEXT)).await;
+
+    let run = fixture
+        .send(&server, "and then?", &["--no-summarize"])
+        .await;
+
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, format!("{REPLY_TEXT}\n"));
+    assert!(!run.stderr.contains("ondens"), "{}", run.stderr);
+    assert_eq!(summary_position(&fixture.stored_branch()), None);
+    assert!(prompts(&server, false).await.is_empty());
+    assert!(prompts(&server, true).await[0].contains("apple"));
+}
+
+#[tokio::test]
+async fn disabled_in_config_sends_without_condensing() {
+    let fixture = Fixture::new(
+        &long_history(),
+        &format!("{CONDENSING_CONFIG}enabled = false\n"),
+    );
+    let server = server(SummaryAnswer::Text(SUMMARY_TEXT)).await;
+
+    let run = fixture.send(&server, "and then?", &[]).await;
+
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    assert!(!run.stderr.contains("ondens"), "{}", run.stderr);
+    assert!(prompts(&server, false).await.is_empty());
 }

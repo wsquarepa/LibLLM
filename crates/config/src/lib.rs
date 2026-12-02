@@ -77,6 +77,10 @@ pub enum ConfigError {
 /// Top-level keys that 4.0 removed, replaced by `[appearance] theme_mode`.
 const REMOVED_KEYS: [&str; 2] = ["theme", "theme_colors"];
 
+/// Settings 4.0 removed without a replacement, as `(table, key)`: an existing value is ignored
+/// on read and dropped on the next save.
+const DROPPED_KEYS: [(&str, &str); 1] = [("files", "summarize_mode")];
+
 fn removed_keys_message(path: &Path, keys: &[&str]) -> String {
     let (subject, verb, pronoun) = match keys {
         [only] => (format!("'{only}' setting"), "was", "it"),
@@ -277,6 +281,7 @@ fn save_at(path: &Path, cfg: &Config) -> Result<(), ConfigError> {
             let new = toml::Table::try_from(cfg).map_err(ConfigError::Serialize)?;
             let formatted = parse_document(path, &serialized)?;
             merge_config(document.as_table_mut(), &old, &new, formatted.as_table());
+            drop_removed_settings(&mut document);
             document.to_string()
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => serialized,
@@ -308,6 +313,14 @@ fn save_at(path: &Path, cfg: &Config) -> Result<(), ConfigError> {
                 .map_err(|source| ConfigError::Write { path: path.to_path_buf(), source })
         }
     )
+}
+
+fn drop_removed_settings(document: &mut DocumentMut) {
+    for (table, key) in DROPPED_KEYS {
+        if let Some(table) = document.get_mut(table).and_then(Item::as_table_like_mut) {
+            table.remove(key);
+        }
+    }
 }
 
 fn parse_document(path: &Path, contents: &str) -> Result<DocumentMut, ConfigError> {
@@ -453,6 +466,26 @@ mod tests {
                 .replace("= false", "= true")
                 .replace("default_persona = 'ada'\n", "")
                 .replace("+5", "9")
+        );
+    }
+
+    #[test]
+    fn a_summarize_mode_loads_ignored_and_is_dropped_on_the_next_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[files]\nsummarize_mode = \"eager\" # 3.x\nsummary_prompt = 'Be brief.'\n",
+        )
+        .unwrap();
+
+        let config = load_at(&path).unwrap();
+        save_at(&path, &config).unwrap();
+
+        assert_eq!(config.files.summary_prompt, "Be brief.");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[files]\nsummary_prompt = 'Be brief.'\n"
         );
     }
 

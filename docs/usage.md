@@ -18,6 +18,8 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Go to the next step of the new-session wizard, or create the session on the last one | Ctrl+Enter | Cmd+Enter |
 | Pick the card at the cursor in the new-session wizard (a picked character is dropped) | Space / Enter | Space / Enter |
 | Open the command drawer (not while a dialog is open) | Ctrl+K | Cmd+K |
+| Attach files to the draft (not while a dialog is open) | Ctrl+O | Cmd+O |
+| Remove the focused attachment from the draft | Delete / Backspace | Delete / Backspace |
 | Move between controls | Tab / Shift+Tab | Tab / Shift+Tab |
 | Activate a button, picker, toggle or message action | Enter / Space | Enter / Space |
 | Move the sidebar selection or focused-message cursor | Up / Down | Up / Down |
@@ -82,6 +84,18 @@ first opens the drawer, and the second, typed while the query is empty, closes i
 into the composer.
 Escape closes the command drawer, a suggestion list or an inline editor before stopping a reply.
 Text fields also support the platform's usual selection, clipboard and undo shortcuts.
+
+The paperclip at the start of the composer's footer, Ctrl/Cmd+O and `/attach` open the file
+dialog, where several text files or PDFs can be chosen. Each file is read straight away into a
+thumbnail under the draft, which shows its name, the size of its text and its token count; the
+token count under the composer includes them. A file that cannot be attached is refused there,
+with the reason, and the draft is left as it is. Send waits until every file is read. Sending
+stores each file's text ahead of the message, which is stored as typed, so Retry and branches
+reuse that text even after the file changes or is deleted. In the chat, a message's files show as
+chips in its header. Enter or a click on a thumbnail or a chip opens a viewer with the file's name,
+size, token count and the text exactly as the model received it, with Copy; Escape closes it and
+returns to the thumbnail or chip. A message's context menu lists its files under **Attachments**,
+each opening the same viewer. With `[files] enabled = false` in `config.toml`, none of these attach.
 
 ## Sidebar
 
@@ -218,6 +232,8 @@ admc -d ./project-data --no-encrypt --continue <session-id> -m "Now explain it t
 
 The first command prints the session ID to stderr.
 
+When the next message would take a continued session past `[summarization] trigger_percent` of its context, `admc` condenses the older messages into a Summary first, by the same rule as the desktop app. It prints "Condensing conversation…" and the outcome to stderr, and the reply alone goes to stdout. If condensing fails, `admc` prints a warning and sends with the oldest messages left out, and the exit status is still 0. Pass `--no-summarize` to skip condensing for one run. A run that attaches characters with `-c` saves its turn as a new session, so `-c` with `--continue` never condenses.
+
 For an encrypted data directory in scripts, `ADAMANTINE_ASKPASS` can name a program that prints the passkey instead of passing `--passkey`; see [CLI Reference](cli.md#passkey-from-a-program).
 
 ## Characters And Personas
@@ -266,6 +282,10 @@ Summarize @notes/project-plan.md
 ```
 
 Adamantine Chat stores the attached snapshot with the message, so retries and branch changes keep using the same file content.
+
+Bytes piped to `admc` are attached as a file named `stdin`, ahead of the files the message names. With `[files] enabled = false`, piped stdin is not attached and `@<path>` text is sent as typed.
+
+The model sees `[project-plan.md]` in place of a token that names one of the message's attachments; any other `@` text, such as `email@example.com` or `\@name`, is sent exactly as typed. A file that cannot be attached (missing, unreadable, over a size limit, not text or a PDF, or longer than the context on its own) stops the send with a reason naming it, and nothing is stored.
 
 File size limits and summary behavior are configured in `[files]` and `[summarization]`. See [Configuration](configuration.md).
 

@@ -1,6 +1,7 @@
 //! The composer: the card that holds the text and the chips, the line over it while a reply
 //! generates, and the context strip under it.
 
+use adamantine_app::condensing::CONDENSING_STATUS;
 use adamantine_core::session::Role;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FontWeight,
@@ -61,6 +62,7 @@ const NO_SESSION_REASON: &str = "Open or start a session to send a message.";
 /// Why Send is disabled while the chat has no connection and nothing says why.
 const NOT_CONNECTED_REASON: &str = "The app is not connected to a server.";
 const EMPTY_DRAFT_REASON: &str = "Type a message to send it.";
+const READING_ATTACHMENTS_REASON: &str = "Wait for the attached files to be read.";
 /// What the placeholder says after naming the character.
 const PLACEHOLDER_HINTS: &str = "   / commands  \u{b7}  @ mention";
 const ENTER_SENDS_HINT: &str = "Enter to send \u{b7} Shift+Enter for a new line";
@@ -73,7 +75,7 @@ const MODIFIER_ENTER_SENDS_HINT: &str = if cfg!(target_os = "macos") {
 };
 
 /// `number` with a comma before every group of three digits but the first.
-fn thousands_separated(number: usize) -> String {
+pub(super) fn thousands_separated(number: usize) -> String {
     let digits = number.to_string();
     digits
         .chars()
@@ -93,6 +95,15 @@ fn context_strip_label(tokens: Option<usize>, limit: Option<usize>) -> String {
     match limit {
         Some(limit) => format!("{tokens} / {} tokens", thousands_separated(limit)),
         None => format!("{tokens} tokens"),
+    }
+}
+
+/// `label`, followed by how many attached files it leaves out because they have no count.
+fn with_uncounted_files(label: String, uncounted: usize) -> String {
+    match uncounted {
+        0 => label,
+        1 => format!("{label} {STATUS_SEPARATOR} 1 file not counted"),
+        files => format!("{label} {STATUS_SEPARATOR} {files} files not counted"),
     }
 }
 
@@ -118,14 +129,22 @@ fn writing_label(name: &str, seconds: u64) -> String {
 
 impl ChatView {
     /// The token count under the composer, as the context strip shows it: the next prompt's
-    /// tokens against [`NextPrompt::context_limit`], the limit that prompt is trimmed to,
-    /// which a server's report can only lower from the configured size. A prompt not yet
-    /// counted, as in a chat with no session or no connection, shows an ellipsis for its count
-    /// and no limit.
+    /// tokens, with those of each file attached to the draft added, against
+    /// [`NextPrompt::context_limit`], the limit that prompt is trimmed to, which a server's
+    /// report can only lower from the configured size. A prompt not yet counted, as in a chat
+    /// with no session or no connection, shows an ellipsis for its count and no limit. Files
+    /// kept by an edit that could not be counted are named after the count, which leaves them
+    /// out.
     ///
     /// [`NextPrompt::context_limit`]: adamantine_app::chat::NextPrompt::context_limit
     pub fn context_strip(&self) -> String {
-        context_strip_label(self.prompt_tokens, self.context_limit)
+        let tokens = self
+            .prompt_tokens
+            .map(|tokens| tokens + self.attachments.tokens());
+        with_uncounted_files(
+            context_strip_label(tokens, self.context_limit),
+            self.attachments.uncounted(),
+        )
     }
 
     /// The hint under the composer that says which keys send.
@@ -136,6 +155,9 @@ impl ChatView {
     /// The text of the line over the composer while a reply generates.
     pub fn writing_status(&self, cx: &App) -> Option<String> {
         let generation = self.generation.as_ref().filter(|_| self.draft.is_some())?;
+        if self.waits_for_summary() {
+            return Some(CONDENSING_STATUS.to_owned());
+        }
         let writer = self.shown.as_ref().map_or_else(Default::default, |shown| {
             shown.authors.author(Role::Assistant, None).name.to_owned()
         });
@@ -200,6 +222,8 @@ impl ChatView {
                     .clone()
                     .unwrap_or_else(|| NOT_CONNECTED_REASON.into()),
             )
+        } else if self.attachments.is_reading() {
+            Some(READING_ATTACHMENTS_REASON.into())
         } else if self.composer.read(cx).value().trim().is_empty() {
             Some(EMPTY_DRAFT_REASON.into())
         } else {
@@ -219,12 +243,14 @@ impl ChatView {
             .drawn_status
             .clone()
             .map(|status| self.status_line(status, cx));
+        let edit_line = self.composer_edit_line(cx);
         v_flex()
             .gap(COMPOSER_GAP)
             .child(
                 v_flex()
                     .children(status)
                     .children(docked)
+                    .children(edit_line)
                     .child(self.composer_card(cx)),
             )
             .child(self.context_strip_row(cx))
@@ -244,7 +270,7 @@ impl ChatView {
             hsla(0., 0., 0., CARD_SHADOW_ALPHA),
         )
         .blur_radius(CARD_SHADOW_BLUR);
-        v_flex()
+        let card = v_flex()
             .debug_selector(|| COMPOSER_CARD_SELECTOR.to_owned())
             .bg(background)
             .border_1()
@@ -252,6 +278,15 @@ impl ChatView {
             .rounded(CARD_RADIUS)
             .overflow_hidden()
             .shadow(vec![shadow])
+            // Escape from anywhere in the card, the text or a file, cancels an edit open in it.
+            .on_action(cx.listener(|view, _: &Escape, window, cx| {
+                if view.is_editing_in_composer() {
+                    view.cancel_composer_edit(window, cx);
+                    window.focus(&view.composer_focus(cx), cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_drag_move(
                 cx.listener(|view, event: &DragMoveEvent<ExternalPaths>, _, cx| {
                     let over = event.bounds.contains(&event.event.position);
@@ -262,7 +297,10 @@ impl ChatView {
                 }),
             )
             .child(self.composer_body(cx))
-            .child(self.composer_footer(cx))
+            .children(self.paste_row(cx))
+            .children(self.attachment_area(cx))
+            .child(self.composer_footer(cx));
+        self.with_drop_prompt(card, cx)
     }
 
     fn composer_body(&self, cx: &mut Context<Self>) -> Div {
@@ -297,6 +335,13 @@ impl ChatView {
             }))
             .child(
                 Textarea::new(&self.composer)
+                    .on_paste({
+                        let view = cx.weak_entity();
+                        move |item, window, cx| {
+                            view.update(cx, |view, cx| view.paste_into_composer(item, window, cx))
+                                .unwrap_or(false)
+                        }
+                    })
                     .appearance(false)
                     .with_size(FIELD_SIZE)
                     .text_size(cx.theme().font_size)
@@ -305,7 +350,7 @@ impl ChatView {
             )
     }
 
-    /// The chips, pushed to the right, and the round button after them.
+    /// The paperclip, the chips pushed to the right, and the round button after them.
     fn composer_footer(&self, cx: &mut Context<Self>) -> Div {
         let action = if self.generation.is_some() {
             self.stop_button(cx)
@@ -318,6 +363,7 @@ impl ChatView {
             .pb(FOOTER_PADDING)
             .gap(FOOTER_GAP)
             .items_center()
+            .children(self.attach_button(cx))
             .child(div().flex_1().min_w_0().child(self.chips.clone()))
             .child(action)
     }
@@ -464,7 +510,7 @@ impl ChatView {
 
 #[cfg(test)]
 mod tests {
-    use super::context_strip_label;
+    use super::{context_strip_label, with_uncounted_files};
 
     #[test]
     fn the_context_strip_separates_thousands_and_names_a_limit_only_when_there_is_one() {
@@ -483,6 +529,20 @@ mod tests {
         ] {
             assert_eq!(context_strip_label(tokens, limit), expected);
         }
+    }
+
+    #[test]
+    fn files_with_no_count_are_named_after_the_count_that_leaves_them_out() {
+        let label = || "14 / 8,192 tokens".to_owned();
+        assert_eq!(with_uncounted_files(label(), 0), "14 / 8,192 tokens");
+        assert_eq!(
+            with_uncounted_files(label(), 1),
+            "14 / 8,192 tokens \u{b7} 1 file not counted"
+        );
+        assert_eq!(
+            with_uncounted_files(label(), 3),
+            "14 / 8,192 tokens \u{b7} 3 files not counted"
+        );
     }
 
     #[test]

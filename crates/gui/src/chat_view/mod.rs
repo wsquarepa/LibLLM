@@ -5,11 +5,13 @@
 //! reports [`ChatViewEvent::Settled`] when a generation has ended so the owner can reload the
 //! stored session and hand it back through [`ChatView::show`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
-use adamantine_app::branches::{self, EditOutcome};
+use adamantine_app::attachments::Attachment;
+use adamantine_app::branches;
 use adamantine_app::chat::{
     self, ChatConnection, ChatContext, ChatError, ChatEvent, Direction, Generation, NextPrompt,
     StopHandle, TokenizerState, UnsavedReply,
@@ -18,41 +20,67 @@ use adamantine_app::display::{DisplaySettings, ShownMessage};
 use adamantine_app::message_header::{MessageAuthors, PortraitOf, sent_label};
 use adamantine_app::prompt::RoleNames;
 use adamantine_core::commands::{self, CommandInfo, Input};
+use adamantine_core::config::FilesConfig;
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
 use adamantine_core::text::error_chain;
 use gpui::{
     AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
     FocusHandle, Focusable, Image, InteractiveElement as _, IntoElement, ParentElement, Pixels,
     Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Enter, Escape, InputEvent, Position, TextareaState};
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, v_flex};
 use tokio::sync::oneshot;
 
+pub use self::attach::thumbnail_selector;
+use self::attachment_viewer::AttachmentViewer;
+pub use self::attachment_viewer::{
+    ATTACHMENT_VIEWER_COPY_SELECTOR, ATTACHMENT_VIEWER_NAME_SELECTOR, ATTACHMENT_VIEWER_SELECTOR,
+    ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_SUMMARY_SELECTOR,
+    ATTACHMENT_VIEWER_TEXT_SELECTOR, ViewedAttachment,
+};
 pub use self::command_drawer::{
     COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, drawer_category_selector,
     drawer_row_selector,
 };
+use self::composer_edit::{COMMANDS_WHILE_EDITING, ComposerEdit, HeldComposerEdit};
+use self::condensing::{ActiveCondensing, CondensingRequest};
+pub use self::file_rows::{AttachedFile, attachment_chip_selector};
+use self::pending_attachments::PendingAttachments;
 pub(crate) use self::pending_write::PendingWrite;
 pub(crate) use self::prompt_reads::PromptReads;
+pub use self::summary_row::{
+    NOT_SENT_DIVIDER_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, summary_failure_selector,
+    summary_regenerate_selector, summary_toggle_selector,
+};
 use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
 use crate::markdown::prepare;
 use crate::panes::CHAT_SELECTOR;
 use crate::row_menu::RowMenu;
+use crate::slash_commands::{self, Action};
 use crate::theme;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
+mod attach;
+mod attachment_viewer;
 mod command_drawer;
 mod composer;
+mod composer_edit;
+mod condensing;
 mod dock;
+mod external_files;
+mod file_rows;
 mod message_actions;
 mod message_row;
+mod pending_attachments;
 mod pending_write;
 mod prompt_reads;
+mod summary_row;
+mod viewer_summary;
 
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
 pub const DRAFT_SELECTOR: &str = "chat-draft";
@@ -60,6 +88,8 @@ pub const COMPOSER_SELECTOR: &str = "chat-composer";
 pub const DOCKED_BANNER_SELECTOR: &str = "docked-banner";
 /// Names the close button of the docked banner.
 pub const BANNER_DISMISS_SELECTOR: &str = "docked-banner-dismiss";
+pub const CONDENSE_RETRY_SELECTOR: &str = "condense-retry";
+pub const CONDENSE_DETAILS_SELECTOR: &str = "condense-details";
 pub const REVIEW_SESSION_ROLES_SELECTOR: &str = "review-session-roles";
 pub const RETRY_SELECTOR: &str = "chat-retry";
 pub const SEND_SELECTOR: &str = "chat-send";
@@ -72,6 +102,18 @@ pub const CONTEXT_STRIP_SELECTOR: &str = "chat-context-strip";
 pub const SEND_HINT_SELECTOR: &str = "chat-send-hint";
 /// Names the card that holds the composer's text and its footer.
 pub const COMPOSER_CARD_SELECTOR: &str = "chat-composer-card";
+/// Names the paperclip that attaches files to the draft.
+pub const ATTACH_SELECTOR: &str = "chat-attach";
+/// Names the area of the composer card that holds the thumbnails and the refusals.
+pub const ATTACHMENTS_SELECTOR: &str = "chat-attachments";
+/// Names the prompt over the composer card while files are dragged over it.
+pub const DROP_TO_ATTACH_SELECTOR: &str = "chat-drop-to-attach";
+/// Names the paste row's button that pastes the path as text.
+pub const PASTE_AS_TEXT_SELECTOR: &str = "chat-paste-as-text";
+/// Names the paste row's button that attaches the pasted path's file.
+pub const PASTE_ATTACH_SELECTOR: &str = "chat-paste-attach";
+/// Names each refusal line of the attachment area.
+pub const ATTACH_REFUSAL_SELECTOR: &str = "chat-attach-refusal";
 /// Names the line over the composer card while a reply generates.
 pub const WRITING_STATUS_SELECTOR: &str = "chat-writing-status";
 /// Names the "Stop (Esc)" text of that line.
@@ -84,6 +126,10 @@ pub const DRAFT_REASONING_TOGGLE_SELECTOR: &str = "chat-draft-reasoning";
 pub const DRAFT_REASONING_BODY_SELECTOR: &str = "chat-draft-reasoning-body";
 pub const EDITOR_SELECTOR: &str = "chat-edit-editor";
 pub const EDIT_SAVE_SELECTOR: &str = "chat-edit-save";
+/// Names the line over the composer card while it holds a user message being edited.
+pub const COMPOSER_EDIT_SELECTOR: &str = "chat-composer-edit";
+/// Names that line's Cancel, which ends the edit and brings back the draft it set aside.
+pub const COMPOSER_EDIT_CANCEL_SELECTOR: &str = "chat-composer-edit-cancel";
 /// The inline note a slash command leaves under the messages.
 pub const COMMAND_NOTE_SELECTOR: &str = "chat-command-note";
 
@@ -211,10 +257,15 @@ pub struct ChatMessage {
     pub thought_seconds: Option<u32>,
     /// The text as stored, which is what an edit starts from.
     pub stored_text: String,
-    /// Zero-based position among the messages that share this one's parent.
+    /// Zero-based position among the versions of the message, as
+    /// [`adamantine_app::branches::siblings`] counts them.
     pub sibling_index: usize,
-    /// How many messages share this one's parent, itself included.
+    /// How many versions the message has, itself included.
     pub sibling_count: usize,
+    /// The files of the file snapshots right above a user message, in order. On a System
+    /// message they make it the "File" row of a run of file snapshots with no user message
+    /// after it; no other message has any.
+    pub attachments: Vec<AttachedFile>,
 }
 
 impl ChatMessage {
@@ -238,6 +289,7 @@ impl ChatMessage {
             thought_seconds: None,
             sibling_index: 0,
             sibling_count: 1,
+            attachments: Vec::new(),
         }
     }
 
@@ -248,14 +300,15 @@ impl ChatMessage {
     }
 }
 
-/// The messages of the session's visible branch, first to last, as the chat shows them. `shown`
-/// is that branch as [`adamantine_app::display::shown_branch`] renders it.
+/// The rows of the session's visible branch, first to last, as the chat shows them, with its
+/// file snapshots folded into the rows they belong to. `shown` is that branch as
+/// [`adamantine_app::display::shown_branch`] renders it.
 #[expect(
     clippy::expect_used,
     reason = "every id of the visible branch is a node of the tree it came from"
 )]
 pub fn visible_messages(session: &Session, shown: Vec<ShownMessage>) -> Vec<ChatMessage> {
-    session
+    let messages = session
         .tree
         .current_branch_ids()
         .iter()
@@ -265,10 +318,8 @@ pub fn visible_messages(session: &Session, shown: Vec<ShownMessage>) -> Vec<Chat
                 .tree
                 .node(id)
                 .expect("the visible branch holds only messages of the tree");
-            let (sibling_index, sibling_count) = session
-                .tree
-                .sibling_info(id)
-                .expect("the visible message belongs to its sibling list");
+            let (sibling_index, sibling_count) = branches::siblings(session, id)
+                .expect("the visible message is one of its own versions");
             ChatMessage {
                 node_id: Some(id),
                 role: node.message.role,
@@ -280,9 +331,11 @@ pub fn visible_messages(session: &Session, shown: Vec<ShownMessage>) -> Vec<Chat
                 stored_text: node.message.content.clone(),
                 sibling_index,
                 sibling_count,
+                attachments: Vec::new(),
             }
         })
-        .collect()
+        .collect();
+    file_rows::fold_file_snapshots(messages)
 }
 
 /// The open session as the chat pane shows it.
@@ -319,6 +372,8 @@ pub enum ChatViewEvent {
     /// hand edit to the regex rules or the reasoning preset shows from the turn that uses it.
     /// The owner shows the sessions it lists and opens the same way.
     DisplayRead,
+    /// Condensing stored a Summary in the open session. The owner shows the session again.
+    Condensed,
 }
 
 /// The header over one message row.
@@ -397,15 +452,27 @@ fn describe_failure(url: &str, status: Option<u16>, detail: &str) -> String {
 /// What the user asked of the model or the stored branch.
 #[derive(Clone)]
 enum Request {
-    /// A new message, to be answered.
-    Send(String),
+    /// A new message, stored as typed after a file snapshot of each of its attachments, to be
+    /// answered.
+    Send {
+        text: String,
+        attachments: Vec<Attachment>,
+    },
     /// Another try at the answer to the last stored message, which is the user's.
     Retry,
     /// More text in the assistant reply at the head of the branch.
     Continue,
     /// Another reply to the user message that this reply answers.
     RetryReply(NodeId),
-    /// A sibling of a message with new text. A user message is answered; a reply only stored.
+    /// A user message edited in the composer, stored as a new version of it with `attachments`
+    /// and answered.
+    EditUser {
+        node_id: NodeId,
+        text: String,
+        attachments: Vec<Attachment>,
+    },
+    /// Edits a Summary in place or stores an edited reply as a sibling, from the message's row.
+    /// Neither asks for a reply, and `role` is never [`Role::User`].
     Edit {
         node_id: NodeId,
         role: Role,
@@ -417,13 +484,31 @@ enum Request {
 
 impl Request {
     fn generates(&self) -> bool {
-        !matches!(
-            self,
-            Self::Edit {
-                role: Role::Assistant,
-                ..
+        !matches!(self, Self::Edit { .. })
+    }
+
+    /// What condensing before this request reads: the branch the reply is asked from and what
+    /// the request stores after it. `None` for a request that asks for no reply, which only
+    /// waits for condensing under way.
+    fn condensing_target(&self) -> Option<CondensingRequest> {
+        let automatic = |replaced, sent| Some(CondensingRequest::Automatic { replaced, sent });
+        match self {
+            Self::Send { text, attachments } => {
+                automatic(None, chat::sent_messages(text, attachments))
             }
-        )
+            Self::Retry | Self::Continue => automatic(None, Vec::new()),
+            Self::RetryReply(node_id) => automatic(Some(*node_id), Vec::new()),
+            Self::EditUser {
+                node_id,
+                text,
+                attachments,
+            } => Some(CondensingRequest::Edit {
+                node_id: *node_id,
+                text: text.clone(),
+                attachments: attachments.clone(),
+            }),
+            Self::Edit { .. } => None,
+        }
     }
 
     /// What answers the same message again once this one failed.
@@ -431,7 +516,9 @@ impl Request {
         match self {
             Self::RetryReply(node_id) => Self::RetryReply(*node_id),
             Self::Continue => Self::Continue,
-            Self::Send(_) | Self::Retry | Self::Edit { .. } => Self::Retry,
+            Self::Send { .. } | Self::Retry | Self::EditUser { .. } | Self::Edit { .. } => {
+                Self::Retry
+            }
         }
     }
 }
@@ -447,19 +534,40 @@ fn run_request(
     session_id: &str,
     request: &Request,
     stop: StopHandle,
-) -> Result<Started, ChatError> {
+) -> anyhow::Result<Started> {
     Ok(match request {
-        Request::Send(text) => Started::Generating(chat::send(ctx, session_id, text, stop)?),
+        Request::Send { text, attachments } => {
+            Started::Generating(chat::send(ctx, session_id, text, attachments, stop)?)
+        }
         Request::Retry => Started::Generating(chat::retry(ctx, session_id, stop)?),
         Request::Continue => Started::Generating(chat::continue_reply(ctx, session_id, stop)?),
         Request::RetryReply(node_id) => {
             Started::Generating(branches::retry_reply(ctx, session_id, *node_id, stop)?)
         }
+        Request::Edit {
+            node_id,
+            role: Role::Summary,
+            original,
+            text,
+        } => {
+            adamantine_app::condensing::edit_summary(ctx, session_id, *node_id, original, text)?;
+            Started::Stored
+        }
+        Request::EditUser {
+            node_id,
+            text,
+            attachments,
+        } => Started::Generating(branches::edit_user_message(
+            ctx,
+            session_id,
+            *node_id,
+            text,
+            attachments,
+            stop,
+        )?),
         Request::Edit { node_id, text, .. } => {
-            match branches::edit_message(ctx, session_id, *node_id, text, stop)? {
-                EditOutcome::Generating(generation) => Started::Generating(generation),
-                EditOutcome::Stored { .. } => Started::Stored,
-            }
+            branches::edit_reply(ctx, session_id, *node_id, text)?;
+            Started::Stored
         }
     })
 }
@@ -473,6 +581,8 @@ struct ActiveGeneration {
     before: Vec<ChatMessage>,
     /// When the request was made, which the line over the composer counts from.
     started_at: Instant,
+    /// Whether the request still waits for condensing, which Stop then cancels instead.
+    awaits_condensing: bool,
     _events: Task<()>,
     /// Redraws that line as the seconds pass, while a reply is wanted.
     _tick: Option<Task<()>>,
@@ -550,6 +660,9 @@ pub struct ChatView {
     /// The messages whose stored text is shown instead of the rendered message, each in a
     /// read-only field so it can be selected.
     raw: HashMap<NodeId, Entity<TextareaState>>,
+    /// The Summaries whose whole text is shown rather than its first lines.
+    expanded_summaries: HashSet<NodeId>,
+    summary_failures: HashMap<NodeId, SharedString>,
     /// The messages whose reasoning the user opened or closed, and which of the two. The others
     /// follow `show_thinking`.
     reasoning_choices: HashMap<NodeId, bool>,
@@ -565,6 +678,11 @@ pub struct ChatView {
     /// through it.
     connection: Option<ChatConnection>,
     generation: Option<ActiveGeneration>,
+    /// Condensing the shown session's branch, while it runs.
+    condensing: Option<ActiveCondensing>,
+    /// Why the last condensing failed, which the docked banner reports until a later one
+    /// succeeds or another session is shown.
+    condense_failure: Option<SharedString>,
     draft: Option<String>,
     /// The reply `draft` shows when it arrived but could not be stored. It stays on screen, so
     /// the user keeps what they read, until it is saved, or the next request or session.
@@ -598,6 +716,11 @@ pub struct ChatView {
     branch_focus: FocusHandle,
     editing: Option<Editing>,
     held_edit: Option<HeldEdit>,
+    /// The user message the composer holds for editing, and the draft it set aside.
+    composer_edit: Option<ComposerEdit>,
+    /// An edit refused while another was open in the composer, opened once that one is
+    /// cancelled.
+    held_composer_edit: Option<HeldComposerEdit>,
     composer: Entity<TextareaState>,
     /// Whether Enter sends what is composed. Otherwise Shift+Enter does, and Enter adds a line.
     send_with_enter: bool,
@@ -606,6 +729,10 @@ pub struct ChatView {
     chips: Entity<ComposerChips>,
     focus_handle: FocusHandle,
     message_focus: Vec<FocusHandle>,
+    /// The focus of each file chip, by row and then chip.
+    chip_focus: Vec<Vec<FocusHandle>>,
+    /// The open attachment viewer, which is gone once its dialog is.
+    viewer: Option<WeakEntity<AttachmentViewer>>,
     scroll: ScrollHandle,
     follow: AutoFollow,
     /// Whether the connection's tokenizer has failed to count since it was reported.
@@ -626,6 +753,21 @@ pub struct ChatView {
     /// Whether files dragged from the platform are over the composer, where a drop attaches
     /// rather than imports.
     file_drag_over_composer: bool,
+    /// A pasted path to a file, offered for attaching in its text's place.
+    paste_offer: Option<external_files::PasteOffer>,
+    /// The lookups of pasted paths started so far, which names the latest.
+    paste_lookups: u64,
+    /// How many lookups of pasted paths hold a thread now, shared with each lookup's thread,
+    /// which gives its place back when the filesystem answers.
+    running_lookups: Arc<AtomicUsize>,
+    /// Paste as text, which takes the focus when the row is shown.
+    paste_focus: FocusHandle,
+    /// The paste row, which tells whether anything in it has the focus.
+    paste_row_focus: FocusHandle,
+    /// The files attached to the draft, which a send stores ahead of its text.
+    attachments: PendingAttachments,
+    /// The settings' `[files]`, as last read: whether attaching is on, and the per-message cap.
+    files: FilesConfig,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -678,6 +820,8 @@ impl ChatView {
             draft_shown: None,
             drawn_status: None,
             raw: HashMap::new(),
+            expanded_summaries: HashSet::new(),
+            summary_failures: HashMap::new(),
             reasoning_choices: HashMap::new(),
             draft_reasoning_choice: None,
             draft_reasoning: DraftReasoning::Thinking,
@@ -687,6 +831,8 @@ impl ChatView {
             shown: None,
             connection: None,
             generation: None,
+            condensing: None,
+            condense_failure: None,
             draft: None,
             unsaved_reply: None,
             reply_save: None,
@@ -704,12 +850,16 @@ impl ChatView {
             branch_focus: cx.focus_handle(),
             editing: None,
             held_edit: None,
+            composer_edit: None,
+            held_composer_edit: None,
             composer,
             send_with_enter: true,
             action_focus: cx.focus_handle(),
             chips: cx.new(ComposerChips::new),
             focus_handle: cx.focus_handle(),
             message_focus: Vec::new(),
+            chip_focus: Vec::new(),
+            viewer: None,
             scroll: ScrollHandle::new(),
             follow: AutoFollow::new(),
             tokenizer_state: TokenizerState::default(),
@@ -720,6 +870,13 @@ impl ChatView {
             session_write: None,
             prompt_reads: PromptReads::new(),
             file_drag_over_composer: false,
+            paste_offer: None,
+            paste_lookups: 0,
+            running_lookups: Arc::default(),
+            paste_focus: cx.focus_handle().tab_stop(true),
+            paste_row_focus: cx.focus_handle(),
+            attachments: PendingAttachments::default(),
+            files: FilesConfig::default(),
             _subscriptions: vec![subscription, rows_changed],
         }
     }
@@ -1072,15 +1229,20 @@ impl ChatView {
             self.dismissed_role_problem = None;
         }
         if !same_session {
+            self.abandon_composer_edit(window, cx);
+            self.end_paste_offer(window, cx);
             self.abandon_generation();
+            self.forget_condensing();
             self.error = None;
             self.retry = None;
             self.note = None;
             self.branch_target = None;
             self.message_focus.clear();
+            self.chip_focus.clear();
             self.editing = None;
             self.held_edit = None;
             self.raw.clear();
+            self.expanded_summaries.clear();
             self.reasoning_choices.clear();
             self.hovered_row = None;
             self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
@@ -1099,6 +1261,14 @@ impl ChatView {
         if !editing_is_shown {
             self.editing = None;
             self.held_edit = None;
+        }
+        let composer_edit_is_shown = self.composer_edit_node().is_none_or(|node_id| {
+            self.messages()
+                .iter()
+                .any(|message| message.node_id == Some(node_id))
+        });
+        if !composer_edit_is_shown {
+            self.abandon_composer_edit(window, cx);
         }
         self.recount_prompt(cx);
         cx.notify();
@@ -1164,6 +1334,13 @@ impl ChatView {
         }
         match commands::parse_input(&text) {
             Input::Message(body) => self.send_message(body.to_owned(), window, cx),
+            Input::Command { command, .. }
+                if self.composer_edit.is_some()
+                    && !matches!(slash_commands::action_for(command), Some(Action::Attach)) =>
+            {
+                self.suggestions = None;
+                self.show_note(COMMANDS_WHILE_EDITING, cx);
+            }
             Input::Command { command, .. } => {
                 self.clear_composer(window, cx);
                 cx.emit(ChatViewEvent::Command(command));
@@ -1176,6 +1353,8 @@ impl ChatView {
     }
 
     fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Setting the value is no change the draft reports.
+        self.end_paste_offer(window, cx);
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
         self.suggestions = None;
@@ -1184,18 +1363,36 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Sends `text`, which is stored as given, when a reply can be asked for.
+    /// Sends `text`, which is stored as given, when a reply can be asked for and no attached
+    /// file is still being read. During an edit the text and files are the edited message's
+    /// new version, and the draft the edit set aside comes back.
     fn send_message(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.generation.is_some()
+            || self.attachments.is_reading()
             || self.awaiting_reload
             || self.shown.is_none()
             || self.connection.is_none()
         {
             return;
         }
-        self.clear_composer(window, cx);
+        let attachments = self.attachments.take();
+        let request = match self.composer_edit_node() {
+            Some(node_id) => {
+                self.end_composer_edit(window, cx);
+                Request::EditUser {
+                    node_id,
+                    text,
+                    attachments,
+                }
+            }
+            None => {
+                self.clear_composer(window, cx);
+                Request::Send { text, attachments }
+            }
+        };
         window.focus(&self.composer.read(cx).focus_handle(cx), cx);
-        self.start(Request::Send(text), window, cx);
+        self.start(request, window, cx);
+        self.reopen_held_composer_edit(window, cx);
     }
 
     /// Asks again for the last reply, or for the answer to the last message when it has none
@@ -1318,19 +1515,22 @@ impl ChatView {
                     self.draft = Some(original.stored_text);
                 }
             }
-            Request::Send(text) => {
-                let pending = ChatMessage::pending(Role::User, text, display, shown.names.as_ref());
+            Request::Send { text, attachments } => {
+                let mut pending =
+                    ChatMessage::pending(Role::User, text, display, shown.names.as_ref());
+                pending.attachments = attachments.iter().map(AttachedFile::of).collect();
                 shown.messages.push(pending);
             }
             Request::RetryReply(node_id) => cut_before(&mut shown.messages, *node_id),
-            Request::Edit {
+            Request::EditUser {
                 node_id,
-                role: Role::User,
                 text,
-                ..
+                attachments,
             } => {
                 cut_before(&mut shown.messages, *node_id);
-                let pending = ChatMessage::pending(Role::User, text, display, shown.names.as_ref());
+                let mut pending =
+                    ChatMessage::pending(Role::User, text, display, shown.names.as_ref());
+                pending.attachments = attachments.iter().map(AttachedFile::of).collect();
                 shown.messages.push(pending);
             }
             Request::Retry | Request::Edit { .. } => {}
@@ -1359,7 +1559,7 @@ impl ChatView {
         let sent = request.clone();
         let blocking_stop = stop.clone();
         let session_write = self.session_write.clone();
-        let started = tokio_bridge::spawn_blocking(cx, move || {
+        let work = move || {
             if let Some(write) = session_write {
                 write.wait();
             }
@@ -1367,13 +1567,30 @@ impl ChatView {
             let display = Arc::new(DisplaySettings::of_turn(&context));
             run_request(&context, &session_id, &sent, blocking_stop)
                 .map(|started| (display, started))
-        });
+        };
+        // Every request waits for condensing: both store messages, so they never run side by
+        // side, and a reply then carries the summary. A request that asks for a reply condenses
+        // first when it finds condensing due.
+        if let Some(target) = request.condensing_target() {
+            self.start_condensing_request(target, cx);
+        }
+        let released = self.condensing_released();
+        let awaits_condensing = released.is_some();
         let refused = request.clone();
         let events = cx.spawn_in(window, async move |this, cx| {
-            let started = match started.await {
-                Ok(started) => started.map_err(anyhow::Error::from),
-                Err(error) => Err(anyhow::Error::from(error)),
+            if let Some(mut released) = released {
+                // Nothing is ever sent: this ends with an error once condensing has ended.
+                released.changed().await.ok();
+            }
+            let Ok(started) = this.update(cx, |view, cx| {
+                if let Some(generation) = view.generation.as_mut() {
+                    generation.awaits_condensing = false;
+                }
+                tokio_bridge::spawn_blocking(cx, work)
+            }) else {
+                return;
             };
+            let started = started.await.map_err(anyhow::Error::from).flatten();
             let started = started.map(|(display, started)| {
                 this.update(cx, |view, cx| view.adopt_turn_display(display, cx))
                     .ok();
@@ -1408,6 +1625,7 @@ impl ChatView {
             request,
             before,
             started_at: cx.background_executor().now(),
+            awaits_condensing,
             _events: events,
             _tick: tick,
         });
@@ -1426,19 +1644,26 @@ impl ChatView {
         })
     }
 
-    /// Ends the generation in progress; the partial reply is kept as a branch.
+    /// Ends the generation in progress; the partial reply is kept as a branch. A request still
+    /// waiting for condensing cancels the condensing instead, and then goes out.
     pub fn stop_generation(&mut self, cx: &mut Context<Self>) {
         let Some(generation) = self.generation.as_ref() else {
             return;
         };
-        generation.stop.stop();
+        if generation.awaits_condensing {
+            self.cancel_condensing();
+        } else {
+            generation.stop.stop();
+        }
         cx.notify();
     }
 
     /// The request never reached storage, so there is no stored message to retry. The messages
     /// are shown as they were before the request, a message that was not stored goes back to
-    /// the composer, and an edit back to the editor, instead of being lost. While another message
-    /// is open in the editor, the edit waits for that one to be closed.
+    /// the composer with its attachments (to the draft set aside, during an edit), an edited
+    /// user message back to the composer as an edit, and an edited reply or Summary back to its
+    /// row's editor, instead of being lost. While another edit is open where it would go back to,
+    /// it waits for that one to be closed.
     fn request_refused(
         &mut self,
         request: &Request,
@@ -1449,34 +1674,109 @@ impl ChatView {
         if let (Some(shown), Some(generation)) = (self.shown.as_mut(), self.generation.as_mut()) {
             shown.messages = std::mem::take(&mut generation.before);
         }
-        if let Request::Send(text) = request
-            && self.composer.read(cx).value().is_empty()
-        {
-            self.composer.update(cx, |composer, cx| {
-                composer.set_value(text.clone(), window, cx)
-            });
-            self.draft_changed(cx);
-        }
-        if let Request::Edit {
-            node_id,
-            role,
-            original,
-            text,
-        } = request
-        {
-            if self.editing.is_none() {
-                self.show_editor(*node_id, *role, original.clone(), text.clone(), window, cx);
-            } else {
-                self.held_edit = Some(HeldEdit {
+        match request {
+            Request::Send { text, attachments } => {
+                self.return_refused_send(text, attachments, window, cx);
+            }
+            Request::EditUser {
+                node_id,
+                text,
+                attachments,
+            } => {
+                let held = HeldComposerEdit {
+                    node_id: *node_id,
+                    text: text.clone(),
+                    attachments: attachments.clone(),
+                };
+                self.return_refused_composer_edit(held, window, cx);
+            }
+            Request::Edit {
+                node_id,
+                role,
+                original,
+                text,
+            } => {
+                let held = HeldEdit {
                     node_id: *node_id,
                     role: *role,
                     original: original.clone(),
                     text: text.clone(),
-                });
+                };
+                self.return_refused_row_edit(held, window, cx);
             }
+            Request::Retry | Request::Continue | Request::RetryReply(_) => {}
         }
         self.error = Some(message.into());
         self.finish_generation(cx);
+    }
+
+    /// Puts a refused message back in the composer with its files, ahead of those attached
+    /// meanwhile, or in the draft an open edit set aside. Its text goes back only where the
+    /// draft is empty, so nothing typed meanwhile is lost.
+    fn return_refused_send(
+        &mut self,
+        text: &str,
+        attachments: &[Attachment],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let per_message_bytes = self.files.per_message_bytes;
+        if let Some(edit) = self.composer_edit.as_mut() {
+            edit.take_back_send(
+                text,
+                attachments.to_vec(),
+                || cx.focus_handle().tab_stop(true),
+                per_message_bytes,
+            );
+            return;
+        }
+        if self.composer.read(cx).value().is_empty() {
+            self.composer
+                .update(cx, |composer, cx| composer.set_value(text, window, cx));
+            self.draft_changed(cx);
+        }
+        self.attachments.restore(
+            attachments.to_vec(),
+            || cx.focus_handle().tab_stop(true),
+            per_message_bytes,
+        );
+    }
+
+    /// Opens a refused user-message edit in the composer again, or holds it until the edit open
+    /// there ends.
+    fn return_refused_composer_edit(
+        &mut self,
+        held: HeldComposerEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.composer_edit.is_none() {
+            self.reopen_composer_edit(held, window, cx);
+        } else {
+            self.held_composer_edit = Some(held);
+        }
+    }
+
+    /// Opens a refused reply or Summary edit in its row's editor again, or holds it until the
+    /// message open there is closed.
+    fn return_refused_row_edit(
+        &mut self,
+        held: HeldEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing.is_none() {
+            self.show_editor(
+                held.node_id,
+                held.role,
+                held.original,
+                held.text,
+                window,
+                cx,
+            );
+        } else {
+            self.held_edit = Some(held);
+        }
     }
 
     /// What answers again the message of the generation in progress, for when it fails.
@@ -1500,9 +1800,11 @@ impl ChatView {
                 self.draft_reasoning = DraftReasoning::Finished { seconds };
                 cx.notify();
             }
-            ChatEvent::Finished { .. } | ChatEvent::Stopped { .. } => {
+            ChatEvent::Finished { .. } => {
                 self.finish_generation(cx);
+                self.start_condensing(None, Vec::new(), cx);
             }
+            ChatEvent::Stopped { .. } => self.finish_generation(cx),
             ChatEvent::Failed {
                 url,
                 status,
@@ -1657,12 +1959,17 @@ impl ChatView {
         let Some(node_id) = message.node_id else {
             return;
         };
+        if message.role == Role::User {
+            self.open_composer_edit(index, window, cx);
+            return;
+        }
         let (role, original) = (message.role, message.stored_text.clone());
         self.show_editor(node_id, role, original.clone(), original, window, cx);
     }
 
     /// Opens the editor on message `node_id` holding `text`, with the caret after it. `original`
-    /// is the stored text, which saving unchanged text is compared against.
+    /// is the stored text, which saving unchanged text is compared against. A user message is
+    /// never edited here but in the composer (ADR-0032), so `role` is never [`Role::User`].
     fn show_editor(
         &mut self,
         node_id: NodeId,
@@ -1672,6 +1979,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        debug_assert_ne!(role, Role::User, "user messages are edited in the composer");
         let state = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, COMPOSER_MAX_ROWS)
@@ -1728,8 +2036,8 @@ impl ChatView {
         }
     }
 
-    /// Stores the edited text as a new branch. Text that is blank stays in the editor, and text
-    /// that did not change closes it without storing anything.
+    /// Stores the edited text. Text that is blank stays in the editor, and text that did not
+    /// change closes it without storing anything.
     fn commit_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editing) = self.editing.as_ref() else {
             return;
@@ -1740,6 +2048,9 @@ impl ChatView {
         }
         if text == editing.original {
             self.cancel_edit(window, cx);
+            return;
+        }
+        if editing.role == Role::Summary && !self.can_condense() {
             return;
         }
         let request = Request::Edit {
@@ -1754,15 +2065,24 @@ impl ChatView {
 
     fn draft_changed(&mut self, cx: &mut Context<Self>) {
         self.note = None;
+        self.drop_stale_paste_offer(cx);
         // Whether Send is enabled follows the text.
         self.list_commands_for_draft(cx);
         self.recount_prompt(cx);
     }
 
+    /// Whether the command drawer lists `command`: every command but `/attach` while attaching
+    /// is turned off.
+    fn offers(&self, command: &CommandInfo) -> bool {
+        self.files.enabled || !matches!(slash_commands::action_for(command), Some(Action::Attach))
+    }
+
     /// Opens the command drawer on the commands matching the composer's text, or closes it when
     /// that text is not a command name being typed.
     fn list_commands_for_draft(&mut self, cx: &mut Context<Self>) {
-        self.suggestions = Suggestions::for_text(&self.composer.read(cx).value());
+        self.suggestions = Suggestions::for_text(&self.composer.read(cx).value(), |command| {
+            self.offers(command)
+        });
         self.drawer_scroll.scroll_to_item(0);
         cx.notify();
     }
@@ -1862,11 +2182,12 @@ impl ChatView {
         let connection = self.connection.clone()?;
         let session_id = self.shown.as_ref()?.id.clone();
         let draft = message_text(&self.composer.read(cx).value()).to_owned();
+        let editing = self.composer_edit_node();
         let reading = self.prompt_reads.guard();
         Some(tokio_bridge::spawn_blocking(cx, move || {
             let _reading = reading;
             let context = connection.read_context()?;
-            chat::next_prompt(&context, &session_id, &draft)
+            chat::next_prompt(&context, &session_id, &draft, editing)
         }))
     }
 
@@ -1895,7 +2216,7 @@ impl ChatView {
                 composer.set_value(name, window, cx);
                 composer.set_cursor_position(Position::new(0, u32::MAX), window, cx);
             });
-            self.suggestions = Suggestions::for_text(name);
+            self.suggestions = Suggestions::for_text(name, |command| self.offers(command));
             cx.notify();
         }
         Some(acceptance)
@@ -2031,6 +2352,7 @@ impl Render for ChatView {
         let row_count = self.row_count();
         self.message_focus
             .resize_with(row_count, || cx.focus_handle());
+        self.sync_chip_focus(cx);
         let rows: Vec<_> = self
             .messages()
             .iter()
@@ -2038,6 +2360,7 @@ impl Render for ChatView {
             .enumerate()
             .map(|(index, (message, body))| self.stored_row(index, message, body, window, cx))
             .collect();
+        let divider = (self.unsent_count() > 0).then(|| Self::not_sent_divider(cx));
         let list = v_flex()
             .id("chat-message-list")
             .role(gpui::Role::Log)
@@ -2065,6 +2388,7 @@ impl Render for ChatView {
                 // order, so look after the event is fully handled.
                 cx.defer_in(window, |view, _, _| view.sync_follow());
             }))
+            .children(divider)
             .children(rows)
             .when(self.draft.is_some(), |list| {
                 list.child(self.streaming_row(window, cx))
@@ -2164,14 +2488,16 @@ mod tests {
             vec![
                 stored(0, Role::User, "Question"),
                 stored(1, Role::Assistant, "Answer"),
+                stored(2, Role::User, "Another"),
+                stored(3, Role::Assistant, "Second answer"),
             ],
             cx,
         );
         let refused = Request::Edit {
-            node_id: 0,
-            role: Role::User,
-            original: "Question".to_owned(),
-            text: "Question, edited".to_owned(),
+            node_id: 3,
+            role: Role::Assistant,
+            original: "Second answer".to_owned(),
+            text: "Second answer, edited".to_owned(),
         };
         let editor_text = |visual: &mut VisualTestContext| {
             chat.read_with(visual, |chat, cx| chat.editor_text(cx))
@@ -2188,9 +2514,39 @@ mod tests {
             "the open editor keeps what it holds"
         );
         chat.update_in(visual, |chat, window, cx| chat.cancel_edit(window, cx));
-        assert_eq!(editor_text(visual).as_deref(), Some("Question, edited"));
+        assert_eq!(
+            editor_text(visual).as_deref(),
+            Some("Second answer, edited")
+        );
         chat.update_in(visual, |chat, window, cx| chat.cancel_edit(window, cx));
         assert_eq!(editor_text(visual), None);
+    }
+
+    #[gpui::test]
+    fn an_edit_opened_without_a_connection_keeps_its_files_uncounted(cx: &mut TestAppContext) {
+        let notes = AttachedFile {
+            name: "notes.md".to_owned(),
+            size: 10,
+            text: "NOTES TEXT".into(),
+            tokens: None,
+        };
+        let question = ChatMessage {
+            attachments: vec![notes],
+            ..stored(1, Role::User, "Summarise it")
+        };
+        let (chat, visual) = chat_showing(vec![question], cx);
+
+        chat.update_in(visual, |chat, window, cx| chat.open_editor(0, window, cx));
+
+        let (thumbnails, refusals) = chat.read_with(visual, |chat, _| {
+            (chat.thumbnails(), chat.attach_refusals())
+        });
+        assert_eq!(
+            thumbnails,
+            ["notes.md \u{b7} 10 B \u{b7} tokens not counted"],
+            "a kept file needs no server to be kept, only to be counted"
+        );
+        assert_eq!(refusals, Vec::<String>::new());
     }
 
     #[gpui::test]

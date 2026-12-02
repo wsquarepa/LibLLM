@@ -44,6 +44,11 @@ pub enum ApiError {
     /// A server probe timed out (used during tokenizer backend selection).
     #[error("{0}")]
     Timeout(String),
+
+    /// The server's tokenizer was required but did not answer the startup probe, so the counter
+    /// can only estimate.
+    #[error("the server tokenizer is unavailable")]
+    TokenizerUnavailable,
 }
 
 impl From<reqwest::Error> for ApiError {

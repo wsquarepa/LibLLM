@@ -83,15 +83,17 @@ impl AppView {
         }
     }
 
-    /// Keeps `file` for Settings, and takes from it how the composer sends, whether reasoning
-    /// starts expanded, and the reasoning preset and regex rules that decide how messages are
-    /// shown. The next prompt is shaped by the file as each turn reads it.
+    /// Keeps `file` for Settings, and takes from it how the composer sends, whether files can be
+    /// attached, whether reasoning starts expanded, and the reasoning preset and regex rules that
+    /// decide how messages are shown. The next prompt is shaped by the file as each turn reads it.
     fn adopt_chat_settings(&mut self, file: Config, cx: &mut Context<Self>) {
         let send_with_enter = file.composer.send_with_enter;
         let show_thinking = file.messages.show_thinking;
+        let files = file.files.clone();
         self.chat.update(cx, |chat, cx| {
             chat.set_send_with_enter(send_with_enter, cx);
             chat.set_show_thinking(show_thinking, cx);
+            chat.set_files_settings(files, cx);
         });
         let display_changed = self.saved_config.reasoning_preset != file.reasoning_preset
             || self.saved_config.regex != file.regex;

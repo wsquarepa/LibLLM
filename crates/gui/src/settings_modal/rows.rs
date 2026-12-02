@@ -1,7 +1,7 @@
 //! How each row of Settings is drawn: its title, the control, and what the user needs to know
 //! about it. A row whose value is overridden has its control locked and says what overrides it.
 
-use adamantine_app::settings::{EffectiveSettings, RetentionNumber, SettingChange};
+use adamantine_app::settings::{EffectiveSettings, PromptKind, RetentionNumber, SettingChange};
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels,
     SharedString, Styled, div, px,
@@ -16,12 +16,15 @@ use gpui_component::{
 
 use super::catalog::SendKey;
 use super::{
-    AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CONNECTION_RESULT_SELECTOR,
-    ConnectionTest, FORGET_DEVICE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR,
-    OS_SIGN_IN_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, SEND_WITH_ENTER_SELECTOR,
-    SHOW_THINKING_SELECTOR, SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR,
-    TLS_SELECTOR, preset_select_selector, retention_selector, settings_row_selector,
+    AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CONDENSING_ENABLED_SELECTOR,
+    CONNECTION_RESULT_SELECTOR, ConnectionTest, FILES_ENABLED_SELECTOR, FORGET_DEVICE_SELECTOR,
+    Field, OPEN_PASSKEY_DIALOG_SELECTOR, OS_SIGN_IN_SELECTOR, REPLACE_DATABASE_SELECTOR, Row,
+    SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR, SUMMARY_API_URL_SELECTOR, SettingsEvent,
+    SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, limit_selector,
+    preset_select_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
+    retention_selector, settings_row_selector,
 };
+use crate::form::CommitInput;
 use crate::theme::type_scale::{
     BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE,
 };
@@ -230,6 +233,65 @@ impl SettingsModal {
                 )
                 .into_any_element(),
             ),
+            Row::FilesEnabled => (
+                locked_note,
+                switch(
+                    FILES_ENABLED_SELECTOR,
+                    Switch::new("settings-files-enabled")
+                        .checked(self.saved.files.enabled)
+                        .disabled(disabled)
+                        .accessibility_label(title)
+                        .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                            cx.emit(SettingsEvent::Change(SettingChange::FilesEnabled(*checked)));
+                        })),
+                )
+                .into_any_element(),
+            ),
+            Row::CondensingEnabled => (
+                locked_note,
+                switch(
+                    CONDENSING_ENABLED_SELECTOR,
+                    Switch::new("settings-condensing-enabled")
+                        .checked(self.saved.summarization.enabled)
+                        .disabled(disabled)
+                        .accessibility_label(title)
+                        .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                            cx.emit(SettingsEvent::Change(SettingChange::CondensingEnabled(
+                                *checked,
+                            )));
+                        })),
+                )
+                .into_any_element(),
+            ),
+            Row::Limit(number) => (
+                locked_note,
+                self.number_control(
+                    limit_selector(number),
+                    self.limit_input(number),
+                    title,
+                    disabled,
+                )
+                .into_any_element(),
+            ),
+            Row::SummaryApiUrl => (
+                locked_note,
+                div()
+                    .debug_selector(|| SUMMARY_API_URL_SELECTOR.to_owned())
+                    .w(FIELD_WIDTH)
+                    .child(Styled::h(
+                        self.summary_url
+                            .element(disabled)
+                            .py_0()
+                            .text_base()
+                            .aria_label(title),
+                        CONTROL_HEIGHT,
+                    ))
+                    .into_any_element(),
+            ),
+            Row::Prompt(kind) => (
+                Some(self.prompt_text_area(kind, title, disabled, locked_note)),
+                self.prompt_buttons(kind, disabled, cx).into_any_element(),
+            ),
             Row::Passkey => (
                 locked_note,
                 button(
@@ -361,16 +423,83 @@ impl SettingsModal {
         title: &'static str,
         read_only: bool,
     ) -> gpui::Div {
-        let input = self
-            .retention_input(number)
+        self.number_control(
+            retention_selector(number),
+            self.retention_input(number),
+            title,
+            read_only,
+        )
+    }
+
+    /// A short single-line input for a whole number.
+    fn number_control(
+        &self,
+        selector: &'static str,
+        input: &CommitInput,
+        title: &'static str,
+        read_only: bool,
+    ) -> gpui::Div {
+        let input = input
             .element(read_only)
             .py_0()
             .text_base()
             .aria_label(title);
         div()
-            .debug_selector(move || retention_selector(number).to_owned())
+            .debug_selector(move || selector.to_owned())
             .w(NUMBER_WIDTH)
             .child(Styled::h(input, CONTROL_HEIGHT))
+    }
+
+    /// The text area of a prompt, with what locks it above it.
+    fn prompt_text_area(
+        &self,
+        kind: PromptKind,
+        title: &'static str,
+        read_only: bool,
+        locked_note: Option<AnyElement>,
+    ) -> AnyElement {
+        v_flex()
+            .gap(ROW_TEXT_GAP)
+            .children(locked_note)
+            .child(
+                div()
+                    .debug_selector(move || prompt_selector(kind).to_owned())
+                    .w_full()
+                    .child(
+                        self.prompt_field(kind)
+                            .element()
+                            .disabled(read_only)
+                            .aria_label(title),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Expand and Reset to default, which sit beside a prompt's title.
+    fn prompt_buttons(
+        &self,
+        kind: PromptKind,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let expanded = self.prompt_field(kind).is_expanded();
+        h_flex()
+            .gap(ROW_TEXT_GAP)
+            .child(button(
+                prompt_expand_selector(kind),
+                Button::new(prompt_expand_selector(kind))
+                    .label(if expanded { "Collapse" } else { "Expand" })
+                    .on_click(cx.listener(move |view, _, _, cx| view.toggle_prompt(kind, cx))),
+            ))
+            .child(button(
+                prompt_reset_selector(kind),
+                Button::new(prompt_reset_selector(kind))
+                    .label("Reset to default")
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.reset_prompt(kind, window, cx);
+                    })),
+            ))
     }
 
     fn test_report(&self, cx: &App) -> Option<AnyElement> {

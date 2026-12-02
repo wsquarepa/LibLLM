@@ -10,7 +10,7 @@ use crate::error::{DbError, Result};
 use adamantine_core::character::CharacterCard;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::persona::PersonaFile;
-use adamantine_core::session::{Node, NodeId, SaveMode, Session};
+use adamantine_core::session::{Message, Node, NodeId, SaveMode, Session};
 use adamantine_core::system_prompt::SystemPromptFile;
 use adamantine_core::text::error_chain;
 use adamantine_core::worldinfo::WorldBook;
@@ -354,6 +354,11 @@ impl Database {
         sessions::set_session_persona(&self.conn, id, persona)
     }
 
+    /// The file this database was opened from.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn save_session(&mut self, id: &str, session: &Session) -> Result<()> {
         sessions::save_session(&mut self.conn, id, session)
     }
@@ -361,7 +366,8 @@ impl Database {
     /// Stores the session `fork_id` as a copy of `source_id` that holds only the branch path
     /// ending in `leaf`, which becomes its head. It keeps every setting and link of the source
     /// and is listed under the custom name `fork_name` makes of the source's listed name. The
-    /// source is not changed, and the fork is stored whole or not at all.
+    /// source is not changed, and the fork is stored whole or not at all. The fork gets the
+    /// source's `done` and `failed` file summaries for the file snapshots it holds.
     ///
     /// Errors with [`DbError::SessionNotFound`] or [`DbError::MessageNotFound`].
     pub fn fork_session(
@@ -372,6 +378,74 @@ impl Database {
         fork_name: impl FnOnce(&str) -> String,
     ) -> Result<()> {
         sessions::fork_session(&mut self.conn, source_id, fork_id, leaf, fork_name)
+    }
+
+    /// The stored summary of the file whose text hashes to `content_hash` in session
+    /// `session_id`, or `None` when it has none. See [`file_summaries::lookup`].
+    pub fn file_summary(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+    ) -> Result<Option<FileSummaryRow>> {
+        file_summaries::lookup(&self.conn, session_id, content_hash)
+    }
+
+    /// As [`file_summaries::insert_pending`].
+    pub fn insert_pending_file_summary(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+        basename: &str,
+    ) -> Result<bool> {
+        file_summaries::insert_pending(&self.conn, session_id, content_hash, basename)
+    }
+
+    /// As [`file_summaries::set_done`].
+    pub fn set_file_summary_done(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+        summary: &str,
+    ) -> Result<usize> {
+        file_summaries::set_done(&self.conn, session_id, content_hash, summary)
+    }
+
+    /// As [`file_summaries::set_failed`].
+    pub fn set_file_summary_failed(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+        reason: &str,
+    ) -> Result<usize> {
+        file_summaries::set_failed(&self.conn, session_id, content_hash, reason)
+    }
+
+    /// As [`file_summaries::fail_pending`].
+    pub fn fail_pending_file_summary(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+        reason: &str,
+    ) -> Result<usize> {
+        file_summaries::fail_pending(&self.conn, session_id, content_hash, reason)
+    }
+
+    /// As [`file_summaries::delete_pending`].
+    pub fn delete_pending_file_summary(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+    ) -> Result<usize> {
+        file_summaries::delete_pending(&self.conn, session_id, content_hash)
+    }
+
+    /// As [`file_summaries::delete_settled`].
+    pub fn delete_settled_file_summary(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+    ) -> Result<usize> {
+        file_summaries::delete_settled(&self.conn, session_id, content_hash)
     }
 
     pub fn load_session(&self, id: &str) -> Result<Session> {
@@ -398,6 +472,26 @@ impl Database {
     /// or nothing.
     pub fn append_node(&mut self, session_id: &str, node: &Node) -> Result<()> {
         sessions::append_node(&mut self.conn, session_id, node)
+    }
+
+    /// Stores `nodes` in order, each a child of the node before it, and makes the last the
+    /// session head, all or nothing.
+    pub fn append_nodes(&mut self, session_id: &str, nodes: &[Node]) -> Result<()> {
+        sessions::append_nodes(&mut self.conn, session_id, nodes)
+    }
+
+    /// Stores `message` as node `id` between `parent` and the parent's children, all or nothing:
+    /// the children move under it, it becomes the branch the parent follows, and it follows the
+    /// branch the parent followed. The head stays. Errors with [`DbError::MessageNotFound`] when
+    /// `parent` is not stored, and with [`DbError::Query`] when `id` is taken.
+    pub fn splice_message(
+        &mut self,
+        session_id: &str,
+        id: NodeId,
+        parent: NodeId,
+        message: &Message,
+    ) -> Result<()> {
+        sessions::splice_message(&mut self.conn, session_id, id, parent, message)
     }
 
     /// Makes `head` the session head and records each (parent, child) pair of `choices` as the

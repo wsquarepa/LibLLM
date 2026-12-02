@@ -2,8 +2,9 @@
 //! chat turn's prompt fitted to the context.
 
 use adamantine_core::author_note::{AuthorNote, inject_author_notes};
+use adamantine_core::config::FilesConfig;
 use adamantine_core::context::{ContextManager, drop_oldest_non_summary, droppable_count};
-use adamantine_core::files::{is_snapshot, rewrite_user_message};
+use adamantine_core::files::{is_snapshot, rewrite_user_message, snapshot_basename};
 use adamantine_core::preset::{InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile_rules};
 use adamantine_core::session::{Message, Role, Session};
@@ -273,8 +274,9 @@ enum PromptEnd {
 ///
 /// This is the 3.x chat's prompt: the visible branch from its last summary on, with the
 /// activated world book entries and the card's and session's author's notes placed at their
-/// depths, the names filled in, the prompt-send regex rules applied, and file references in
-/// user messages rewritten.
+/// depths, the names filled in, the prompt-send regex rules applied, and, once
+/// [`Self::with_files`] allows it, `@` tokens that name a user message's own attachments
+/// rewritten.
 pub struct TurnPrompt {
     /// The visible branch from its last summary on, as stored.
     messages: Vec<Message>,
@@ -291,6 +293,9 @@ pub struct TurnPrompt {
     instruct_preset: InstructPreset,
     reasoning_preset: Option<ReasoningPreset>,
     end: PromptEnd,
+    /// Whether a user message's `@` tokens that name its own attachments are sent as
+    /// `[basename]`.
+    rewrites_file_references: bool,
 }
 
 impl TurnPrompt {
@@ -331,7 +336,17 @@ impl TurnPrompt {
             instruct_preset: instruct_preset.clone(),
             reasoning_preset: reasoning_preset.cloned(),
             end: PromptEnd::NewReply,
+            rewrites_file_references: false,
         })
+    }
+
+    /// The prompt under the `[files]` settings `files`. While attachments are enabled, a user
+    /// message's `@` token whose basename matches one of the file snapshots directly above that
+    /// message is sent as `[basename]`; otherwise, and until this is called, every message is
+    /// sent with its `@` text as stored.
+    pub fn with_files(mut self, files: &FilesConfig) -> Self {
+        self.rewrites_file_references = files.enabled;
+        self
     }
 
     pub(crate) fn continuing(mut self) -> Self {
@@ -386,6 +401,7 @@ impl TurnPrompt {
     pub fn render(&self, dropped: usize) -> String {
         let refs: Vec<&Message> = self.messages.iter().collect();
         let kept = drop_oldest_non_summary(&refs, dropped);
+        let mut attachments = attached_basenames(&kept).into_iter();
         let with_lore = inject_loaded_worldbook_entries(
             &kept,
             self.lore_character.as_deref(),
@@ -407,9 +423,17 @@ impl TurnPrompt {
             self.card_note.as_ref(),
             self.session_note.as_ref(),
         );
+        // World book entries and author's notes are system messages, so the user messages keep
+        // their order and pair up with `attachments`.
         let outgoing: Vec<Message> = named
             .into_iter()
-            .map(|message| self.outgoing(message))
+            .map(|message| {
+                let attached = match message.role {
+                    Role::User => attachments.next().unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                self.outgoing(message, &attached)
+            })
             .collect();
         let outgoing_refs: Vec<&Message> = outgoing.iter().collect();
         match self.end {
@@ -432,9 +456,9 @@ impl TurnPrompt {
         regex_rules::apply(&self.rules, Scope::PromptRecv, Role::Assistant, reply)
     }
 
-    /// `message` as it is sent: rewritten by the prompt-send rules and, for a user message, with
-    /// its file references rewritten.
-    fn outgoing(&self, message: Message) -> Message {
+    /// `message` as it is sent: rewritten by the prompt-send rules and, for a user message whose
+    /// own attachments are `attached`, with the `@` tokens that name them rewritten.
+    fn outgoing(&self, message: Message, attached: &[String]) -> Message {
         // A file snapshot's delimiter lines were validated when the file was attached; a rule
         // could turn escaped content into a delimiter line, so system snapshots skip the rules.
         let ruled = if message.role == Role::System && is_snapshot(&message.content) {
@@ -449,11 +473,29 @@ impl TurnPrompt {
             .into_owned()
         };
         let content = match message.role {
-            Role::User => rewrite_user_message(&ruled),
+            Role::User if self.rewrites_file_references => rewrite_user_message(&ruled, attached),
             _ => ruled,
         };
         Message { content, ..message }
     }
+}
+
+/// The basenames of the file snapshots directly above each user message in `messages`, one
+/// entry per user message in order. A snapshot left out of `messages` is not counted, so a
+/// token never names a file the model was not sent.
+fn attached_basenames(messages: &[&Message]) -> Vec<Vec<String>> {
+    let mut per_user_message = Vec::new();
+    let mut run = Vec::new();
+    for message in messages {
+        match message.role {
+            Role::User => per_user_message.push(std::mem::take(&mut run)),
+            Role::System if is_snapshot(&message.content) => {
+                run.extend(snapshot_basename(&message.content));
+            }
+            _ => run.clear(),
+        }
+    }
+    per_user_message
 }
 
 async fn fits_within(
@@ -558,7 +600,8 @@ where
 mod tests {
     use super::*;
     use adamantine_core::character::CharacterCard;
-    use adamantine_core::config::Config;
+    use adamantine_core::config::{Config, FilesConfig};
+    use adamantine_core::files::build_snapshot_body;
     use adamantine_storage::DbError;
 
     fn session_with_user_message(content: &str) -> Session {
@@ -642,6 +685,88 @@ mod tests {
         .render(0);
 
         assert!(prompt.ends_with("<think>\n"));
+    }
+
+    /// A file snapshot of notes.md under a user message that names it, a reply, and a second
+    /// user message, with no attachments, that names it again.
+    fn session_with_an_attachment(first: &str, second: &str) -> Session {
+        let mut session = Session::default();
+        for message in [
+            Message::new(Role::System, build_snapshot_body("notes.md", "the notes")),
+            Message::new(Role::User, first.to_owned()),
+            Message::new(Role::Assistant, "Read them.".to_owned()),
+            Message::new(Role::User, second.to_owned()),
+        ] {
+            session.tree.push(session.tree.head(), message);
+        }
+        session
+    }
+
+    fn rendered_with(session: &Session, files: &FilesConfig) -> String {
+        TurnPrompt::load(
+            session,
+            None,
+            &ContextManager::new(4096),
+            &[],
+            &[],
+            &InstructPreset::default(),
+            None,
+        )
+        .expect("prompt loads")
+        .with_files(files)
+        .render(0)
+    }
+
+    #[test]
+    fn only_a_token_naming_one_of_its_own_messages_attachments_is_sent_as_the_basename() {
+        let session = session_with_an_attachment(
+            "read @./notes.md not @other.md me@notes.md \\@notes.md",
+            "again @notes.md",
+        );
+
+        let prompt = rendered_with(&session, &FilesConfig::default());
+
+        assert!(
+            prompt.contains("read [notes.md] not @other.md me@notes.md \\@notes.md"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("again @notes.md"), "{prompt}");
+    }
+
+    #[test]
+    fn with_attachments_disabled_every_token_is_sent_as_stored() {
+        let session = session_with_an_attachment("read @./notes.md", "again @notes.md");
+        let disabled = FilesConfig {
+            enabled: false,
+            ..FilesConfig::default()
+        };
+
+        let prompt = rendered_with(&session, &disabled);
+
+        assert!(prompt.contains("read @./notes.md"), "{prompt}");
+        assert!(prompt.contains("<<<FILE notes.md>>>"), "{prompt}");
+        assert!(!prompt.contains("[notes.md]"), "{prompt}");
+    }
+
+    #[test]
+    fn a_token_whose_snapshot_was_left_out_to_fit_is_sent_as_typed() {
+        let session = session_with_an_attachment("read @notes.md", "again");
+        let prompt = TurnPrompt::load(
+            &session,
+            None,
+            &ContextManager::new(4096),
+            &[],
+            &[],
+            &InstructPreset::default(),
+            None,
+        )
+        .expect("prompt loads")
+        .with_files(&FilesConfig::default());
+
+        let fitted = prompt.render(1);
+
+        assert!(!fitted.contains("<<<FILE notes.md>>>"), "{fitted}");
+        assert!(fitted.contains("read @notes.md"), "{fitted}");
     }
 
     fn database() -> (tempfile::TempDir, Database) {

@@ -358,8 +358,8 @@ pub struct Args {
     #[arg(long)]
     pub tls_skip_verify: bool,
 
-    /// Accepted so 3.x scripts that pass it keep working; it does nothing.
-    #[arg(long, hide = true)]
+    /// Do not condense the conversation for this run, even when summarization is enabled
+    #[arg(long)]
     pub no_summarize: bool,
 
     /// Authentication type for API requests
@@ -435,7 +435,7 @@ impl Args {
             author_note: self.note.clone(),
             author_note_depth: self.note_depth,
             author_note_at_top: self.note_top.then_some(true),
-            no_summarize: false,
+            no_summarize: self.no_summarize,
             auth_type: self.auth_type.map(Into::into),
             auth_basic_username: self.auth_basic_username.clone(),
             auth_basic_password: None,

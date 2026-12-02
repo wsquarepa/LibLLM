@@ -9,7 +9,6 @@ use anyhow::{Context, Result, bail};
 use clap::CommandFactory;
 use zeroize::Zeroizing;
 
-use adamantine_app::backup_points::format_size;
 use adamantine_backup::error::BackupError;
 use adamantine_backup::index::{
     BackupEntry, BackupIndex, BackupType, KeyStatus, chain_root, key_status, known_plaintext_size,
@@ -17,7 +16,7 @@ use adamantine_backup::index::{
 };
 use adamantine_backup::snapshot::rebuild_index;
 use adamantine_backup::verify::verify_chain_with_index;
-use adamantine_core::text::error_chain;
+use adamantine_core::text::{error_chain, format_size};
 
 use crate::cli::RecoverCommand;
 use crate::time::format_relative;

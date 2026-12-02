@@ -12,6 +12,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::{Disableable as _, Selectable as _, Sizable as _, h_flex};
 
+use super::summary_row::summary_regenerate_selector;
 use super::{
     ChatMessage, ChatView, branch_indicator_selector, copy_selector, edit_selector, fork_selector,
     next_selector, previous_selector, raw_toggle_selector, retry_row_selector,
@@ -29,6 +30,7 @@ pub(super) enum MessageAction {
     Retry,
     Copy,
     Edit,
+    Regenerate,
     Fork,
     Raw,
 }
@@ -42,6 +44,7 @@ impl MessageAction {
             Self::Retry => "Retry",
             Self::Copy => "Copy",
             Self::Edit => "Edit",
+            Self::Regenerate => "Regenerate",
             Self::Fork => "Fork",
             Self::Raw => "Raw",
         }
@@ -63,6 +66,7 @@ impl MessageAction {
             Self::Retry => "chat-row-retry",
             Self::Copy => "chat-row-copy",
             Self::Edit => "chat-row-edit",
+            Self::Regenerate => "chat-summary-regenerate",
             Self::Fork => "chat-row-fork",
             Self::Raw => "chat-row-raw",
         }
@@ -75,6 +79,7 @@ impl MessageAction {
             Self::Retry => retry_row_selector(index),
             Self::Copy => copy_selector(index),
             Self::Edit => edit_selector(index),
+            Self::Regenerate => summary_regenerate_selector(index),
             Self::Fork => fork_selector(index),
             Self::Raw => raw_toggle_selector(index),
         }
@@ -102,16 +107,25 @@ enum RowKind<'a> {
     },
 }
 
-/// The actions of a row, in the order shown. `idle` is whether no reply is streaming, and
-/// `connected` whether replies can be asked for.
-fn offered_actions(row: RowKind<'_>, idle: bool, connected: bool) -> Vec<Offered> {
+/// The actions of a row, in the order shown, and whether each can run.
+fn offered_actions(row: RowKind<'_>, view: &ChatView) -> Vec<Offered> {
     let offer = |action, enabled| Offered { action, enabled };
     let message = match row {
         RowKind::Streaming { has_text } => return vec![offer(MessageAction::Copy, has_text)],
         RowKind::Message(message) => message,
     };
     let stored = message.node_id.is_some();
+    let idle = view.generation.is_none();
+    let connected = view.connection.is_some();
     let mut actions = Vec::new();
+    // A "File" row stands for its file snapshots, which have no text of their own to copy or
+    // edit; the branch can still be forked from it.
+    if message.is_file_row() {
+        if stored {
+            actions.push(offer(MessageAction::Fork, true));
+        }
+        return actions;
+    }
     if message.sibling_count > 1 {
         actions.push(offer(
             MessageAction::PreviousBranch,
@@ -126,7 +140,23 @@ fn offered_actions(row: RowKind<'_>, idle: bool, connected: bool) -> Vec<Offered
         actions.push(offer(MessageAction::Retry, connected));
     }
     actions.push(offer(MessageAction::Copy, true));
-    if stored {
+    if let Some(node_id) = message.node_id
+        && message.role == Role::Summary
+    {
+        actions.push(offer(
+            MessageAction::Edit,
+            connected && !view.is_regenerating_summary(node_id),
+        ));
+        actions.push(offer(
+            MessageAction::Regenerate,
+            connected
+                && view.can_condense()
+                && view
+                    .editing
+                    .as_ref()
+                    .is_none_or(|edit| edit.node_id != node_id),
+        ));
+    } else if stored {
         actions.push(offer(MessageAction::Edit, connected));
         actions.push(offer(MessageAction::Fork, true));
         actions.push(offer(MessageAction::Raw, true));
@@ -134,7 +164,23 @@ fn offered_actions(row: RowKind<'_>, idle: bool, connected: bool) -> Vec<Offered
     actions
 }
 
+/// The group of the context menu that lists the files of a message.
+const ATTACHMENTS_LABEL: &str = "Attachments";
+
 impl ChatView {
+    /// The names of the files of row `index`, which its context menu lists under
+    /// "Attachments", one entry each. They have no button in the action row, because each
+    /// file's chip is its control there.
+    fn attachment_entries(&self, index: usize) -> Vec<String> {
+        self.messages().get(index).map_or_else(Vec::new, |message| {
+            message
+                .attachments
+                .iter()
+                .map(|file| file.name.clone())
+                .collect()
+        })
+    }
+
     /// The actions of row `index`. The row after the last message is the streaming reply, and
     /// there are none for a row that is neither.
     pub(super) fn message_actions(&self, index: usize) -> Vec<Offered> {
@@ -147,7 +193,7 @@ impl ChatView {
                 _ => return Vec::new(),
             },
         };
-        offered_actions(row, self.generation.is_none(), self.connection.is_some())
+        offered_actions(row, self)
     }
 
     /// Runs `action` on row `index`, if the row offers it and it can run.
@@ -171,6 +217,11 @@ impl ChatView {
             MessageAction::Retry => self.retry_message(index, window, cx),
             MessageAction::Copy => self.copy_message(index, cx),
             MessageAction::Edit => self.open_editor(index, window, cx),
+            MessageAction::Regenerate => {
+                if let Some(node_id) = self.message_node(index) {
+                    self.regenerate_summary(node_id, cx);
+                }
+            }
             MessageAction::Fork => self.fork_message(index, cx),
             MessageAction::Raw => self.toggle_raw(index, window, cx),
         }
@@ -271,7 +322,7 @@ impl ChatView {
     ) {
         let view = cx.weak_entity();
         let raw_shown = self.raw_state(index).is_some();
-        let items = self
+        let mut items: Vec<PopupMenuItem> = self
             .message_actions(index)
             .into_iter()
             .map(|Offered { action, enabled }| {
@@ -288,6 +339,21 @@ impl ChatView {
                     })
             })
             .collect();
+        let files = self.attachment_entries(index);
+        if !files.is_empty() {
+            items.push(PopupMenuItem::separator());
+            items.push(PopupMenuItem::label(ATTACHMENTS_LABEL));
+            items.extend(files.into_iter().enumerate().map(|(chip, name)| {
+                let view = view.clone();
+                PopupMenuItem::new(name).on_click(move |_, window, cx| {
+                    // A chat view that is gone has no file left to show.
+                    view.update(cx, |view, cx| {
+                        view.open_menu_attachment(index, chip, window, cx);
+                    })
+                    .ok();
+                })
+            }));
+        }
         self.row_menu
             .update(cx, |menu, cx| menu.open(position, items, window, cx));
     }

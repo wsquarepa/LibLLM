@@ -44,6 +44,33 @@ pub fn configured_worldbook_id(entry: &str, stored: &HashSet<Uuid>) -> Option<Uu
     }
 }
 
+/// Whether one of the `config.toml` `worldbooks` `entries` is a 3.x name rather than a UUID,
+/// which only a list the config rewrite after the migration has not replaced yet holds.
+pub fn names_legacy_worldbooks<S: AsRef<str>>(entries: &[S]) -> bool {
+    entries
+        .iter()
+        .any(|entry| Uuid::parse_str(entry.as_ref()).is_err())
+}
+
+/// The `config.toml` `worldbooks` `entries` resolved among the `stored` books by
+/// [`configured_worldbook_id`]: the books they name, each once, in order, and the entries that
+/// name none. A list of UUIDs alone needs no `stored` books.
+pub fn resolve_configured_worldbooks<'a, S: AsRef<str>>(
+    entries: &'a [S],
+    stored: &HashSet<Uuid>,
+) -> (Vec<Uuid>, Vec<&'a str>) {
+    let mut ids = Vec::new();
+    let mut unresolved = Vec::new();
+    for entry in entries.iter().map(AsRef::as_ref) {
+        match configured_worldbook_id(entry, stored) {
+            Some(id) if !ids.contains(&id) => ids.push(id),
+            Some(_) => {}
+            None => unresolved.push(entry),
+        }
+    }
+    (ids, unresolved)
+}
+
 /// A named collection of lorebook entries with keyword-activated content injection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorldBook {
@@ -498,6 +525,25 @@ mod tests {
         assert_eq!(
             configured_worldbook_id("my lore", &slug_only),
             Some(my_lore_slug)
+        );
+    }
+
+    #[test]
+    fn a_configured_list_resolves_each_book_once_and_reports_the_names_that_name_none() {
+        let my_lore = Uuid::parse_str("fd7dae52-4fb3-539a-b7fa-9b366a903f04").unwrap();
+        let other = Uuid::parse_str("0b9e4c2a-6f1d-4e8b-9a35-2c7d1f0e8b64").unwrap();
+        let uuids = [other.to_string(), my_lore.to_string()];
+        assert!(!names_legacy_worldbooks(&uuids));
+        assert_eq!(
+            resolve_configured_worldbooks(&uuids, &HashSet::new()),
+            (vec![other, my_lore], vec![])
+        );
+
+        let mixed = ["my lore", "Missing", "fd7dae52-4fb3-539a-b7fa-9b366a903f04"];
+        assert!(names_legacy_worldbooks(&mixed));
+        assert_eq!(
+            resolve_configured_worldbooks(&mixed, &HashSet::from([my_lore])),
+            (vec![my_lore], vec!["Missing"])
         );
     }
 

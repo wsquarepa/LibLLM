@@ -12,7 +12,8 @@ use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::template::apply_template_vars;
 use adamantine_core::text::error_chain;
 use adamantine_core::worldinfo::{
-    ActivatedEntry, RuntimeWorldBook, WorldBook, configured_worldbook_id,
+    ActivatedEntry, RuntimeWorldBook, WorldBook, names_legacy_worldbooks,
+    resolve_configured_worldbooks,
 };
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::DbError;
@@ -184,32 +185,24 @@ pub(crate) fn rendered_branch(
         .collect())
 }
 
-/// The global World books the `config.toml` `worldbooks` `entries` name, in order: each UUID as
-/// is, and each 3.x name the config rewrite has not replaced yet resolved among the stored books
-/// as the rewrite resolves it. A name that names no book is skipped with a warning naming it.
-/// Errors when the stored books cannot be listed.
+/// The global World books the `config.toml` `worldbooks` `entries` name, each once, in order:
+/// each UUID as is, and each 3.x name the config rewrite has not replaced yet resolved among the
+/// stored books as the rewrite resolves it. A name that names no book is skipped with a warning
+/// naming it. Errors when the stored books cannot be listed, which only a 3.x name needs.
 pub fn global_worldbook_ids(entries: &[String], db: &Database) -> Result<Vec<Uuid>, DbError> {
-    if entries.iter().all(|entry| Uuid::parse_str(entry).is_ok()) {
-        return Ok(entries
-            .iter()
-            .filter_map(|entry| Uuid::parse_str(entry).ok())
-            .collect());
+    let stored: HashSet<Uuid> = if names_legacy_worldbooks(entries) {
+        db.list_worldbooks()?
+            .into_iter()
+            .map(|book| book.id)
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let (ids, unresolved) = resolve_configured_worldbooks(entries, &stored);
+    for entry in unresolved {
+        tracing::warn!(entry, "worldbook.unresolved_name");
     }
-    let stored: HashSet<Uuid> = db
-        .list_worldbooks()?
-        .into_iter()
-        .map(|book| book.id)
-        .collect();
-    Ok(entries
-        .iter()
-        .filter_map(|entry| {
-            let id = configured_worldbook_id(entry, &stored);
-            if id.is_none() {
-                tracing::warn!(entry = entry.as_str(), "worldbook.unresolved_name");
-            }
-            id
-        })
-        .collect())
+    Ok(ids)
 }
 
 /// The World books that apply to `session`: the `global` ones followed by the session's own,

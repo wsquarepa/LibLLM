@@ -20,7 +20,7 @@ use adamantine_core::preset::{
 };
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::text::error_chain;
-use adamantine_core::worldinfo::configured_worldbook_id;
+use adamantine_core::worldinfo::{names_legacy_worldbooks, resolve_configured_worldbooks};
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, MigrationInputs, PRESET_IMPORT_VERSION};
 use rusqlite::ErrorCode;
@@ -485,7 +485,7 @@ fn rewrite_preset_config(path: &Path, database: &Database) {
         }
         if let Some(worldbooks) = &worldbooks {
             changed |= adamantine_config::replace_string_array(document, "worldbooks", |entries| {
-                global_worldbook_ids(entries, worldbooks)
+                rewritten_worldbook_list(entries, worldbooks)
             });
         }
         changed
@@ -496,24 +496,19 @@ fn rewrite_preset_config(path: &Path, database: &Database) {
 }
 
 /// The `config.toml` `worldbooks` entries with each 3.x name replaced by the UUID of the book in
-/// `stored` it names, resolved by [`configured_worldbook_id`], and the names that name none
+/// `stored` it names, resolved by [`resolve_configured_worldbooks`], and the names that name none
 /// dropped with one warning counting them. `None` when every entry is already a UUID, so a
 /// rewritten list is never changed again.
-fn global_worldbook_ids(entries: &[&str], stored: &HashSet<Uuid>) -> Option<Vec<String>> {
-    if entries.iter().all(|entry| Uuid::parse_str(entry).is_ok()) {
+fn rewritten_worldbook_list(entries: &[&str], stored: &HashSet<Uuid>) -> Option<Vec<String>> {
+    if !names_legacy_worldbooks(entries) {
         return None;
     }
-    let mut ids = Vec::new();
-    let mut dropped = 0usize;
-    for entry in entries {
-        match configured_worldbook_id(entry, stored) {
-            None => dropped += 1,
-            Some(id) if !ids.contains(&id) => ids.push(id),
-            Some(_) => {}
-        }
-    }
-    if dropped > 0 {
-        tracing::warn!(dropped, "worldbook_migration.global_names_dropped");
+    let (ids, dropped) = resolve_configured_worldbooks(entries, stored);
+    if !dropped.is_empty() {
+        tracing::warn!(
+            dropped = dropped.len(),
+            "worldbook_migration.global_names_dropped"
+        );
     }
     Some(ids.iter().map(Uuid::to_string).collect())
 }

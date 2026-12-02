@@ -29,6 +29,7 @@ gpui_kit_assets::icon_assets!(
         StickyNote,
         TextCursorInput,
         Trash,
+        Upload,
         UserRound,
         Users
     ]
@@ -149,6 +150,7 @@ mod tests {
             IconName::BookOpen,
             IconName::Bug,
             IconName::Download,
+            IconName::Upload,
             IconName::GitBranch,
             IconName::KeyRound,
             IconName::LogOut,

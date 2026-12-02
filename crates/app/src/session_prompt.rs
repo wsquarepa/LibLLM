@@ -1,9 +1,12 @@
-//! The system prompt a session links, as the Prompt chip offers and changes it.
+//! The system prompt a session links and the author's note it carries, as the Prompt chip offers
+//! and changes them.
 
+use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::system_block::SystemSlot;
 use adamantine_core::system_prompt::{SystemPrompt, built_in_for};
 use adamantine_storage::db::Database;
+use thiserror::Error;
 use uuid::Uuid;
 
 use crate::prompt::session_card;
@@ -23,6 +26,39 @@ pub enum CardSlot {
     Extended { character: String },
 }
 
+/// The largest depth an author's note can be inserted at.
+pub const MAX_NOTE_DEPTH: u32 = 999;
+
+/// The author's note of the session's character card, as the chip shows it beside the session's
+/// own note.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CardNote {
+    /// The session has no single card with a note.
+    None,
+    /// A group chat, where each speaker's own card note is added on that speaker's turn.
+    EachSpeaker,
+    Card(AuthorNote),
+}
+
+/// Text that is not a depth an author's note can be inserted at.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+#[error("Enter a whole number from 0 to {MAX_NOTE_DEPTH}")]
+pub struct InvalidNoteDepth;
+
+/// The depth `text` writes, a whole number from 0 to [`MAX_NOTE_DEPTH`] with surrounding
+/// whitespace ignored. Errors with [`InvalidNoteDepth`] for anything else, including a sign, a
+/// fraction or no digits.
+pub fn parse_note_depth(text: &str) -> Result<u32, InvalidNoteDepth> {
+    let text = text.trim();
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(InvalidNoteDepth);
+    }
+    text.parse::<u32>()
+        .ok()
+        .filter(|depth| *depth <= MAX_NOTE_DEPTH)
+        .ok_or(InvalidNoteDepth)
+}
+
 /// The prompts on offer to a session, and where it stands among them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptChoices {
@@ -33,6 +69,10 @@ pub struct PromptChoices {
     /// The built-in of the session's type, which is what a new session of it links.
     pub built_in: Uuid,
     pub card: CardSlot,
+    /// The session's own note, whose text is empty when it has none. Its depth and pin are kept
+    /// either way.
+    pub note: AuthorNote,
+    pub card_note: CardNote,
 }
 
 /// How a single character's `card`, if any, bears on the system slot of a session that is a group
@@ -62,12 +102,32 @@ pub fn choices_for_session(
 ) -> Result<PromptChoices, SessionStoreError> {
     let session = open_session(db, session_id)?;
     let card = session_card(&session, Some(db))?;
+    let card_note = if session.is_group() {
+        CardNote::EachSpeaker
+    } else {
+        card.as_ref()
+            .and_then(|card| card.author_note.clone())
+            .map_or(CardNote::None, CardNote::Card)
+    };
     Ok(PromptChoices {
         prompts: db.list_system_prompts()?,
         linked: db.session_system_prompt(session_id)?.id,
         built_in: built_in_for(session.has_character()),
         card: card_slot(session.is_group(), card.as_ref()),
+        note: db.session_author_note(session_id)?,
+        card_note,
     })
+}
+
+/// Stores the session's author's note: text that is empty or only whitespace is no note, and the
+/// depth and pin are kept. Errors with [`SessionStoreError::NotFound`] for an unknown session.
+pub fn set_note_for_session(
+    db: &Database,
+    session_id: &str,
+    note: &AuthorNote,
+) -> Result<(), SessionStoreError> {
+    db.set_session_author_note(session_id, note)?;
+    Ok(())
 }
 
 /// Links the stored session to the prompt `prompt_id`. Errors with
@@ -120,6 +180,64 @@ mod tests {
             }
         );
         assert_eq!(card_slot(true, Some(&overrides)), CardSlot::EachSpeaker);
+    }
+
+    #[test]
+    fn a_depth_is_a_whole_number_from_0_to_999() {
+        for (text, expected) in [
+            ("0", Ok(0)),
+            ("4", Ok(4)),
+            (" 12 ", Ok(12)),
+            ("007", Ok(7)),
+            ("999", Ok(999)),
+            ("1000", Err(InvalidNoteDepth)),
+            ("99999999999999999999", Err(InvalidNoteDepth)),
+            ("", Err(InvalidNoteDepth)),
+            ("  ", Err(InvalidNoteDepth)),
+            ("-1", Err(InvalidNoteDepth)),
+            ("+1", Err(InvalidNoteDepth)),
+            ("1.5", Err(InvalidNoteDepth)),
+            ("four", Err(InvalidNoteDepth)),
+        ] {
+            assert_eq!(parse_note_depth(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_reports_its_note_and_what_its_card_adds_to_it() {
+        let (_dir, mut db) = database();
+        let mut ada = card("");
+        ada.author_note = Some(AuthorNote {
+            text: "Ada is wry.".to_owned(),
+            depth: 2,
+            at_top: false,
+        });
+        db.insert_character("ada", &ada).unwrap();
+        db.insert_session("plain", &Session::default()).unwrap();
+        db.insert_session("solo", &Session::default()).unwrap();
+        set_session_character(&mut db, "solo", Some("ada")).unwrap();
+        let note = AuthorNote {
+            text: "Keep it short.".to_owned(),
+            depth: 9,
+            at_top: true,
+        };
+        set_note_for_session(&db, "solo", &note).unwrap();
+
+        let plain = choices_for_session(&db, "plain").unwrap();
+        let solo = choices_for_session(&db, "solo").unwrap();
+
+        assert_eq!(plain.note.text, "");
+        assert_eq!(
+            plain.note.depth,
+            adamantine_core::author_note::DEFAULT_DEPTH
+        );
+        assert_eq!(plain.card_note, CardNote::None);
+        assert_eq!(solo.note, note);
+        assert_eq!(solo.card_note, CardNote::Card(ada.author_note.unwrap()));
+        assert!(matches!(
+            set_note_for_session(&db, "nope", &note),
+            Err(SessionStoreError::NotFound { .. })
+        ));
     }
 
     #[test]

@@ -175,13 +175,6 @@ impl ComposerChips {
         }
     }
 
-    /// Puts the keyboard focus in the note's text field, which the open Prompt menu has.
-    pub fn focus_note(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = self.menu.as_ref().and_then(|menu| menu.note.as_ref()) {
-            window.focus(&editor.text_focus(cx), cx);
-        }
-    }
-
     /// Whether the keyboard focus is in the open menu's note field.
     pub fn note_focused(&self, window: &Window, cx: &App) -> bool {
         self.menu

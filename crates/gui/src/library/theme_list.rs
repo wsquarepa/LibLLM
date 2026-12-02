@@ -15,7 +15,7 @@ use gpui_component::{ActiveTheme as _, ThemeMode as ToolkitThemeMode, ThemeToken
 
 use super::editing::Arrival;
 use super::row_list::{Row, RowList, RowListView, row_frame};
-use super::theme_editor::{ThemeEditor, ThemeStart};
+use super::theme_editor::{StoredFile, ThemeEditor, ThemeFile, ThemeStart};
 use super::{DuplicateItem, Kind, Layout, Library, LibraryEvent, NewItem, ThemeDraftRequest};
 use crate::theme::{InvalidTheme, ThemePreview, ThemeSource, built_in_names, mode_label};
 
@@ -106,6 +106,21 @@ impl ListedTheme {
                 ThemeSource::File(path) => Some((path, Some(&preview.name))),
             },
             Self::Invalid { error, .. } => Some((error.path(), error.name())),
+        }
+    }
+
+    /// What this row says the file at `path` holds, if it is that file's row.
+    fn listed_file(&self, path: &Path) -> Option<ThemeFile> {
+        match self {
+            Self::Valid { preview, .. } => match &preview.source {
+                ThemeSource::File(file) if file == path => Some(ThemeFile::Theme {
+                    name: preview.name.clone(),
+                    theme: preview.theme.clone(),
+                }),
+                ThemeSource::File(_) | ThemeSource::BuiltIn(_) => None,
+            },
+            Self::Invalid { error, .. } => (error.path() == path)
+                .then(|| ThemeFile::Invalid(error_chain(error.as_ref()).into())),
         }
     }
 
@@ -255,7 +270,51 @@ impl Library {
             .collect();
         rows.sort_by_cached_key(|row| row.name().to_lowercase());
         self.themes.relist(Ok(rows));
+        self.show_editor_its_file(cx);
         cx.notify();
+    }
+
+    /// Tells the theme editor, when one is open on a stored theme, what the list now says its
+    /// file holds.
+    fn show_editor_its_file(&self, cx: &mut Context<Self>) {
+        let Some(form) = self.theme_editor() else {
+            return;
+        };
+        let Some(path) = form.read(cx).file().map(Path::to_owned) else {
+            return;
+        };
+        let listed = self
+            .themes
+            .all()
+            .iter()
+            .find_map(|row| row.listed_file(&path))
+            .unwrap_or(ThemeFile::Deleted);
+        form.update(cx, |form, cx| form.file_listed(listed, cx));
+    }
+
+    /// Discards the theme editor's draft and opens it again on its file's theme as the list now
+    /// has it. Does nothing unless the file holds a valid theme.
+    pub(super) fn reload_theme_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .theme_editor()
+            .and_then(|form| form.read(cx).file().map(Path::to_owned))
+        else {
+            return;
+        };
+        let Some(name) = self
+            .themes
+            .all()
+            .iter()
+            .find_map(|row| match row.listed_file(&path) {
+                Some(ThemeFile::Theme { name, .. }) => Some(name),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        if let Some(arrival) = self.drop_editor_to_reopen() {
+            self.edit_theme(&name, arrival, window, cx);
+        }
     }
 
     pub(crate) fn return_to_themes_after_delete(
@@ -376,14 +435,17 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(preview) = self
-            .valid_theme(name)
-            .filter(|preview| matches!(preview.source, ThemeSource::File(_)))
-        else {
+        let Some(preview) = self.valid_theme(name) else {
+            return false;
+        };
+        let ThemeSource::File(path) = &preview.source else {
             return false;
         };
         let start = ThemeStart {
-            stored: Some(preview.name.clone()),
+            stored: Some(StoredFile {
+                name: preview.name.clone(),
+                path: path.clone(),
+            }),
             name: preview.name.clone(),
             mode: preview.mode,
             theme: preview.theme.clone(),

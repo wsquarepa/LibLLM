@@ -72,6 +72,8 @@ pub(super) enum EditorEvent {
     Cancel,
     /// Show this theme object on the window while the theme editor is open.
     Preview(serde_json::Map<String, serde_json::Value>),
+    /// Discard the theme draft and open the editor again on its file as the folder now holds it.
+    Reload,
 }
 
 /// The form of the editor that is open: the one of the kind the Library shows.
@@ -201,6 +203,17 @@ impl Library {
             | EditorForm::SystemPrompt(_)
             | EditorForm::Regex(_)
             | EditorForm::Theme(_) => None,
+        }
+    }
+
+    /// The theme editor, while it is open.
+    pub fn theme_editor(&self) -> Option<&Entity<ThemeEditor>> {
+        match &self.editor.as_ref()?.form {
+            EditorForm::Theme(form) => Some(form),
+            EditorForm::Sampling(_)
+            | EditorForm::SystemPrompt(_)
+            | EditorForm::Regex(_)
+            | EditorForm::WorldBook(_) => None,
         }
     }
 
@@ -363,6 +376,7 @@ impl Library {
                     EditorEvent::Preview(theme) => cx.emit(LibraryEvent::ThemeDraft(
                         ThemeDraftRequest::Preview(theme.clone()),
                     )),
+                    EditorEvent::Reload => library.reload_theme_draft(window, cx),
                 }
             },
         )
@@ -548,6 +562,12 @@ impl Library {
         };
         self.select_regex_rule(id, window, cx);
         self.leave(then, window, cx);
+    }
+
+    /// Drops the open editor and its draft without leaving it, for a form opened again in its
+    /// place, and returns where the editor was reached from.
+    pub(super) fn drop_editor_to_reopen(&mut self) -> Option<Arrival> {
+        self.editor.take().map(|editor| editor.arrival)
     }
 
     pub(super) fn finish_save(&mut self) -> Option<Leave> {

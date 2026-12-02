@@ -20,8 +20,9 @@ use adamantine_gui::library::{
     EDITOR_BACK_SELECTOR, SystemPromptEditorStart, THEME_COLOUR_FILTER_SELECTOR,
     THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR, THEME_EDITOR_CANCEL_SELECTOR,
     THEME_EDITOR_ERROR_SELECTOR, THEME_EDITOR_NAME_ERROR_SELECTOR, THEME_EDITOR_NAME_SELECTOR,
-    THEME_EDITOR_RESET_COLOURS_SELECTOR, colour_derived_selector, colour_error_selector,
-    colour_field_selector, theme_mode_selector,
+    THEME_EDITOR_RESET_COLOURS_SELECTOR, THEME_FILE_KEEP_EDITING_SELECTOR,
+    THEME_FILE_NOTICE_SELECTOR, THEME_FILE_RELOAD_SELECTOR, colour_derived_selector,
+    colour_error_selector, colour_field_selector, theme_mode_selector,
 };
 use adamantine_gui::settings_modal::{Section, theme_slot_edit_selector};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -2187,4 +2188,109 @@ async fn an_invalid_colour_remains_reachable_across_filters_and_after_a_refused_
     );
     save_draft(&mut visual);
     assert_eq!(stored_theme("paper.json")["colors"][key], "#2468ac");
+}
+
+// The theme editor's "file changed on disk" notice.
+
+/// The accessible label of the open theme editor's notice that its file changed on disk, while
+/// it shows.
+fn file_notice(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    library(view, visual).read_with(visual, |library, cx| {
+        let editor = library.theme_editor().expect("the theme editor is open");
+        editor.read(cx).file_notice()
+    })
+}
+
+#[gpui::test]
+async fn a_hand_edit_to_the_edited_themes_file_offers_reload_which_loads_it_in_place_of_the_draft(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view, mut visual, ..
+    } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+    set_colour(&mut visual, "foreground", "#111111");
+    assert_eq!(file_notice(&view, &visual), None);
+
+    save_theme_file("paper.json", paper("#abcdef"));
+
+    wait_for_reload(&mut visual, |visual| {
+        rendered(visual, THEME_FILE_NOTICE_SELECTOR).is_some()
+    });
+    assert_eq!(
+        file_notice(&view, &visual).as_deref(),
+        Some("This theme's file changed on disk")
+    );
+    let draft = active_look(&mut visual);
+    assert_eq!(
+        (draft.colors.background, draft.colors.foreground),
+        (rgb(0x123456).into(), rgb(0x111111).into()),
+        "the draft stays on the window until the user chooses"
+    );
+
+    click(&mut visual, THEME_FILE_RELOAD_SELECTOR);
+
+    assert_eq!(file_notice(&view, &visual), None);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Themes / Paper")
+    );
+    let reloaded = active_look(&mut visual);
+    assert_eq!(reloaded.colors.background, rgb(0xabcdef).into());
+    assert_ne!(reloaded.colors.foreground, rgb(0x111111).into());
+    click(&mut visual, EDITOR_BACK_SELECTOR);
+    assert!(!guard_open(&mut visual), "the reloaded form is the file");
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(
+        stored_theme("paper.json"),
+        json!({ "name": "Paper", "mode": "light", "colors": { "background": "#abcdef" } })
+    );
+}
+
+#[gpui::test]
+async fn keep_editing_dismisses_the_notice_until_the_next_change_and_save_writes_the_draft_over_the_file(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view, mut visual, ..
+    } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+    set_colour(&mut visual, "foreground", "#111111");
+    let hand_edit = |background: &str| {
+        theme_file(json!({
+            "name": "Paper",
+            "mode": "light",
+            "radius": 3,
+            "colors": { "background": background }
+        }))
+    };
+
+    save_theme_file("paper.json", hand_edit("#abcdef"));
+    wait_for_reload(&mut visual, |visual| {
+        rendered(visual, THEME_FILE_NOTICE_SELECTOR).is_some()
+    });
+    click(&mut visual, THEME_FILE_KEEP_EDITING_SELECTOR);
+    assert_eq!(file_notice(&view, &visual), None);
+    assert!(rendered(&mut visual, THEME_FILE_NOTICE_SELECTOR).is_none());
+
+    save_theme_file("paper.json", hand_edit("#fedcba"));
+    wait_for_reload(&mut visual, |visual| {
+        rendered(visual, THEME_FILE_NOTICE_SELECTOR).is_some()
+    });
+    click(&mut visual, THEME_FILE_KEEP_EDITING_SELECTOR);
+    save_draft(&mut visual);
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(
+        stored_theme("paper.json"),
+        json!({
+            "name": "Paper",
+            "mode": "light",
+            "radius": 3,
+            "colors": { "background": "#123456", "foreground": "#111111" }
+        }),
+        "the draft wins wherever the form shows it, and the file's own content everywhere else"
+    );
 }

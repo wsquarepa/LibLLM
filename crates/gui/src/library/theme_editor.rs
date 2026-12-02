@@ -2,6 +2,7 @@
 //! the draft started from. The draft is that object with the form's name, mode and changed
 //! colours written into it, so every key the form does not show is kept.
 
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use adamantine_app::theme_store::{Mode, ThemeEdit, same_theme_name};
@@ -12,7 +13,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::radio::{Radio, RadioGroup};
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use serde_json::{Map, Value};
 
 use super::colour_field::ColourKey;
@@ -30,6 +31,9 @@ pub const THEME_EDITOR_ERROR_SELECTOR: &str = "theme-editor-error";
 pub const THEME_EDITOR_RESET_COLOURS_SELECTOR: &str = "theme-editor-reset-colours";
 pub const THEME_EDITOR_CANCEL_SELECTOR: &str = "theme-editor-cancel";
 pub const THEME_EDITOR_SAVE_SELECTOR: &str = "theme-editor-save";
+pub const THEME_FILE_NOTICE_SELECTOR: &str = "theme-editor-file-notice";
+pub const THEME_FILE_RELOAD_SELECTOR: &str = "theme-editor-file-reload";
+pub const THEME_FILE_KEEP_EDITING_SELECTOR: &str = "theme-editor-file-keep-editing";
 
 /// Names the Mode option for `mode`.
 pub fn theme_mode_selector(mode: Mode) -> &'static str {
@@ -41,6 +45,8 @@ pub fn theme_mode_selector(mode: Mode) -> &'static str {
 
 const RESET_COLOURS: &str = "Reset all colours";
 const NEW_THEME_TITLE: &str = "New theme";
+const FILE_CHANGED: &str = "This theme's file changed on disk";
+const FILE_DELETED: &str = "The file was deleted. Save writes the draft to it again.";
 const MODES: [Mode; 2] = [Mode::Light, Mode::Dark];
 
 /// The colours that drive the rest, at the top of the editor.
@@ -177,10 +183,16 @@ const BASE_COLOURS: [ColourKey; 26] = [
     },
 ];
 
+/// A stored theme an editor edits.
+pub(super) struct StoredFile {
+    pub(super) name: String,
+    pub(super) path: PathBuf,
+}
+
 /// What an editor opens on.
 pub(super) struct ThemeStart {
-    /// The name of the stored theme the draft edits, or `None` for a theme no file holds yet.
-    pub(super) stored: Option<String>,
+    /// The stored theme the draft edits, or `None` for a theme no file holds yet.
+    pub(super) stored: Option<StoredFile>,
     pub(super) name: String,
     pub(super) mode: Mode,
     /// The theme object the draft starts from, whose keys the form does not show are kept.
@@ -199,8 +211,29 @@ pub(crate) struct ThemeDraft {
     pub(crate) edit: ThemeEdit,
 }
 
+/// The edited theme's file as the themes folder was last listed. Its content is compared as the
+/// theme object the store parsed, not as bytes, so a hand edit that only reformats the file or
+/// reorders its keys changes nothing the draft or a save would act on, and is no change.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ThemeFile {
+    /// It holds a valid theme called `name`, whose theme object is `theme`.
+    Theme {
+        name: String,
+        theme: Rc<Map<String, Value>>,
+    },
+    /// It is not a valid theme, for this reason. The listing carries no theme object for such a
+    /// file, so a change from one invalid content to another with the same reason goes unseen.
+    Invalid(SharedString),
+    Deleted,
+}
+
 pub struct ThemeEditor {
     start: ThemeStart,
+    /// The edited theme's file as last listed, while it is not what the draft started from.
+    on_disk: Option<ThemeFile>,
+    /// Whether the notice about `on_disk` shows. Keep editing hides it until the file changes
+    /// again.
+    notice: bool,
     name: Entity<InputState>,
     mode: Mode,
     colours: Entity<ThemeColours>,
@@ -240,11 +273,61 @@ impl ThemeEditor {
         Self {
             mode: start.mode,
             start,
+            on_disk: None,
+            notice: false,
             name,
             colours,
             name_error: None,
             error: None,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// The accessible label of the notice that the theme's file changed on disk, while it shows.
+    pub fn file_notice(&self) -> Option<String> {
+        let on_disk = self.on_disk.as_ref().filter(|_| self.notice)?;
+        Some(match file_change_reason(on_disk) {
+            Some(reason) => format!("{FILE_CHANGED}. {reason}"),
+            None => FILE_CHANGED.to_owned(),
+        })
+    }
+
+    /// The file of the stored theme the draft edits.
+    pub(super) fn file(&self) -> Option<&Path> {
+        self.start
+            .stored
+            .as_ref()
+            .map(|stored| stored.path.as_path())
+    }
+
+    /// Takes in what the themes folder now holds in the draft's file, and shows the notice when
+    /// that changed since the last listing and is not what the draft started from. The app's own
+    /// saves never show it: a successful save leaves the editor in the same update as the
+    /// `reload_themes` that lists the saved file, and an editor opened after it starts from the
+    /// file as saved.
+    pub(super) fn file_listed(&mut self, listed: ThemeFile, cx: &mut Context<Self>) {
+        let started = self.start.stored.as_ref().map(|stored| ThemeFile::Theme {
+            name: stored.name.clone(),
+            theme: self.start.theme.clone(),
+        });
+        let on_disk = (Some(&listed) != started.as_ref()).then_some(listed);
+        if on_disk != self.on_disk {
+            self.notice = on_disk.is_some();
+            self.on_disk = on_disk;
+            cx.notify();
+        }
+    }
+
+    fn keep_editing(&mut self, cx: &mut Context<Self>) {
+        self.notice = false;
+        cx.notify();
+    }
+
+    /// The name a save looks the stored theme up by: the one its file holds now.
+    fn stored_name(&self) -> Option<String> {
+        match &self.on_disk {
+            Some(ThemeFile::Theme { name, .. }) => Some(name.clone()),
+            _ => self.start.stored.as_ref().map(|stored| stored.name.clone()),
         }
     }
 
@@ -272,6 +355,17 @@ impl ThemeEditor {
             mode: self.mode,
             colours: self.colours.read(cx).changes(&self.start.theme, cx),
         }
+    }
+
+    /// What a save writes into the file. Once the file changed on disk under the draft, that is
+    /// every colour the form shows, not only the changed ones, so the saved file holds the draft
+    /// wherever the form shows it and the file's own content everywhere else.
+    fn saved_edit(&self, cx: &App) -> ThemeEdit {
+        let mut edit = self.edit(cx);
+        if self.on_disk.is_some() {
+            edit.colours = self.colours.read(cx).all_values(cx);
+        }
+        edit
     }
 
     /// The draft as one theme object.
@@ -313,9 +407,9 @@ impl ThemeEditor {
         }
         match unreadable {
             0 => Ok(ThemeDraft {
-                stored: self.start.stored.clone(),
+                stored: self.stored_name(),
                 theme: self.theme(cx),
-                edit: self.edit(cx),
+                edit: self.saved_edit(cx),
             }),
             1 => Err("A colour cannot be read; fix it to save".to_owned()),
             count => Err(format!("{count} colours cannot be read; fix them to save")),
@@ -413,6 +507,54 @@ impl ThemeEditor {
         );
     }
 
+    /// The notice that the file changed on disk, with Reload, which only a valid theme in the file
+    /// enables, and Keep editing.
+    fn file_notice_view(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let label = self.file_notice()?;
+        let on_disk = self.on_disk.as_ref()?;
+        let reloadable = matches!(on_disk, ThemeFile::Theme { .. });
+        let wrapped = |selector: &'static str| div().debug_selector(move || selector.to_owned());
+        Some(
+            v_flex()
+                .id(THEME_FILE_NOTICE_SELECTOR)
+                .debug_selector(|| THEME_FILE_NOTICE_SELECTOR.to_owned())
+                .role(Role::Alert)
+                .aria_label(label)
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().warning)
+                .child(div().text_sm().child(FILE_CHANGED))
+                .when_some(file_change_reason(on_disk), |notice, reason| {
+                    notice.child(div().text_size(SUPPORTING_SIZE).child(reason))
+                })
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            wrapped(THEME_FILE_RELOAD_SELECTOR).child(
+                                Button::new(THEME_FILE_RELOAD_SELECTOR)
+                                    .label("Reload")
+                                    .disabled(!reloadable)
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Reload)),
+                                    ),
+                            ),
+                        )
+                        .child(
+                            wrapped(THEME_FILE_KEEP_EDITING_SELECTOR).child(
+                                Button::new(THEME_FILE_KEEP_EDITING_SELECTOR)
+                                    .label("Keep editing")
+                                    .on_click(
+                                        cx.listener(|editor, _, _, cx| editor.keep_editing(cx)),
+                                    ),
+                            ),
+                        ),
+                ),
+        )
+    }
+
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let wrapped = |selector: &'static str| div().debug_selector(move || selector.to_owned());
         h_flex()
@@ -447,6 +589,15 @@ impl ThemeEditor {
     }
 }
 
+/// What the notice says beyond its heading about `on_disk`: why Reload cannot load it.
+fn file_change_reason(on_disk: &ThemeFile) -> Option<SharedString> {
+    match on_disk {
+        ThemeFile::Theme { .. } => None,
+        ThemeFile::Invalid(reason) => Some(reason.clone()),
+        ThemeFile::Deleted => Some(FILE_DELETED.into()),
+    }
+}
+
 impl Render for ThemeEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
@@ -462,6 +613,7 @@ impl Render for ThemeEditor {
             .debug_selector(|| THEME_EDITOR_SELECTOR.to_owned())
             .size_full()
             .gap_3()
+            .children(self.file_notice_view(cx))
             .child(fields)
             .when_some(self.error.clone(), |form, error| {
                 form.child(

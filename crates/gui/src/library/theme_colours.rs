@@ -153,8 +153,18 @@ impl ThemeColours {
                 let changed = value != stored.and_then(Value::as_str).unwrap_or_default();
                 // Reset also removes explicit nulls, which the editor shows as derived.
                 let removed = self.reset && value.is_empty() && stored.is_some();
-                (changed || removed)
-                    .then(|| (field.key().to_owned(), (!value.is_empty()).then_some(value)))
+                (changed || removed).then(|| colour_entry(field.key(), value))
+            })
+            .collect()
+    }
+
+    /// Every colour the form shows, base, toolkit and app alike, as the draft has it, whether or
+    /// not it changed.
+    pub(super) fn all_values(&self, cx: &App) -> Vec<(String, Option<String>)> {
+        self.fields()
+            .map(|field| {
+                let field = field.read(cx);
+                colour_entry(field.key(), field.value(cx))
             })
             .collect()
     }
@@ -270,6 +280,12 @@ impl Render for ThemeColours {
                 )
             })
     }
+}
+
+/// What a draft writes under `key` for `value`: the colour, or `None` to remove the key of a
+/// derived one.
+fn colour_entry(key: &str, value: String) -> (String, Option<String>) {
+    (key.to_owned(), (!value.is_empty()).then_some(value))
 }
 
 fn section(label: &'static str) -> gpui::Stateful<gpui::Div> {

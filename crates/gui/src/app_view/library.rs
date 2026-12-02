@@ -145,7 +145,7 @@ impl AppView {
 
     /// Opens the Library directly at a system prompt draft. Saving passes its stored UUID to
     /// `on_saved` after returning to the caller. Cancelling drops the callback. An open Library
-    /// takes the editor in place when it is free to.
+    /// takes the editor in place when it is free to, and a toast says why when it is not.
     pub fn open_system_prompt_editor(
         &mut self,
         start: SystemPromptEditorStart,
@@ -155,9 +155,18 @@ impl AppView {
     ) {
         match self.library.clone() {
             Some(library) => {
-                library.update(cx, |library, cx| {
-                    library.edit_system_prompt_from_outside(start, on_saved, window, cx);
+                let opened = library.update(cx, |library, cx| {
+                    library.edit_system_prompt_from_outside(start, on_saved, window, cx)
                 });
+                if !opened {
+                    feedback::failure(
+                        "Could not open the system prompt editor",
+                        "The Library has an editor or an import open, or the system prompt is no \
+                         longer stored.",
+                        window,
+                        cx,
+                    );
+                }
             }
             None => self.open_library_editing(LibraryStart::Prompt(start, on_saved), window, cx),
         }

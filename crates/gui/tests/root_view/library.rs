@@ -1269,6 +1269,37 @@ async fn system_prompt_keyboard_drafts_and_expanded_body_preserve_the_unsaved_gu
 }
 
 #[gpui::test]
+async fn a_system_prompt_editor_asked_for_while_the_library_edits_says_why_it_did_not_open(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let shown = capture_feedback(cx);
+    click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
+    click(&mut visual, LIBRARY_NEW_SELECTOR);
+    assert!(rendered(&mut visual, PROMPT_EDITOR).is_some());
+
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.open_system_prompt_editor(
+                SystemPromptEditorStart::Duplicate(ASSISTANT_SYSTEM_PROMPT_ID),
+                Box::new(|_, _, _| panic!("nothing is saved")),
+                window,
+                cx,
+            );
+        });
+    });
+    visual.run_until_parked();
+
+    assert_toast_text(&shown, "Could not open the system prompt editor");
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / System prompts / New system prompt")
+    );
+}
+
+#[gpui::test]
 async fn a_system_prompt_copy_opened_from_chat_returns_its_new_id_after_save(
     cx: &mut TestAppContext,
 ) {

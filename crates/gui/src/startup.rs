@@ -13,6 +13,7 @@ use adamantine_app::remembered_device::CredentialStore;
 use adamantine_app::settings::Environment;
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_core::config::{Config, WindowConfig};
+#[cfg(unix)]
 use adamantine_core::text::error_chain;
 use anyhow::Context as _;
 #[cfg(windows)]

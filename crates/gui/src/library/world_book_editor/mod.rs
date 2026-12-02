@@ -382,13 +382,17 @@ impl WorldBookEditor {
         cx.notify();
     }
 
-    /// Shows at the Name field why the name was refused, with the focus there to change it.
+    /// Shows at the Name field why the name was refused, with the focus there to change it. An
+    /// expanded content field hides the Name field, so it is collapsed first.
     pub(super) fn fail_name(
         &mut self,
         message: impl Into<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.expanded {
+            self.set_expanded(false, window, cx);
+        }
         self.name_error = Some(message.into());
         self.name.update(cx, |name, cx| name.focus(window, cx));
         cx.notify();

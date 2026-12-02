@@ -1316,6 +1316,29 @@ async fn the_expanded_content_field_fills_the_editor_body(cx: &mut TestAppContex
     );
 }
 
+#[gpui::test]
+async fn a_name_refused_while_the_content_is_expanded_is_shown_at_the_name_field(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, atlas);
+    replace_text(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR, "BETA");
+    click(&mut visual, ENTRY_EXPAND_SELECTOR);
+
+    press(&mut visual, SAVE_DRAFT_KEYS);
+
+    assert!(
+        rendered(&mut visual, WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR).is_some(),
+        "the refusal is on screen"
+    );
+    assert_eq!(editor_part(&view, &mut visual), Some(EditorPart::Name));
+    assert_eq!(stored_book(atlas).name, "Atlas");
+}
+
 /// The token count's line and the gaps around it, the most an expanded field leaves above Save.
 const BELOW_A_FILLING_FIELD: f32 = 48.;
 

@@ -132,40 +132,49 @@ async fn a_send_during_condensing_waits_and_carries_the_new_summary(cx: &mut Tes
     assert_eq!(stored_summaries(&id)[0].0, SUMMARY);
 }
 
-#[gpui::test]
-async fn stop_while_a_send_waits_cancels_condensing_and_sends(cx: &mut TestAppContext) {
+/// Sends while condensing after a reply waits on its summary, cancels the wait with `cancel`,
+/// and checks that the send went out without a summary.
+fn cancelling_a_waiting_send_sends_without_a_summary(
+    cx: &mut TestAppContext,
+    cancel: impl FnOnce(&mut VisualTestContext),
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, &long("story").repeat(3));
-    summaries(
-        &runtime,
-        &server,
-        summary_reply().set_delay(Duration::from_secs(60)),
-        None,
-    );
+    let held = HeldSummaries::start(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat_configured(
         cx,
-        condensing(),
+        condensing_at(&held),
         &mock_backend_url(&server),
         &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
     );
     send(&mut visual, "Tell me a story");
-    wait_until(&mut visual, |_| {
-        prompts(&runtime, &server, false).len() == 1
-    });
+    wait_until(&mut visual, |_| held.prompts().len() == 1);
     send(&mut visual, "Another");
     wait_until(&mut visual, |visual| {
         status(&view, visual).as_deref() == Some(CONDENSING_STATUS)
     });
 
-    click(&mut visual, STATUS_STOP_SELECTOR);
+    cancel(&mut visual);
     wait_until(&mut visual, |_| stored_messages(&id).len() == 6);
 
     assert!(stored_summaries(&id).is_empty(), "no summary is stored");
     let sent = &prompts(&runtime, &server, true)[1];
     assert!(sent.contains("Hello"), "{sent}");
     assert_eq!(condense_failure(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn stop_while_a_send_waits_cancels_condensing_and_sends(cx: &mut TestAppContext) {
+    cancelling_a_waiting_send_sends_without_a_summary(cx, |visual| {
+        click(visual, STATUS_STOP_SELECTOR);
+    });
+}
+
+#[gpui::test]
+async fn escape_while_a_send_waits_cancels_condensing_and_sends(cx: &mut TestAppContext) {
+    cancelling_a_waiting_send_sends_without_a_summary(cx, |visual| keys(visual, "escape"));
 }
 
 #[gpui::test]
@@ -329,6 +338,47 @@ async fn retrying_a_reply_over_the_trigger_condenses_the_branch_above_it_first(
         "the retry carries the summary: {sent}"
     );
     assert!(!sent.contains("one one"), "{sent}");
+}
+
+#[gpui::test]
+async fn continuing_a_reply_over_the_trigger_condenses_first(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Fine.");
+    summaries(&runtime, &server, summary_reply(), None);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let texts = [long("one"), long("two"), long("three"), long("four")];
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[
+            (Role::User, &texts[0]),
+            (Role::Assistant, &texts[1]),
+            (Role::User, &texts[2]),
+            (Role::Assistant, &texts[3]),
+        ],
+    );
+
+    submit(&mut visual, "/continue");
+    wait_until(&mut visual, |_| prompts(&runtime, &server, true).len() == 1);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        stored_summaries(&id),
+        [(SUMMARY.to_owned(), Some(1), vec![2])],
+        "the summary stands in for the oldest unit of the branch the reply continues"
+    );
+    let summarized = &prompts(&runtime, &server, false)[0];
+    assert!(summarized.contains("one one"), "{summarized}");
+    assert!(!summarized.contains("three three"), "{summarized}");
+    let sent = &prompts(&runtime, &server, true)[0];
+    assert!(
+        sent.contains(SUMMARY),
+        "the continuation carries the summary: {sent}"
+    );
+    assert!(!sent.contains("one one"), "{sent}");
+    assert!(sent.contains("four four"), "{sent}");
 }
 
 #[gpui::test]

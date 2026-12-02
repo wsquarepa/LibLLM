@@ -3,7 +3,7 @@
 //!
 //! [`send`] stores the user message, then streams the reply on the caller's tokio runtime and
 //! reports it as [`ChatEvent`]s. A generation that gets as far as sending its prompt first
-//! reports [`ChatEvent::PromptSent`], just before the request goes out. Each generation ends
+//! reports [`ChatEvent::PromptSent`] once the server accepts the request. Each generation ends
 //! with exactly one terminal event ([`ChatEvent::Finished`], [`ChatEvent::Failed`],
 //! [`ChatEvent::EmptyReply`], [`ChatEvent::ReplyRemovedByRules`], [`ChatEvent::Stopped`] or
 //! [`ChatEvent::StorageFailed`]) and then the channel closes.
@@ -192,9 +192,9 @@ pub(crate) fn estimating_token_counter() -> TokenCounter {
 /// What a generation reports, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatEvent {
-    /// The prompt, fitted to the context, is about to be sent: it is final, and `activations`
-    /// are its Active entries, in injection order. The request has not gone out yet, so a stop
-    /// that follows this event can still end the generation before the server receives it.
+    /// The server accepted the prompt, fitted to the context: `activations` are its Active
+    /// entries, in injection order. Comes once, before the reply's first fragment, and never for
+    /// a request the server did not accept.
     PromptSent { activations: Vec<Activation> },
     /// A fragment of the reply.
     Token(String),
@@ -920,12 +920,7 @@ impl GenerationTask {
             () = stop.notified() => return Outcome::Stopped,
             () = std::future::ready(()) => {}
         }
-        let sent = ChatEvent::PromptSent {
-            activations: prompt.activations,
-        };
-        if self.events.send(sent).await.is_err() {
-            return Outcome::Stopped;
-        }
+        let mut unreported = Some(prompt.activations);
         let sampling = self.sampling.clone();
         let request =
             client.stream_completion_tokens(&prompt.text, &stop_refs, &sampling, &token_tx);
@@ -935,9 +930,12 @@ impl GenerationTask {
                 biased;
                 () = stop.notified() => break Outcome::Stopped,
                 Some(token) = token_rx.recv() => {
-                    if let StreamToken::Token(text) = token
-                        && !self.emit_fragments(&text).await
-                    {
+                    let delivered = match token {
+                        StreamToken::Accepted => self.report_sent(&mut unreported).await,
+                        StreamToken::Token(text) => self.emit_fragments(&text).await,
+                        StreamToken::Done(_) | StreamToken::Error(_) => true,
+                    };
+                    if !delivered {
                         break Outcome::Stopped;
                     }
                 }
@@ -949,19 +947,35 @@ impl GenerationTask {
                 }
             }
         };
-        // Tokens the client queued before it ended still belong to the reply.
-        while let Ok(StreamToken::Token(text)) = token_rx.try_recv() {
-            match outcome {
-                Outcome::Completed => {
+        // What the client queued before it ended still belongs to the generation.
+        while let Ok(token) = token_rx.try_recv() {
+            match (token, &outcome) {
+                (StreamToken::Accepted, Outcome::Completed | Outcome::Stopped) => {
+                    self.report_sent(&mut unreported).await;
+                }
+                (StreamToken::Token(text), Outcome::Completed) => {
                     self.emit_fragments(&text).await;
                 }
-                Outcome::Stopped => {
+                (StreamToken::Token(text), Outcome::Stopped) => {
                     self.reply.push(&text, (self.clock)());
                 }
-                Outcome::Failed(_) => {}
+                _ => {}
             }
         }
         outcome
+    }
+
+    /// Reports the prompt sent with its Active entries, the first time only. Returns whether the
+    /// receiver is still there.
+    async fn report_sent(&mut self, unreported: &mut Option<Vec<Activation>>) -> bool {
+        match unreported.take() {
+            Some(activations) => self
+                .events
+                .send(ChatEvent::PromptSent { activations })
+                .await
+                .is_ok(),
+            None => true,
+        }
     }
 
     /// Returns whether the receiver is still there.
@@ -2095,6 +2109,118 @@ pub(crate) mod tests {
             [(Role::User, "Hello".to_owned())]
         );
         assert_eq!(next_event(&mut generation).await, None);
+    }
+
+    /// Every event of `generation`, the prompt report included, until its channel closes.
+    async fn raw_events(generation: &mut Generation) -> Vec<ChatEvent> {
+        let mut events = Vec::new();
+        while let Some(event) = timeout(WAIT, generation.events.recv())
+            .await
+            .expect("an event arrives in time")
+        {
+            events.push(event);
+        }
+        events
+    }
+
+    #[tokio::test]
+    async fn the_prompt_is_reported_sent_once_before_the_first_fragment_of_the_reply() {
+        let store = store();
+        let server = mock_completions(
+            ResponseTemplate::new(200).set_body_string(sse_body(&["Hi", " there"])),
+        )
+        .await;
+
+        let mut generation = send(
+            &context(&store, &api_url(&server)),
+            &store.session_id,
+            "Hello",
+            &[],
+            StopHandle::default(),
+        )
+        .expect("send starts");
+        let events = raw_events(&mut generation).await;
+
+        let reports: Vec<usize> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| matches!(event, ChatEvent::PromptSent { .. }))
+            .map(|(position, _)| position)
+            .collect();
+        assert_eq!(reports, [0], "{events:?}");
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ChatEvent::Token(_))),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stop_before_the_server_accepts_the_prompt_reports_no_prompt_sent() {
+        let store = store();
+        let server = mock_completions(
+            ResponseTemplate::new(200)
+                .set_body_string(sse_body(&["late"]))
+                .set_delay(Duration::from_secs(60)),
+        )
+        .await;
+        let stop = StopHandle::default();
+        let mut generation = send(
+            &context(&store, &api_url(&server)),
+            &store.session_id,
+            "Hello",
+            &[],
+            stop.clone(),
+        )
+        .expect("send starts");
+        timeout(WAIT, async {
+            while server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .is_empty()
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the request reaches the server");
+
+        stop.stop();
+
+        assert_eq!(
+            raw_events(&mut generation).await,
+            [ChatEvent::Stopped { node_id: None }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_the_server_refuses_reports_no_prompt_sent() {
+        let store = store();
+        let server =
+            mock_completions(ResponseTemplate::new(503).set_body_string("loading model")).await;
+
+        let mut generation = send(
+            &context(&store, &api_url(&server)),
+            &store.session_id,
+            "Hello",
+            &[],
+            StopHandle::default(),
+        )
+        .expect("send starts");
+        let events = raw_events(&mut generation).await;
+
+        assert!(
+            matches!(
+                events.as_slice(),
+                [ChatEvent::Failed {
+                    status: Some(503),
+                    ..
+                }]
+            ),
+            "{events:?}"
+        );
     }
 
     #[tokio::test]

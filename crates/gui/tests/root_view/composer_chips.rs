@@ -18,14 +18,14 @@ use adamantine_gui::chat_view::{
     COMPOSER_SELECTOR, DOCKED_BANNER_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
-    CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, CHIP_MENU_SELECTOR, ChipKind, Chosen,
-    PERSONA_CHIP_SELECTOR, PROMPT_CARD_LINE_SELECTOR, PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR,
-    PROMPT_CARD_NOTE_SELECTOR, PROMPT_CHIP_SELECTOR, PROMPT_DEPTH_ERROR_SELECTOR,
-    PROMPT_DEPTH_SELECTOR, PROMPT_DUPLICATE_SELECTOR, PROMPT_EACH_SPEAKER_NOTE,
-    PROMPT_EDIT_CHARACTER_SELECTOR, PROMPT_EDIT_SELECTOR, PROMPT_FOOTER_SELECTOR,
-    PROMPT_NEW_SELECTOR, PROMPT_NOTE_EXPAND_SELECTOR, PROMPT_NOTE_SELECTOR, PROMPT_PIN_SELECTOR,
-    SAMPLING_CHIP_SELECTOR, character_option_selector, persona_option_selector,
-    prompt_option_selector, sampling_option_selector,
+    CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, CHIP_MENU_SELECTOR, ChipEvent, ChipKind,
+    Chosen, PERSONA_CHIP_SELECTOR, PROMPT_CARD_LINE_SELECTOR,
+    PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR, PROMPT_CARD_NOTE_SELECTOR, PROMPT_CHIP_SELECTOR,
+    PROMPT_DEPTH_ERROR_SELECTOR, PROMPT_DEPTH_SELECTOR, PROMPT_DUPLICATE_SELECTOR,
+    PROMPT_EACH_SPEAKER_NOTE, PROMPT_EDIT_CHARACTER_SELECTOR, PROMPT_EDIT_SELECTOR,
+    PROMPT_FOOTER_SELECTOR, PROMPT_NEW_SELECTOR, PROMPT_NOTE_EXPAND_SELECTOR, PROMPT_NOTE_SELECTOR,
+    PROMPT_PIN_SELECTOR, SAMPLING_CHIP_SELECTOR, character_option_selector,
+    persona_option_selector, prompt_option_selector, sampling_option_selector,
 };
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
@@ -1693,7 +1693,7 @@ async fn the_note_is_stored_when_its_field_loses_focus_and_a_change_of_text_is_s
 ) {
     let _data_dir = isolated_data_dir();
     let (startup, id, _) = startup_with_prompts();
-    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
     // A window that is not active reports no focus changes.
     activate_window(&mut visual);
 
@@ -1704,10 +1704,21 @@ async fn the_note_is_stored_when_its_field_loses_focus_and_a_change_of_text_is_s
     settle_stored_work(&mut visual);
 
     assert_eq!(stored_note(&id).text, NOTE_TEXT);
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let seen = writes.clone();
+    let chips = composer_chips(&view, &visual);
+    let _subscribed = visual.update(|_, cx| {
+        cx.subscribe(&chips, move |_, event: &ChipEvent, _| {
+            if let ChipEvent::AuthorNote { note, .. } = event {
+                seen.borrow_mut().push(note.text.clone());
+            }
+        })
+    });
     write_note(&mut visual, "Second thought.");
     click(&mut visual, PROMPT_DEPTH_SELECTOR);
     press(&mut visual, "escape");
     assert_eq!(stored_note(&id).text, "Second thought.");
+    assert_eq!(*writes.borrow(), ["Second thought."]);
 }
 
 #[gpui::test]
@@ -1858,6 +1869,7 @@ async fn a_one_character_session_shows_its_cards_note_read_only(cx: &mut TestApp
         )
         .is_some()
     );
+    assert!(rendered(&mut visual, "Cora never lies.").is_some());
     assert!(rendered(&mut visual, PROMPT_EACH_SPEAKER_NOTE).is_none());
     assert_eq!(stored_note(&id).text, "");
     click(&mut visual, PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR);

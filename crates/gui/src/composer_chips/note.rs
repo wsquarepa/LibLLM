@@ -311,6 +311,7 @@ fn card_note(note: &AuthorNote, chips: &WeakEntity<ComposerChips>, cx: &App) -> 
     let theme = cx.theme();
     let heading = format!("Character's note \u{b7} {}", placement(note));
     let heading_selector = heading.clone();
+    let text_selector = note.text.clone();
     v_flex()
         .debug_selector(|| PROMPT_CARD_NOTE_SELECTOR.to_owned())
         .gap(SECTION_PADDING / 2.)
@@ -321,7 +322,12 @@ fn card_note(note: &AuthorNote, chips: &WeakEntity<ComposerChips>, cx: &App) -> 
                 .text_color(theme.muted_foreground)
                 .child(heading),
         )
-        .child(div().text_size(SECONDARY_SIZE).child(note.text.clone()))
+        .child(
+            div()
+                .debug_selector(move || text_selector)
+                .text_size(SECONDARY_SIZE)
+                .child(note.text.clone()),
+        )
         .child(super::prompt::action(
             PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR,
             "Edit character\u{2026}",

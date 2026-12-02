@@ -11,9 +11,18 @@ use adamantine_app::theme_store::Mode;
 use adamantine_core::config::{Config, ThemeMode};
 use adamantine_core::system_prompt::ASSISTANT_SYSTEM_PROMPT_ID;
 use adamantine_gui::app_view::{AppView, FeedbackText, observe_path_reveals};
-use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR};
-use adamantine_gui::library::{EDITOR_BACK_SELECTOR, SystemPromptEditorStart};
-use adamantine_gui::settings_modal::Section;
+use adamantine_gui::confirm::{
+    CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR, UNSAVED_CANCEL_SELECTOR,
+    UNSAVED_DISCARD_SELECTOR,
+};
+use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
+use adamantine_gui::library::{
+    EDITOR_BACK_SELECTOR, SystemPromptEditorStart, THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR,
+    THEME_EDITOR_CANCEL_SELECTOR, THEME_EDITOR_ERROR_SELECTOR, THEME_EDITOR_NAME_ERROR_SELECTOR,
+    THEME_EDITOR_NAME_SELECTOR, colour_derived_selector, colour_error_selector,
+    colour_field_selector,
+};
+use adamantine_gui::settings_modal::{Section, theme_slot_edit_selector};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, Pixels, SharedString, TestAppContext, VisualTestContext, px, rgb, size};
 use gpui_component::highlighter::{HighlightTheme, HighlightThemeStyle};
@@ -1447,4 +1456,475 @@ async fn an_invalid_edit_to_the_applied_theme_keeps_its_last_valid_version_and_r
         0,
         "a fixed file withdraws the toast"
     );
+}
+
+// The theme editor.
+
+/// The theme set file `file` of the data directory's themes folder, as JSON.
+fn stored_theme_file(file: &str) -> Value {
+    let path = adamantine_config::data_dir().join("themes").join(file);
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+    serde_json::from_str(&text).expect("the theme file is JSON")
+}
+
+/// The one theme of the theme set file `file`.
+fn stored_theme(file: &str) -> Value {
+    stored_theme_file(file)["themes"][0].clone()
+}
+
+fn theme_file_exists(file: &str) -> bool {
+    adamantine_config::data_dir()
+        .join("themes")
+        .join(file)
+        .exists()
+}
+
+/// The names of the files in the themes folder, which holds none until one is written.
+fn theme_files() -> Vec<String> {
+    let folder = adamantine_config::data_dir().join("themes");
+    let Ok(entries) = fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    entries
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+fn colour_field(key: &str) -> &'static str {
+    leak(colour_field_selector(key))
+}
+
+/// Replaces what the colour field of `key` holds with `text`, leaving the focus in it.
+fn set_colour(visual: &mut VisualTestContext, key: &str, text: &str) {
+    click(visual, colour_field(key));
+    keys(visual, SELECT_ALL_KEYS);
+    keys(visual, "backspace");
+    if !text.is_empty() {
+        type_text(visual, text);
+    }
+}
+
+/// Replaces the editor's name with `name`.
+fn set_theme_name(visual: &mut VisualTestContext, name: &str) {
+    click(visual, THEME_EDITOR_NAME_SELECTOR);
+    keys(visual, SELECT_ALL_KEYS);
+    keys(visual, "backspace");
+    type_text(visual, name);
+}
+
+/// Opens Library › Themes and the editor of the theme called `name`.
+fn edit_theme(visual: &mut VisualTestContext, name: &str) {
+    show_themes(visual);
+    click(visual, leak(format!("library-theme-row-{name}")));
+    click(visual, THEME_EDIT_SELECTOR);
+}
+
+fn save_draft(visual: &mut VisualTestContext) {
+    keys(visual, SAVE_DRAFT_KEYS);
+    settle_stored_work(visual);
+}
+
+#[gpui::test]
+async fn a_colour_change_previews_on_the_window_and_cancel_restores_the_configured_theme(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view, mut visual, ..
+    } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Themes / Paper")
+    );
+
+    set_colour(&mut visual, "background", "#abcdef");
+
+    assert_eq!(
+        active_look(&mut visual).colors.background,
+        rgb(0xabcdef).into()
+    );
+    assert_eq!(
+        stored_theme("paper.json")["colors"]["background"],
+        "#123456",
+        "a preview writes nothing"
+    );
+
+    click(&mut visual, THEME_EDITOR_CANCEL_SELECTOR);
+    assert!(guard_open(&mut visual));
+    click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(shown_theme(&mut visual), "Paper");
+    assert_eq!(
+        active_look(&mut visual).colors.background,
+        rgb(0x123456).into()
+    );
+}
+
+#[gpui::test]
+async fn a_draft_of_the_other_mode_previews_in_its_mode_and_back_or_escape_restore_the_window(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_with_themes(
+        cx,
+        Config::default(),
+        [json!({ "name": "Night", "mode": "dark", "colors": { "background": "#002b36" } })],
+    );
+    let light = active_look(&mut visual);
+
+    edit_theme(&mut visual, "Night");
+    let preview = active_look(&mut visual);
+    assert_eq!(preview.mode, ToolkitThemeMode::Dark);
+    assert_eq!(preview.colors.background, rgb(0x002b36).into());
+    click(&mut visual, EDITOR_BACK_SELECTOR);
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(active_look(&mut visual), light);
+
+    click(&mut visual, THEME_EDIT_SELECTOR);
+    assert_eq!(active_look(&mut visual).mode, ToolkitThemeMode::Dark);
+    keys(&mut visual, "escape");
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(active_look(&mut visual), light);
+}
+
+#[gpui::test]
+async fn saving_writes_the_changed_colour_and_keeps_every_key_the_form_does_not_show(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.light_theme = "Paper".to_owned();
+    let paper = json!({
+        "name": "Paper",
+        "mode": "light",
+        "author_note": { "by": "hand" },
+        "font.family": "Noto Serif",
+        "radius": 2,
+        "highlight": { "syntax": { "keyword": { "color": "#abcdef" } } },
+        "colors": {
+            "popover.background": "#222222",
+            "background": "#123456",
+            "primary.background": "blue-500"
+        }
+    });
+    let Opened {
+        view,
+        mut visual,
+        config_text: written,
+        ..
+    } = open_with_theme_files(cx, config, &[("paper.json", theme_file(paper.clone()))]);
+    edit_theme(&mut visual, "Paper");
+
+    set_colour(&mut visual, "background", "#abcdef");
+    save_draft(&mut visual);
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    let mut expected = paper;
+    expected["colors"]["background"] = json!("#abcdef");
+    let saved = stored_theme("paper.json");
+    assert_eq!(saved, expected);
+    assert_eq!(
+        saved["colors"]
+            .as_object()
+            .expect("colors is an object")
+            .keys()
+            .collect::<Vec<_>>(),
+        ["popover.background", "background", "primary.background"],
+        "the keys keep their order"
+    );
+    assert_eq!(config_text(), written, "a save leaves Settings alone");
+    assert_eq!(shown_theme(&mut visual), "Paper");
+    assert_eq!(
+        active_look(&mut visual).colors.background,
+        rgb(0xabcdef).into(),
+        "the applied theme shows the saved value"
+    );
+}
+
+#[gpui::test]
+async fn clearing_a_colour_marks_it_derived_and_saving_removes_its_key(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view, mut visual, ..
+    } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+    assert!(rendered(&mut visual, leak(colour_derived_selector("background"))).is_none());
+    assert!(rendered(&mut visual, leak(colour_derived_selector("foreground"))).is_some());
+
+    set_colour(&mut visual, "background", "");
+
+    assert!(rendered(&mut visual, leak(colour_derived_selector("background"))).is_some());
+    save_draft(&mut visual);
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(
+        stored_theme("paper.json"),
+        json!({ "name": "Paper", "mode": "light", "colors": {} })
+    );
+}
+
+#[gpui::test]
+async fn an_unreadable_colour_is_refused_when_its_field_loses_focus_and_save_is_refused(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view, mut visual, ..
+    } = open_showing_paper(cx);
+    // An inactive test window sends no blur events.
+    activate_window(&mut visual);
+    edit_theme(&mut visual, "Paper");
+    let error = leak(colour_error_selector("background"));
+
+    set_colour(&mut visual, "background", "#abcdef");
+    type_text(&mut visual, " and more");
+    assert!(
+        rendered(&mut visual, error).is_none(),
+        "the field says nothing while it is typed in"
+    );
+    keys(&mut visual, "tab");
+    assert!(rendered(&mut visual, error).is_some());
+    assert_eq!(
+        active_look(&mut visual).colors.background,
+        rgb(0xabcdef).into(),
+        "the window keeps the last colour that could be read"
+    );
+
+    save_draft(&mut visual);
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Themes / Paper")
+    );
+    assert!(rendered(&mut visual, THEME_EDITOR_ERROR_SELECTOR).is_some());
+    assert_eq!(
+        fs::read(adamantine_config::data_dir().join("themes/paper.json")).unwrap(),
+        paper("#123456")
+    );
+}
+
+#[gpui::test]
+async fn renaming_a_theme_in_use_rewrites_its_file_under_the_new_name_and_updates_its_slot(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.light_theme = "paper".to_owned();
+    let Opened {
+        view, mut visual, ..
+    } = open_with_theme_files(cx, config, &[("paper.json", paper("#123456"))]);
+    assert_eq!(shown_theme(&mut visual), "Paper");
+    edit_theme(&mut visual, "Paper");
+
+    set_theme_name(&mut visual, "Parchment Two");
+    save_draft(&mut visual);
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert!(!theme_file_exists("paper.json"));
+    assert_eq!(
+        stored_theme("parchment-two.json"),
+        json!({ "name": "Parchment Two", "mode": "light", "colors": { "background": "#123456" } })
+    );
+    let appearance = saved_config().appearance;
+    assert_eq!(appearance.light_theme, "Parchment Two");
+    assert_eq!(appearance.dark_theme, "Dark");
+    assert_eq!(shown_theme(&mut visual), "Parchment Two");
+    assert!(rendered(&mut visual, "library-theme-row-Parchment Two").is_some());
+}
+
+#[gpui::test]
+async fn a_name_another_theme_has_in_any_case_is_refused_inline(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view, mut visual, ..
+    } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+
+    set_theme_name(&mut visual, "dark");
+    assert!(rendered(&mut visual, THEME_EDITOR_NAME_ERROR_SELECTOR).is_some());
+    save_draft(&mut visual);
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Themes / Paper")
+    );
+    assert_eq!(stored_theme("paper.json")["name"], "Paper");
+
+    set_theme_name(&mut visual, "PAPER");
+    assert!(
+        rendered(&mut visual, THEME_EDITOR_NAME_ERROR_SELECTOR).is_none(),
+        "the theme's own name is no clash"
+    );
+}
+
+#[gpui::test]
+async fn new_starts_unnamed_in_the_window_mode_with_every_colour_derived_and_writes_on_save(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view,
+        mut visual,
+        config_text: written,
+        ..
+    } = open_with_theme_files(cx, dark_mode(), &[]);
+    show_themes(&mut visual);
+    click(&mut visual, "library-theme-row-Dark");
+
+    keys(&mut visual, NEW_ITEM_KEYS);
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Themes / New theme")
+    );
+    assert!(rendered(&mut visual, leak(colour_derived_selector("background"))).is_some());
+    assert_eq!(active_look(&mut visual).mode, ToolkitThemeMode::Dark);
+    save_draft(&mut visual);
+    assert!(
+        editor_breadcrumb(&view, &visual).is_some(),
+        "a theme needs a name"
+    );
+    assert!(rendered(&mut visual, THEME_EDITOR_NAME_ERROR_SELECTOR).is_some());
+    assert_eq!(theme_files(), Vec::<String>::new());
+
+    set_theme_name(&mut visual, "Fresh");
+    save_draft(&mut visual);
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(
+        stored_theme("fresh.json"),
+        json!({ "name": "Fresh", "mode": "dark" })
+    );
+    assert_eq!(config_text(), written);
+    assert!(rendered(&mut visual, "library-theme-row-Fresh").is_some());
+}
+
+#[gpui::test]
+async fn duplicating_a_built_in_copies_the_colours_it_shows_under_the_next_free_copy_name(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view, mut visual, ..
+    } = open_with_theme_files(
+        cx,
+        Config::default(),
+        &[(
+            "light-copy.json",
+            theme_file(json!({ "name": "LIGHT (COPY)", "mode": "light" })),
+        )],
+    );
+    let light = active_look(&mut visual);
+    show_themes(&mut visual);
+    click(&mut visual, "library-theme-row-Light");
+
+    keys(&mut visual, DUPLICATE_ITEM_KEYS);
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Themes / Light (copy 2)")
+    );
+    assert!(!theme_file_exists("light-copy-2.json"));
+    save_draft(&mut visual);
+    assert_eq!(stored_theme("light-copy-2.json")["name"], "Light (copy 2)");
+    keys(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+    open_settings_at(&mut visual, Section::Appearance);
+    pick_theme(&mut visual, Mode::Light, "Light (copy 2)");
+
+    let copy = active_look(&mut visual);
+    assert_eq!(copy.colors, light.colors);
+    assert_eq!(copy.highlight, light.highlight);
+    assert_eq!(copy.font_family, light.font_family);
+}
+
+#[gpui::test]
+async fn duplicating_a_custom_theme_copies_its_stored_object_as_it_is(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let paper = json!({
+        "name": "Paper",
+        "mode": "light",
+        "unknown": [1, 2],
+        "colors": { "background": "#123456", "popover.background": "#222222" }
+    });
+    let Opened { mut visual, .. } =
+        open_with_theme_files(cx, Config::default(), &[("paper.json", theme_file(paper.clone()))]);
+    show_themes(&mut visual);
+    click(&mut visual, "library-theme-row-Paper");
+
+    click(&mut visual, THEME_DUPLICATE_SELECTOR);
+    save_draft(&mut visual);
+
+    let mut expected = paper;
+    expected["name"] = json!("Paper (copy)");
+    assert_eq!(stored_theme("paper-copy.json"), expected);
+}
+
+#[gpui::test]
+async fn f2_opens_the_editor_of_the_focused_theme_with_its_name_focused(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let Opened { mut visual, .. } = open_showing_paper(cx);
+    show_themes(&mut visual);
+    click(&mut visual, "library-theme-row-Paper");
+
+    keys(&mut visual, "f2");
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_text(&mut visual, "Vellum");
+    save_draft(&mut visual);
+
+    assert_eq!(stored_theme("vellum.json")["name"], "Vellum");
+}
+
+#[gpui::test]
+async fn leaving_a_changed_theme_draft_asks_first(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view, mut visual, ..
+    } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+    set_colour(&mut visual, "foreground", "#111111");
+
+    keys(&mut visual, "escape");
+    assert!(guard_open(&mut visual));
+    click(&mut visual, UNSAVED_CANCEL_SELECTOR);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Themes / Paper")
+    );
+
+    click(&mut visual, EDITOR_BACK_SELECTOR);
+    assert!(guard_open(&mut visual));
+    click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(stored_theme("paper.json")["colors"].get("foreground"), None);
+}
+
+#[gpui::test]
+async fn edit_beside_an_appearance_select_opens_its_theme_or_a_duplicate_of_the_built_in(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view, mut visual, ..
+    } = open_showing_paper(cx);
+    allow_library_reads(&visual);
+
+    open_settings_at(&mut visual, Section::Appearance);
+    click(&mut visual, theme_slot_edit_selector(Mode::Light));
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Themes / Paper")
+    );
+    click(&mut visual, THEME_EDITOR_CANCEL_SELECTOR);
+    assert!(library_closed(&view, &visual));
+
+    open_settings_at(&mut visual, Section::Appearance);
+    click(&mut visual, theme_slot_edit_selector(Mode::Dark));
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Themes / Dark (copy)")
+    );
+    assert_eq!(active_look(&mut visual).mode, ToolkitThemeMode::Dark);
 }

@@ -45,7 +45,11 @@ impl Library {
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
         match self.kind {
-            Kind::WorldBook | Kind::SamplingPreset | Kind::SystemPrompt | Kind::RegexRule => Some(
+            Kind::WorldBook
+            | Kind::SamplingPreset
+            | Kind::SystemPrompt
+            | Kind::RegexRule
+            | Kind::Theme => Some(
                 toolbar_button(selector, IconName::Plus, "New", icon_only, |button| {
                     button
                         .primary()
@@ -54,11 +58,12 @@ impl Library {
                             Kind::RegexRule => library.new_regex_rule(window, cx),
                             Kind::SamplingPreset => library.new_preset(window, cx),
                             Kind::WorldBook => library.new_world_book(window, cx),
-                            Kind::Character | Kind::Persona | Kind::Theme => {}
+                            Kind::Theme => library.new_theme(window, cx),
+                            Kind::Character | Kind::Persona => {}
                         }))
                 }),
             ),
-            Kind::Character | Kind::Persona | Kind::Theme => None,
+            Kind::Character | Kind::Persona => None,
         }
     }
 

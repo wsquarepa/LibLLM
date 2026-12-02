@@ -7,9 +7,13 @@ use gpui_component::{ActiveTheme as _, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::detail::marked;
+use super::editing::Arrival;
 use super::row_list::Row;
 use super::theme_list::{COLOUR_LABELS, ListedTheme, ThemeRequest, swatch};
 use super::{Layout, Library, LibraryEvent};
+
+pub const THEME_EDIT_SELECTOR: &str = "library-theme-edit";
+pub const THEME_DUPLICATE_SELECTOR: &str = "library-theme-duplicate";
 use crate::detail_panel;
 use crate::dialog_controls::labelled_button;
 use crate::theme::mode_label;
@@ -51,8 +55,30 @@ impl Library {
             }
         }
 
+        let editable = row.editable().map(str::to_owned);
+        let valid = row.preview().map(|preview| preview.name.clone());
         let actions = detail_panel::footer()
             .flex_wrap()
+            .children(editable.map(|name| {
+                marked(
+                    THEME_EDIT_SELECTOR,
+                    labelled_button(THEME_EDIT_SELECTOR, None, "Edit…", None)
+                        .secondary()
+                        .on_click(cx.listener(move |library, _, window, cx| {
+                            library.edit_theme(&name, Arrival::FromList, window, cx);
+                        })),
+                )
+            }))
+            .children(valid.map(|name| {
+                marked(
+                    THEME_DUPLICATE_SELECTOR,
+                    labelled_button(THEME_DUPLICATE_SELECTOR, None, "Duplicate", None)
+                        .secondary()
+                        .on_click(cx.listener(move |library, _, window, cx| {
+                            library.duplicate_theme(&name, Arrival::FromList, window, cx);
+                        })),
+                )
+            }))
             .children(row.requests().into_iter().map(|request| {
                 let (selector, icon) = match request {
                     ThemeRequest::Export { .. } => ("library-theme-export", IconName::Upload),

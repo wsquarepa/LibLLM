@@ -22,7 +22,7 @@ use super::{
     SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR, SUMMARY_API_URL_SELECTOR, SettingsEvent,
     SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, limit_selector,
     preset_select_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
-    retention_selector, settings_row_selector, theme_slot_marker_selector, theme_slot_selector,
+    retention_selector, settings_row_selector, theme_slot_edit_selector, theme_slot_marker_selector, theme_slot_selector,
 };
 use crate::form::CommitInput;
 use crate::theme::type_scale::{
@@ -189,26 +189,34 @@ impl SettingsModal {
             Row::ThemeSlot(mode) => {
                 let theme = self.themes.get(mode);
                 let select = Select::new(&theme.select).accessibility_label(title);
-                match &theme.unavailable {
+                let (marker, select) = match &theme.unavailable {
                     Some(name) => (
                         Some(error_marker(
                             theme_slot_marker_selector(mode),
                             THEME_NOT_LOADED,
                             cx,
                         )),
-                        select_box(
-                            theme_slot_selector(mode),
-                            SELECT_WIDTH,
-                            select.placeholder(name.clone()),
-                        )
+                        select.placeholder(name.clone()),
+                    ),
+                    None => (None, select),
+                };
+                let edit = theme_slot_edit_selector(mode);
+                (
+                    marker,
+                    h_flex()
+                        .gap(ROW_TEXT_GAP)
+                        .child(select_box(theme_slot_selector(mode), SELECT_WIDTH, select))
+                        .child(button(
+                            edit,
+                            Button::new(edit)
+                                .label("Edit…")
+                                .accessibility_label(format!("Edit the {title}"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(SettingsEvent::EditTheme(mode));
+                                })),
+                        ))
                         .into_any_element(),
-                    ),
-                    None => (
-                        None,
-                        select_box(theme_slot_selector(mode), SELECT_WIDTH, select)
-                            .into_any_element(),
-                    ),
-                }
+                )
             }
             Row::Authentication => (
                 locked_note,

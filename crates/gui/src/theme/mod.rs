@@ -38,7 +38,7 @@ struct BundledTheme {
 /// theme built from it.
 struct BuiltIn {
     name: String,
-    theme: Map<String, Value>,
+    theme: Rc<Map<String, Value>>,
     built: BuiltTheme,
 }
 
@@ -64,6 +64,8 @@ struct CustomTheme {
     name: String,
     mode: Mode,
     path: PathBuf,
+    /// The theme object as its file holds it.
+    theme: Rc<Map<String, Value>>,
     built: BuiltTheme,
 }
 
@@ -116,6 +118,9 @@ pub(crate) struct ThemePreview {
     pub(crate) mode: Mode,
     pub(crate) swatches: [ThemeToken; 4],
     pub(crate) source: ThemeSource,
+    /// The theme object an editor starts from: a custom theme's as its file holds it, and a
+    /// built-in's with every colour it shows pinned, so a copy of it looks the same.
+    pub(crate) theme: Rc<Map<String, Value>>,
 }
 
 #[derive(Clone)]
@@ -145,12 +150,14 @@ impl CustomThemes {
             (
                 Mode::Light,
                 &light.name,
+                &light.theme,
                 &light.built,
                 ThemeSource::BuiltIn(Mode::Light),
             ),
             (
                 Mode::Dark,
                 &dark.name,
+                &dark.theme,
                 &dark.built,
                 ThemeSource::BuiltIn(Mode::Dark),
             ),
@@ -160,15 +167,17 @@ impl CustomThemes {
             (
                 theme.mode,
                 &theme.name,
+                &theme.theme,
                 &theme.built,
                 ThemeSource::File(theme.path.clone()),
             )
         }))
-        .map(|(mode, name, built, source)| ThemePreview {
+        .map(|(mode, name, theme, built, source)| ThemePreview {
             name: name.clone(),
             mode,
             swatches: built.swatches(),
             source,
+            theme: theme.clone(),
         })
     }
 
@@ -364,9 +373,18 @@ fn built_in(bundled: &BundledTheme, cx: &App) -> Result<BuiltIn, BuiltInThemeErr
     if let Some(bundled_colors) = theme.remove(COLORS_KEY) {
         install::merge(&mut colors, bundled_colors);
     }
+    // A colour the toolkit default leaves unset is absent either way; dropping it keeps it out
+    // of a copy's file.
+    if let Value::Object(colors) = &mut colors {
+        colors.retain(|_, colour| !colour.is_null());
+    }
     theme.insert(COLORS_KEY.to_owned(), colors);
     let built = build(&theme).map_err(|source| BuiltInThemeError::Build { file, source })?;
-    Ok(BuiltIn { name, theme, built })
+    Ok(BuiltIn {
+        name,
+        theme: Rc::new(theme),
+        built,
+    })
 }
 
 /// Builds each custom theme of `listing`, the themes folder as the store just listed it, over
@@ -409,6 +427,7 @@ pub(crate) fn load_custom(
                 name: stored.name,
                 mode: stored.mode,
                 path: stored.path,
+                theme: Rc::new(stored.theme),
                 built,
             }),
             Err(source) => invalid.push(Rc::new(InvalidTheme::Build {
@@ -463,6 +482,26 @@ fn bundled_theme_object(bundled: &BundledTheme) -> Result<Map<String, Value>, Bu
         },
         _ => Err(BuiltInThemeError::NotOneTheme { file }),
     }
+}
+
+/// Checks `colour`, typed for the toolkit colour key `key`, as a theme file's colour is checked:
+/// against the toolkit's grammar for that key. Returns the [`ThemeError`] naming the key and the
+/// value when the toolkit cannot read it.
+pub(crate) fn check_colour(key: &str, colour: &str) -> Result<(), ThemeError> {
+    install::check_colour(key, &Value::String(colour.to_owned()))
+}
+
+/// Installs `draft`, a theme object an editor holds, as a custom theme of its mode is installed,
+/// so the window previews it in that mode. Returns the [`ThemeError`] that stops it from
+/// building, and then leaves the window as it is.
+pub(crate) fn install_draft(draft: &Map<String, Value>, cx: &mut App) -> Result<(), ThemeError> {
+    let mode = match install::mode_of(draft)? {
+        ToolkitThemeMode::Light => Mode::Light,
+        ToolkitThemeMode::Dark => Mode::Dark,
+    };
+    let built = build_custom(draft, &cx.global::<BuiltInThemes>().get(mode).theme)?;
+    install(&built, cx);
+    Ok(())
 }
 
 /// The toolkit mode for `mode`. `System` follows `system`, the window's current appearance;

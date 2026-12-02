@@ -67,8 +67,18 @@ impl AppView {
     }
 
     /// Shows the configured theme, raising the fallback toast when the window falls back to a
-    /// built-in it did not fall back to already, and withdrawing it once it no longer does.
+    /// built-in it did not fall back to already, and withdrawing it once it no longer does. While
+    /// the theme editor previews a draft, the window shows the draft instead and the toasts stay
+    /// as they are; one that no longer builds is logged, and the configured theme is shown.
     pub(super) fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = &self.theme_preview {
+            match theme::install_draft(draft, cx) {
+                Ok(()) => return,
+                Err(error) => {
+                    tracing::warn!(error = %error_chain(&error), "theme.preview");
+                }
+            }
+        }
         let fallback = theme::apply(self.settings.appearance(), &self.themes, window, cx);
         if fallback == self.theme_fallback {
             return;
@@ -323,6 +333,15 @@ impl AppView {
         cx.notify();
     }
 
+    /// Closes Settings at its own request. Closing the dialog this way runs none of its close
+    /// handlers, so what they do is done here.
+    pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_modal.is_some() {
+            self.settings_closed(window, cx);
+            window.close_dialog(cx);
+        }
+    }
+
     /// Closing the dialog must not lose what was typed into a field and not yet committed.
     fn settings_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(modal) = self.settings_modal.take() else {
@@ -354,6 +373,7 @@ impl AppView {
                 self.set_theme(mode, name, window, cx);
                 self.publish_settings(window, cx);
             }
+            SettingsEvent::EditTheme(mode) => self.edit_theme_from_settings(mode, window, cx),
             SettingsEvent::TestConnection => self.test_connection(window, cx),
             SettingsEvent::ChangePasskey => self.open_passkey_dialog(window, cx),
             SettingsEvent::ForgetThisDevice => self.forget_this_device(window, cx),

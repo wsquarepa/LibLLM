@@ -198,6 +198,9 @@ pub struct AppView {
     theme_generation: u64,
     /// The configured theme the window shows a built-in in place of, as its toast says.
     theme_fallback: Option<Fallback>,
+    /// The theme editor's draft, which the window shows in place of the configured theme while
+    /// the editor is open.
+    theme_preview: Option<serde_json::Map<String, serde_json::Value>>,
     update_check: UpdateCheck,
     update_status: UpdateStatus,
     process: ProcessInputs,
@@ -443,6 +446,7 @@ impl AppView {
             theme_watch: None,
             theme_generation: 0,
             theme_fallback,
+            theme_preview: None,
             update_check,
             update_status: UpdateStatus::NotStarted,
             process,
@@ -570,6 +574,7 @@ impl AppView {
         window.close_all_dialogs(cx);
         self.library = None;
         self._library_subscription = None;
+        self.end_theme_preview(window, cx);
         self.new_chat = None;
         self._new_chat_subscription = None;
         self.forget_passkey_form();

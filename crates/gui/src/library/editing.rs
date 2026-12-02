@@ -13,10 +13,11 @@ use uuid::Uuid;
 use super::regex_editor::{RegexDraft, RegexEditor};
 use super::sampling_editor::{PresetDraft, SamplingEditor};
 use super::system_prompt_editor::{SystemPromptEditor, SystemPromptEditorStart, SystemPromptSaved};
+use super::theme_editor::ThemeEditor;
 use super::world_book_editor::WorldBookEditor;
 use super::{
     Kind, Library, LibraryEvent, PresetRequest, RegexRequest, SaveDraft, SystemPromptRequest,
-    WorldBookRequest,
+    ThemeDraftRequest, WorldBookRequest,
 };
 use crate::app_view::{CloseTarget, ReturnFocus};
 use crate::confirm::{self, UnsavedChoice};
@@ -69,6 +70,8 @@ pub(crate) enum EditorStart {
 pub(super) enum EditorEvent {
     Save,
     Cancel,
+    /// Show this theme object on the window while the theme editor is open.
+    Preview(serde_json::Map<String, serde_json::Value>),
 }
 
 /// The form of the editor that is open: the one of the kind the Library shows.
@@ -77,6 +80,7 @@ pub(super) enum EditorForm {
     SystemPrompt(Entity<SystemPromptEditor>),
     Regex(Entity<RegexEditor>),
     WorldBook(Entity<WorldBookEditor>),
+    Theme(Entity<ThemeEditor>),
 }
 
 impl EditorForm {
@@ -86,6 +90,7 @@ impl EditorForm {
             Self::SystemPrompt(_) => Kind::SystemPrompt,
             Self::Regex(_) => Kind::RegexRule,
             Self::WorldBook(_) => Kind::WorldBook,
+            Self::Theme(_) => Kind::Theme,
         }
     }
 
@@ -96,6 +101,7 @@ impl EditorForm {
             Self::SystemPrompt(form) => form.read(cx).title().to_owned(),
             Self::Regex(form) => form.read(cx).title().to_owned(),
             Self::WorldBook(form) => form.read(cx).title().to_owned(),
+            Self::Theme(form) => form.read(cx).title().to_owned(),
         }
     }
 
@@ -105,6 +111,7 @@ impl EditorForm {
             Self::SystemPrompt(form) => form.read(cx).is_dirty(cx),
             Self::Regex(form) => form.read(cx).is_dirty(cx),
             Self::WorldBook(form) => form.read(cx).is_dirty(cx),
+            Self::Theme(form) => form.read(cx).is_dirty(cx),
         }
     }
 
@@ -115,6 +122,7 @@ impl EditorForm {
             Self::SystemPrompt(form) => form.read(cx).initial_focus(cx),
             Self::Regex(form) => form.read(cx).name_focus(cx),
             Self::WorldBook(form) => form.read(cx).name_focus(cx),
+            Self::Theme(form) => form.read(cx).name_focus(cx),
         }
     }
 
@@ -125,6 +133,7 @@ impl EditorForm {
             Self::SystemPrompt(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Regex(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::WorldBook(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+            Self::Theme(form) => form.update(cx, |form, cx| form.fail(message, cx)),
         }
     }
 
@@ -134,6 +143,7 @@ impl EditorForm {
             Self::SystemPrompt(form) => form.clone().into_any_element(),
             Self::Regex(form) => form.clone().into_any_element(),
             Self::WorldBook(form) => form.clone().into_any_element(),
+            Self::Theme(form) => form.clone().into_any_element(),
         }
     }
 }
@@ -165,7 +175,10 @@ impl Library {
     pub fn sampling_editor(&self) -> Option<&Entity<SamplingEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Sampling(form) => Some(form),
-            EditorForm::SystemPrompt(_) | EditorForm::Regex(_) | EditorForm::WorldBook(_) => None,
+            EditorForm::SystemPrompt(_)
+            | EditorForm::Regex(_)
+            | EditorForm::WorldBook(_)
+            | EditorForm::Theme(_) => None,
         }
     }
 
@@ -173,9 +186,10 @@ impl Library {
     pub fn regex_editor(&self) -> Option<&Entity<RegexEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Regex(form) => Some(form),
-            EditorForm::Sampling(_) | EditorForm::SystemPrompt(_) | EditorForm::WorldBook(_) => {
-                None
-            }
+            EditorForm::Sampling(_)
+            | EditorForm::SystemPrompt(_)
+            | EditorForm::WorldBook(_)
+            | EditorForm::Theme(_) => None,
         }
     }
 
@@ -183,7 +197,10 @@ impl Library {
     pub fn world_book_editor(&self) -> Option<&Entity<WorldBookEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::WorldBook(form) => Some(form),
-            EditorForm::Sampling(_) | EditorForm::SystemPrompt(_) | EditorForm::Regex(_) => None,
+            EditorForm::Sampling(_)
+            | EditorForm::SystemPrompt(_)
+            | EditorForm::Regex(_)
+            | EditorForm::Theme(_) => None,
         }
     }
 
@@ -343,6 +360,9 @@ impl Library {
                 match event {
                     EditorEvent::Save => library.save_draft(finished, window, cx),
                     EditorEvent::Cancel => library.request_leave(finished, window, cx),
+                    EditorEvent::Preview(theme) => cx.emit(LibraryEvent::ThemeDraft(
+                        ThemeDraftRequest::Preview(theme.clone()),
+                    )),
                 }
             },
         )
@@ -473,6 +493,9 @@ impl Library {
                 .update(cx, |form, cx| form.draft(window, cx))
                 .map(|draft| LibraryEvent::WorldBook(WorldBookRequest::Save(draft)))
                 .map_err(|error| error_chain(&error)),
+            EditorForm::Theme(form) => form
+                .update(cx, |form, cx| form.draft(cx))
+                .map(|draft| LibraryEvent::ThemeDraft(ThemeDraftRequest::Save(draft))),
         };
         match request {
             Ok(request) => {
@@ -550,9 +573,15 @@ impl Library {
         self.forget_held_import();
     }
 
-    /// Drops the editor and its draft.
+    /// Drops the editor and its draft. Leaving the theme editor ends its preview.
     pub(super) fn leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor = None;
+        if let Some(OpenEditor {
+            form: EditorForm::Theme(_),
+            ..
+        }) = self.editor.take()
+        {
+            cx.emit(LibraryEvent::ThemeDraft(ThemeDraftRequest::EndPreview));
+        }
         match leave {
             Leave::ToList => {
                 self.detail_view = false;

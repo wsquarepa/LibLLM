@@ -16,13 +16,14 @@ use super::{AppView, feedback};
 use crate::dialog_controls::modal_frame;
 use crate::library::{
     Arrival, CardGridHost, CardKind, DIALOG_WIDTH, EditorStart, Library, LibraryEvent,
-    PictureRequest, PictureTarget, SystemPromptEditorStart, SystemPromptSaved,
+    PictureRequest, PictureTarget, SystemPromptEditorStart, SystemPromptSaved, ThemeEditorStart,
 };
 
-enum LibraryStart {
+pub(super) enum LibraryStart {
     Browse,
     Preset(EditorStart),
     Prompt(SystemPromptEditorStart, SystemPromptSaved),
+    Theme(ThemeEditorStart),
 }
 
 fn show_loaded_picture<H: CardGridHost>(
@@ -137,6 +138,7 @@ impl AppView {
             self.world_book_for_chat = None;
             window.close_dialog(cx);
             self.publish_prompt_chip(cx);
+            self.end_theme_preview(window, cx);
         }
     }
 
@@ -174,7 +176,7 @@ impl AppView {
     }
 
     /// Opens the Library, entering an editor once its objects are listed when requested.
-    fn open_library_editing(
+    pub(super) fn open_library_editing(
         &mut self,
         start: LibraryStart,
         window: &mut Window,
@@ -214,6 +216,9 @@ impl AppView {
                     view.library_world_book_request(library, request, window, cx);
                 }
                 LibraryEvent::Theme(request) => view.library_theme_request(request, window, cx),
+                LibraryEvent::ThemeDraft(request) => {
+                    view.theme_draft_request(library, request, window, cx);
+                }
                 LibraryEvent::Close => view.close_library(window, cx),
                 LibraryEvent::CloseWindow(target) => view.close_window(*target, window, cx),
                 LibraryEvent::OpenSettings(section, return_focus) => {
@@ -239,7 +244,7 @@ impl AppView {
                         .update(cx, |library, cx| library.dismissed(window, cx))
                         .unwrap_or(true)
                 })
-                .on_close(move |_, _, cx| {
+                .on_close(move |_, window, cx| {
                     closed
                         .update(cx, |view, cx| {
                             view.library = None;
@@ -247,21 +252,28 @@ impl AppView {
                             view.preset_for_wizard = None;
                             view.publish_prompt_chip(cx);
                             view.world_book_for_chat = None;
+                            view.end_theme_preview(window, cx);
                         })
                         .ok();
                 })
         });
         window.focus(&library.read(cx).filter_focus(cx), cx);
-        let (preset, prompt) = match start {
-            LibraryStart::Browse => (None, None),
-            LibraryStart::Preset(start) => (Some(start), None),
-            LibraryStart::Prompt(start, on_saved) => (None, Some((start, on_saved))),
+        let (preset, prompt, theme) = match start {
+            LibraryStart::Browse => (None, None, None),
+            LibraryStart::Preset(start) => (Some(start), None, None),
+            LibraryStart::Prompt(start, on_saved) => (None, Some((start, on_saved)), None),
+            LibraryStart::Theme(start) => (None, None, Some(start)),
         };
         self.show_library_presets(&library, preset, window, cx);
         self.show_library_system_prompts(&library, prompt, window, cx);
         self.show_library_regex_rules(&library, window, cx);
         self.show_library_world_books(&library, window, cx);
         self.show_library_themes(&library, cx);
+        if let Some(start) = theme {
+            library.update(cx, |library, cx| {
+                library.edit_theme_from_outside(start, window, cx);
+            });
+        }
         self.reload_library_entries(&library, cx);
         self.library = Some(library);
     }

@@ -6,6 +6,7 @@
 //! [`AppView`](crate::app_view::AppView) opens it in a dialog, does the work and hands the result
 //! back. Pictures are asked for only for the cards the grid draws.
 
+mod colour_field;
 mod detail;
 mod editing;
 mod grid;
@@ -21,6 +22,7 @@ mod sampling_editor;
 mod system_prompt_editor;
 mod system_prompts;
 mod theme_detail;
+mod theme_editor;
 mod theme_list;
 mod toolbar;
 mod world_book_detail;
@@ -82,8 +84,18 @@ pub use self::sampling_editor::{
 pub use self::system_prompt_editor::{SystemPromptEditorStart, SystemPromptSaved};
 use self::system_prompts::SystemPromptList;
 pub(crate) use self::system_prompts::SystemPromptRequest;
+pub use self::colour_field::{
+    colour_derived_selector, colour_error_selector, colour_field_selector,
+};
+pub use self::theme_detail::{THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR};
+pub(crate) use self::theme_editor::ThemeDraft;
+pub use self::theme_editor::{
+    THEME_EDITOR_CANCEL_SELECTOR, THEME_EDITOR_ERROR_SELECTOR, THEME_EDITOR_MODE_SELECTOR,
+    THEME_EDITOR_NAME_ERROR_SELECTOR, THEME_EDITOR_NAME_SELECTOR, THEME_EDITOR_SAVE_SELECTOR,
+    THEME_EDITOR_SELECTOR, ThemeEditor,
+};
 use self::theme_list::ThemeList;
-pub(crate) use self::theme_list::ThemeRequest;
+pub(crate) use self::theme_list::{ThemeEditorStart, ThemeRequest};
 pub use self::world_book_detail::{
     WORLD_BOOK_DELETE_SELECTOR, WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR,
     WORLD_BOOK_EXPORT_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR,
@@ -326,6 +338,7 @@ pub(crate) enum LibraryEvent {
     SystemPrompt(SystemPromptRequest),
     RegexRule(RegexRequest),
     Theme(ThemeRequest),
+    ThemeDraft(ThemeDraftRequest),
     WorldBook(WorldBookRequest),
     /// The user is done with what brought them into the Library.
     Close,
@@ -351,6 +364,17 @@ pub(crate) enum PresetRequest {
     Duplicate(Uuid),
     /// Delete the preset once the user confirms it.
     Delete(Uuid),
+}
+
+/// What the theme editor's draft asks of the window and the themes folder.
+pub(crate) enum ThemeDraftRequest {
+    /// Show this theme object on the window in place of the configured theme.
+    Preview(serde_json::Map<String, serde_json::Value>),
+    /// The editor closed: show the configured theme again.
+    EndPreview,
+    /// Store the draft. Answered by [`Library::theme_saved`] or, when it is not stored, by
+    /// [`Library::draft_save_failed`], which says why in the editor.
+    Save(ThemeDraft),
 }
 
 /// A change to the stored regex rules that the user asked for. Answered by

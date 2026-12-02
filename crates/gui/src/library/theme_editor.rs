@@ -1,0 +1,457 @@
+//! The theme editor's form: a name, a Light/Dark mode and the base colours, over the theme object
+//! the draft started from. The draft is that object with the form's name, mode and changed
+//! colours written into it, so every key the form does not show is kept.
+
+use std::rc::Rc;
+
+use adamantine_app::theme_store::{Mode, ThemeEdit, same_theme_name};
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Role,
+    SharedString, Subscription, Window, div, prelude::*,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::radio::RadioGroup;
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use serde_json::{Map, Value};
+
+use super::colour_field::{ColourChanged, ColourField, ColourKey};
+use super::editing::EditorEvent;
+use crate::theme::type_scale::SUPPORTING_SIZE;
+
+pub const THEME_EDITOR_SELECTOR: &str = "theme-editor";
+pub const THEME_EDITOR_NAME_SELECTOR: &str = "theme-editor-name";
+pub const THEME_EDITOR_NAME_ERROR_SELECTOR: &str = "theme-editor-name-error";
+pub const THEME_EDITOR_MODE_SELECTOR: &str = "theme-editor-mode";
+pub const THEME_EDITOR_ERROR_SELECTOR: &str = "theme-editor-error";
+pub const THEME_EDITOR_CANCEL_SELECTOR: &str = "theme-editor-cancel";
+pub const THEME_EDITOR_SAVE_SELECTOR: &str = "theme-editor-save";
+
+const NEW_THEME_TITLE: &str = "New theme";
+const COLORS_KEY: &str = "colors";
+const MODES: [Mode; 2] = [Mode::Light, Mode::Dark];
+
+/// The colours that drive the rest, at the top of the editor.
+const BASE_COLOURS: [ColourKey; 26] = [
+    ColourKey {
+        key: "background",
+        label: "Background",
+        resolved: |colors| colors.background,
+    },
+    ColourKey {
+        key: "foreground",
+        label: "Foreground",
+        resolved: |colors| colors.foreground,
+    },
+    ColourKey {
+        key: "border",
+        label: "Border",
+        resolved: |colors| colors.border,
+    },
+    ColourKey {
+        key: "input.border",
+        label: "Input border",
+        resolved: |colors| colors.input,
+    },
+    ColourKey {
+        key: "ring",
+        label: "Focus ring",
+        resolved: |colors| colors.ring,
+    },
+    ColourKey {
+        key: "selection.background",
+        label: "Selection",
+        resolved: |colors| colors.selection,
+    },
+    ColourKey {
+        key: "muted.background",
+        label: "Muted",
+        resolved: |colors| colors.muted,
+    },
+    ColourKey {
+        key: "muted.foreground",
+        label: "Muted foreground",
+        resolved: |colors| colors.muted_foreground,
+    },
+    ColourKey {
+        key: "primary.background",
+        label: "Primary",
+        resolved: |colors| colors.primary,
+    },
+    ColourKey {
+        key: "primary.foreground",
+        label: "Primary foreground",
+        resolved: |colors| colors.primary_foreground,
+    },
+    ColourKey {
+        key: "secondary.background",
+        label: "Secondary",
+        resolved: |colors| colors.secondary,
+    },
+    ColourKey {
+        key: "secondary.foreground",
+        label: "Secondary foreground",
+        resolved: |colors| colors.secondary_foreground,
+    },
+    ColourKey {
+        key: "accent.background",
+        label: "Accent",
+        resolved: |colors| colors.accent,
+    },
+    ColourKey {
+        key: "accent.foreground",
+        label: "Accent foreground",
+        resolved: |colors| colors.accent_foreground,
+    },
+    ColourKey {
+        key: "danger.background",
+        label: "Danger",
+        resolved: |colors| colors.danger,
+    },
+    ColourKey {
+        key: "danger.foreground",
+        label: "Danger foreground",
+        resolved: |colors| colors.danger_foreground,
+    },
+    ColourKey {
+        key: "success.background",
+        label: "Success",
+        resolved: |colors| colors.success,
+    },
+    ColourKey {
+        key: "warning.background",
+        label: "Warning",
+        resolved: |colors| colors.warning,
+    },
+    ColourKey {
+        key: "info.background",
+        label: "Info",
+        resolved: |colors| colors.info,
+    },
+    ColourKey {
+        key: "sidebar.background",
+        label: "Sidebar",
+        resolved: |colors| colors.sidebar,
+    },
+    ColourKey {
+        key: "sidebar.foreground",
+        label: "Sidebar foreground",
+        resolved: |colors| colors.sidebar_foreground,
+    },
+    ColourKey {
+        key: "sidebar.border",
+        label: "Sidebar border",
+        resolved: |colors| colors.sidebar_border,
+    },
+    ColourKey {
+        key: "sidebar.accent.background",
+        label: "Sidebar accent",
+        resolved: |colors| colors.sidebar_accent,
+    },
+    ColourKey {
+        key: "sidebar.accent.foreground",
+        label: "Sidebar accent foreground",
+        resolved: |colors| colors.sidebar_accent_foreground,
+    },
+    ColourKey {
+        key: "sidebar.primary.background",
+        label: "Sidebar primary",
+        resolved: |colors| colors.sidebar_primary,
+    },
+    ColourKey {
+        key: "sidebar.primary.foreground",
+        label: "Sidebar primary foreground",
+        resolved: |colors| colors.sidebar_primary_foreground,
+    },
+];
+
+/// What an editor opens on.
+pub(super) struct ThemeStart {
+    /// The name of the stored theme the draft edits, or `None` for a theme no file holds yet.
+    pub(super) stored: Option<String>,
+    pub(super) name: String,
+    pub(super) mode: Mode,
+    /// The theme object the draft starts from, whose keys the form does not show are kept.
+    pub(super) theme: Rc<Map<String, Value>>,
+    /// The names of the other themes, which the draft's may not take, ignoring case.
+    pub(super) taken: Vec<String>,
+}
+
+/// What a save stores.
+#[derive(Clone, Debug)]
+pub(crate) struct ThemeDraft {
+    /// The name of the stored theme the edit is saved into, or `None` to store a new theme.
+    pub(crate) stored: Option<String>,
+    /// The whole draft: the theme object it started from with the edit written into it.
+    pub(crate) theme: Map<String, Value>,
+    pub(crate) edit: ThemeEdit,
+}
+
+pub struct ThemeEditor {
+    start: ThemeStart,
+    name: Entity<InputState>,
+    mode: Mode,
+    colours: Vec<Entity<ColourField>>,
+    /// Why the name typed cannot be saved.
+    name_error: Option<SharedString>,
+    /// Why the last save was refused.
+    error: Option<SharedString>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<EditorEvent> for ThemeEditor {}
+
+impl ThemeEditor {
+    pub(super) fn new(start: ThemeStart, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Theme name"));
+        name.update(cx, |name, cx| name.set_value(start.name.clone(), window, cx));
+        let mut subscriptions = vec![cx.subscribe(
+            &name,
+            |editor: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    editor.error = None;
+                    editor.name_error = editor.name_clash(cx);
+                    cx.notify();
+                }
+            },
+        )];
+        let colours: Vec<_> = BASE_COLOURS
+            .iter()
+            .map(|colour| {
+                let value = stored_colour(&start.theme, colour.key);
+                cx.new(|cx| ColourField::new(colour, &value, window, cx))
+            })
+            .collect();
+        subscriptions.extend(colours.iter().map(|field| {
+            cx.subscribe(field, |editor: &mut Self, _, _: &ColourChanged, cx| {
+                editor.error = None;
+                editor.preview(cx);
+            })
+        }));
+        Self {
+            mode: start.mode,
+            start,
+            name,
+            colours,
+            name_error: None,
+            error: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub(super) fn name_focus(&self, cx: &App) -> FocusHandle {
+        self.name.read(cx).focus_handle(cx)
+    }
+
+    /// The name the draft started with, or that it is a new theme when it started unnamed.
+    pub(super) fn title(&self) -> &str {
+        if self.start.name.is_empty() {
+            NEW_THEME_TITLE
+        } else {
+            &self.start.name
+        }
+    }
+
+    fn typed_name(&self, cx: &App) -> String {
+        self.name.read(cx).value().trim().to_owned()
+    }
+
+    /// The name, mode and colours of the form that differ from what the draft started with.
+    fn edit(&self, cx: &App) -> ThemeEdit {
+        let colours = self
+            .colours
+            .iter()
+            .filter_map(|field| {
+                let field = field.read(cx);
+                let value = field.value(cx);
+                (value != stored_colour(&self.start.theme, field.key()))
+                    .then(|| (field.key().to_owned(), (!value.is_empty()).then_some(value)))
+            })
+            .collect();
+        ThemeEdit {
+            name: self.typed_name(cx),
+            mode: self.mode,
+            colours,
+        }
+    }
+
+    /// The draft as one theme object.
+    pub(super) fn theme(&self, cx: &App) -> Map<String, Value> {
+        let mut theme = (*self.start.theme).clone();
+        self.edit(cx).apply(&mut theme);
+        theme
+    }
+
+    pub(super) fn is_dirty(&self, cx: &App) -> bool {
+        let edit = self.edit(cx);
+        edit.name != self.start.name || edit.mode != self.start.mode || !edit.colours.is_empty()
+    }
+
+    /// Why the name typed cannot be saved because another theme has it, ignoring case.
+    fn name_clash(&self, cx: &App) -> Option<SharedString> {
+        let name = self.typed_name(cx);
+        self.start
+            .taken
+            .iter()
+            .find(|taken| same_theme_name(taken, &name))
+            .map(|taken| format!("A theme called {taken:?} already exists").into())
+    }
+
+    /// What the form spells, or why it cannot be saved, which the form then shows by the fields
+    /// at fault.
+    pub(super) fn draft(&mut self, cx: &mut Context<Self>) -> Result<ThemeDraft, String> {
+        let unreadable = self
+            .colours
+            .iter()
+            .filter(|field| !field.update(cx, |field, cx| field.check(cx)))
+            .count();
+        self.name_error = if self.typed_name(cx).is_empty() {
+            Some("A theme needs a name".into())
+        } else {
+            self.name_clash(cx)
+        };
+        cx.notify();
+        if let Some(error) = &self.name_error {
+            return Err(error.to_string());
+        }
+        match unreadable {
+            0 => Ok(ThemeDraft {
+                stored: self.start.stored.clone(),
+                theme: self.theme(cx),
+                edit: self.edit(cx),
+            }),
+            1 => Err("A colour cannot be read; fix it to save".to_owned()),
+            count => Err(format!("{count} colours cannot be read; fix them to save")),
+        }
+    }
+
+    pub(super) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.error = Some(message.into());
+        cx.notify();
+    }
+
+    /// Asks for the draft to be shown on the window, while every colour can be read.
+    fn preview(&mut self, cx: &mut Context<Self>) {
+        if self.colours.iter().all(|field| field.read(cx).is_valid(cx)) {
+            cx.emit(EditorEvent::Preview(self.theme(cx)));
+        }
+        cx.notify();
+    }
+
+    fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.error = None;
+            self.preview(cx);
+        }
+    }
+
+    fn name_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        v_flex()
+            .gap_1()
+            .child(div().text_sm().child("Name"))
+            .child(
+                div()
+                    .debug_selector(|| THEME_EDITOR_NAME_SELECTOR.to_owned())
+                    .child(Input::new(&self.name).aria_label("Name")),
+            )
+            .when_some(self.name_error.clone(), |field, error| {
+                field.child(
+                    div()
+                        .id(THEME_EDITOR_NAME_ERROR_SELECTOR)
+                        .debug_selector(|| THEME_EDITOR_NAME_ERROR_SELECTOR.to_owned())
+                        .role(Role::Alert)
+                        .text_size(SUPPORTING_SIZE)
+                        .text_color(cx.theme().danger)
+                        .child(error),
+                )
+            })
+    }
+
+    fn mode_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let selected = MODES.iter().position(|mode| *mode == self.mode);
+        v_flex().gap_1().child(div().text_sm().child("Mode")).child(
+            div()
+                .debug_selector(|| THEME_EDITOR_MODE_SELECTOR.to_owned())
+                .child(
+                    RadioGroup::horizontal(THEME_EDITOR_MODE_SELECTOR)
+                        .children(["Light", "Dark"])
+                        .selected_index(selected)
+                        .on_click(cx.listener(|editor, index: &usize, _, cx| {
+                            if let Some(mode) = MODES.get(*index) {
+                                editor.set_mode(*mode, cx);
+                            }
+                        })),
+                ),
+        )
+    }
+
+    fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let wrapped = |selector: &'static str| div().debug_selector(move || selector.to_owned());
+        h_flex()
+            .gap_2()
+            .justify_end()
+            .child(
+                wrapped(THEME_EDITOR_CANCEL_SELECTOR).child(
+                    Button::new(THEME_EDITOR_CANCEL_SELECTOR)
+                        .label("Cancel")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel))),
+                ),
+            )
+            .child(
+                wrapped(THEME_EDITOR_SAVE_SELECTOR).child(
+                    Button::new(THEME_EDITOR_SAVE_SELECTOR)
+                        .primary()
+                        .label("Save")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Save))),
+                ),
+            )
+    }
+}
+
+/// The colour `theme` sets under `key` as its file holds it, empty when it sets none.
+fn stored_colour(theme: &Map<String, Value>, key: &str) -> String {
+    match theme.get(COLORS_KEY).and_then(|colors| colors.get(key)) {
+        Some(Value::String(colour)) => colour.clone(),
+        _ => String::new(),
+    }
+}
+
+impl Render for ThemeEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let fields = v_flex()
+            .id("theme-editor-fields")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_3()
+            .child(self.name_field(cx))
+            .child(self.mode_field(cx))
+            .child(
+                v_flex()
+                    .id("theme-editor-base-colours")
+                    .role(Role::Group)
+                    .aria_label("Base colours")
+                    .gap_2()
+                    .child(div().text_sm().child("Base colours"))
+                    .children(self.colours.iter().cloned()),
+            );
+        v_flex()
+            .debug_selector(|| THEME_EDITOR_SELECTOR.to_owned())
+            .size_full()
+            .gap_3()
+            .child(fields)
+            .when_some(self.error.clone(), |form, error| {
+                form.child(
+                    div()
+                        .id(THEME_EDITOR_ERROR_SELECTOR)
+                        .debug_selector(|| THEME_EDITOR_ERROR_SELECTOR.to_owned())
+                        .role(Role::Alert)
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .child(error),
+                )
+            })
+            .child(self.footer(cx))
+    }
+}

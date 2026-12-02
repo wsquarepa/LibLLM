@@ -3,18 +3,20 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use adamantine_app::theme_store::same_theme_name;
+use adamantine_app::theme_store::{Mode, copy_name, same_theme_name};
 use adamantine_core::config::AppearanceConfig;
 use adamantine_core::text::error_chain;
 use gpui::{
-    App, Context, Div, Pixels, Point, Role, SharedString, Stateful, Window, div, prelude::*, px,
+    App, AppContext as _, Context, Div, Pixels, Point, Role, SharedString, Stateful, Window, div,
+    prelude::*, px,
 };
-use gpui_component::ThemeToken;
 use gpui_component::menu::PopupMenuItem;
-use gpui_component::{ActiveTheme as _, h_flex};
+use gpui_component::{ActiveTheme as _, ThemeMode as ToolkitThemeMode, ThemeToken, h_flex};
 
+use super::editing::Arrival;
 use super::row_list::{Row, RowList, RowListView, row_frame};
-use super::{Kind, Layout, Library, LibraryEvent};
+use super::theme_editor::{ThemeEditor, ThemeStart};
+use super::{DuplicateItem, Kind, Layout, Library, LibraryEvent, NewItem, ThemeDraftRequest};
 use crate::theme::{InvalidTheme, ThemePreview, ThemeSource, built_in_names, mode_label};
 
 const ROW_HEIGHT: Pixels = px(60.);
@@ -74,6 +76,29 @@ impl ListedTheme {
         }
     }
 
+    /// The theme's preview, when it is valid.
+    pub(super) fn preview(&self) -> Option<&ThemePreview> {
+        match self {
+            Self::Valid { preview, .. } => Some(preview),
+            Self::Invalid { .. } => None,
+        }
+    }
+
+    /// The name of a custom theme an editor can open on: a valid one whose file the app writes.
+    pub(super) fn editable(&self) -> Option<&str> {
+        self.preview()
+            .filter(|preview| matches!(preview.source, ThemeSource::File(_)))
+            .map(|preview| preview.name.as_str())
+    }
+
+    /// The name a theme of this file takes from others, which a new name may not take.
+    fn taken_name(&self) -> Option<&str> {
+        match self {
+            Self::Valid { preview, .. } => Some(&preview.name),
+            Self::Invalid { error, .. } => error.name(),
+        }
+    }
+
     fn file(&self) -> Option<(&Path, Option<&str>)> {
         match self {
             Self::Valid { preview, .. } => match &preview.source {
@@ -106,6 +131,14 @@ impl ListedTheme {
         requests.extend(self.delete_request());
         requests
     }
+}
+
+/// The theme an editor asked for from outside the Library opens on.
+pub(crate) enum ThemeEditorStart {
+    /// The custom theme with this name.
+    Edit(String),
+    /// A copy of the valid theme with this name, built-ins included.
+    Duplicate(String),
 }
 
 /// A file operation for the desktop application, requested from a row or its detail.
@@ -266,7 +299,10 @@ impl Library {
                 cx.notify();
             },
             open: Self::open_theme_row,
-            rename: |_, _, _, cx| cx.propagate(),
+            rename: |library, id, window, cx| match id {
+                ThemeRowId::Name(name) if library.edit_theme(&name, Arrival::FromList, window, cx) => {}
+                _ => cx.propagate(),
+            },
             delete: |library, id, _, cx| {
                 if let Some(request) = library.themes.get(id).and_then(ListedTheme::delete_request)
                 {
@@ -277,6 +313,167 @@ impl Library {
             state: |library| &library.themes,
         }
         .render(self, width, layout, cx)
+        .on_action(cx.listener(|library, _: &NewItem, window, cx| {
+            library.new_theme(window, cx);
+        }))
+        .on_action(cx.listener(|library, _: &DuplicateItem, window, cx| {
+            let name = library
+                .themes
+                .selected()
+                .and_then(ListedTheme::preview)
+                .map(|preview| preview.name.clone());
+            match name {
+                Some(name) if library.duplicate_theme(&name, Arrival::FromList, window, cx) => {}
+                _ => cx.propagate(),
+            }
+        }))
+    }
+
+    /// The names every theme of the list has, but the one called `except`, ignoring case.
+    fn taken_theme_names(&self, except: Option<&str>) -> Vec<String> {
+        self.themes
+            .all()
+            .iter()
+            .filter_map(ListedTheme::taken_name)
+            .filter(|name| except.is_none_or(|except| !same_theme_name(name, except)))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The valid theme called `name`, ignoring case.
+    fn valid_theme(&self, name: &str) -> Option<&ThemePreview> {
+        self.themes
+            .all()
+            .iter()
+            .filter_map(ListedTheme::preview)
+            .find(|preview| same_theme_name(&preview.name, name))
+    }
+
+    /// Opens an editor on a new theme: unnamed, in the mode the window shows, with every colour
+    /// derived.
+    pub(super) fn new_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = match cx.theme().mode {
+            ToolkitThemeMode::Light => Mode::Light,
+            ToolkitThemeMode::Dark => Mode::Dark,
+        };
+        let start = ThemeStart {
+            stored: None,
+            name: String::new(),
+            mode,
+            theme: Rc::default(),
+            taken: self.taken_theme_names(None),
+        };
+        self.open_theme_draft(start, Arrival::FromList, window, cx);
+    }
+
+    /// Opens an editor on the custom theme called `name`. Returns whether it opened: a built-in
+    /// or a theme that is not listed has none.
+    pub(super) fn edit_theme(
+        &mut self,
+        name: &str,
+        arrival: Arrival,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(preview) = self
+            .valid_theme(name)
+            .filter(|preview| matches!(preview.source, ThemeSource::File(_)))
+        else {
+            return false;
+        };
+        let start = ThemeStart {
+            stored: Some(preview.name.clone()),
+            name: preview.name.clone(),
+            mode: preview.mode,
+            theme: preview.theme.clone(),
+            taken: self.taken_theme_names(Some(&preview.name)),
+        };
+        self.open_theme_draft(start, arrival, window, cx)
+    }
+
+    /// Opens an editor on a copy of the valid theme called `name`, built-ins included, under the
+    /// first copy name free. Nothing is written until the draft is saved. Returns whether it
+    /// opened.
+    pub(super) fn duplicate_theme(
+        &mut self,
+        name: &str,
+        arrival: Arrival,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(preview) = self.valid_theme(name) else {
+            return false;
+        };
+        let taken = self.taken_theme_names(None);
+        let start = ThemeStart {
+            stored: None,
+            name: copy_name(&preview.name, taken.iter().map(String::as_str)),
+            mode: preview.mode,
+            theme: preview.theme.clone(),
+            taken,
+        };
+        self.open_theme_draft(start, arrival, window, cx)
+    }
+
+    /// Shows the Themes and opens an editor on `start`, for a user who asked for it from outside
+    /// the Library. Returns whether it opened: not while an editor or an import is open, nor on
+    /// a theme that is not listed.
+    pub(crate) fn edit_theme_from_outside(
+        &mut self,
+        start: ThemeEditorStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.editor.is_some() || self.import.is_some() {
+            return false;
+        }
+        self.switch_kind(Kind::Theme, window, cx);
+        let (ThemeEditorStart::Edit(name) | ThemeEditorStart::Duplicate(name)) = &start;
+        self.themes.select_id(ThemeRowId::Name(name.clone()));
+        match &start {
+            ThemeEditorStart::Edit(name) => self.edit_theme(name, Arrival::FromOutside, window, cx),
+            ThemeEditorStart::Duplicate(name) => {
+                self.duplicate_theme(name, Arrival::FromOutside, window, cx)
+            }
+        }
+    }
+
+    /// Opens the theme editor on `start` and shows its draft on the window. Returns whether it
+    /// opened: not while another editor is open.
+    fn open_theme_draft(
+        &mut self,
+        start: ThemeStart,
+        arrival: Arrival,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.editor.is_some() {
+            return false;
+        }
+        self.themes.close_menu(cx);
+        let form = cx.new(|cx| ThemeEditor::new(start, window, cx));
+        let subscription = self.subscribe_to_form(&form, window, cx);
+        let theme = form.read(cx).theme(cx);
+        self.open_editor(
+            super::editing::EditorForm::Theme(form),
+            arrival,
+            None,
+            subscription,
+            window,
+            cx,
+        );
+        cx.emit(LibraryEvent::ThemeDraft(ThemeDraftRequest::Preview(theme)));
+        true
+    }
+
+    /// Records that the draft was stored as the theme called `name`, and leaves for where the
+    /// save was headed.
+    pub(crate) fn theme_saved(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(then) = self.finish_save() else {
+            return;
+        };
+        self.themes.select_id(ThemeRowId::Name(name.to_owned()));
+        self.leave(then, window, cx);
     }
 
     fn open_theme_row(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
@@ -298,16 +495,38 @@ impl Library {
             return;
         };
         let view = cx.weak_entity();
-        let items = row
-            .requests()
+        let editable = row.editable().map(str::to_owned);
+        let valid = row.preview().map(|preview| preview.name.clone());
+        let library = view.clone();
+        let edit = editable.map(|name| {
+            PopupMenuItem::new("Edit…").on_click(move |_, window, cx| {
+                library
+                    .update(cx, |library, cx| {
+                        library.edit_theme(&name, Arrival::FromList, window, cx);
+                    })
+                    .ok();
+            })
+        });
+        let library = view.clone();
+        let duplicate = valid.map(|name| {
+            PopupMenuItem::new("Duplicate").on_click(move |_, window, cx| {
+                library
+                    .update(cx, |library, cx| {
+                        library.duplicate_theme(&name, Arrival::FromList, window, cx);
+                    })
+                    .ok();
+            })
+        });
+        let items = edit
             .into_iter()
-            .map(|request| {
+            .chain(duplicate)
+            .chain(row.requests().into_iter().map(|request| {
                 let view = view.clone();
                 PopupMenuItem::new(request.label()).on_click(move |_, _, cx| {
                     view.update(cx, |_, cx| cx.emit(LibraryEvent::Theme(request.clone())))
                         .ok();
                 })
-            })
+            }))
             .collect();
         self.themes.select_id(id.clone());
         window.focus(&self.themes.focus, cx);

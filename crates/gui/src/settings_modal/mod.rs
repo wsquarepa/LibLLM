@@ -137,6 +137,14 @@ pub fn theme_slot_selector(mode: Mode) -> &'static str {
     }
 }
 
+/// Names Edit… beside the select of the theme shown in `mode`.
+pub fn theme_slot_edit_selector(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Light => "settings-light-theme-edit",
+        Mode::Dark => "settings-dark-theme-edit",
+    }
+}
+
 /// Names the error marker of the select of the theme shown in `mode`, drawn while the theme the
 /// config names for `mode` is missing or invalid.
 pub fn theme_slot_marker_selector(mode: Mode) -> &'static str {
@@ -288,6 +296,8 @@ pub enum SettingsEvent {
         mode: Mode,
         name: String,
     },
+    /// Edit… beside the select of the theme shown in this mode.
+    EditTheme(Mode),
     TestConnection,
     ChangePasskey,
     ForgetThisDevice,

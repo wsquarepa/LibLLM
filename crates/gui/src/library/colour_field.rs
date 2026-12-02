@@ -1,0 +1,250 @@
+//! One colour of the theme editor: a text input holding the colour exactly as typed, beside a
+//! swatch that opens the toolkit's colour picker. An empty input means the colour is derived:
+//! its placeholder shows the colour the window resolves for it, and a "derived" marker says so in
+//! text. The input is checked against the toolkit's grammar for its key as the installer checks a
+//! theme file, and says why it cannot be read once the user leaves it.
+
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, Hsla, Pixels, Role, SharedString,
+    Subscription, Window, div, prelude::*, px,
+};
+use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{ActiveTheme as _, Colorize as _, Theme, ThemeColor, h_flex, v_flex};
+
+use crate::theme::check_colour;
+use crate::theme::type_scale::SUPPORTING_SIZE;
+
+const LABEL_WIDTH: Pixels = px(200.);
+const DERIVED: &str = "derived";
+
+/// Names a colour's input so headless tests can type into it.
+pub fn colour_field_selector(key: &str) -> String {
+    format!("theme-colour-{key}")
+}
+
+/// Names the line saying why a colour's input cannot be read.
+pub fn colour_error_selector(key: &str) -> String {
+    format!("theme-colour-{key}-error")
+}
+
+/// Names the marker saying a colour is derived.
+pub fn colour_derived_selector(key: &str) -> String {
+    format!("theme-colour-{key}-derived")
+}
+
+fn colour_swatch_selector(key: &str) -> String {
+    format!("theme-colour-{key}-swatch")
+}
+
+/// A toolkit colour the editor offers: the key a theme file sets it under, the label the form
+/// shows, and where the resolved colour is in the active theme.
+pub(super) struct ColourKey {
+    pub(super) key: &'static str,
+    pub(super) label: &'static str,
+    pub(super) resolved: fn(&ThemeColor) -> Hsla,
+}
+
+/// The user changed what the input holds, by typing or with the picker.
+pub(super) struct ColourChanged;
+
+pub(super) struct ColourField {
+    colour: &'static ColourKey,
+    input: Entity<InputState>,
+    picker: Entity<ColorPickerState>,
+    /// Why the input cannot be read, shown once the user left it.
+    error: Option<SharedString>,
+    _subscriptions: [Subscription; 3],
+}
+
+impl EventEmitter<ColourChanged> for ColourField {}
+
+impl ColourField {
+    /// A field for `colour` holding `value`, empty for a derived colour.
+    pub(super) fn new(
+        colour: &'static ColourKey,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let resolved = (colour.resolved)(&cx.theme().colors);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(resolved.to_hex()));
+        input.update(cx, |input, cx| input.set_value(value.to_owned(), window, cx));
+        let picker = cx.new(|cx| {
+            ColorPickerState::new(window, cx).default_value(plain_colour(value).unwrap_or(resolved))
+        });
+        let typed = cx.subscribe_in(
+            &input,
+            window,
+            |field, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => field.typed(window, cx),
+                InputEvent::Blur => {
+                    field.check(cx);
+                }
+                InputEvent::PressEnter { .. } | InputEvent::Focus => {}
+            },
+        );
+        let picked = cx.subscribe_in(
+            &picker,
+            window,
+            |field, _, event: &ColorPickerEvent, window, cx| {
+                let ColorPickerEvent::Change(Some(colour)) = event else {
+                    return;
+                };
+                let hex = colour.to_hex();
+                field
+                    .input
+                    .update(cx, |input, cx| input.set_value(hex, window, cx));
+                field.typed(window, cx);
+            },
+        );
+        let themed = cx.observe_global_in::<Theme>(window, |field, window, cx| {
+            field.follow_theme(window, cx);
+        });
+        Self {
+            colour,
+            input,
+            picker,
+            error: None,
+            _subscriptions: [typed, picked, themed],
+        }
+    }
+
+    pub(super) fn key(&self) -> &'static str {
+        self.colour.key
+    }
+
+    /// The colour as typed, empty when it is derived.
+    pub(super) fn value(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
+    /// Whether the toolkit reads what the input holds. An empty input is a derived colour.
+    pub(super) fn is_valid(&self, cx: &App) -> bool {
+        let value = self.value(cx);
+        value.is_empty() || check_colour(self.colour.key, &value).is_ok()
+    }
+
+    /// Shows why the input cannot be read, or withdraws the reason once it can. Returns whether
+    /// it can.
+    pub(super) fn check(&mut self, cx: &mut Context<Self>) -> bool {
+        let value = self.value(cx);
+        let error = if value.is_empty() {
+            None
+        } else {
+            check_colour(self.colour.key, &value)
+                .err()
+                .map(|_| SharedString::from(format!("{value:?} is not a colour")))
+        };
+        let valid = error.is_none();
+        if self.error != error {
+            self.error = error;
+            cx.notify();
+        }
+        valid
+    }
+
+    /// Follows a change to the input: the picker takes the colour typed, or the resolved one
+    /// while it is derived, and a reason shown is withdrawn once the input can be read.
+    fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.error.is_some() {
+            self.check(cx);
+        }
+        self.show_in_picker(window, cx);
+        cx.emit(ColourChanged);
+        cx.notify();
+    }
+
+    /// Shows what the window now resolves for the colour as the placeholder, and in the picker
+    /// while the colour is derived.
+    fn follow_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let resolved = self.resolved(cx).to_hex();
+        self.input
+            .update(cx, |input, cx| input.set_placeholder(resolved, window, cx));
+        self.show_in_picker(window, cx);
+    }
+
+    /// Puts the colour the field stands for in the picker, unless the picker is open, where the
+    /// user is choosing one.
+    fn show_in_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.read(cx).is_open() {
+            return;
+        }
+        let shown = plain_colour(&self.value(cx)).unwrap_or_else(|| self.resolved(cx));
+        self.picker.update(cx, |picker, cx| {
+            if picker.value() != Some(shown) {
+                picker.set_value(shown, window, cx);
+            }
+        });
+    }
+
+    fn resolved(&self, cx: &App) -> Hsla {
+        (self.colour.resolved)(&cx.theme().colors)
+    }
+}
+
+/// The colour `value` names when the plain colour grammar reads it. A gradient, which a
+/// background key also takes, has no one colour for the picker.
+fn plain_colour(value: &str) -> Option<Hsla> {
+    gpui_component::try_parse_color(value).ok()
+}
+
+impl Render for ColourField {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let key = self.colour.key;
+        let label = self.colour.label;
+        let value = self.value(cx);
+        let derived = value.is_empty();
+        let shown = if derived {
+            format!("{DERIVED}, {}", self.resolved(cx).to_hex())
+        } else {
+            value
+        };
+        let swatch = colour_swatch_selector(key);
+        let input = colour_field_selector(key);
+        let marker = colour_derived_selector(key);
+        let error = colour_error_selector(key);
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(div().w(LABEL_WIDTH).flex_shrink_0().text_sm().child(label))
+                    .child(
+                        div().debug_selector(move || swatch).child(
+                            ColorPicker::new(&self.picker)
+                                .accessibility_label(format!("{label} colour: {shown}")),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || input)
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.input).aria_label(label)),
+                    )
+                    .when(derived, |row| {
+                        row.child(
+                            div()
+                                .debug_selector(move || marker)
+                                .flex_shrink_0()
+                                .text_size(SUPPORTING_SIZE)
+                                .text_color(cx.theme().muted_foreground)
+                                .child(DERIVED),
+                        )
+                    }),
+            )
+            .when_some(self.error.clone(), |field, message| {
+                field.child(
+                    div()
+                        .id(SharedString::from(error.clone()))
+                        .debug_selector(move || error)
+                        .role(Role::Alert)
+                        .pl(LABEL_WIDTH)
+                        .text_size(SUPPORTING_SIZE)
+                        .text_color(cx.theme().danger)
+                        .child(message),
+                )
+            })
+    }
+}

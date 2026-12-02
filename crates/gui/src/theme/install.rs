@@ -213,7 +213,7 @@ fn check_colours(theme: &Map<String, Value>) -> Result<(), ThemeError> {
 /// for that key, which would otherwise turn a colour it cannot read into the default without a
 /// word: the background grammar for [`BACKGROUND_KEYS`], the plain colour grammar for the rest.
 /// A `null` colour counts as absent. Returns [`ThemeError::Colour`] naming `key` and `value`.
-fn check_colour(key: &str, value: &Value) -> Result<(), ThemeError> {
+pub(super) fn check_colour(key: &str, value: &Value) -> Result<(), ThemeError> {
     let reads = match value {
         Value::Null => true,
         Value::String(colour) if BACKGROUND_KEYS.contains(&key) => {

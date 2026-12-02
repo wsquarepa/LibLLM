@@ -5,7 +5,7 @@ use std::path::Path;
 
 use adamantine_app::theme_store::{
     DeleteThemeError, Mode, ThemeChanges, ThemeListing, ThemeStoreError, ThemeWatchError,
-    same_theme_name,
+    ThemeWriteError, same_theme_name,
 };
 use adamantine_config::ConfigError;
 use adamantine_core::character::slugify;
@@ -14,10 +14,11 @@ use adamantine_core::text::error_chain;
 use anyhow::Context as _;
 use gpui::{Context, Entity, Window};
 
+use super::library::LibraryStart;
 use super::worker::run_blocking;
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
-use crate::library::{Library, ThemeRequest};
+use crate::library::{Library, ThemeDraft, ThemeDraftRequest, ThemeEditorStart, ThemeRequest};
 use crate::theme::{self, ThemeSource, mode_label};
 use crate::tokio_bridge;
 
@@ -31,6 +32,21 @@ enum ThemeDeletionError {
     Rollback {
         #[source]
         deletion: DeleteThemeError,
+        rollback: ConfigError,
+    },
+}
+
+/// Why a theme draft was not saved.
+#[derive(Debug, thiserror::Error)]
+enum ThemeSaveError {
+    #[error("could not point the theme settings at the new name")]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Write(#[from] ThemeWriteError),
+    #[error("The theme settings could not be restored after the save failed: {}", error_chain(.rollback))]
+    Rollback {
+        #[source]
+        save: ThemeWriteError,
         rollback: ConfigError,
     },
 }
@@ -174,6 +190,120 @@ impl AppView {
                 self.confirm_theme_deletion(path, name.as_deref(), window, cx);
             }
         }
+    }
+
+    pub(super) fn theme_draft_request(
+        &mut self,
+        library: &Entity<Library>,
+        request: &ThemeDraftRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match request {
+            ThemeDraftRequest::Preview(draft) => {
+                self.theme_preview = Some(draft.clone());
+                self.apply_theme(window, cx);
+            }
+            ThemeDraftRequest::EndPreview => self.end_theme_preview(window, cx),
+            ThemeDraftRequest::Save(draft) => self.save_theme(library, draft, window, cx),
+        }
+    }
+
+    /// Shows the configured theme again in place of the theme editor's draft, if the window
+    /// shows one.
+    pub(super) fn end_theme_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.theme_preview.take().is_some() {
+            self.apply_theme(window, cx);
+        }
+    }
+
+    /// Opens the editor of the theme the Appearance select of `mode` names, or of a copy of the
+    /// built-in of `mode` when it names that built-in or no valid theme of `mode`, in place of
+    /// Settings.
+    pub(super) fn edit_theme_from_settings(
+        &mut self,
+        mode: Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let configured = self.settings.theme(mode);
+        let [light, dark] = theme::built_in_names(cx);
+        let built_in = match mode {
+            Mode::Light => light,
+            Mode::Dark => dark,
+        };
+        let custom = self
+            .themes
+            .names(mode, cx)
+            .into_iter()
+            .find(|name| same_theme_name(name, configured) && !same_theme_name(name, built_in));
+        let start = match custom {
+            Some(name) => ThemeEditorStart::Edit(name),
+            None => ThemeEditorStart::Duplicate(built_in.to_owned()),
+        };
+        self.close_settings(window, cx);
+        self.open_library_editing(LibraryStart::Theme(start), window, cx);
+    }
+
+    /// Stores `draft`, a new theme or an edit of a stored one, and shows the themes folder as it
+    /// leaves it. A rename points every Appearance slot that named the theme at its new name.
+    fn save_theme(
+        &mut self,
+        library: &Entity<Library>,
+        draft: &ThemeDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.write_theme(draft) {
+            Ok(()) => {
+                // The saved theme replaces the draft at once, so the window shows the stored
+                // values whether or not the theme is the configured one.
+                self.theme_preview = None;
+                self.reload_themes(window, cx);
+                let name = draft.edit.name.clone();
+                library.update(cx, |library, cx| library.theme_saved(&name, window, cx));
+            }
+            Err(error) => {
+                tracing::warn!(name = %draft.edit.name, error = %error_chain(&error), "theme.save");
+                if matches!(error, ThemeSaveError::Rollback { .. }) {
+                    self.reload_themes(window, cx);
+                }
+                library.update(cx, |library, cx| {
+                    library.draft_save_failed(error_chain(&error), cx);
+                });
+            }
+        }
+    }
+
+    /// Writes `draft` to the themes folder, and to the config the slots a rename moves to the
+    /// new name, first, so a failed write can put them back.
+    fn write_theme(&mut self, draft: &ThemeDraft) -> Result<(), ThemeSaveError> {
+        let Some(stored) = &draft.stored else {
+            self.theme_store
+                .insert(&draft.edit.name, draft.theme.clone())?;
+            return Ok(());
+        };
+        let name = &draft.edit.name;
+        let before = self.settings.appearance().clone();
+        let mut after = before.clone();
+        if name != stored {
+            for slot in [&mut after.light_theme, &mut after.dark_theme] {
+                if same_theme_name(slot, stored) {
+                    slot.clone_from(name);
+                }
+            }
+        }
+        let moved = after != before;
+        if moved {
+            self.settings.save_appearance(after)?;
+        }
+        if let Err(save) = self.theme_store.save(stored, &draft.edit) {
+            if moved && let Err(rollback) = self.settings.save_appearance(before) {
+                return Err(ThemeSaveError::Rollback { save, rollback });
+            }
+            return Err(save.into());
+        }
+        Ok(())
     }
 
     fn confirm_theme_deletion(

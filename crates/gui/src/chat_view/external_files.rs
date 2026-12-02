@@ -3,13 +3,16 @@
 //! "Drop files to attach" tint. Every file still goes through [`ChatView::attach_paths`].
 
 use std::fs::Metadata;
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use adamantine_core::text::{error_chain, format_size};
 use gpui::{
     AnyElement, App, ClipboardEntry, ClipboardItem, Context, Div, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Pixels, Role, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    IntoElement as _, ParentElement as _, Pixels, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Escape;
@@ -27,23 +30,51 @@ const PASTE_ROW_ID: &str = "chat-paste-row";
 const ATTACH_LABEL: &str = "Attach";
 const FILE_URI_SCHEME_PREFIX: &str = "file://";
 const LOCAL_HOST: &str = "localhost";
+/// How long a pasted path may take to look up before its offer is dropped. A local lookup takes
+/// microseconds; one this slow is on an unanswering mount, and the text is already pasted.
+const LOOKUP_LIMIT: Duration = Duration::from_secs(1);
+/// How many lookups may hold a thread at once. A lookup stuck in the filesystem keeps its thread
+/// past its limit, until the filesystem answers, so without a bound every paste of a path on a
+/// hung mount would park one more; beyond it a pasted path is not offered.
+const MAX_RUNNING_LOOKUPS: usize = 4;
+static RUNNING_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
 /// The share of the theme's primary colour that tints the composer card during a drag.
 const DROP_TINT_ALPHA: f32 = 0.1;
 const ROW_PADDING_X: Pixels = px(12.);
 const ROW_PADDING_BOTTOM: Pixels = px(6.);
 const ROW_GAP: Pixels = px(8.);
 
-/// A file whose path was pasted as text, while the composer asks whether to attach it.
-pub(super) struct PastedFile {
+/// A path to a file pasted into the draft as text, which the composer offers to attach in its
+/// place for as long as the draft stays as the paste left it.
+pub(super) struct PasteOffer {
+    /// Tells the offer's lookup from that of a later paste, which supersedes it.
+    lookup: u64,
+    /// The bytes of the draft that the paste inserted, which Attach takes out again.
+    range: Range<usize>,
+    /// The draft as the paste left it. Any other draft ends the offer.
+    draft: SharedString,
     path: PathBuf,
-    text: String,
-    name: String,
-    size: u64,
+    /// The file's name and size, once the lookup has found it, which shows the row.
+    found: Option<(String, u64)>,
 }
 
-impl PastedFile {
-    fn question(&self) -> String {
-        format!("Attach {} ({})?", self.name, format_size(self.size))
+/// Holds one of the [`MAX_RUNNING_LOOKUPS`] places for a lookup until its thread is done.
+struct LookupSlot;
+
+impl LookupSlot {
+    fn take() -> Option<Self> {
+        RUNNING_LOOKUPS
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |running| {
+                (running < MAX_RUNNING_LOOKUPS).then_some(running + 1)
+            })
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for LookupSlot {
+    fn drop(&mut self) {
+        RUNNING_LOOKUPS.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -108,14 +139,20 @@ fn file_size(path: &Path) -> Option<u64> {
 }
 
 impl ChatView {
-    /// What the question of the paste row reads while a pasted path waits for an answer.
-    pub fn paste_confirm(&self) -> Option<String> {
-        self.pasted_file.as_ref().map(PastedFile::question)
+    /// What the question of the paste row reads while it is shown.
+    pub fn paste_confirm(&self, cx: &App) -> Option<String> {
+        let (name, size) = self.current_paste_offer(cx)?.found.as_ref()?;
+        Some(format!("Attach {name} ({})?", format_size(*size)))
     }
 
-    /// Whether a pasted path is still being looked up, which holds its text back from the field.
-    pub fn paste_lookup_busy(&self) -> bool {
-        self.paste_lookups > 0
+    /// The paste offer, while the draft is as its paste left it. Some edits, such as a command
+    /// the drawer fills in, set the draft without reporting a change, so this is checked again
+    /// wherever the offer is used.
+    fn current_paste_offer(&self, cx: &App) -> Option<&PasteOffer> {
+        let draft = self.composer.read(cx).value();
+        self.paste_offer
+            .as_ref()
+            .filter(|offer| offer.draft == draft)
     }
 
     /// Whether the row's Paste as text has the keyboard focus.
@@ -130,11 +167,10 @@ impl ChatView {
     }
 
     /// Takes a paste into the composer's text field, and returns whether it did, so that the
-    /// field inserts nothing. Copied files attach. Text that is one local path takes the paste
-    /// while the path is looked up off the UI thread: an existing file asks first, with Paste as
-    /// text focused, so a reflexive Enter never attaches a file that was slipped into the
-    /// clipboard, and anything else is pasted as the field would have pasted it. Any other
-    /// paste is left to the field. With attachments turned off nothing is taken.
+    /// field inserts nothing. Copied files attach. Text is always left to the field, which pastes
+    /// it at once; when it is one local path, the path is then looked up off the UI thread, and
+    /// an existing file is offered for attaching in the text's place. With attachments turned
+    /// off nothing is taken and nothing is offered.
     pub(super) fn paste_into_composer(
         &mut self,
         item: &ClipboardItem,
@@ -148,92 +184,172 @@ impl ChatView {
             self.attach_paths(paths, cx);
             return true;
         }
-        let Some(text) = item.text() else {
-            return false;
-        };
-        let Some(path) = pasted_file_path(&text) else {
-            return false;
-        };
-        let lookup = {
-            let path = path.clone();
-            tokio_bridge::spawn_blocking(cx, move || file_size(&path))
+        if let Some(text) = item.text()
+            && let Some(path) = pasted_file_path(&text)
+        {
+            let start = self.composer.read(cx).selected_range().start;
+            // Runs once the field's own paste, which comes after this hook, has edited the draft.
+            cx.defer_in(window, move |view, window, cx| {
+                view.look_up_pasted(path, &text, start, window, cx);
+            });
+        }
+        false
+    }
+
+    /// Starts looking up `path`, which the field has just pasted as `text` at byte `start`, unless
+    /// the draft does not hold it there, as when the field took no paste or pasted it at
+    /// several cursors. Supersedes any earlier offer.
+    fn look_up_pasted(
+        &mut self,
+        path: PathBuf,
+        text: &str,
+        start: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.end_paste_offer(window, cx);
+        let composer = self.composer.read(cx);
+        let range = start..start + text.len();
+        let draft = composer.value();
+        if composer.cursor() != range.end || draft.get(range.clone()) != Some(text) {
+            return;
+        }
+        let Some(slot) = LookupSlot::take() else {
+            tracing::warn!(
+                running = MAX_RUNNING_LOOKUPS,
+                result = "skipped",
+                "chat_view.paste_lookup"
+            );
+            return;
         };
         self.paste_lookups += 1;
-        cx.spawn_in(window, async move |this, cx| {
-            let size = lookup.await.unwrap_or_else(|error| {
-                tracing::warn!(error = %error_chain(&error), "chat_view.paste_lookup");
-                None
+        let lookup = self.paste_lookups;
+        self.paste_offer = Some(PasteOffer {
+            lookup,
+            range,
+            draft,
+            path: path.clone(),
+            found: None,
+        });
+        let size = tokio_bridge::spawn(cx, async move {
+            let stat = tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                file_size(&path)
             });
-            this.update_in(cx, |view, window, cx| {
-                view.paste_lookups -= 1;
-                match size {
-                    Some(size) => view.ask_about_pasted(
-                        PastedFile {
-                            name: basename(&path),
-                            path,
-                            text,
-                            size,
-                        },
-                        window,
-                        cx,
-                    ),
-                    None => view.insert_pasted_text(text, window, cx),
+            tokio::time::timeout(LOOKUP_LIMIT, stat).await
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let size = match size.await {
+                Ok(Ok(Ok(size))) => size,
+                Ok(Ok(Err(error))) => {
+                    tracing::warn!(error = %error, "chat_view.paste_lookup");
+                    None
                 }
+                Ok(Err(_)) => {
+                    tracing::info!(result = "timed_out", "chat_view.paste_lookup");
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error_chain(&error), "chat_view.paste_lookup");
+                    None
+                }
+            };
+            this.update_in(cx, |view, window, cx| {
+                view.pasted_looked_up(lookup, size, window, cx);
             })
             .ok();
         })
         .detach();
-        true
     }
 
-    /// Shows the row that asks about `file`. A row still open is answered as Paste as text
-    /// first, so no pasted text is lost.
-    fn ask_about_pasted(&mut self, file: PastedFile, window: &mut Window, cx: &mut Context<Self>) {
-        self.paste_as_text(window, cx);
-        self.pasted_file = Some(file);
-        window.focus(&self.paste_focus, cx);
+    /// Shows the row for lookup `lookup` when it found a file, its offer still stands, and the
+    /// keyboard is still in the composer, which the row then takes. Otherwise the offer ends.
+    fn pasted_looked_up(
+        &mut self,
+        lookup: u64,
+        size: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let in_composer = self.composer_focus(cx).is_focused(window);
+        let draft = self.composer.read(cx).value();
+        let Some(offer) = self
+            .paste_offer
+            .as_mut()
+            .filter(|offer| offer.lookup == lookup)
+        else {
+            return;
+        };
+        match size {
+            Some(size) if in_composer && offer.draft == draft => {
+                offer.found = Some((basename(&offer.path), size));
+                window.focus(&self.paste_focus, cx);
+            }
+            _ => self.paste_offer = None,
+        }
         cx.notify();
     }
 
-    /// Ends the question of the paste row, giving the keyboard back to the composer.
-    fn answer_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<PastedFile> {
-        let file = self.pasted_file.take()?;
-        window.focus(&self.composer_focus(cx), cx);
-        cx.notify();
-        Some(file)
-    }
-
-    /// Pastes `text` over the selection, or at the cursor, as the field's own paste does.
-    fn insert_pasted_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.composer
-            .update(cx, |composer, cx| composer.replace(text, window, cx));
-        self.draft_changed(cx);
-    }
-
-    /// Pastes the text that was asked about and attaches nothing.
-    fn paste_as_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(file) = self.answer_paste(window, cx) {
-            self.insert_pasted_text(file.text, window, cx);
+    /// Ends the paste offer once the draft is no longer as its paste left it. Called on every
+    /// change to the draft, which comes from the keyboard in the composer, so the row never has
+    /// the focus to give back.
+    pub(super) fn drop_stale_paste_offer(&mut self, cx: &mut Context<Self>) {
+        let draft = self.composer.read(cx).value();
+        if self
+            .paste_offer
+            .as_ref()
+            .is_some_and(|offer| offer.draft != draft)
+        {
+            self.paste_offer = None;
+            cx.notify();
         }
     }
 
+    /// Ends the paste offer, its lookup included, and gives the keyboard back to the composer
+    /// if the row had it. The pasted text stays in the draft. Returns the offer.
+    pub(super) fn end_paste_offer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PasteOffer> {
+        let offer = self.paste_offer.take()?;
+        if self.paste_row_focus.contains_focused(window, cx) {
+            window.focus(&self.composer_focus(cx), cx);
+        }
+        cx.notify();
+        Some(offer)
+    }
+
+    /// Paste as text: keeps the pasted text and attaches nothing.
+    fn keep_pasted_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_paste_offer(window, cx);
+    }
+
+    /// Attach: takes the pasted text out of the draft and attaches its file instead.
     fn attach_pasted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(file) = self.answer_paste(window, cx) {
-            self.attach_paths(vec![file.path], cx);
-        }
+        let current = self.current_paste_offer(cx).is_some();
+        let Some(offer) = self.end_paste_offer(window, cx).filter(|_| current) else {
+            return;
+        };
+        self.composer.update(cx, |composer, cx| {
+            composer.set_selected_range(offer.range, cx);
+            composer.replace("", window, cx);
+        });
+        self.attach_paths(vec![offer.path], cx);
     }
 
-    /// The row that asks whether to attach a pasted path, while one waits for an answer. Enter
-    /// on a focused button and Esc anywhere in the row paste the text.
+    /// The row that asks whether to attach a pasted path's file in place of the text, once the
+    /// file is found. Enter on Paste as text, which has the focus, and Esc anywhere in the row
+    /// keep the text.
     pub(super) fn paste_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let question = self.paste_confirm()?;
+        let question = self.paste_confirm(cx)?;
         let theme = cx.theme();
         let paste_as_text = Button::new(PASTE_AS_TEXT_SELECTOR)
             .small()
             .primary()
             .track_focus(&self.paste_focus)
             .label(PASTE_AS_TEXT_LABEL)
-            .on_click(cx.listener(|view, _, window, cx| view.paste_as_text(window, cx)));
+            .on_click(cx.listener(|view, _, window, cx| view.keep_pasted_text(window, cx)));
         let attach = Button::new(PASTE_ATTACH_SELECTOR)
             .small()
             .outline()
@@ -250,8 +366,9 @@ impl ChatView {
                 .items_center()
                 .text_size(SECONDARY_SIZE)
                 .text_color(theme.foreground)
+                .track_focus(&self.paste_row_focus)
                 .on_action(cx.listener(|view, _: &Escape, window, cx| {
-                    view.paste_as_text(window, cx);
+                    view.keep_pasted_text(window, cx);
                 }))
                 .child(div().min_w_0().truncate().child(question))
                 .child(

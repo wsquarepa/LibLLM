@@ -16,8 +16,8 @@ use adamantine_gui::chat_view::{
 };
 use adamantine_gui::settings_modal::SHOW_THINKING_SELECTOR;
 use gpui::{
-    ClipboardEntry, ClipboardItem, Entity, ExternalPaths, Modifiers, Point, TestAppContext,
-    VisualTestContext, point, px,
+    ClipboardEntry, ClipboardItem, Entity, ExternalPaths, Keystroke, Modifiers, Point,
+    TestAppContext, VisualTestContext, point, px,
 };
 use serde_json::json;
 use tokio::runtime::Runtime;
@@ -1132,7 +1132,7 @@ fn composer_center(visual: &mut VisualTestContext) -> Point<gpui::Pixels> {
 }
 
 fn paste_confirm(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    chat_value(view, visual, |chat, _| chat.paste_confirm())
+    chat_value(view, visual, |chat, cx| chat.paste_confirm(cx))
 }
 
 fn paste_as_text_focused(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
@@ -1150,6 +1150,23 @@ fn paste_text(visual: &mut VisualTestContext, text: &str) {
 fn paste_path(view: &Entity<AppView>, visual: &mut VisualTestContext, text: &str) {
     paste_text(visual, text);
     wait_until(visual, |visual| paste_confirm(view, visual).is_some());
+}
+
+/// Gives the lookups of pasted paths, which run off the UI thread, time to end and be answered.
+fn let_lookups_end(visual: &mut VisualTestContext) {
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(20));
+        visual.run_until_parked();
+    }
+}
+
+/// Presses `keystroke` in the focused element and runs nothing after it, so that the next key
+/// comes before any lookup of a pasted path can end.
+fn dispatch_key(visual: &mut VisualTestContext, keystroke: &'static str) {
+    let keystroke = Keystroke::parse(keystroke).expect("the keystroke parses");
+    visual.update(|window, cx| {
+        window.dispatch_keystroke(keystroke, cx);
+    });
 }
 
 fn paste_files(visual: &mut VisualTestContext, paths: &[PathBuf]) {
@@ -1254,7 +1271,7 @@ async fn pasted_files_attach_directly_and_leave_the_draft_alone(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn a_pasted_path_asks_first_with_paste_as_text_focused_and_enter_pastes_the_text(
+async fn a_pasted_path_is_pasted_then_asked_about_with_paste_as_text_focused_and_enter_keeps_it(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -1270,7 +1287,11 @@ async fn a_pasted_path_asks_first_with_paste_as_text_focused_and_enter_pastes_th
         Some("Attach notes.md (11 B)?")
     );
     assert!(paste_as_text_focused(&view, &mut visual));
-    assert_eq!(composer_text(&view, &visual), "", "nothing pasted yet");
+    assert_eq!(
+        composer_text(&view, &visual),
+        text,
+        "the text is pasted at once"
+    );
     activate_focused(&mut visual);
 
     assert_eq!(composer_text(&view, &visual), text);
@@ -1280,7 +1301,7 @@ async fn a_pasted_path_asks_first_with_paste_as_text_focused_and_enter_pastes_th
 }
 
 #[gpui::test]
-async fn escape_on_the_confirm_pastes_the_text_and_attaches_nothing(cx: &mut TestAppContext) {
+async fn escape_on_the_confirm_keeps_the_text_and_attaches_nothing(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
@@ -1293,27 +1314,33 @@ async fn escape_on_the_confirm_pastes_the_text_and_attaches_nothing(cx: &mut Tes
     assert_eq!(composer_text(&view, &visual), text);
     assert_eq!(paste_confirm(&view, &visual), None);
     assert_eq!(thumbnails(&view, &visual), Vec::<String>::new());
+    assert!(composer_focused(&view, &mut visual));
 }
 
 #[gpui::test]
-async fn attach_on_the_confirm_attaches_the_file_and_pastes_nothing(cx: &mut TestAppContext) {
+async fn attach_on_the_confirm_takes_exactly_the_pasted_text_out_and_attaches_the_file(
+    cx: &mut TestAppContext,
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
     let (_files, paths) = files_on_disk(&[("notes.md", "zebra zebra")]);
+    let pasted = format!("\"{}\"", paths[0].display());
+    type_message(&mut visual, "See ");
 
-    paste_path(&view, &mut visual, &paths[0].display().to_string());
+    paste_path(&view, &mut visual, &pasted);
+    assert_eq!(composer_text(&view, &visual), format!("See {pasted}"));
     click(&mut visual, PASTE_ATTACH_SELECTOR);
 
     wait_until(&mut visual, |visual| {
         thumbnails(&view, visual) == ["notes.md \u{b7} 11 B \u{b7} 9 tokens"]
     });
-    assert_eq!(composer_text(&view, &visual), "");
+    assert_eq!(composer_text(&view, &visual), "See ");
     assert_eq!(paste_confirm(&view, &visual), None);
 }
 
 #[gpui::test]
-async fn the_paste_as_text_button_pastes_the_text_at_the_cursor(cx: &mut TestAppContext) {
+async fn the_paste_as_text_button_keeps_the_text_where_it_was_pasted(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
@@ -1389,16 +1416,17 @@ async fn any_other_paste_is_plain_text_with_no_prompt(cx: &mut TestAppContext) {
 
     for pasted in cases {
         paste_text(&mut visual, &pasted);
-        // A text that looks like a path is pasted once its file is found to be missing.
-        wait_until(&mut visual, |visual| composer_text(&view, visual) == pasted);
+        assert_eq!(composer_text(&view, &visual), pasted, "pasted at once");
+        let_lookups_end(&mut visual);
         assert_eq!(paste_confirm(&view, &visual), None, "{pasted:?}");
+        assert_eq!(composer_text(&view, &visual), pasted);
         select_all_and_clear(&mut visual);
     }
     assert_eq!(thumbnails(&view, &visual), Vec::<String>::new());
 }
 
 #[gpui::test]
-async fn paste_as_text_replaces_the_selection_as_a_paste_does(cx: &mut TestAppContext) {
+async fn a_pasted_path_replaces_the_selection_as_a_paste_does(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
@@ -1410,6 +1438,7 @@ async fn paste_as_text_replaces_the_selection_as_a_paste_does(cx: &mut TestAppCo
     // Clicking the field to focus it would drop the selection, so the key alone pastes.
     visual.write_to_clipboard(ClipboardItem::new_string(text.clone()));
     visual.simulate_keystrokes(PASTE_KEYS);
+    assert_eq!(composer_text(&view, &visual), text);
     wait_until(&mut visual, |visual| paste_confirm(&view, visual).is_some());
     activate_focused(&mut visual);
 
@@ -1417,9 +1446,7 @@ async fn paste_as_text_replaces_the_selection_as_a_paste_does(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn a_second_pasted_path_pastes_the_first_as_text_before_asking_about_it(
-    cx: &mut TestAppContext,
-) {
+async fn a_second_paste_closes_the_open_question_and_keeps_both_texts(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
@@ -1436,13 +1463,79 @@ async fn a_second_pasted_path_pastes_the_first_as_text_before_asking_about_it(
         paste_confirm(&view, visual).as_deref() == Some("Attach two.md (2 B)?")
     });
 
+    assert_eq!(composer_text(&view, &visual), format!("{first}{second}"));
+    assert!(paste_as_text_focused(&view, &mut visual));
+    click(&mut visual, PASTE_ATTACH_SELECTOR);
     assert_eq!(
         composer_text(&view, &visual),
         first,
-        "nothing pasted is lost"
+        "only the second paste is taken out"
     );
-    assert!(paste_as_text_focused(&view, &mut visual));
-    press(&mut visual, "escape");
-    assert_eq!(composer_text(&view, &visual), format!("{first}{second}"));
-    assert_eq!(thumbnails(&view, &visual), Vec::<String>::new());
+}
+
+#[gpui::test]
+async fn enter_right_after_pasting_a_path_sends_the_pasted_text(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id, _server) = open_counting_chat(cx, &runtime, &[]);
+    let (_files, paths) = files_on_disk(&[("notes.md", "zebra")]);
+    let text = paths[0].display().to_string();
+    type_message(&mut visual, "Read ");
+    visual.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+
+    dispatch_key(&mut visual, PASTE_KEYS);
+    // Runs the work the key starts only after it is handled.
+    press_enter(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+    let_lookups_end(&mut visual);
+
+    assert!(
+        stored_messages(&id).contains(&(Role::User, format!("Read {text}"))),
+        "{:?}",
+        stored_messages(&id)
+    );
+    assert_eq!(paste_confirm(&view, &visual), None, "the lookup is dropped");
+    assert_eq!(composer_text(&view, &visual), "");
+}
+
+#[gpui::test]
+async fn typing_before_the_lookup_ends_drops_the_question_and_keeps_the_text_in_order(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    let (_files, paths) = files_on_disk(&[("notes.md", "zebra")]);
+    let text = paths[0].display().to_string();
+    focus_composer(&mut visual);
+    visual.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+
+    dispatch_key(&mut visual, PASTE_KEYS);
+    dispatch_key(&mut visual, "!");
+    let_lookups_end(&mut visual);
+
+    assert_eq!(paste_confirm(&view, &visual), None);
+    assert_eq!(composer_text(&view, &visual), format!("{text}!"));
+    assert!(composer_focused(&view, &mut visual));
+}
+
+#[gpui::test]
+async fn a_lookup_that_ends_after_the_focus_left_the_composer_asks_nothing(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    let (_files, paths) = files_on_disk(&[("notes.md", "zebra")]);
+    let text = paths[0].display().to_string();
+    focus_composer(&mut visual);
+    visual.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+
+    dispatch_key(&mut visual, PASTE_KEYS);
+    visual.update(|window, cx| window.blur(cx));
+    let_lookups_end(&mut visual);
+
+    assert_eq!(paste_confirm(&view, &visual), None);
+    assert!(!paste_as_text_focused(&view, &mut visual));
+    assert_eq!(composer_text(&view, &visual), text);
 }

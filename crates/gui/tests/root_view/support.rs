@@ -1669,8 +1669,7 @@ pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
                     Some(
                         view.sampling_presets_busy()
                             || view.new_chat_is_storing()
-                            || view.sessions_busy()
-                            || view.chat().read(cx).paste_lookup_busy(),
+                            || view.sessions_busy(),
                     )
                 })
                 .is_ok_and(|busy| busy == Some(true))
@@ -1868,7 +1867,7 @@ pub(crate) fn paste_into_composer(visual: &mut VisualTestContext, text: &str) {
     focus_composer(visual);
     visual.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
     visual.simulate_keystrokes(PASTE_KEYS);
-    settle_stored_work(visual);
+    visual.run_until_parked();
 }
 
 /// Opens a new, empty chat, as `/clear` does.

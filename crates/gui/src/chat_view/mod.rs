@@ -727,11 +727,14 @@ pub struct ChatView {
     /// Whether files dragged from the platform are over the composer, where a drop attaches
     /// rather than imports.
     file_drag_over_composer: bool,
-    /// A file whose path was pasted as text, until the row that asks about it is answered.
-    pasted_file: Option<external_files::PastedFile>,
+    /// A pasted path to a file, offered for attaching in its text's place.
+    paste_offer: Option<external_files::PasteOffer>,
+    /// The lookups of pasted paths started so far, which names the latest.
+    paste_lookups: u64,
+    /// Paste as text, which takes the focus when the row is shown.
     paste_focus: FocusHandle,
-    /// The lookups of pasted paths under way, each holding its paste back until it ends.
-    paste_lookups: usize,
+    /// The paste row, which tells whether anything in it has the focus.
+    paste_row_focus: FocusHandle,
     /// The files attached to the draft, which a send stores ahead of its text.
     attachments: PendingAttachments,
     /// The settings' `[files]`, as last read: whether attaching is on, and the per-message cap.
@@ -836,9 +839,10 @@ impl ChatView {
             session_write: None,
             prompt_reads: PromptReads::new(),
             file_drag_over_composer: false,
-            pasted_file: None,
-            paste_focus: cx.focus_handle().tab_stop(true),
+            paste_offer: None,
             paste_lookups: 0,
+            paste_focus: cx.focus_handle().tab_stop(true),
+            paste_row_focus: cx.focus_handle(),
             attachments: PendingAttachments::default(),
             files: FilesConfig::default(),
             _subscriptions: vec![subscription, rows_changed],
@@ -1193,6 +1197,7 @@ impl ChatView {
             self.dismissed_role_problem = None;
         }
         if !same_session {
+            self.end_paste_offer(window, cx);
             self.abandon_generation();
             self.forget_condensing();
             self.error = None;
@@ -1300,6 +1305,8 @@ impl ChatView {
     }
 
     fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Setting the value is no change the draft reports.
+        self.end_paste_offer(window, cx);
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
         self.suggestions = None;
@@ -1917,6 +1924,7 @@ impl ChatView {
 
     fn draft_changed(&mut self, cx: &mut Context<Self>) {
         self.note = None;
+        self.drop_stale_paste_offer(cx);
         // Whether Send is enabled follows the text.
         self.list_commands_for_draft(cx);
         self.recount_prompt(cx);

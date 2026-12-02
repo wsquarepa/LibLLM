@@ -68,6 +68,32 @@ pub struct Entry {
     pub case_sensitive: bool,
 }
 
+impl Entry {
+    /// An entry with the defaults a new one starts from: no title, keys or content, not
+    /// selective, not constant, enabled, order 10, depth 4 and not case-sensitive.
+    pub fn blank() -> Self {
+        Self {
+            title: String::new(),
+            keys: Vec::new(),
+            secondary_keys: Vec::new(),
+            selective: false,
+            content: String::new(),
+            constant: false,
+            enabled: true,
+            order: 10,
+            depth: 4,
+            case_sensitive: false,
+        }
+    }
+
+    /// Whether no turn can activate the entry: it is not constant, and it either has no
+    /// non-empty primary key or a depth of 0, which scans no messages. This matches
+    /// [`scan_runtime_entries`], and ignores `enabled`, which the editor shows on its own.
+    pub fn never_activates(&self) -> bool {
+        !self.constant && (self.depth == 0 || self.keys.iter().all(String::is_empty))
+    }
+}
+
 #[derive(Deserialize)]
 struct RawWorldBook {
     #[serde(default)]
@@ -676,5 +702,23 @@ mod tests {
         let messages = vec!["hello", "world"];
         let window = build_window(&messages, 5);
         assert_eq!(window, "hello\nworld");
+    }
+
+    #[test]
+    fn an_entry_that_is_not_constant_never_activates_without_a_key_or_a_depth() {
+        let keyed = |keys: &[&str], depth: usize, constant: bool| Entry {
+            keys: keys.iter().map(|key| (*key).to_owned()).collect(),
+            depth,
+            constant,
+            ..Entry::blank()
+        };
+
+        assert!(!keyed(&["sword"], 4, false).never_activates());
+        assert!(keyed(&[], 4, false).never_activates());
+        assert!(keyed(&[""], 4, false).never_activates());
+        assert!(keyed(&["sword"], 0, false).never_activates());
+        assert!(!keyed(&[], 0, true).never_activates());
+        assert_eq!(Entry::blank().order, 10);
+        assert_eq!(Entry::blank().depth, 4);
     }
 }

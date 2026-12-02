@@ -49,7 +49,7 @@ impl Render for DragPreview {
 
 impl OrderedList {
     /// Wraps the host's row content and renders the move announcement. Each row needs a distinct
-    /// focus handle that follows it through moves. Supply all rows in order unless the filter
+    /// focus handle that follows it through moves; the host decides which of them is a tab stop. Supply all rows in order unless the filter
     /// hides some. The host applies each emitted move by inserting the removed row at its final
     /// index.
     pub(crate) fn render<E: IntoElement, R: IntoIterator<Item = (FocusHandle, E)>>(
@@ -71,7 +71,7 @@ impl OrderedList {
                 let row_id = ElementId::from(&focus);
                 let row = h_flex()
                     .id(row_id.clone())
-                    .track_focus(&focus.tab_stop(true))
+                    .track_focus(&focus)
                     .role(Role::ListItem)
                     .map(|row| theme::focus_ring(row, false, cx))
                     .focus_visible(|style| theme::focus_ring(style, true, cx));

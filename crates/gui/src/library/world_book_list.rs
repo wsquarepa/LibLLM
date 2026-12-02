@@ -6,7 +6,7 @@ use gpui::{App, Context, Pixels, Window, prelude::*};
 use uuid::Uuid;
 
 use super::row_list::{ListedRow, MenuEntry, RowKind, RowList};
-use super::{DuplicateItem, Kind, Layout, Library, LibraryEvent, WorldBookRequest};
+use super::{DuplicateItem, Kind, Layout, Library, LibraryEvent, NewItem, WorldBookRequest};
 
 pub const WORLD_BOOK_RENAME_ERROR_SELECTOR: &str = "library-world-book-rename-error";
 
@@ -40,6 +40,9 @@ fn row_label(book: &WorldBookSummary) -> String {
 
 fn world_book_row_menu(_: Uuid) -> Vec<MenuEntry> {
     vec![
+        MenuEntry::new("Edit\u{2026}", |library, id, _, cx| {
+            library.edit_world_book(id, cx);
+        }),
         MenuEntry::new("Rename", Library::begin_world_book_rename),
         MenuEntry::new("Duplicate", |library, id, _, cx| {
             library.duplicate_world_book(id, cx);
@@ -61,7 +64,13 @@ static WORLD_BOOK_ROWS: RowKind<WorldBookSummary> = RowKind {
     row_label,
     summary: |book| entry_count(book.entries),
     open: Library::open_world_book_row,
-    clicked: |library, _, _, layout, window, cx| library.open_world_book_row(layout, window, cx),
+    clicked: |library, id, click_count, layout, window, cx| {
+        if layout == Layout::Narrow {
+            library.open_world_book_row(layout, window, cx);
+        } else if click_count == 2 {
+            library.edit_world_book(id, cx);
+        }
+    },
     rename: Library::begin_world_book_rename,
     delete: |library, id, _, cx| library.delete_world_book(id, cx),
     menu: world_book_row_menu,
@@ -107,16 +116,22 @@ impl Library {
         cx.notify();
     }
 
-    /// Enter on the list, or a click in the narrow layout: the details, where they are not
-    /// already on screen.
+    /// Enter on the list: the editor where the details are already on screen, and the details
+    /// where they are not.
     fn open_world_book_row(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
-        if self.world_books.renaming.is_some() || self.world_books.selected().is_none() {
+        if self.world_books.renaming.is_some() {
             return;
         }
-        if layout == Layout::Narrow {
-            self.detail_view = true;
-            window.focus(&self.back_focus, cx);
-            cx.notify();
+        let Some(id) = self.selected_world_book() else {
+            return;
+        };
+        match layout {
+            Layout::Narrow => {
+                self.detail_view = true;
+                window.focus(&self.back_focus, cx);
+                cx.notify();
+            }
+            Layout::Wide => self.edit_world_book(id, cx),
         }
     }
 
@@ -173,14 +188,22 @@ impl Library {
         element: E,
         cx: &Context<Self>,
     ) -> E {
-        element.on_action(cx.listener(|library, _: &DuplicateItem, _, cx| {
-            match library
-                .selected_world_book()
-                .filter(|_| library.browsing_world_books())
-            {
-                Some(id) => library.duplicate_world_book(id, cx),
-                None => cx.propagate(),
-            }
-        }))
+        element
+            .on_action(cx.listener(|library, _: &NewItem, window, cx| {
+                if library.browsing_world_books() {
+                    library.new_world_book(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|library, _: &DuplicateItem, _, cx| {
+                match library
+                    .selected_world_book()
+                    .filter(|_| library.browsing_world_books())
+                {
+                    Some(id) => library.duplicate_world_book(id, cx),
+                    None => cx.propagate(),
+                }
+            }))
     }
 }

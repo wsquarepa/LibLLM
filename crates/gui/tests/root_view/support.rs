@@ -2531,3 +2531,22 @@ pub(crate) fn ask_to_replace_with(visual: &mut VisualTestContext, path: &Path) {
         rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
     });
 }
+
+/// A way out of an open editor.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Route {
+    Back,
+    Cancel,
+    Escape,
+    CloseButton,
+}
+
+/// Leaves the open editor by `route`, where Cancel is the button named `cancel`.
+pub(crate) fn take_route(visual: &mut VisualTestContext, route: Route, cancel: &'static str) {
+    match route {
+        Route::Back => click(visual, adamantine_gui::library::EDITOR_BACK_SELECTOR),
+        Route::Cancel => click(visual, cancel),
+        Route::Escape => press(visual, "escape"),
+        Route::CloseButton => click(visual, adamantine_gui::library::CLOSE_SELECTOR),
+    }
+}

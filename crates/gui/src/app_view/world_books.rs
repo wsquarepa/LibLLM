@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::worker::{DATABASE_CLOSED, WorkSlot, read_database};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
-use crate::library::{Library, WorldBookRequest};
+use crate::library::{Arrival, Library, WorldBookDraft, WorldBookRequest};
 
 static WORLD_BOOK_WORK: WorkSlot<WorldBookWork> = WorkSlot {
     running: |view| &mut view.world_book_work,
@@ -23,6 +23,8 @@ static WORLD_BOOK_WORK: WorkSlot<WorldBookWork> = WorkSlot {
 pub(super) enum WorldBookWork {
     Rename { id: Uuid, name: String },
     Duplicate(Uuid),
+    Edit(Uuid),
+    Save(WorldBookDraft),
     SetGlobal { id: Uuid, global: bool },
     AskDelete(Uuid),
     Delete(Uuid),
@@ -131,6 +133,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match request {
+            WorldBookRequest::Edit(id) => self.edit_world_book(library, *id, window, cx),
+            WorldBookRequest::Save(draft) => self.save_world_book(library, draft, window, cx),
             WorldBookRequest::Rename { id, name } => {
                 self.rename_world_book(library, *id, name.clone(), window, cx);
             }
@@ -172,6 +176,72 @@ impl AppView {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_rename");
                     library.update(cx, |library, cx| {
                         library.fail_world_book_rename(format!("{error:#}"), cx);
+                    });
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Reads the book and opens the editor on it, in the Library's list.
+    fn edit_world_book(
+        &mut self,
+        library: &Entity<Library>,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let library = library.clone();
+        self.request_world_book_work(
+            WorldBookWork::Edit(id),
+            move |db, _| Ok(worldbooks::load(db, id)?),
+            move |_, loaded, window, cx| match loaded {
+                Ok(book) => library.update(cx, |library, cx| {
+                    let draft = WorldBookDraft::stored(id, book);
+                    library.open_world_book_editor(draft, Arrival::FromList, None, window, cx);
+                }),
+                Err(error) => {
+                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_edit");
+                    feedback::failure(
+                        "Could not open the world book",
+                        format!("{error:#}"),
+                        window,
+                        cx,
+                    );
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Stores the draft, in place when it is a stored book. A refused name is shown in the
+    /// editor, which stays open.
+    fn save_world_book(
+        &mut self,
+        library: &Entity<Library>,
+        draft: &WorldBookDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let library = library.clone();
+        let stored = draft.clone();
+        self.request_world_book_work(
+            WorldBookWork::Save(draft.clone()),
+            move |db, config_path| {
+                let id = worldbooks::save(db, stored.id, &stored.book())?;
+                Ok((id, list_books(db, config_path)))
+            },
+            move |view, saved, window, cx| match saved {
+                Ok((id, listed)) => {
+                    view.world_books_changed(listed, cx);
+                    library.update(cx, |library, cx| library.world_book_saved(id, window, cx));
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_save");
+                    library.update(cx, |library, cx| {
+                        library.world_book_save_failed(format!("{error:#}"), cx);
                     });
                 }
             },

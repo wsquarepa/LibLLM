@@ -102,6 +102,11 @@ impl<T: ListedRow> RowList<T> {
         self.at(self.cursor?)
     }
 
+    /// Every stored object, whatever the filter keeps.
+    pub(super) fn shown_all(&self) -> impl Iterator<Item = &T> {
+        self.all().iter()
+    }
+
     /// The objects the filter keeps, in order.
     pub(super) fn shown(&self) -> impl Iterator<Item = &T> {
         (0..self.filtered.len()).filter_map(|position| self.at(position))

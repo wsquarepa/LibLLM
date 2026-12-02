@@ -14,10 +14,12 @@ use super::preset_detail::{icon_button, tooltipped};
 use super::world_book_list::entry_count;
 use super::{Layout, Library, LibraryEvent, WorldBookRequest};
 use crate::detail_panel;
+use crate::dialog_controls::labelled_button;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
 pub const WORLD_BOOK_GLOBAL_SELECTOR: &str = "library-world-book-global";
 pub const WORLD_BOOK_NOTE_SELECTOR: &str = "library-world-book-note";
+pub const WORLD_BOOK_EDIT_SELECTOR: &str = "library-world-book-edit";
 pub const WORLD_BOOK_DUPLICATE_SELECTOR: &str = "library-world-book-duplicate";
 pub const WORLD_BOOK_DELETE_SELECTOR: &str = "library-world-book-delete";
 
@@ -126,6 +128,16 @@ impl Library {
             );
         }
 
+        let edit = labelled_button(
+            WORLD_BOOK_EDIT_SELECTOR,
+            Some(IconName::Pencil),
+            "Edit\u{2026}",
+            None,
+        )
+        .secondary()
+        .on_click(cx.listener(move |library, _, _, cx| {
+            library.edit_world_book(id, cx);
+        }));
         let duplicate = icon_button(
             WORLD_BOOK_DUPLICATE_SELECTOR,
             IconName::Copy,
@@ -148,6 +160,7 @@ impl Library {
         }));
         // Delete is held apart from the other actions.
         let actions = detail_panel::footer()
+            .child(marked(WORLD_BOOK_EDIT_SELECTOR, edit))
             .child(tooltipped(
                 WORLD_BOOK_DUPLICATE_SELECTOR,
                 "Duplicate",

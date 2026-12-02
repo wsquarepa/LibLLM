@@ -17,6 +17,9 @@ mod row_list;
 mod sampling_editor;
 mod toolbar;
 mod world_book_detail;
+mod world_book_draft;
+mod world_book_editing;
+mod world_book_editor;
 mod world_book_list;
 
 use std::path::PathBuf;
@@ -55,8 +58,18 @@ pub use self::sampling_editor::{
     EDITOR_SAVE_SELECTOR, EDITOR_SELECTOR, SamplingEditor, parameter_selector, slider_selector,
 };
 pub use self::world_book_detail::{
-    WORLD_BOOK_DELETE_SELECTOR, WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR,
-    WORLD_BOOK_NOTE_SELECTOR,
+    WORLD_BOOK_DELETE_SELECTOR, WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR,
+    WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR,
+};
+pub(crate) use self::world_book_draft::WorldBookDraft;
+pub use self::world_book_editor::{
+    ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR, ENTRY_DEPTH_SELECTOR,
+    ENTRY_ENABLED_SELECTOR, ENTRY_EXPAND_SELECTOR, ENTRY_FILTER_SELECTOR, ENTRY_HINT_SELECTOR,
+    ENTRY_KEYS_SELECTOR, ENTRY_ORDER_SELECTOR, ENTRY_SECONDARY_KEYS_SELECTOR,
+    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart, NEW_ENTRY_SELECTOR,
+    WORLD_BOOK_EDITOR_CANCEL_SELECTOR, WORLD_BOOK_EDITOR_ERROR_SELECTOR,
+    WORLD_BOOK_EDITOR_NAME_SELECTOR, WORLD_BOOK_EDITOR_SAVE_SELECTOR, WorldBookEditor,
+    entry_row_selector, key_chip_selector,
 };
 use self::world_book_list::WorldBookList;
 pub use self::world_book_list::{WORLD_BOOK_RENAME_ERROR_SELECTOR, world_book_row_selector};
@@ -281,6 +294,11 @@ pub(crate) enum PresetRequest {
 
 /// A change to the stored World books that the user asked for.
 pub(crate) enum WorldBookRequest {
+    /// Open the editor on the stored book. Answered by [`Library::open_world_book_editor`], or
+    /// by a toast when the book cannot be read.
+    Edit(Uuid),
+    /// Answered by [`Library::world_book_saved`] or [`Library::world_book_save_failed`].
+    Save(WorldBookDraft),
     /// Answered by [`Library::finish_world_book_rename`] or
     /// [`Library::fail_world_book_rename`].
     Rename {
@@ -551,10 +569,17 @@ impl Library {
     }
 
     fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // An open editor has taken the filter off screen.
-        if self.editor.is_some() {
-            cx.propagate();
-            return;
+        // An open editor has taken the filter off screen, except for the one of its own.
+        match self.world_book_editor() {
+            Some(editor) => {
+                editor.update(cx, |editor, cx| editor.focus_filter(window, cx));
+                return;
+            }
+            None if self.editor.is_some() => {
+                cx.propagate();
+                return;
+            }
+            None => {}
         }
         self.detail_view = false;
         window.focus(&self.filter_focus(cx), cx);

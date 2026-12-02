@@ -33,6 +33,7 @@ pub(crate) const ORDERED_LIST_ROW_CONTEXT: &str = "OrderedListRow";
 pub(crate) const LIBRARY_DETAIL_VIEW_CONTEXT: &str = "LibraryDetailView";
 pub(crate) const LIBRARY_LIST_CONTEXT: &str = "LibraryList";
 pub(crate) const LIBRARY_EDITOR_CONTEXT: &str = "LibraryEditor";
+pub(crate) const CHIP_CONTEXT: &str = "Chip";
 pub(crate) const CONFIRMATION_CONTEXT: &str = "Confirmation";
 pub(crate) const CHIP_MENU_CONTEXT: &str = "ChipMenu";
 pub(crate) const SAMPLING_MENU_CONTEXT: &str = "SamplingMenu";
@@ -58,6 +59,13 @@ pub const SAVE_DRAFT_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-s"
 } else {
     "ctrl-s"
+};
+
+/// Expands the focused long-text field to fill the modal body.
+pub const EXPAND_FIELD_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-e"
+} else {
+    "ctrl-shift-e"
 };
 
 /// Takes a wizard to its next step.
@@ -101,7 +109,9 @@ actions!(
         CopyMessage,
         EditMessage,
         ForkMessage,
-        OpenContextMenu
+        OpenContextMenu,
+        RemoveChip,
+        ExpandField
     ]
 );
 
@@ -169,6 +179,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-f10", ShowItemMenu, Some(LIBRARY_LIST_CONTEXT)),
         KeyBinding::new("menu", ShowItemMenu, Some(LIBRARY_LIST_CONTEXT)),
         KeyBinding::new(SAVE_DRAFT_KEYS, SaveDraft, Some(LIBRARY_EDITOR_CONTEXT)),
+        KeyBinding::new(EXPAND_FIELD_KEYS, ExpandField, Some(LIBRARY_EDITOR_CONTEXT)),
+        KeyBinding::new("delete", RemoveChip, Some(CHIP_CONTEXT)),
+        KeyBinding::new("backspace", RemoveChip, Some(CHIP_CONTEXT)),
         // As in the Library, the dialog's own Enter would confirm over the focused button.
         KeyBinding::new("enter", NoAction, Some(CONFIRMATION_CONTEXT)),
         KeyBinding::new("up", PreviousItem, Some(CHIP_MENU_CONTEXT)),

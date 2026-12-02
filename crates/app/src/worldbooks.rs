@@ -102,6 +102,23 @@ pub fn rename(db: &Database, id: Uuid, name: &str) -> Result<(), DbError> {
     db.rename_worldbook(id, name)
 }
 
+/// The stored World book `id`, for the editor. Errors with [`DbError::WorldbookNotFound`] when
+/// there is none.
+pub fn load(db: &Database, id: Uuid) -> Result<WorldBook, DbError> {
+    db.get_worldbook(id)
+}
+
+/// Stores `book` as the World book `id`, keeping its UUID and every attachment, or as a new book
+/// under a new UUID when `id` is `None`. Returns the book's UUID. Errors with
+/// [`DbError::WorldbookNameInUse`] when another book has the name in any capitalisation, and
+/// with [`DbError::BlankWorldbookName`] for a blank name; nothing is stored then.
+pub fn save(db: &Database, id: Option<Uuid>, book: &WorldBook) -> Result<Uuid, DbError> {
+    match id {
+        Some(id) => db.save_worldbook(id, book).map(|()| id),
+        None => db.insert_worldbook(book),
+    }
+}
+
 /// The first of "`source` (copy)", "`source` (copy 2)", "`source` (copy 3)" and so on whose
 /// folded name is not in `taken`.
 fn copy_name(source: &str, taken: &HashSet<String>) -> String {
@@ -203,6 +220,33 @@ pub fn delete(db: &Database, config_path: &Path, id: Uuid) -> Result<(), DeleteE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_a_book_keeps_its_uuid_and_a_new_one_is_stored_only_when_saved() {
+        let dir = tempfile::tempdir().expect("a directory is made");
+        let db = Database::open(&dir.path().join("data.db"), None).expect("the database opens");
+        let book = |name: &str| WorldBook {
+            name: name.to_owned(),
+            entries: Vec::new(),
+        };
+        let id = save(&db, None, &book("Lore")).expect("a new book is stored");
+
+        assert_eq!(
+            save(&db, Some(id), &book("Legends")).expect("it is saved"),
+            id
+        );
+        assert_eq!(db.get_worldbook(id).expect("it is stored").name, "Legends");
+        assert_eq!(db.list_worldbooks().expect("books are listed").len(), 1);
+        let other = save(&db, None, &book("Other")).expect("a second book is stored");
+        assert!(matches!(
+            save(&db, Some(other), &book("LEGENDS")),
+            Err(DbError::WorldbookNameInUse { .. })
+        ));
+        assert!(matches!(
+            save(&db, None, &book("  ")),
+            Err(DbError::BlankWorldbookName)
+        ));
+    }
 
     #[test]
     fn a_copy_takes_the_first_copy_name_free_in_any_capitalisation() {

@@ -216,7 +216,6 @@ async fn a_passkey_change_worker_panic_shows_the_fatal_screen_and_releases_the_l
         Some(Arc::new(PanickingDeleteStore)),
     );
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    wait_until(&mut visual, |visual| is_idle(&view, visual));
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     open_settings_at(&mut visual, Section::DataSecurity);
     click(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);

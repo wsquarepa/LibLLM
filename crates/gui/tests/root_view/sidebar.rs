@@ -643,8 +643,7 @@ async fn double_clicking_a_row_renames_it_inline_on_enter(cx: &mut TestAppContex
 
     begin_rename_by_double_click(&view, &mut visual, &ids[0]);
     replace_edited_text(&mut visual, "  Dragon plans ");
-    visual.simulate_keystrokes("enter");
-    visual.run_until_parked();
+    keys(&mut visual, "enter");
 
     assert!(!is_renaming(&view, &visual));
     assert_eq!(rendered(&mut visual, RENAME_INPUT_SELECTOR), None);
@@ -795,7 +794,7 @@ async fn delete_chosen_from_the_menu_asks_and_cancelling_returns_to_the_row(
     keys(&mut visual, "ctrl-a");
     visual.simulate_input("Still second");
     press_enter(&mut visual);
-    visual.run_until_parked();
+    settle_stored_work(&mut visual);
     assert_eq!(stored_name(&ids[1]), "Still second");
 }
 
@@ -834,7 +833,7 @@ async fn right_click_opens_that_rows_menu_at_the_pointer_and_its_entries_click(
     keys(&mut visual, "ctrl-a");
     visual.simulate_input("Clicked");
     press_enter(&mut visual);
-    visual.run_until_parked();
+    settle_stored_work(&mut visual);
     assert_eq!(stored_name(&ids[0]), "Clicked");
 }
 

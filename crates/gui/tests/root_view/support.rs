@@ -2178,11 +2178,15 @@ pub(crate) fn activate_focused(visual: &mut VisualTestContext) {
 
 pub(crate) const NEW_PASSKEY: &str = "an entirely different passkey";
 
+/// Types `typed` on the unlock screen and submits it, once an automatic unlock still under way
+/// (a remembered device, askpass) has given the screen back, since the screen ignores a submit
+/// while it is busy.
 pub(crate) fn unlock_with_typed_passkey(
     view: &Entity<AppView>,
     visual: &mut VisualTestContext,
     typed: &str,
 ) {
+    wait_until(visual, |visual| is_idle(view, visual));
     visual.simulate_input(typed);
     visual.simulate_keystrokes("enter");
     wait_until(visual, |visual| is_idle(view, visual));

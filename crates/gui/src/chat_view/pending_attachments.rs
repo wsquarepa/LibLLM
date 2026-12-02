@@ -53,6 +53,11 @@ impl PendingEntry {
         }
     }
 
+    /// Whether the file's read has ended, though it may still wait for a file attached before it.
+    pub(super) fn is_read(&self) -> bool {
+        !matches!(self.state, EntryState::Reading { .. })
+    }
+
     /// What the thumbnail reads: the file's name, then its extracted size and token count, or
     /// that it is still being read.
     pub(super) fn label(&self) -> String {

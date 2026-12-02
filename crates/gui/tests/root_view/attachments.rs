@@ -609,18 +609,10 @@ async fn removing_a_file_being_read_decides_the_file_read_after_it(cx: &mut Test
     let (_files, paths) = files_on_disk(&[("slow.md", "slow words"), ("fast.md", "fast")]);
     type_message(&mut visual, "Have a look");
     attach(&mut visual, &paths);
-    wait_until(&mut visual, |_| {
-        runtime
-            .block_on(server.received_requests())
-            .expect("requests are recorded")
-            .iter()
-            .any(|request| String::from_utf8_lossy(&request.body).contains("fast"))
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.thumbnail_read(1))
     });
-    // Lets the read of fast.md end, so it waits behind slow.md.
-    for _ in 0..10 {
-        std::thread::sleep(Duration::from_millis(50));
-        visual.run_until_parked();
-    }
+    assert!(!chat_value(&view, &visual, |chat, _| chat.thumbnail_read(0)));
     assert_eq!(
         thumbnails(&view, &visual),
         [

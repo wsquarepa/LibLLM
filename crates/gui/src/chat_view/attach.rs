@@ -114,6 +114,15 @@ impl ChatView {
             .collect()
     }
 
+    /// Whether the read of thumbnail `index`'s file has ended, though its thumbnail may still say
+    /// it is being read while it waits for a file attached before it.
+    pub fn thumbnail_read(&self, index: usize) -> bool {
+        self.attachments
+            .entries()
+            .get(index)
+            .is_some_and(PendingEntry::is_read)
+    }
+
     /// Whether thumbnail `index` has the keyboard focus.
     pub fn thumbnail_focused(&self, index: usize, window: &Window) -> bool {
         self.attachments

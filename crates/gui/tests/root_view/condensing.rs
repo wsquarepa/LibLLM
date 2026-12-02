@@ -134,6 +134,59 @@ async fn a_send_during_condensing_waits_and_carries_the_new_summary(cx: &mut Tes
     assert_eq!(stored_summaries(&id)[0].0, SUMMARY);
 }
 
+#[gpui::test]
+async fn a_send_that_waited_for_condensing_counts_its_own_message_before_it_goes_out(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Fine.");
+    summaries(&runtime, &server, summary_reply(), None);
+    // Counting the branch as the reply left it is answered only after the count has timed out,
+    // so the condensing after the reply is still planning when the next send arrives; every other
+    // count answers at once. The message sent next
+    // counts as enough tokens to cross the trigger only with it.
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(|request: &wiremock::Request| {
+                let body: serde_json::Value = request.body_json().expect("the request is JSON");
+                let content = body["content"].as_str().expect("the content is text");
+                let tokens = content.len() / 4 + if content.contains("Another") { 600 } else { 0 };
+                let answer =
+                    ResponseTemplate::new(200).set_body_json(json!({ "tokens": vec![0; tokens] }));
+                if content.contains("Fine.") && !content.contains("Another") {
+                    answer.set_delay(Duration::from_secs(60))
+                } else {
+                    answer
+                }
+            })
+            .mount(&server),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (one, two) = (long("one"), long("two"));
+    let (_view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[(Role::User, &one), (Role::Assistant, &two)],
+    );
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 4);
+
+    send(&mut visual, "Another");
+    wait_until(&mut visual, |_| prompts(&runtime, &server, true).len() == 2);
+
+    assert_eq!(
+        prompts(&runtime, &server, false).len(),
+        1,
+        "the send condensed once the condensing it waited for had ended"
+    );
+    let sent = &prompts(&runtime, &server, true)[1];
+    assert!(sent.contains(SUMMARY), "{sent}");
+    assert!(!sent.contains("one one"), "{sent}");
+}
+
 /// Sends while condensing after a reply waits on its summary, cancels the wait with `cancel`,
 /// and checks that the send went out without a summary.
 fn cancelling_a_waiting_send_sends_without_a_summary(

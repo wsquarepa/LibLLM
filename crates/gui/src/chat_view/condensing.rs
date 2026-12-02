@@ -89,9 +89,13 @@ impl ChatView {
         request: CondensingRequest,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_condense() {
-            return;
+        if self.can_condense() {
+            self.run_condensing(request, cx);
         }
+    }
+
+    /// Runs `request`, for a caller that knows nothing else stores messages meanwhile.
+    fn run_condensing(&mut self, request: CondensingRequest, cx: &mut Context<Self>) {
         let (Some(shown), Some(connection)) = (&self.shown, self.connection.clone()) else {
             return;
         };
@@ -217,6 +221,24 @@ impl ChatView {
         self.condensing
             .as_ref()
             .map(|condensing| condensing.released.subscribe())
+    }
+
+    /// Starts the condensing the waiting request asks for now that the one it waited for has
+    /// ended, and returns what resolves once that ends, or `None` when none started.
+    pub(super) fn condense_after_wait(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<watch::Receiver<()>> {
+        let target = self.generation.as_mut()?.condense_after_wait.take()?;
+        // The waiting request is the one that stores next, so only condensing could be running.
+        if self.condensing.is_none() {
+            self.run_condensing(target, cx);
+        }
+        let released = self.condensing_released();
+        if let Some(generation) = self.generation.as_mut() {
+            generation.awaits_condensing = released.is_some();
+        }
+        released
     }
 
     /// Cancels the condensing under way, if any.

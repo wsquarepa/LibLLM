@@ -592,6 +592,9 @@ struct ActiveGeneration {
     started_at: Instant,
     /// Whether the request still waits for condensing, which Stop then cancels instead.
     awaits_condensing: bool,
+    /// The condensing the request asks for once the condensing it waits for has ended, unless
+    /// Stop cancels the wait first.
+    condense_after_wait: Option<CondensingRequest>,
     _events: Task<()>,
     /// Redraws that line as the seconds pass, while a reply is wanted.
     _tick: Option<Task<()>>,
@@ -1603,9 +1606,15 @@ impl ChatView {
         };
         // Every request waits for condensing: both store messages, so they never run side by
         // side, and a reply then carries the summary. A request that asks for a reply condenses
-        // first when it finds condensing due.
+        // first when it finds condensing due. One that finds condensing already running waits
+        // for it and then checks again, since that run did not count what the request stores.
+        let mut condense_after_wait = None;
         if let Some(target) = request.condensing_target() {
-            self.start_condensing_request(target, cx);
+            if self.condensing.is_some() {
+                condense_after_wait = Some(target);
+            } else {
+                self.start_condensing_request(target, cx);
+            }
         }
         let released = self.condensing_released();
         let awaits_condensing = released.is_some();
@@ -1614,6 +1623,12 @@ impl ChatView {
             if let Some(mut released) = released {
                 // Nothing is ever sent: this ends with an error once condensing has ended.
                 released.changed().await.ok();
+                let Ok(released) = this.update(cx, |view, cx| view.condense_after_wait(cx)) else {
+                    return;
+                };
+                if let Some(mut released) = released {
+                    released.changed().await.ok();
+                }
             }
             let Ok(started) = this.update(cx, |view, cx| {
                 if let Some(generation) = view.generation.as_mut() {
@@ -1659,6 +1674,7 @@ impl ChatView {
             before,
             started_at: cx.background_executor().now(),
             awaits_condensing,
+            condense_after_wait,
             _events: events,
             _tick: tick,
         });
@@ -1685,6 +1701,9 @@ impl ChatView {
         };
         if generation.awaits_condensing {
             self.cancel_condensing();
+            if let Some(generation) = self.generation.as_mut() {
+                generation.condense_after_wait = None;
+            }
         } else {
             generation.stop.stop();
         }

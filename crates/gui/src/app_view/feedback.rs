@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use adamantine_core::preset::RejectedPresetFile;
+use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::text::error_chain;
 use gpui::{
     Anchor, AnyWindowHandle, App, Context, Global, InteractiveElement as _, ParentElement as _,
@@ -160,6 +161,25 @@ pub(super) fn presets_not_imported(
         .map(|file| format!("{}: {}", file.path.display(), error_chain(&file.reason)))
         .collect();
     let report: SharedString = format!("These files stay on disk.\n{}", files.join("\n")).into();
+    observe(cx, || FeedbackText::Toast(report.clone()));
+    let notification = Notification::error(report.clone()).title(TITLE);
+    push_with_details(notification, TITLE, report, window, cx);
+}
+
+/// One sticky failure toast that names every `[[regex]]` entry removed from `config.toml` without
+/// being imported, with what it takes to add it again.
+pub(super) fn regex_rules_not_imported(rules: &[RegexRule], window: &mut Window, cx: &mut App) {
+    const TITLE: &str = "Regex rules were removed from config.toml";
+    let entries: Vec<String> = rules
+        .iter()
+        .map(|rule| format!("{}: {:?} → {:?}", rule.name, rule.pattern, rule.replacement))
+        .collect();
+    let report: SharedString = format!(
+        "Regex rules live in the database now, so these [[regex]] entries were removed from \
+         config.toml without being imported. Add them again in Library › Regex rules.\n{}",
+        entries.join("\n")
+    )
+    .into();
     observe(cx, || FeedbackText::Toast(report.clone()));
     let notification = Notification::error(report.clone()).title(TITLE);
     push_with_details(notification, TITLE, report, window, cx);

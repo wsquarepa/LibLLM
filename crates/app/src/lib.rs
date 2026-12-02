@@ -28,6 +28,7 @@ mod pictures;
 pub mod presets;
 pub mod probes;
 pub mod prompt;
+pub mod regex_rules;
 pub mod remembered_device;
 pub mod sampling_parameters;
 pub mod sampling_presets;

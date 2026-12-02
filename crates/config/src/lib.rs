@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use adamantine_core::config::Config;
+use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::text::error_chain;
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
@@ -62,6 +63,16 @@ pub enum ConfigError {
         /// Not a [`std::error::Error::source`], for the reason [`ConfigError::Parse`] gives.
         parse_error: Box<toml_edit::TomlError>,
     },
+    /// The 3.x `[[regex]]` table is not a list of valid rules.
+    #[error(
+        "the [[regex]] table of {path} is not a list of valid 3.x regex rules: {message}",
+        message = adamantine_core::redact::serde_message(.parse_error.message())
+    )]
+    LegacyRegex {
+        path: PathBuf,
+        /// Not a [`std::error::Error::source`], for the reason [`ConfigError::Parse`] gives.
+        parse_error: Box<toml::de::Error>,
+    },
     /// The config could not be serialized to TOML.
     #[error("failed to serialize config")]
     Serialize(#[source] toml::ser::Error),
@@ -73,6 +84,9 @@ pub enum ConfigError {
         source: adamantine_core::crypto::CryptoError,
     },
 }
+
+/// The key of the 3.x regex rule table, which 4.0 moved into the database.
+pub const LEGACY_REGEX_KEY: &str = "regex";
 
 /// Top-level keys that 4.0 removed, replaced by `[appearance] theme_mode`.
 const REMOVED_KEYS: [&str; 2] = ["theme", "theme_colors"];
@@ -402,6 +416,26 @@ pub fn rewrite_config(
         )?;
     }
     Ok(())
+}
+
+/// The 3.x `[[regex]]` entries of `document`, the config at `path`, in order, or `None` when it
+/// has none. Only the config rewrite after the regex rule import reads them, to remove them.
+/// Errors with [`ConfigError::LegacyRegex`] when an entry is not a valid 3.x rule.
+pub fn legacy_regex_rules(
+    path: &Path,
+    document: &DocumentMut,
+) -> Option<Result<Vec<RegexRule>, ConfigError>> {
+    let table = document.get(LEGACY_REGEX_KEY)?;
+    let mut alone = DocumentMut::new();
+    alone.insert(LEGACY_REGEX_KEY, table.clone());
+    Some(
+        toml::from_str::<Config>(&alone.to_string())
+            .map(|config| config.regex)
+            .map_err(|source| ConfigError::LegacyRegex {
+                path: path.to_path_buf(),
+                parse_error: Box::new(source),
+            }),
+    )
 }
 
 /// Replaces the string under `key` with what `replacement` returns for it, keeping the comments

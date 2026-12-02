@@ -31,12 +31,9 @@ impl DisplaySettings {
         }
     }
 
-    /// Takes the rules of `config` and the reasoning preset of `presets` that it chooses.
-    pub fn from_config(config: &Config, presets: &PresetLibrary) -> Self {
-        Self::new(
-            &config.regex,
-            Some(presets.reasoning(config).preset.clone()),
-        )
+    /// Takes the stored `rules` and the reasoning preset of `presets` that `config` chooses.
+    pub fn from_config(config: &Config, presets: &PresetLibrary, rules: &[RegexRule]) -> Self {
+        Self::new(rules, Some(presets.reasoning(config).preset.clone()))
     }
 
     /// Takes the rules and the reasoning preset of a turn's context, which are the ones its
@@ -135,6 +132,8 @@ fn split_reasoning(content: String, preset: Option<&ReasoningPreset>) -> ShownMe
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
     use adamantine_core::session::{Message, Role, Session};
 
@@ -155,10 +154,9 @@ mod tests {
             name: "test".to_owned(),
             pattern: pattern.to_owned(),
             replacement: replacement.to_owned(),
-            scope: vec![Scope::Display],
-            target: vec![target],
+            scopes: BTreeSet::from([Scope::Display]),
+            targets: BTreeSet::from([target]),
             enabled: true,
-            compile_error: None,
         }
     }
 

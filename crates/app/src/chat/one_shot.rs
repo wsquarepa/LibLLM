@@ -28,8 +28,8 @@ use thiserror::Error;
 use crate::characters::{CharacterImportError, import_character, read_character_card};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
 use crate::prompt::TurnPrompt;
-use crate::sampling_presets;
 use crate::settings::{Environment, effective_settings};
+use crate::{regex_rules, sampling_presets};
 
 pub struct OneShotRequest<'a> {
     pub text: String,
@@ -163,12 +163,17 @@ pub async fn send_one_shot(
     if let Some(prompt) = overrides.system_prompt {
         session.system_prompt = Some(prompt);
     }
+    let rules = db
+        .as_deref()
+        .map(regex_rules::rules)
+        .transpose()?
+        .unwrap_or_default();
     let prompt = TurnPrompt::load(
         &session,
         db.as_deref(),
         &ContextManager::new(context_limit),
         &config.worldbooks,
-        &config.regex,
+        &rules,
         instruct,
         Some(reasoning),
     )?;
@@ -291,4 +296,127 @@ fn resolve_character(
     Err(OneShotError::CharacterNotFound {
         name: name.to_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use adamantine_core::regex_rules::{RegexRule, Scope, Target};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+    use crate::chat::tests::{api_url, sse_body};
+
+    fn rule(pattern: &str, replacement: &str, scope: Scope, target: Target) -> RegexRule {
+        RegexRule {
+            name: pattern.to_owned(),
+            pattern: pattern.to_owned(),
+            replacement: replacement.to_owned(),
+            scopes: BTreeSet::from([scope]),
+            targets: BTreeSet::from([target]),
+            enabled: true,
+        }
+    }
+
+    async fn replying(tokens: &[&str]) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse_body(tokens)))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn prompt_sent(server: &MockServer) -> String {
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        body["prompt"].as_str().unwrap().to_owned()
+    }
+
+    async fn run(
+        config: &Config,
+        save_mode: SaveMode,
+        db: Option<&mut Database>,
+    ) -> Result<SaveMode, OneShotError> {
+        let working_dir = tempfile::tempdir().unwrap();
+        let request = OneShotRequest {
+            text: "the secret colour".to_owned(),
+            attachments: Vec::new(),
+            working_dir: working_dir.path(),
+            config,
+            environment: &Environment::from_lookup(|_| None),
+            overrides: CliOverrides::default(),
+            presets: &PresetLibrary::builtin(),
+            sessionless_sampling: None,
+            continue_session: None,
+            save_mode,
+        };
+        send_one_shot(request, db, &mut Vec::new()).await
+    }
+
+    #[tokio::test]
+    async fn a_one_shot_turn_applies_the_stored_rules_to_the_prompt_and_the_stored_reply() {
+        let server = replying(&["the colour", " red"]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(&dir.path().join("data.db"), None).unwrap();
+        regex_rules::create(
+            &db,
+            &rule("secret", "[redacted]", Scope::PromptSend, Target::User),
+        )
+        .unwrap();
+        regex_rules::create(
+            &db,
+            &rule("colour", "color", Scope::PromptRecv, Target::Assistant),
+        )
+        .unwrap();
+        let config = Config {
+            api_url: Some(api_url(&server)),
+            ..Config::default()
+        };
+
+        let saved = run(
+            &config,
+            SaveMode::Database {
+                id: generate_session_id(),
+            },
+            Some(&mut db),
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            prompt_sent(&server).await.contains("the [redacted] colour"),
+            "{}",
+            prompt_sent(&server).await
+        );
+        let session = db.load_session(saved.id().unwrap()).unwrap();
+        let reply = session.tree.node(session.tree.head().unwrap()).unwrap();
+        assert_eq!(reply.message.content, "the color red");
+    }
+
+    #[tokio::test]
+    async fn without_a_database_a_one_shot_turn_applies_no_rules_not_even_the_configs() {
+        let server = replying(&["ok"]).await;
+        let config = Config {
+            api_url: Some(api_url(&server)),
+            regex: vec![rule(
+                "secret",
+                "[redacted]",
+                Scope::PromptSend,
+                Target::User,
+            )],
+            ..Config::default()
+        };
+
+        run(&config, SaveMode::None, None).await.unwrap();
+
+        assert!(
+            prompt_sent(&server).await.contains("the secret colour"),
+            "{}",
+            prompt_sent(&server).await
+        );
+    }
 }

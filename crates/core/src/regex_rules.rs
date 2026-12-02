@@ -3,14 +3,16 @@
 //! list; each call to `apply` filters by scope and target.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::session::Role;
 use crate::text::error_chain;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
     Display,
@@ -19,7 +21,7 @@ pub enum Scope {
     Export,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Target {
     User,
@@ -43,19 +45,30 @@ fn default_enabled() -> bool {
     true
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A rule's fields. Whether its pattern compiles is worked out from the pattern each time the
+/// rules are compiled, never stored. A rule with no scope or no target never applies.
+///
+/// Deserializes from a 3.x `[[regex]]` entry of `config.toml`, which is read only to import it
+/// into the database: a missing `enabled` means enabled, and other keys, such as 3.x's
+/// `compile_error`, are ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct RegexRule {
     pub name: String,
     pub pattern: String,
     pub replacement: String,
-    #[serde(default)]
-    pub scope: Vec<Scope>,
-    #[serde(default)]
-    pub target: Vec<Target>,
+    #[serde(default, rename = "scope")]
+    pub scopes: BTreeSet<Scope>,
+    #[serde(default, rename = "target")]
+    pub targets: BTreeSet<Target>,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compile_error: Option<String>,
+}
+
+/// A rule as the database holds it, under the UUID that names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredRegexRule {
+    pub id: Uuid,
+    pub rule: RegexRule,
 }
 
 #[derive(Debug)]
@@ -64,13 +77,18 @@ pub struct CompiledRule {
     pub re: Regex,
 }
 
-/// Compile every enabled, error-free rule into a `Vec<CompiledRule>`. Rules whose
-/// pattern fails to compile are dropped with a `tracing::warn`. Returns the live
-/// rule set; the original `RegexRule` config is unchanged.
+/// Compiles the enabled rules whose pattern compiles, in order. A disabled rule and a pattern
+/// that does not compile are each skipped and logged.
 pub fn compile_rules(rules: &[RegexRule]) -> Vec<CompiledRule> {
     let mut compiled = Vec::new();
     for rule in rules {
-        if !rule.enabled || rule.compile_error.is_some() {
+        if !rule.enabled {
+            tracing::debug!(
+                rule = %rule.name,
+                result = "skipped",
+                reason = "disabled",
+                "regex.compile",
+            );
             continue;
         }
         match Regex::new(&rule.pattern) {
@@ -82,6 +100,8 @@ pub fn compile_rules(rules: &[RegexRule]) -> Vec<CompiledRule> {
                 tracing::warn!(
                     rule = %rule.name,
                     pattern = %rule.pattern,
+                    result = "skipped",
+                    reason = "invalid_pattern",
                     error = %error_chain(&err),
                     "regex.compile",
                 );
@@ -101,7 +121,7 @@ pub fn apply<'a>(rules: &[CompiledRule], scope: Scope, role: Role, text: &'a str
     let target = Target::from_role(role);
     let mut current: Cow<'a, str> = Cow::Borrowed(text);
     for cr in rules {
-        if !cr.rule.scope.contains(&scope) || !cr.rule.target.contains(&target) {
+        if !cr.rule.scopes.contains(&scope) || !cr.rule.targets.contains(&target) {
             continue;
         }
         let replaced = cr.re.replace_all(&current, cr.rule.replacement.as_str());
@@ -129,10 +149,9 @@ mod tests {
             name: "test".to_owned(),
             pattern: pattern.to_owned(),
             replacement: replacement.to_owned(),
-            scope: scopes.to_vec(),
-            target: targets.to_vec(),
+            scopes: scopes.iter().copied().collect(),
+            targets: targets.iter().copied().collect(),
             enabled: true,
-            compile_error: None,
         }
     }
 
@@ -184,15 +203,6 @@ mod tests {
     }
 
     #[test]
-    fn apply_skips_rules_with_compile_error() {
-        let mut r = rule("a", "b", &[Scope::Display], &[Target::Assistant]);
-        r.compile_error = Some("any error".to_owned());
-        let rules = compile_rules(&[r]);
-        let out = apply(&rules, Scope::Display, Role::Assistant, "a");
-        assert_eq!(out, "a");
-    }
-
-    #[test]
     fn apply_resolves_numbered_capture_group() {
         let rules = compile_rules(&[rule(
             r"\[OOC: (.*?)\]",
@@ -225,30 +235,58 @@ mod tests {
     }
 
     #[test]
-    fn config_round_trips_disabled_rule() {
+    fn a_3x_entry_reads_with_enabled_by_default_and_its_compile_error_dropped() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [[regex]]
+            name = "first"
+            pattern = "(unclosed"
+            replacement = "x"
+            scope = ["export", "display", "display"]
+            target = ["assistant"]
+            compile_error = "unclosed group"
+
+            [[regex]]
+            name = "second"
+            pattern = "a"
+            replacement = "b"
+            enabled = false
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            cfg.regex,
+            [
+                RegexRule {
+                    name: "first".to_owned(),
+                    pattern: "(unclosed".to_owned(),
+                    replacement: "x".to_owned(),
+                    scopes: BTreeSet::from([Scope::Display, Scope::Export]),
+                    targets: BTreeSet::from([Target::Assistant]),
+                    enabled: true,
+                },
+                RegexRule {
+                    name: "second".to_owned(),
+                    pattern: "a".to_owned(),
+                    replacement: "b".to_owned(),
+                    scopes: BTreeSet::new(),
+                    targets: BTreeSet::new(),
+                    enabled: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_config_is_written_without_its_regex_rules() {
         let cfg = Config {
-            regex: vec![RegexRule {
-                name: "off".to_owned(),
-                pattern: "x".to_owned(),
-                replacement: "y".to_owned(),
-                scope: vec![Scope::Display],
-                target: vec![Target::Assistant],
-                enabled: false,
-                compile_error: None,
-            }],
+            regex: vec![rule("x", "y", &[Scope::Display], &[Target::Assistant])],
             ..Config::default()
         };
 
-        let s = toml::to_string_pretty(&cfg).unwrap();
-        assert!(
-            s.contains("enabled = false"),
-            "serialized TOML must include `enabled = false` for disabled rules; got: {s}"
-        );
-        let back: Config = toml::from_str(&s).unwrap();
-        assert_eq!(back.regex.len(), 1);
-        assert!(
-            !back.regex[0].enabled,
-            "deserialized rule must remain disabled"
-        );
+        let written = toml::to_string_pretty(&cfg).unwrap();
+
+        assert!(!written.contains("regex"), "{written}");
     }
 }

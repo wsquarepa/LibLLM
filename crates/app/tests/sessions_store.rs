@@ -504,6 +504,7 @@ fn rewind_to_schema_v12(db_path: &std::path::Path, key: Option<&DerivedKey>) {
     connection
         .execute_batch(
             "DELETE FROM schema_version WHERE version > 12;
+             DROP TABLE regex_rules;
              DROP INDEX idx_sessions_sampling_preset;
              ALTER TABLE sessions DROP COLUMN sampling_preset_id;
              DROP TABLE sampling_presets;

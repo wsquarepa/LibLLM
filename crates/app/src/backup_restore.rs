@@ -222,6 +222,7 @@ mod tests {
         connection
             .execute_batch(&format!(
                 "DELETE FROM schema_version WHERE version > {version};
+                 DROP TABLE regex_rules;
                  DROP TRIGGER keep_default_sampling_preset;
                  DROP TABLE instruct_presets;
                  DROP TABLE context_presets;

@@ -34,7 +34,7 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::presets::PresetLibrary;
 use crate::prompt::TurnPrompt;
-use crate::sampling_presets;
+use crate::{regex_rules, sampling_presets};
 
 const EVENT_BUFFER: usize = 64;
 const TOKEN_BUFFER: usize = 32;
@@ -65,7 +65,8 @@ pub struct ChatContext {
     pub sampling_overrides: SamplingOverrides,
     /// The world books the config enables for every session; a session's own are added to them.
     pub worldbooks: Vec<String>,
-    /// The config's regex rules. Those of the prompt-send scope rewrite the text sent.
+    /// The regex rules stored in the database, in order, read for each turn. Those of the
+    /// prompt-send scope rewrite the text sent.
     pub regex: Vec<RegexRule>,
     /// The most tokens a prompt may take. The oldest messages are left out until it fits.
     pub context_limit: usize,
@@ -84,9 +85,9 @@ pub struct ServerReports {
     pub context_size: Option<usize>,
 }
 
-/// Everything a [`ChatContext`] is built from but `config.toml`, which is read again for each
-/// turn, so a change to the presets it chooses, its world books, its regex rules or its context
-/// size applies from the next turn.
+/// Everything a [`ChatContext`] is built from but `config.toml` and the stored regex rules, which
+/// are read again for each turn, so a change to the presets the config chooses, its world books,
+/// its context size or the rules applies from the next turn.
 #[derive(Clone)]
 pub struct ChatConnection {
     /// The `config.toml` to read. It is resolved by the caller, because a test process pins
@@ -102,16 +103,19 @@ pub struct ChatConnection {
 }
 
 impl ChatConnection {
-    /// Reads `config.toml` and builds the context of a turn from it. This blocks on the file, so
-    /// call it off the UI thread. Errors with [`ChatError::Config`] when the file cannot be read
-    /// or parsed.
+    /// Reads `config.toml` and the stored regex rules and builds the context of a turn from them.
+    /// This blocks on the file and the database, so call it off the UI thread. Errors with
+    /// [`ChatError::Config`] when the file cannot be read or parsed, or [`ChatError::Storage`]
+    /// when the rules cannot be read.
     pub fn read_context(&self) -> Result<ChatContext, ChatError> {
         let config = adamantine_config::load_at(&self.config_path).map_err(ChatError::Config)?;
-        Ok(self.context(&config))
+        let db = Database::open_current(&self.database_path, self.database_key.as_ref())?;
+        Ok(self.context(&config, regex_rules::rules(&db)?))
     }
 
-    /// The context of a turn under `config`, with the presets of the library that it chooses.
-    fn context(&self, config: &Config) -> ChatContext {
+    /// The context of a turn under `config` and `regex`, with the presets of the library that
+    /// `config` chooses.
+    fn context(&self, config: &Config, regex: Vec<RegexRule>) -> ChatContext {
         ChatContext {
             database_path: self.database_path.clone(),
             database_key: self.database_key.clone(),
@@ -120,7 +124,7 @@ impl ChatConnection {
             reasoning_preset: Some(self.presets.reasoning(config).preset.clone()),
             sampling_overrides: self.sampling_overrides.clone(),
             worldbooks: config.worldbooks.clone(),
-            regex: config.regex.clone(),
+            regex,
             context_limit: context_limit(
                 config.summarization.context_size,
                 self.server.context_size,
@@ -891,6 +895,7 @@ fn partial_marker_len(text: &str, marker: &str) -> usize {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::collections::BTreeSet;
     use std::path::Path;
     use std::time::Duration;
 
@@ -1384,6 +1389,40 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn a_turn_context_holds_the_rules_stored_in_the_database_and_none_from_the_config() {
+        let store = store();
+        let stored_rule = RegexRule {
+            name: "stored".to_owned(),
+            pattern: "a".to_owned(),
+            replacement: "b".to_owned(),
+            scopes: BTreeSet::from([Scope::Display]),
+            targets: BTreeSet::from([Target::Assistant]),
+            enabled: false,
+        };
+        crate::regex_rules::create(&store.reader, &stored_rule).expect("rule is stored");
+        let config_path = store.path.with_file_name("config.toml");
+        std::fs::write(
+            &config_path,
+            "[[regex]]\nname = \"config\"\npattern = \"c\"\nreplacement = \"d\"\n",
+        )
+        .expect("config is written");
+        let connection = ChatConnection {
+            config_path,
+            presets: Arc::new(PresetLibrary::builtin()),
+            client: ApiClient::new("http://127.0.0.1:9/v1", false, Auth::None),
+            sampling_overrides: SamplingOverrides::default(),
+            database_path: store.path.clone(),
+            database_key: None,
+            server: ServerReports::default(),
+            clock: system_clock(),
+        };
+
+        let context = connection.read_context().expect("the context is read");
+
+        assert_eq!(context.regex, [stored_rule]);
+    }
+
     #[tokio::test]
     async fn a_prompt_send_rule_rewrites_the_text_sent_and_not_the_text_stored() {
         let store = store();
@@ -1393,10 +1432,9 @@ pub(crate) mod tests {
                 name: "redact".to_owned(),
                 pattern: "secret".to_owned(),
                 replacement: "[redacted]".to_owned(),
-                scope: vec![Scope::PromptSend],
-                target: vec![Target::from_role(Role::User)],
+                scopes: BTreeSet::from([Scope::PromptSend]),
+                targets: BTreeSet::from([Target::from_role(Role::User)]),
                 enabled: true,
-                compile_error: None,
             }];
         })
         .await;

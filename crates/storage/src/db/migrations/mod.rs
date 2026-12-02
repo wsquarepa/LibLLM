@@ -16,6 +16,7 @@ mod v14;
 mod v15;
 mod v16;
 mod v17;
+mod v18;
 mod v2;
 mod v3;
 mod v4;
@@ -26,13 +27,14 @@ mod v8;
 mod v9;
 
 use adamantine_core::preset::PresetFiles;
+use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::text::error_chain;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::error::{DbError, Result};
 
-pub const CURRENT_VERSION: i64 = v17::VERSION;
+pub const CURRENT_VERSION: i64 = v18::VERSION;
 
 /// The migration that creates the sampling preset table.
 pub const SAMPLING_PRESET_VERSION: i64 = v14::VERSION;
@@ -90,6 +92,8 @@ pub struct MigrationInputs {
     pub sampling: SamplingParams,
     /// The user's preset files, imported into the preset tables.
     pub preset_files: PresetFiles,
+    /// The `[[regex]]` entries of `config.toml`, in order, imported into the regex rule table.
+    pub regex_rules: Vec<RegexRule>,
 }
 
 type Migration = fn(&Connection, &MigrationInputs) -> Result<()>;
@@ -112,6 +116,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (v15::VERSION, |conn, _| v15::migrate(conn)),
     (v16::VERSION, v16::migrate),
     (v17::VERSION, |conn, _| v17::migrate(conn)),
+    (v18::VERSION, v18::migrate),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {

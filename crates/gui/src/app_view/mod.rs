@@ -43,6 +43,7 @@ use adamantine_core::commands::CommandInfo;
 use adamantine_core::config::{CliOverrides, Config};
 use adamantine_core::crypto::KeySet;
 use adamantine_core::preset::RejectedPresetFile;
+use adamantine_core::regex_rules::RegexRule;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::db::Database;
@@ -146,8 +147,8 @@ pub enum Screen {
 struct Session {
     opening: Option<Arc<OpenedDataDir>>,
     open: Option<OpenDirectory>,
-    /// The instruct, context and reasoning presets of the database, set when it is.
-    presets: Option<StoredLibrary>,
+    /// The presets and regex rules of the database, set when it is.
+    library: Option<StoredLibrary>,
 }
 
 struct OpenDirectory {
@@ -187,6 +188,9 @@ pub struct AppView {
     remembered_device_problem: Option<String>,
     /// Preset files the import left on disk that the user has not been told about yet.
     rejected_presets: Vec<RejectedPresetFile>,
+    /// `[[regex]]` entries removed from the config unimported that the user has not been told
+    /// about yet.
+    unimported_regex_rules: Vec<RegexRule>,
     library: Option<Entity<Library>>,
     _library_subscription: Option<Subscription>,
     new_chat: Option<Entity<NewChatWizard>>,
@@ -316,8 +320,9 @@ impl AppView {
         let remember_device = config.unlock.remember_device;
         theme::apply(config.appearance.theme_mode, window, cx);
         let sidebar = cx.new(|cx| Sidebar::new(window, cx));
-        // The reasoning preset lives in the database, so it joins when the directory opens.
-        let display = Arc::new(DisplaySettings::new(&config.regex, None));
+        // The reasoning preset and the regex rules live in the database, so they join when the
+        // directory opens.
+        let display = Arc::new(DisplaySettings::new(&[], None));
         let chat = cx.new(|cx| ChatView::new(display.clone(), window, cx));
         chat.update(cx, |chat, cx| {
             chat.set_send_with_enter(config.composer.send_with_enter, cx);
@@ -374,6 +379,7 @@ impl AppView {
             passkey_dialog: None,
             remembered_device_problem: None,
             rejected_presets: Vec::new(),
+            unimported_regex_rules: Vec::new(),
             library: None,
             _library_subscription: None,
             new_chat: None,

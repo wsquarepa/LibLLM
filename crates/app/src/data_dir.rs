@@ -17,6 +17,7 @@ use adamantine_core::crypto::{self, CryptoError, DerivedKey, KeySet, SALT_LEN, d
 use adamantine_core::preset::{
     PRESET_FOLDERS, PresetScan, PresetScanError, RejectedPresetFile, scan_preset_files,
 };
+use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
@@ -27,6 +28,7 @@ use zeroize::Zeroizing;
 
 use crate::data_dir_validation::has_legacy_data;
 use crate::presets::PresetLibrary;
+use crate::regex_rules;
 use crate::writer_lock::{WriterLock, WriterLockError};
 
 pub(crate) const DATABASE_FILE: &str = "data.db";
@@ -126,6 +128,9 @@ pub struct MainDatabase {
     pub database: Database,
     /// The preset files a migration run by this call could not import. They are still on disk.
     pub rejected_presets: Vec<RejectedPresetFile>,
+    /// The `[[regex]]` entries this call found in `config.toml` after the regex rule import and
+    /// removed from it without importing them, each one the database did not already hold.
+    pub unimported_regex_rules: Vec<RegexRule>,
 }
 
 /// A database that has just been opened.
@@ -337,7 +342,7 @@ pub fn set_up_passkey(
     require_state(path, DataDirState::FirstRun)?;
     let (opening, keys) =
         create_encrypted(path, passkey).inspect_err(|_| discard_partial_setup(path))?;
-    Ok((finish_preset_migration(path, opening), keys))
+    Ok((finish_migrations(path, opening), keys))
 }
 
 fn create_encrypted(
@@ -363,7 +368,7 @@ pub fn open_plaintext(path: &Path) -> Result<MainDatabase, DataDirError> {
 pub fn set_up_plaintext(path: &Path) -> Result<MainDatabase, DataDirError> {
     require_state(path, DataDirState::FirstRun)?;
     let opening = migrate_database(path, None, 0).inspect_err(|_| discard_partial_setup(path))?;
-    Ok(finish_preset_migration(path, opening))
+    Ok(finish_migrations(path, opening))
 }
 
 /// Opens the main database in a directory whose writer lock the caller holds, applying database
@@ -389,14 +394,14 @@ pub fn open_database(path: &Path, key: Option<&DerivedKey>) -> Result<MainDataba
                     database,
                     import: None,
                 };
-                return Ok(finish_preset_migration(path, opening));
+                return Ok(finish_migrations(path, opening));
             }
             Err(DbError::SchemaOutdated { found, .. }) => schema_version = found,
             Err(source) => return Err(database_open_error(path, key, source)),
         }
     }
     let opening = migrate_database(path, key, schema_version)?;
-    Ok(finish_preset_migration(path, opening))
+    Ok(finish_migrations(path, opening))
 }
 
 /// Migrates a database at `schema_version`. The preset files are read first, and only while the
@@ -416,6 +421,7 @@ fn migrate_database(
             .as_ref()
             .map(|scan| scan.files.clone())
             .unwrap_or_default(),
+        regex_rules: config.regex,
     };
     let database = Database::open_with_inputs(&path.join(DATABASE_FILE), key, &inputs)
         .map_err(|source| database_open_error(path, key, source))?;
@@ -446,9 +452,9 @@ fn database_open_error(path: &Path, key: Option<&DerivedKey>, source: DbError) -
 /// Finishes what the committed migrations left outside the database: `config.toml` is rewritten,
 /// then, whether or not the rewrite succeeded, the imported preset files are deleted along with
 /// the preset folders that leaves empty.
-fn finish_preset_migration(path: &Path, opening: Opening) -> MainDatabase {
+fn finish_migrations(path: &Path, opening: Opening) -> MainDatabase {
     let Opening { database, import } = opening;
-    rewrite_preset_config(path, &database);
+    let unimported_regex_rules = rewrite_config_after_migrations(path, &database);
     let rejected_presets = import.map_or_else(Vec::new, |scan| {
         delete_imported_files(&scan.imported);
         remove_empty_preset_folders(&path.join(PRESET_FILES_DIR));
@@ -457,29 +463,79 @@ fn finish_preset_migration(path: &Path, opening: Opening) -> MainDatabase {
     MainDatabase {
         database,
         rejected_presets,
+        unimported_regex_rules,
     }
 }
 
-/// Drops the imported `[sampling]` section from `config.toml` and turns preset names into
-/// identities. Each step changes nothing once it has been done. The database has already committed
-/// by now, so a file that cannot be read, parsed or replaced is logged and left for the next open
-/// to retry. Settings loading reports an unreadable file on its own.
-fn rewrite_preset_config(path: &Path, database: &Database) {
+/// Drops the imported `[sampling]` section and `[[regex]]` table from `config.toml` and turns
+/// preset names into identities. Each step changes nothing once it has been done. The database has
+/// already committed by now, so a file that cannot be read, parsed or replaced is logged and left
+/// for the next open to retry. Settings loading reports an unreadable file on its own.
+///
+/// Returns the `[[regex]]` entries the database does not hold, once the file without them has
+/// been written. Right after the import the database holds every entry, so this is only ever an
+/// entry added after it.
+fn rewrite_config_after_migrations(path: &Path, database: &Database) -> Vec<RegexRule> {
     let library = PresetLibrary::load(database)
         .inspect_err(|error| tracing::warn!(error = %error_chain(&error), "preset_migration.library_unreadable"))
         .ok();
-    let rewritten = adamantine_config::rewrite_config(&path.join("config.toml"), |document| {
+    let mut unimported = Vec::new();
+    let config = path.join("config.toml");
+    let rewritten = adamantine_config::rewrite_config(&config, |document| {
         let mut changed = document.remove("sampling").is_some();
         if let Some(library) = &library {
             for (key, rewrite) in library.config_rewrites() {
                 changed |= adamantine_config::replace_string(document, key, rewrite);
             }
         }
+        let found = adamantine_config::legacy_regex_rules(&config, document);
+        if let Some(found) = found.and_then(|found| regex_entries_to_remove(found, database)) {
+            document.remove(adamantine_config::LEGACY_REGEX_KEY);
+            unimported = found;
+            changed = true;
+        }
         changed
     });
-    if let Err(error) = rewritten {
-        tracing::warn!(error = %error_chain(&error), "preset_migration.config_rewrite_failed");
+    match rewritten {
+        Ok(()) => {
+            if !unimported.is_empty() {
+                tracing::warn!(
+                    count = unimported.len(),
+                    "regex_migration.config_entries_not_imported"
+                );
+            }
+            unimported
+        }
+        Err(error) => {
+            tracing::warn!(error = %error_chain(&error), "preset_migration.config_rewrite_failed");
+            Vec::new()
+        }
     }
+}
+
+/// The `[[regex]]` entries `found` that `database` does not hold, when the table can be removed.
+/// A table that cannot be read as 3.x rules, or compared because the stored rules cannot be read,
+/// is logged and kept, so no entry goes unreported.
+fn regex_entries_to_remove(
+    found: Result<Vec<RegexRule>, ConfigError>,
+    database: &Database,
+) -> Option<Vec<RegexRule>> {
+    let found = found
+        .inspect_err(|error| {
+            tracing::warn!(error = %error_chain(error), "regex_migration.config_table_unreadable");
+        })
+        .ok()?;
+    let stored = regex_rules::rules(database)
+        .inspect_err(|error| {
+            tracing::warn!(error = %error_chain(error), "regex_migration.stored_rules_unreadable");
+        })
+        .ok()?;
+    Some(
+        found
+            .into_iter()
+            .filter(|rule| !stored.contains(rule))
+            .collect(),
+    )
 }
 
 fn delete_imported_files(files: &[PathBuf]) {
@@ -552,6 +608,9 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
+    use std::collections::BTreeSet;
+
+    use adamantine_core::regex_rules::{RegexRule, Scope, Target};
     use zeroize::Zeroizing;
 
     use super::{
@@ -559,6 +618,7 @@ mod tests {
         discard_partial_setup, migration_command, open_data_dir, open_plaintext, set_up_passkey,
         set_up_plaintext, unlock,
     };
+    use crate::regex_rules;
     use crate::writer_lock::{WriterLock, WriterLockError};
 
     const PASSKEY: &str = "correct horse battery staple";
@@ -812,6 +872,201 @@ mod tests {
 
         assert_eq!(classify(dir.path()).unwrap(), DataDirState::FirstRun);
         assert!(dir.path().join("config.toml").exists());
+    }
+
+    /// Turns the database of `dir` back into one the regex rule import has yet to run on.
+    fn rewind_before_regex_import(dir: &Path) {
+        rusqlite::Connection::open(dir.join("data.db"))
+            .unwrap()
+            .execute_batch(
+                "DELETE FROM schema_version WHERE version >= 18;
+                 DROP TABLE regex_rules;",
+            )
+            .unwrap();
+    }
+
+    const LEGACY_REGEX: &str = r#"
+[[regex]]
+name = "hide-thoughts"
+pattern = "(?s)<think>.*?</think>"
+replacement = ""
+scope = ["display", "export"]
+target = ["assistant"]
+compile_error = "a 3.x note"
+
+[[regex]]
+name = "broken"
+pattern = "(unclosed"
+replacement = "x"
+scope = ["prompt_send"]
+target = ["user"]
+enabled = false
+
+[[regex]]
+name = "colour"
+pattern = "colour"
+replacement = "color"
+scope = ["prompt_recv"]
+target = ["assistant", "system"]
+"#;
+
+    const KEPT_CONFIG: &str = "# Keep this comment\napi_url = \"http://example.test/v1\"\n";
+
+    fn legacy_rules() -> Vec<RegexRule> {
+        vec![
+            RegexRule {
+                name: "hide-thoughts".to_owned(),
+                pattern: "(?s)<think>.*?</think>".to_owned(),
+                replacement: String::new(),
+                scopes: BTreeSet::from([Scope::Display, Scope::Export]),
+                targets: BTreeSet::from([Target::Assistant]),
+                enabled: true,
+            },
+            RegexRule {
+                name: "broken".to_owned(),
+                pattern: "(unclosed".to_owned(),
+                replacement: "x".to_owned(),
+                scopes: BTreeSet::from([Scope::PromptSend]),
+                targets: BTreeSet::from([Target::User]),
+                enabled: false,
+            },
+            RegexRule {
+                name: "colour".to_owned(),
+                pattern: "colour".to_owned(),
+                replacement: "color".to_owned(),
+                scopes: BTreeSet::from([Scope::PromptRecv]),
+                targets: BTreeSet::from([Target::Assistant, Target::System]),
+                enabled: true,
+            },
+        ]
+    }
+
+    #[test]
+    fn upgrading_imports_the_config_regex_rules_in_order_and_removes_them_from_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(set_up_plaintext(dir.path()).unwrap());
+        rewind_before_regex_import(dir.path());
+        let config = dir.path().join("config.toml");
+        fs::write(&config, format!("{KEPT_CONFIG}{LEGACY_REGEX}")).unwrap();
+
+        let opened = open_plaintext(dir.path()).unwrap();
+
+        assert_eq!(
+            regex_rules::rules(&opened.database).unwrap(),
+            legacy_rules()
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
+        assert!(opened.unimported_regex_rules.is_empty());
+    }
+
+    #[test]
+    fn a_regex_table_a_failed_rewrite_left_is_removed_on_the_next_open_and_not_imported_again() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(set_up_plaintext(dir.path()).unwrap());
+        rewind_before_regex_import(dir.path());
+        let config = dir.path().join("config.toml");
+        fs::write(&config, format!("{KEPT_CONFIG}{LEGACY_REGEX}")).unwrap();
+        drop(open_plaintext(dir.path()).unwrap());
+        fs::write(&config, format!("{KEPT_CONFIG}{LEGACY_REGEX}")).unwrap();
+
+        let opened = open_plaintext(dir.path()).unwrap();
+
+        assert_eq!(
+            regex_rules::rules(&opened.database).unwrap(),
+            legacy_rules()
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
+        assert!(opened.unimported_regex_rules.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_rewrite_that_fails_keeps_the_regex_table_until_an_open_that_can_remove_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        drop(set_up_plaintext(dir.path()).unwrap());
+        rewind_before_regex_import(dir.path());
+        let config = dir.path().join("config.toml");
+        let legacy = format!("{KEPT_CONFIG}{LEGACY_REGEX}");
+        fs::write(&config, &legacy).unwrap();
+        let set_mode = |mode| {
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // A held connection keeps the WAL sidecars, so the database stays writable while the
+        // read-only directory refuses the config's replacement file.
+        let sidecar_holder = rusqlite::Connection::open(dir.path().join("data.db")).unwrap();
+        sidecar_holder
+            .execute_batch("PRAGMA journal_mode = WAL; SELECT * FROM sessions;")
+            .unwrap();
+        set_mode(0o500);
+        // Root, and anyone else who may override file permissions, can still write here.
+        if fs::write(dir.path().join("write-probe"), "").is_ok() {
+            set_mode(0o700);
+            eprintln!(
+                "skipped: this user can write into a read-only directory, so the config rewrite \
+                 cannot be made to fail"
+            );
+            return;
+        }
+
+        let failed = open_plaintext(dir.path()).map(|opened| opened.unimported_regex_rules);
+        let kept = fs::read_to_string(&config);
+        set_mode(0o700);
+        let retried = open_plaintext(dir.path()).unwrap();
+
+        assert!(failed.unwrap().is_empty());
+        assert_eq!(kept.unwrap(), legacy);
+        assert_eq!(
+            regex_rules::rules(&retried.database).unwrap(),
+            legacy_rules()
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
+        assert!(retried.unimported_regex_rules.is_empty());
+    }
+
+    #[test]
+    fn a_regex_table_added_after_the_import_is_removed_and_only_its_new_entries_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = set_up_plaintext(dir.path()).unwrap().database;
+        let [held, _, colour] = <[RegexRule; 3]>::try_from(legacy_rules()).unwrap();
+        regex_rules::create(&db, &held).unwrap();
+        drop(db);
+        let config = dir.path().join("config.toml");
+        fs::write(&config, format!("{KEPT_CONFIG}{LEGACY_REGEX}")).unwrap();
+
+        let opened = open_plaintext(dir.path()).unwrap();
+
+        assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
+        assert_eq!(regex_rules::rules(&opened.database).unwrap(), [held]);
+        let broken = legacy_rules().swap_remove(1);
+        assert_eq!(opened.unimported_regex_rules, [broken, colour]);
+    }
+
+    #[test]
+    fn a_regex_entry_that_differs_from_a_stored_rule_in_one_field_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = set_up_plaintext(dir.path()).unwrap().database;
+        let stored = legacy_rules().remove(0);
+        regex_rules::create(&db, &stored).unwrap();
+        drop(db);
+        fs::write(
+            dir.path().join("config.toml"),
+            "[[regex]]\nname = \"hide-thoughts\"\npattern = \"(?s)<think>.*?</think>\"\n\
+             replacement = \"\"\nscope = [\"export\", \"display\"]\ntarget = [\"assistant\"]\n\
+             enabled = false\n",
+        )
+        .unwrap();
+
+        let opened = open_plaintext(dir.path()).unwrap();
+
+        assert_eq!(
+            opened.unimported_regex_rules,
+            [RegexRule {
+                enabled: false,
+                ..stored
+            }]
+        );
     }
 
     #[test]

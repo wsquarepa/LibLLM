@@ -295,7 +295,7 @@ pub struct TurnPrompt {
 
 impl TurnPrompt {
     /// Reads what the turn's prompt needs for `session` from `db`. `configured_worldbooks` are
-    /// the world books the config enables for every session, and `regex` the config's rules.
+    /// the world books the config enables for every session, and `regex` the stored rules.
     /// Errors when a card, persona, world book or builtin prompt the prompt names exists but
     /// cannot be read.
     pub fn load(

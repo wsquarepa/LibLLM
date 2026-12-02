@@ -56,6 +56,14 @@ pub enum DbError {
     #[error("the {kind} presets are missing their default {id}")]
     DefaultPresetMissing { kind: &'static str, id: Uuid },
 
+    /// The regex rule ID does not exist.
+    #[error("regex rule not found: {id}")]
+    RegexRuleNotFound { id: Uuid },
+
+    /// A rule was to be moved to a place past the end of the list.
+    #[error("cannot move a regex rule to index {index} of a list of {len}")]
+    RegexRuleIndexOutOfRange { index: usize, len: usize },
+
     /// The requested character was not found.
     #[error("character not found: {slug}")]
     CharacterNotFound { slug: String },

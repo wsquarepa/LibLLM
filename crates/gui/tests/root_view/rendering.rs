@@ -212,11 +212,11 @@ async fn a_streaming_reply_is_shown_through_the_display_rules(cx: &mut TestAppCo
     let _data_dir = isolated_data_dir();
     let config = Config {
         api_url: Some(stream.api_url.clone()),
-        regex: vec![display_rule("colour", "color", RuleTarget::Assistant)],
         ..Config::default()
     };
     adamantine_config::save(&config).expect("config is saved");
     let (startup, _) = startup_with_roles(&[]);
+    store_rules(&[display_rule("colour", "color", RuleTarget::Assistant)]);
     let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
 
     type_message(&mut visual, "Go");
@@ -235,7 +235,9 @@ async fn a_streaming_reply_is_shown_through_the_display_rules(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn a_display_rule_added_by_hand_shows_from_the_next_turn(cx: &mut TestAppContext) {
+async fn a_display_rule_stored_while_the_app_runs_shows_from_the_next_turn(
+    cx: &mut TestAppContext,
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["the colour red"])]);
     cx.executor().allow_parking();
@@ -246,12 +248,8 @@ async fn a_display_rule_added_by_hand_shows_from_the_next_turn(cx: &mut TestAppC
     };
     adamantine_config::save(&config).expect("config is saved");
     let (startup, _) = startup_with_roles(&[]);
-    let (view, mut visual) = open_visual_app_with_config(cx, config.clone(), startup);
-    let edited = Config {
-        regex: vec![display_rule("colour", "color", RuleTarget::Assistant)],
-        ..config
-    };
-    adamantine_config::save(&edited).expect("config is saved");
+    let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+    store_rules(&[display_rule("colour", "color", RuleTarget::Assistant)]);
 
     type_message(&mut visual, "Go");
     press_enter(&mut visual);
@@ -280,15 +278,12 @@ async fn the_raw_toggle_shows_the_exact_stored_text_and_toggling_back_restores_t
     let server = chat_server(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let config = Config {
-        regex: vec![display_rule("Title", "Heading", RuleTarget::Assistant)],
-        ..Config::default()
-    };
-    let (view, mut visual, _) = open_chat_showing(
+    let (view, mut visual, _) = open_chat_showing_with_rules(
         cx,
         &server,
-        config,
+        Config::default(),
         &[(Role::User, "Show me"), (Role::Assistant, RAW_REPLY)],
+        &[display_rule("Title", "Heading", RuleTarget::Assistant)],
     );
     visual.run_until_parked();
     let rendered_before = rendered_text(&view, &visual, 1).expect("the reply is rendered");
@@ -991,15 +986,15 @@ async fn a_streaming_reply_is_shown_the_way_it_will_be_once_stored(cx: &mut Test
     let _data_dir = isolated_data_dir();
     let config = Config {
         api_url: Some(stream.api_url.clone()),
-        regex: vec![display_rule(
-            r"(?s)<think>.*?</think>\s*",
-            "",
-            RuleTarget::Assistant,
-        )],
         ..reasoning_config()
     };
     adamantine_config::save(&config).expect("config is saved");
     let (startup, id) = startup_with_roles(&[]);
+    store_rules(&[display_rule(
+        r"(?s)<think>.*?</think>\s*",
+        "",
+        RuleTarget::Assistant,
+    )]);
     let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
 
     type_message(&mut visual, "Why?");
@@ -1081,11 +1076,13 @@ async fn a_message_being_sent_is_shown_with_the_display_rules_applied(cx: &mut T
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Noted"])]);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let config = Config {
-        regex: vec![display_rule("colour", "color", RuleTarget::User)],
-        ..Config::default()
-    };
-    let (view, mut visual, id) = open_chat_configured(cx, config, &stream.api_url, &[]);
+    let (view, mut visual, id) = open_chat_configured_with_rules(
+        cx,
+        Config::default(),
+        &stream.api_url,
+        &[],
+        &[display_rule("colour", "color", RuleTarget::User)],
+    );
 
     type_message(&mut visual, "My colour is red");
     press_enter(&mut visual);

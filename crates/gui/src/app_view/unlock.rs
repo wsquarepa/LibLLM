@@ -194,8 +194,10 @@ impl AppView {
         let MainDatabase {
             database,
             rejected_presets,
+            unimported_regex_rules,
         } = opened;
         self.rejected_presets.extend(rejected_presets);
+        self.unimported_regex_rules.extend(unimported_regex_rules);
         let Some(directory) = self.session.opening.take() else {
             return;
         };
@@ -204,7 +206,7 @@ impl AppView {
             database,
             keys,
         });
-        self.session.presets = Some(presets);
+        self.session.library = Some(presets);
         self.settings.allow_writes();
         self.settings.flush();
         self.load_display(cx);
@@ -213,18 +215,23 @@ impl AppView {
         self.screen = Screen::Main;
         self.reopen_remembered_session(cx);
         window.focus(&self.focus_handle, cx);
-        self.report_rejected_presets(window, cx);
+        self.report_skipped_imports(window, cx);
         self.check_for_update(cx);
         self.open_backup_index_after_unlock(window, cx);
         self.start_hourly_backups(window, cx);
         cx.notify();
     }
 
-    /// Says which preset files the import left on disk, once each.
-    pub(super) fn report_rejected_presets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Says which preset files the import left on disk and which `[[regex]]` entries were
+    /// removed from the config unimported, once each.
+    pub(super) fn report_skipped_imports(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rejected = std::mem::take(&mut self.rejected_presets);
         if !rejected.is_empty() {
             feedback::presets_not_imported(&rejected, window, cx);
+        }
+        let unimported = std::mem::take(&mut self.unimported_regex_rules);
+        if !unimported.is_empty() {
+            feedback::regex_rules_not_imported(&unimported, window, cx);
         }
     }
 
@@ -358,12 +365,14 @@ impl AppView {
                 if view.unlock_attempt != attempt {
                     view.dropped_unlock_results += 1;
                     // An attempt the user gave up on may still have been the one to run the
-                    // import, and no later open reports its files again.
+                    // import or the config rewrite, and no later open reports what they left.
                     if let Ok(unlocked) = outcome {
                         view.rejected_presets
                             .extend(unlocked.opened.rejected_presets);
+                        view.unimported_regex_rules
+                            .extend(unlocked.opened.unimported_regex_rules);
                         if matches!(view.screen, Screen::Main) {
-                            view.report_rejected_presets(window, cx);
+                            view.report_skipped_imports(window, cx);
                         }
                     }
                     return;

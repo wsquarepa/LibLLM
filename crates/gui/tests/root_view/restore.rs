@@ -466,6 +466,7 @@ fn rewind_to_before_the_preset_import() {
     connection
         .execute_batch(
             "DELETE FROM schema_version WHERE version > 15;
+             DROP TABLE regex_rules;
              DROP TRIGGER keep_default_sampling_preset;
              DROP TABLE instruct_presets;
              DROP TABLE context_presets;

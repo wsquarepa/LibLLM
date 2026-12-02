@@ -44,12 +44,12 @@ impl AppView {
         let connection = match (
             self.session.open.as_ref(),
             self.client.clone(),
-            self.session.presets.as_ref(),
+            self.session.library.as_ref(),
         ) {
-            (Some(open), Some(client), Some(presets)) => presets.as_ref().map(|presets| {
+            (Some(open), Some(client), Some(library)) => library.as_ref().map(|library| {
                 Some(ChatConnection {
                     config_path: adamantine_config::config_path(),
-                    presets: presets.clone(),
+                    presets: library.presets.clone(),
                     client,
                     sampling_overrides: self.flags.sampling.clone(),
                     database_path: open.directory.database_path(),

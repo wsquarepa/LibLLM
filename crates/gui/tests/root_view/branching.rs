@@ -488,15 +488,12 @@ async fn a_display_rule_changes_the_shown_text_but_not_the_stored_text_or_the_ne
     let server = chat_server(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let config = Config {
-        regex: vec![display_rule("colour", "color", RuleTarget::Assistant)],
-        ..Config::default()
-    };
-    let (view, mut visual, id) = open_chat_showing(
+    let (view, mut visual, id) = open_chat_showing_with_rules(
         cx,
         &server,
-        config,
+        Config::default(),
         &[(Role::User, "Hi"), (Role::Assistant, "The colour is red")],
+        &[display_rule("colour", "color", RuleTarget::Assistant)],
     );
 
     assert_eq!(shown_texts(&view, &visual), ["Hi", "The color is red"]);

@@ -630,7 +630,7 @@ pub(crate) fn double_click(visual: &mut VisualTestContext, selector: &'static st
             click_count,
         });
     }
-    visual.run_until_parked();
+    settle_stored_work(visual);
 }
 
 pub(crate) fn open_id(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
@@ -2178,11 +2178,15 @@ pub(crate) fn activate_focused(visual: &mut VisualTestContext) {
 
 pub(crate) const NEW_PASSKEY: &str = "an entirely different passkey";
 
+/// Types `typed` on the unlock screen and submits it, once an automatic unlock still under way
+/// (a remembered device, askpass) has given the screen back, since the screen ignores a submit
+/// while it is busy.
 pub(crate) fn unlock_with_typed_passkey(
     view: &Entity<AppView>,
     visual: &mut VisualTestContext,
     typed: &str,
 ) {
+    wait_until(visual, |visual| is_idle(view, visual));
     visual.simulate_input(typed);
     visual.simulate_keystrokes("enter");
     wait_until(visual, |visual| is_idle(view, visual));
@@ -2731,14 +2735,17 @@ pub(crate) fn import_status(view: &Entity<AppView>, visual: &VisualTestContext) 
         .read_with(visual, |import, _| import.status())
 }
 
-/// Chooses Replace for the `item`th item of the `file`th file, which opens its confirmation.
+/// Chooses Replace for the `item`th item of the `file`th file and waits for its confirmation,
+/// which opens once the sessions that use the stored item are counted off the foreground.
 pub(crate) fn choose_replace(visual: &mut VisualTestContext, file: usize, item: usize) {
     pick(
         visual,
         leak(collision_select_selector(file, item)),
         collision_option_selector(file, item, CollisionChoice::Replace),
     );
-    settle_stored_work(visual);
+    wait_until(visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
 }
 
 pub(crate) fn input_blocked(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {

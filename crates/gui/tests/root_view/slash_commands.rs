@@ -300,7 +300,7 @@ async fn enter_completes_a_partial_name_and_runs_a_complete_one(cx: &mut TestApp
     paste_into_composer(&mut visual, "/cle");
 
     press_enter(&mut visual);
-    visual.run_until_parked();
+    settle_stored_work(&mut visual);
     assert_eq!(
         composer_text(&view, &visual),
         "/clear",
@@ -309,7 +309,7 @@ async fn enter_completes_a_partial_name_and_runs_a_complete_one(cx: &mut TestApp
     assert_eq!(stored_sessions().len(), 1);
 
     press_enter(&mut visual);
-    visual.run_until_parked();
+    settle_stored_work(&mut visual);
     assert_eq!(
         stored_sessions().len(),
         2,

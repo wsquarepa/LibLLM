@@ -60,10 +60,10 @@ impl AppView {
             Row::Verify,
             VERIFY_PROGRESS,
             operation,
-            move |progress, _operation| {
+            move |progress| {
                 backup_verify::verify_backups(directory.path(), keys.as_ref(), scope, progress)
             },
-            |view, outcome, window, cx| {
+            |view, outcome, _operation, window, cx| {
                 view.finish_verify(outcome.and_then(|checked| Ok(checked?)), window, cx);
             },
             window,
@@ -201,7 +201,7 @@ impl AppView {
             Row::Verify,
             CHAIN_PROGRESS,
             operation,
-            move |progress, _operation| {
+            move |progress| {
                 backup_verify::check_archived_chain(
                     directory.path(),
                     keys.as_ref(),
@@ -210,7 +210,7 @@ impl AppView {
                     progress,
                 )
             },
-            |view, outcome, window, cx| {
+            |view, outcome, _operation, window, cx| {
                 view.finish_verify(outcome.and_then(|checked| Ok(checked?)), window, cx);
             },
             window,

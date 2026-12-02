@@ -475,7 +475,6 @@ async fn forgetting_with_an_unavailable_store_turns_remembering_off_and_says_the
     let startup = encrypted_dir_startup();
     adamantine_config::save(&remembering_config()).expect("config is saved");
     let (window, view, mut visual) = open_with_config(cx, saved_config(), startup, &store, None);
-    wait_until(&mut visual, |visual| is_idle(&view, visual));
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
@@ -530,7 +529,6 @@ async fn forgetting_with_an_unavailable_store_keeps_remembering_when_the_setting
         &store,
         None,
     );
-    wait_until(&mut visual, |visual| is_idle(&view, visual));
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     advance_feedback_clock(&visual, Duration::from_secs(1));
     open_settings_at(&mut visual, Section::DataSecurity);

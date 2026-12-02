@@ -337,6 +337,25 @@ struct OpenMenu {
     note: Option<NoteEditor>,
 }
 
+/// What put the message shown under the chips. The readings behind the chips land in any order,
+/// so each one clears only the message it put there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ErrorSource {
+    /// The characters and personas could not be listed.
+    Roles,
+    Sampling,
+    Prompt,
+    WorldBooks,
+    /// A change asked for from a chip was refused.
+    Change,
+}
+
+#[derive(Clone)]
+struct ChipError {
+    source: ErrorSource,
+    message: SharedString,
+}
+
 pub struct ComposerChips {
     character_focus: FocusHandle,
     persona_focus: FocusHandle,
@@ -359,7 +378,7 @@ pub struct ComposerChips {
     active: Vec<Activation>,
     prompt: PromptState,
     pending_note: Option<PendingNote>,
-    error: Option<SharedString>,
+    error: Option<ChipError>,
     menu: Option<OpenMenu>,
     /// Where each chip was last drawn, in the order of [`ChipKind::ALL`]. A menu is no taller
     /// than the room above its chip.
@@ -436,7 +455,25 @@ impl ComposerChips {
     }
 
     pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.error.as_ref().map(|error| error.message.as_ref())
+    }
+
+    fn set_error(&mut self, source: ErrorSource, message: impl Into<SharedString>) {
+        self.error = Some(ChipError {
+            source,
+            message: message.into(),
+        });
+    }
+
+    /// Clears the message shown under the chips if one of `sources` put it there.
+    fn clear_error_from(&mut self, sources: &[ErrorSource]) {
+        if self
+            .error
+            .as_ref()
+            .is_some_and(|error| sources.contains(&error.source))
+        {
+            self.error = None;
+        }
     }
 
     /// The text on a chip: the choice's name, the stored slug when the card or persona is no
@@ -495,10 +532,13 @@ impl ComposerChips {
         cx: &mut Context<Self>,
     ) {
         match listed {
-            Ok(choices) => self.sampling = Some(choices),
+            Ok(choices) => {
+                self.sampling = Some(choices);
+                self.clear_error_from(&[ErrorSource::Sampling]);
+            }
             Err(error) => {
                 self.sampling = None;
-                self.error = Some(format!("{error:#}").into());
+                self.set_error(ErrorSource::Sampling, format!("{error:#}"));
             }
         }
         self.close_disabled_menu(cx);
@@ -530,13 +570,14 @@ impl ComposerChips {
                 }) {
                     self.pending_note = None;
                 }
+                self.clear_error_from(&[ErrorSource::Prompt]);
                 PromptState::Loaded {
                     session_id,
                     choices,
                 }
             }
             Err(error) => {
-                self.error = Some(format!("{error:#}").into());
+                self.set_error(ErrorSource::Prompt, format!("{error:#}"));
                 PromptState::Failed
             }
         };
@@ -582,10 +623,13 @@ impl ComposerChips {
         cx: &mut Context<Self>,
     ) {
         match listed {
-            Ok(books) => self.world_books = Some(books),
+            Ok(books) => {
+                self.world_books = Some(books);
+                self.clear_error_from(&[ErrorSource::WorldBooks]);
+            }
             Err(error) => {
                 self.world_books = None;
-                self.error = Some(format!("{error:#}").into());
+                self.set_error(ErrorSource::WorldBooks, format!("{error:#}"));
             }
         }
         self.close_disabled_menu(cx);
@@ -606,7 +650,7 @@ impl ComposerChips {
         self.pictures = pictures;
         self.chosen = chosen;
         self.unavailable = false;
-        self.error = None;
+        self.clear_error_from(&[ErrorSource::Roles, ErrorSource::Change]);
         self.close_disabled_menu(cx);
         cx.notify();
     }
@@ -624,14 +668,14 @@ impl ComposerChips {
         self.pictures = RolePictures::default();
         self.chosen = chosen;
         self.unavailable = true;
-        self.error = Some(message.into());
+        self.set_error(ErrorSource::Roles, message);
         self.close_disabled_menu(cx);
         cx.notify();
     }
 
     /// Shows why the last change was refused.
     pub fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.error = Some(message.into());
+        self.set_error(ErrorSource::Change, message);
         cx.notify();
     }
 
@@ -1178,8 +1222,51 @@ impl Render for ComposerChips {
                     .gap(CHIPS_GAP)
                     .children(chips),
             )
-            .when_some(self.error.clone(), |footer, message| {
-                footer.child(div().text_xs().text_color(cx.theme().danger).child(message))
+            .when_some(self.error.clone(), |footer, error| {
+                footer.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(error.message),
+                )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext as _, TestAppContext};
+
+    use super::{ComposerChips, RolePictures};
+
+    #[gpui::test]
+    fn a_listing_failure_stays_shown_until_its_own_listing_succeeds(cx: &mut TestAppContext) {
+        let chips = cx.new(ComposerChips::new);
+        let error = |cx: &mut TestAppContext| {
+            chips.read_with(cx, |chips, _| chips.error().map(str::to_owned))
+        };
+
+        chips.update(cx, |chips, cx| {
+            chips.show_world_books(Err(anyhow::Error::msg("config.toml is unreadable")), cx);
+            chips.show(Vec::new(), Vec::new(), RolePictures::default(), None, cx);
+        });
+        assert_eq!(
+            error(cx).as_deref(),
+            Some("config.toml is unreadable"),
+            "the characters landing later leave the world books' failure shown"
+        );
+
+        chips.update(cx, |chips, cx| chips.show_world_books(Ok(Vec::new()), cx));
+        assert_eq!(error(cx), None);
+
+        chips.update(cx, |chips, cx| {
+            chips.fail("The change was refused", cx);
+            chips.show(Vec::new(), Vec::new(), RolePictures::default(), None, cx);
+        });
+        assert_eq!(
+            error(cx),
+            None,
+            "the characters landing clear a refused change"
+        );
     }
 }

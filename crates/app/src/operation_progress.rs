@@ -54,11 +54,6 @@ impl OperationProgress {
         *self.progress.borrow()
     }
 
-    /// Whether `other` is a clone of this progress, so both belong to the same operation.
-    pub fn is_same(&self, other: &OperationProgress) -> bool {
-        Arc::ptr_eq(&self.cancelled, &other.cancelled)
-    }
-
     /// A receiver that wakes on every later [`OperationProgress::report`].
     pub fn changes(&self) -> watch::Receiver<Progress> {
         self.progress.subscribe()
@@ -79,7 +74,5 @@ mod tests {
 
         assert_eq!(shown.progress(), Progress { done: 2, total: 5 });
         assert!(worker.is_cancelled());
-        assert!(shown.is_same(&worker));
-        assert!(!shown.is_same(&OperationProgress::default()));
     }
 }

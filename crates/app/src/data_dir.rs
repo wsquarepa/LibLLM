@@ -470,16 +470,23 @@ fn finish_migrations(path: &Path, opening: Opening) -> MainDatabase {
     }
 }
 
-/// Drops the imported `[sampling]` section and `[[regex]]` table from `config.toml` and turns
-/// preset and World book names into identities. Each step changes nothing once it has been done.
-/// The database has already committed by now, so a file that cannot be read, parsed or replaced is
-/// logged and left for the next open to retry. Settings loading reports an unreadable file on its
-/// own.
+/// Finishes the imports in `config.toml`: drops the imported `[sampling]` section and turns preset
+/// and World book names into identities, then drops the `[[regex]]` table. Each step changes
+/// nothing once it has been done. The database has already committed by now, so a file that
+/// cannot be read, parsed or replaced is logged and left for the next open to retry. Settings
+/// loading reports an unreadable file on its own.
 ///
 /// Returns the `[[regex]]` entries the database does not hold, once the file without them has
 /// been written. Right after the import the database holds every entry, so this is only ever an
 /// entry added after it.
 fn rewrite_config_after_migrations(path: &Path, database: &Database) -> Vec<RegexRule> {
+    let config = path.join("config.toml");
+    rewrite_config_identities(&config, database);
+    remove_config_regex_rules(&config, database)
+}
+
+/// Drops `[sampling]` from `config`, and names its presets and World books by their identities.
+fn rewrite_config_identities(config: &Path, database: &Database) {
     let library = PresetLibrary::load(database)
         .inspect_err(|error| tracing::warn!(error = %error_chain(&error), "preset_migration.library_unreadable"))
         .ok();
@@ -488,20 +495,12 @@ fn rewrite_config_after_migrations(path: &Path, database: &Database) -> Vec<Rege
         .inspect_err(|error| tracing::warn!(error = %error_chain(&error), "worldbook_migration.books_unreadable"))
         .ok()
         .map(|books| books.into_iter().map(|book| book.id).collect::<HashSet<_>>());
-    let mut unimported = Vec::new();
-    let config = path.join("config.toml");
-    let rewritten = adamantine_config::rewrite_config(&config, |document| {
+    let rewritten = adamantine_config::rewrite_config(config, |document| {
         let mut changed = document.remove("sampling").is_some();
         if let Some(library) = &library {
             for (key, rewrite) in library.config_rewrites() {
                 changed |= adamantine_config::replace_string(document, key, rewrite);
             }
-        }
-        let found = adamantine_config::legacy_regex_rules(&config, document);
-        if let Some(found) = found.and_then(|found| regex_entries_to_remove(found, database)) {
-            document.remove(adamantine_config::LEGACY_REGEX_KEY);
-            unimported = found;
-            changed = true;
         }
         if let Some(worldbooks) = &worldbooks {
             changed |= adamantine_config::replace_string_array(document, "worldbooks", |entries| {
@@ -509,6 +508,24 @@ fn rewrite_config_after_migrations(path: &Path, database: &Database) -> Vec<Rege
             });
         }
         changed
+    });
+    if let Err(error) = rewritten {
+        tracing::warn!(error = %error_chain(&error), "migration.config_rewrite_failed");
+    }
+}
+
+/// Drops the `[[regex]]` table from `config` and returns its entries `database` does not hold,
+/// once the file without them is written.
+fn remove_config_regex_rules(config: &Path, database: &Database) -> Vec<RegexRule> {
+    let mut unimported = Vec::new();
+    let rewritten = adamantine_config::rewrite_config(config, |document| {
+        let found = adamantine_config::legacy_regex_rules(config, document);
+        let Some(found) = found.and_then(|found| regex_entries_to_remove(found, database)) else {
+            return false;
+        };
+        document.remove(adamantine_config::LEGACY_REGEX_KEY);
+        unimported = found;
+        true
     });
     match rewritten {
         Ok(()) => {
@@ -521,7 +538,7 @@ fn rewrite_config_after_migrations(path: &Path, database: &Database) -> Vec<Rege
             unimported
         }
         Err(error) => {
-            tracing::warn!(error = %error_chain(&error), "migration.config_rewrite_failed");
+            tracing::warn!(error = %error_chain(&error), "regex_migration.config_rewrite_failed");
             Vec::new()
         }
     }

@@ -42,6 +42,8 @@ pub const ENTRY_SELECTIVE_SELECTOR: &str = "world-book-entry-selective";
 pub const ENTRY_CASE_SELECTOR: &str = "world-book-entry-case";
 pub const ENTRY_DEPTH_SELECTOR: &str = "world-book-entry-depth";
 pub const ENTRY_ORDER_SELECTOR: &str = "world-book-entry-order";
+pub const ENTRY_DEPTH_ERROR_SELECTOR: &str = "world-book-entry-depth-error";
+pub const ENTRY_ORDER_ERROR_SELECTOR: &str = "world-book-entry-order-error";
 pub const ENTRY_EXPAND_SELECTOR: &str = "world-book-entry-expand";
 pub const ENTRY_HINT_SELECTOR: &str = "world-book-entry-hint";
 

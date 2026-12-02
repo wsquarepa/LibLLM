@@ -10,8 +10,9 @@ use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::{
-    ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR, ENTRY_DEPTH_SELECTOR,
-    ENTRY_ENABLED_SELECTOR, ENTRY_EXPAND_SELECTOR, ENTRY_HINT_SELECTOR, ENTRY_ORDER_SELECTOR,
+    DraftError, ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR,
+    ENTRY_DEPTH_ERROR_SELECTOR, ENTRY_DEPTH_SELECTOR, ENTRY_ENABLED_SELECTOR,
+    ENTRY_EXPAND_SELECTOR, ENTRY_HINT_SELECTOR, ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR,
     ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EntryForm, WorldBookEditor, key_selectors,
 };
 use crate::chip_field::ChipField;
@@ -145,14 +146,21 @@ impl WorldBookEditor {
         )
     }
 
-    fn field_error(&self, text: Option<String>, cx: &Context<Self>) -> Option<AnyElement> {
-        text.map(|text| {
+    /// The error under a number field, named by `selector`, which also keeps its accessibility
+    /// node apart from the other field's.
+    fn field_error(
+        error: Option<DraftError>,
+        selector: &'static str,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        error.map(|error| {
             div()
-                .id("world-book-entry-field-error")
+                .id(selector)
+                .debug_selector(|| selector.to_owned())
                 .role(Role::Alert)
                 .text_sm()
                 .text_color(cx.theme().danger)
-                .child(text)
+                .child(error.to_string())
                 .into_any_element()
         })
     }
@@ -205,11 +213,10 @@ impl WorldBookEditor {
             .overflow_y_scroll()
             .gap_3();
         let Some(entry) = self.selected_data() else {
-            return column.children(self.form_placeholder().map(|text| {
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(text)
-            }));
+            return column.children(
+                self.form_placeholder()
+                    .map(|text| div().text_color(cx.theme().muted_foreground).child(text)),
+            );
         };
         let hint = never_activates_hint(entry);
         column
@@ -249,8 +256,16 @@ impl WorldBookEditor {
                             .child(Input::new(&self.form.order).aria_label("Order")),
                     )),
             )
-            .children(self.field_error(self.form.depth_error.as_ref().map(ToString::to_string), cx))
-            .children(self.field_error(self.form.order_error.as_ref().map(ToString::to_string), cx))
+            .children(Self::field_error(
+                self.form.depth_error,
+                ENTRY_DEPTH_ERROR_SELECTOR,
+                cx,
+            ))
+            .children(Self::field_error(
+                self.form.order_error,
+                ENTRY_ORDER_ERROR_SELECTOR,
+                cx,
+            ))
             .children(hint.map(|hint| {
                 div()
                     .id("world-book-entry-hint")

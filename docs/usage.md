@@ -182,16 +182,18 @@ after the card's.
 ## Importing
 
 Drop character cards, world books, personas, system prompts or theme files anywhere on the window
-outside the composer, and the Library opens at the **Import view**. A drop on the composer attaches the files
-instead. **Import…** on the Library's Characters, Personas and System prompts lists opens the file dialog, and
-the files it picks are read as that kind.
+outside the composer, and the Library opens at the **Import view**. A drop on the composer
+attaches the files instead. **Import…** on the Library's Characters, Personas and System prompts
+lists opens the file dialog, and the files it picks are read as that kind.
 
 The Import view shows one row per item: its kind, its name and a preview line, such as a card's
 greeting count, a world book's entry count, or "Theme · Light" or "Theme · Dark". A theme file
 holding several themes shows one row per theme, and each is stored as a theme file of its own in
-the `themes/` folder. A theme that does not pass the checks of that folder shows why on its row
-and is left out. Themes are imported only here, never by `admc import`. A PNG is a character card. A JSON file is
-recognised by what it holds, so a file that only has a `name` is not taken for a card. A `.txt`
+the `themes/` folder. A theme that does not pass the checks of that folder, or an entry of the
+file that is not a theme at all, shows why on its row and is left out, while the other themes of
+the file still import. Themes are imported only here, never by `admc import`. A PNG is a
+character card. A JSON file is recognised by what it holds, so a file that only has a `name` is
+not taken for a card. A `.txt`
 file, or a file no kind recognises ("Not a recognised file; choose its kind"), offers a choice of
 the kinds that read its extension. A `.txt` item is named by its file name as written, without
 the extension and surrounding spaces. A file that is missing, is a folder, is too large or does
@@ -201,11 +203,42 @@ A name that is already taken, by a stored item or an earlier row, offers **Renam
 the default and adds " (2)", " (3)" and so on, **Replace** or **Skip**. Replace asks first and
 says how many sessions use the item. A theme named after the built-in Light or Dark offers only
 Rename or Skip; replacing a custom theme keeps its name, so a theme in use shows its new colours
-at once. **Import N** stores the rows, each on its own, and shows
-how each went. When any row replaces an item other than a theme, which backups do not cover, a
-backup point is taken first, and if that backup
-fails nothing is imported and the view says why. Closing the Library while the import runs
-leaves it running; a notification says how it ended and its **Details** reopens the result.
+at once. Replace is refused on its row, and nothing is written, when two theme files hold the
+name. **Import N** stores the rows, each on its own, and shows how each went. When any row
+replaces an item other than a theme, which backups do not cover, a backup point is taken first,
+and if that backup fails nothing is imported and the view says why. Closing the Library while
+the import runs leaves it running; a notification says how it ended and its **Details** reopens
+the result.
+
+## Themes
+
+Library › Themes (`/library`, then **Themes** under Appearance) lists the built-in Light and
+Dark and every custom theme, each with a Light or Dark badge, a strip of its colours and "In use"
+when Settings › Appearance picks it. **New** (Ctrl/Cmd+N) starts a theme in the window's current
+mode, **Duplicate** (Ctrl/Cmd+D) copies any theme, Light and Dark included, as "<name> (copy)",
+and **Edit…** (F2) opens a custom theme's editor. Light and Dark are read-only; they offer only
+Duplicate and **Export…**.
+
+The editor has the theme's name, its mode, the base colours (background, foreground, primary and
+the like) and every other colour in collapsed groups, with a filter that searches them all. Each
+colour takes any colour the toolkit reads, kept exactly as typed; an empty field is derived from
+the base colours, and its resolved value shows as the placeholder. The whole window previews the
+draft as you edit, and leaving without saving puts the configured theme back. Save (Ctrl/Cmd+S)
+keeps every key the form does not show, such as fonts, radii, the shadow, the `highlight` block
+and keys added by hand. Renaming a theme in use updates the Appearance settings that name it.
+**Delete** asks first, naming the settings that will fall back to the built-in of the theme's
+mode.
+
+Each custom theme is a file in the data directory's `themes/` folder, which **Show in folder**
+opens. Edit it by hand and the window reloads it at once; a file added or removed by hand
+appears in or vanishes from the Library the same way. When the file of the theme being edited
+changes on disk, the editor says so and offers **Reload**, which opens the file as it is now, and
+**Keep editing**, after which Save writes the draft over the file. A file that is not a valid
+theme shows in the list with the file, key and value at fault, and a notification says how many
+themes could not be loaded; a file that holds several themes is marked invalid with a hint to
+import it, which splits it into one file per theme. **Export…** writes a theme's file wherever
+you choose, and themes are imported through the Import view (see Importing).
+
 
 ## Backups
 

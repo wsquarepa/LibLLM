@@ -13,7 +13,7 @@ use adamantine_core::config::Config;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
 use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
-use adamantine_gui::app_view::AppView;
+use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
     COMPOSER_SELECTOR, DOCKED_BANNER_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR,
 };
@@ -1985,6 +1985,35 @@ async fn a_note_typed_when_the_window_is_closed_is_stored_before_the_window_goes
     assert_eq!(stored_note(&id).text, "");
 
     assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+
+    assert_eq!(stored_note(&id).text, NOTE_TEXT);
+}
+
+#[gpui::test]
+async fn a_note_typed_after_the_close_backup_failed_is_stored_by_the_next_close(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_prompts();
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    // A file where the backups directory belongs makes the close backup fail.
+    std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("file is written");
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_until(&mut visual, |visual| {
+        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
+    });
+    press(&mut visual, "escape");
+    assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_none());
+
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    write_note(&mut visual, NOTE_TEXT);
+    assert_eq!(stored_note(&id).text, "");
+
+    assert!(
+        !visual.simulate_close(),
+        "the window waits for the note to be stored"
+    );
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 
     assert_eq!(stored_note(&id).text, NOTE_TEXT);

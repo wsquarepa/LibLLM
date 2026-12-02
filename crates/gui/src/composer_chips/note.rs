@@ -91,9 +91,7 @@ impl NoteEditor {
             input
         });
         let text_events = cx.subscribe(&text, |chips, _, event: &LongTextEvent, cx| match event {
-            LongTextEvent::Blurred => {
-                chips.store_note(cx);
-            }
+            LongTextEvent::Blurred => chips.store_note(cx),
             LongTextEvent::Resized => cx.notify(),
             LongTextEvent::Edited => {}
         });
@@ -149,20 +147,24 @@ impl NoteEditor {
 }
 
 impl ComposerChips {
-    /// Reports the note the fields hold as [`ChipEvent::AuthorNote`] unless the owner was handed
-    /// it already, for the owner to store before it closes the window. Says whether it reported
-    /// one.
-    pub fn store_note(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(editor) = self.menu.as_mut().and_then(|menu| menu.note.as_mut()) else {
-            return false;
-        };
+    /// The note the open menu's fields hold, unless the owner was handed it already, which it is
+    /// now: the caller stores it. `None` without an open Prompt menu.
+    pub fn take_unstored_note(&mut self, cx: &App) -> Option<AuthorNote> {
+        let editor = self.menu.as_mut()?.note.as_mut()?;
         let note = editor.current(cx);
         if note == editor.saved {
-            return false;
+            return None;
         }
         editor.saved = note.clone();
-        cx.emit(ChipEvent::AuthorNote(note));
-        true
+        Some(note)
+    }
+
+    /// Reports the note the fields hold as [`ChipEvent::AuthorNote`] unless the owner was handed
+    /// it already.
+    pub(super) fn store_note(&mut self, cx: &mut Context<Self>) {
+        if let Some(note) = self.take_unstored_note(cx) {
+            cx.emit(ChipEvent::AuthorNote(note));
+        }
     }
 
     fn toggle_pin(&mut self, cx: &mut Context<Self>) {

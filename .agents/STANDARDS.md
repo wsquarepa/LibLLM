@@ -408,7 +408,10 @@ window-owned interop and window lookups are `unsafe fn`s): its cfg-gated
 module declaration carries `#[expect(unsafe_code, reason = "...")]`, every
 `unsafe` block states its invariant in a `// SAFETY:` comment, the module
 exposes only an `OsAuthenticator` implementation, and the mapping of the OS's
-answer lives in a safe sibling module tested on every platform. Any other
+answer lives in a safe sibling module tested on every platform. The lint is
+`deny`, not `forbid`, so the restriction to those shells is enforced by review,
+not by the compiler: the code-review rubric checks for any new
+`#[expect(unsafe_code)]` outside `crates/app/src/os_reauth/`. Any other
 unsafe code is a deliberate maintainer decision, never something to do in
 passing.
 

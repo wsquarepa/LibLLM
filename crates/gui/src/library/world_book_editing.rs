@@ -68,7 +68,8 @@ impl Library {
         self.leave(then, window, cx);
     }
 
-    /// Keeps the editor open and says at its Name field why the name was refused.
+    /// Keeps the editor open and says at its Name field why the name was refused, or at the foot
+    /// of an editor that is not a World book's.
     pub(crate) fn world_book_name_refused(
         &mut self,
         message: String,
@@ -76,10 +77,11 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         self.refuse_save(
-            |form, cx| {
-                if let EditorForm::WorldBook(form) = form {
+            |form, cx| match form {
+                EditorForm::WorldBook(form) => {
                     form.update(cx, |form, cx| form.fail_name(message, window, cx));
                 }
+                other => other.fail(message, cx),
             },
             cx,
         );

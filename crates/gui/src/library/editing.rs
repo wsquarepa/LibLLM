@@ -138,7 +138,7 @@ impl EditorForm {
     }
 
     /// Says inside the form why the draft was not stored.
-    fn fail(&self, message: String, cx: &mut App) {
+    pub(super) fn fail(&self, message: String, cx: &mut App) {
         match self {
             Self::Sampling(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::SystemPrompt(form) => form.update(cx, |form, cx| form.fail(message, cx)),

@@ -165,7 +165,8 @@ fn remembered_keys(
             return Ok(None);
         }
     };
-    let keys = match remembered_device::recall(store, data_dir, &salt) {
+    let keys = match remembered_device::recall(store, &UnsupportedOsAuthenticator, data_dir, &salt)
+    {
         Ok(Some(keys)) => keys,
         Ok(None) => {
             eprintln!("Warning: Remembered device not used: no remembered entry found");

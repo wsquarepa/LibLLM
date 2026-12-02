@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use adamantine_app::data_dir::read_salt;
+use adamantine_app::os_reauth::UnsupportedOsAuthenticator;
 use adamantine_app::presets::{self, PresetLibrary, StoredPresets, StoredRead};
 use adamantine_app::remembered_device::{self, CredentialStore};
 use adamantine_core::config::Config;
@@ -111,7 +112,7 @@ fn look_up(
     }
     if remember_device {
         let salt = read_salt(data_dir)?;
-        match remembered_device::recall(store, data_dir, &salt) {
+        match remembered_device::recall(store, &UnsupportedOsAuthenticator, data_dir, &salt) {
             Ok(Some(keys)) => match read_with_key(&database, Some(keys.db_key()))? {
                 StoredRead::Presets(stored) => return Ok(Lookup::Read(stored)),
                 StoredRead::NotImported => return Ok(Lookup::Unavailable),

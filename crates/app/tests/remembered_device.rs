@@ -387,7 +387,16 @@ fn forgetting_removes_the_entry_and_is_harmless_twice() {
     forget(&store, directory.path()).unwrap();
 
     let salt = read_salt(directory.path()).unwrap();
-    assert!(recall(&store, directory.path(), &salt).unwrap().is_none());
+    assert!(
+        recall(
+            &store,
+            &ScriptedAuthenticator::passing(),
+            directory.path(),
+            &salt
+        )
+        .unwrap()
+        .is_none()
+    );
 }
 
 #[test]
@@ -732,4 +741,32 @@ fn a_cancelled_denied_or_unavailable_os_check_falls_through_to_askpass() {
             directory.keys.to_bytes().as_slice()
         );
     }
+}
+
+#[test]
+fn recalling_a_gated_entry_runs_the_os_check_and_an_ungated_one_does_not() {
+    let directory = encrypted_dir(PASSKEY);
+    let store = InMemoryCredentialStore::new();
+    let salt = read_salt(directory.path()).unwrap();
+    remembered_with(&store, &directory, Gate::Gated);
+    let denied = ScriptedAuthenticator::failing(OsReauthError::Denied);
+
+    let refused = recall(&store, &denied, directory.path(), &salt).err();
+
+    assert!(
+        matches!(refused, Some(RememberedDeviceError::ReauthDenied)),
+        "{refused:?}"
+    );
+    assert_eq!(denied.checks(), 1);
+
+    remembered_with(&store, &directory, Gate::Ungated);
+    let untouched = ScriptedAuthenticator::failing(OsReauthError::Denied);
+    let keys = recall(&store, &untouched, directory.path(), &salt)
+        .unwrap()
+        .unwrap();
+    assert_eq!(untouched.checks(), 0);
+    assert_eq!(
+        keys.to_bytes().as_slice(),
+        directory.keys.to_bytes().as_slice()
+    );
 }

@@ -22,9 +22,10 @@
 //! (what a passkey change leaves behind) is refused as [`RememberedDeviceError::Stale`] instead
 //! of being tried. A stale entry is left in place until the user forgets it or remembers again.
 //!
-//! A gated entry runs OS re-authentication ([`crate::os_reauth`]) in [`unlock`] before its keys
-//! open the database. The gate is a UI check, not encryption: it lives in the entry so that
-//! turning it off costs as much as reading the keys out of the store (ADR-0026).
+//! A gated entry runs OS re-authentication ([`crate::os_reauth`]) in [`recall`] before its keys
+//! are returned, and so before [`unlock`] opens the database. The gate is a UI check, not
+//! encryption: it lives in the entry so that turning it off costs as much as reading the keys out
+//! of the store (ADR-0026).
 //!
 //! On Linux the entry is as safe as the login session: any process the user runs can ask Secret
 //! Service for it.
@@ -289,33 +290,30 @@ pub fn forget(store: &dyn CredentialStore, data_dir: &Path) -> Result<(), Rememb
         .map_err(unavailable)
 }
 
-/// The key set and gate remembered for `data_dir`, or `None` when nothing was remembered. Errors
-/// as [`recall`].
-fn recall_entry(
-    store: &dyn CredentialStore,
-    data_dir: &Path,
-    salt: &[u8; SALT_LEN],
-) -> Result<Option<(KeySet, Gate)>, RememberedDeviceError> {
-    let binding = Binding::of(data_dir)?;
-    store
-        .get(&binding.account)
-        .map_err(unavailable)?
-        .map(|bytes| decode(&bytes, &binding, salt))
-        .transpose()
-}
-
-/// The key set remembered for `data_dir`, or `None` when nothing was remembered. It does not run
-/// OS re-authentication for a gated entry; [`unlock`] does.
+/// The key set remembered for `data_dir`, or `None` when nothing was remembered. A gated entry
+/// runs `authenticator` after it decodes and before its keys are returned; an ungated one never
+/// runs it. Blocks on the credential store and the authenticator, so call it off the UI thread.
 ///
 /// Errors with [`RememberedDeviceError::Stale`] for an entry bound to another path or salt, of
-/// an unknown version or flag, or that does not decode; and with
-/// [`RememberedDeviceError::Unavailable`] when the store cannot be read.
+/// an unknown version or flag, or that does not decode; with
+/// [`RememberedDeviceError::ReauthCancelled`], [`RememberedDeviceError::ReauthDenied`] or
+/// [`RememberedDeviceError::ReauthUnavailable`] when a gated entry's check does not pass; and
+/// with [`RememberedDeviceError::Unavailable`] when the store cannot be read.
 pub fn recall(
     store: &dyn CredentialStore,
+    authenticator: &dyn OsAuthenticator,
     data_dir: &Path,
     salt: &[u8; SALT_LEN],
 ) -> Result<Option<KeySet>, RememberedDeviceError> {
-    Ok(recall_entry(store, data_dir, salt)?.map(|(keys, _gate)| keys))
+    let binding = Binding::of(data_dir)?;
+    let Some(bytes) = store.get(&binding.account).map_err(unavailable)? else {
+        return Ok(None);
+    };
+    let (keys, gate) = decode(&bytes, &binding, salt)?;
+    if gate == Gate::Gated {
+        authenticator.authenticate()?;
+    }
+    Ok(Some(keys))
 }
 
 fn salt_of(path: &Path) -> Result<[u8; SALT_LEN], RememberedDeviceError> {
@@ -334,9 +332,9 @@ pub fn remember_directory(
 
 /// Opens the encrypted directory `path` with the remembered key set, with no Argon2. Call it only
 /// for a directory the user chose to remember (see [`set_enabled`]); an entry that is missing
-/// then is as stale as one that does not fit. A gated entry runs `authenticator` after it
-/// decodes and before the database is opened; an ungated one never runs it. Blocks on the
-/// credential store and the authenticator, so call it off the UI thread.
+/// then is as stale as one that does not fit. A gated entry runs `authenticator` (see [`recall`])
+/// before the database is opened. Blocks on the credential store and the authenticator, so call
+/// it off the UI thread.
 ///
 /// Errors with [`RememberedDeviceError::Stale`] for a missing entry, one bound to another path
 /// or salt, and keys that decode but do not open the database; with
@@ -349,12 +347,9 @@ pub fn unlock(
     authenticator: &dyn OsAuthenticator,
     path: &Path,
 ) -> Result<(MainDatabase, KeySet), RememberedDeviceError> {
-    let Some((keys, gate)) = recall_entry(store, path, &salt_of(path)?)? else {
+    let Some(keys) = recall(store, authenticator, path, &salt_of(path)?)? else {
         return Err(stale("no remembered entry found"));
     };
-    if gate == Gate::Gated {
-        authenticator.authenticate()?;
-    }
     match data_dir::unlock_with_keys(path, keys) {
         Ok(opened) => Ok(opened),
         Err(UnlockError::WrongPasskey) => {

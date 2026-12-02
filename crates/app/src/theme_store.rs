@@ -4,6 +4,7 @@
 //! theme's name, mode and raw JSON object; it knows nothing about the toolkit's colour grammar,
 //! which the desktop app checks when it builds the theme.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -158,6 +159,13 @@ pub enum ThemeFileError {
     NotThemeSet { path: PathBuf, value: Option<Value> },
     #[error("the theme file {path} holds {count} themes in `{THEMES_KEY}`, not exactly one{}", split_hint(*.count))]
     ThemeCount { path: PathBuf, count: usize },
+    /// An entry of an imported theme set's `themes` array that is not a theme object.
+    #[error("the theme set {path} has `{THEMES_KEY}[{index}]` {value}, not a theme object")]
+    NotThemeObject {
+        path: PathBuf,
+        index: usize,
+        value: Value,
+    },
     #[error("the theme in {path} has `{NAME_KEY}` {}, not a non-empty string", shown(.value.as_ref()))]
     Name { path: PathBuf, value: Option<Value> },
     #[error("the theme in {} has `{NAME_KEY}` {:?}, the name of a built-in theme", .theme.path.display(), .theme.name)]
@@ -190,6 +198,7 @@ impl ThemeFileError {
             | Self::Json { path, .. }
             | Self::NotThemeSet { path, .. }
             | Self::ThemeCount { path, .. }
+            | Self::NotThemeObject { path, .. }
             | Self::Name { path, .. }
             | Self::Mode { path, .. }
             | Self::UnknownAppColour { path, .. } => path,
@@ -251,6 +260,9 @@ pub struct ThemeListing {
     pub themes: Vec<StoredTheme>,
     /// The files that are not valid themes, ordered by path.
     pub invalid: Vec<ThemeFileError>,
+    /// The bytes of every listed file as this listing read them. A file that could not be read
+    /// has none.
+    pub contents: HashMap<PathBuf, Arc<[u8]>>,
 }
 
 /// The custom themes of one data directory.
@@ -290,6 +302,11 @@ impl ThemeStore {
             .collect();
         let mut listing = ThemeListing::default();
         for file in checked {
+            if let Some(contents) = &file.contents {
+                listing
+                    .contents
+                    .insert(file.path().to_owned(), contents.clone());
+            }
             match file.theme {
                 Err(error) => listing.invalid.push(error),
                 Ok(theme) => match namesake(&names, &theme) {
@@ -406,10 +423,14 @@ impl ThemeStore {
         self.persist_new(&slug, &contents, None)
     }
 
-    /// Saves `edit` into the file of the custom theme called `stored`, ignoring case, and returns
-    /// the file's path. The theme object is read from the file as it is now and edited in place,
-    /// so every key `edit` does not name, including keys set by hand and unknown ones, is kept,
-    /// as is the rest of the theme set. An edit that changes nothing leaves the file untouched.
+    /// Saves the theme editor's draft into the theme file at `path` and returns where the theme
+    /// is now. The file is read again first and must still hold `baseline`, what the editor last
+    /// saw in it, so a change made since is never overwritten or merged unseen. `edit` is written
+    /// into the theme object the file holds, so every key it does not name, including keys set
+    /// by hand and unknown ones, is kept, as is the rest of the theme set; an edit that changes
+    /// nothing leaves the file untouched. `draft` is the whole draft, written where there is no
+    /// theme object to edit: as a new file, as [`Self::insert`] writes one, when the file is gone,
+    /// and over the file when it no longer holds a theme set of one theme.
     ///
     /// A new name, even one differing only in case, renames the theme: its file is written whole
     /// under a slug of the new name, as [`Self::insert`] names a file, and the old file is
@@ -418,67 +439,97 @@ impl ThemeStore {
     /// holding the theme under its old name. Otherwise the file is replaced whole, by renaming a
     /// file written beside it.
     ///
-    /// Errors with [`ThemeWriteError::Missing`] when no theme file has the name `stored`, with
+    /// Errors with [`ThemeWriteError::Changed`] when the file no longer holds `baseline`, with
     /// [`ThemeWriteError::NameTaken`] when the new name is another theme file's or a built-in's,
-    /// ignoring case, with [`ThemeWriteError::Invalid`] when the file is no longer a theme set of
-    /// one theme or the edited theme fails the store's checks, and otherwise when the folder
-    /// cannot be listed or a file cannot be written.
-    pub fn save(&self, stored: &str, edit: &ThemeEdit) -> Result<SavedTheme, ThemeWriteError> {
-        let named = self.named_files()?;
-        let (stored_name, path) = named
-            .iter()
-            .find(|(name, _)| same_theme_name(name, stored))
-            .cloned()
-            .ok_or_else(|| ThemeWriteError::Missing {
-                name: stored.to_owned(),
-            })?;
-        let renamed = edit.name != stored_name;
-        let taken = || {
-            self.built_ins
-                .iter()
-                .chain(
-                    named
-                        .iter()
-                        .filter(|(_, other)| *other != path)
-                        .map(|(name, _)| name),
-                )
-                .any(|taken| same_theme_name(taken, &edit.name))
+    /// ignoring case, with [`ThemeWriteError::Invalid`] when the file cannot be read or the
+    /// edited theme fails the store's checks, and otherwise when the folder cannot be listed or a
+    /// file cannot be written.
+    pub fn save(
+        &self,
+        path: &Path,
+        baseline: &ThemeBaseline,
+        edit: &ThemeEdit,
+        draft: Map<String, Value>,
+    ) -> Result<SavedTheme, ThemeWriteError> {
+        let current = match fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => None,
+            Err(source) => {
+                return Err(ThemeFileError::Read {
+                    path: path.to_owned(),
+                    source,
+                }
+                .into());
+            }
         };
-        if renamed && taken() {
-            return Err(ThemeWriteError::NameTaken {
-                name: edit.name.clone(),
+        let parsed = current
+            .as_deref()
+            .map(|bytes| parse_theme_set(path.to_owned(), bytes));
+        if !baseline.holds(current.as_deref(), parsed.as_ref()) {
+            return Err(ThemeWriteError::Changed {
+                path: path.to_owned(),
             });
         }
-        let ThemeSetFile { mut set, theme } = read_theme_set(path.clone())?;
-        let mut edited = theme.clone();
-        edit.apply(&mut edited);
-        if edited == theme {
+        let unchanged = || SavedTheme {
+            path: path.to_owned(),
+            leftover: None,
+        };
+        let Some(parsed) = parsed else {
             return Ok(SavedTheme {
-                path,
+                path: self.insert(&edit.name, draft)?,
                 leftover: None,
             });
+        };
+        let (mut set, theme, renamed) = match parsed {
+            Ok(ThemeSetFile { set, theme }) => {
+                let mut edited = theme.clone();
+                edit.apply(&mut edited);
+                if edited == theme {
+                    return Ok(unchanged());
+                }
+                let renamed = theme.get(NAME_KEY).and_then(Value::as_str) != Some(&edit.name);
+                (set, edited, renamed)
+            }
+            // A file that no longer holds a theme set of one theme has nothing to keep, so the
+            // whole draft takes its place, in the same file.
+            Err(_) => {
+                let mut theme = draft;
+                edit.apply(&mut theme);
+                let mut set = Map::new();
+                set.insert(NAME_KEY.to_owned(), Value::String(edit.name.clone()));
+                (set, theme, false)
+            }
+        };
+        if renamed {
+            let taken = self
+                .named_files()?
+                .iter()
+                .filter(|(_, other)| other != path)
+                .map(|(name, _)| name)
+                .chain(&self.built_ins)
+                .any(|taken| same_theme_name(taken, &edit.name));
+            if taken {
+                return Err(ThemeWriteError::NameTaken {
+                    name: edit.name.clone(),
+                });
+            }
         }
-        let checked = named_theme(path.clone(), &edit.name, edited, &self.built_ins)?;
+        let checked = named_theme(path.to_owned(), &edit.name, theme, &self.built_ins)?;
         set.insert(
             THEMES_KEY.to_owned(),
             Value::Array(vec![Value::Object(checked.theme)]),
         );
         let contents = pretty_json(set);
         if !renamed {
-            self.staged(&contents)?
-                .persist(&path)
-                .map_err(|error| self.write_error(&path, error.error))?;
-            return Ok(SavedTheme {
-                path,
-                leftover: None,
-            });
+            self.persist_over(path, &contents)?;
+            return Ok(unchanged());
         }
-        let new_path = self.persist_new(&theme_file_slug(&edit.name), &contents, Some(&path))?;
+        let new_path = self.persist_new(&theme_file_slug(&edit.name), &contents, Some(path))?;
         let leftover = if new_path == path {
             None
         } else {
-            let removed = fs::remove_file(&path);
-            left_over(path, removed)
+            let removed = fs::remove_file(path);
+            left_over(path.to_owned(), removed)
         };
         Ok(SavedTheme {
             path: new_path,
@@ -489,7 +540,8 @@ impl ThemeStore {
     /// Writes `contents` to the first free file named with `slug`, trying the names
     /// [`theme_file_name`] gives in turn, and returns its path. `own` is the file the contents
     /// replace, if any, which counts as free. The contents are written whole under a temporary
-    /// name first, and never take the place of another file.
+    /// name first, never take the place of another file, and are durable in the folder when this
+    /// returns.
     fn persist_new(
         &self,
         slug: &str,
@@ -506,7 +558,10 @@ impl ThemeStore {
                 staged.persist_noclobber(&path).map(drop)
             };
             match persisted {
-                Ok(()) => return Ok(path),
+                Ok(()) => {
+                    self.sync()?;
+                    return Ok(path);
+                }
                 Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => number += 1,
                 Err(error) => return Err(self.write_error(&path, error.error)),
             }
@@ -518,30 +573,55 @@ impl ThemeStore {
     /// file is replaced whole, by renaming a file written beside it.
     ///
     /// Errors with [`ThemeWriteError::Missing`] when no theme file has the name, with
-    /// [`ThemeWriteError::Invalid`] when the theme fails the store's checks, and otherwise when
-    /// the folder cannot be listed or the file cannot be written.
+    /// [`ThemeWriteError::Ambiguous`] when more than one has it, which then leaves every file as
+    /// it is, with [`ThemeWriteError::Invalid`] when the theme fails the store's checks, and
+    /// otherwise when the folder cannot be listed or the file cannot be written.
     pub fn replace(
         &self,
         name: &str,
         theme: Map<String, Value>,
     ) -> Result<PathBuf, ThemeWriteError> {
-        let (stored_name, path) = self
+        let holders: Vec<(String, PathBuf)> = self
             .named_files()?
             .into_iter()
-            .find(|(stored, _)| same_theme_name(stored, name))
-            .ok_or_else(|| ThemeWriteError::Missing {
-                name: name.to_owned(),
-            })?;
+            .filter(|(stored, _)| same_theme_name(stored, name))
+            .collect();
+        let (stored_name, path) = match <[_; 1]>::try_from(holders) {
+            Ok([holder]) => holder,
+            Err(holders) if holders.is_empty() => {
+                return Err(ThemeWriteError::Missing {
+                    name: name.to_owned(),
+                });
+            }
+            Err(holders) => {
+                return Err(ThemeWriteError::Ambiguous {
+                    name: name.to_owned(),
+                    paths: holders.into_iter().map(|(_, path)| path).collect(),
+                });
+            }
+        };
         let contents = theme_set_json(named_theme(
             path.clone(),
             &stored_name,
             theme,
             &self.built_ins,
         )?);
-        self.staged(&contents)?
-            .persist(&path)
-            .map_err(|error| self.write_error(&path, error.error))?;
+        self.persist_over(&path, &contents)?;
         Ok(path)
+    }
+
+    /// Replaces the file at `path` whole with `contents`, by renaming a file written beside it,
+    /// and makes the change durable in the folder.
+    fn persist_over(&self, path: &Path, contents: &[u8]) -> Result<(), ThemeWriteError> {
+        self.staged(contents)?
+            .persist(path)
+            .map_err(|error| self.write_error(path, error.error))?;
+        self.sync()
+    }
+
+    /// Syncs the themes folder, so the files renamed into it survive a crash.
+    fn sync(&self) -> Result<(), ThemeWriteError> {
+        sync_dir(&self.dir).map_err(|source| self.write_error(&self.dir, source))
     }
 
     /// A temporary file in the themes folder holding `contents`, whose name the folder listing
@@ -568,6 +648,18 @@ impl ThemeStore {
     }
 }
 
+/// Syncs the folder `dir` itself. On Unix a file renamed into a folder, or removed from it, is
+/// durable only once the folder is synced, so a crash after a rename's removal of the old file
+/// could otherwise keep the removal and lose the new file. Elsewhere a rename is durable on its
+/// own and this does nothing.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    if cfg!(unix) {
+        fs::File::open(dir)?.sync_all()
+    } else {
+        Ok(())
+    }
+}
+
 fn has_theme_extension(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case(THEME_FILE_EXTENSION))
@@ -578,6 +670,8 @@ struct CheckedFile {
     /// The theme's name, whenever the file holds one, whatever other fault it has.
     name: Option<String>,
     theme: Result<StoredTheme, ThemeFileError>,
+    /// The file's bytes, when it could be read.
+    contents: Option<Arc<[u8]>>,
 }
 
 impl CheckedFile {
@@ -592,34 +686,37 @@ impl CheckedFile {
 /// The theme in the file at `path`, checked on its own: beside nothing but the built-in themes
 /// named `built_ins`.
 fn check_file(path: PathBuf, built_ins: &[String]) -> CheckedFile {
-    let theme = match read_theme_object(path.clone()) {
-        Ok(theme) => theme,
-        Err(error) => {
+    let contents: Arc<[u8]> = match fs::read(&path) {
+        Ok(bytes) => bytes.into(),
+        Err(source) => {
             return CheckedFile {
                 name: None,
-                theme: Err(error),
+                theme: Err(ThemeFileError::Read { path, source }),
+                contents: None,
             };
         }
+    };
+    let failed = |error| CheckedFile {
+        name: None,
+        theme: Err(error),
+        contents: Some(contents.clone()),
+    };
+    let theme = match parse_theme_set(path.clone(), &contents) {
+        Ok(file) => file.theme,
+        Err(error) => return failed(error),
     };
     let name = match theme.get(NAME_KEY) {
         Some(Value::String(name)) if !name.trim().is_empty() => name.clone(),
         value => {
             let value = value.cloned();
-            return CheckedFile {
-                name: None,
-                theme: Err(ThemeFileError::Name { path, value }),
-            };
+            return failed(ThemeFileError::Name { path, value });
         }
     };
     CheckedFile {
         name: Some(name.clone()),
         theme: check_theme(path, name, theme, built_ins),
+        contents: Some(contents),
     }
-}
-
-/// The one theme object of the theme set file at `path`.
-fn read_theme_object(path: PathBuf) -> Result<Map<String, Value>, ThemeFileError> {
-    read_theme_set(path).map(|file| file.theme)
 }
 
 /// A theme set file with its one theme object taken out. The set keeps its `themes` key where
@@ -629,13 +726,17 @@ struct ThemeSetFile {
     theme: Map<String, Value>,
 }
 
-/// The theme set file at `path`, with the one theme object its `themes` array holds taken out.
-fn read_theme_set(path: PathBuf) -> Result<ThemeSetFile, ThemeFileError> {
-    let text = match fs::read_to_string(&path) {
+/// The theme set `bytes`, read from the file at `path`, with the one theme object its `themes`
+/// array holds taken out. Bytes that are not UTF-8 cannot be read as `JSON`.
+fn parse_theme_set(path: PathBuf, bytes: &[u8]) -> Result<ThemeSetFile, ThemeFileError> {
+    let text = match std::str::from_utf8(bytes) {
         Ok(text) => text,
-        Err(source) => return Err(ThemeFileError::Read { path, source }),
+        Err(error) => {
+            let source = io::Error::new(io::ErrorKind::InvalidData, error);
+            return Err(ThemeFileError::Read { path, source });
+        }
     };
-    let set: Value = match serde_json::from_str(&text) {
+    let set: Value = match serde_json::from_str(text) {
         Ok(set) => set,
         Err(source) => {
             let line = text
@@ -779,6 +880,12 @@ pub enum ThemeWriteError {
     NameTaken { name: String },
     #[error("there is no theme named {name:?} to replace")]
     Missing { name: String },
+    #[error("the theme name {name:?} is held by more than one file ({}); keep one of them to replace it", shown_paths(.paths))]
+    Ambiguous { name: String, paths: Vec<PathBuf> },
+    #[error("the theme file {path} changed on disk since it was read")]
+    Changed { path: PathBuf },
+    #[error("the theme is {value}, not a theme object")]
+    NotThemeObject { value: Value },
     #[error(transparent)]
     List(#[from] ThemeStoreError),
     #[error("cannot write the theme file {path}")]
@@ -789,14 +896,57 @@ pub enum ThemeWriteError {
     },
 }
 
-/// `theme`, a theme object read from the file at `path` to be imported, once it passes the
-/// checks a file of the themes folder passes on its own: a non-empty name, a light or dark mode
-/// and known app colours. A name a built-in or stored theme has is a collision for the import to
-/// resolve, not a fault. Errors with the [`ThemeFileError`] naming the key and value at fault.
+fn shown_paths(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What a save expects the theme file it writes to hold still: what the theme editor last saw
+/// in it.
+#[derive(Clone, Debug)]
+pub enum ThemeBaseline {
+    /// A theme set of one theme whose object is this. A file that only reformats the object or
+    /// reorders its keys still holds it.
+    Theme(Map<String, Value>),
+    /// Exactly these bytes, or no file at all for `None`.
+    Contents(Option<Arc<[u8]>>),
+}
+
+impl ThemeBaseline {
+    /// Whether a file whose bytes are `current`, `None` when there is no file, and which parsed
+    /// as `parsed`, still holds this.
+    fn holds(
+        &self,
+        current: Option<&[u8]>,
+        parsed: Option<&Result<ThemeSetFile, ThemeFileError>>,
+    ) -> bool {
+        match self {
+            Self::Theme(theme) => matches!(parsed, Some(Ok(file)) if file.theme == *theme),
+            Self::Contents(contents) => current == contents.as_deref(),
+        }
+    }
+}
+
+/// `theme`, the `index`th entry of the `themes` array of the theme set at `path` to be imported,
+/// once it is a theme object that passes the checks a file of the themes folder passes on its
+/// own: a non-empty name, a light or dark mode and known app colours. A name a built-in or
+/// stored theme has is a collision for the import to resolve, not a fault. Errors with the
+/// [`ThemeFileError`] naming the key and value at fault.
 pub fn check_import(
     path: &Path,
-    theme: &Map<String, Value>,
+    index: usize,
+    theme: &Value,
 ) -> Result<StoredTheme, ThemeFileError> {
+    let Value::Object(theme) = theme else {
+        return Err(ThemeFileError::NotThemeObject {
+            path: path.to_owned(),
+            index,
+            value: theme.clone(),
+        });
+    };
     match theme.get(NAME_KEY) {
         Some(Value::String(name)) if !name.trim().is_empty() => {
             check_theme(path.to_owned(), name.clone(), theme.clone(), &[])
@@ -1077,5 +1227,31 @@ mod tests {
             .expect("a file that could not be removed is left over");
         assert_eq!(leftover.path, old);
         assert_eq!(leftover.error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    fn event(kind: EventKind, path: PathBuf) -> notify::Result<Event> {
+        Ok(Event::new(kind).add_path(path))
+    }
+
+    #[test]
+    fn the_watcher_reports_changes_to_the_folder_and_its_files_but_never_reads() {
+        let data_dir = PathBuf::from("/data");
+        let folder = data_dir.join(THEMES_DIR);
+        let child = folder.join("paper.json");
+        let write = EventKind::Modify(notify::event::ModifyKind::Any);
+        let read = EventKind::Access(notify::event::AccessKind::Any);
+
+        assert!(touched(event(read, child.clone()), &folder).is_none());
+        assert!(touched(event(write, data_dir.join("config.toml")), &folder).is_none());
+        assert!(touched(event(write, child), &folder) == Some(Touched::File));
+        assert!(touched(event(write, folder.clone()), &folder) == Some(Touched::Folder));
+    }
+
+    #[test]
+    fn syncing_a_folder_succeeds_and_fails_only_where_folders_are_synced() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        sync_dir(dir.path()).expect("an existing folder syncs");
+        let missing = sync_dir(&dir.path().join("missing"));
+        assert_eq!(missing.is_err(), cfg!(unix), "{missing:?}");
     }
 }

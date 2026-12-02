@@ -1802,7 +1802,8 @@ pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
                             || view.regex_rules_busy()
                             || view.world_books_busy()
                             || view.new_chat_is_storing()
-                            || view.sessions_busy(),
+                            || view.sessions_busy()
+                            || view.themes_busy(),
                     )
                 })
                 .is_ok_and(|busy| busy == Some(true))
@@ -2599,6 +2600,7 @@ pub(crate) fn commit_import(view: &Entity<AppView>, visual: &mut VisualTestConte
     wait_until(visual, |visual| {
         view.read_with(visual, |view, _| view.data_operations().running().is_none())
     });
+    settle_stored_work(visual);
 }
 
 pub(crate) fn import_status(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {

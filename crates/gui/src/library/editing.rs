@@ -166,6 +166,16 @@ impl OpenEditor {
         self.after_save.is_some() && matches!(self.form, EditorForm::SystemPrompt(_))
     }
 
+    /// Whether a save that answers later is under way, which the form waits for: no second save
+    /// and no leaving until it ends.
+    fn saving(&self) -> bool {
+        self.after_save.is_some()
+            && matches!(
+                self.form,
+                EditorForm::SystemPrompt(_) | EditorForm::Theme(_)
+            )
+    }
+
     /// Where Save, Cancel and Escape lead.
     fn finished(&self) -> Leave {
         self.arrival.finished()
@@ -321,7 +331,7 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.editor.is_some() || self.import.is_some() {
+        if self.holds_editor_or_import() {
             return false;
         }
         self.switch_kind(Kind::SystemPrompt, window, cx);
@@ -403,6 +413,12 @@ impl Library {
         cx.notify();
     }
 
+    /// Whether an editor or the Import view is open, which a request from outside the Library to
+    /// show another list or editor must not replace.
+    pub(super) fn holds_editor_or_import(&self) -> bool {
+        self.editor.is_some() || self.import.is_some()
+    }
+
     pub(crate) fn has_unsaved_draft(&self, cx: &App) -> bool {
         self.editor
             .as_ref()
@@ -437,7 +453,7 @@ impl Library {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
-        if editor.asking || editor.saving_prompt() {
+        if editor.asking || editor.saving() {
             return;
         }
         if !dirty {
@@ -480,7 +496,7 @@ impl Library {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
-        if editor.saving_prompt() {
+        if editor.saving() {
             return;
         }
         let request = match &editor.form {
@@ -507,9 +523,11 @@ impl Library {
                 .update(cx, |form, cx| form.draft(window, cx))
                 .map(|draft| LibraryEvent::WorldBook(WorldBookRequest::Save(draft)))
                 .map_err(|error| error_chain(&error)),
-            EditorForm::Theme(form) => form
-                .update(cx, |form, cx| form.draft(cx))
-                .map(|draft| LibraryEvent::ThemeDraft(ThemeDraftRequest::Save(draft))),
+            EditorForm::Theme(form) => form.update(cx, |form, cx| {
+                let draft = form.draft(cx)?;
+                form.start_saving(cx);
+                Ok(LibraryEvent::ThemeDraft(ThemeDraftRequest::Save(draft)))
+            }),
         };
         match request {
             Ok(request) => {

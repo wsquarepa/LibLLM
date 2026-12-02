@@ -1,7 +1,9 @@
 //! The Themes row list, with each theme's mode, base colours and use in the configuration.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use adamantine_app::theme_store::{Mode, copy_name, same_theme_name};
 use adamantine_core::config::AppearanceConfig;
@@ -109,8 +111,13 @@ impl ListedTheme {
         }
     }
 
-    /// What this row says the file at `path` holds, if it is that file's row.
-    fn listed_file(&self, path: &Path) -> Option<ThemeFile> {
+    /// What this row says the file at `path` holds, if it is that file's row. `contents` holds
+    /// each file's bytes as the rows were listed.
+    fn listed_file(
+        &self,
+        path: &Path,
+        contents: &HashMap<PathBuf, Arc<[u8]>>,
+    ) -> Option<ThemeFile> {
         match self {
             Self::Valid { preview, .. } => match &preview.source {
                 ThemeSource::File(file) if file == path => Some(ThemeFile::Theme {
@@ -119,8 +126,10 @@ impl ListedTheme {
                 }),
                 ThemeSource::File(_) | ThemeSource::BuiltIn(_) => None,
             },
-            Self::Invalid { error, .. } => (error.path() == path)
-                .then(|| ThemeFile::Invalid(error_chain(error.as_ref()).into())),
+            Self::Invalid { error, .. } => (error.path() == path).then(|| ThemeFile::Invalid {
+                reason: error_chain(error.as_ref()).into(),
+                contents: contents.get(path).cloned(),
+            }),
         }
     }
 
@@ -224,9 +233,10 @@ impl Library {
         self.themes.shown().map(ListedTheme::label).collect()
     }
 
-    /// Opens the Themes list if the Library is free to switch kinds.
+    /// Opens the Themes list if the Library is free to switch kinds. Like any switch of kind, it
+    /// ends whatever was in progress on a row of the list it leaves.
     pub(crate) fn browse_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.editor.is_some() || self.import.is_some() {
+        if self.holds_editor_or_import() {
             return false;
         }
         self.switch_kind(Kind::Theme, window, cx);
@@ -234,10 +244,12 @@ impl Library {
         true
     }
 
+    /// Lists `previews` and `invalid`, the themes as just read, whose files held `contents`.
     pub(crate) fn show_themes(
         &mut self,
         previews: Vec<ThemePreview>,
         invalid: &[Rc<InvalidTheme>],
+        contents: Rc<HashMap<PathBuf, Arc<[u8]>>>,
         appearance: &AppearanceConfig,
         cx: &mut Context<Self>,
     ) {
@@ -270,6 +282,7 @@ impl Library {
             .collect();
         rows.sort_by_cached_key(|row| row.name().to_lowercase());
         self.themes.relist(Ok(rows));
+        self.theme_contents = contents;
         self.show_editor_its_file(cx);
         cx.notify();
     }
@@ -287,7 +300,7 @@ impl Library {
             .themes
             .all()
             .iter()
-            .find_map(|row| row.listed_file(&path))
+            .find_map(|row| row.listed_file(&path, &self.theme_contents))
             .unwrap_or(ThemeFile::Deleted);
         form.update(cx, |form, cx| form.file_listed(listed, cx));
     }
@@ -301,15 +314,12 @@ impl Library {
         else {
             return;
         };
-        let Some(name) = self
-            .themes
-            .all()
-            .iter()
-            .find_map(|row| match row.listed_file(&path) {
+        let Some(name) = self.themes.all().iter().find_map(|row| {
+            match row.listed_file(&path, &self.theme_contents) {
                 Some(ThemeFile::Theme { name, .. }) => Some(name),
                 _ => None,
-            })
-        else {
+            }
+        }) else {
             return;
         };
         if let Some(arrival) = self.drop_editor_to_reopen() {
@@ -487,7 +497,7 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.editor.is_some() || self.import.is_some() {
+        if self.holds_editor_or_import() {
             return false;
         }
         self.switch_kind(Kind::Theme, window, cx);
@@ -527,6 +537,16 @@ impl Library {
         );
         cx.emit(LibraryEvent::ThemeDraft(ThemeDraftRequest::Preview(theme)));
         true
+    }
+
+    /// Keeps the theme editor open after its save was refused because the draft's file no longer
+    /// held what the user last saw, and shows the notice about what it holds now.
+    pub(crate) fn theme_file_changed(&mut self, cx: &mut Context<Self>) {
+        let form = self.theme_editor().cloned();
+        self.refuse_save(|_, _| {}, cx);
+        if let Some(form) = form {
+            form.update(cx, |form, cx| form.file_changed_under_save(cx));
+        }
     }
 
     /// Records that the draft was stored as the theme called `name`, and leaves for where the

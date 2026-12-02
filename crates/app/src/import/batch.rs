@@ -7,6 +7,7 @@
 //! So a name is taken exactly when the adapter's "find by name" would find it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use adamantine_storage::db::Database;
 
@@ -88,6 +89,9 @@ impl Resolution {
 pub struct StoredNames {
     stored: HashMap<ImportKind, HashSet<String>>,
     built_in: HashMap<ImportKind, HashSet<String>>,
+    /// Why the stored names of a kind could not be read. Only a batch holding an item of that
+    /// kind needs them.
+    unreadable: HashMap<ImportKind, Arc<ImportError>>,
 }
 
 /// The comparison keys the earlier entries of a batch take, per kind, and what each was taken
@@ -97,20 +101,35 @@ type BatchKeys = HashMap<ImportKind, HashMap<String, Taken>>;
 impl StoredNames {
     /// Reads the comparison keys of every kind's stored items as their adapters store them, so
     /// they are the keys "find by name" compares against: those of `db`, and the names `themes`
-    /// takes beside its built-in themes.
+    /// takes beside its built-in themes. A themes folder that cannot be listed is kept as
+    /// [`Self::unreadable`] for themes, so it holds back only a batch that holds a theme.
     ///
-    /// Errors when a kind's stored items cannot be listed.
+    /// Errors when a database kind's stored items cannot be listed.
     pub fn read(db: &Database, themes: &ThemeStore) -> Result<Self, ImportError> {
         let mut stored = DATABASE_KINDS
             .into_iter()
             .map(|kind| Ok((kind, stored_keys(db, kind)?)))
             .collect::<Result<HashMap<_, _>, ImportError>>()?;
-        let (custom, built_in) = theme::keys(themes).map_err(ImportError::ThemeNames)?;
-        stored.insert(ImportKind::Theme, custom);
+        let mut unreadable = HashMap::new();
+        match theme::stored_keys(themes) {
+            Ok(custom) => {
+                stored.insert(ImportKind::Theme, custom);
+            }
+            Err(error) => {
+                unreadable.insert(ImportKind::Theme, Arc::new(ImportError::ThemeNames(error)));
+            }
+        }
         Ok(Self {
             stored,
-            built_in: HashMap::from([(ImportKind::Theme, built_in)]),
+            built_in: HashMap::from([(ImportKind::Theme, theme::built_in_keys(themes))]),
+            unreadable,
         })
+    }
+
+    /// Why the stored names of `kind` could not be read, when they could not. A batch that holds
+    /// an item of `kind` cannot be resolved without them, so it cannot be committed.
+    pub fn unreadable(&self, kind: ImportKind) -> Option<&ImportError> {
+        self.unreadable.get(&kind).map(Arc::as_ref)
     }
 
     /// What takes the comparison key `key` of a `kind` among the stored and built-in items.

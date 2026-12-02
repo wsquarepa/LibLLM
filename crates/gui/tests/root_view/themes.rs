@@ -2527,3 +2527,165 @@ async fn save_after_keep_editing_writes_every_colour_the_form_shows_including_al
          loses the key the hand edit set"
     );
 }
+
+#[gpui::test]
+async fn saving_writes_the_edited_file_and_never_another_that_takes_its_name(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.light_theme = "Paper".to_owned();
+    let Opened {
+        view, mut visual, ..
+    } = open_with_theme_files(cx, config, &[("zz-paper.json", paper("#123456"))]);
+    edit_theme(&mut visual, "Paper");
+    set_colour(&mut visual, "foreground", "#111111");
+    let namesake = paper("#999999");
+
+    save_theme_file("a-paper.json", namesake.clone());
+    save_draft(&mut visual);
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(
+        fs::read(adamantine_config::data_dir().join("themes/a-paper.json"))
+            .expect("the namesake is readable"),
+        namesake,
+        "a file that only shares the edited theme's name is never written"
+    );
+    assert_eq!(
+        stored_theme("zz-paper.json"),
+        json!({
+            "name": "Paper",
+            "mode": "light",
+            "colors": { "background": "#123456", "foreground": "#111111" }
+        })
+    );
+}
+
+#[gpui::test]
+async fn a_hand_edit_written_just_before_save_shows_the_notice_instead_of_merging_with_the_draft(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view, mut visual, ..
+    } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+    set_colour(&mut visual, "foreground", "#111111");
+    let hand_edit = theme_file(json!({
+        "name": "Paper",
+        "mode": "light",
+        "radius": 3,
+        "colors": { "background": "#abcdef" }
+    }));
+
+    // Saved at once, before the watcher can report the hand edit.
+    save_theme_file("paper.json", hand_edit.clone());
+    save_draft(&mut visual);
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Themes / Paper"),
+        "the save is refused and the editor stays open"
+    );
+    assert_eq!(
+        fs::read(adamantine_config::data_dir().join("themes/paper.json"))
+            .expect("the theme file is readable"),
+        hand_edit,
+        "the draft is not merged into the hand edit"
+    );
+    wait_for_reload(&mut visual, |visual| {
+        rendered(visual, THEME_FILE_NOTICE_SELECTOR).is_some()
+    });
+    assert_eq!(
+        file_notice(&view, &visual).as_deref(),
+        Some("This theme's file changed on disk")
+    );
+
+    click(&mut visual, THEME_FILE_KEEP_EDITING_SELECTOR);
+    save_draft(&mut visual);
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(
+        stored_theme("paper.json"),
+        json!({
+            "name": "Paper",
+            "mode": "light",
+            "radius": 3,
+            "colors": { "background": "#123456", "foreground": "#111111" }
+        }),
+        "after Keep editing, Save writes the draft over the hand edit deliberately"
+    );
+}
+
+#[gpui::test]
+async fn save_after_keep_editing_over_a_file_that_no_longer_parses_writes_that_file_and_no_other(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view, mut visual, ..
+    } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+    set_colour(&mut visual, "foreground", "#111111");
+
+    save_theme_file("paper.json", b"{ \"themes\": [".to_vec());
+    wait_for_reload(&mut visual, |visual| {
+        rendered(visual, THEME_FILE_NOTICE_SELECTOR).is_some()
+    });
+    click(&mut visual, THEME_FILE_KEEP_EDITING_SELECTOR);
+    save_draft(&mut visual);
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(theme_files(), ["paper.json"], "no second file is written");
+    assert_eq!(
+        stored_theme("paper.json"),
+        json!({
+            "name": "Paper",
+            "mode": "light",
+            "colors": { "background": "#123456", "foreground": "#111111" }
+        })
+    );
+}
+
+#[gpui::test]
+async fn after_keep_editing_the_preview_shows_what_save_writes(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let Opened { mut visual, .. } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+    set_colour(&mut visual, "foreground", "#111111");
+    let inherited = active_look(&mut visual).radius;
+    assert_ne!(inherited, px(3.));
+
+    save_theme_file(
+        "paper.json",
+        theme_file(json!({
+            "name": "Paper",
+            "mode": "light",
+            "radius": 3,
+            "colors": { "background": "#abcdef" }
+        })),
+    );
+    wait_for_reload(&mut visual, |visual| {
+        rendered(visual, THEME_FILE_NOTICE_SELECTOR).is_some()
+    });
+    assert_eq!(
+        active_look(&mut visual).radius,
+        inherited,
+        "the draft stays on the window until the user chooses"
+    );
+
+    click(&mut visual, THEME_FILE_KEEP_EDITING_SELECTOR);
+
+    let look = active_look(&mut visual);
+    assert_eq!(
+        look.radius,
+        px(3.),
+        "the hand edit's radius, which Save keeps"
+    );
+    assert_eq!(
+        (look.colors.background, look.colors.foreground),
+        (rgb(0x123456).into(), rgb(0x111111).into()),
+        "every colour the form shows, which Save writes"
+    );
+}

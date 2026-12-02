@@ -1492,6 +1492,11 @@ async fn an_unnamed_theme_is_refused_on_its_own_row_and_its_siblings_still_impor
         "the reason names the key and value: {numbered}"
     );
     assert_eq!(
+        (rows[0].name.as_str(), rows[2].name.as_str()),
+        ("unnamed.json", "unnamed.json"),
+        "a theme without a name is titled by its file"
+    );
+    assert_eq!(
         (rows[1].name.as_str(), &rows[1].state),
         ("Ocean", &RowState::Ready)
     );
@@ -1537,5 +1542,150 @@ async fn a_new_theme_whose_file_name_is_in_use_takes_the_next_free_one(cx: &mut 
             ("ocean.json".to_owned(), vec![theme_value(deep)]),
         ],
         "the file of another theme is never taken"
+    );
+}
+
+#[gpui::test]
+async fn an_entry_of_a_set_that_is_not_an_object_is_refused_on_its_own_row_naming_its_index(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let set = theme_set(&[OCEAN_THEME, "7", PAPER_THEME]);
+    let (_files, paths) = files_to_import(&[("entries.json", &set)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+
+    let rows = import_rows(&view, &mut visual);
+    let shown: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+    assert_eq!(shown, ["Ocean", "entries.json", "Paper"]);
+    assert_eq!(
+        (&rows[0].state, &rows[2].state),
+        (&RowState::Ready, &RowState::Ready)
+    );
+    let RowState::Unreadable(reason) = &rows[1].state else {
+        panic!(
+            "the entry that is not an object is not refused: {:?}",
+            rows[1]
+        );
+    };
+    assert!(
+        reason.contains("`themes[1]`") && reason.contains(" 7,"),
+        "the reason names the entry and its value: {reason}"
+    );
+
+    commit_import(&view, &mut visual);
+
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 2 of 2")
+    );
+    assert_eq!(
+        theme_files(),
+        [
+            ("ocean.json".to_owned(), vec![theme_value(OCEAN_THEME)]),
+            ("paper.json".to_owned(), vec![theme_value(PAPER_THEME)]),
+        ]
+    );
+}
+
+#[gpui::test]
+async fn replace_against_a_name_two_files_hold_is_refused_on_its_row_and_writes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    write_theme_file("a-ocean.json", OCEAN_THEME);
+    write_theme_file(
+        "b-ocean.json",
+        r##"{"name": "ocean", "mode": "dark", "colors": {"background": "#000001"}}"##,
+    );
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let stored = theme_files();
+    let deeper = r##"{"name": "Ocean", "mode": "dark", "colors": {"background": "#405060"}}"##;
+    let set = theme_set(&[deeper]);
+    let (_files, paths) = files_to_import(&[("deeper.json", &set)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    choose_replace(&mut visual, 0, 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    commit_import(&view, &mut visual);
+
+    let rows = import_rows(&view, &mut visual);
+    let RowState::Failed(reason) = &rows[0].state else {
+        panic!("the replace is not refused: {:?}", rows[0]);
+    };
+    assert!(
+        reason.contains("more than one file")
+            && reason.contains("a-ocean.json")
+            && reason.contains("b-ocean.json"),
+        "the reason names the files that hold the name: {reason}"
+    );
+    assert_eq!(theme_files(), stored, "nothing is written");
+}
+
+#[gpui::test]
+async fn an_unreadable_themes_folder_does_not_block_importing_other_kinds(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    // A file where the folder belongs cannot be listed.
+    std::fs::write(adamantine_config::data_dir().join("themes"), "not a folder")
+        .expect("the file is written");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("lore.json", DROPPED_BOOK)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+
+    let rows = import_rows(&view, &mut visual);
+    assert_eq!(
+        row_summaries(&rows)[0].0,
+        Some(ImportKind::WorldBook),
+        "{rows:?}"
+    );
+    assert_eq!(import_status(&view, &visual), None);
+
+    commit_import(&view, &mut visual);
+
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 1 of 1")
+    );
+}
+
+#[gpui::test]
+async fn an_unreadable_themes_folder_holds_back_a_batch_with_a_theme_and_says_why(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    std::fs::write(adamantine_config::data_dir().join("themes"), "not a folder")
+        .expect("the file is written");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let set = theme_set(&[OCEAN_THEME]);
+    let (_files, paths) = files_to_import(&[("lore.json", DROPPED_BOOK), ("ocean.json", &set)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+
+    click(&mut visual, IMPORT_COMMIT_SELECTOR);
+    settle_stored_work(&mut visual);
+
+    let status = import_status(&view, &visual).expect("a status says why");
+    assert!(
+        status.contains("themes folder"),
+        "the status names the themes folder: {status}"
+    );
+    assert!(
+        import_rows(&view, &mut visual)
+            .iter()
+            .all(|row| row.state == RowState::Ready),
+        "nothing is stored"
     );
 }

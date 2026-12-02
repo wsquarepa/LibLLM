@@ -33,7 +33,9 @@ mod world_book_editing;
 mod world_book_editor;
 mod world_book_list;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use adamantine_app::characters::{LibraryEntries, LibraryEntry};
@@ -459,6 +461,8 @@ pub struct Library {
     system_prompts: SystemPromptList,
     regex: RegexList,
     themes: ThemeList,
+    /// The bytes of each theme file as the themes were last listed.
+    theme_contents: Rc<HashMap<PathBuf, Arc<[u8]>>>,
     world_books: WorldBookList,
     editor: Option<OpenEditor>,
     import: Option<OpenImport>,
@@ -517,6 +521,7 @@ impl Library {
             system_prompts: SystemPromptList::new(cx),
             regex: RegexList::new(cx),
             themes: ThemeList::new(cx),
+            theme_contents: Rc::default(),
             world_books: WorldBookList::new(cx),
             editor: None,
             import: None,

@@ -193,9 +193,11 @@ pub struct AppView {
     themes: CustomThemes,
     /// Reads the themes folder again on each change the store reports, while it is watched.
     theme_watch: Option<Task<()>>,
-    /// Counts the synchronous re-reads of the themes folder, so the watcher can tell that one
-    /// overtook the listing it was reading.
+    /// Counts the reads of the themes folder asked for, each moving it on as it is asked for, so
+    /// a listing can tell that a newer one overtook it while it was read.
     theme_generation: u64,
+    /// The theme file writes, and the reads of the folder after the app's own writes, under way.
+    theme_tasks: usize,
     /// The configured theme the window shows a built-in in place of, as its toast says.
     theme_fallback: Option<Fallback>,
     /// The theme editor's draft, which the window shows in place of the configured theme while
@@ -445,6 +447,7 @@ impl AppView {
             themes,
             theme_watch: None,
             theme_generation: 0,
+            theme_tasks: 0,
             theme_fallback,
             theme_preview: None,
             update_check,

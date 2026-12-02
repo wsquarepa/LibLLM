@@ -25,6 +25,7 @@ use gpui::{
 pub use self::drop::IMPORT_DROP_OVERLAY_SELECTOR;
 pub(crate) use self::drop::{drop_overlay, file_drop_layer};
 use crate::settings_modal::choices::{Choice, ChoiceSelect, choice_select, show_choice};
+use crate::theme::InvalidTheme;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 pub const IMPORT_VIEW_SELECTOR: &str = "import-view";
@@ -189,7 +190,7 @@ struct Item {
     content: ImportItem,
     /// Why the item cannot be stored, when it fails its kind's checks. It takes no name and is
     /// never committed.
-    refused: Option<String>,
+    refused: Option<Box<InvalidTheme>>,
     choice: CollisionChoice,
     choice_select: ChoiceSelect<CollisionChoice>,
     /// Whether `choice_select` lists Replace.
@@ -351,12 +352,18 @@ impl ImportView {
                     for item in items {
                         let live = resolutions.next().flatten();
                         if let Some(reason) = &item.refused {
+                            // A theme without a name is titled by its file.
+                            let name = if item.name.is_empty() {
+                                file.name()
+                            } else {
+                                item.name.clone()
+                            };
                             rows.push(row(
                                 Some(item.kind),
-                                item.name.clone(),
+                                name,
                                 item.preview.clone(),
                                 None,
-                                RowState::Unreadable(reason.clone()),
+                                RowState::Unreadable(error_chain(reason.as_ref())),
                             ));
                             continue;
                         }
@@ -401,6 +408,12 @@ impl ImportView {
         if let Some(Err(error)) = &self.stored {
             return Some(format!("The stored names could not be read: {error}"));
         }
+        if let Some(error) = self.unresolvable() {
+            return Some(format!(
+                "The stored names could not be read: {}",
+                error_chain(error)
+            ));
+        }
         let (imported, done, total) = self.commit_counts();
         match self.phase {
             Phase::Choosing => self
@@ -442,7 +455,21 @@ impl ImportView {
         self.phase == Phase::Choosing
             && !self.is_reading()
             && matches!(self.stored, Some(Ok(_)))
+            && self.unresolvable().is_none()
             && self.ready_count() > 0
+    }
+
+    /// Why the stored names of a kind an item to be stored has could not be read, which leaves
+    /// its collisions unknown.
+    fn unresolvable(&self) -> Option<&ImportError> {
+        let Some(Ok(stored)) = &self.stored else {
+            return None;
+        };
+        self.files
+            .iter()
+            .flat_map(ImportFile::items)
+            .filter(|item| item.refused.is_none())
+            .find_map(|item| stored.unreadable(item.kind))
     }
 
     /// Whether "Import N" can start now, with no other data operation running.
@@ -632,9 +659,7 @@ impl ImportView {
         cx: &mut Context<Self>,
     ) -> Item {
         let refused = match &item {
-            ImportItem::Theme(theme) => crate::theme::check_import(path, theme, cx)
-                .err()
-                .map(|error| error_chain(&error)),
+            ImportItem::Theme(theme) => crate::theme::check_import(path, id.item, theme, cx).err(),
             _ => None,
         };
         let (choice_select, subscription) = choice_select(

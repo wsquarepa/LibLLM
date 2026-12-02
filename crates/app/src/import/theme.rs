@@ -24,52 +24,52 @@ pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
         .is_some_and(|object| object.get(THEMES_KEY).is_some_and(Value::is_array))
 }
 
-/// One item per theme of the set, in file order, each the theme's object as the set holds it.
+/// One item per entry of the set's `themes` array, in file order, each the entry as the set
+/// holds it. An entry that is not a theme object is an item all the same, which the theme's own
+/// check refuses ([`crate::theme_store::check_import`]), so it never stops the other themes of
+/// its set.
 ///
 /// Errors when the file is not UTF-8 or not JSON, with [`ImportError::NotThemeSet`] when it is
-/// not an object whose `themes` array holds only objects, and with
-/// [`ImportError::EmptyThemeSet`] when that array is empty.
+/// not an object with a `themes` array, and with [`ImportError::EmptyThemeSet`] when that array
+/// is empty.
 pub(super) fn parse(file: &FileContent<'_>) -> Result<Vec<ImportItem>, ImportError> {
     let set: Value =
         serde_json::from_str(file.text()?).map_err(|source| ImportError::InvalidJson {
             path: file.path.to_owned(),
             source: source.into(),
         })?;
-    let not_theme_set = || ImportError::NotThemeSet {
-        path: file.path.to_owned(),
-    };
     let Some(Value::Array(themes)) = set.get(THEMES_KEY) else {
-        return Err(not_theme_set());
+        return Err(ImportError::NotThemeSet {
+            path: file.path.to_owned(),
+        });
     };
     if themes.is_empty() {
         return Err(ImportError::EmptyThemeSet {
             path: file.path.to_owned(),
         });
     }
-    themes
-        .iter()
-        .map(|theme| match theme {
-            Value::Object(theme) => Ok(ImportItem::Theme(theme.clone())),
-            _ => Err(not_theme_set()),
-        })
-        .collect()
+    Ok(themes.iter().cloned().map(ImportItem::Theme).collect())
 }
 
-/// The theme's `name`, or an empty name when it has no name string, which the theme's own check
-/// refuses.
-pub(super) fn name(theme: &Map<String, Value>) -> &str {
+/// The theme's `name`, or an empty name when it has no name string or is no theme object, which
+/// the theme's own check refuses.
+pub(super) fn name(theme: &Value) -> &str {
     theme
         .get(NAME_KEY)
         .and_then(Value::as_str)
         .unwrap_or_default()
 }
 
-pub(super) fn set_name(theme: &mut Map<String, Value>, name: String) {
-    theme.insert(NAME_KEY.to_owned(), Value::String(name));
+/// Gives the theme the name `name`. An entry that is no theme object has no name to set, and is
+/// never stored.
+pub(super) fn set_name(theme: &mut Value, name: String) {
+    if let Value::Object(theme) = theme {
+        theme.insert(NAME_KEY.to_owned(), Value::String(name));
+    }
 }
 
 /// "Theme · Light" or "Theme · Dark" after the theme's mode, or "Theme" when its mode is neither.
-pub(super) fn preview(theme: &Map<String, Value>) -> String {
+pub(super) fn preview(theme: &Value) -> String {
     match theme.get(MODE_KEY).and_then(Value::as_str) {
         Some("light") => "Theme · Light".to_owned(),
         Some("dark") => "Theme · Dark".to_owned(),
@@ -81,32 +81,38 @@ pub(super) fn name_key(name: &str) -> String {
     theme_name_key(name)
 }
 
-/// The comparison keys of the names the themes folder takes, then those of the built-in themes,
-/// which an import never replaces.
-pub(super) fn keys(
-    store: &ThemeStore,
-) -> Result<(HashSet<String>, HashSet<String>), ThemeStoreError> {
-    let stored = store.names()?.iter().map(|name| name_key(name)).collect();
-    let built_in = store
+/// The comparison keys of the names the themes folder takes. Errors when the folder exists and
+/// cannot be listed.
+pub(super) fn stored_keys(store: &ThemeStore) -> Result<HashSet<String>, ThemeStoreError> {
+    Ok(store.names()?.iter().map(|name| name_key(name)).collect())
+}
+
+/// The comparison keys of the built-in themes' names, which an import never replaces.
+pub(super) fn built_in_keys(store: &ThemeStore) -> HashSet<String> {
+    store
         .built_in_names()
         .iter()
         .map(|name| name_key(name))
-        .collect();
-    Ok((stored, built_in))
+        .collect()
 }
 
-/// Writes the theme as a new file of the themes folder.
-pub(super) fn insert(
-    store: &ThemeStore,
-    theme: &Map<String, Value>,
-) -> Result<(), ThemeWriteError> {
-    store.insert(name(theme), theme.clone()).map(drop)
+/// Writes the theme as a new file of the themes folder. Errors with
+/// [`ThemeWriteError::NotThemeObject`] when it is no theme object.
+pub(super) fn insert(store: &ThemeStore, theme: &Value) -> Result<(), ThemeWriteError> {
+    store.insert(name(theme), object(theme)?).map(drop)
 }
 
 /// Overwrites the file of the stored theme the theme's name finds, keeping the stored name.
-pub(super) fn replace(
-    store: &ThemeStore,
-    theme: &Map<String, Value>,
-) -> Result<(), ThemeWriteError> {
-    store.replace(name(theme), theme.clone()).map(drop)
+/// Errors with [`ThemeWriteError::NotThemeObject`] when it is no theme object.
+pub(super) fn replace(store: &ThemeStore, theme: &Value) -> Result<(), ThemeWriteError> {
+    store.replace(name(theme), object(theme)?).map(drop)
+}
+
+fn object(theme: &Value) -> Result<Map<String, Value>, ThemeWriteError> {
+    match theme {
+        Value::Object(theme) => Ok(theme.clone()),
+        value => Err(ThemeWriteError::NotThemeObject {
+            value: value.clone(),
+        }),
+    }
 }

@@ -4,8 +4,9 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
-use adamantine_app::theme_store::{Mode, ThemeEdit, same_theme_name};
+use adamantine_app::theme_store::{Mode, ThemeBaseline, ThemeEdit, same_theme_name};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Role,
     SharedString, Subscription, Window, div, prelude::*,
@@ -47,6 +48,7 @@ const RESET_COLOURS: &str = "Reset all colours";
 const NEW_THEME_TITLE: &str = "New theme";
 const FILE_CHANGED: &str = "This theme's file changed on disk";
 const FILE_DELETED: &str = "The file was deleted. Save writes the draft to it again.";
+const SAVE_AGAIN: &str = "Save again to write the draft over it.";
 const MODES: [Mode; 2] = [Mode::Light, Mode::Dark];
 
 /// The colours that drive the rest, at the top of the editor.
@@ -204,16 +206,27 @@ pub(super) struct ThemeStart {
 /// What a save stores.
 #[derive(Clone, Debug)]
 pub(crate) struct ThemeDraft {
-    /// The name of the stored theme the edit is saved into, or `None` to store a new theme.
-    pub(crate) stored: Option<String>,
-    /// The whole draft: the theme object it started from with the edit written into it.
+    /// The stored theme the edit is saved into, or `None` to store a new theme.
+    pub(crate) stored: Option<StoredDraft>,
+    /// The whole draft: the theme object it is shown on with the edit written into it.
     pub(crate) theme: Map<String, Value>,
     pub(crate) edit: ThemeEdit,
 }
 
-/// The edited theme's file as the themes folder was last listed. Its content is compared as the
-/// theme object the store parsed, not as bytes, so a hand edit that only reformats the file or
-/// reorders its keys changes nothing the draft or a save would act on, and is no change.
+/// Where a draft of a stored theme is saved.
+#[derive(Clone, Debug)]
+pub(crate) struct StoredDraft {
+    /// The name the theme's file holds as last listed, which the config's slots may name.
+    pub(crate) name: String,
+    /// The file the editor opened, which the save writes.
+    pub(crate) path: PathBuf,
+    /// What the user last saw the file hold, which it must hold still to be written.
+    pub(crate) baseline: ThemeBaseline,
+}
+
+/// The edited theme's file as the themes folder was last listed. A valid theme is compared as
+/// the theme object the store parsed, not as bytes, so a hand edit that only reformats the file
+/// or reorders its keys changes nothing the draft or a save would act on, and is no change.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ThemeFile {
     /// It holds a valid theme called `name`, whose theme object is `theme`.
@@ -221,19 +234,39 @@ pub(super) enum ThemeFile {
         name: String,
         theme: Rc<Map<String, Value>>,
     },
-    /// It is not a valid theme, for this reason. The listing carries no theme object for such a
-    /// file, so a change from one invalid content to another with the same reason goes unseen.
-    Invalid(SharedString),
+    /// It is not a valid theme, for `reason`. It is compared by its bytes, `None` when they could
+    /// not be read, since the listing has no theme object for it.
+    Invalid {
+        reason: SharedString,
+        contents: Option<Arc<[u8]>>,
+    },
     Deleted,
+}
+
+impl ThemeFile {
+    /// What a save requires the file to hold still once the user has seen it hold this.
+    fn baseline(&self) -> ThemeBaseline {
+        match self {
+            Self::Theme { theme, .. } => ThemeBaseline::Theme((**theme).clone()),
+            Self::Invalid { contents, .. } => ThemeBaseline::Contents(contents.clone()),
+            Self::Deleted => ThemeBaseline::Contents(None),
+        }
+    }
 }
 
 pub struct ThemeEditor {
     start: ThemeStart,
     /// The edited theme's file as last listed, while it is not what the draft started from.
     on_disk: Option<ThemeFile>,
-    /// Whether the notice about `on_disk` shows. Keep editing hides it until the file changes
-    /// again.
+    /// Whether the notice about `on_disk` is due. Keep editing dismisses it until the file
+    /// changes again.
     notice: bool,
+    /// What the user last saw the file hold, while it is not what the draft started from: the
+    /// `on_disk` they kept editing over. A save requires the file to hold it still.
+    accepted: Option<ThemeFile>,
+    /// Whether a save is under way, which holds the notice back until it ends: a save that
+    /// succeeds closes the editor, so its own write is never shown as a change on disk.
+    saving: bool,
     name: Entity<InputState>,
     mode: Mode,
     colours: Entity<ThemeColours>,
@@ -275,6 +308,8 @@ impl ThemeEditor {
             start,
             on_disk: None,
             notice: false,
+            accepted: None,
+            saving: false,
             name,
             colours,
             name_error: None,
@@ -285,7 +320,10 @@ impl ThemeEditor {
 
     /// The accessible label of the notice that the theme's file changed on disk, while it shows.
     pub fn file_notice(&self) -> Option<String> {
-        let on_disk = self.on_disk.as_ref().filter(|_| self.notice)?;
+        let on_disk = self
+            .on_disk
+            .as_ref()
+            .filter(|_| self.notice && !self.saving)?;
         Some(match file_change_reason(on_disk) {
             Some(reason) => format!("{FILE_CHANGED}. {reason}"),
             None => FILE_CHANGED.to_owned(),
@@ -300,11 +338,11 @@ impl ThemeEditor {
             .map(|stored| stored.path.as_path())
     }
 
-    /// Takes in what the themes folder now holds in the draft's file, and shows the notice when
-    /// that changed since the last listing and is not what the draft started from. The app's own
-    /// saves never show it: a successful save leaves the editor in the same update as the
-    /// `reload_themes` that lists the saved file, and an editor opened after it starts from the
-    /// file as saved.
+    /// Takes in what the themes folder now holds in the draft's file, and makes the notice due
+    /// when that changed since the last listing and is not what the draft started from. The
+    /// app's own saves never show it: the notice is held back while a save is under way, and a
+    /// save that succeeds closes the editor before it ends. An editor opened afterwards starts
+    /// from the file as saved.
     pub(super) fn file_listed(&mut self, listed: ThemeFile, cx: &mut Context<Self>) {
         let started = self.start.stored.as_ref().map(|stored| ThemeFile::Theme {
             name: stored.name.clone(),
@@ -316,18 +354,65 @@ impl ThemeEditor {
             self.on_disk = on_disk;
             cx.notify();
         }
+        // The file holds what the user has seen, whether as the draft started or as kept.
+        if !self.notice {
+            self.accepted = self.on_disk.clone();
+        }
     }
 
+    /// Dismisses the notice and shows the draft as a save now writes it: over the file's current
+    /// theme, when the file holds one.
     fn keep_editing(&mut self, cx: &mut Context<Self>) {
         self.notice = false;
+        self.accepted = self.on_disk.clone();
+        self.preview(cx);
+    }
+
+    /// Records that a save of the draft has begun.
+    pub(super) fn start_saving(&mut self, cx: &mut Context<Self>) {
+        self.saving = true;
         cx.notify();
     }
 
-    /// The name a save looks the stored theme up by: the one its file holds now.
-    fn stored_name(&self) -> Option<String> {
-        match &self.on_disk {
-            Some(ThemeFile::Theme { name, .. }) => Some(name.clone()),
-            _ => self.start.stored.as_ref().map(|stored| stored.name.clone()),
+    /// Ends the save under way, which was refused because the file no longer held what the user
+    /// last saw, and shows the notice about what it holds now.
+    pub(super) fn file_changed_under_save(&mut self, cx: &mut Context<Self>) {
+        self.saving = false;
+        if self.on_disk.is_some() {
+            self.notice = true;
+        } else {
+            self.error = Some(format!("{FILE_CHANGED}. {SAVE_AGAIN}").into());
+        }
+        cx.notify();
+    }
+
+    /// Where a save of a stored theme writes, and what the file must hold still.
+    fn stored_draft(&self) -> Option<StoredDraft> {
+        let stored = self.start.stored.as_ref()?;
+        let name = match &self.on_disk {
+            Some(ThemeFile::Theme { name, .. }) => name.clone(),
+            _ => stored.name.clone(),
+        };
+        let baseline = match (&self.on_disk, &self.accepted) {
+            // The notice about a deleted file says Save writes the draft to it again, so a save
+            // while it shows is deliberate.
+            (Some(ThemeFile::Deleted), _) => ThemeBaseline::Contents(None),
+            (_, Some(file)) => file.baseline(),
+            (_, None) => ThemeBaseline::Theme((*self.start.theme).clone()),
+        };
+        Some(StoredDraft {
+            name,
+            path: stored.path.clone(),
+            baseline,
+        })
+    }
+
+    /// The file's current theme object, once the file changed under the draft and the user kept
+    /// editing over it: the object a save edits.
+    fn kept_theme(&self) -> Option<&Map<String, Value>> {
+        match (&self.on_disk, self.notice) {
+            (Some(ThemeFile::Theme { theme, .. }), false) => Some(theme),
+            _ => None,
         }
     }
 
@@ -368,10 +453,15 @@ impl ThemeEditor {
         edit
     }
 
-    /// The draft as one theme object.
+    /// The draft as one theme object: the edit written into the theme object the draft started
+    /// from, or, once the user kept editing over a changed file, what a save writes into that
+    /// file's theme object.
     pub(super) fn theme(&self, cx: &App) -> Map<String, Value> {
-        let mut theme = (*self.start.theme).clone();
-        self.edit(cx).apply(&mut theme);
+        let (mut theme, edit) = match self.kept_theme() {
+            Some(kept) => (kept.clone(), self.saved_edit(cx)),
+            None => ((*self.start.theme).clone(), self.edit(cx)),
+        };
+        edit.apply(&mut theme);
         theme
     }
 
@@ -407,7 +497,7 @@ impl ThemeEditor {
         }
         match unreadable {
             0 => Ok(ThemeDraft {
-                stored: self.stored_name(),
+                stored: self.stored_draft(),
                 theme: self.theme(cx),
                 edit: self.saved_edit(cx),
             }),
@@ -416,7 +506,9 @@ impl ThemeEditor {
         }
     }
 
+    /// Says why the draft was not stored, ending the save under way.
     pub(super) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.saving = false;
         self.error = Some(message.into());
         cx.notify();
     }
@@ -593,7 +685,7 @@ impl ThemeEditor {
 fn file_change_reason(on_disk: &ThemeFile) -> Option<SharedString> {
     match on_disk {
         ThemeFile::Theme { .. } => None,
-        ThemeFile::Invalid(reason) => Some(format!("It cannot be loaded: {reason}").into()),
+        ThemeFile::Invalid { reason, .. } => Some(format!("It cannot be loaded: {reason}").into()),
         ThemeFile::Deleted => Some(FILE_DELETED.into()),
     }
 }

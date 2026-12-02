@@ -184,8 +184,9 @@ pub enum ImportItem {
     WorldBook(WorldBook),
     Persona(PersonaFile),
     SystemPrompt(SystemPromptFile),
-    /// A theme's object as its set's `themes` array holds it.
-    Theme(Map<String, Value>),
+    /// An entry of a theme set's `themes` array as the set holds it: a theme object, or anything
+    /// else, which the theme's own check refuses.
+    Theme(Value),
 }
 
 impl ImportItem {
@@ -380,7 +381,7 @@ pub enum ImportError {
         source: ParseWorldBookError,
     },
 
-    #[error("{path}: not a theme set: it has no `themes` list of theme objects")]
+    #[error("{path}: not a theme set: it has no `themes` list")]
     NotThemeSet { path: PathBuf },
 
     #[error("{path}: the theme set holds no themes")]

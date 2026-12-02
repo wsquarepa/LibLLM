@@ -2,8 +2,10 @@
 
 mod install;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use adamantine_app::theme_store::{
     self, Mode, ThemeFileError, ThemeListing, ThemeStoreError, same_theme_name,
@@ -14,9 +16,9 @@ use gpui::{App, Global, Pixels, Styled, Window, WindowAppearance, px};
 use gpui_component::{ActiveTheme as _, ThemeMode as ToolkitThemeMode, ThemeRegistry, ThemeToken};
 use serde_json::{Map, Value};
 
+pub(crate) use install::toolkit_colour_keys;
 use install::{BuiltTheme, ThemeError, build, build_custom, install};
 
-pub(crate) use install::toolkit_colour_keys;
 const LIGHT_THEME: BundledTheme = BundledTheme {
     file: "themes/light.json",
     json: include_str!("../../assets/themes/light.json"),
@@ -111,6 +113,8 @@ pub(crate) struct CustomThemes {
     /// The last valid version of the shown theme, whose file has turned invalid since; see
     /// [`CustomThemes::keep_last_valid`].
     kept: Option<CustomTheme>,
+    /// The bytes of each file as the listing read them.
+    contents: Rc<HashMap<PathBuf, Arc<[u8]>>>,
 }
 
 /// The name, mode and resolved base colours shown in the Library.
@@ -141,6 +145,12 @@ impl CustomThemes {
     /// The files of the themes folder that could not be loaded, ordered by path.
     pub(crate) fn invalid(&self) -> &[Rc<InvalidTheme>] {
         &self.invalid
+    }
+
+    /// The bytes of each file of the themes folder as the listing read them; a file that could
+    /// not be read has none.
+    pub(crate) fn contents(&self) -> Rc<HashMap<PathBuf, Arc<[u8]>>> {
+        self.contents.clone()
     }
 
     pub(crate) fn previews<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = ThemePreview> + 'a {
@@ -446,20 +456,24 @@ pub(crate) fn load_custom(
         themes,
         invalid,
         kept: None,
+        contents: Rc::new(listing.contents),
     }
 }
 
-/// Checks `theme`, a theme object read from the file at `path` to be imported, as a file of the
-/// themes folder is checked: the theme store's checks, then whether it builds over what it
-/// inherits, which checks each colour against the toolkit's grammar. A name a built-in or stored
-/// theme has is a collision for the import to resolve, not a fault. Returns the
-/// [`InvalidTheme`] naming the key and value at fault.
+/// Checks `theme`, the `index`th entry of the `themes` array of the theme set at `path` to be
+/// imported, as a file of the themes folder is checked: that it is a theme object, the theme
+/// store's checks, then whether it builds over what it inherits, which checks each colour
+/// against the toolkit's grammar. A name a built-in or stored theme has is a collision for the
+/// import to resolve, not a fault. Returns the [`InvalidTheme`] naming the key and value at
+/// fault.
 pub(crate) fn check_import(
     path: &Path,
-    theme: &Map<String, Value>,
+    index: usize,
+    theme: &Value,
     cx: &App,
 ) -> Result<(), Box<InvalidTheme>> {
-    let checked = theme_store::check_import(path, theme).map_err(|error| Box::new(error.into()))?;
+    let checked =
+        theme_store::check_import(path, index, theme).map_err(|error| Box::new(error.into()))?;
     let built_in = &cx.global::<BuiltInThemes>().get(checked.mode).theme;
     build_custom(&checked.theme, built_in)
         .map(drop)

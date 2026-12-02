@@ -11,7 +11,6 @@ use uuid::Uuid;
 
 use crate::files::is_snapshot;
 use crate::session::Role;
-use crate::text::error_chain;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -128,7 +127,7 @@ pub struct CompiledRule {
 /// that does not compile are each skipped and logged.
 pub fn compile_rules(rules: &[RegexRule]) -> Vec<CompiledRule> {
     let mut compiled = Vec::new();
-    for rule in rules {
+    for (position, rule) in rules.iter().enumerate() {
         if !rule.enabled {
             tracing::debug!(
                 rule = %rule.name,
@@ -143,13 +142,13 @@ pub fn compile_rules(rules: &[RegexRule]) -> Vec<CompiledRule> {
                 rule: rule.clone(),
                 re,
             }),
-            Err(err) => {
+            // The rule's name, its pattern, and the compile error, which quotes the pattern, are
+            // all user content from the database, so only its place in the list is logged.
+            Err(_) => {
                 tracing::warn!(
-                    rule = %rule.name,
-                    pattern = %rule.pattern,
+                    position,
                     result = "skipped",
                     reason = "invalid_pattern",
-                    error = %error_chain(&err),
                     "regex.compile",
                 );
             }

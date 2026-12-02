@@ -713,7 +713,7 @@ async fn a_regex_table_added_after_the_import_is_saved_beside_the_config_and_nam
         ],
     );
     click(&mut visual, FEEDBACK_REVEAL_SELECTOR);
-    assert_eq!(*revealed.borrow(), [file.clone()]);
+    assert_eq!(revealed.borrow().as_slice(), std::slice::from_ref(file));
     assert_eq!(
         std::fs::read_to_string(&config).expect("the config is read"),
         ""

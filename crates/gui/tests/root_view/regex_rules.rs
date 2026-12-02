@@ -23,7 +23,9 @@ use adamantine_gui::library::{
     REGEX_ERROR_SELECTOR, ordered_row_selector, rail_selector, regex_rule_row_selector,
     regex_rule_switch_selector, regex_scope_selector, regex_target_selector,
 };
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{
+    Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
+};
 use uuid::Uuid;
 
 use crate::support::*;
@@ -444,6 +446,31 @@ async fn the_cursor_scrolls_into_view_in_a_list_longer_than_the_window(cx: &mut 
 
     let last = rendered(&mut visual, rule_row(ids[29])).expect("the row is drawn");
     assert!(last.bottom() <= px(720.), "{last:?}");
+}
+
+#[gpui::test]
+async fn the_rule_that_takes_a_deleted_ones_place_is_scrolled_into_view(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let rules: Vec<_> = (0..30)
+        .map(|index| rule(&format!("rule-{index}"), "a", "b", &[Scope::Display], true))
+        .collect();
+    let (_view, mut visual, ids) = open_regex_rules(cx, &rules);
+    click(&mut visual, rule_row(ids[0]));
+    press(&mut visual, "delete");
+    let list = rendered(&mut visual, rule_row(ids[5])).expect("the row is drawn");
+    visual.simulate_event(ScrollEvent {
+        position: list.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+        ..ScrollEvent::default()
+    });
+    visual.run_until_parked();
+    let first = rendered(&mut visual, rule_row(ids[1])).expect("the row is drawn");
+    assert!(first.bottom() < px(0.), "the list scrolled away: {first:?}");
+
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    let first = rendered(&mut visual, rule_row(ids[1])).expect("the row is drawn");
+    assert!(first.top() >= px(0.), "{first:?}");
 }
 
 #[gpui::test]

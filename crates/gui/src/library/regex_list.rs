@@ -5,7 +5,7 @@
 use adamantine_core::regex_rules::{RegexRule, Scope, StoredRegexRule, Target};
 use gpui::{
     App, Context, Entity, FocusHandle, MouseButton, MouseDownEvent, Pixels, Point, Role,
-    SharedString, Subscription, Window, div, prelude::*, px,
+    ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
@@ -112,7 +112,7 @@ impl Row for ListedRule {
 }
 
 pub(super) struct RegexList {
-    pub(super) rows: RowList<ListedRule>,
+    pub(super) rows: RowList<ListedRule, Uuid, ScrollHandle>,
     /// Why the last change to the rules was not stored.
     error: Option<SharedString>,
     order: Entity<OrderedList>,
@@ -147,12 +147,6 @@ impl RegexList {
             Filtering::ShowsAll
         } else {
             Filtering::HidesRows
-        }
-    }
-
-    fn reveal_cursor(&self) {
-        if let Some(position) = self.rows.cursor {
-            self.rows.scroll.base_handle().scroll_to_item(position);
         }
     }
 
@@ -245,7 +239,6 @@ impl Library {
     ) {
         let held = self.regex.rows.focus.contains_focused(window, cx);
         self.regex.rows.select_id(id);
-        self.regex.reveal_cursor();
         if held {
             window.focus(self.regex.focus(), cx);
         }
@@ -294,7 +287,6 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         if self.regex.rows.step(direction).is_some() {
-            self.regex.reveal_cursor();
             window.focus(self.regex.focus(), cx);
             cx.notify();
         }
@@ -332,7 +324,6 @@ impl Library {
         };
         self.regex.rows.reorder(from, to);
         self.regex.rows.select_id(id);
-        self.regex.reveal_cursor();
         self.request_regex_change(RegexRequest::Move { id, to }, cx);
     }
 
@@ -467,7 +458,7 @@ impl Library {
                 if let Some(position) = library.regex.rows.cursor
                     && let Some(id) = library.selected_regex_rule()
                 {
-                    let scroll = library.regex.rows.scroll.base_handle();
+                    let scroll = &library.regex.rows.scroll;
                     let at = library.regex.rows.menu_position(position, |row| {
                         scroll
                             .bounds_for_item(row)
@@ -525,7 +516,7 @@ impl Library {
             &self.regex.order,
             rows,
             self.regex.filtering(),
-            self.regex.rows.scroll.base_handle(),
+            &self.regex.rows.scroll,
             cx,
         )
     }

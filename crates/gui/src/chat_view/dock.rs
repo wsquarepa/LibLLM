@@ -6,7 +6,7 @@ use gpui::{
     ParentElement as _, Pixels, SharedString, Styled as _, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::condensing::CONDENSE_FAILED_TITLE;
@@ -117,11 +117,13 @@ impl ChatView {
         )
     }
 
-    /// The banner about a condensing that failed, with Retry and Details.
+    /// The banner about a condensing that failed, with Retry, disabled while a request or
+    /// condensing runs, and Details.
     fn condense_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         self.condense_failure()?;
         let retry = banner_button(CONDENSE_RETRY_SELECTOR, RETRY_LABEL)
             .primary()
+            .disabled(!self.can_condense())
             .on_click(cx.listener(|view, _, window, cx| view.retry_condensing(window, cx)));
         let details = banner_button(CONDENSE_DETAILS_SELECTOR, DETAILS_LABEL)
             .outline()

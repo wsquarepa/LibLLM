@@ -434,6 +434,26 @@ impl Request {
         )
     }
 
+    /// What condensing before this request reads, as [`condensing::plan`] takes it: the message
+    /// the request replaces with a sibling, if any, and the message it sends. `None` for a
+    /// request that asks for no reply, which only waits for condensing under way.
+    ///
+    /// [`condensing::plan`]: adamantine_app::condensing::plan
+    fn condensing_target(&self) -> Option<(Option<NodeId>, String)> {
+        match self {
+            Self::Send(text) => Some((None, text.clone())),
+            Self::Retry | Self::Continue => Some((None, String::new())),
+            Self::RetryReply(node_id) => Some((Some(*node_id), String::new())),
+            Self::Edit {
+                node_id,
+                role: Role::User,
+                text,
+                ..
+            } => Some((Some(*node_id), text.clone())),
+            Self::Edit { .. } => None,
+        }
+    }
+
     /// What answers the same message again once this one failed.
     fn after_failure(&self) -> Self {
         match self {
@@ -481,6 +501,8 @@ struct ActiveGeneration {
     before: Vec<ChatMessage>,
     /// When the request was made, which the line over the composer counts from.
     started_at: Instant,
+    /// Whether the request still waits for condensing, which Stop then cancels instead.
+    awaits_condensing: bool,
     _events: Task<()>,
     /// Redraws that line as the seconds pass, while a reply is wanted.
     _tick: Option<Task<()>>,
@@ -1388,24 +1410,26 @@ impl ChatView {
             run_request(&context, &session_id, &sent, blocking_stop)
                 .map(|started| (display, started))
         };
-        // A reply waits for condensing, so that it carries the summary and the two never compete
-        // for the server. A send that finds condensing due starts it here.
-        let released = if request.generates() {
-            if let Request::Send(text) = &request {
-                self.start_condensing(text.clone(), cx);
-            }
-            self.condensing_released()
-        } else {
-            None
-        };
+        // Every request waits for condensing: both store messages, so they never run side by
+        // side, and a reply then carries the summary. A request that asks for a reply condenses
+        // first when it finds condensing due.
+        if let Some((replaced, draft)) = request.condensing_target() {
+            self.start_condensing(replaced, draft, cx);
+        }
+        let released = self.condensing_released();
+        let awaits_condensing = released.is_some();
         let refused = request.clone();
         let events = cx.spawn_in(window, async move |this, cx| {
             if let Some(mut released) = released {
                 // Nothing is ever sent: this ends with an error once condensing has ended.
                 released.changed().await.ok();
             }
-            let Ok(started) = this.update(cx, |_, cx| tokio_bridge::spawn_blocking(cx, work))
-            else {
+            let Ok(started) = this.update(cx, |view, cx| {
+                if let Some(generation) = view.generation.as_mut() {
+                    generation.awaits_condensing = false;
+                }
+                tokio_bridge::spawn_blocking(cx, work)
+            }) else {
                 return;
             };
             let started = match started.await {
@@ -1446,6 +1470,7 @@ impl ChatView {
             request,
             before,
             started_at: cx.background_executor().now(),
+            awaits_condensing,
             _events: events,
             _tick: tick,
         });
@@ -1470,7 +1495,9 @@ impl ChatView {
         let Some(generation) = self.generation.as_ref() else {
             return;
         };
-        if !self.cancel_condensing() {
+        if generation.awaits_condensing {
+            self.cancel_condensing();
+        } else {
             generation.stop.stop();
         }
         cx.notify();
@@ -1543,7 +1570,7 @@ impl ChatView {
             }
             ChatEvent::Finished { .. } => {
                 self.finish_generation(cx);
-                self.start_condensing(String::new(), cx);
+                self.start_condensing(None, String::new(), cx);
             }
             ChatEvent::Stopped { .. } => self.finish_generation(cx),
             ChatEvent::Failed {

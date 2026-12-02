@@ -317,6 +317,107 @@ async fn a_failed_condensing_lets_the_send_through_and_offers_retry_and_details(
 }
 
 #[gpui::test]
+async fn while_a_reply_streams_condensing_cannot_be_retried_and_stop_stops_the_reply(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .and(body_partial_json(json!({ "stream": true })))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(sse_body(&["Fine."]))
+                    .set_delay(Duration::from_secs(60)),
+            )
+            .mount(&server),
+    );
+    summaries(
+        &runtime,
+        &server,
+        ResponseTemplate::new(500).set_body_string("summarizer down"),
+        Some(1),
+    );
+    summaries(&runtime, &server, summary_reply(), None);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let texts = [long("one"), long("two"), long("three"), long("four")];
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[
+            (Role::User, &texts[0]),
+            (Role::Assistant, &texts[1]),
+            (Role::User, &texts[2]),
+            (Role::Assistant, &texts[3]),
+        ],
+    );
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |visual| {
+        condense_failure(&view, visual).is_some() && prompts(&runtime, &server, true).len() == 1
+    });
+
+    click(&mut visual, CONDENSE_RETRY_SELECTOR);
+    click(&mut visual, STATUS_STOP_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        prompts(&runtime, &server, false).len(),
+        1,
+        "Retry asks for no summary while the reply streams"
+    );
+    assert!(stored_summaries(&id).is_empty());
+    assert_eq!(
+        stored_messages(&id).len(),
+        5,
+        "only the sent message is stored"
+    );
+}
+
+#[gpui::test]
+async fn retrying_a_reply_over_the_trigger_condenses_the_branch_above_it_first(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, "Fine.");
+    summaries(&runtime, &server, summary_reply(), None);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let texts = [long("one"), long("two"), long("three"), long("four")];
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[
+            (Role::User, &texts[0]),
+            (Role::Assistant, &texts[1]),
+            (Role::User, &texts[2]),
+            (Role::Assistant, &texts[3]),
+        ],
+    );
+
+    submit(&mut visual, "/retry");
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 6);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        stored_summaries(&id),
+        [(SUMMARY.to_owned(), Some(0), vec![1])],
+        "the summary stands in for the oldest message of the branch the retry answers"
+    );
+    let summarized = &prompts(&runtime, &server, false)[0];
+    assert!(!summarized.contains("four"), "{summarized}");
+    let sent = &prompts(&runtime, &server, true)[0];
+    assert!(
+        sent.contains(SUMMARY),
+        "the retry carries the summary: {sent}"
+    );
+    assert!(!sent.contains("one one"), "{sent}");
+}
+
+#[gpui::test]
 async fn a_send_over_the_trigger_condenses_first_without_splitting_a_message_from_its_files(
     cx: &mut TestAppContext,
 ) {

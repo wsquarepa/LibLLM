@@ -1,9 +1,12 @@
 //! Condensing the open session's branch: in the background once a reply has finished, or first
-//! when a send finds it due. A request made meanwhile waits for it; Stop or Escape cancels it,
-//! and the request then goes out with the oldest messages left out instead (ADR-0031).
+//! when a request that asks for a reply finds it due. Condensing and requests never run side by
+//! side: a request made meanwhile waits for it, and none starts while a request runs. Stop or
+//! Escape while a request waits cancels it, and the request then goes out with the oldest
+//! messages left out instead (ADR-0031).
 
 use adamantine_app::chat::StopHandle;
 use adamantine_app::condensing::{self, Condensed};
+use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::error::user_text;
 use gpui::{Context, Task, Window};
@@ -41,10 +44,16 @@ impl ChatView {
         self.condense_failure.as_deref()
     }
 
-    /// Condenses the shown session's branch if it is due, counting `draft`, a message about to be
-    /// sent, toward the trigger. Nothing starts while condensing already runs.
-    pub(super) fn start_condensing(&mut self, draft: String, cx: &mut Context<Self>) {
-        if self.condensing.is_some() {
+    /// Condenses the branch the shown session's next request is answered from if it is due, as
+    /// [`condensing::plan`] reads it from `replaced` and `draft`. Nothing starts while condensing
+    /// already runs, or while a request runs, since both may store a message.
+    pub(super) fn start_condensing(
+        &mut self,
+        replaced: Option<NodeId>,
+        draft: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_condense() {
             return;
         }
         let (Some(shown), Some(connection)) = (&self.shown, self.connection.clone()) else {
@@ -63,7 +72,7 @@ impl ChatView {
                 connection.read_context()
             })
             .await??;
-            let outcome = match condensing::plan(&ctx, &session_id, &draft).await? {
+            let outcome = match condensing::plan(&ctx, &session_id, replaced, &draft).await? {
                 None => Condensed::NotNeeded,
                 Some(plan) => {
                     // Nobody listens once the view has gone.
@@ -88,6 +97,11 @@ impl ChatView {
             released: watch::channel(()).0,
             _task: task,
         });
+    }
+
+    /// Whether condensing can start now: neither it nor a request is running.
+    pub(super) fn can_condense(&self) -> bool {
+        self.condensing.is_none() && self.generation.is_none()
     }
 
     fn condensing_summarizes(&mut self, cx: &mut Context<Self>) {
@@ -121,18 +135,19 @@ impl ChatView {
             .map(|condensing| condensing.released.subscribe())
     }
 
-    /// Cancels the condensing under way. Returns whether there was one.
-    pub(super) fn cancel_condensing(&self) -> bool {
-        self.condensing
-            .as_ref()
-            .inspect(|condensing| condensing.stop.stop())
-            .is_some()
+    /// Cancels the condensing under way, if any.
+    pub(super) fn cancel_condensing(&self) {
+        if let Some(condensing) = &self.condensing {
+            condensing.stop.stop();
+        }
     }
 
     /// Whether a request waits while the summary is asked for, which the line over the composer
     /// then says.
     pub(super) fn waits_for_summary(&self) -> bool {
-        self.generation.is_some()
+        self.generation
+            .as_ref()
+            .is_some_and(|generation| generation.awaits_condensing)
             && self
                 .condensing
                 .as_ref()
@@ -145,11 +160,15 @@ impl ChatView {
         self.condense_failure = None;
     }
 
-    /// Condenses again after a failure, from the banner's Retry.
+    /// Condenses again after a failure, from the banner's Retry, unless a request or condensing
+    /// runs; the banner's Retry is disabled then.
     pub(super) fn retry_condensing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_condense() {
+            return;
+        }
         self.condense_failure = None;
         window.focus(&self.composer_focus(cx), cx);
-        self.start_condensing(String::new(), cx);
+        self.start_condensing(None, String::new(), cx);
         cx.notify();
     }
 

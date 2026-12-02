@@ -76,6 +76,8 @@ pub const CONNECTION_RESULT_SELECTOR: &str = "settings-connection-result";
 pub const SWITCH_AUTH_DIALOG_SELECTOR: &str = "settings-switch-auth-dialog";
 pub const OPEN_PASSKEY_DIALOG_SELECTOR: &str = "settings-change-passkey";
 pub const FORGET_DEVICE_SELECTOR: &str = "settings-forget-device";
+pub const OS_SIGN_IN_SELECTOR: &str = "settings-os-sign-in";
+pub const OS_SIGN_IN_PROBLEM_SELECTOR: &str = "settings-os-sign-in-problem";
 pub const BACKUPS_ENABLED_SELECTOR: &str = "settings-backups-enabled";
 
 /// The modal's preferred width; the dialog shrinks it to fit the window.
@@ -214,6 +216,8 @@ pub enum SettingsEvent {
     TestConnection,
     ChangePasskey,
     ForgetThisDevice,
+    /// The "Require OS sign-in to unlock" switch, turned to this.
+    RequireOsSignIn(bool),
     BackUpNow,
     Verify(VerifyScope),
     RebuildIndex,
@@ -293,6 +297,19 @@ impl RetentionInputs {
     }
 }
 
+/// What the "Require OS sign-in to unlock" row shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OsSignIn {
+    /// Whether the remembered entry requires OS re-authentication: the switch is on.
+    pub required: bool,
+    /// Why the switch cannot be used: the check cannot run here, or the entry cannot be read.
+    pub locked: Option<String>,
+    /// Why the last change was not made, shown inline in the row.
+    pub problem: Option<String>,
+    /// Whether the entry is being read or rewritten, or the check is running.
+    pub busy: bool,
+}
+
 pub struct SettingsModal {
     section: Section,
     search: Entity<InputState>,
@@ -308,6 +325,7 @@ pub struct SettingsModal {
     test: ConnectionTest,
     pending_auth_switch: Option<String>,
     device_remembered: bool,
+    os_sign_in: OsSignIn,
     /// Why there is no passkey to change, if there is none.
     passkey_locked: Option<&'static str>,
     passkey_form: Option<ShownPasskeyForm>,
@@ -403,6 +421,7 @@ impl SettingsModal {
             test: ConnectionTest::Idle,
             pending_auth_switch: None,
             device_remembered: false,
+            os_sign_in: OsSignIn::default(),
             passkey_locked: None,
             passkey_form: None,
             passkey_button_focus: cx.focus_handle().tab_stop(true),
@@ -513,6 +532,11 @@ impl SettingsModal {
         self.device_remembered
     }
 
+    /// What the "Require OS sign-in to unlock" row shows.
+    pub fn os_sign_in(&self) -> &OsSignIn {
+        &self.os_sign_in
+    }
+
     pub fn connection_test(&self) -> &ConnectionTest {
         &self.test
     }
@@ -574,6 +598,7 @@ impl SettingsModal {
             Row::BackUpNow | Row::Verify | Row::RebuildIndex | Row::ReplaceDatabase => {
                 return self.backups.index_unavailable_note();
             }
+            Row::OsSignIn => return self.os_sign_in.locked.clone(),
             _ => {}
         }
         let settings = self.effective.as_ref()?;
@@ -655,6 +680,12 @@ impl SettingsModal {
     ) {
         self.device_remembered = device_remembered;
         self.passkey_locked = passkey_locked;
+        cx.notify();
+    }
+
+    /// Shows what the "Require OS sign-in to unlock" row has to say.
+    pub(crate) fn show_os_sign_in(&mut self, os_sign_in: OsSignIn, cx: &mut Context<Self>) {
+        self.os_sign_in = os_sign_in;
         cx.notify();
     }
 

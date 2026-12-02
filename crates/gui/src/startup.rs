@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use adamantine_app::chat::Clock;
+use adamantine_app::os_reauth::OsAuthenticator;
 use adamantine_app::remembered_device::CredentialStore;
 use adamantine_app::settings::Environment;
 use adamantine_app::update_check::UpdateCheck;
@@ -111,6 +112,8 @@ pub struct ProcessInputs {
     pub environment: Environment,
     pub askpass: Option<PathBuf>,
     pub credential_store: Option<Arc<dyn CredentialStore>>,
+    /// The OS re-authentication a gated remembered device runs before its keys are used.
+    pub authenticator: Arc<dyn OsAuthenticator>,
     /// What replies' thinking is timed by.
     pub clock: Clock,
 }

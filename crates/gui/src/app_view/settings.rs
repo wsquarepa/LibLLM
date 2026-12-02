@@ -255,6 +255,7 @@ impl AppView {
         self.settings_modal = Some(modal);
         self.publish_settings(window, cx);
         self.publish_backup_index(cx);
+        self.read_os_sign_in(cx);
         self.load_backup_points(cx);
         self.show_row_operation(cx);
         cx.notify();
@@ -290,6 +291,7 @@ impl AppView {
             SettingsEvent::TestConnection => self.test_connection(window, cx),
             SettingsEvent::ChangePasskey => self.open_passkey_dialog(window, cx),
             SettingsEvent::ForgetThisDevice => self.forget_this_device(window, cx),
+            SettingsEvent::RequireOsSignIn(required) => self.require_os_sign_in(required, cx),
             SettingsEvent::BackUpNow => {
                 if self.commit_typed_inputs(window, cx) {
                     self.back_up_now(window, cx);

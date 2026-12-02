@@ -14,6 +14,7 @@ mod import;
 mod layout;
 mod library;
 mod new_chat;
+mod os_sign_in;
 mod passkey_change;
 mod presets;
 mod rebuild_index;
@@ -199,6 +200,9 @@ pub struct AppView {
     /// Whether the directory has a remembered device (`[unlock] remember_device`), which is the
     /// only time the credential store is consulted.
     remember_device: bool,
+    /// Reads or changes what the open Settings' OS sign-in row shows. Replacing it drops what
+    /// the one before would still have shown.
+    os_sign_in_work: Option<Task<()>>,
     /// Counts the unlock attempts started, so the result of one the user gave up on is ignored.
     unlock_attempt: u64,
     /// How many results arrived for attempts the user had given up on, which nothing else shows.
@@ -381,6 +385,7 @@ impl AppView {
             preset_for_wizard: None,
             _new_chat_subscription: None,
             remember_device,
+            os_sign_in_work: None,
             unlock_attempt: 0,
             dropped_unlock_results: 0,
             focus_handle,

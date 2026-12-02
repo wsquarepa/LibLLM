@@ -7,7 +7,8 @@ use std::time::Duration;
 use adamantine_app::backup_points::back_up_now;
 use adamantine_app::data_dir::set_up_passkey;
 use adamantine_app::data_operation::DataOperation;
-use adamantine_app::remembered_device::{CredentialStore, CredentialStoreError};
+use adamantine_app::os_reauth::ScriptedAuthenticator;
+use adamantine_app::remembered_device::{self, CredentialStore, CredentialStoreError, Gate};
 use adamantine_app::sessions_store::{self};
 use adamantine_app::settings::Environment;
 use adamantine_app::writer_lock::WriterLock;
@@ -741,6 +742,36 @@ impl CredentialStore for UnreachableStore {
     fn delete(&self, _account: &str) -> Result<(), CredentialStoreError> {
         self.refuse()
     }
+}
+
+#[gpui::test]
+async fn changing_the_passkey_removes_the_os_sign_in_gate_with_the_entry(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    let (window, view, mut visual) = open_with_store(cx, encrypted_dir_startup(), &store, None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_remembering(&view, &mut visual);
+    let keys = view
+        .read_with(&visual, |view, _| view.keys().cloned())
+        .expect("the directory is unlocked");
+    remembered_device::remember_directory(
+        store.as_ref(),
+        &adamantine_config::data_dir(),
+        &keys,
+        Gate::Gated,
+    )
+    .expect("the entry is gated");
+
+    fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+    submit_passkey_dialog(&view, &mut visual);
+    assert!(!remembered_entry_exists(&store));
+    close_app(window, view, visual, cx);
+
+    let passing = Arc::new(ScriptedAuthenticator::passing());
+    let (_window, view, mut visual) = relaunch_authenticating(cx, &store, passing.clone(), None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    assert!(rendered(&mut visual, UNLOCK_SELECTOR).is_some());
+    assert_eq!(passing.checks(), 0, "no gate is left to check");
 }
 
 #[gpui::test]

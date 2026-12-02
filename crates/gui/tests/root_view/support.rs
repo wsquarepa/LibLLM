@@ -13,6 +13,7 @@ use adamantine_app::chat::{Clock, system_clock};
 use adamantine_app::data_dir::{DEV_CHANNEL, read_salt, set_up_passkey, set_up_plaintext};
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::import::CollisionChoice;
+use adamantine_app::os_reauth::{OsAuthenticator, UnsupportedOsAuthenticator};
 use adamantine_app::remembered_device::{self, CredentialStore, InMemoryCredentialStore};
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sampling_presets;
@@ -196,6 +197,32 @@ pub(crate) fn open_app_configured(
     environment: Environment,
     store: Option<Arc<dyn CredentialStore>>,
 ) -> (WindowHandle<Root>, Entity<AppView>) {
+    let inputs = (askpass, environment, store, no_os_check());
+    open_app_authenticating(cx, config, startup, update_check, inputs)
+}
+
+/// An OS authenticator that never prompts: the check is unavailable, as on a platform without
+/// one.
+pub(crate) fn no_os_check() -> Arc<dyn OsAuthenticator> {
+    Arc::new(UnsupportedOsAuthenticator)
+}
+
+/// The process inputs a test supplies: askpass, the environment, the credential store and the
+/// OS authenticator.
+pub(crate) type TestInputs = (
+    Option<PathBuf>,
+    Environment,
+    Option<Arc<dyn CredentialStore>>,
+    Arc<dyn OsAuthenticator>,
+);
+
+pub(crate) fn open_app_authenticating(
+    cx: &mut TestAppContext,
+    config: Config,
+    startup: Startup,
+    update_check: UpdateCheck,
+    (askpass, environment, store, authenticator): TestInputs,
+) -> (WindowHandle<Root>, Entity<AppView>) {
     cx.update(|cx| {
         if !cx.has_global::<GuiInitialised>() {
             init(cx).expect("GUI initialises");
@@ -214,6 +241,7 @@ pub(crate) fn open_app_configured(
         environment,
         askpass,
         credential_store: store,
+        authenticator,
         clock,
     };
     let window = cx
@@ -877,15 +905,18 @@ pub(crate) fn open_with_config(
     askpass: Option<PathBuf>,
 ) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
     let store: Arc<dyn CredentialStore> = store.clone();
-    let (window, view) = open_app_configured(
-        cx,
-        config,
-        startup,
-        dev_update_check(),
-        askpass,
-        Environment::default(),
-        Some(store),
-    );
+    let inputs = (askpass, Environment::default(), Some(store), no_os_check());
+    open_visual_authenticating(cx, config, startup, inputs)
+}
+
+/// Opens the app with `inputs` and draws it.
+pub(crate) fn open_visual_authenticating(
+    cx: &mut TestAppContext,
+    config: Config,
+    startup: Startup,
+    inputs: TestInputs,
+) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
+    let (window, view) = open_app_authenticating(cx, config, startup, dev_update_check(), inputs);
     let visual = VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     (window, view, visual)
@@ -895,8 +926,20 @@ pub(crate) fn relaunch_with_store(
     cx: &mut TestAppContext,
     store: &Arc<InMemoryCredentialStore>,
 ) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
+    relaunch_authenticating(cx, store, no_os_check(), None)
+}
+
+/// Launches the app again on the saved config with `store`, `authenticator` and `askpass`.
+pub(crate) fn relaunch_authenticating(
+    cx: &mut TestAppContext,
+    store: &Arc<InMemoryCredentialStore>,
+    authenticator: Arc<dyn OsAuthenticator>,
+    askpass: Option<PathBuf>,
+) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
     let startup = launch::acquire(&Target::explicit(adamantine_config::data_dir()));
-    open_with_config(cx, saved_config(), startup, store, None)
+    let store: Arc<dyn CredentialStore> = store.clone();
+    let inputs = (askpass, Environment::default(), Some(store), authenticator);
+    open_visual_authenticating(cx, saved_config(), startup, inputs)
 }
 
 pub(crate) fn remembered_account() -> String {

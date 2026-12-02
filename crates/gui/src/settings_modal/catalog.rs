@@ -64,6 +64,18 @@ impl Section {
     }
 }
 
+/// What "Require OS sign-in to unlock" says it does: the check this platform runs, and that it
+/// stops this app only, not other programs that read the credential store (ADR-0026).
+#[cfg(target_os = "macos")]
+const OS_SIGN_IN_DESCRIPTION: &str = "Asks for Touch ID or your Mac password before using the \
+    remembered key. Stops use of this app, not other programs that can read your keychain.";
+#[cfg(windows)]
+const OS_SIGN_IN_DESCRIPTION: &str = "Asks for Windows Hello before using the remembered key. \
+    Stops use of this app, not other programs that can read your saved credentials.";
+#[cfg(not(any(target_os = "macos", windows)))]
+const OS_SIGN_IN_DESCRIPTION: &str = "Asks polkit before using the remembered key. Stops use of \
+    this app, not other programs that can read your keyring.";
+
 /// One setting, or one action, as a line of a section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
@@ -78,6 +90,7 @@ pub enum Row {
     DefaultPreset(PresetKind),
     Passkey,
     RememberedDevice,
+    OsSignIn,
     BackUpNow,
     Verify,
     RebuildIndex,
@@ -105,6 +118,7 @@ impl Row {
             Row::DefaultPreset(PresetKind::Reasoning) => "Reasoning preset",
             Row::Passkey => "Passkey",
             Row::RememberedDevice => "Remembered device",
+            Row::OsSignIn => "Require OS sign-in to unlock",
             Row::BackUpNow => "Back up now",
             Row::Verify => "Verify",
             Row::RebuildIndex => "Rebuild index",
@@ -130,7 +144,7 @@ impl Row {
             Row::Authentication | Row::AuthField(_) => "Authentication",
             Row::TlsSkipVerify | Row::TestConnection => "Verification",
             Row::DefaultPreset(_) => "Default presets",
-            Row::Passkey | Row::RememberedDevice => "Encryption",
+            Row::Passkey | Row::RememberedDevice | Row::OsSignIn => "Encryption",
             Row::BackUpNow
             | Row::Verify
             | Row::RebuildIndex
@@ -163,6 +177,7 @@ impl Row {
             Row::DefaultPreset(PresetKind::Reasoning) => "How a model's thinking is recognised",
             Row::Passkey => "Encrypts everything in this data directory",
             Row::RememberedDevice => "Unlocks here without asking for the passkey",
+            Row::OsSignIn => OS_SIGN_IN_DESCRIPTION,
             Row::BackUpNow => "Takes a backup point, even with automatic backups off",
             Row::Verify => {
                 "Checks that every backup file is intact; a full check also replays every chain"
@@ -222,6 +237,7 @@ impl Row {
             Row::DefaultPreset(PresetKind::Reasoning) => "reasoning-preset",
             Row::Passkey => "passkey",
             Row::RememberedDevice => "remembered-device",
+            Row::OsSignIn => "os-sign-in",
             Row::BackUpNow => "back-up-now",
             Row::Verify => "verify",
             Row::RebuildIndex => "rebuild-index",
@@ -278,7 +294,9 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
             .chain(
                 conditions
                     .device_remembered
-                    .then_some(Row::RememberedDevice),
+                    .then_some([Row::RememberedDevice, Row::OsSignIn])
+                    .into_iter()
+                    .flatten(),
             )
             .chain([
                 Row::BackUpNow,
@@ -350,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn a_remembered_device_adds_its_row() {
+    fn a_remembered_device_adds_its_row_and_the_os_sign_in_row_below_it() {
         let remembered = Conditions {
             device_remembered: true,
             ..NOTHING
@@ -361,8 +379,13 @@ mod tests {
             [Row::Passkey, Row::BackUpNow]
         );
         assert_eq!(
-            section_rows(Section::DataSecurity, remembered)[..3],
-            [Row::Passkey, Row::RememberedDevice, Row::BackUpNow]
+            section_rows(Section::DataSecurity, remembered)[..4],
+            [
+                Row::Passkey,
+                Row::RememberedDevice,
+                Row::OsSignIn,
+                Row::BackUpNow
+            ]
         );
     }
 

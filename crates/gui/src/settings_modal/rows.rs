@@ -18,9 +18,10 @@ use super::catalog::SendKey;
 use super::{
     AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CONNECTION_RESULT_SELECTOR,
     ConnectionTest, FORGET_DEVICE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR,
-    REPLACE_DATABASE_SELECTOR, Row, SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR,
-    SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
-    preset_select_selector, retention_selector, settings_row_selector,
+    OS_SIGN_IN_PROBLEM_SELECTOR, OS_SIGN_IN_SELECTOR, REPLACE_DATABASE_SELECTOR, Row,
+    SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR, SettingsEvent, SettingsModal,
+    TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, preset_select_selector,
+    retention_selector, settings_row_selector,
 };
 use crate::theme::type_scale::{
     BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE,
@@ -256,6 +257,20 @@ impl SettingsModal {
                 )
                 .into_any_element(),
             ),
+            Row::OsSignIn => (
+                locked_note.or_else(|| self.os_sign_in_problem(cx)),
+                switch(
+                    OS_SIGN_IN_SELECTOR,
+                    Switch::new("settings-os-sign-in")
+                        .checked(self.os_sign_in.required)
+                        .disabled(disabled || self.os_sign_in.busy)
+                        .accessibility_label(title)
+                        .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                            cx.emit(SettingsEvent::RequireOsSignIn(*checked));
+                        })),
+                )
+                .into_any_element(),
+            ),
             Row::BackUpNow => (
                 locked_note.or_else(|| self.backup_note_element(cx)),
                 button(
@@ -357,6 +372,18 @@ impl SettingsModal {
             .debug_selector(move || retention_selector(number).to_owned())
             .w(NUMBER_WIDTH)
             .child(Styled::h(input, CONTROL_HEIGHT))
+    }
+
+    /// Why the last change to OS sign-in was not made (ADR-0012 channel 1).
+    fn os_sign_in_problem(&self, cx: &App) -> Option<AnyElement> {
+        self.os_sign_in.problem.clone().map(|problem| {
+            div()
+                .debug_selector(|| OS_SIGN_IN_PROBLEM_SELECTOR.to_owned())
+                .text_size(SECONDARY_SIZE)
+                .text_color(cx.theme().danger)
+                .child(problem)
+                .into_any_element()
+        })
     }
 
     fn test_report(&self, cx: &App) -> Option<AnyElement> {

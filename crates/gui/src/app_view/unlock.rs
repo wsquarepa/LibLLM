@@ -4,9 +4,8 @@ use std::sync::Arc;
 use std::vec::IntoIter;
 
 use adamantine_app::data_dir::{self, DataDirState, MainDatabase, OpenedDataDir, UnlockError};
-use adamantine_app::os_reauth::{OsAuthenticator, UnsupportedOsAuthenticator};
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
-use adamantine_app::remembered_device;
+use adamantine_app::remembered_device::{self, RememberedDeviceError};
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{App, AppContext as _, Context, Entity, Window};
@@ -31,8 +30,16 @@ struct Unlocked {
     remembering: Remembering,
 }
 
+/// The sticky notice to show after unlocking about a remembered device that was not used. A
+/// cancelled or denied OS check gets none: the user answered it.
 fn remembered_device_problem(errors: &[AutomaticUnlockError]) -> Option<String> {
     errors.iter().find_map(|error| match error {
+        AutomaticUnlockError::Remembered(
+            RememberedDeviceError::ReauthCancelled | RememberedDeviceError::ReauthDenied,
+        ) => None,
+        AutomaticUnlockError::Remembered(RememberedDeviceError::ReauthUnavailable { reason }) => {
+            Some(format!("OS re-authentication unavailable: {reason}"))
+        }
         AutomaticUnlockError::Remembered(error) => Some(error_chain(error)),
         _ => None,
     })
@@ -100,9 +107,9 @@ impl AppView {
                 let store = &self.process.credential_store;
                 self.remembered_device_problem =
                     (self.remember_device && store.is_none()).then(|| NO_STORE.to_owned());
-                let authenticator: Arc<dyn OsAuthenticator> = Arc::new(UnsupportedOsAuthenticator);
+                let authenticator = &self.process.authenticator;
                 let sources = passkey_sources::key_sources(
-                    store.clone().map(|store| (store, authenticator)),
+                    store.clone().map(|store| (store, authenticator.clone())),
                     self.remember_device,
                     self.process.askpass.as_deref(),
                 );

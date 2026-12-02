@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::path::Path;
 
-use adamantine_app::remembered_device::{self, CredentialStore, Gate, RememberedDeviceError};
+use adamantine_app::remembered_device::{self, CredentialStore, RememberedDeviceError};
 use adamantine_config::ConfigError;
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
@@ -20,7 +20,8 @@ pub(super) enum Remembering {
     Failed(RememberedDeviceError),
 }
 
-/// Stores `keys` in `store` when the user asked for it (`store` is then `Some`).
+/// Stores `keys` in `store` when the user asked for it (`store` is then `Some`), keeping an
+/// existing entry's OS re-authentication: the app never turns it off on its own.
 pub(super) fn remember_if_asked(
     store: Option<&dyn CredentialStore>,
     path: &Path,
@@ -29,7 +30,7 @@ pub(super) fn remember_if_asked(
     let Some(store) = store else {
         return Remembering::NotAsked;
     };
-    match remembered_device::remember_directory(store, path, keys, Gate::Ungated) {
+    match remembered_device::remember_directory_keeping_gate(store, path, keys) {
         Ok(()) => Remembering::Stored,
         Err(error) => Remembering::Failed(error),
     }

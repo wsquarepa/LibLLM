@@ -703,6 +703,7 @@ async fn plaintext_startup_shows_busy_until_the_database_opens(cx: &mut TestAppC
                 environment: Environment::default(),
                 askpass: None,
                 credential_store: None,
+                authenticator: no_os_check(),
                 clock: system_clock(),
             },
         )

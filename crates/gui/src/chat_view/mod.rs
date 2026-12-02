@@ -470,8 +470,8 @@ enum Request {
         text: String,
         attachments: Vec<Attachment>,
     },
-    /// Edits a Summary in place or stores an edited reply as a sibling. Neither asks for a
-    /// reply.
+    /// Edits a Summary in place or stores an edited reply as a sibling, from the message's row.
+    /// Neither asks for a reply, and `role` is never [`Role::User`].
     Edit {
         node_id: NodeId,
         role: Role,
@@ -1922,7 +1922,8 @@ impl ChatView {
     }
 
     /// Opens the editor on message `node_id` holding `text`, with the caret after it. `original`
-    /// is the stored text, which saving unchanged text is compared against.
+    /// is the stored text, which saving unchanged text is compared against. A user message is
+    /// never edited here but in the composer (ADR-0032), so `role` is never [`Role::User`].
     fn show_editor(
         &mut self,
         node_id: NodeId,
@@ -1932,6 +1933,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        debug_assert_ne!(role, Role::User, "user messages are edited in the composer");
         let state = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, COMPOSER_MAX_ROWS)
@@ -2440,14 +2442,16 @@ mod tests {
             vec![
                 stored(0, Role::User, "Question"),
                 stored(1, Role::Assistant, "Answer"),
+                stored(2, Role::User, "Another"),
+                stored(3, Role::Assistant, "Second answer"),
             ],
             cx,
         );
         let refused = Request::Edit {
-            node_id: 0,
-            role: Role::User,
-            original: "Question".to_owned(),
-            text: "Question, edited".to_owned(),
+            node_id: 3,
+            role: Role::Assistant,
+            original: "Second answer".to_owned(),
+            text: "Second answer, edited".to_owned(),
         };
         let editor_text = |visual: &mut VisualTestContext| {
             chat.read_with(visual, |chat, cx| chat.editor_text(cx))
@@ -2464,7 +2468,10 @@ mod tests {
             "the open editor keeps what it holds"
         );
         chat.update_in(visual, |chat, window, cx| chat.cancel_edit(window, cx));
-        assert_eq!(editor_text(visual).as_deref(), Some("Question, edited"));
+        assert_eq!(
+            editor_text(visual).as_deref(),
+            Some("Second answer, edited")
+        );
         chat.update_in(visual, |chat, window, cx| chat.cancel_edit(window, cx));
         assert_eq!(editor_text(visual), None);
     }

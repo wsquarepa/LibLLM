@@ -96,7 +96,8 @@ pub enum OneShotError {
 
 /// Streams the reply into `writer`, returning the session ID if a save mode assigned one.
 /// The turn is saved in one transaction. Invalid inputs, a refused attachment, request and writer
-/// failures, empty replies, and database errors leave the session's messages unchanged.
+/// failures, empty replies, and database errors store none of the turn's messages; a Summary that
+/// condensing stored before such a failure stays stored.
 ///
 /// While `[files] enabled` is on, piped stdin and every `@<path>` token in the message are read
 /// as attachments, in that order, and stored as file snapshots above the message; the first
@@ -203,6 +204,10 @@ pub async fn send_one_shot(
     )
     .await?;
     let sent = super::sent_messages(&text, &attachments);
+    // Deliberately simplified: the trigger counts the session as stored, so this run's in-memory
+    // overrides (persona, author's note, scenario, system prompt) are not in the count, and a run
+    // that grows the prompt with them can send without condensing first. The upgrade path is to
+    // give `condensing::plan` the overridden session instead of having it read the stored one.
     if let Some((id, db)) = condensable {
         let ctx = ChatContext {
             database_path: db.path().to_owned(),

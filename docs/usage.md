@@ -232,7 +232,7 @@ admc -d ./project-data --no-encrypt --continue <session-id> -m "Now explain it t
 
 The first command prints the session ID to stderr.
 
-When the next message would take a continued session past `[summarization] trigger_percent` of its context, `admc` condenses the older messages into a Summary first, by the same rule as the desktop app. It prints "Condensing conversation…" and the outcome to stderr, and the reply alone goes to stdout. If condensing fails, `admc` prints a warning and sends with the oldest messages left out, and the exit status is still 0. Pass `--no-summarize` to skip condensing for one run.
+When the next message would take a continued session past `[summarization] trigger_percent` of its context, `admc` condenses the older messages into a Summary first, by the same rule as the desktop app. It prints "Condensing conversation…" and the outcome to stderr, and the reply alone goes to stdout. If condensing fails, `admc` prints a warning and sends with the oldest messages left out, and the exit status is still 0. Pass `--no-summarize` to skip condensing for one run. A run that attaches characters with `-c` saves its turn as a new session, so `-c` with `--continue` never condenses.
 
 For an encrypted data directory in scripts, `ADAMANTINE_ASKPASS` can name a program that prints the passkey instead of passing `--passkey`; see [CLI Reference](cli.md#passkey-from-a-program).
 
@@ -282,6 +282,8 @@ Summarize @notes/project-plan.md
 ```
 
 Adamantine Chat stores the attached snapshot with the message, so retries and branch changes keep using the same file content.
+
+Bytes piped to `admc` are attached as a file named `stdin`, ahead of the files the message names. With `[files] enabled = false`, piped stdin is not attached and `@<path>` text is sent as typed.
 
 The model sees `[project-plan.md]` in place of a token that names one of the message's attachments; any other `@` text, such as `email@example.com` or `\@name`, is sent exactly as typed. A file that cannot be attached (missing, unreadable, over a size limit, not text or a PDF, or longer than the context on its own) stops the send with a reason naming it, and nothing is stored.
 

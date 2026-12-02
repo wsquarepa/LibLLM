@@ -2311,6 +2311,30 @@ async fn an_entry_whose_key_fitting_left_out_of_the_request_is_not_listed(cx: &m
 }
 
 #[gpui::test]
+async fn a_later_send_that_activates_nothing_removes_the_active_entries(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, atlas) = open_atlas_chat(cx, &server, Config::default(), &[]);
+    send_message(&view, &mut visual, "To the harbour");
+    assert_eq!(chip_count(&view, &visual), "1 \u{b7} 1 active");
+    open_world_books_menu(&mut visual);
+    click(&mut visual, option(atlas));
+    press(&mut visual, "escape");
+    assert_eq!(chip_count(&view, &visual), "0 \u{b7} 1 active");
+
+    send_message(&view, &mut visual, "Hello");
+
+    let prompts = completion_prompts(&runtime, &server);
+    assert!(!prompts[1].contains("HARBOUR-LORE"), "{}", prompts[1]);
+    assert_eq!(chip_count(&view, &visual), "0");
+    open_world_books_menu(&mut visual);
+    assert!(rendered(&mut visual, ACTIVE_ENTRIES_SELECTOR).is_none());
+    assert!(active_entries(&view, &visual).is_empty());
+}
+
+#[gpui::test]
 async fn open_on_an_active_entry_opens_the_editor_at_that_entry(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);

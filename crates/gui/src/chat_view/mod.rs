@@ -2580,6 +2580,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn only_the_active_entries_of_sessions_still_listed_are_kept(cx: &mut TestAppContext) {
+        let (chat, visual) = chat_showing(Vec::new(), cx);
+        chat.update_in(visual, |chat, _, cx| {
+            chat.apply(
+                ChatEvent::PromptSent {
+                    activations: Vec::new(),
+                },
+                cx,
+            );
+            chat.active_entries.insert("deleted".to_owned(), Vec::new());
+        });
+
+        chat.update(visual, |chat, _| {
+            chat.forget_active_entries_except(&["session", "never sent"]);
+        });
+
+        let kept: Vec<String> = chat.read_with(visual, |chat, _| {
+            chat.active_entries.keys().cloned().collect()
+        });
+        assert_eq!(kept, ["session"]);
+    }
+
+    #[gpui::test]
     fn send_is_unavailable_with_a_draft_but_no_connection(cx: &mut TestAppContext) {
         let (chat, visual) = chat_showing(Vec::new(), cx);
 

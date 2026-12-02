@@ -22,13 +22,6 @@ pub mod links;
 mod long_text;
 mod markdown;
 pub mod new_chat;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "first used by v4-regex-rules, v4-world-books and v4-character-editor (CU-170)"
-    )
-)]
 pub(crate) mod ordered_list;
 pub mod panes;
 pub mod panic_hook;
@@ -46,3 +39,4 @@ pub mod slash_commands;
 pub mod startup;
 pub mod theme;
 pub mod tokio_bridge;
+mod tooltip;

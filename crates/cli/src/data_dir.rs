@@ -2,26 +2,44 @@
 
 use std::path::Path;
 
-use adamantine_app::data_dir::DataDirError;
+use adamantine_app::data_dir::{DataDirError, MainDatabase};
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::preset::RejectedPresetFile;
+use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 
 /// Opens the database of `data_dir` as [`adamantine_app::data_dir::open_database`] does, and
-/// names each preset file the import left on disk.
+/// says on stderr what the open left out.
 pub(crate) fn open_database(
     data_dir: &Path,
     key: Option<&DerivedKey>,
 ) -> Result<Database, DataDirError> {
     let opened = adamantine_app::data_dir::open_database(data_dir, key)?;
-    warn_rejected_presets(&opened.rejected_presets);
+    warn_skipped_imports(&opened);
     Ok(opened.database)
 }
 
-/// Names on stderr each preset file that the import left on disk. Whatever opens the database
-/// first runs the import, so every such open must pass its report here.
-pub(crate) fn warn_rejected_presets(rejected_presets: &[RejectedPresetFile]) {
+/// Names on stderr each preset file the import left on disk and each `[[regex]]` entry removed
+/// from `config.toml` without being imported. Every writing open of the database can be the one
+/// that did either, so every such open must pass its report here.
+pub(crate) fn warn_skipped_imports(opened: &MainDatabase) {
+    warn_rejected_presets(&opened.rejected_presets);
+    warn_unimported_regex_rules(&opened.unimported_regex_rules);
+}
+
+fn warn_unimported_regex_rules(rules: &[RegexRule]) {
+    for rule in rules {
+        eprintln!(
+            "Warning: regex rule {:?} (pattern {:?}, replacement {:?}) was removed from \
+             config.toml without being imported: regex rules are kept in the database now, \
+             so add it again in the desktop app's Library",
+            rule.name, rule.pattern, rule.replacement
+        );
+    }
+}
+
+fn warn_rejected_presets(rejected_presets: &[RejectedPresetFile]) {
     for rejected in rejected_presets {
         eprintln!(
             "Warning: preset file {} was not imported and stays on disk: {}",

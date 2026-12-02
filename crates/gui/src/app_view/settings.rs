@@ -84,8 +84,9 @@ impl AppView {
     }
 
     /// Keeps `file` for Settings, and takes from it how the composer sends, whether files can be
-    /// attached, whether reasoning starts expanded, and the reasoning preset and regex rules that
-    /// decide how messages are shown. The next prompt is shaped by the file as each turn reads it.
+    /// attached, whether reasoning starts expanded, and the reasoning preset that, with the
+    /// stored regex rules, decides how messages are shown. The next prompt is shaped by the file
+    /// as each turn reads it.
     fn adopt_chat_settings(&mut self, file: Config, cx: &mut Context<Self>) {
         let send_with_enter = file.composer.send_with_enter;
         let show_thinking = file.messages.show_thinking;
@@ -95,8 +96,7 @@ impl AppView {
             chat.set_show_thinking(show_thinking, cx);
             chat.set_files_settings(files, cx);
         });
-        let display_changed = self.saved_config.reasoning_preset != file.reasoning_preset
-            || self.saved_config.regex != file.regex;
+        let display_changed = self.saved_config.reasoning_preset != file.reasoning_preset;
         self.saved_config = file;
         if display_changed {
             self.load_display(cx);
@@ -125,11 +125,11 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(library) = &self.session.presets else {
+        let Some(library) = &self.session.library else {
             return;
         };
         modal.update(cx, |modal, cx| match library {
-            Ok(library) => modal.show_presets(library, &self.saved_config, window, cx),
+            Ok(library) => modal.show_presets(&library.presets, &self.saved_config, window, cx),
             Err(error) => {
                 tracing::error!(error = %error_chain(&**error), "app_view.settings_presets");
                 modal.fail(error_chain(&**error), cx);

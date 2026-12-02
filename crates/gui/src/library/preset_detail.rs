@@ -7,12 +7,13 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, h_flex};
 use gpui_kit_assets::IconName;
 
-use super::detail::{marked, tooltipped};
+use super::detail::marked;
 use super::preset_list::DEFAULT_PRESET_KEPT;
 use super::{Layout, Library};
 use crate::detail_panel::{self, section_label};
 use crate::dialog_controls::{icon_button, labelled_button};
 use crate::theme::type_scale::SUPPORTING_SIZE;
+use crate::tooltip::tooltipped;
 
 pub const PRESET_EDIT_SELECTOR: &str = "library-preset-edit";
 pub const PRESET_DUPLICATE_SELECTOR: &str = "library-preset-duplicate";
@@ -27,7 +28,7 @@ impl Library {
         layout: Layout,
         cx: &Context<Self>,
     ) -> Option<[AnyElement; 2]> {
-        let preset = self.presets.selected()?;
+        let preset = self.presets.rows.selected()?;
         let id = preset.id;
         let is_default = id == DEFAULT_SAMPLING_PRESET_ID;
         let mut contents = Vec::new();
@@ -87,17 +88,20 @@ impl Library {
             .child(marked(PRESET_EDIT_SELECTOR, edit))
             .child(tooltipped(
                 PRESET_DUPLICATE_SELECTOR,
-                Some("Duplicate"),
+                Some("Duplicate".into()),
                 duplicate,
             ))
             .child(div().flex_1())
             .child(tooltipped(
                 PRESET_DELETE_SELECTOR,
-                Some(if is_default {
-                    DEFAULT_PRESET_KEPT
-                } else {
-                    "Delete"
-                }),
+                Some(
+                    if is_default {
+                        DEFAULT_PRESET_KEPT
+                    } else {
+                        "Delete"
+                    }
+                    .into(),
+                ),
                 delete,
             ));
         let scroll = SharedString::from(format!("library-preset-scroll-{id}"));

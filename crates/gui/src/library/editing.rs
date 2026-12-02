@@ -3,16 +3,19 @@
 
 use adamantine_core::text::error_chain;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Role, SharedString, Subscription, Window,
-    div, prelude::*,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Role,
+    SharedString, Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex};
 use uuid::Uuid;
 
-use super::sampling_editor::{EditorEvent, PresetDraft, SamplingEditor};
+use super::regex_editor::{RegexDraft, RegexEditor};
+use super::sampling_editor::{PresetDraft, SamplingEditor};
 use super::system_prompt_editor::{SystemPromptEditor, SystemPromptEditorStart, SystemPromptSaved};
-use super::{Kind, Library, LibraryEvent, PresetRequest, SaveDraft, SystemPromptRequest};
+use super::{
+    Kind, Library, LibraryEvent, PresetRequest, RegexRequest, SaveDraft, SystemPromptRequest,
+};
 use crate::app_view::{CloseTarget, ReturnFocus};
 use crate::confirm::{self, UnsavedChoice};
 use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
@@ -60,23 +63,34 @@ pub(crate) enum EditorStart {
     Unsaved(PresetDraft),
 }
 
-enum Form {
-    Sampling(Entity<SamplingEditor>),
-    SystemPrompt(Entity<SystemPromptEditor>),
+/// What an editor's form asks of the Library.
+pub(super) enum EditorEvent {
+    Save,
+    Cancel,
 }
 
-impl Form {
+/// The form of the editor that is open: the one of the kind the Library shows.
+pub(super) enum EditorForm {
+    Sampling(Entity<SamplingEditor>),
+    SystemPrompt(Entity<SystemPromptEditor>),
+    Regex(Entity<RegexEditor>),
+}
+
+impl EditorForm {
     fn kind(&self) -> Kind {
         match self {
             Self::Sampling(_) => Kind::SamplingPreset,
             Self::SystemPrompt(_) => Kind::SystemPrompt,
+            Self::Regex(_) => Kind::RegexRule,
         }
     }
 
+    /// The name the draft started with, or that it is a new one.
     fn title(&self, cx: &App) -> String {
         match self {
             Self::Sampling(form) => form.read(cx).title().to_owned(),
             Self::SystemPrompt(form) => form.read(cx).title().to_owned(),
+            Self::Regex(form) => form.read(cx).title().to_owned(),
         }
     }
 
@@ -84,6 +98,25 @@ impl Form {
         match self {
             Self::Sampling(form) => form.read(cx).is_dirty(cx),
             Self::SystemPrompt(form) => form.read(cx).is_dirty(cx),
+            Self::Regex(form) => form.read(cx).is_dirty(cx),
+        }
+    }
+
+    /// What takes the focus as the form opens.
+    fn initial_focus(&self, cx: &App) -> FocusHandle {
+        match self {
+            Self::Sampling(form) => form.read(cx).name_focus(cx),
+            Self::SystemPrompt(form) => form.read(cx).initial_focus(cx),
+            Self::Regex(form) => form.read(cx).name_focus(cx),
+        }
+    }
+
+    /// Says inside the form why the draft was not stored.
+    fn fail(&self, message: String, cx: &mut App) {
+        match self {
+            Self::Sampling(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+            Self::SystemPrompt(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+            Self::Regex(form) => form.update(cx, |form, cx| form.fail(message, cx)),
         }
     }
 
@@ -91,19 +124,13 @@ impl Form {
         match self {
             Self::Sampling(form) => form.clone().into_any_element(),
             Self::SystemPrompt(form) => form.clone().into_any_element(),
-        }
-    }
-
-    fn fail(&self, message: String, cx: &mut App) {
-        match self {
-            Self::Sampling(form) => form.update(cx, |form, cx| form.fail(message, cx)),
-            Self::SystemPrompt(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+            Self::Regex(form) => form.clone().into_any_element(),
         }
     }
 }
 
 pub(super) struct OpenEditor {
-    form: Form,
+    form: EditorForm,
     on_prompt_saved: Option<SystemPromptSaved>,
     arrival: Arrival,
     /// Where to go once the save in progress succeeds.
@@ -115,7 +142,7 @@ pub(super) struct OpenEditor {
 
 impl OpenEditor {
     fn saving_prompt(&self) -> bool {
-        self.after_save.is_some() && matches!(self.form, Form::SystemPrompt(_))
+        self.after_save.is_some() && matches!(self.form, EditorForm::SystemPrompt(_))
     }
 
     /// Where Save, Cancel and Escape lead.
@@ -128,8 +155,16 @@ impl Library {
     /// The sampling preset editor, while it is open.
     pub fn sampling_editor(&self) -> Option<&Entity<SamplingEditor>> {
         match &self.editor.as_ref()?.form {
-            Form::Sampling(form) => Some(form),
-            Form::SystemPrompt(_) => None,
+            EditorForm::Sampling(form) => Some(form),
+            EditorForm::SystemPrompt(_) | EditorForm::Regex(_) => None,
+        }
+    }
+
+    /// The regex rule editor, while it is open.
+    pub fn regex_editor(&self) -> Option<&Entity<RegexEditor>> {
+        match &self.editor.as_ref()?.form {
+            EditorForm::Regex(form) => Some(form),
+            EditorForm::Sampling(_) | EditorForm::SystemPrompt(_) => None,
         }
     }
 
@@ -144,12 +179,27 @@ impl Library {
     }
 
     pub(super) fn new_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_editor(PresetDraft::default(), Arrival::FromList, window, cx);
+        self.open_preset_draft(PresetDraft::default(), Arrival::FromList, window, cx);
     }
 
     pub(super) fn edit_preset(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(preset) = self.presets.get(id).cloned() {
-            self.open_editor(preset.into(), Arrival::FromList, window, cx);
+        if let Some(preset) = self.presets.rows.get(id).cloned() {
+            self.open_preset_draft(preset.into(), Arrival::FromList, window, cx);
+        }
+    }
+
+    pub(super) fn new_regex_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_regex_draft(RegexDraft::default(), window, cx);
+    }
+
+    pub(super) fn edit_regex_rule(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(stored) = self.regex.stored(id) {
+            self.open_regex_draft(stored.into(), window, cx);
         }
     }
 
@@ -164,7 +214,7 @@ impl Library {
         self.switch_kind(Kind::SamplingPreset, window, cx);
         let draft = match start {
             EditorStart::Stored(id) => {
-                let Some(preset) = self.presets.get(id).cloned() else {
+                let Some(preset) = self.presets.rows.get(id).cloned() else {
                     return;
                 };
                 self.select_preset(id, cx);
@@ -172,10 +222,10 @@ impl Library {
             }
             EditorStart::Unsaved(draft) => draft,
         };
-        self.open_editor(draft, Arrival::FromOutside, window, cx);
+        self.open_preset_draft(draft, Arrival::FromOutside, window, cx);
     }
 
-    fn open_editor(
+    fn open_preset_draft(
         &mut self,
         draft: PresetDraft,
         arrival: Arrival,
@@ -187,17 +237,32 @@ impl Library {
         }
         self.presets.settle(cx);
         let form = cx.new(|cx| SamplingEditor::new(draft, window, cx));
-        let subscription = cx.subscribe_in(&form, window, Self::editor_event);
-        window.focus(&form.read(cx).name_focus(cx), cx);
-        self.editor = Some(OpenEditor {
-            form: Form::Sampling(form),
-            on_prompt_saved: None,
+        let subscription = self.subscribe_to_form(&form, window, cx);
+        self.open_editor(
+            EditorForm::Sampling(form),
             arrival,
-            after_save: None,
-            asking: false,
-            _subscription: subscription,
-        });
-        cx.notify();
+            None,
+            subscription,
+            window,
+            cx,
+        );
+    }
+
+    fn open_regex_draft(&mut self, draft: RegexDraft, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_some() {
+            return;
+        }
+        self.regex.settle(cx);
+        let form = cx.new(|cx| RegexEditor::new(draft, window, cx));
+        let subscription = self.subscribe_to_form(&form, window, cx);
+        self.open_editor(
+            EditorForm::Regex(form),
+            Arrival::FromList,
+            None,
+            subscription,
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn edit_system_prompt_from_outside(
@@ -228,14 +293,54 @@ impl Library {
         let Some(draft) = self.system_prompts.editor_draft(start) else {
             return false;
         };
-        self.system_prompts
-            .row_menu
-            .update(cx, |menu, cx| menu.close(cx));
+        self.system_prompts.rows.close_menu(cx);
         let form = cx.new(|cx| SystemPromptEditor::new(draft, window, cx));
-        let subscription = cx.subscribe_in(&form, window, Self::editor_event);
-        window.focus(&form.read(cx).initial_focus(cx), cx);
+        let subscription = self.subscribe_to_form(&form, window, cx);
+        self.open_editor(
+            EditorForm::SystemPrompt(form),
+            arrival,
+            on_prompt_saved,
+            subscription,
+            window,
+            cx,
+        );
+        true
+    }
+
+    /// Carries out what a form asks for, as Save or Cancel.
+    fn subscribe_to_form<T: EventEmitter<EditorEvent>>(
+        &mut self,
+        form: &Entity<T>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(
+            form,
+            window,
+            |library, _, event: &EditorEvent, window, cx| {
+                let Some(finished) = library.editor.as_ref().map(OpenEditor::finished) else {
+                    return;
+                };
+                match event {
+                    EditorEvent::Save => library.save_draft(finished, cx),
+                    EditorEvent::Cancel => library.request_leave(finished, window, cx),
+                }
+            },
+        )
+    }
+
+    fn open_editor(
+        &mut self,
+        form: EditorForm,
+        arrival: Arrival,
+        on_prompt_saved: Option<SystemPromptSaved>,
+        subscription: Subscription,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&form.initial_focus(cx), cx);
         self.editor = Some(OpenEditor {
-            form: Form::SystemPrompt(form),
+            form,
             on_prompt_saved,
             arrival,
             after_save: None,
@@ -243,23 +348,6 @@ impl Library {
             _subscription: subscription,
         });
         cx.notify();
-        true
-    }
-
-    fn editor_event<T>(
-        &mut self,
-        _: &Entity<T>,
-        event: &EditorEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(finished) = self.editor.as_ref().map(OpenEditor::finished) else {
-            return;
-        };
-        match event {
-            EditorEvent::Save => self.save_draft(finished, cx),
-            EditorEvent::Cancel => self.request_leave(finished, window, cx),
-        }
     }
 
     pub(crate) fn has_unsaved_draft(&self, cx: &App) -> bool {
@@ -338,26 +426,36 @@ impl Library {
             return;
         }
         let request = match &editor.form {
-            Form::Sampling(form) => match form.read(cx).draft(cx) {
-                Ok(draft) => LibraryEvent::SamplingPreset(PresetRequest::Save(draft)),
-                Err(error) => {
-                    editor.form.fail(error_chain(&error), cx);
-                    self.forget_held_import();
-                    return;
-                }
-            },
-            Form::SystemPrompt(form) => {
+            EditorForm::Sampling(form) => form
+                .read(cx)
+                .draft(cx)
+                .map(|draft| LibraryEvent::SamplingPreset(PresetRequest::Save(draft)))
+                .map_err(|error| error_chain(&error)),
+            EditorForm::SystemPrompt(form) => {
                 let draft = form.read(cx).draft(cx);
                 form.update(cx, |form, cx| form.start_saving(cx));
-                LibraryEvent::SystemPrompt(SystemPromptRequest::Save {
+                Ok(LibraryEvent::SystemPrompt(SystemPromptRequest::Save {
                     id: draft.id,
                     name: draft.name,
                     content: draft.content,
-                })
+                }))
             }
+            EditorForm::Regex(form) => form
+                .read(cx)
+                .draft(cx)
+                .map(|draft| LibraryEvent::RegexRule(RegexRequest::Save(draft)))
+                .map_err(|error| error.to_string()),
         };
-        editor.after_save = Some(then);
-        cx.emit(request);
+        match request {
+            Ok(request) => {
+                editor.after_save = Some(then);
+                cx.emit(request);
+            }
+            Err(message) => {
+                editor.form.fail(message, cx);
+                self.forget_held_import();
+            }
+        }
     }
 
     pub(crate) fn system_prompt_saved(
@@ -380,17 +478,32 @@ impl Library {
 
     /// Records that the draft was stored under `id`, and leaves for where the save was headed.
     pub(crate) fn preset_saved(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(then) = self
-            .editor
-            .as_mut()
-            .and_then(|editor| editor.after_save.take())
-        else {
+        let Some(then) = self.finish_save() else {
             return;
         };
         self.select_preset(id, cx);
         self.leave(then, window, cx);
     }
 
+    /// Records that the draft was stored as rule `id`, and leaves for where the save was headed.
+    pub(crate) fn regex_rule_saved(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(then) = self.finish_save() else {
+            return;
+        };
+        self.select_regex_rule(id, window, cx);
+        self.leave(then, window, cx);
+    }
+
+    fn finish_save(&mut self) -> Option<Leave> {
+        self.editor.as_mut()?.after_save.take()
+    }
+
+    /// Says inside the open editor why its draft was not stored, and keeps it open.
     pub(crate) fn draft_save_failed(&mut self, message: String, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor.as_mut() {
             editor.after_save = None;

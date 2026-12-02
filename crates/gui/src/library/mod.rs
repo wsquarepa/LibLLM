@@ -13,6 +13,9 @@ mod importing;
 mod preset_detail;
 mod preset_list;
 mod rail;
+mod regex_detail;
+mod regex_editor;
+mod regex_list;
 mod row_list;
 mod sampling_editor;
 mod system_prompt_editor;
@@ -49,6 +52,21 @@ pub use self::preset_detail::{
 };
 use self::preset_list::PresetList;
 pub use self::preset_list::{PRESET_RENAME_ERROR_SELECTOR, preset_row_selector};
+pub use self::regex_detail::{
+    REGEX_DELETE_SELECTOR, REGEX_DUPLICATE_SELECTOR, REGEX_EDIT_SELECTOR,
+};
+pub(crate) use self::regex_editor::RegexDraft;
+pub use self::regex_editor::{
+    REGEX_EDITOR_CANCEL_SELECTOR, REGEX_EDITOR_ENABLED_SELECTOR, REGEX_EDITOR_ERROR_SELECTOR,
+    REGEX_EDITOR_NAME_SELECTOR, REGEX_EDITOR_PATTERN_ERROR_SELECTOR, REGEX_EDITOR_PATTERN_SELECTOR,
+    REGEX_EDITOR_PREVIEW_SELECTOR, REGEX_EDITOR_REPLACEMENT_SELECTOR, REGEX_EDITOR_SAMPLE_SELECTOR,
+    REGEX_EDITOR_SAVE_SELECTOR, REGEX_EDITOR_SELECTOR, RegexEditor, regex_scope_selector,
+    regex_target_selector,
+};
+use self::regex_list::RegexList;
+pub use self::regex_list::{
+    REGEX_ERROR_SELECTOR, regex_rule_row_selector, regex_rule_switch_selector,
+};
 pub(crate) use self::sampling_editor::PresetDraft;
 pub use self::sampling_editor::{
     EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_RESET_SELECTOR,
@@ -110,6 +128,7 @@ actions!(
         DuplicateItem,
         RenameItem,
         DeleteItem,
+        ToggleItem,
         ShowItemMenu,
         SaveDraft
     ]
@@ -122,6 +141,7 @@ pub enum Kind {
     Persona,
     SamplingPreset,
     SystemPrompt,
+    RegexRule,
 }
 
 /// A kind shown as a grid of portrait cards.
@@ -138,6 +158,7 @@ impl Kind {
             Self::Persona => "Personas",
             Self::SamplingPreset => "Sampling presets",
             Self::SystemPrompt => "System prompts",
+            Self::RegexRule => "Regex rules",
         }
     }
 
@@ -147,6 +168,7 @@ impl Kind {
             Self::Persona => "persona",
             Self::SamplingPreset => "sampling-preset",
             Self::SystemPrompt => "system-prompt",
+            Self::RegexRule => "regex-rule",
         }
     }
 
@@ -156,6 +178,7 @@ impl Kind {
             Self::Persona => "No personas",
             Self::SamplingPreset => "No sampling presets",
             Self::SystemPrompt => "No system prompts",
+            Self::RegexRule => "No regex rules",
         }
     }
 
@@ -165,6 +188,7 @@ impl Kind {
             Self::Persona => "Filter personas",
             Self::SamplingPreset => "Filter sampling presets",
             Self::SystemPrompt => "Filter system prompts",
+            Self::RegexRule => "Filter regex rules",
         }
     }
 
@@ -172,7 +196,7 @@ impl Kind {
         match self {
             Self::Character => Some(CardKind::Character),
             Self::Persona => Some(CardKind::Persona),
-            Self::SamplingPreset | Self::SystemPrompt => None,
+            Self::SamplingPreset | Self::SystemPrompt | Self::RegexRule => None,
         }
     }
 }
@@ -259,6 +283,7 @@ pub(crate) enum LibraryEvent {
     ChangePicture(PictureTarget),
     SamplingPreset(PresetRequest),
     SystemPrompt(SystemPromptRequest),
+    RegexRule(RegexRequest),
     /// The user is done with what brought them into the Library.
     Close,
     /// A window close that was held back for a draft may go ahead.
@@ -273,7 +298,7 @@ pub(crate) enum LibraryEvent {
 
 /// A change to the stored sampling presets that the user asked for.
 pub(crate) enum PresetRequest {
-    /// Answered by [`Library::preset_saved`] or [`Library::preset_save_failed`].
+    /// Answered by [`Library::preset_saved`] or [`Library::draft_save_failed`].
     Save(PresetDraft),
     /// Answered by [`Library::finish_rename`] or [`Library::fail_rename`].
     Rename {
@@ -283,6 +308,33 @@ pub(crate) enum PresetRequest {
     Duplicate(Uuid),
     /// Delete the preset once the user confirms it.
     Delete(Uuid),
+}
+
+/// A change to the stored regex rules that the user asked for. Answered by
+/// [`Library::show_regex_rules`] or [`Library::regex_change_failed`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RegexRequest {
+    SetEnabled {
+        id: Uuid,
+        enabled: bool,
+    },
+    /// Store the editor's draft. Answered by [`Library::regex_rule_saved`] or, when it is not
+    /// stored, by [`Library::regex_change_failed`], which says why in the editor.
+    Save(RegexDraft),
+    Duplicate(Uuid),
+    /// Move the rule to `to` in the order the rules run, counting from 0, as the list already
+    /// shows it.
+    Move {
+        id: Uuid,
+        to: usize,
+    },
+    /// Delete the rule once the user confirms it. `number` is its place in the order the rules
+    /// run, counting from 1, and `name` its name, as the list shows them.
+    Delete {
+        id: Uuid,
+        number: usize,
+        name: String,
+    },
 }
 
 struct PictureFailure {
@@ -306,6 +358,7 @@ pub struct Library {
     back_focus: FocusHandle,
     presets: PresetList,
     system_prompts: SystemPromptList,
+    regex: RegexList,
     editor: Option<OpenEditor>,
     import: Option<OpenImport>,
     /// The import waiting while the unsaved-changes guard asks about the draft.
@@ -339,7 +392,9 @@ impl Library {
             }
         });
         let rows_changed = cx.observe_in(&cx.entity(), window, |library, _, window, cx| {
-            library.close_orphaned_menu(window, cx);
+            library.presets.rows.close_orphaned_menu(window, cx);
+            library.system_prompts.rows.close_orphaned_menu(window, cx);
+            library.regex.rows.close_orphaned_menu(window, cx);
         });
         Self {
             entries: None,
@@ -356,6 +411,7 @@ impl Library {
             back_focus: cx.focus_handle().tab_stop(true),
             presets: PresetList::new(cx),
             system_prompts: SystemPromptList::new(cx),
+            regex: RegexList::new(cx),
             editor: None,
             import: None,
             held_import: None,
@@ -401,8 +457,9 @@ impl Library {
         match kind {
             Kind::Character => Some(entries()?.characters.len()),
             Kind::Persona => Some(entries()?.personas.len()),
-            Kind::SamplingPreset => self.presets.count(),
-            Kind::SystemPrompt => self.system_prompts.count(),
+            Kind::SamplingPreset => self.presets.rows.count(),
+            Kind::SystemPrompt => self.system_prompts.rows.count(),
+            Kind::RegexRule => self.regex.rows.count(),
         }
     }
 
@@ -480,6 +537,10 @@ impl Library {
         self.editor.is_none() && self.kind == Kind::SamplingPreset
     }
 
+    fn browsing_regex_rules(&self) -> bool {
+        self.editor.is_none() && self.kind == Kind::RegexRule
+    }
+
     /// Moves the cursor, or removes it. Leaving an object dismisses the failure it showed.
     fn set_cursor(&mut self, cursor: Option<usize>, cx: &mut Context<Self>) {
         let left = self.selected_target();
@@ -501,29 +562,29 @@ impl Library {
 
     /// Lists what the filter keeps, with the cursor on the first of them.
     fn refilter(&mut self, cx: &mut Context<Self>) {
-        if self.kind == Kind::SystemPrompt {
-            self.refilter_system_prompts(None, cx);
-            return;
-        }
-        if self.kind == Kind::SamplingPreset {
-            let query = self.filter.read(cx).value().to_string();
-            self.filter_presets(query, cx);
-            return;
+        let query = self.filter.read(cx).value().to_string();
+        match self.kind {
+            Kind::SamplingPreset => return self.filter_presets(query, cx),
+            Kind::SystemPrompt => return self.filter_system_prompts(query, cx),
+            Kind::RegexRule => return self.filter_regex_rules(query, cx),
+            Kind::Character | Kind::Persona => {}
         }
         self.set_cursor(None, cx);
-        let kept = matching_positions(self.all_cards(), &self.filter.read(cx).value());
+        let kept = matching_positions(self.all_cards(), &query);
         self.grid.list(kept);
         self.set_cursor((!self.grid.is_empty()).then_some(0), cx);
         cx.notify();
     }
 
-    fn switch_kind(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn switch_kind(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         if self.kind == kind {
             return;
         }
         // The cursor points into the old kind's entries, so it goes before the kind does.
         self.set_cursor(None, cx);
         self.presets.settle(cx);
+        self.system_prompts.rows.close_menu(cx);
+        self.regex.settle(cx);
         self.kind = kind;
         self.filter.update(cx, |filter, cx| {
             filter.set_value("", window, cx);
@@ -543,12 +604,17 @@ impl Library {
         cx.notify();
     }
 
-    /// The tab stop for the grid or row list of the current kind.
+    /// The focus of what the kind's entries are shown in: the card grid, or a row list. The
+    /// Library's own for a kind that holds nothing, which shows no entries to focus.
     fn items_focus(&self) -> &FocusHandle {
+        if self.stored_count(self.kind) == Some(0) {
+            return &self.focus;
+        }
         match self.kind {
             Kind::Character | Kind::Persona => self.grid.focus(),
-            Kind::SamplingPreset => &self.presets.focus,
-            Kind::SystemPrompt => &self.system_prompts.focus,
+            Kind::SamplingPreset => &self.presets.rows.focus,
+            Kind::SystemPrompt => &self.system_prompts.rows.focus,
+            Kind::RegexRule => self.regex.focus(),
         }
     }
 
@@ -663,32 +729,26 @@ impl Library {
             // Lines the cards or rows up with the toolbar, outside the space their focus ring
             // reserves.
             .m(-GRID_RING)
-            .map(|items| match self.kind.cards() {
-                Some(cards) => items.child(render_card_grid(
-                    self,
-                    cards,
-                    width + GRID_RING * 2.,
-                    layout,
-                    cx,
-                )),
-                None if self.kind == Kind::SystemPrompt => {
-                    items.child(self.system_prompt_rows(width, layout, cx))
-                }
-                None => items.child(self.preset_list(width, layout, cx)),
+            .map(|items| match self.kind {
+                Kind::Character | Kind::Persona => items.children(self.kind.cards().map(|cards| {
+                    render_card_grid(self, cards, width + GRID_RING * 2., layout, cx)
+                })),
+                Kind::SamplingPreset => items.child(self.preset_list(width, layout, cx)),
+                Kind::SystemPrompt => items.child(self.system_prompt_rows(width, layout, cx)),
+                Kind::RegexRule => items.child(self.regex_list(layout, cx)),
             })
             .into_any_element()
     }
 
     /// The detail panel in `layout`, empty without anything at the cursor.
     fn details(&self, layout: Layout, window: &Window, cx: &Context<Self>) -> Div {
-        let parts = match self.kind.cards() {
-            Some(_) => self
+        let parts = match self.kind {
+            Kind::Character | Kind::Persona => self
                 .card_detail(layout, window, cx)
                 .map(|details| vec![details.into_any_element()]),
-            None if self.kind == Kind::SystemPrompt => {
-                self.system_prompt_detail(layout, window, cx)
-            }
-            None => self.preset_detail(layout, cx).map(Vec::from),
+            Kind::SamplingPreset => self.preset_detail(layout, cx).map(Vec::from),
+            Kind::SystemPrompt => self.system_prompt_detail(layout, window, cx),
+            Kind::RegexRule => self.regex_detail(layout, cx).map(Vec::from),
         };
         let panel = detail_panel::column(DETAIL_WIDTH, cx)
             .track_focus(&self.detail_focus)
@@ -718,7 +778,7 @@ impl CardGridHost for Library {
             Ok(entries) => Ok(match self.kind {
                 Kind::Character => entries.characters.as_slice(),
                 Kind::Persona => entries.personas.as_slice(),
-                Kind::SamplingPreset | Kind::SystemPrompt => &[],
+                Kind::SamplingPreset | Kind::SystemPrompt | Kind::RegexRule => &[],
             }),
             Err(error) => Err(error.as_str()),
         })
@@ -815,7 +875,7 @@ impl Render for Library {
                     library.file_drag_moved(event, cx);
                 }),
             )
-            .map(|library| self.on_preset_keys(library, cx))
+            .map(|library| self.on_row_list_keys(library, cx))
             .relative()
             .w_full()
             .h(height - DIALOG_BORDER * 2.)
@@ -827,8 +887,9 @@ impl Render for Library {
                         .ok();
                 }
             }))
-            .child(self.presets.row_menu.clone())
-            .child(self.system_prompts.row_menu.clone())
+            .child(self.presets.rows.row_menu.clone())
+            .child(self.system_prompts.rows.row_menu.clone())
+            .child(self.regex.rows.row_menu.clone())
             .child(content)
             .children(overlay)
     }

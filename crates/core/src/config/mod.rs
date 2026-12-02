@@ -49,7 +49,9 @@ pub struct Config {
     pub sampling: SamplingOverrides,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub worldbooks: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// The 3.x `[[regex]]` table, read only by the migration that imports it into the database
+    /// and by the config rewrite after it, which removes it. Never written.
+    #[serde(default, skip_serializing)]
     pub regex: Vec<crate::regex_rules::RegexRule>,
     #[serde(default)]
     pub tls_skip_verify: bool,

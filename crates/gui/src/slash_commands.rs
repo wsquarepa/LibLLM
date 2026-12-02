@@ -17,13 +17,14 @@
 //! | `/prompt` (`/system`) | opens the Prompt chip's menu |
 //! | `/note` (`/an`, `/authornote`) | opens the Prompt chip's menu with the keyboard in the author's note |
 //! | `/library` | opens the Library |
+//! | `/regex` | opens Library › Regex rules |
 //! | `/config` | opens the settings |
 //! | `/sidebar` | shows or hides the sidebar |
 //! | `/composer` | focuses the composer |
 //! | `/attach` | opens the dialog that attaches files to the draft |
 //! | `/passkey` | opens the change-passkey dialog |
 //! | `/quit` | closes the window |
-//! | everything else (`/chat`, `/worldbook`, `/export`, `/macro`, `/next`, `/regex`, `/report`) | says it is not available yet |
+//! | everything else (`/chat`, `/worldbook`, `/export`, `/macro`, `/next`, `/report`) | says it is not available yet |
 
 use adamantine_core::commands::CommandInfo;
 use gpui_kit_assets::IconName;
@@ -42,6 +43,7 @@ pub enum Action {
     Note,
     Config,
     Library,
+    RegexRules,
     Sidebar,
     Composer,
     Attach,
@@ -63,6 +65,7 @@ pub fn action_for(command: &CommandInfo) -> Option<Action> {
         "/prompt" => Some(Action::Prompt),
         "/note" => Some(Action::Note),
         "/library" => Some(Action::Library),
+        "/regex" => Some(Action::RegexRules),
         "/config" => Some(Action::Config),
         "/sidebar" => Some(Action::Sidebar),
         "/composer" => Some(Action::Composer),
@@ -172,7 +175,6 @@ mod tests {
             "/export",
             "/macro",
             "/next",
-            "/regex",
             "/report",
         ] {
             let command = find(name).expect("a listed command");

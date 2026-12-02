@@ -273,13 +273,17 @@ pub async fn run() -> anyhow::Result<()> {
         phase = "open_turn_database" ;
         { open_turn_database(&args, passkey, sources) }
     )?;
-    let (presets, sessionless_sampling) = match db.as_ref() {
-        Some(db) => (PresetLibrary::load(db)?, None),
+    let (presets, sessionless_sampling, sessionless_rules) = match db.as_ref() {
+        Some(db) => (PresetLibrary::load(db)?, None, Vec::new()),
         None => {
             // With --data, opening the database has already tried every key source.
             let default_directory = args.data.is_none().then_some(data_dir.as_path());
             let sessionless = sessionless::resolve(sources, default_directory, &cfg);
-            (sessionless.presets, Some(sessionless.sampling))
+            (
+                sessionless.presets,
+                Some(sessionless.sampling),
+                sessionless.regex_rules,
+            )
         }
     };
     for choice in presets.unresolved_choices(&cfg) {
@@ -304,6 +308,7 @@ pub async fn run() -> anyhow::Result<()> {
         overrides,
         presets: &presets,
         sessionless_sampling,
+        sessionless_rules,
         continue_session: args.continue_session.as_deref(),
         save_mode,
         database_key: keys.as_ref().map(KeySet::db_key),

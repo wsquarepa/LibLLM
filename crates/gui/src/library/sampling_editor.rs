@@ -15,6 +15,8 @@ use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use uuid::Uuid;
 
+use super::editing::EditorEvent;
+
 pub const EDITOR_SELECTOR: &str = "sampling-editor";
 pub const EDITOR_NAME_SELECTOR: &str = "sampling-editor-name";
 pub const EDITOR_ERROR_SELECTOR: &str = "sampling-editor-error";
@@ -61,11 +63,6 @@ impl From<SamplingPreset> for PresetDraft {
             params: preset.params,
         }
     }
-}
-
-pub(super) enum EditorEvent {
-    Save,
-    Cancel,
 }
 
 struct ParameterRow {

@@ -466,6 +466,7 @@ fn rewind_to_before_the_preset_import() {
     connection
         .execute_batch(
             "DELETE FROM schema_version WHERE version > 15;
+             DROP TABLE regex_rules;
              DROP INDEX idx_sessions_system_prompt;
              ALTER TABLE sessions DROP COLUMN system_prompt_id;
              ALTER TABLE sessions ADD COLUMN system_prompt TEXT;

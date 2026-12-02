@@ -11,7 +11,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use uuid::Uuid;
 
 use super::detail::marked;
-use super::sampling_editor::EditorEvent;
+use super::editing::EditorEvent;
 use super::usage_label;
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 

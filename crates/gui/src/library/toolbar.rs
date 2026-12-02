@@ -7,12 +7,12 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
-use super::detail::tooltipped;
 use super::{
     EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Kind, Layout, Library,
     LibraryEvent, NEW_SELECTOR,
 };
 use crate::dialog_controls::{icon_button, labelled_button, search_field};
+use crate::tooltip::tooltipped;
 
 const GAP: Pixels = px(8.);
 const EMPTY_GAP: Pixels = px(12.);
@@ -28,7 +28,7 @@ fn toolbar_button(
 ) -> Stateful<Div> {
     if icon_only {
         let button = finish(icon_button(selector, Icon::new(icon), label));
-        tooltipped(selector, Some(label), button)
+        tooltipped(selector, Some(label.into()), button)
     } else {
         let button = finish(labelled_button(selector, Some(icon), label, None));
         tooltipped(selector, None, button)
@@ -45,7 +45,7 @@ impl Library {
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
         match self.kind {
-            Kind::SamplingPreset | Kind::SystemPrompt => Some(toolbar_button(
+            Kind::SamplingPreset | Kind::SystemPrompt | Kind::RegexRule => Some(toolbar_button(
                 selector,
                 IconName::Plus,
                 "New",
@@ -53,12 +53,11 @@ impl Library {
                 |button| {
                     button
                         .primary()
-                        .on_click(cx.listener(|library, _, window, cx| {
-                            if library.kind == Kind::SystemPrompt {
-                                library.new_system_prompt(window, cx);
-                            } else {
-                                library.new_preset(window, cx);
-                            }
+                        .on_click(cx.listener(|library, _, window, cx| match library.kind {
+                            Kind::SystemPrompt => library.new_system_prompt(window, cx),
+                            Kind::RegexRule => library.new_regex_rule(window, cx),
+                            Kind::SamplingPreset => library.new_preset(window, cx),
+                            Kind::Character | Kind::Persona => {}
                         }))
                 },
             )),

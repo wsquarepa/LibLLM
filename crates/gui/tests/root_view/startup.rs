@@ -689,6 +689,39 @@ async fn a_remembered_device_unlock_names_the_preset_files_that_were_not_importe
 }
 
 #[gpui::test]
+async fn a_regex_table_added_after_the_import_is_removed_and_named_in_a_sticky_toast(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    let config = adamantine_config::data_dir().join("config.toml");
+    std::fs::write(
+        &config,
+        "[[regex]]\nname = \"late\"\npattern = \"colour\"\nreplacement = \"color\"\n",
+    )
+    .expect("the config is written");
+
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+
+    let expected = [r#"late: "colour" → "color""#, "Library › Regex rules"];
+    advance_feedback_clock(&visual, Duration::from_secs(60));
+    assert_eq!(toast_count(&mut visual), 1);
+    assert_toast_mentions(&feedback, &expected);
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_report_text(
+        &feedback,
+        "Regex rules were removed from config.toml",
+        &expected,
+    );
+    assert_eq!(
+        std::fs::read_to_string(&config).expect("the config is read"),
+        ""
+    );
+}
+
+#[gpui::test]
 async fn plaintext_startup_shows_busy_until_the_database_opens(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let startup = plaintext_startup();

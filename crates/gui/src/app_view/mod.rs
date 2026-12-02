@@ -18,6 +18,7 @@ mod os_sign_in;
 mod passkey_change;
 mod presets;
 mod rebuild_index;
+mod regex_rules;
 mod remembered_device;
 mod restore;
 mod roles;
@@ -32,6 +33,7 @@ mod verify;
 mod window_geometry;
 mod worker;
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -45,6 +47,7 @@ use adamantine_core::commands::CommandInfo;
 use adamantine_core::config::{CliOverrides, Config};
 use adamantine_core::crypto::KeySet;
 use adamantine_core::preset::RejectedPresetFile;
+use adamantine_core::regex_rules::RegexRule;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::db::Database;
@@ -55,6 +58,7 @@ use gpui::{
 use gpui_component::input::Escape;
 use gpui_component::resizable::{ResizablePanelEvent, ResizableState};
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
+use uuid::Uuid;
 
 pub use self::backend::{BackendState, ModelStatus};
 pub(crate) use self::closing::CloseTarget;
@@ -62,7 +66,8 @@ use self::closing::{CloseProgress, CloseRequest};
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
     BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR,
-    FeedbackText, REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text,
+    FeedbackText, REGEX_RULES_SKIPPED_SELECTOR, REMEMBERED_DEVICE_SETTINGS_SELECTOR,
+    observe_feedback_text,
 };
 use self::hourly_backup::HourlyBackupTimer;
 use self::presets::StoredLibrary;
@@ -77,7 +82,7 @@ use crate::chat_view::{ChatView, ChatViewEvent, PendingWrite};
 use crate::composer_chips::{ChipEvent, ChipKind};
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
-use crate::library::{EditorStart, Library};
+use crate::library::{EditorStart, Library, RegexRequest};
 use crate::new_chat::NewChatWizard;
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
@@ -156,8 +161,8 @@ pub enum Screen {
 struct Session {
     opening: Option<Arc<OpenedDataDir>>,
     open: Option<OpenDirectory>,
-    /// The instruct, context and reasoning presets of the database, set when it is.
-    presets: Option<StoredLibrary>,
+    /// The presets and regex rules of the database, set when it is.
+    library: Option<StoredLibrary>,
 }
 
 struct OpenDirectory {
@@ -197,6 +202,9 @@ pub struct AppView {
     remembered_device_problem: Option<unlock::RememberedProblem>,
     /// Preset files the import left on disk that the user has not been told about yet.
     rejected_presets: Vec<RejectedPresetFile>,
+    /// `[[regex]]` entries removed from the config unimported that the user has not been told
+    /// about yet.
+    unimported_regex_rules: Vec<RegexRule>,
     library: Option<Entity<Library>>,
     _library_subscription: Option<Subscription>,
     new_chat: Option<Entity<NewChatWizard>>,
@@ -242,6 +250,14 @@ pub struct AppView {
     creating_chat: bool,
     /// The change to the sampling presets, or the question about one, that is under way.
     preset_work: Option<PresetWork>,
+    /// The change to the regex rules that is being stored.
+    regex_work: Option<RegexRequest>,
+    /// The moves, as (rule, final index), the Library already shows and that wait for the
+    /// running move to be stored, in the order the user made them.
+    regex_moves: VecDeque<(Uuid, usize)>,
+    /// The latest reading of the Library's regex rules. Replacing it drops what it would still
+    /// have shown.
+    library_regex_reading: Option<Task<()>>,
     /// The latest readings for the Sampling preset chip and the Library's presets. Replacing one
     /// drops what it would still have shown.
     sampling_chip_reading: Option<Task<()>>,
@@ -336,8 +352,9 @@ impl AppView {
         let remember_device = config.unlock.remember_device;
         theme::apply(config.appearance.theme_mode, window, cx);
         let sidebar = cx.new(|cx| Sidebar::new(window, cx));
-        // The reasoning preset lives in the database, so it joins when the directory opens.
-        let display = Arc::new(DisplaySettings::new(&config.regex, None));
+        // The reasoning preset and the regex rules live in the database, so they join when the
+        // directory opens.
+        let display = Arc::new(DisplaySettings::new(&[], None));
         let chat = cx.new(|cx| ChatView::new(display.clone(), window, cx));
         chat.update(cx, |chat, cx| {
             chat.set_send_with_enter(config.composer.send_with_enter, cx);
@@ -395,6 +412,7 @@ impl AppView {
             passkey_dialog: None,
             remembered_device_problem: None,
             rejected_presets: Vec::new(),
+            unimported_regex_rules: Vec::new(),
             library: None,
             _library_subscription: None,
             new_chat: None,
@@ -418,6 +436,9 @@ impl AppView {
             forking: false,
             creating_chat: false,
             preset_work: None,
+            regex_work: None,
+            regex_moves: VecDeque::new(),
+            library_regex_reading: None,
             sampling_chip_reading: None,
             library_presets_reading: None,
             sampling_chip_session: None,
@@ -555,6 +576,7 @@ impl AppView {
                     .update(cx, |chat, cx| chat.open_note_menu(window, cx));
             }
             Some(Action::Library) => self.open_library(window, cx),
+            Some(Action::RegexRules) => self.open_regex_rules(window, cx),
             Some(Action::Config) => {
                 self.open_settings(Section::General, ReturnFocus::Current, window, cx);
             }

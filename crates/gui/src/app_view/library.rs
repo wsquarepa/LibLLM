@@ -206,6 +206,9 @@ impl AppView {
                 LibraryEvent::SystemPrompt(request) => {
                     view.library_system_prompt_request(library, request.clone(), window, cx);
                 }
+                LibraryEvent::RegexRule(request) => {
+                    view.library_regex_request(library, request, window, cx);
+                }
                 LibraryEvent::Close => view.close_library(window, cx),
                 LibraryEvent::CloseWindow(target) => view.close_window(*target, window, cx),
                 LibraryEvent::OpenSettings(section, return_focus) => {
@@ -250,6 +253,7 @@ impl AppView {
         };
         self.show_library_presets(&library, preset, window, cx);
         self.show_library_system_prompts(&library, prompt, window, cx);
+        self.show_library_regex_rules(&library, window, cx);
         self.reload_library_entries(&library, cx);
         self.library = Some(library);
     }

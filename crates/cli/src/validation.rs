@@ -19,7 +19,7 @@ use clap::{CommandFactory, error::ErrorKind, parser::ValueSource};
 use zeroize::Zeroizing;
 
 use crate::cli::Args;
-use crate::data_dir::warn_rejected_presets;
+use crate::data_dir::warn_skipped_imports;
 use crate::os_reauth::NoTerminalAuthenticator;
 
 pub(crate) fn validate_passkey_argument(
@@ -228,7 +228,7 @@ fn consult_remembered(
         return Ok(
             match remembered_device::unlock(sources.store, sources.os_check(), data_dir) {
                 Ok((opened, keys)) => {
-                    warn_rejected_presets(&opened.rejected_presets);
+                    warn_skipped_imports(&opened);
                     Remembered::Keys(ResolvedKeys {
                         keys,
                         database: Some(opened.database),

@@ -22,12 +22,13 @@ const ENTRY_PADDING_X: Pixels = px(10.);
 const ENTRY_PADDING_Y: Pixels = px(7.);
 
 /// The rail's groups and their kinds, top to bottom.
-const GROUPS: [(&str, &[Kind]); 2] = [
+const GROUPS: [(&str, &[Kind]); 3] = [
     (
         "SESSION CONTENT",
         &[Kind::Character, Kind::Persona, Kind::SystemPrompt],
     ),
     ("GENERATION", &[Kind::SamplingPreset]),
+    ("TEXT", &[Kind::RegexRule]),
 ];
 
 fn kinds() -> impl Iterator<Item = Kind> {

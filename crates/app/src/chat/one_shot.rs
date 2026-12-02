@@ -12,6 +12,7 @@ use adamantine_core::files::{STDIN_NAME, check_message_total, expand_path, file_
 use adamantine_core::group_chat::{
     CharacterAttachment, GroupChatValidationError, validate_group_chat_args,
 };
+use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, Role, SaveMode, Session, generate_session_id};
 use adamantine_core::system_prompt::built_in_for;
@@ -32,8 +33,8 @@ use crate::chat::{ChatContext, StopHandle, estimating_token_counter, system_cloc
 use crate::condensing::{self, CONDENSING_STATUS, Condensed};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
 use crate::prompt::{SystemSources, TurnPresets, TurnPrompt, session_card};
-use crate::sampling_presets;
 use crate::settings::{Environment, effective_settings};
+use crate::{regex_rules, sampling_presets};
 
 pub struct OneShotRequest<'a> {
     pub text: String,
@@ -47,6 +48,10 @@ pub struct OneShotRequest<'a> {
     pub presets: &'a PresetLibrary,
     /// The sampling defaults read without opening a writable session database.
     pub sessionless_sampling: Option<SamplingParams>,
+    /// The regex rules read without opening a writable session database, applied when the turn
+    /// has no database of its own. Empty when none could be read: the config's rules never
+    /// apply.
+    pub sessionless_rules: Vec<RegexRule>,
     pub continue_session: Option<&'a str>,
     pub save_mode: SaveMode,
     /// The key `db` was opened with, which condensing opens its own connection with.
@@ -122,6 +127,7 @@ pub async fn send_one_shot(
         overrides,
         presets,
         sessionless_sampling,
+        sessionless_rules,
         continue_session,
         mut save_mode,
         database_key,
@@ -194,6 +200,10 @@ pub async fn send_one_shot(
     )
     .await?;
     let sent = super::sent_messages(&text, &attachments);
+    let rules = match db.as_deref() {
+        Some(db) => regex_rules::rules(db)?,
+        None => sessionless_rules,
+    };
     // Deliberately simplified: the trigger counts the session as stored, so this run's in-memory
     // overrides (persona, author's note, scenario, system prompt) are not in the count, and a run
     // that grows the prompt with them can send without condensing first. The upgrade path is to
@@ -208,7 +218,7 @@ pub async fn send_one_shot(
             context_preset: presets.context(config).preset.clone(),
             sampling_overrides: overrides.sampling.clone(),
             worldbooks: config.worldbooks.clone(),
-            regex: config.regex.clone(),
+            regex: rules.clone(),
             files: config.files.clone(),
             context_limit,
             token_counter: counter.clone(),
@@ -242,7 +252,7 @@ pub async fn send_one_shot(
         db.as_deref(),
         &ContextManager::new(context_limit),
         &config.worldbooks,
-        &config.regex,
+        &rules,
         &TurnPresets {
             instruct,
             reasoning: Some(reasoning),
@@ -451,4 +461,139 @@ fn resolve_character(
     Err(OneShotError::CharacterNotFound {
         name: name.to_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use adamantine_core::regex_rules::{Scope, Target};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+    use crate::chat::tests::{api_url, sse_body};
+
+    fn rule(pattern: &str, replacement: &str, scope: Scope, target: Target) -> RegexRule {
+        RegexRule {
+            name: pattern.to_owned(),
+            pattern: pattern.to_owned(),
+            replacement: replacement.to_owned(),
+            scopes: BTreeSet::from([scope]),
+            targets: BTreeSet::from([target]),
+            enabled: true,
+        }
+    }
+
+    async fn replying(tokens: &[&str]) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse_body(tokens)))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn prompt_sent(server: &MockServer) -> String {
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        body["prompt"].as_str().unwrap().to_owned()
+    }
+
+    async fn run(
+        config: &Config,
+        save_mode: SaveMode,
+        db: Option<&mut Database>,
+        sessionless_rules: Vec<RegexRule>,
+    ) -> Result<SaveMode, OneShotError> {
+        let working_dir = tempfile::tempdir().unwrap();
+        let request = OneShotRequest {
+            text: "the secret colour".to_owned(),
+            stdin: None,
+            working_dir: working_dir.path(),
+            config,
+            environment: &Environment::from_lookup(|_| None),
+            overrides: CliOverrides::default(),
+            presets: &PresetLibrary::builtin(),
+            sessionless_sampling: None,
+            sessionless_rules,
+            continue_session: None,
+            save_mode,
+            database_key: None,
+        };
+        send_one_shot(request, db, &mut Vec::new(), &mut Vec::new()).await
+    }
+
+    #[tokio::test]
+    async fn a_one_shot_turn_applies_the_stored_rules_to_the_prompt_and_the_stored_reply() {
+        let server = replying(&["the colour", " red"]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(&dir.path().join("data.db"), None).unwrap();
+        regex_rules::create(
+            &db,
+            &rule("secret", "[redacted]", Scope::PromptSend, Target::User),
+        )
+        .unwrap();
+        regex_rules::create(
+            &db,
+            &rule("colour", "color", Scope::PromptRecv, Target::Assistant),
+        )
+        .unwrap();
+        let config = Config {
+            api_url: Some(api_url(&server)),
+            ..Config::default()
+        };
+
+        let saved = run(
+            &config,
+            SaveMode::Database {
+                id: generate_session_id(),
+            },
+            Some(&mut db),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            prompt_sent(&server).await.contains("the [redacted] colour"),
+            "{}",
+            prompt_sent(&server).await
+        );
+        let session = db.load_session(saved.id().unwrap()).unwrap();
+        let reply = session.tree.node(session.tree.head().unwrap()).unwrap();
+        assert_eq!(reply.message.content, "the color red");
+    }
+
+    #[tokio::test]
+    async fn without_a_database_a_one_shot_turn_applies_the_sessionless_rules_and_never_the_configs()
+     {
+        let server = replying(&["ok"]).await;
+        let config = Config {
+            api_url: Some(api_url(&server)),
+            regex: vec![rule("colour", "color", Scope::PromptSend, Target::User)],
+            ..Config::default()
+        };
+
+        run(
+            &config,
+            SaveMode::None,
+            None,
+            vec![rule(
+                "secret",
+                "[redacted]",
+                Scope::PromptSend,
+                Target::User,
+            )],
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            prompt_sent(&server).await.contains("the [redacted] colour"),
+            "{}",
+            prompt_sent(&server).await
+        );
+    }
 }

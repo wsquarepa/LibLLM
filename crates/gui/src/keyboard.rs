@@ -10,7 +10,7 @@ use crate::app_view::{
 use crate::composer_chips::{DuplicatePreset, EditPreset, NewPreset};
 use crate::library::{
     CloseDetail, CursorDown, CursorLeft, CursorRight, CursorUp, DeleteItem, DuplicateItem,
-    FocusFilter, NewItem, OpenCard, RenameItem, SaveDraft, ShowItemMenu,
+    FocusFilter, NewItem, OpenCard, RenameItem, SaveDraft, ShowItemMenu, ToggleItem,
 };
 use crate::new_chat::NextStep;
 use crate::settings_modal::{FocusSearch, LeavePasskeyForm};
@@ -171,6 +171,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", PreviousItem, Some(LIBRARY_LIST_CONTEXT)),
         KeyBinding::new("down", NextItem, Some(LIBRARY_LIST_CONTEXT)),
         KeyBinding::new("enter", OpenCard, Some(LIBRARY_LIST_CONTEXT)),
+        KeyBinding::new("space", ToggleItem, Some(LIBRARY_LIST_CONTEXT)),
         KeyBinding::new("f2", RenameItem, Some(LIBRARY_LIST_CONTEXT)),
         KeyBinding::new("delete", DeleteItem, Some(LIBRARY_LIST_CONTEXT)),
         KeyBinding::new("shift-f10", ShowItemMenu, Some(LIBRARY_LIST_CONTEXT)),

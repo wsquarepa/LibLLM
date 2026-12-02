@@ -4,8 +4,9 @@
 //!
 //! The order is the one the 3.x chat used: rules run on the whole text, thinking markers
 //! included, then the names are filled in, then an assistant message's thinking is split off.
-//! A reply that is still streaming goes through the same steps, so it reads the way it will once
-//! it is stored.
+//! A reply that is still streaming is first rewritten by the prompt receive rules, as storing it
+//! will rewrite it, then goes through the same steps, so it reads the way it will once it is
+//! stored. A file snapshot is never touched by a rule.
 
 use adamantine_core::config::Config;
 use adamantine_core::preset::ReasoningPreset;
@@ -31,12 +32,9 @@ impl DisplaySettings {
         }
     }
 
-    /// Takes the rules of `config` and the reasoning preset of `presets` that it chooses.
-    pub fn from_config(config: &Config, presets: &PresetLibrary) -> Self {
-        Self::new(
-            &config.regex,
-            Some(presets.reasoning(config).preset.clone()),
-        )
+    /// Takes the stored `rules` and the reasoning preset of `presets` that `config` chooses.
+    pub fn from_config(config: &Config, presets: &PresetLibrary, rules: &[RegexRule]) -> Self {
+        Self::new(rules, Some(presets.reasoning(config).preset.clone()))
     }
 
     /// Takes the rules and the reasoning preset of a turn's context, which are the ones its
@@ -51,22 +49,42 @@ impl DisplaySettings {
     /// A thinking block that never closed (a reply stopped mid-thought) is shown as the reply,
     /// as 3.x showed it, so it is not hidden behind a toggle.
     pub fn shown(&self, role: Role, raw: &str, names: Option<&RoleNames>) -> ShownMessage {
+        ShownMessage {
+            matched_display_rules: self.matched_display_rules(role, raw),
+            ..self.render(role, raw, names)
+        }
+    }
+
+    fn matched_display_rules(&self, role: Role, raw: &str) -> Vec<String> {
+        regex_rules::applicable_rules(&self.rules, Scope::Display, role, raw)
+            .filter(|compiled| compiled.re.is_match(raw))
+            .map(|compiled| compiled.rule.name.clone())
+            .collect()
+    }
+
+    fn render(&self, role: Role, raw: &str, names: Option<&RoleNames>) -> ShownMessage {
         let ruled = regex_rules::apply(&self.rules, Scope::Display, role, raw);
-        let named = names.map_or_else(|| ruled.clone().into_owned(), |names| names.fill(&ruled));
-        match role {
+        let named = match names {
+            Some(names) => names.fill(&ruled),
+            None => ruled.into_owned(),
+        };
+        let (reasoning, text) = match role {
             Role::Assistant => split_reasoning(named, self.reasoning.as_ref()),
-            Role::User | Role::System | Role::Summary => ShownMessage {
-                reasoning: None,
-                text: named,
-            },
+            Role::User | Role::System | Role::Summary => (None, named),
+        };
+        ShownMessage {
+            reasoning,
+            text,
+            matched_display_rules: Vec::new(),
         }
     }
 
     /// An assistant reply that is still arriving, as it will be shown once stored. `reasoning`
     /// and `reply` are the two streams a generation reports; they are put back together the way
-    /// the reply is stored, with the thinking markers around the thinking, and shown like any
-    /// stored message. The thinking is taken as closed at the end of what has arrived, so a rule
-    /// that spans the markers already applies while the model is still thinking.
+    /// the reply is stored, with the thinking markers around the thinking, rewritten by the
+    /// prompt receive rules as storing it will rewrite it, and shown like any stored message. The
+    /// thinking is taken as closed at the end of what has arrived, so a rule that spans the
+    /// markers already applies while the model is still thinking.
     pub fn shown_draft(
         &self,
         names: Option<&RoleNames>,
@@ -84,7 +102,13 @@ impl DisplaySettings {
                     preset.suffix.trim()
                 )
             });
-        self.shown(Role::Assistant, tagged.as_deref().unwrap_or(reply), names)
+        let received = regex_rules::apply(
+            &self.rules,
+            Scope::PromptRecv,
+            Role::Assistant,
+            tagged.as_deref().unwrap_or(reply),
+        );
+        self.render(Role::Assistant, &received, names)
     }
 }
 
@@ -95,6 +119,9 @@ pub struct ShownMessage {
     pub reasoning: Option<String>,
     /// The message itself, without the thinking.
     pub text: String,
+    /// Names of display rules matching the stored text, before replacements, in rule list order.
+    /// Empty for a streaming reply.
+    pub matched_display_rules: Vec<String>,
 }
 
 /// The session's visible branch as the chat shows it, in order, with `names` (see
@@ -112,29 +139,26 @@ pub fn shown_branch(
         .collect()
 }
 
-fn split_reasoning(content: String, preset: Option<&ReasoningPreset>) -> ShownMessage {
+fn split_reasoning(content: String, preset: Option<&ReasoningPreset>) -> (Option<String>, String) {
     let split = split_first_think_block(&content, preset);
     let Some(thought) = split.thought else {
-        return ShownMessage {
-            reasoning: None,
-            text: content,
-        };
+        return (None, content);
     };
     if !split.closed {
-        return ShownMessage {
-            reasoning: None,
-            text: thought.trim_start().to_owned(),
-        };
+        return (None, thought.trim_start().to_owned());
     }
     let thought = thought.trim();
-    ShownMessage {
-        reasoning: (!thought.is_empty()).then(|| thought.to_owned()),
-        text: split.after.trim_start().to_owned(),
-    }
+    (
+        (!thought.is_empty()).then(|| thought.to_owned()),
+        split.after.trim_start().to_owned(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use adamantine_core::files::build_snapshot_body;
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
     use adamantine_core::session::{Message, Role, Session};
 
@@ -155,10 +179,9 @@ mod tests {
             name: "test".to_owned(),
             pattern: pattern.to_owned(),
             replacement: replacement.to_owned(),
-            scope: vec![Scope::Display],
-            target: vec![target],
+            scopes: BTreeSet::from([Scope::Display]),
+            targets: BTreeSet::from([target]),
             enabled: true,
-            compile_error: None,
         }
     }
 
@@ -201,6 +224,36 @@ mod tests {
         let display = DisplaySettings::new(&[display_rule("a", "b", Target::Assistant)], None);
 
         assert_eq!(shown(&session_with(Role::User, "a"), &display).text, "a");
+    }
+
+    #[test]
+    fn reports_display_rules_matching_the_stored_text_in_list_order() {
+        let display = DisplaySettings::new(
+            &[
+                RegexRule {
+                    name: "Zulu".to_owned(),
+                    ..display_rule("colour", "color", Target::Assistant)
+                },
+                RegexRule {
+                    name: "Disabled".to_owned(),
+                    enabled: false,
+                    ..display_rule("colour", "wrong", Target::Assistant)
+                },
+                display_rule("(", "wrong", Target::Assistant),
+                display_rule("colour", "wrong", Target::User),
+                receive_rule("colour", "wrong"),
+                display_rule("color", "COLOR", Target::Assistant),
+                RegexRule {
+                    name: "Alpha".to_owned(),
+                    ..display_rule("colour", "wrong", Target::Assistant)
+                },
+            ],
+            None,
+        );
+
+        let message = shown(&session_with(Role::Assistant, "the colour"), &display);
+        assert_eq!(message.text, "the COLOR");
+        assert_eq!(message.matched_display_rules, ["Zulu", "Alpha"]);
     }
 
     /// 3.x ran display rules on the stored text and filled the names afterwards, so a rule sees
@@ -302,12 +355,13 @@ mod tests {
 
         let streaming = display.shown_draft(None, "\nplan\n", "\n\nDone.");
 
-        assert_eq!(
-            streaming,
-            stored_view(&display, "<think>\nplan\n</think>\n\nDone.")
-        );
+        let stored = stored_view(&display, "<think>\nplan\n</think>\n\nDone.");
+        assert_eq!(streaming.reasoning, stored.reasoning);
+        assert_eq!(streaming.text, stored.text);
         assert_eq!(streaming.reasoning, None);
         assert_eq!(streaming.text, "Done.");
+        assert!(streaming.matched_display_rules.is_empty());
+        assert_eq!(stored.matched_display_rules, ["test"]);
     }
 
     #[test]
@@ -328,6 +382,47 @@ mod tests {
 
         assert_eq!(streaming.reasoning, None);
         assert_eq!(streaming.text, "hello");
+    }
+
+    fn receive_rule(pattern: &str, replacement: &str) -> RegexRule {
+        RegexRule {
+            scopes: BTreeSet::from([Scope::PromptRecv]),
+            ..display_rule(pattern, replacement, Target::Assistant)
+        }
+    }
+
+    /// The display rule comes first in the list, so only the draft operation, not the list
+    /// order, can put the receive rule before it.
+    #[test]
+    fn a_streaming_reply_shows_the_receive_rules_and_then_the_display_rules() {
+        let display = DisplaySettings::new(
+            &[
+                display_rule("color", "COLOR", Target::Assistant),
+                receive_rule("colour", "color"),
+            ],
+            None,
+        );
+
+        assert_eq!(
+            display.shown_draft(None, "", "the colour").text,
+            "the COLOR"
+        );
+        assert_eq!(stored_view(&display, "the colour").text, "the colour");
+    }
+
+    #[test]
+    fn a_file_snapshot_is_shown_untouched_by_display_rules() {
+        let snapshot = build_snapshot_body("notes.txt", "the colour chart");
+        let display =
+            DisplaySettings::new(&[display_rule("colour", "color", Target::System)], None);
+
+        let message = display.shown(Role::System, &snapshot, None);
+        assert_eq!(message.text, snapshot);
+        assert!(message.matched_display_rules.is_empty());
+        assert_eq!(
+            display.shown(Role::System, "the colour", None).text,
+            "the color"
+        );
     }
 
     #[test]

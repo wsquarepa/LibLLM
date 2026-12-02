@@ -149,8 +149,9 @@ Versions before 4.0 kept presets as JSON files in `<data_dir>/presets/`. The upg
   cannot be read or parsed stays where it is. `admc` names it on stderr, and the desktop app names
   it in a notification that stays until dismissed.
 
-A run of `admc` with no saved session reads the presets the same way it reads sampling, described
-below. When it cannot read the database, only the built-in presets are available to it.
+A run of `admc` with no saved session reads the presets and the regex rules the same way it reads
+sampling, described below. When it cannot read the database, only the built-in presets are
+available to it, and no regex rules apply.
 
 ## Sampling
 
@@ -333,14 +334,11 @@ translate = "Translate from {{1}} to {{2}}: {{3..}}"
 
 ## Regex Rules
 
-Regex rules live under `[[regex]]` entries in `config.toml`:
+Regex rules live in the database, edited in the desktop app's Library › Regex rules, and are no
+longer a `config.toml` setting.
 
-```toml
-[[regex]]
-name = "hide-thoughts"
-pattern = "(?s)<think>.*?</think>"
-replacement = ""
-scope = ["display", "export"]
-target = ["assistant"]
-enabled = true
-```
+The first 4.0 start imports the `[[regex]]` entries of a 3.x `config.toml`, in order and as
+written, then removes them from the file; if the file cannot be rewritten, the next start tries
+again. A `[[regex]]` table added to the file after that is removed without being imported, and each
+entry the database does not already hold is named: by `admc` on stderr, and by the desktop app in a
+notification that stays until dismissed.

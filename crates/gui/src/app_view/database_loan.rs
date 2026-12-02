@@ -21,7 +21,7 @@ use gpui_component::dialog::DialogEntrance;
 use thiserror::Error;
 
 use super::presets::{StoredLibrary, read_library};
-use super::{AppView, OpenDirectory, RejectedPresetFile, feedback};
+use super::{AppView, OpenDirectory, RegexRule, RejectedPresetFile, feedback};
 use crate::launch::Failure;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
@@ -37,10 +37,18 @@ const BLOCKING_DIALOG_WIDTH: gpui::Pixels = px(380.);
 #[error("no database is open")]
 pub(super) struct NothingToLend;
 
+/// The database open again with its chat library, and what opening it left for the user to hear.
+type Reopened = (
+    OpenDirectory,
+    StoredLibrary,
+    Vec<RejectedPresetFile>,
+    Vec<RegexRule>,
+);
+
 /// What the worker hands back: the keys it was lent, the database reopened after the work with
 /// its preset library, and the work's outcome.
 struct Returned<T> {
-    reopened: Result<(OpenDirectory, StoredLibrary, Vec<RejectedPresetFile>), DataDirError>,
+    reopened: Result<Reopened, DataDirError>,
     outcome: T,
 }
 
@@ -120,7 +128,12 @@ impl AppView {
                         database: opened.database,
                         keys,
                     };
-                    (open, presets, opened.rejected_presets)
+                    (
+                        open,
+                        presets,
+                        opened.rejected_presets,
+                        opened.unimported_regex_rules,
+                    )
                 });
             Returned { reopened, outcome }
         });
@@ -179,12 +192,13 @@ impl AppView {
         window.close_dialog(cx);
         let failure = match returned {
             Ok(Returned {
-                reopened: Ok((open, presets, rejected_presets)),
+                reopened: Ok((open, presets, rejected_presets, unimported_regex_rules)),
                 outcome,
             }) => {
                 self.session.open = Some(open);
-                self.session.presets = Some(presets);
+                self.session.library = Some(presets);
                 self.rejected_presets.extend(rejected_presets);
+                self.unimported_regex_rules.extend(unimported_regex_rules);
                 self.reload_after_loan(window, cx);
                 return Some(outcome);
             }
@@ -217,6 +231,6 @@ impl AppView {
         if let Some(modal) = self.settings_modal.clone() {
             self.publish_presets(&modal, window, cx);
         }
-        self.report_rejected_presets(window, cx);
+        self.report_skipped_imports(window, cx);
     }
 }

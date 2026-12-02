@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use adamantine_core::preset::RejectedPresetFile;
+use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::text::error_chain;
 use gpui::{
     Anchor, AnyWindowHandle, App, Context, Global, InteractiveElement as _, ParentElement as _,
@@ -18,6 +19,7 @@ pub const FEEDBACK_DETAILS_SELECTOR: &str = "feedback-details";
 pub const FEEDBACK_REPORT_SELECTOR: &str = "feedback-report";
 pub const REMEMBERED_DEVICE_SETTINGS_SELECTOR: &str = "remembered-device-settings";
 pub const BACKUP_INDEX_SETTINGS_SELECTOR: &str = "backup-index-settings";
+pub const REGEX_RULES_SKIPPED_SELECTOR: &str = "regex-rules-skipped";
 
 const BACKUP_INDEX_UNAVAILABLE: &str = "Backups are paused: an interrupted passkey change left the \
      backup index unable to open. Data & security has the steps to fix it.";
@@ -163,6 +165,46 @@ pub(super) fn presets_not_imported(
     observe(cx, || FeedbackText::Toast(report.clone()));
     let notification = Notification::error(report.clone()).title(TITLE);
     push_with_details(notification, TITLE, report, window, cx);
+}
+
+/// One sticky failure toast that names every `[[regex]]` entry removed from `config.toml` without
+/// being imported, with what it takes to add it again.
+pub(super) fn regex_rules_not_imported(rules: &[RegexRule], window: &mut Window, cx: &mut App) {
+    const TITLE: &str = "Regex rules were removed from config.toml";
+    let entries: Vec<String> = rules
+        .iter()
+        .map(|rule| format!("{}: {:?} → {:?}", rule.name, rule.pattern, rule.replacement))
+        .collect();
+    let report: SharedString = format!(
+        "Regex rules live in the database now, so these [[regex]] entries were removed from \
+         config.toml without being imported. Add them again in Library › Regex rules.\n{}",
+        entries.join("\n")
+    )
+    .into();
+    observe(cx, || FeedbackText::Toast(report.clone()));
+    let notification = Notification::error(report.clone()).title(TITLE);
+    push_with_details(notification, TITLE, report, window, cx);
+}
+
+/// The sticky toast for `count` enabled regex rules whose patterns do not compile and so are
+/// skipped, with an action that opens Library › Regex rules where they carry the Invalid
+/// marker (ADR-0012).
+pub(super) fn regex_rules_skipped(count: usize, window: &mut Window, cx: &mut Context<AppView>) {
+    let noun = if count == 1 { "rule" } else { "rules" };
+    let message = SharedString::from(format!("{count} regex {noun} skipped"));
+    observe(cx, || FeedbackText::Toast(message.clone()));
+    let view = cx.weak_entity();
+    let notification = Notification::warning(message).action(move |_, _, _| {
+        let view = view.clone();
+        Button::new(REGEX_RULES_SKIPPED_SELECTOR)
+            .debug_selector(|| REGEX_RULES_SKIPPED_SELECTOR.to_owned())
+            .label("Open Regex rules")
+            .on_click(move |_, window, cx| {
+                view.update(cx, |view, cx| view.open_regex_rules(window, cx))
+                    .ok();
+            })
+    });
+    window.push_notification(notification, cx);
 }
 
 /// Gives `notification` the Details button that shows `report`, which also keeps it on screen

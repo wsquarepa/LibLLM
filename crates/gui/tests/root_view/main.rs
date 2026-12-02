@@ -23,6 +23,7 @@ mod os_sign_in;
 mod passkey;
 mod presets;
 mod rebuild;
+mod regex_rules;
 mod remembered_device;
 mod rendering;
 mod restore;

@@ -2,25 +2,22 @@
 
 use adamantine_app::system_prompts::{PromptEntry, copy_name};
 use gpui::{
-    App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Pixels, Point,
-    ScrollStrategy, Stateful, Window, div, prelude::*, px,
+    App, AppContext as _, ClickEvent, Context, Div, Entity, Pixels, Point, Stateful, Window, div,
+    prelude::*, px,
 };
+use gpui_component::ActiveTheme as _;
 use gpui_component::text::TextViewState;
-use gpui_component::{ActiveTheme as _, VirtualListScrollHandle};
 use uuid::Uuid;
 
 use super::detail::marked;
-use super::row_list::{RowList, menu_item, row_frame};
+use super::row_list::{Row, RowList, RowListView, menu_item, row_frame};
 use super::system_prompt_editor::{Draft, EditorDraft, SystemPromptEditorStart};
-use super::{
-    Arrival, DuplicateItem, Kind, Layout, Library, LibraryEvent, NewItem, name_matches, usage_label,
-};
+use super::{Arrival, DuplicateItem, Kind, Layout, Library, LibraryEvent, NewItem, usage_label};
 use crate::confirm;
 use crate::detail_panel;
 use crate::dialog_controls::labelled_button;
-use crate::keyboard::{CursorDirection, cursor_index};
+use crate::keyboard::CursorDirection;
 use crate::markdown::prepare;
-use crate::row_menu::RowMenu;
 use gpui_component::button::ButtonVariants as _;
 use gpui_kit_assets::IconName;
 
@@ -46,76 +43,57 @@ fn deletion_consequence(name: &str, sessions: usize) -> String {
     format!("Delete “{name}”? {}{moved}", usage_label(sessions))
 }
 
+impl Row for PromptEntry {
+    fn id(&self) -> Uuid {
+        self.prompt.id
+    }
+
+    fn name(&self) -> &str {
+        &self.prompt.name
+    }
+}
+
 pub(super) struct SystemPromptList {
-    listed: Option<Result<Vec<PromptEntry>, String>>,
-    filtered: Vec<usize>,
-    cursor: Option<usize>,
+    pub(super) rows: RowList<PromptEntry>,
+    /// The selected prompt's body, rendered as the cursor moves to it.
     markdown: Option<Entity<TextViewState>>,
-    scroll: VirtualListScrollHandle,
-    pub(super) focus: FocusHandle,
-    pub(super) row_menu: Entity<RowMenu>,
     pub(super) deleting: bool,
 }
 
 impl SystemPromptList {
     pub(super) fn new(cx: &mut App) -> Self {
         Self {
-            listed: None,
-            filtered: Vec::new(),
-            cursor: None,
+            rows: RowList::new(cx),
             markdown: None,
-            scroll: VirtualListScrollHandle::new(),
-            focus: cx.focus_handle(),
-            row_menu: cx.new(|_| RowMenu::default()),
             deleting: false,
         }
     }
 
     fn entries(&self) -> &[PromptEntry] {
-        self.listed
-            .as_ref()
-            .and_then(|listed| listed.as_deref().ok())
-            .unwrap_or_default()
+        self.rows.all()
     }
 
-    pub(super) fn count(&self) -> Option<usize> {
-        self.listed.as_ref()?.as_ref().ok().map(Vec::len)
+    fn find(&self, id: Uuid) -> Option<&PromptEntry> {
+        self.rows.get(id)
     }
 
-    fn at(&self, position: usize) -> Option<&PromptEntry> {
-        self.entries().get(*self.filtered.get(position)?)
-    }
-
-    fn position(&self, id: Uuid) -> Option<usize> {
-        self.filtered
-            .iter()
-            .position(|&index| self.entries()[index].prompt.id == id)
-    }
-
-    fn selected(&self) -> Option<&PromptEntry> {
-        self.cursor.and_then(|position| self.at(position))
-    }
-
-    fn select(&mut self, position: Option<usize>, cx: &mut App) {
-        self.cursor = position;
+    /// Renders the body of the prompt now at the cursor. Every change of the cursor or of the
+    /// listed prompts calls this.
+    fn render_selected(&mut self, cx: &mut App) {
         self.markdown = self
+            .rows
             .selected()
             .filter(|entry| !entry.prompt.content.is_empty())
             .map(|entry| {
                 cx.new(|cx| TextViewState::markdown(&prepare(&entry.prompt.content).markdown, cx))
             });
-        if let Some(position) = position {
-            self.scroll
-                .scroll_to_item(position, ScrollStrategy::Nearest);
-        }
     }
 
     pub(super) fn editor_draft(&self, start: SystemPromptEditorStart) -> Option<EditorDraft> {
-        let find = |id| self.entries().iter().find(|entry| entry.prompt.id == id);
         match start {
             SystemPromptEditorStart::New => Some(EditorDraft::unsaved(Draft::default())),
             SystemPromptEditorStart::Stored(id) => {
-                let entry = find(id)?;
+                let entry = self.find(id)?;
                 Some(EditorDraft {
                     draft: entry.prompt.clone().into(),
                     builtin: entry.prompt.builtin,
@@ -123,7 +101,7 @@ impl SystemPromptList {
                 })
             }
             SystemPromptEditorStart::Duplicate(id) => {
-                let entry = find(id)?;
+                let entry = self.find(id)?;
                 let name = copy_name(
                     &entry.prompt.name,
                     self.entries().iter().map(|entry| &entry.prompt),
@@ -136,61 +114,60 @@ impl SystemPromptList {
             }
         }
     }
-
-    fn status(&self) -> Option<&str> {
-        match &self.listed {
-            None => Some("Loading system prompts…"),
-            Some(Err(error)) => Some(error),
-            Some(Ok(_)) if self.filtered.is_empty() => Some("No matching system prompts"),
-            Some(Ok(_)) => None,
-        }
-    }
 }
 
 impl Library {
+    /// Shows the stored prompts, or why they could not be read, with the cursor on `select`
+    /// when given, else kept where it was.
     pub(crate) fn show_system_prompts(
         &mut self,
         result: anyhow::Result<Vec<PromptEntry>>,
         select: Option<Uuid>,
         cx: &mut Context<Self>,
     ) {
-        let selected =
-            select.or_else(|| self.system_prompts.selected().map(|entry| entry.prompt.id));
-        self.system_prompts.listed = Some(result.map_err(|error| format!("{error:#}")));
-        self.refilter_system_prompts(selected, cx);
+        let list = &mut self.system_prompts;
+        list.rows
+            .relist(result.map_err(|error| format!("{error:#}")));
+        if let Some(id) = select {
+            list.rows.select_id(id);
+        }
+        list.render_selected(cx);
+        self.leave_empty_detail_view();
+        cx.notify();
     }
 
-    pub(super) fn refilter_system_prompts(
-        &mut self,
-        selected: Option<Uuid>,
-        cx: &mut Context<Self>,
-    ) {
-        let query = self.filter.read(cx).value();
+    pub(super) fn filter_system_prompts(&mut self, query: String, cx: &mut Context<Self>) {
         let list = &mut self.system_prompts;
-        list.filtered = list
-            .entries()
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| {
-                name_matches(&entry.prompt.name, query.as_str()).then_some(index)
-            })
-            .collect();
-        let position = selected
-            .and_then(|id| list.position(id))
-            .or_else(|| (!list.filtered.is_empty()).then_some(0));
-        list.select(position, cx);
-        if self.detail_view && self.kind == Kind::SystemPrompt && position.is_none() {
+        list.rows.close_menu(cx);
+        list.rows.filter(query);
+        list.render_selected(cx);
+        self.leave_empty_detail_view();
+        cx.notify();
+    }
+
+    /// Leaves the narrow layout's details when no prompt is left at the cursor to show.
+    fn leave_empty_detail_view(&mut self) {
+        if self.detail_view
+            && self.kind == Kind::SystemPrompt
+            && self.system_prompts.rows.selected().is_none()
+        {
             self.detail_view = false;
         }
-        cx.notify();
     }
 
     fn move_system_prompt_cursor(&mut self, direction: CursorDirection, cx: &mut Context<Self>) {
         let list = &mut self.system_prompts;
-        if let Some(position) = cursor_index(list.cursor, list.filtered.len(), direction) {
-            list.select(Some(position), cx);
+        if list.rows.step(direction).is_some() {
+            list.render_selected(cx);
             cx.notify();
         }
+    }
+
+    fn select_system_prompt(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let list = &mut self.system_prompts;
+        list.rows.select_id(id);
+        list.render_selected(cx);
+        cx.notify();
     }
 
     pub(super) fn new_system_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -216,9 +193,8 @@ impl Library {
     fn rename_system_prompt(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .system_prompts
-            .entries()
-            .iter()
-            .any(|entry| entry.prompt.id == id && !entry.prompt.builtin)
+            .find(id)
+            .is_some_and(|entry| !entry.prompt.builtin)
         {
             self.edit_system_prompt(id, window, cx);
         }
@@ -240,9 +216,8 @@ impl Library {
         }
         let Some(entry) = self
             .system_prompts
-            .entries()
-            .iter()
-            .find(|entry| entry.prompt.id == id && !entry.prompt.builtin)
+            .find(id)
+            .filter(|entry| !entry.prompt.builtin)
         else {
             return;
         };
@@ -276,7 +251,7 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(entry) = self.system_prompts.selected() else {
+        let Some(entry) = self.system_prompts.rows.selected() else {
             return;
         };
         if layout == Layout::Narrow {
@@ -295,15 +270,16 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(position) = self.system_prompts.position(id) else {
+        let Some(builtin) = self
+            .system_prompts
+            .find(id)
+            .map(|entry| entry.prompt.builtin)
+        else {
             return;
         };
-        let Some(entry) = self.system_prompts.at(position) else {
-            return;
-        };
-        let builtin = entry.prompt.builtin;
-        self.system_prompts.select(Some(position), cx);
-        window.focus(&self.system_prompts.focus, cx);
+        self.system_prompts.rows.close_menu(cx);
+        self.select_system_prompt(id, cx);
+        window.focus(&self.system_prompts.rows.focus, cx);
         let item = menu_item(id, cx);
         let mut items = vec![
             item("Edit…", Self::edit_system_prompt),
@@ -317,8 +293,8 @@ impl Library {
             items.push(item("Delete", Self::delete_system_prompt));
         }
         self.system_prompts
-            .row_menu
-            .update(cx, |menu, cx| menu.open(at, items, window, cx));
+            .rows
+            .open_menu(id, at, items, window, cx);
         cx.notify();
     }
 
@@ -328,31 +304,26 @@ impl Library {
         layout: Layout,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        RowList {
+        RowListView {
             id: "library-system-prompt-list",
             rows_id: "library-system-prompt-rows",
-            focus: &self.system_prompts.focus,
-            scroll: &self.system_prompts.scroll,
-            count: self.system_prompts.filtered.len(),
-            status: self.system_prompts.status().map(Into::into),
+            list: &self.system_prompts.rows,
+            kind: "system prompts",
             row_height: |_, _| ROW_HEIGHT,
             row: Self::system_prompt_row,
-            selection: |library| {
-                let prompts = &library.system_prompts;
-                Some((prompts.cursor?, prompts.selected()?.prompt.id))
-            },
             move_cursor: Self::move_system_prompt_cursor,
             open: Self::open_system_prompt_row,
             rename: Self::rename_system_prompt,
             delete: Self::delete_system_prompt,
             show_menu: Self::show_system_prompt_menu,
+            state: |library| &library.system_prompts.rows,
         }
         .render(self, width, layout, cx)
         .on_action(cx.listener(|library, _: &NewItem, window, cx| {
             library.new_system_prompt(window, cx);
         }))
         .on_action(cx.listener(|library, _: &DuplicateItem, window, cx| {
-            if let Some(entry) = library.system_prompts.selected() {
+            if let Some(entry) = library.system_prompts.rows.selected() {
                 library.duplicate_system_prompt(entry.prompt.id, window, cx);
             }
         }))
@@ -364,10 +335,10 @@ impl Library {
         layout: Layout,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let entry = self.system_prompts.at(position)?;
+        let entry = self.system_prompts.rows.at(position)?;
         let id = entry.prompt.id;
         let selector = format!("library-system-prompt-{id}");
-        let selected = self.system_prompts.cursor == Some(position);
+        let selected = self.system_prompts.rows.cursor == Some(position);
         Some(
             row_frame(
                 selector,
@@ -380,8 +351,8 @@ impl Library {
             )
             .child(div().truncate().child(entry.prompt.name.clone()))
             .on_click(cx.listener(move |library, event: &ClickEvent, window, cx| {
-                library.system_prompts.select(Some(position), cx);
-                window.focus(&library.system_prompts.focus, cx);
+                library.select_system_prompt(id, cx);
+                window.focus(&library.system_prompts.rows.focus, cx);
                 if layout == Layout::Narrow || event.click_count() == 2 {
                     library.open_system_prompt_row(layout, window, cx);
                 }
@@ -396,7 +367,7 @@ impl Library {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Vec<gpui::AnyElement>> {
-        let entry = self.system_prompts.selected()?;
+        let entry = self.system_prompts.rows.selected()?;
         let id = entry.prompt.id;
         let mut contents = Vec::new();
         if layout == Layout::Narrow {

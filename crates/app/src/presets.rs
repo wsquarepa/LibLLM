@@ -10,6 +10,7 @@ use adamantine_core::preset::{
     NamedPreset, OFF_REASONING_PRESET_ID, ReasoningPreset, Stored, builtin_context_presets,
     builtin_instruct_presets, builtin_reasoning_presets, find_by_name,
 };
+use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
@@ -18,6 +19,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::data_dir::is_not_a_database;
+use crate::regex_rules;
 
 const INSTRUCT_SETTING: &str = "instruct_preset";
 const CONTEXT_SETTING: &str = "template_preset";
@@ -308,6 +310,8 @@ pub struct StoredPresets {
     /// The parameters of the Default sampling preset.
     pub sampling: SamplingParams,
     pub library: PresetLibrary,
+    /// The regex rules in their order.
+    pub regex_rules: Vec<RegexRule>,
 }
 
 /// The outcome of reading presets without the writer lock.
@@ -320,14 +324,16 @@ pub enum StoredRead {
     WrongKey,
 }
 
-/// Reads the presets of the database at `database_path` without migrating or writing it. Returns a
-/// database error if an existing database cannot be read, including an encrypted one read with no
-/// key; a supplied key that does not open it is [`StoredRead::WrongKey`].
+/// Reads the presets and regex rules of the database at `database_path` without migrating or
+/// writing it. Returns a database error if an existing database cannot be read, including an
+/// encrypted one read with no key; a supplied key that does not open it is
+/// [`StoredRead::WrongKey`].
 pub fn read_stored(database_path: &Path, key: Option<&DerivedKey>) -> Result<StoredRead> {
     match Database::open_read_only(database_path, key) {
         Ok(db) => Ok(StoredRead::Presets(Box::new(StoredPresets {
             sampling: db.get_sampling_preset(DEFAULT_SAMPLING_PRESET_ID)?.params,
             library: PresetLibrary::load(&db)?,
+            regex_rules: regex_rules::rules(&db)?,
         }))),
         Err(DbError::SchemaOutdated { .. }) => Ok(StoredRead::NotImported),
         Err(error) if key.is_some() && is_not_a_database(&error) => Ok(StoredRead::WrongKey),

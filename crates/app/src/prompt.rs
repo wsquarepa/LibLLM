@@ -279,7 +279,7 @@ pub struct TurnPrompt {
 
 impl TurnPrompt {
     /// Reads what the turn's prompt needs for `session` from `db`. `configured_worldbooks` are
-    /// the world books the config enables for every session, and `regex` the config's rules.
+    /// the world books the config enables for every session, and `regex` the stored rules.
     /// The system block is rendered from `presets.context` and `system` with the session's
     /// Persona, and its `{{char}}` and `{{user}}` are filled like the messages'. Errors when a
     /// card, persona or world book the prompt names exists but cannot be read.
@@ -453,6 +453,9 @@ impl TurnPrompt {
         }
     }
 
+    /// `reply`, the whole text of an assistant reply, as it is stored: rewritten by the prompt
+    /// receive rules. Every path that stores a reply calls this once, never on a reply already
+    /// stored.
     pub(crate) fn received_reply<'a>(&self, reply: &'a str) -> std::borrow::Cow<'a, str> {
         regex_rules::apply(&self.rules, Scope::PromptRecv, Role::Assistant, reply)
     }
@@ -460,19 +463,13 @@ impl TurnPrompt {
     /// `message` as it is sent: rewritten by the prompt-send rules and, for a user message whose
     /// own attachments are `attached`, with the `@` tokens that name them rewritten.
     fn outgoing(&self, message: Message, attached: &[String]) -> Message {
-        // A file snapshot's delimiter lines were validated when the file was attached; a rule
-        // could turn escaped content into a delimiter line, so system snapshots skip the rules.
-        let ruled = if message.role == Role::System && is_snapshot(&message.content) {
-            message.content
-        } else {
-            regex_rules::apply(
-                &self.rules,
-                Scope::PromptSend,
-                message.role,
-                &message.content,
-            )
-            .into_owned()
-        };
+        let ruled = regex_rules::apply(
+            &self.rules,
+            Scope::PromptSend,
+            message.role,
+            &message.content,
+        )
+        .into_owned();
         let content = match message.role {
             Role::User if self.rewrites_file_references => rewrite_user_message(&ruled, attached),
             _ => ruled,

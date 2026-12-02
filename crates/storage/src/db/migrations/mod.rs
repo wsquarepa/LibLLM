@@ -19,6 +19,7 @@ mod v17;
 mod v18;
 mod v19;
 mod v2;
+mod v20;
 mod v3;
 mod v4;
 mod v5;
@@ -28,6 +29,7 @@ mod v8;
 mod v9;
 
 use adamantine_core::preset::PresetFiles;
+use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::text::error_chain;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -35,7 +37,7 @@ use uuid::{Uuid, uuid};
 
 use crate::error::{DbError, Result};
 
-pub const CURRENT_VERSION: i64 = v19::VERSION;
+pub const CURRENT_VERSION: i64 = v20::VERSION;
 
 /// The namespace of the UUIDs a migration mints for rows that existed before their kind was keyed
 /// by UUID (ADR-0018).
@@ -107,6 +109,11 @@ pub const CONTENT_TABLES: &[ContentTable] = &[
         table: "reasoning_presets",
         label: "reasoning presets",
     },
+    ContentTable {
+        added_in: v20::VERSION,
+        table: "regex_rules",
+        label: "regex rules",
+    },
 ];
 
 /// What the migrations take from outside the database. Every migration is handed all of it.
@@ -116,6 +123,8 @@ pub struct MigrationInputs {
     pub sampling: SamplingParams,
     /// The user's preset files, imported into the preset tables.
     pub preset_files: PresetFiles,
+    /// The `[[regex]]` entries of `config.toml`, in order, imported into the regex rule table.
+    pub regex_rules: Vec<RegexRule>,
 }
 
 type Migration = fn(&Connection, &MigrationInputs) -> Result<()>;
@@ -140,6 +149,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (v17::VERSION, |conn, _| v17::migrate(conn)),
     (v18::VERSION, |conn, _| v18::migrate(conn)),
     (v19::VERSION, |conn, _| v19::migrate(conn)),
+    (v20::VERSION, v20::migrate),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {

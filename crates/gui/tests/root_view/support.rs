@@ -2,6 +2,7 @@
 //! the window, mock servers, waiting on the GUI's runtime and driving the views.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use adamantine_app::display::DisplaySettings;
 use adamantine_app::import::CollisionChoice;
 use adamantine_app::os_reauth::policy_install::PolicyInstaller;
 use adamantine_app::os_reauth::{AppWindowSlot, OsAuthenticator, UnsupportedOsAuthenticator};
+use adamantine_app::regex_rules;
 use adamantine_app::remembered_device::{self, CredentialStore, InMemoryCredentialStore};
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sampling_presets;
@@ -1357,6 +1359,17 @@ pub(crate) fn open_chat_configured(
     api_url: &str,
     messages: &[(Role, &str)],
 ) -> (Entity<AppView>, VisualTestContext, String) {
+    open_chat_configured_with_rules(cx, config, api_url, messages, &[])
+}
+
+/// [`open_chat_configured`] with `rules` stored before the app opens.
+pub(crate) fn open_chat_configured_with_rules(
+    cx: &mut TestAppContext,
+    config: Config,
+    api_url: &str,
+    messages: &[(Role, &str)],
+    rules: &[RegexRule],
+) -> (Entity<AppView>, VisualTestContext, String) {
     let dir = adamantine_config::data_dir();
     let mut db = set_up_plaintext(&dir)
         .expect("plaintext database is created")
@@ -1370,6 +1383,9 @@ pub(crate) fn open_chat_configured(
     let id = adamantine_core::session::generate_session_id();
     db.insert_session(&id, &session).expect("session is stored");
     sessions_store::rename_session(&db, &id, CHAT_NAME).expect("session is renamed");
+    for rule in rules {
+        regex_rules::create(&db, rule).expect("the rule is stored");
+    }
     drop(db);
     let startup = launch::acquire(&Target::explicit(&dir));
     let (view, visual) = open_chatting_configured(cx, config, api_url, startup);
@@ -1733,9 +1749,9 @@ pub(crate) fn press(visual: &mut VisualTestContext, keystrokes: &str) {
     settle_stored_work(visual);
 }
 
-/// Waits for the sampling preset reads and writes, the wizard's new chat, and the session reads
-/// and writes, that opening the app or an input started on the GUI's tokio runtime. Every other
-/// kind of work is left in flight.
+/// Waits for the sampling preset and regex rule reads and writes, the wizard's new chat, and the
+/// session reads and writes, that opening the app or an input started on the GUI's tokio
+/// runtime. Every other kind of work is left in flight.
 pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
     visual.run_until_parked();
     // A save asked for on the way out closes the window, so the windows are looked up each time.
@@ -1749,6 +1765,7 @@ pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
                     Some(
                         view.sampling_presets_busy()
                             || view.prompt_chip_busy()
+                            || view.regex_rules_busy()
                             || view.new_chat_is_storing()
                             || view.sessions_busy(),
                     )
@@ -1877,7 +1894,19 @@ pub(crate) fn open_chat_showing(
     config: Config,
     messages: &[(Role, &str)],
 ) -> (Entity<AppView>, VisualTestContext, String) {
+    open_chat_showing_with_rules(cx, server, config, messages, &[])
+}
+
+/// [`open_chat_showing`] with `rules` stored before the app opens.
+pub(crate) fn open_chat_showing_with_rules(
+    cx: &mut TestAppContext,
+    server: &MockServer,
+    config: Config,
+    messages: &[(Role, &str)],
+    rules: &[RegexRule],
+) -> (Entity<AppView>, VisualTestContext, String) {
     let (startup, id) = startup_with_roles(messages);
+    store_rules(rules);
     let config = Config {
         api_url: Some(mock_backend_url(server)),
         ..config
@@ -1892,10 +1921,18 @@ pub(crate) fn display_rule(pattern: &str, replacement: &str, target: RuleTarget)
         name: "test rule".to_owned(),
         pattern: pattern.to_owned(),
         replacement: replacement.to_owned(),
-        scope: vec![Scope::Display],
-        target: vec![target],
+        scopes: BTreeSet::from([Scope::Display]),
+        targets: BTreeSet::from([target]),
         enabled: true,
-        compile_error: None,
+    }
+}
+
+/// Stores `rules`, in order, in the database of the data directory, which must exist.
+pub(crate) fn store_rules(rules: &[RegexRule]) {
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    for rule in rules {
+        regex_rules::create(&db, rule).expect("the rule is stored");
     }
 }
 

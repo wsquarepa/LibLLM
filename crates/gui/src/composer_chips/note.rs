@@ -51,7 +51,7 @@ pub(super) fn placement(note: &AuthorNote) -> String {
 /// The text on the Prompt chip: the prompt's name, followed by where the note lands when the
 /// session has one.
 pub(super) fn chip_label(prompt_name: &str, note: &AuthorNote) -> String {
-    if note.text.trim().is_empty() {
+    if note.is_blank() {
         prompt_name.to_owned()
     } else {
         format!("{prompt_name} \u{b7} note at {}", placement(note))

@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::sampling_presets;
 use crate::error::{DbError, Result};
+use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::session::{Message, MessageTree, Node, NodeId, Role, Session, now_iso8601};
 use adamantine_core::system_prompt::built_in_for;
 use adamantine_core::text::error_chain;
@@ -97,7 +98,7 @@ fn author_note_columns(session: &Session) -> (Option<&str>, i64, i64) {
             note.depth as i64,
             note.at_top as i64,
         ),
-        None => (None, adamantine_core::author_note::DEFAULT_DEPTH as i64, 0),
+        None => (None, i64::from(DEFAULT_DEPTH), 0),
     }
 }
 
@@ -779,18 +780,9 @@ pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
             let worldbooks = load_session_worldbooks(conn, id)?;
             let characters = load_session_characters(conn, id, character.as_deref())?;
 
-            let depth = u32::try_from(author_note_depth).unwrap_or_else(|_| {
-                tracing::warn!(
-                    session_id = id,
-                    raw = author_note_depth,
-                    "db.session.load: author_note_depth out of range, defaulting to {}",
-                    adamantine_core::author_note::DEFAULT_DEPTH
-                );
-                adamantine_core::author_note::DEFAULT_DEPTH
-            });
-            let author_note = adamantine_core::author_note::AuthorNote::from_row_parts(
+            let author_note = AuthorNote::from_row_parts(
                 author_note_text,
-                depth,
+                note_depth(id, author_note_depth),
                 author_note_at_top != 0,
             );
 
@@ -923,15 +915,24 @@ pub fn rename_session(conn: &Connection, id: &str, name: &str) -> Result<()> {
     })
 }
 
+/// The author's note depth stored as `raw` for the session `session_id`. A value no depth can
+/// have is logged and read as [`DEFAULT_DEPTH`].
+fn note_depth(session_id: &str, raw: i64) -> u32 {
+    u32::try_from(raw).unwrap_or_else(|_| {
+        tracing::warn!(
+            session_id,
+            raw,
+            default = DEFAULT_DEPTH,
+            "db.session.author_note_depth_out_of_range"
+        );
+        DEFAULT_DEPTH
+    })
+}
+
 /// The session's author's note as stored: its text, which is empty when there is no note, and the
 /// depth and pin that apply once there is one. Errors with [`DbError::SessionNotFound`] when no
 /// such session exists.
-pub fn session_author_note(
-    conn: &Connection,
-    id: &str,
-) -> Result<adamantine_core::author_note::AuthorNote> {
-    use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
-
+pub fn session_author_note(conn: &Connection, id: &str) -> Result<AuthorNote> {
     let (text, depth, at_top): (Option<String>, i64, i64) = conn
         .query_row(
             "SELECT author_note, author_note_depth, author_note_at_top FROM sessions WHERE id = ?1",
@@ -946,7 +947,7 @@ pub fn session_author_note(
         .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })?;
     Ok(AuthorNote {
         text: text.unwrap_or_default(),
-        depth: u32::try_from(depth).unwrap_or(DEFAULT_DEPTH),
+        depth: note_depth(id, depth),
         at_top: at_top != 0,
     })
 }
@@ -954,12 +955,8 @@ pub fn session_author_note(
 /// Stores the session's author's note. Text that is empty or only whitespace stores no note, and
 /// the depth and pin are kept for when one is written. Errors with
 /// [`DbError::SessionNotFound`] when no such session exists.
-pub fn set_session_author_note(
-    conn: &Connection,
-    id: &str,
-    note: &adamantine_core::author_note::AuthorNote,
-) -> Result<()> {
-    let text = Some(note.text.as_str()).filter(|text| !text.trim().is_empty());
+pub fn set_session_author_note(conn: &Connection, id: &str, note: &AuthorNote) -> Result<()> {
+    let text = (!note.is_blank()).then_some(note.text.as_str());
     let affected = conn
         .execute(
             "UPDATE sessions SET author_note = ?1, author_note_depth = ?2, author_note_at_top = ?3
@@ -2266,8 +2263,6 @@ mod tests {
 
     #[test]
     fn a_stored_note_keeps_its_depth_and_pin_without_text_and_blank_text_is_no_note() {
-        use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
-
         let mut conn = setup_db();
         let session = make_session_with_messages();
         insert_session(&mut conn, "sess-note", &session).unwrap();
@@ -2306,6 +2301,29 @@ mod tests {
             session_author_note(&conn, "nope"),
             Err(DbError::SessionNotFound { .. })
         ));
+    }
+
+    #[test]
+    fn a_note_depth_no_depth_can_have_reads_as_the_default_in_both_readers() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess-deep", &make_session_with_messages()).unwrap();
+        conn.execute(
+            "UPDATE sessions SET author_note = 'Steer.', author_note_depth = -1 WHERE id = 'sess-deep'",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(
+            session_author_note(&conn, "sess-deep").unwrap().depth,
+            DEFAULT_DEPTH
+        );
+        assert_eq!(
+            load_session(&conn, "sess-deep")
+                .unwrap()
+                .author_note
+                .map(|note| note.depth),
+            Some(DEFAULT_DEPTH)
+        );
     }
 
     #[test]

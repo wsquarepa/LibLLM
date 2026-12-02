@@ -16,12 +16,19 @@ pub struct AuthorNote {
 }
 
 impl AuthorNote {
+    /// The stored note, or `None` when `text` is absent or [blank](Self::is_blank).
     pub fn from_row_parts(text: Option<String>, depth: u32, at_top: bool) -> Option<Self> {
-        text.filter(|t| !t.trim().is_empty()).map(|text| Self {
+        text.map(|text| Self {
             text,
             depth,
             at_top,
         })
+        .filter(|note| !note.is_blank())
+    }
+
+    /// Whether the text is empty or only whitespace, which is no note: none is stored or sent.
+    pub fn is_blank(&self) -> bool {
+        self.text.trim().is_empty()
     }
 
     pub fn position(&self, message_count: usize) -> usize {

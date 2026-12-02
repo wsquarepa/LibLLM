@@ -462,7 +462,7 @@ impl ComposerChips {
     pub fn icon_only(&self, kind: ChipKind) -> bool {
         kind == ChipKind::Prompt
             && self.prompt.as_ref().is_some_and(|choices| {
-                choices.linked == choices.built_in && choices.note.text.trim().is_empty()
+                choices.linked == choices.built_in && choices.note.is_blank()
             })
     }
 

@@ -23,7 +23,7 @@ use gpui_component::input::{Editor, EditorState};
 use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 
 use super::ChatView;
-use super::attach::NOT_CONNECTED;
+use super::attach::{NOT_CONNECTED, read_context};
 use super::file_rows::{AttachedFile, sized, token_count};
 use super::viewer_summary::{self, SummaryState, SummaryTarget};
 use crate::theme::type_scale::SECONDARY_SIZE;
@@ -354,14 +354,13 @@ impl Render for AttachmentViewer {
     }
 }
 
-/// Counts `text` with the tokenizer `connection` reads now. Blocks on the settings and the
-/// count, so it runs off the UI thread, inside the GUI's tokio runtime.
-fn count_tokens(connection: &ChatConnection, text: &str) -> Result<usize, String> {
-    let context = connection
-        .read_context()
-        .map_err(|error| error_chain(&error))?;
-    tokio::runtime::Handle::current()
-        .block_on(context.token_counter.count_by_server(text))
+/// Counts `text` with the tokenizer `connection` reads now. Runs inside the GUI's tokio runtime.
+async fn count_tokens(connection: ChatConnection, text: Arc<str>) -> Result<usize, String> {
+    let context = read_context(connection).await?;
+    context
+        .token_counter
+        .count_by_server(&text)
+        .await
         .map_err(|error| error_chain(&error))
 }
 
@@ -423,7 +422,7 @@ fn count_viewed_tokens(
     cx: &mut Context<ChatView>,
 ) -> Task<()> {
     let viewer = viewer.downgrade();
-    let counted = tokio_bridge::spawn_blocking(cx, move || count_tokens(&connection, &text));
+    let counted = tokio_bridge::spawn(cx, count_tokens(connection, text));
     cx.spawn(async move |_, cx| {
         let outcome = counted
             .await

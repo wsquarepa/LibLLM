@@ -54,7 +54,7 @@ pub(super) fn basename(path: &Path) -> String {
 }
 
 /// The settings `connection` reads now, read on the runtime's blocking pool.
-async fn read_context(connection: ChatConnection) -> Result<ChatContext, String> {
+pub(super) async fn read_context(connection: ChatConnection) -> Result<ChatContext, String> {
     tokio::task::spawn_blocking(move || connection.read_context())
         .await
         .map_err(|error| error_chain(&error))?

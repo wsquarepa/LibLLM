@@ -13,6 +13,7 @@ pub mod branches;
 pub mod build_info;
 pub mod characters;
 pub mod chat;
+pub mod condensing;
 pub mod data_dir;
 pub mod data_dir_migration;
 pub mod data_dir_validation;

@@ -753,6 +753,15 @@ impl ApiClient {
         &self.base_url
     }
 
+    /// A client sending to `base_url` with this one's authentication and TLS settings.
+    pub fn at_base_url(&self, base_url: &str) -> Self {
+        Self {
+            client: self.client.clone(),
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            auth: self.auth.clone(),
+        }
+    }
+
     /// The URL completion requests are posted to.
     pub fn completions_url(&self) -> String {
         format!("{}/completions", self.base_url)

@@ -398,6 +398,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn editing_a_message_above_a_summary_branches_without_the_summary() {
+        let mut store = store();
+        let server = replies(&["alpha", "beta", "gamma"]).await;
+        let ctx = context(&store, &api_url(&server));
+        say(&ctx, &store, "Opening").await;
+        let second_reply = say(&ctx, &store, "Middle").await;
+        store
+            .reader
+            .splice_message(
+                &store.session_id,
+                4,
+                1,
+                &Message::new(Role::Summary, "They opened.".to_owned()),
+            )
+            .expect("summary is spliced");
+
+        let edited = edit_message(
+            &ctx,
+            &store.session_id,
+            0,
+            "Reopening",
+            StopHandle::default(),
+        )
+        .expect("the edit above the summary is allowed");
+        let EditOutcome::Generating(generation) = edited else {
+            panic!("an edited user message is answered");
+        };
+        finished(generation).await;
+
+        let session = stored(&store);
+        assert_eq!(
+            contents_of_branch(&session),
+            [
+                (Role::User, "Reopening".to_owned()),
+                (Role::Assistant, "gamma".to_owned())
+            ]
+        );
+        assert!(!prompts(&server).await[2].contains("They opened."));
+        session
+            .tree
+            .node(second_reply)
+            .expect("the old branch is kept");
+    }
+
+    fn contents_of_branch(session: &Session) -> Vec<(Role, String)> {
+        session
+            .tree
+            .branch_path()
+            .into_iter()
+            .map(|message| (message.role, message.content.clone()))
+            .collect()
+    }
+
+    #[tokio::test]
     async fn edits_to_a_blank_text_an_unknown_message_or_a_summary_are_refused() {
         let mut store = store();
         let server = replies(&["alpha"]).await;

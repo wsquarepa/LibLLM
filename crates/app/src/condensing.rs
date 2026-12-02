@@ -1,0 +1,643 @@
+//! Condensing (ADR-0031): replacing the older part of a branch path with a Summary once the next
+//! turn prompt nears the context limit, keeping the newest messages verbatim.
+//!
+//! [`condense`] is the one entry point. It is [`plan`], which decides whether condensing is due
+//! and what it covers, followed by [`CondensePlan::run`], which asks for the Summary and splices
+//! it into the message tree, so a caller that reports progress can tell the two apart.
+
+use std::ops::Range;
+
+use adamantine_core::files::{NullFileSummaryLookup, is_snapshot};
+use adamantine_core::session::{Message, NodeId, Role, Session};
+use adamantine_protocol::ApiError;
+use adamantine_protocol::client::ApiClient;
+use adamantine_protocol::summarize::{MAX_CONVERSATION_SUMMARY_TOKENS, SAFETY_PAD, Summarizer};
+use adamantine_storage::DbError;
+use thiserror::Error;
+
+use crate::chat::{ChatContext, ChatError, StopHandle, load_turn_prompt, open_session};
+use crate::prompt::{RoleNames, TurnPrompt};
+
+/// What condensing did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Condensed {
+    /// Condensing is off, the next turn prompt is within the trigger, or nothing is old enough.
+    NotNeeded,
+    /// The Summary is stored as `summary`, standing in for `condensed` messages above it.
+    Stored { summary: NodeId, condensed: usize },
+    /// It was stopped before the Summary was stored, so nothing was.
+    Cancelled,
+}
+
+#[derive(Debug, Error)]
+pub enum CondenseError {
+    #[error("the conversation could not be read")]
+    Read(#[source] ChatError),
+    #[error("the next turn prompt could not be counted")]
+    Count(#[source] ApiError),
+    #[error("the summary request to {url} failed")]
+    Request {
+        url: String,
+        #[source]
+        source: ApiError,
+    },
+    #[error("the summary request to {url} returned no text")]
+    EmptySummary { url: String },
+    #[error(
+        "message {node_id} of session {session_id} changed while the conversation was condensed"
+    )]
+    BranchChanged { session_id: String, node_id: NodeId },
+    #[error("the summary could not be stored")]
+    Storage(#[source] DbError),
+    #[error("the condensing task did not finish")]
+    Interrupted(#[source] tokio::task::JoinError),
+}
+
+impl From<DbError> for CondenseError {
+    fn from(error: DbError) -> Self {
+        Self::Read(ChatError::from(error))
+    }
+}
+
+/// Condenses the visible branch of `session_id` when it is due, as [`plan`] decides, and stores
+/// the Summary, as [`CondensePlan::run`] does. `draft` is a message about to be sent, which
+/// counts toward the trigger; pass `""` when there is none.
+///
+/// Errors as [`plan`] and [`CondensePlan::run`] do.
+pub async fn condense(
+    ctx: &ChatContext,
+    session_id: &str,
+    draft: &str,
+    stop: &StopHandle,
+) -> Result<Condensed, CondenseError> {
+    match plan(ctx, session_id, draft).await? {
+        Some(plan) => plan.run(ctx, stop).await,
+        None => Ok(Condensed::NotNeeded),
+    }
+}
+
+/// What a Summary of a branch is to stand in for, and where it goes.
+#[derive(Debug)]
+pub struct CondensePlan {
+    session_id: String,
+    /// The newest message the Summary stands in for, which becomes its parent.
+    parent: NodeId,
+    /// The message `parent` held when planned, so a branch changed meanwhile is not spliced into.
+    parent_message: Message,
+    scenario: Option<String>,
+    /// The previous Summary, if any, then the condensed messages, with the names filled in.
+    request: Vec<Message>,
+    condensed: usize,
+}
+
+/// Whether the visible branch of `session_id` is due for condensing, and what condensing it
+/// covers: `None` when condensing is off, when the next turn prompt (with `draft` sent, unless it
+/// is blank) is within `trigger_percent` of the context limit, or when every message after the
+/// last Summary belongs to the `keep_last` units kept verbatim.
+///
+/// The range runs from the last Summary up to the oldest kept unit. A unit is a user message with
+/// the file snapshots directly above it, or any other single message, so the splice point never
+/// falls inside one; the newest unit is always kept, because a Summary has to sit above a kept
+/// message to stay on the branch path.
+///
+/// Errors with [`CondenseError::Read`] when the session or what its prompt names cannot be read,
+/// [`CondenseError::Count`] when the prompt cannot be counted, and
+/// [`CondenseError::Interrupted`] when the blocking read does not finish.
+pub async fn plan(
+    ctx: &ChatContext,
+    session_id: &str,
+    draft: &str,
+) -> Result<Option<CondensePlan>, CondenseError> {
+    if !ctx.summarization.enabled {
+        return Ok(None);
+    }
+    let (read_ctx, id, draft) = (ctx.clone(), session_id.to_owned(), draft.to_owned());
+    let (prompt, plan) = tokio::task::spawn_blocking(move || read_branch(&read_ctx, &id, &draft))
+        .await
+        .map_err(CondenseError::Interrupted)??;
+    let Some(plan) = plan else {
+        return Ok(None);
+    };
+    let tokens = ctx
+        .token_counter
+        .count_authoritative(&prompt.render(0))
+        .await
+        .map_err(CondenseError::Count)?;
+    let trigger = ctx.summarization.effective_trigger_percent();
+    let over_trigger = tokens * 100 > ctx.context_limit * usize::from(trigger);
+    tracing::info!(
+        session_id,
+        tokens,
+        context_limit = ctx.context_limit,
+        trigger_percent = trigger,
+        over_trigger,
+        condensable = plan.condensed,
+        "condensing.plan"
+    );
+    Ok(over_trigger.then_some(plan))
+}
+
+/// The next turn prompt of the branch with `draft` sent, and the plan for condensing the branch
+/// as stored if any of it can be condensed.
+fn read_branch(
+    ctx: &ChatContext,
+    session_id: &str,
+    draft: &str,
+) -> Result<(TurnPrompt, Option<CondensePlan>), CondenseError> {
+    let (db, mut session) = open_session(ctx, session_id).map_err(CondenseError::Read)?;
+    let plan = plan_for(
+        &session,
+        RoleNames::of(&session, Some(&db))?,
+        session_id,
+        ctx.summarization.keep_last,
+    );
+    if !draft.trim().is_empty() {
+        let head = session.tree.head();
+        session
+            .tree
+            .push(head, Message::new(Role::User, draft.to_owned()));
+    }
+    Ok((load_turn_prompt(ctx, &db, &session)?, plan))
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "every id of the visible branch is a node of the tree it came from"
+)]
+fn plan_for(
+    session: &Session,
+    names: Option<RoleNames>,
+    session_id: &str,
+    keep_last: usize,
+) -> Option<CondensePlan> {
+    let ids = session.tree.current_branch_ids();
+    let branch = session.tree.branch_path();
+    let span = condensed_span(&branch, keep_last);
+    if span.is_empty() {
+        return None;
+    }
+    let previous_summary = span.start.checked_sub(1);
+    let request = previous_summary
+        .into_iter()
+        .chain(span.clone())
+        .map(|index| {
+            let message = branch[index];
+            Message {
+                content: names.as_ref().map_or_else(
+                    || message.content.clone(),
+                    |names| names.fill(&message.content),
+                ),
+                ..message.clone()
+            }
+        })
+        .collect();
+    let parent = ids[span.end - 1];
+    Some(CondensePlan {
+        session_id: session_id.to_owned(),
+        parent,
+        parent_message: session
+            .tree
+            .node(parent)
+            .expect("the visible branch holds only messages of the tree")
+            .message
+            .clone(),
+        scenario: session.scenario.clone(),
+        request,
+        condensed: span.len(),
+    })
+}
+
+/// The part of `branch` a Summary would stand in for: from just after its last Summary up to the
+/// first message of its last `keep_last` units (at least one), empty when nothing is older.
+fn condensed_span(branch: &[&Message], keep_last: usize) -> Range<usize> {
+    let start = branch
+        .iter()
+        .rposition(|message| message.role == Role::Summary)
+        .map_or(0, |summary| summary + 1);
+    let mut kept_from = branch.len();
+    for _ in 0..keep_last.max(1) {
+        if kept_from <= start {
+            break;
+        }
+        kept_from -= 1;
+        if branch[kept_from].role == Role::User {
+            while kept_from > start && is_file_snapshot(branch[kept_from - 1]) {
+                kept_from -= 1;
+            }
+        }
+    }
+    start..kept_from
+}
+
+fn is_file_snapshot(message: &Message) -> bool {
+    message.role == Role::System && is_snapshot(&message.content)
+}
+
+impl CondensePlan {
+    /// How many messages the Summary stands in for, the previous Summary not counted.
+    pub fn condensed(&self) -> usize {
+        self.condensed
+    }
+
+    /// Asks for the Summary and stores it above the oldest kept message, where every Branch
+    /// below inherits it. The request goes to `[summarization] api_url`, or the main URL when it
+    /// is unset, with the main authentication and `[summarization] prompt`. The previous Summary
+    /// is sent as "Previous summary", and each file snapshot as a note that its summary is
+    /// unavailable. Messages are left out oldest first until the request fits the context.
+    ///
+    /// Returns [`Condensed::Cancelled`] when `stop` is called before the Summary arrives, and
+    /// then nothing is stored. Errors with [`CondenseError::Request`] when the request fails,
+    /// [`CondenseError::EmptySummary`] when it returns only whitespace,
+    /// [`CondenseError::BranchChanged`] when the parent was removed or changed meanwhile,
+    /// [`CondenseError::Read`] or [`CondenseError::Storage`] when the session cannot be read or
+    /// written, and [`CondenseError::Interrupted`] when the blocking write does not finish.
+    pub async fn run(
+        self,
+        ctx: &ChatContext,
+        stop: &StopHandle,
+    ) -> Result<Condensed, CondenseError> {
+        let client = summarization_client(ctx);
+        let url = client.completions_url();
+        let summarizer = Summarizer::new(client, ctx.summarization.prompt.clone());
+        let request: Vec<&Message> = self.request.iter().collect();
+        let budget = ctx
+            .context_limit
+            .saturating_sub(MAX_CONVERSATION_SUMMARY_TOKENS + SAFETY_PAD);
+        let summarized = tokio::select! {
+            biased;
+            () = stop.stopped() => return Ok(Condensed::Cancelled),
+            summarized = summarizer.summarize(
+                self.scenario.as_deref(),
+                &request,
+                budget,
+                &ctx.token_counter,
+                &NullFileSummaryLookup,
+            ) => summarized,
+        };
+        let text = summarized.map_err(|source| CondenseError::Request {
+            url: url.clone(),
+            source,
+        })?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(CondenseError::EmptySummary { url });
+        }
+        let summary = Message::new(Role::Summary, text.to_owned());
+        let condensed = self.condensed;
+        let store_ctx = ctx.clone();
+        let summary = tokio::task::spawn_blocking(move || self.store(&store_ctx, &summary))
+            .await
+            .map_err(CondenseError::Interrupted)??;
+        tracing::info!(summary, condensed, "condensing.stored");
+        Ok(Condensed::Stored { summary, condensed })
+    }
+
+    fn store(self, ctx: &ChatContext, summary: &Message) -> Result<NodeId, CondenseError> {
+        let (mut db, session) = open_session(ctx, &self.session_id).map_err(CondenseError::Read)?;
+        if session.tree.node(self.parent).map(|node| &node.message) != Some(&self.parent_message) {
+            return Err(CondenseError::BranchChanged {
+                session_id: self.session_id,
+                node_id: self.parent,
+            });
+        }
+        let id = session.tree.node_count();
+        db.splice_message(&self.session_id, id, self.parent, summary)
+            .map_err(CondenseError::Storage)?;
+        Ok(id)
+    }
+}
+
+/// The client summary requests go to: the main one, at `[summarization] api_url` when that is
+/// set.
+fn summarization_client(ctx: &ChatContext) -> ApiClient {
+    match ctx
+        .summarization
+        .api_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+    {
+        Some(url) => ctx.client.at_base_url(url),
+        None => ctx.client.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use adamantine_core::files::build_snapshot_body;
+
+    use super::*;
+    use crate::chat::tests::{Store, api_url, context, store, stored};
+
+    /// A message long enough that a handful of them cross the trigger of [`condensing_context`].
+    fn long(role: Role, word: &str) -> Message {
+        Message::new(role, format!("{word} ").repeat(60))
+    }
+
+    /// Stores `messages` as one branch, oldest first, and returns their ids.
+    fn store_branch(store: &mut Store, messages: Vec<Message>) -> Vec<NodeId> {
+        let mut session = Session::default();
+        let mut parent = None;
+        let ids = messages
+            .into_iter()
+            .map(|message| {
+                let id = session.tree.push(parent, message);
+                parent = Some(id);
+                id
+            })
+            .collect();
+        store
+            .reader
+            .save_session(&store.session_id, &session)
+            .expect("branch is stored");
+        ids
+    }
+
+    async fn summarizing_server(summary: &str) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "choices": [{ "text": summary }] })),
+            )
+            .mount(&server)
+            .await;
+        server
+    }
+
+    /// The prompts the server was asked to complete.
+    async fn prompts(server: &MockServer) -> Vec<String> {
+        server
+            .received_requests()
+            .await
+            .expect("requests are recorded")
+            .iter()
+            .map(|request| {
+                let body: Value = request.body_json().expect("the request is JSON");
+                body["prompt"].as_str().expect("a prompt").to_owned()
+            })
+            .collect()
+    }
+
+    /// A context whose prompt of six [`long`] messages is over its trigger, keeping two units.
+    fn condensing_context(store: &Store, server: &MockServer) -> ChatContext {
+        let mut ctx = context(store, &api_url(server));
+        ctx.context_limit = 2048;
+        ctx.summarization.trigger_percent = 10;
+        ctx.summarization.keep_last = 2;
+        ctx
+    }
+
+    #[tokio::test]
+    async fn crossing_the_trigger_splices_a_summary_above_the_kept_units_for_every_branch_below() {
+        let mut store = store();
+        let ids = store_branch(
+            &mut store,
+            vec![
+                long(Role::User, "apple"),
+                long(Role::Assistant, "banana"),
+                long(Role::User, "cherry"),
+                long(Role::Assistant, "date"),
+                long(Role::User, "elder"),
+                long(Role::Assistant, "fig"),
+            ],
+        );
+        let mut session = stored(&store);
+        let other_branch = session
+            .tree
+            .push(Some(ids[3]), Message::new(Role::User, "grape".to_owned()));
+        session.tree.set_head(Some(ids[5]));
+        store
+            .reader
+            .save_session(&store.session_id, &session)
+            .expect("second branch is stored");
+        let server = summarizing_server(" They traded fruit. ").await;
+        let ctx = condensing_context(&store, &server);
+
+        let condensed = condense(&ctx, &store.session_id, "", &StopHandle::default())
+            .await
+            .expect("condensing succeeds");
+
+        let session = stored(&store);
+        let Condensed::Stored { summary, condensed } = condensed else {
+            panic!("a summary is stored, got {condensed:?}");
+        };
+        assert_eq!(condensed, 4);
+        let node = session.tree.node(summary).expect("the summary is stored");
+        assert_eq!(node.message.role, Role::Summary);
+        assert_eq!(node.message.content, "They traded fruit.");
+        assert_eq!(node.parent, Some(ids[3]));
+        assert_eq!(node.children, [ids[4], other_branch]);
+        assert_eq!(session.tree.head(), Some(ids[5]));
+        assert_eq!(
+            session.tree.current_branch_ids(),
+            [ids[0], ids[1], ids[2], ids[3], summary, ids[4], ids[5]]
+        );
+        let prompts = prompts(&server).await;
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].contains("User: apple") && prompts[0].contains("Assistant: date"));
+        assert!(!prompts[0].contains("elder") && !prompts[0].contains("grape"));
+    }
+
+    async fn condensed(store: &Store, ctx: &ChatContext) -> Condensed {
+        condense(ctx, &store.session_id, "", &StopHandle::default())
+            .await
+            .expect("condensing succeeds")
+    }
+
+    fn six_turns() -> Vec<Message> {
+        ["apple", "banana", "cherry", "date", "elder", "fig"]
+            .iter()
+            .enumerate()
+            .map(|(index, word)| {
+                let role = if index % 2 == 0 {
+                    Role::User
+                } else {
+                    Role::Assistant
+                };
+                long(role, word)
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_user_message_and_the_file_snapshots_above_it_are_kept_or_condensed_together() {
+        let mut store = store();
+        let ids = store_branch(
+            &mut store,
+            vec![
+                Message::new(
+                    Role::System,
+                    build_snapshot_body("old.txt", "OLD FILE TEXT"),
+                ),
+                long(Role::User, "apple"),
+                long(Role::Assistant, "banana"),
+                Message::new(Role::System, build_snapshot_body("a.txt", "first file")),
+                Message::new(Role::System, build_snapshot_body("b.txt", "second file")),
+                long(Role::User, "cherry"),
+                long(Role::Assistant, "date"),
+            ],
+        );
+        let server = summarizing_server("Files were shared.").await;
+        let ctx = condensing_context(&store, &server);
+
+        let Condensed::Stored { summary, condensed } = condensed(&store, &ctx).await else {
+            panic!("a summary is stored");
+        };
+
+        assert_eq!(condensed, 3);
+        let session = stored(&store);
+        let node = session.tree.node(summary).expect("the summary is stored");
+        assert_eq!(node.parent, Some(ids[2]));
+        assert_eq!(node.children, [ids[3]]);
+        let prompt = &prompts(&server).await[0];
+        assert!(prompt.contains("The user attached a file \"old.txt\"; summary unavailable."));
+        assert!(!prompt.contains("OLD FILE TEXT"));
+        assert!(!prompt.contains("first file") && !prompt.contains("cherry"));
+    }
+
+    #[tokio::test]
+    async fn a_second_condensing_builds_on_the_previous_summary() {
+        let mut store = store();
+        let mut messages = vec![
+            long(Role::User, "ancient"),
+            Message::new(Role::Summary, "They met at the market.".to_owned()),
+        ];
+        messages.extend(six_turns());
+        let ids = store_branch(&mut store, messages);
+        let server = summarizing_server("They met, then traded fruit.").await;
+        let ctx = condensing_context(&store, &server);
+
+        let Condensed::Stored { summary, condensed } = condensed(&store, &ctx).await else {
+            panic!("a summary is stored");
+        };
+
+        assert_eq!(condensed, 4);
+        let session = stored(&store);
+        assert_eq!(
+            session.tree.node(summary).expect("stored").parent,
+            Some(ids[5])
+        );
+        let prompt = &prompts(&server).await[0];
+        assert!(prompt.contains("Previous summary: They met at the market.\nUser: apple"));
+        assert!(!prompt.contains("ancient") && !prompt.contains("elder"));
+    }
+
+    #[tokio::test]
+    async fn nothing_is_condensed_within_the_trigger_or_with_condensing_off() {
+        let mut store = store();
+        store_branch(&mut store, six_turns());
+        let server = summarizing_server("unused").await;
+        let mut within = condensing_context(&store, &server);
+        within.summarization.trigger_percent = 100;
+        let mut off = condensing_context(&store, &server);
+        off.summarization.enabled = false;
+
+        assert_eq!(condensed(&store, &within).await, Condensed::NotNeeded);
+        assert_eq!(condensed(&store, &off).await, Condensed::NotNeeded);
+
+        assert_eq!(stored(&store).tree.node_count(), 6);
+        assert!(prompts(&server).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_message_about_to_be_sent_counts_toward_the_trigger() {
+        let mut store = store();
+        store_branch(&mut store, six_turns());
+        let server = summarizing_server("They traded fruit.").await;
+        let mut ctx = condensing_context(&store, &server);
+        let branch_tokens = {
+            let (prompt, _) = read_branch(&ctx, &store.session_id, "").expect("branch is read");
+            ctx.token_counter.heuristic_count(&prompt.render(0), 1)
+        };
+        ctx.context_limit = branch_tokens * 10;
+        let draft = "grape ".repeat(200);
+
+        let before = condense(&ctx, &store.session_id, "", &StopHandle::default()).await;
+        let with_draft = condense(&ctx, &store.session_id, &draft, &StopHandle::default()).await;
+
+        assert_eq!(before.expect("condensing succeeds"), Condensed::NotNeeded);
+        assert!(matches!(
+            with_draft.expect("condensing succeeds"),
+            Condensed::Stored { condensed: 4, .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn stopping_before_the_summary_arrives_stores_nothing() {
+        let mut store = store();
+        store_branch(&mut store, six_turns());
+        let server = summarizing_server("They traded fruit.").await;
+        let ctx = condensing_context(&store, &server);
+        let stop = StopHandle::default();
+        stop.stop();
+
+        let outcome = condense(&ctx, &store.session_id, "", &stop).await;
+
+        assert_eq!(
+            outcome.expect("cancelling is no error"),
+            Condensed::Cancelled
+        );
+        assert_eq!(stored(&store).tree.node_count(), 6);
+    }
+
+    #[tokio::test]
+    async fn a_failed_or_empty_summary_is_an_error_and_stores_nothing() {
+        let mut store = store();
+        store_branch(&mut store, six_turns());
+        let failing = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("model crashed"))
+            .mount(&failing)
+            .await;
+        let empty = summarizing_server(" \n ").await;
+
+        let failed = condense(
+            &condensing_context(&store, &failing),
+            &store.session_id,
+            "",
+            &StopHandle::default(),
+        )
+        .await;
+        let blank = condense(
+            &condensing_context(&store, &empty),
+            &store.session_id,
+            "",
+            &StopHandle::default(),
+        )
+        .await;
+
+        assert!(
+            matches!(failed, Err(CondenseError::Request { .. })),
+            "{failed:?}"
+        );
+        assert!(
+            matches!(blank, Err(CondenseError::EmptySummary { .. })),
+            "{blank:?}"
+        );
+        assert_eq!(stored(&store).tree.node_count(), 6);
+    }
+
+    #[tokio::test]
+    async fn the_summary_is_asked_of_the_summarization_url_when_one_is_set() {
+        let mut store = store();
+        store_branch(&mut store, six_turns());
+        let main = MockServer::start().await;
+        let summarizing = summarizing_server("They traded fruit.").await;
+        let mut ctx = condensing_context(&store, &main);
+        ctx.summarization.api_url = Some(api_url(&summarizing));
+
+        assert!(matches!(
+            condensed(&store, &ctx).await,
+            Condensed::Stored { .. }
+        ));
+        assert!(prompts(&main).await.is_empty());
+        assert_eq!(prompts(&summarizing).await.len(), 1);
+    }
+}

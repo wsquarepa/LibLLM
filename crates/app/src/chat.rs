@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use adamantine_config::ConfigError;
-use adamantine_core::config::{Config, FilesConfig};
+use adamantine_core::config::{Config, FilesConfig, SummarizationConfig};
 use adamantine_core::context::ContextManager;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::preset::{InstructPreset, ReasoningPreset};
@@ -74,6 +74,8 @@ pub struct ChatContext {
     pub context_limit: usize,
     pub token_counter: TokenCounter,
     pub clock: Clock,
+    /// The config's `[summarization]` section, which says when and how the branch is condensed.
+    pub summarization: SummarizationConfig,
 }
 
 /// What the startup probes have learned about the server so far.
@@ -135,6 +137,7 @@ impl ChatConnection {
                 .clone()
                 .unwrap_or_else(estimating_token_counter),
             clock: self.clock.clone(),
+            summarization: config.summarization.clone(),
         }
     }
 }
@@ -241,13 +244,18 @@ impl From<DbError> for ChatError {
     }
 }
 
-/// Ends an in-flight generation. Cloning shares the same generation.
+/// Ends an in-flight generation, or cancels condensing. Cloning shares the same handle.
 #[derive(Clone, Debug, Default)]
 pub struct StopHandle(Arc<Notify>);
 
 impl StopHandle {
     pub fn stop(&self) {
         self.0.notify_one();
+    }
+
+    /// Resolves once [`Self::stop`] is called, or at once when it already was.
+    pub(crate) async fn stopped(&self) {
+        self.0.notified().await;
     }
 }
 
@@ -461,7 +469,7 @@ pub fn next_prompt(
 }
 
 /// The one way a turn's prompt is read, for sending it and for counting it.
-fn load_turn_prompt(
+pub(crate) fn load_turn_prompt(
     ctx: &ChatContext,
     db: &Database,
     session: &Session,
@@ -956,6 +964,7 @@ pub(crate) mod tests {
             context_limit: 8192,
             token_counter: estimating_token_counter(),
             clock: system_clock(),
+            summarization: SummarizationConfig::default(),
         }
     }
 

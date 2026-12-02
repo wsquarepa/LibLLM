@@ -48,9 +48,10 @@ pub struct SummarizationConfig {
     pub context_size: usize,
     #[serde(default = "default_trigger_percent")]
     pub trigger_percent: u8,
-    /// Number of most-recent non-Summary messages preserved verbatim after a summary
-    /// fires. Once the trigger fires, the summary collapses every older non-Summary
-    /// message so subsequent turns do not re-summarize after just a message or two.
+    /// Number of most-recent units kept verbatim when condensing, where a unit is a user
+    /// message with the file snapshots above it, or any other single message. Everything
+    /// older since the last Summary is condensed, so later turns do not condense again after
+    /// just a message or two. At least one unit is always kept.
     #[serde(default = "default_keep_last")]
     pub keep_last: usize,
     #[serde(default = "default_summarization_prompt")]

@@ -786,6 +786,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_edit_that_changes_the_files_plans_above_the_first_snapshot_with_its_fresh_ones_sent()
+     {
+        let mut store = store();
+        let mut branch = six_turns();
+        branch.insert(
+            4,
+            Message::new(Role::System, build_snapshot_body("notes.md", "NOTES")),
+        );
+        let ids = store_branch(&mut store, branch);
+        let (edited, first_snapshot) = (ids[5], ids[4]);
+        let server = summarizing_server("unused").await;
+        let mut ctx = condensing_context(&store, &server);
+        let above_the_snapshot = {
+            let (prompt, _) = read_branch(&ctx, &store.session_id, move |_| {
+                Ok((Some(first_snapshot), Vec::new()))
+            })
+            .expect("branch is read");
+            ctx.token_counter.heuristic_count(&prompt.render(0), 1)
+        };
+        // Over the trigger only with the fresh file snapshot in the prompt.
+        ctx.context_limit = (above_the_snapshot + 50) * 10;
+        let fresh = crate::attachments::stored_attachment(
+            "other.md".to_owned(),
+            "grape ".repeat(200),
+            Some(200),
+            usize::MAX,
+            &ctx.token_counter,
+        )
+        .await
+        .expect("the attachment is made");
+        let plan = |attachments| {
+            plan_edit(
+                &ctx,
+                &store.session_id,
+                edited,
+                "elder, briefly".to_owned(),
+                attachments,
+            )
+        };
+
+        let without_files = plan(Vec::new()).await.expect("the edit is planned");
+        let with_a_new_file = plan(vec![fresh]).await.expect("the edit is planned");
+
+        assert!(without_files.is_none(), "{without_files:?}");
+        let plan = with_a_new_file.expect("the fresh file snapshot crosses the trigger");
+        assert_eq!(
+            plan.condensed, 2,
+            "the four messages above the snapshot keep two"
+        );
+        let SummaryDestination::SpliceAfter(parent) = plan.destination else {
+            panic!("a summary is spliced in, got {:?}", plan.destination);
+        };
+        assert_eq!(parent.id, ids[1]);
+    }
+
+    #[tokio::test]
     async fn stopping_before_the_summary_arrives_stores_nothing() {
         let mut store = store();
         store_branch(&mut store, six_turns());

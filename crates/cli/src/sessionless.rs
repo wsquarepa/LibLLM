@@ -7,6 +7,7 @@ use adamantine_app::presets::{self, PresetLibrary, StoredPresets, StoredRead};
 use adamantine_app::remembered_device::{self, CredentialStore};
 use adamantine_core::config::Config;
 use adamantine_core::crypto::DerivedKey;
+use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
 use adamantine_core::text::error_chain;
 use anyhow::{Context, Result};
@@ -30,6 +31,9 @@ pub(crate) struct Sessionless {
     pub(crate) sampling: SamplingParams,
     /// The preset library of the database when it could be read, else the built-ins.
     pub(crate) presets: PresetLibrary,
+    /// The regex rules of the database when it could be read, else none: the config's `[[regex]]`
+    /// table is only a migration input.
+    pub(crate) regex_rules: Vec<RegexRule>,
 }
 
 /// Reads the presets of `default_directory` when that needs no prompt. Says so on stderr when
@@ -78,6 +82,7 @@ fn choose(lookup: Lookup, unimported: &SamplingOverrides) -> (Sessionless, bool)
             Sessionless {
                 sampling: stored.sampling,
                 presets: stored.library,
+                regex_rules: stored.regex_rules,
             },
             false,
         ),
@@ -85,6 +90,7 @@ fn choose(lookup: Lookup, unimported: &SamplingOverrides) -> (Sessionless, bool)
             Sessionless {
                 sampling: SamplingParams::default().with_overrides(unimported),
                 presets: PresetLibrary::builtin(),
+                regex_rules: Vec::new(),
             },
             unimported.is_empty() && matches!(other, Lookup::Locked),
         ),
@@ -163,13 +169,60 @@ fn read_with_key(database: &Path, key: Option<&DerivedKey>) -> Result<StoredRead
 
 #[cfg(test)]
 mod tests {
-    use adamantine_app::data_dir::set_up_passkey;
+    use std::collections::BTreeSet;
+
+    use adamantine_app::data_dir::{set_up_passkey, set_up_plaintext};
     use adamantine_app::remembered_device::InMemoryCredentialStore;
-    use adamantine_app::sampling_presets;
+    use adamantine_app::{regex_rules, sampling_presets};
+    use adamantine_core::regex_rules::{RegexRule, Scope, Target};
     use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME};
     use zeroize::Zeroizing;
 
     use super::*;
+
+    fn rule(name: &str) -> RegexRule {
+        RegexRule {
+            name: name.to_owned(),
+            pattern: name.to_owned(),
+            replacement: String::new(),
+            scopes: BTreeSet::from([Scope::PromptSend]),
+            targets: BTreeSet::from([Target::User]),
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn a_readable_default_directory_gives_its_stored_regex_rules_and_never_the_configs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = set_up_plaintext(dir.path()).unwrap().database;
+        regex_rules::create(&db, &rule("stored")).unwrap();
+        drop(db);
+        let config = Config {
+            regex: vec![rule("config")],
+            ..Config::default()
+        };
+
+        let resolved = resolve(
+            &InMemoryCredentialStore::new(),
+            Some(dir.path()),
+            &config,
+            None,
+        );
+
+        assert_eq!(resolved.regex_rules, [rule("stored")]);
+    }
+
+    #[test]
+    fn a_locked_directory_gives_no_regex_rules_not_even_the_configs() {
+        let config = Config {
+            regex: vec![rule("config")],
+            ..Config::default()
+        };
+
+        let resolved = resolve(&InMemoryCredentialStore::new(), None, &config, None);
+
+        assert!(resolved.regex_rules.is_empty());
+    }
 
     #[test]
     fn a_remembered_device_unlocks_the_stored_presets() {

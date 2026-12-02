@@ -150,8 +150,9 @@ Versions before 4.0 kept presets as JSON files in `<data_dir>/presets/`. The upg
   cannot be read or parsed stays where it is. `admc` names it on stderr, and the desktop app names
   it in a notification that stays until dismissed.
 
-A run of `admc` with no saved session reads the presets the same way it reads sampling, described
-below. When it cannot read the database, only the built-in presets are available to it.
+A run of `admc` with no saved session reads the presets and the regex rules the same way it reads
+sampling, described below. When it cannot read the database, only the built-in presets are
+available to it, and no regex rules apply.
 
 ## Sampling
 

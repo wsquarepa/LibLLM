@@ -14,6 +14,7 @@ use adamantine_core::group_chat::{
     CharacterAttachment, GroupChatValidationError, validate_group_chat_args,
 };
 use adamantine_core::preset::ContextPreset;
+use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, Role, SaveMode, Session, generate_session_id};
 use adamantine_protocol::ApiError;
@@ -42,6 +43,10 @@ pub struct OneShotRequest<'a> {
     pub presets: &'a PresetLibrary,
     /// The sampling defaults read without opening a writable session database.
     pub sessionless_sampling: Option<SamplingParams>,
+    /// The regex rules read without opening a writable session database, applied when the turn
+    /// has no database of its own. Empty when none could be read: the config's rules never
+    /// apply.
+    pub sessionless_rules: Vec<RegexRule>,
     pub continue_session: Option<&'a str>,
     pub save_mode: SaveMode,
 }
@@ -99,6 +104,7 @@ pub async fn send_one_shot(
         overrides,
         presets,
         sessionless_sampling,
+        sessionless_rules,
         continue_session,
         mut save_mode,
     } = request;
@@ -163,11 +169,10 @@ pub async fn send_one_shot(
     if let Some(prompt) = overrides.system_prompt {
         session.system_prompt = Some(prompt);
     }
-    let rules = db
-        .as_deref()
-        .map(regex_rules::rules)
-        .transpose()?
-        .unwrap_or_default();
+    let rules = match db.as_deref() {
+        Some(db) => regex_rules::rules(db)?,
+        None => sessionless_rules,
+    };
     let prompt = TurnPrompt::load(
         &session,
         db.as_deref(),
@@ -302,7 +307,7 @@ fn resolve_character(
 mod tests {
     use std::collections::BTreeSet;
 
-    use adamantine_core::regex_rules::{RegexRule, Scope, Target};
+    use adamantine_core::regex_rules::{Scope, Target};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -340,6 +345,7 @@ mod tests {
         config: &Config,
         save_mode: SaveMode,
         db: Option<&mut Database>,
+        sessionless_rules: Vec<RegexRule>,
     ) -> Result<SaveMode, OneShotError> {
         let working_dir = tempfile::tempdir().unwrap();
         let request = OneShotRequest {
@@ -351,6 +357,7 @@ mod tests {
             overrides: CliOverrides::default(),
             presets: &PresetLibrary::builtin(),
             sessionless_sampling: None,
+            sessionless_rules,
             continue_session: None,
             save_mode,
         };
@@ -383,6 +390,7 @@ mod tests {
                 id: generate_session_id(),
             },
             Some(&mut db),
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -398,23 +406,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_a_database_a_one_shot_turn_applies_no_rules_not_even_the_configs() {
+    async fn without_a_database_a_one_shot_turn_applies_the_sessionless_rules_and_never_the_configs()
+     {
         let server = replying(&["ok"]).await;
         let config = Config {
             api_url: Some(api_url(&server)),
-            regex: vec![rule(
+            regex: vec![rule("colour", "color", Scope::PromptSend, Target::User)],
+            ..Config::default()
+        };
+
+        run(
+            &config,
+            SaveMode::None,
+            None,
+            vec![rule(
                 "secret",
                 "[redacted]",
                 Scope::PromptSend,
                 Target::User,
             )],
-            ..Config::default()
-        };
-
-        run(&config, SaveMode::None, None).await.unwrap();
+        )
+        .await
+        .unwrap();
 
         assert!(
-            prompt_sent(&server).await.contains("the secret colour"),
+            prompt_sent(&server).await.contains("the [redacted] colour"),
             "{}",
             prompt_sent(&server).await
         );

@@ -605,10 +605,9 @@ fn discard_partial_setup(path: &Path) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::fs;
     use std::path::Path;
-
-    use std::collections::BTreeSet;
 
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
     use zeroize::Zeroizing;

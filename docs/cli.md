@@ -90,8 +90,9 @@ admc -d ./data --no-encrypt --continue <session-id> -m "continue it"
 Without `--data`, `-m` does not save the session. With a writable session, the user message,
 attachments and reply are saved together after a successful completion. The prompt uses the
 session's author's note, prompt-send regex rules, context trimming and any applicable world books
-from the open database. Prompt-receive regex rules apply to the stored reply. Without an open
-database, no regex rules apply.
+from the open database. Prompt-receive regex rules apply to the stored reply. A run without
+`--data` reads the regex rules of the default data directory when it can read that database
+without asking for a passkey, as it reads the presets; when it cannot, no regex rules apply.
 
 ## Subcommands
 

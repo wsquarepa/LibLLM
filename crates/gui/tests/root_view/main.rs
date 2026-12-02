@@ -16,6 +16,7 @@ mod import;
 mod library;
 mod messages;
 mod new_chat;
+mod os_sign_in;
 mod passkey;
 mod presets;
 mod rebuild;

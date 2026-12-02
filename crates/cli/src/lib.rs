@@ -8,6 +8,7 @@ pub mod exit;
 pub mod import;
 pub mod interactive;
 pub mod legacy_migration;
+mod os_reauth;
 pub mod paths;
 pub mod recover;
 mod sessionless;

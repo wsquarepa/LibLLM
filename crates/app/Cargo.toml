@@ -30,6 +30,19 @@ tempfile.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-local-authentication.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+windows-future.workspace = true
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util"] }
 adamantine-backup = { workspace = true, features = ["test-support"] }

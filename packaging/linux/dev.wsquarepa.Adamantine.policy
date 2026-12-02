@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  OS sign-in for Adamantine Chat (ADR-0026): a remembered device that requires it asks polkit
+  for this action before its key is used. auth_self, not auth_self_keep, so that a relaunch
+  always asks again. Every session asks for the user's own password, because polkit judges a
+  session without a local seat, such as an SSH login, by allow_any, and that user can already act
+  as themselves there.
+-->
+<policyconfig>
+  <vendor>Adamantine Chat</vendor>
+  <vendor_url>https://github.com/wsquarepa/Adamantine</vendor_url>
+  <action id="dev.wsquarepa.Adamantine.unlock">
+    <description>Unlock Adamantine Chat with a remembered device</description>
+    <message>Authentication is required to unlock Adamantine Chat</message>
+    <defaults>
+      <allow_any>auth_self</allow_any>
+      <allow_inactive>auth_self</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

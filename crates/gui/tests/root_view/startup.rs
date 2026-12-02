@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use adamantine_app::chat::system_clock;
 use adamantine_app::data_dir::DataDirState;
+use adamantine_app::os_reauth::AppWindowSlot;
 use adamantine_app::remembered_device::CredentialStore;
 use adamantine_app::settings::Environment;
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
@@ -578,7 +579,7 @@ async fn a_stale_entry_is_reported_in_the_layout_when_askpass_unlocks_anyway(
     let store = in_memory_store();
     let startup = encrypted_dir_startup();
     store
-        .set(&remembered_account(), &[2])
+        .set(&remembered_account(), &[3])
         .expect("the entry is written");
     let (_window, view, mut visual) =
         open_with_config(cx, remembering_config(), startup, &store, Some(program));
@@ -588,7 +589,7 @@ async fn a_stale_entry_is_reported_in_the_layout_when_askpass_unlocks_anyway(
     advance_feedback_clock(&visual, Duration::from_secs(1));
     assert_toast_mentions(
         &feedback,
-        &["Remembered device not used: ", "unknown format version (2)"],
+        &["Remembered device not used: ", "unknown format version (3)"],
     );
     click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
@@ -703,6 +704,9 @@ async fn plaintext_startup_shows_busy_until_the_database_opens(cx: &mut TestAppC
                 environment: Environment::default(),
                 askpass: None,
                 credential_store: None,
+                authenticator: no_os_check(),
+                prompt_owner: AppWindowSlot::default(),
+                policy_installer: None,
                 clock: system_clock(),
             },
         )

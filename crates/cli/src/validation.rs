@@ -1,10 +1,12 @@
 //! Passkey and key resolution. Data-directory validation is shared with the desktop app, see
 //! [`adamantine_app::data_dir_validation`].
 
+use std::io::{self, IsTerminal};
 use std::path::Path;
 
 use adamantine_app::askpass::{self, ARCHIVED_PASSKEY_PROMPT, PASSKEY_PROMPT};
 use adamantine_app::data_dir::{DataDirState, classify, read_salt};
+use adamantine_app::os_reauth::OsAuthenticator;
 use adamantine_app::passkey_sources::{key_sources, obtain_passkey};
 use adamantine_app::remembered_device::{self, CredentialStore};
 use adamantine_core::crypto;
@@ -18,6 +20,7 @@ use zeroize::Zeroizing;
 
 use crate::cli::Args;
 use crate::data_dir::warn_rejected_presets;
+use crate::os_reauth::NoTerminalAuthenticator;
 
 pub(crate) fn validate_passkey_argument(
     args: &mut Args,
@@ -72,13 +75,69 @@ impl PasskeyKind {
     }
 }
 
+/// What `admc` can unlock with when no passkey is supplied, read once at start-up.
+#[derive(Clone, Copy)]
+pub(crate) struct UnlockSources<'a> {
+    pub(crate) store: &'a dyn CredentialStore,
+    /// The OS check a gated remembered device runs while stdin is a terminal.
+    pub(crate) authenticator: &'a dyn OsAuthenticator,
+    pub(crate) askpass_program: Option<&'a Path>,
+    pub(crate) stdin_is_terminal: bool,
+    pub(crate) stderr_is_terminal: bool,
+}
+
+impl<'a> UnlockSources<'a> {
+    /// The sources of this process, with `authenticator` as the OS check.
+    pub(crate) fn of_this_process(
+        store: &'a dyn CredentialStore,
+        authenticator: &'a dyn OsAuthenticator,
+        askpass_program: Option<&'a Path>,
+    ) -> Self {
+        Self {
+            store,
+            authenticator,
+            askpass_program,
+            stdin_is_terminal: io::stdin().is_terminal(),
+            stderr_is_terminal: io::stderr().is_terminal(),
+        }
+    }
+
+    /// The OS check a gated remembered device runs. Without a terminal on stdin it never calls
+    /// the platform's check, which could raise a desktop prompt a script would block on, and
+    /// reports it unavailable instead.
+    pub(crate) fn os_check(&self) -> &'a dyn OsAuthenticator {
+        if self.stdin_is_terminal {
+            self.authenticator
+        } else {
+            &NoTerminalAuthenticator
+        }
+    }
+
+    /// Whether the terminal prompt may ask for the passkey: it writes to stderr and reads the
+    /// controlling terminal, so both have to be a terminal somebody is watching.
+    pub(crate) fn interactive(&self) -> bool {
+        self.stdin_is_terminal && self.stderr_is_terminal
+    }
+
+    /// Asks for the current passkey through these sources' askpass program, else the terminal
+    /// prompt when [`Self::interactive`]. Errors as [`read_passkey`] does.
+    pub(crate) fn read_current_passkey(&self) -> Result<Zeroizing<String>> {
+        read_passkey(
+            PasskeyKind::Current,
+            self.askpass_program,
+            self.interactive(),
+        )
+    }
+}
+
 /// Asks for a passkey nobody supplied: the askpass program when one is set, else the terminal.
 /// An askpass failure is an error; it never falls back to the terminal prompt. Without an askpass
-/// program, errors when the session is not interactive: the prompt reads the controlling terminal
+/// program, errors when `interactive` is false: the prompt reads the controlling terminal
 /// whatever stdin is, so a script would wait on a terminal nobody is watching.
 pub(crate) fn read_passkey(
     kind: PasskeyKind,
     askpass_program: Option<&Path>,
+    interactive: bool,
 ) -> Result<Zeroizing<String>> {
     if let Some(outcome) = obtain_passkey(
         &key_sources(None, false, askpass_program),
@@ -92,7 +151,7 @@ pub(crate) fn read_passkey(
             )
         });
     }
-    if !crate::interactive::is_interactive() {
+    if !interactive {
         anyhow::bail!(kind.missing_message());
     }
     let label = match kind {
@@ -117,62 +176,90 @@ pub(crate) struct ResolvedKeys {
     pub(crate) database: Option<Database>,
 }
 
+/// What the remembered device gave for a directory.
+enum Remembered {
+    Keys(ResolvedKeys),
+    /// The directory never opted in, so the credential store was not consulted.
+    NotConsulted,
+    /// The remembered device was consulted and not used. Holds the stderr line saying why, which
+    /// names the outcome and never carries key material.
+    NotUsed(String),
+}
+
 /// Looks up a remembered entry only when the directory opts in. Broken config, an unavailable
-/// credential store, or a stale entry are reported on stderr before trying the next source.
+/// credential store, a stale entry, or an OS check that does not pass is reported on stderr
+/// before trying the next source.
 fn remembered_keys(
-    store: &dyn CredentialStore,
+    sources: UnlockSources<'_>,
     data_dir: &Path,
     key_use: KeyUse,
 ) -> Result<Option<ResolvedKeys>> {
+    match consult_remembered(sources, data_dir, key_use)? {
+        Remembered::Keys(resolved) => Ok(Some(resolved)),
+        Remembered::NotConsulted => Ok(None),
+        Remembered::NotUsed(warning) => {
+            eprintln!("{warning}");
+            Ok(None)
+        }
+    }
+}
+
+/// [`remembered_keys`] without its warning on stderr. Errors only for a database too old to open
+/// read-only, which no other key source would open either.
+fn consult_remembered(
+    sources: UnlockSources<'_>,
+    data_dir: &Path,
+    key_use: KeyUse,
+) -> Result<Remembered> {
     if !matches!(classify(data_dir), Ok(DataDirState::Encrypted)) {
-        return Ok(None);
+        return Ok(Remembered::NotConsulted);
     }
     match adamantine_config::load_at(&data_dir.join("config.toml")) {
-        Ok(config) if !config.unlock.remember_device => return Ok(None),
+        Ok(config) if !config.unlock.remember_device => return Ok(Remembered::NotConsulted),
         Ok(_) => {}
         Err(error) => {
-            eprintln!(
+            return Ok(Remembered::NotUsed(format!(
                 "Warning: {}; the remembered device was not consulted",
                 error_chain(&error)
-            );
-            return Ok(None);
+            )));
         }
     }
     if matches!(key_use, KeyUse::WriteDatabase) {
-        return match remembered_device::unlock(store, data_dir) {
-            Ok((opened, keys)) => {
-                warn_rejected_presets(&opened.rejected_presets);
-                Ok(Some(ResolvedKeys {
-                    keys,
-                    database: Some(opened.database),
-                }))
-            }
-            Err(error) => {
-                eprintln!("Warning: {}", error_chain(&error));
-                Ok(None)
-            }
-        };
+        return Ok(
+            match remembered_device::unlock(sources.store, sources.os_check(), data_dir) {
+                Ok((opened, keys)) => {
+                    warn_rejected_presets(&opened.rejected_presets);
+                    Remembered::Keys(ResolvedKeys {
+                        keys,
+                        database: Some(opened.database),
+                    })
+                }
+                Err(error) => Remembered::NotUsed(format!("Warning: {}", error_chain(&error))),
+            },
+        );
     }
 
     let salt = match read_salt(data_dir) {
         Ok(salt) => salt,
         Err(error) => {
-            eprintln!(
+            return Ok(Remembered::NotUsed(format!(
                 "Warning: Remembered device not used: {}",
                 error_chain(&error)
-            );
-            return Ok(None);
+            )));
         }
     };
-    let keys = match remembered_device::recall(store, data_dir, &salt) {
+    let keys = match remembered_device::recall(sources.store, sources.os_check(), data_dir, &salt) {
         Ok(Some(keys)) => keys,
         Ok(None) => {
-            eprintln!("Warning: Remembered device not used: no remembered entry found");
-            return Ok(None);
+            return Ok(Remembered::NotUsed(
+                "Warning: Remembered device not used: no remembered entry found".to_owned(),
+            ));
         }
         Err(error) => {
-            eprintln!("Warning: {}", error_chain(&error));
-            return Ok(None);
+            return Ok(Remembered::NotUsed(format!(
+                "Warning: {}",
+                error_chain(&error)
+            )));
         }
     };
     let path = data_dir.join("data.db");
@@ -181,15 +268,12 @@ fn remembered_keys(
         _ => Database::open_read_only_at_any_version(&path, Some(keys.db_key())).map(|_| None),
     };
     match database {
-        Ok(database) => Ok(Some(ResolvedKeys { keys, database })),
+        Ok(database) => Ok(Remembered::Keys(ResolvedKeys { keys, database })),
         Err(error @ DbError::SchemaOutdated { .. }) => Err(error.into()),
-        Err(error) => {
-            eprintln!(
-                "Warning: Remembered device not used: {}",
-                error_chain(&error)
-            );
-            Ok(None)
-        }
+        Err(error) => Ok(Remembered::NotUsed(format!(
+            "Warning: Remembered device not used: {}",
+            error_chain(&error)
+        ))),
     }
 }
 
@@ -201,18 +285,17 @@ pub(crate) fn derive_keys(data_dir: &Path, passkey: Zeroizing<String>) -> Result
 /// Resolves keys without a terminal prompt. Returns an open database when the remembered device
 /// already opened it for the requested use.
 pub(crate) fn automatic_keys(
-    store: &dyn CredentialStore,
+    sources: UnlockSources<'_>,
     data_dir: &Path,
-    askpass_program: Option<&Path>,
     key_use: KeyUse,
 ) -> Result<Option<ResolvedKeys>> {
-    if let Some(resolved) = remembered_keys(store, data_dir, key_use)? {
+    if let Some(resolved) = remembered_keys(sources, data_dir, key_use)? {
         return Ok(Some(resolved));
     }
-    if askpass_program.is_none() {
+    if sources.askpass_program.is_none() {
         return Ok(None);
     }
-    let passkey = read_passkey(PasskeyKind::Current, askpass_program)?;
+    let passkey = sources.read_current_passkey()?;
     derive_keys(data_dir, passkey).map(|keys| {
         Some(ResolvedKeys {
             keys,
@@ -224,17 +307,16 @@ pub(crate) fn automatic_keys(
 /// Resolves a supplied passkey, a remembered device, askpass or a terminal prompt, in that order.
 /// Returns an open database when the remembered device already opened it for the requested use.
 pub(crate) fn resolve_derived_key(
-    store: &dyn CredentialStore,
+    sources: UnlockSources<'_>,
     data_dir: &Path,
     passkey: Option<Zeroizing<String>>,
-    askpass_program: Option<&Path>,
     key_use: KeyUse,
 ) -> Result<ResolvedKeys> {
     let passkey = match passkey {
         Some(passkey) => passkey,
-        None => match remembered_keys(store, data_dir, key_use)? {
+        None => match remembered_keys(sources, data_dir, key_use)? {
             Some(resolved) => return Ok(resolved),
-            None => read_passkey(PasskeyKind::Current, askpass_program)?,
+            None => sources.read_current_passkey()?,
         },
     };
     let keys = derive_keys(data_dir, passkey)?;
@@ -247,34 +329,71 @@ pub(crate) fn resolve_derived_key(
 #[cfg(test)]
 mod tests {
     use adamantine_app::data_dir::set_up_passkey;
-    use adamantine_app::remembered_device::InMemoryCredentialStore;
+    use adamantine_app::os_reauth::{OsReauthError, ScriptedAuthenticator};
+    use adamantine_app::remembered_device::{Gate, InMemoryCredentialStore};
 
     use super::*;
 
     const PASSKEY: &str = "correct horse battery staple";
 
+    /// Sources with `authenticator` as the OS check, no askpass program, a terminal on stdin and
+    /// none on stderr, so the check may run and the passkey prompt never waits on a terminal.
+    fn sources<'a>(
+        store: &'a InMemoryCredentialStore,
+        authenticator: &'a ScriptedAuthenticator,
+    ) -> UnlockSources<'a> {
+        UnlockSources {
+            store,
+            authenticator,
+            askpass_program: None,
+            stdin_is_terminal: true,
+            stderr_is_terminal: false,
+        }
+    }
+
     fn remembered_directory(store: &InMemoryCredentialStore) -> (tempfile::TempDir, KeySet) {
+        remembered_directory_with(store, Gate::Ungated)
+    }
+
+    fn remembered_directory_with(
+        store: &InMemoryCredentialStore,
+        gate: Gate,
+    ) -> (tempfile::TempDir, KeySet) {
         let dir = tempfile::tempdir().unwrap();
         let (_database, keys) =
             set_up_passkey(dir.path(), Zeroizing::new(PASSKEY.to_owned())).unwrap();
-        remembered_device::remember_directory(store, dir.path(), &keys).unwrap();
+        remembered_device::remember_directory(store, dir.path(), &keys, gate).unwrap();
+        (dir, keys)
+    }
+
+    fn opted_in_directory(
+        store: &InMemoryCredentialStore,
+        gate: Gate,
+    ) -> (tempfile::TempDir, KeySet) {
+        let (dir, keys) = remembered_directory_with(store, gate);
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[unlock]\nremember_device = true\n",
+        )
+        .unwrap();
         (dir, keys)
     }
 
     #[test]
     fn an_opted_in_directory_unlocks_from_the_injected_store_without_a_prompt() {
         let store = InMemoryCredentialStore::new();
-        let (dir, keys) = remembered_directory(&store);
+        let authenticator = ScriptedAuthenticator::passing();
+        let (dir, keys) = opted_in_directory(&store, Gate::Ungated);
         let unrelated = tempfile::tempdir().unwrap();
         adamantine_config::set_data_dir(unrelated.path().to_path_buf()).unwrap();
-        std::fs::write(
-            dir.path().join("config.toml"),
-            "[unlock]\nremember_device = true\n",
+
+        let unlocked = resolve_derived_key(
+            sources(&store, &authenticator),
+            dir.path(),
+            None,
+            KeyUse::WriteDatabase,
         )
         .unwrap();
-
-        let unlocked =
-            resolve_derived_key(&store, dir.path(), None, None, KeyUse::WriteDatabase).unwrap();
 
         assert_eq!(unlocked.keys.to_bytes(), keys.to_bytes());
         assert!(
@@ -285,8 +404,13 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let unlocked =
-            resolve_derived_key(&store, dir.path(), None, None, KeyUse::ReadDatabase).unwrap();
+        let unlocked = resolve_derived_key(
+            sources(&store, &authenticator),
+            dir.path(),
+            None,
+            KeyUse::ReadDatabase,
+        )
+        .unwrap();
         assert!(
             unlocked
                 .database
@@ -299,25 +423,240 @@ mod tests {
     #[test]
     fn a_config_that_does_not_load_skips_the_remembered_device_instead_of_failing() {
         let store = InMemoryCredentialStore::new();
+        let authenticator = ScriptedAuthenticator::passing();
         let (dir, _keys) = remembered_directory(&store);
         std::fs::write(dir.path().join("config.toml"), "not = = toml").unwrap();
 
         assert!(
-            remembered_keys(&store, dir.path(), KeyUse::WriteDatabase)
-                .unwrap()
-                .is_none()
+            remembered_keys(
+                sources(&store, &authenticator),
+                dir.path(),
+                KeyUse::WriteDatabase
+            )
+            .unwrap()
+            .is_none()
         );
     }
 
     #[test]
     fn a_directory_that_never_opted_in_does_not_consult_the_store() {
         let store = InMemoryCredentialStore::new();
+        let authenticator = ScriptedAuthenticator::passing();
         let (dir, _keys) = remembered_directory(&store);
 
         assert!(
-            remembered_keys(&store, dir.path(), KeyUse::WriteDatabase)
-                .unwrap()
-                .is_none()
+            remembered_keys(
+                sources(&store, &authenticator),
+                dir.path(),
+                KeyUse::WriteDatabase
+            )
+            .unwrap()
+            .is_none()
         );
+    }
+
+    #[test]
+    fn without_a_terminal_on_stdin_a_gated_device_is_not_checked_and_a_passkey_is_required() {
+        let store = InMemoryCredentialStore::new();
+        let authenticator = ScriptedAuthenticator::passing();
+        let (dir, _keys) = opted_in_directory(&store, Gate::Gated);
+        let sources = UnlockSources {
+            stdin_is_terminal: false,
+            ..sources(&store, &authenticator)
+        };
+
+        let Err(error) = resolve_derived_key(sources, dir.path(), None, KeyUse::WriteDatabase)
+        else {
+            panic!("the gated remembered device unlocked without a terminal");
+        };
+
+        assert_eq!(authenticator.checks(), 0);
+        assert_eq!(error.to_string(), PasskeyKind::Current.missing_message());
+    }
+
+    #[test]
+    fn each_failed_os_check_is_one_warning_naming_its_outcome_and_reason() {
+        let store = InMemoryCredentialStore::new();
+        let (dir, _keys) = opted_in_directory(&store, Gate::Gated);
+        let cases = [
+            (
+                OsReauthError::Cancelled,
+                "Warning: Remembered device not used: OS re-authentication was cancelled",
+            ),
+            (
+                OsReauthError::Denied,
+                "Warning: Remembered device not used: OS re-authentication was denied",
+            ),
+            (
+                OsReauthError::Unavailable {
+                    reason: "no polkit authentication agent answered".to_owned(),
+                },
+                "Warning: Remembered device not used: OS re-authentication is unavailable: \
+                 no polkit authentication agent answered",
+            ),
+        ];
+
+        for key_use in [
+            KeyUse::WriteDatabase,
+            KeyUse::ReadDatabase,
+            KeyUse::KeysOnly,
+        ] {
+            for (outcome, line) in cases.clone() {
+                let authenticator = ScriptedAuthenticator::failing(outcome);
+
+                let consulted =
+                    consult_remembered(sources(&store, &authenticator), dir.path(), key_use)
+                        .unwrap();
+
+                let Remembered::NotUsed(warning) = consulted else {
+                    panic!("expected a warning for {line:?}");
+                };
+                assert_eq!(warning, line);
+                assert_eq!(authenticator.checks(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn without_a_terminal_on_stdin_the_check_is_reported_unavailable_for_every_use() {
+        let store = InMemoryCredentialStore::new();
+        let authenticator = ScriptedAuthenticator::passing();
+        let (dir, _keys) = opted_in_directory(&store, Gate::Gated);
+        let sources = UnlockSources {
+            stdin_is_terminal: false,
+            ..sources(&store, &authenticator)
+        };
+
+        for key_use in [
+            KeyUse::WriteDatabase,
+            KeyUse::ReadDatabase,
+            KeyUse::KeysOnly,
+        ] {
+            let Remembered::NotUsed(warning) =
+                consult_remembered(sources, dir.path(), key_use).unwrap()
+            else {
+                panic!("the gated remembered device was used without a terminal");
+            };
+            assert_eq!(
+                warning,
+                "Warning: Remembered device not used: OS re-authentication is unavailable: \
+                 stdin is not a terminal"
+            );
+        }
+        assert_eq!(authenticator.checks(), 0);
+    }
+
+    /// Writes an executable `/bin/sh` askpass program printing [`PASSKEY`] into `dir`. A child
+    /// process does the writing: were this process to hold a writable descriptor to the script,
+    /// a test forking on another thread would inherit it, and running the script would fail with
+    /// "Text file busy".
+    #[cfg(unix)]
+    fn askpass_printing_the_passkey(dir: &Path) -> std::path::PathBuf {
+        let path = dir.join("askpass");
+        let output = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"printf '#!/bin/sh\nprintf "%%s\\n" "%s"\n' "$2" > "$1" && chmod 755 "$1""#,
+                "sh",
+            ])
+            .arg(&path)
+            .arg(PASSKEY)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_os_check_falls_to_askpass_then_to_the_no_passkey_error() {
+        let store = InMemoryCredentialStore::new();
+        let (dir, keys) = opted_in_directory(&store, Gate::Gated);
+        let tools = tempfile::tempdir().unwrap();
+        let program = askpass_printing_the_passkey(tools.path());
+        let outcomes = [
+            OsReauthError::Cancelled,
+            OsReauthError::Denied,
+            OsReauthError::Unavailable {
+                reason: "no polkit authentication agent answered".to_owned(),
+            },
+        ];
+
+        for outcome in outcomes {
+            let authenticator = ScriptedAuthenticator::failing(outcome.clone());
+            let with_askpass = UnlockSources {
+                askpass_program: Some(&program),
+                ..sources(&store, &authenticator)
+            };
+
+            let unlocked =
+                resolve_derived_key(with_askpass, dir.path(), None, KeyUse::WriteDatabase).unwrap();
+            let Err(error) = resolve_derived_key(
+                sources(&store, &authenticator),
+                dir.path(),
+                None,
+                KeyUse::WriteDatabase,
+            ) else {
+                panic!("unlocked without askpass or a passkey after {outcome:?}");
+            };
+
+            assert_eq!(unlocked.keys.to_bytes(), keys.to_bytes(), "{outcome:?}");
+            assert_eq!(error.to_string(), PasskeyKind::Current.missing_message());
+            assert_eq!(authenticator.checks(), 2);
+        }
+    }
+
+    #[test]
+    fn a_supplied_passkey_never_runs_the_check() {
+        let store = InMemoryCredentialStore::new();
+        let authenticator = ScriptedAuthenticator::passing();
+        let (dir, keys) = opted_in_directory(&store, Gate::Gated);
+
+        let unlocked = resolve_derived_key(
+            sources(&store, &authenticator),
+            dir.path(),
+            Some(Zeroizing::new(PASSKEY.to_owned())),
+            KeyUse::WriteDatabase,
+        )
+        .unwrap();
+
+        assert_eq!(unlocked.keys.to_bytes(), keys.to_bytes());
+        assert_eq!(authenticator.checks(), 0);
+    }
+
+    #[test]
+    fn a_passing_check_unlocks_a_gated_device_on_a_terminal() {
+        let store = InMemoryCredentialStore::new();
+        let authenticator = ScriptedAuthenticator::passing();
+        let (dir, keys) = opted_in_directory(&store, Gate::Gated);
+
+        let unlocked = automatic_keys(
+            sources(&store, &authenticator),
+            dir.path(),
+            KeyUse::KeysOnly,
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(unlocked.keys.to_bytes(), keys.to_bytes());
+        assert_eq!(authenticator.checks(), 1);
+    }
+
+    #[test]
+    fn without_a_terminal_on_stdin_an_ungated_device_still_unlocks() {
+        let store = InMemoryCredentialStore::new();
+        let authenticator = ScriptedAuthenticator::passing();
+        let (dir, keys) = opted_in_directory(&store, Gate::Ungated);
+        let sources = UnlockSources {
+            stdin_is_terminal: false,
+            ..sources(&store, &authenticator)
+        };
+
+        let unlocked = automatic_keys(sources, dir.path(), KeyUse::WriteDatabase)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(unlocked.keys.to_bytes(), keys.to_bytes());
+        assert_eq!(authenticator.checks(), 0);
     }
 }

@@ -92,10 +92,14 @@ dependencies = [
  "adamantine-protocol",
  "adamantine-storage",
  "blake3",
+ "block2 0.6.2",
  "chrono",
  "image",
  "keyring",
  "markdown",
+ "objc2 0.6.4",
+ "objc2-foundation 0.3.2",
+ "objc2-local-authentication",
  "reqwest",
  "rusqlite",
  "semver",
@@ -108,7 +112,10 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "windows 0.62.2",
+ "windows-future 0.3.2",
  "wiremock",
+ "zbus",
  "zeroize",
 ]
 
@@ -163,6 +170,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.18",
  "time",
  "tokio",
  "toml 1.1.2+spec-1.1.0",
@@ -251,6 +259,7 @@ dependencies = [
  "gpui-pre-wgpu",
  "interprocess",
  "markdown",
+ "raw-window-handle",
  "rusqlite",
  "rustix",
  "serde_json",
@@ -5385,6 +5394,17 @@ dependencies = [
  "bitflags 2.13.2",
  "objc2 0.6.4",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-local-authentication"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48e0b8b339e0d9d2ed4416b7f93f9d4daadff7d4dd797f89867cde11aeac607"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.4",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

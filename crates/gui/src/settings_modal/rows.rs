@@ -18,9 +18,9 @@ use super::catalog::SendKey;
 use super::{
     AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CONNECTION_RESULT_SELECTOR,
     ConnectionTest, FORGET_DEVICE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR,
-    REPLACE_DATABASE_SELECTOR, Row, SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR,
-    SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
-    preset_select_selector, retention_selector, settings_row_selector,
+    OS_SIGN_IN_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, SEND_WITH_ENTER_SELECTOR,
+    SHOW_THINKING_SELECTOR, SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR,
+    TLS_SELECTOR, preset_select_selector, retention_selector, settings_row_selector,
 };
 use crate::theme::type_scale::{
     BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE,
@@ -252,6 +252,20 @@ impl SettingsModal {
                         .label("Forget this device")
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(SettingsEvent::ForgetThisDevice);
+                        })),
+                )
+                .into_any_element(),
+            ),
+            Row::OsSignIn => (
+                self.os_sign_in_notes(locked_note, cx),
+                switch(
+                    OS_SIGN_IN_SELECTOR,
+                    Switch::new("settings-os-sign-in")
+                        .checked(self.os_sign_in.required)
+                        .disabled(!self.os_sign_in.can_turn(!self.os_sign_in.required))
+                        .accessibility_label(title)
+                        .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                            cx.emit(SettingsEvent::RequireOsSignIn(*checked));
                         })),
                 )
                 .into_any_element(),

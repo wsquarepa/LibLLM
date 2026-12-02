@@ -35,7 +35,7 @@ stage_tarball() {
 }
 
 check_tarball_contents() {
-    for f in admc adamantine install.sh LICENSE NotoSans-OFL.txt README.md \
+    for f in admc adamantine install.sh LICENSE NotoSans-OFL.txt README.md "$APP_ID.policy" \
         "share/applications/$APP_ID.desktop" \
         "share/icons/hicolor/scalable/apps/$APP_ID.svg" \
         "share/icons/hicolor/256x256/apps/$APP_ID.png" \

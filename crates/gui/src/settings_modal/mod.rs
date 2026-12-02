@@ -15,6 +15,7 @@ mod catalog;
 pub(crate) mod choices;
 mod field;
 mod navigation;
+mod os_sign_in;
 mod page;
 mod rebuild_index;
 mod row_operation;
@@ -76,6 +77,11 @@ pub const CONNECTION_RESULT_SELECTOR: &str = "settings-connection-result";
 pub const SWITCH_AUTH_DIALOG_SELECTOR: &str = "settings-switch-auth-dialog";
 pub const OPEN_PASSKEY_DIALOG_SELECTOR: &str = "settings-change-passkey";
 pub const FORGET_DEVICE_SELECTOR: &str = "settings-forget-device";
+pub const OS_SIGN_IN_SELECTOR: &str = "settings-os-sign-in";
+pub const OS_SIGN_IN_PROBLEM_SELECTOR: &str = "settings-os-sign-in-problem";
+pub const OS_SIGN_IN_INSTALL_SELECTOR: &str = "settings-os-sign-in-install";
+pub const OS_SIGN_IN_PROGRESS_SELECTOR: &str = "settings-os-sign-in-progress";
+pub const OS_SIGN_IN_MANUAL_STEPS_SELECTOR: &str = "settings-os-sign-in-manual-steps";
 pub const BACKUPS_ENABLED_SELECTOR: &str = "settings-backups-enabled";
 
 /// The modal's preferred width; the dialog shrinks it to fit the window.
@@ -214,6 +220,10 @@ pub enum SettingsEvent {
     TestConnection,
     ChangePasskey,
     ForgetThisDevice,
+    /// The "Require OS sign-in to unlock" switch, turned to this.
+    RequireOsSignIn(bool),
+    /// Install polkit action… on the locked OS sign-in row.
+    InstallPolkitAction,
     BackUpNow,
     Verify(VerifyScope),
     RebuildIndex,
@@ -293,6 +303,50 @@ impl RetentionInputs {
     }
 }
 
+/// What the "Require OS sign-in to unlock" row shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OsSignIn {
+    /// Whether the remembered entry requires OS re-authentication: the switch is on.
+    pub required: bool,
+    /// Why the switch cannot be used: the check cannot run here, or the entry cannot be read.
+    pub locked: Option<String>,
+    /// Why the last change or install was not made, shown inline in the row.
+    pub problem: Option<String>,
+    /// Whether the entry is being read or rewritten, the check is running, or the polkit action
+    /// is being installed.
+    pub busy: bool,
+    /// What the row offers while the check is locked because the polkit action is missing.
+    pub install: PolkitInstall,
+}
+
+impl OsSignIn {
+    /// Whether the switch can be turned to `required`. A lock stops turning it on, which needs
+    /// the check, but never turning it off, which needs none: that would trap a gated entry.
+    pub(crate) fn can_turn(&self, required: bool) -> bool {
+        !self.busy && (self.locked.is_none() || !required)
+    }
+
+    /// Whether Install polkit action… can start: it is offered and nothing else runs, so two
+    /// installs never run at once.
+    pub(crate) fn can_install(&self) -> bool {
+        !self.busy && self.install == PolkitInstall::Offered
+    }
+}
+
+/// The install of a missing polkit action from the OS sign-in row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PolkitInstall {
+    /// Nothing to install, or this build has no way to install it.
+    #[default]
+    NotOffered,
+    /// The action is missing: the row offers Install polkit action….
+    Offered,
+    /// The install runs, and the row shows its progress.
+    Running,
+    /// There is no `pkexec` to install it, so the row links to the manual steps.
+    ManualSteps,
+}
+
 pub struct SettingsModal {
     section: Section,
     search: Entity<InputState>,
@@ -308,6 +362,7 @@ pub struct SettingsModal {
     test: ConnectionTest,
     pending_auth_switch: Option<String>,
     device_remembered: bool,
+    os_sign_in: OsSignIn,
     /// Why there is no passkey to change, if there is none.
     passkey_locked: Option<&'static str>,
     passkey_form: Option<ShownPasskeyForm>,
@@ -403,6 +458,7 @@ impl SettingsModal {
             test: ConnectionTest::Idle,
             pending_auth_switch: None,
             device_remembered: false,
+            os_sign_in: OsSignIn::default(),
             passkey_locked: None,
             passkey_form: None,
             passkey_button_focus: cx.focus_handle().tab_stop(true),
@@ -513,6 +569,11 @@ impl SettingsModal {
         self.device_remembered
     }
 
+    /// What the "Require OS sign-in to unlock" row shows.
+    pub fn os_sign_in(&self) -> &OsSignIn {
+        &self.os_sign_in
+    }
+
     pub fn connection_test(&self) -> &ConnectionTest {
         &self.test
     }
@@ -574,6 +635,7 @@ impl SettingsModal {
             Row::BackUpNow | Row::Verify | Row::RebuildIndex | Row::ReplaceDatabase => {
                 return self.backups.index_unavailable_note();
             }
+            Row::OsSignIn => return self.os_sign_in.locked.clone(),
             _ => {}
         }
         let settings = self.effective.as_ref()?;
@@ -655,6 +717,12 @@ impl SettingsModal {
     ) {
         self.device_remembered = device_remembered;
         self.passkey_locked = passkey_locked;
+        cx.notify();
+    }
+
+    /// Shows what the "Require OS sign-in to unlock" row has to say.
+    pub(crate) fn show_os_sign_in(&mut self, os_sign_in: OsSignIn, cx: &mut Context<Self>) {
+        self.os_sign_in = os_sign_in;
         cx.notify();
     }
 

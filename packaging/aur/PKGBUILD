@@ -9,6 +9,7 @@ license=('GPL-3.0-only' 'OFL-1.1')
 depends=('gcc-libs' 'glibc' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader' 'wayland')
 makedepends=('cargo' 'fontconfig' 'perl' 'pkgconf')
 optdepends=('libglvnd: OpenGL ES fallback renderer when no Vulkan driver is usable'
+            'polkit: OS sign-in before a remembered device unlocks'
             'vulkan-driver: GPU rendering')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
@@ -34,6 +35,7 @@ package() {
     install -Dm755 target/release/admc "$pkgdir/usr/bin/admc"
     install -Dm755 target/release/adamantine "$pkgdir/usr/bin/adamantine"
     install -Dm644 "packaging/linux/$app_id.desktop" "$pkgdir/usr/share/applications/$app_id.desktop"
+    install -Dm644 "packaging/linux/$app_id.policy" "$pkgdir/usr/share/polkit-1/actions/$app_id.policy"
     install -Dm644 "packaging/icons/$app_id.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
     install -Dm644 "packaging/icons/$app_id-256.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/$app_id.png"
     install -Dm644 "packaging/icons/$app_id-512.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/$app_id.png"

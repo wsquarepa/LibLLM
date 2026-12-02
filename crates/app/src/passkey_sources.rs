@@ -14,15 +14,18 @@ use zeroize::Zeroizing;
 
 use crate::askpass::{self, AskpassError};
 use crate::data_dir::{self, MainDatabase, UnlockError};
+use crate::os_reauth::OsAuthenticator;
 use crate::remembered_device::{self, CredentialStore, RememberedDeviceError};
 use adamantine_core::crypto::KeySet;
 
 #[derive(Clone, Debug)]
 pub enum KeySource {
     /// The key set remembered in the credential store. Only present when the user enabled the
-    /// remembered device for the directory, so a missing entry is a stale one.
+    /// remembered device for the directory, so a missing entry is a stale one. A gated entry
+    /// runs `authenticator` before its keys are used.
     RememberedDevice {
         store: Arc<dyn CredentialStore>,
+        authenticator: Arc<dyn OsAuthenticator>,
     },
     Askpass {
         program: PathBuf,
@@ -68,17 +71,21 @@ impl fmt::Display for AutomaticUnlockFailure {
 impl std::error::Error for AutomaticUnlockFailure {}
 
 /// The sources to try when no passkey was given, best first. `remembered` is the credential
-/// store holding the remembered device, if the caller has one, and is only used when
-/// `remember_enabled` (`[unlock] remember_device` in the config): with it off the store is never
-/// touched. `askpass` is the program named by the environment, read once at start-up.
+/// store holding the remembered device and the OS authenticator a gated entry runs, if the caller
+/// has a store, and is only used when `remember_enabled` (`[unlock] remember_device` in the
+/// config): with it off neither is touched. `askpass` is the program named by the environment,
+/// read once at start-up.
 pub fn key_sources(
-    remembered: Option<Arc<dyn CredentialStore>>,
+    remembered: Option<(Arc<dyn CredentialStore>, Arc<dyn OsAuthenticator>)>,
     remember_enabled: bool,
     askpass: Option<&Path>,
 ) -> Vec<KeySource> {
     let remembered = remembered
         .filter(|_| remember_enabled)
-        .map(|store| KeySource::RememberedDevice { store });
+        .map(|(store, authenticator)| KeySource::RememberedDevice {
+            store,
+            authenticator,
+        });
     let askpass = askpass.map(|program| KeySource::Askpass {
         program: program.to_path_buf(),
     });
@@ -122,9 +129,14 @@ impl KeySource {
     /// Tries to open `path` with this source.
     fn unlock(&self, path: &Path) -> Result<(MainDatabase, KeySet), AutomaticUnlockError> {
         match self {
-            Self::RememberedDevice { store } => {
-                Ok(remembered_device::unlock(store.as_ref(), path)?)
-            }
+            Self::RememberedDevice {
+                store,
+                authenticator,
+            } => Ok(remembered_device::unlock(
+                store.as_ref(),
+                authenticator.as_ref(),
+                path,
+            )?),
             Self::Askpass { program } => {
                 let passkey = askpass::run_askpass(program, askpass::PASSKEY_PROMPT)?;
                 data_dir::unlock(path, passkey).map_err(|error| match error {

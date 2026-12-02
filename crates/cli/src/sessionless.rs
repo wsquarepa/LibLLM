@@ -4,14 +4,14 @@ use std::path::Path;
 
 use adamantine_app::data_dir::read_salt;
 use adamantine_app::presets::{self, PresetLibrary, StoredPresets, StoredRead};
-use adamantine_app::remembered_device::{self, CredentialStore};
+use adamantine_app::remembered_device;
 use adamantine_core::config::Config;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
 use adamantine_core::text::error_chain;
 use anyhow::{Context, Result};
 
-use crate::validation::{self, PasskeyKind};
+use crate::validation::{self, UnlockSources};
 
 /// What a run without a session can learn about the stored presets.
 enum Lookup {
@@ -39,22 +39,17 @@ pub(crate) struct Sessionless {
 /// Reading never migrates or writes the database. The lookup never fails the run: whatever stops
 /// it, the askpass program included, is warned about on stderr and the next source applies.
 pub(crate) fn resolve(
-    store: &dyn CredentialStore,
+    sources: UnlockSources<'_>,
     default_directory: Option<&Path>,
     config: &Config,
-    askpass_program: Option<&Path>,
 ) -> Sessionless {
     let lookup = match default_directory {
-        Some(data_dir) => look_up(
-            store,
-            data_dir,
-            config.unlock.remember_device,
-            askpass_program,
-        )
-        .unwrap_or_else(|error| {
-            warn_lookup_failed(&error);
-            Lookup::Unavailable
-        }),
+        Some(data_dir) => {
+            look_up(sources, data_dir, config.unlock.remember_device).unwrap_or_else(|error| {
+                warn_lookup_failed(&error);
+                Lookup::Unavailable
+            })
+        }
         None => Lookup::Locked,
     };
     let (sessionless, locked_out) = choose(lookup, &config.sampling);
@@ -91,12 +86,7 @@ fn choose(lookup: Lookup, unimported: &SamplingOverrides) -> (Sessionless, bool)
     }
 }
 
-fn look_up(
-    store: &dyn CredentialStore,
-    data_dir: &Path,
-    remember_device: bool,
-    askpass_program: Option<&Path>,
-) -> Result<Lookup> {
+fn look_up(sources: UnlockSources<'_>, data_dir: &Path, remember_device: bool) -> Result<Lookup> {
     let database = data_dir.join("data.db");
     if !exists(&database)? {
         return Ok(Lookup::Unavailable);
@@ -111,7 +101,7 @@ fn look_up(
     }
     if remember_device {
         let salt = read_salt(data_dir)?;
-        match remembered_device::recall(store, data_dir, &salt) {
+        match remembered_device::recall(sources.store, sources.os_check(), data_dir, &salt) {
             Ok(Some(keys)) => match read_with_key(&database, Some(keys.db_key()))? {
                 StoredRead::Presets(stored) => return Ok(Lookup::Read(stored)),
                 StoredRead::NotImported => return Ok(Lookup::Unavailable),
@@ -123,11 +113,11 @@ fn look_up(
             Err(error) => eprintln!("Warning: {}", error_chain(&error)),
         }
     }
-    let Some(askpass_program) = askpass_program else {
+    if sources.askpass_program.is_none() {
         return Ok(Lookup::Locked);
-    };
+    }
     Ok(
-        read_with_askpass(data_dir, &database, askpass_program).unwrap_or_else(|error| {
+        read_with_askpass(sources, data_dir, &database).unwrap_or_else(|error| {
             warn_lookup_failed(&error);
             Lookup::Locked
         }),
@@ -136,11 +126,12 @@ fn look_up(
 
 /// Reads the presets with the key derived from the askpass program's passkey. Errors when the program
 /// fails, no key can be derived, the passkey does not open the database, or the read fails.
-fn read_with_askpass(data_dir: &Path, database: &Path, askpass_program: &Path) -> Result<Lookup> {
-    let keys = validation::derive_keys(
-        data_dir,
-        validation::read_passkey(PasskeyKind::Current, Some(askpass_program))?,
-    )?;
+fn read_with_askpass(
+    sources: UnlockSources<'_>,
+    data_dir: &Path,
+    database: &Path,
+) -> Result<Lookup> {
+    let keys = validation::derive_keys(data_dir, sources.read_current_passkey()?)?;
     match read_with_key(database, Some(keys.db_key()))? {
         StoredRead::Presets(stored) => Ok(Lookup::Read(stored)),
         StoredRead::NotImported => Ok(Lookup::Unavailable),
@@ -164,41 +155,107 @@ fn read_with_key(database: &Path, key: Option<&DerivedKey>) -> Result<StoredRead
 #[cfg(test)]
 mod tests {
     use adamantine_app::data_dir::set_up_passkey;
-    use adamantine_app::remembered_device::InMemoryCredentialStore;
+    use adamantine_app::os_reauth::ScriptedAuthenticator;
+    use adamantine_app::remembered_device::{Gate, InMemoryCredentialStore};
     use adamantine_app::sampling_presets;
     use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME};
     use zeroize::Zeroizing;
 
     use super::*;
 
-    #[test]
-    fn a_remembered_device_unlocks_the_stored_presets() {
-        let store = InMemoryCredentialStore::new();
+    fn stored() -> SamplingParams {
+        SamplingParams {
+            temperature: 0.31,
+            ..SamplingParams::default()
+        }
+    }
+
+    /// An encrypted directory remembered in `store` with `gate`, holding a Default preset of
+    /// [`stored`] and an instruct preset named `Mine`, and a config that opts it in.
+    fn remembered_directory(
+        store: &InMemoryCredentialStore,
+        gate: Gate,
+    ) -> (tempfile::TempDir, Config) {
         let dir = tempfile::tempdir().unwrap();
         let instruct = dir.path().join("presets").join("instruct");
         std::fs::create_dir_all(&instruct).unwrap();
         std::fs::write(instruct.join("Mine.json"), r#"{"name":"Mine"}"#).unwrap();
         let (opened, keys) =
             set_up_passkey(dir.path(), Zeroizing::new("test-passkey".to_owned())).unwrap();
-        let stored = SamplingParams {
-            temperature: 0.31,
-            ..SamplingParams::default()
-        };
         sampling_presets::save(
             &opened.database,
             DEFAULT_SAMPLING_PRESET_ID,
             DEFAULT_SAMPLING_PRESET_NAME,
-            &stored,
+            &stored(),
         )
         .unwrap();
         drop(opened);
-        remembered_device::remember_directory(&store, dir.path(), &keys).unwrap();
+        remembered_device::remember_directory(store, dir.path(), &keys, gate).unwrap();
         let mut config = Config::default();
         config.unlock.remember_device = true;
+        (dir, config)
+    }
 
-        let resolved = resolve(&store, Some(dir.path()), &config, None);
+    fn sources<'a>(
+        store: &'a InMemoryCredentialStore,
+        authenticator: &'a ScriptedAuthenticator,
+        stdin_is_terminal: bool,
+    ) -> UnlockSources<'a> {
+        UnlockSources {
+            store,
+            authenticator,
+            askpass_program: None,
+            stdin_is_terminal,
+            stderr_is_terminal: false,
+        }
+    }
 
-        assert_eq!(resolved.sampling, stored);
+    #[test]
+    fn a_remembered_device_unlocks_the_stored_presets() {
+        let store = InMemoryCredentialStore::new();
+        let (dir, config) = remembered_directory(&store, Gate::Ungated);
+        let authenticator = ScriptedAuthenticator::passing();
+
+        let resolved = resolve(
+            sources(&store, &authenticator, true),
+            Some(dir.path()),
+            &config,
+        );
+
+        assert_eq!(resolved.sampling, stored());
         assert!(resolved.presets.instruct_named("Mine").is_ok());
+    }
+
+    #[test]
+    fn a_gated_device_reads_the_stored_presets_once_the_check_passes() {
+        let store = InMemoryCredentialStore::new();
+        let (dir, config) = remembered_directory(&store, Gate::Gated);
+        let authenticator = ScriptedAuthenticator::passing();
+
+        let resolved = resolve(
+            sources(&store, &authenticator, true),
+            Some(dir.path()),
+            &config,
+        );
+
+        assert_eq!(resolved.sampling, stored());
+        assert_eq!(authenticator.checks(), 1);
+    }
+
+    #[test]
+    fn without_a_terminal_on_stdin_a_gated_device_is_not_checked_for_the_presets() {
+        let store = InMemoryCredentialStore::new();
+        let (dir, config) = remembered_directory(&store, Gate::Gated);
+        let authenticator = ScriptedAuthenticator::passing();
+
+        let resolved = resolve(
+            sources(&store, &authenticator, false),
+            Some(dir.path()),
+            &config,
+        );
+
+        assert_eq!(resolved.sampling, SamplingParams::default());
+        assert!(resolved.presets.instruct_named("Mine").is_err());
+        assert_eq!(authenticator.checks(), 0);
     }
 }

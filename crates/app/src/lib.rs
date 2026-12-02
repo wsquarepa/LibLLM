@@ -22,6 +22,7 @@ pub mod file_summarizer;
 pub mod import;
 pub mod message_header;
 pub mod operation_progress;
+pub mod os_reauth;
 pub mod passkey_change;
 pub mod passkey_sources;
 mod pictures;

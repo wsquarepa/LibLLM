@@ -7,16 +7,22 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use adamantine_app::chat::Clock;
+use adamantine_app::os_reauth::policy_install::PolicyInstaller;
+use adamantine_app::os_reauth::{AppWindowSlot, OsAuthenticator};
 use adamantine_app::remembered_device::CredentialStore;
 use adamantine_app::settings::Environment;
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_core::config::{Config, WindowConfig};
 use adamantine_core::text::error_chain;
+#[cfg(windows)]
+use gpui::Window;
 use gpui::{
     App, AppContext, Bounds, Pixels, Point, TitlebarOptions, WindowBounds, WindowHandle,
     WindowOptions, point, px, size,
 };
 use gpui_component::Root;
+#[cfg(windows)]
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::app_view::AppView;
 use crate::assets;
@@ -111,6 +117,14 @@ pub struct ProcessInputs {
     pub environment: Environment,
     pub askpass: Option<PathBuf>,
     pub credential_store: Option<Arc<dyn CredentialStore>>,
+    /// The OS re-authentication a gated remembered device runs before its keys are used.
+    pub authenticator: Arc<dyn OsAuthenticator>,
+    /// Where the main window is recorded as the owner of the authenticator's prompt when it
+    /// opens; the authenticator holds a clone. Only Windows records it.
+    pub prompt_owner: AppWindowSlot,
+    /// What installs the polkit action when the check reports it missing; `None` where the
+    /// check needs no installed policy.
+    pub policy_installer: Option<Arc<dyn PolicyInstaller>>,
     /// What replies' thinking is timed by.
     pub clock: Clock,
 }
@@ -128,9 +142,23 @@ pub fn open_main_window(
 ) -> gpui::Result<WindowHandle<Root>> {
     let options = window_options(&config.window, cx);
     cx.open_window(options, |window, cx| {
+        // Before the view exists, so its automatic unlock never asks for a prompt with no owner.
+        #[cfg(windows)]
+        record_prompt_owner(window, &inputs.prompt_owner);
         let view = cx.new(|cx| AppView::new(config, startup, update_check, inputs, window, cx));
         cx.new(|cx| Root::new(view, window, cx))
     })
+}
+
+/// Records `window`'s Win32 handle in `slot`, so that Windows Hello's prompt is owned by it. A
+/// window without one leaves the slot empty, and the check then reports itself unavailable.
+#[cfg(windows)]
+fn record_prompt_owner(window: &Window, slot: &AppWindowSlot) {
+    match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Win32(handle)) => slot.record_win32_handle(handle.hwnd),
+        Ok(handle) => tracing::warn!(?handle, "launch.prompt_owner_not_win32"),
+        Err(error) => tracing::warn!(%error, "launch.prompt_owner_unavailable"),
+    }
 }
 
 /// Answers one SIGTERM or SIGINT. The app view of `window` quits without prompting, and a window

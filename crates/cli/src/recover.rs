@@ -603,7 +603,11 @@ fn resolve_archived_keys(
     let passkey = match passkey {
         Some(passkey) => passkey,
         None if askpass_program.is_some() || crate::interactive::is_interactive() => {
-            validation::read_passkey(validation::PasskeyKind::Archived, askpass_program)?
+            validation::read_passkey(
+                validation::PasskeyKind::Archived,
+                askpass_program,
+                crate::interactive::is_interactive(),
+            )?
         }
         None => return Ok(None),
     };

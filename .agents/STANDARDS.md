@@ -94,7 +94,7 @@ The root `Cargo.toml` is authoritative for:
 - `[workspace]` membership and resolver.
 - `[workspace.package]` shared version and edition.
 - `[workspace.dependencies]` shared dependency versions.
-- `[workspace.lints]` shared lint policy (`unsafe_code = "forbid"`,
+- `[workspace.lints]` shared lint policy (`unsafe_code = "deny"`,
   `unsafe_op_in_unsafe_fn = "deny"`, `clippy::allow_attributes = "deny"`,
   `clippy::unwrap_used = "warn"`, `clippy::expect_used = "warn"`).
 
@@ -398,11 +398,22 @@ diagnostic mode requires it.
 
 ## Unsafe Code
 
-Unsafe code is forbidden workspace-wide (`[workspace.lints.rust] unsafe_code =
-"forbid"`). Do not introduce it. If a future need is genuinely unavoidable, it
-requires loosening the workspace lint deliberately and isolating the unsafe
-code behind a safe, documented wrapper, which makes it a decision for a human
-maintainer and not something to do in passing.
+Unsafe code is denied workspace-wide (`[workspace.lints.rust] unsafe_code =
+"deny"`). Do not introduce it. The sanctioned exception is a platform OS
+re-authentication shell under `crates/app/src/os_reauth/` whose binding exposes
+only `unsafe fn`s (today `local_authentication.rs`, the macOS
+LocalAuthentication shell over `objc2-local-authentication`, and
+`windows_hello.rs`, the Windows Hello shell over the `windows` crate, whose
+window-owned interop and window lookups are `unsafe fn`s): its cfg-gated
+module declaration carries `#[expect(unsafe_code, reason = "...")]`, every
+`unsafe` block states its invariant in a `// SAFETY:` comment, the module
+exposes only an `OsAuthenticator` implementation, and the mapping of the OS's
+answer lives in a safe sibling module tested on every platform. The lint is
+`deny`, not `forbid`, so the restriction to those shells is enforced by review,
+not by the compiler: review checks for any new
+`#[expect(unsafe_code)]` outside `crates/app/src/os_reauth/`. Any other
+unsafe code is a deliberate maintainer decision, never something to do in
+passing.
 
 ## Formatting and Lints
 

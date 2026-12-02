@@ -181,8 +181,94 @@ fn import_prompt_from_txt() {
     );
 
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
-    let prompt = db.load_prompt("myprompt").expect("load myprompt");
-    assert_eq!(prompt.content, "You are a concise technical writer.");
+    assert_eq!(
+        prompt_contents(&db),
+        [
+            ("Assistant".to_owned(), String::new()),
+            ("Roleplay".to_owned(), String::new()),
+            (
+                "myprompt".to_owned(),
+                "You are a concise technical writer.".to_owned()
+            ),
+        ]
+    );
+}
+
+/// Every stored system prompt as `(name, content)`, in list order.
+#[expect(clippy::expect_used, reason = "the imported database must be listable")]
+fn prompt_contents(db: &Database) -> Vec<(String, String)> {
+    db.list_system_prompts()
+        .expect("list prompts")
+        .into_iter()
+        .map(|prompt| (prompt.name, prompt.content))
+        .collect()
+}
+
+#[test]
+fn import_fails_only_the_prompt_whose_name_is_taken_ignoring_case() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    std::fs::create_dir_all(&first).expect("create first");
+    std::fs::create_dir_all(&second).expect("create second");
+    let muse = first.join("Muse.txt");
+    let taken = second.join("MUSE.txt");
+    let built_in = first.join("assistant.txt");
+    let other = first.join("Zeal.txt");
+    std::fs::write(&muse, "Be poetic.").expect("write");
+    std::fs::write(&taken, "Be loud.").expect("write");
+    std::fs::write(&built_in, "Be helpful.").expect("write");
+    std::fs::write(&other, "Be keen.").expect("write");
+
+    let output = Command::new(client_bin())
+        .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
+        .args(["--type", "prompt"])
+        .args([&muse, &taken, &built_in, &other])
+        .output()
+        .expect("spawn client");
+
+    assert!(!output.status.success(), "expected non-zero exit");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("already exists"), "stderr: {stderr}");
+    let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
+    assert_eq!(
+        prompt_contents(&db),
+        [
+            ("Assistant".to_owned(), String::new()),
+            ("Roleplay".to_owned(), String::new()),
+            ("Muse".to_owned(), "Be poetic.".to_owned()),
+            ("Zeal".to_owned(), "Be keen.".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn import_system_prompt_alias_names_by_trimmed_stem_and_fails_a_taken_name() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let txt_path = dir.path().join(" Muse .txt");
+    std::fs::write(&txt_path, "Be poetic.").expect("write txt");
+    let import = || {
+        Command::new(client_bin())
+            .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
+            .args(["--type", "system-prompt"])
+            .arg(&txt_path)
+            .output()
+            .expect("spawn client")
+    };
+
+    assert!(import().status.success(), "the first import succeeds");
+    let again = import();
+
+    assert!(!again.status.success(), "a taken name fails the file");
+    let stderr = String::from_utf8_lossy(&again.stderr);
+    assert!(stderr.contains("already exists"), "stderr: {stderr}");
+    let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
+    assert_eq!(
+        prompt_contents(&db).last(),
+        Some(&("Muse".to_owned(), "Be poetic.".to_owned()))
+    );
 }
 
 #[test]
@@ -304,7 +390,7 @@ fn import_rejects_txt_without_type() {
 }
 
 #[test]
-fn import_rejects_oversized_persona_file() {
+fn import_rejects_an_oversized_txt_file_for_each_txt_type() {
     let dir = common::temp_dir();
     let data_dir = dir.path().join("data");
     let txt_path = dir.path().join("huge.txt");
@@ -322,27 +408,29 @@ fn import_rejects_oversized_persona_file() {
         }
     }
 
-    let output = Command::new(client_bin())
-        .args([
-            "-d",
-            data_dir.to_str().unwrap(),
-            "--no-encrypt",
-            "import",
-            "--type",
-            "persona",
-            txt_path.to_str().unwrap(),
-        ])
-        .output()
-        .expect("spawn client");
-    assert!(
-        !output.status.success(),
-        "expected non-zero exit for oversized file"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("too large") || stderr.contains("limit"),
-        "expected size-limit error, got: {stderr}"
-    );
+    for kind in ["persona", "prompt", "system-prompt"] {
+        let output = Command::new(client_bin())
+            .args([
+                "-d",
+                data_dir.to_str().unwrap(),
+                "--no-encrypt",
+                "import",
+                "--type",
+                kind,
+                txt_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("spawn client");
+        assert!(
+            !output.status.success(),
+            "expected non-zero exit for oversized file"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("too large") || stderr.contains("limit"),
+            "expected size-limit error, got: {stderr}"
+        );
+    }
 }
 
 #[test]

@@ -112,6 +112,9 @@ fn lookup_var(vars: &ContextVars, name: &str) -> String {
         "roster_block" | "rosterBlock" => vars.roster_block.clone(),
         "active_speaker" | "activeSpeaker" => vars.active_speaker.clone(),
         "other_speakers" | "otherSpeakers" => vars.other_speakers.clone(),
+        // The turn prompt's single substitution pass fills these, and only in a session with a
+        // character (ADR-0022), so the story string keeps them as written.
+        "char" | "user" => format!("{{{{{name}}}}}"),
         _ => String::new(),
     }
 }

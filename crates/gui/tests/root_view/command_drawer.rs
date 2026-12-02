@@ -172,6 +172,7 @@ async fn the_drawer_filters_by_name_alias_and_description(cx: &mut TestAppContex
         ("/qui", "/quit", "a name"),
         ("/lorebook", "/worldbook", "an alias"),
         ("/exit", "/quit", "an alias"),
+        ("/system", "/prompt", "an alias"),
         ("/EMPTY", "/clear", "a description, in any case"),
     ] {
         replace_composer_text(&mut visual, text);
@@ -217,11 +218,11 @@ async fn the_drawer_runs_a_command_with_an_empty_draft(cx: &mut TestAppContext) 
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
 
-    run_from_drawer(&view, &mut visual, "system");
+    run_from_drawer(&view, &mut visual, "chat");
 
     assert_eq!(
         chat_note(&view, &visual).as_deref(),
-        Some("/system is not available yet")
+        Some("/chat is not available yet")
     );
     assert_eq!(composer_text(&view, &visual), "");
     assert!(completion_prompts(&runtime, &server).is_empty());
@@ -754,6 +755,17 @@ async fn slash_library_from_the_drawer_opens_the_library(cx: &mut TestAppContext
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
     assert!(composer_focused(&view, &mut visual));
+}
+
+#[gpui::test]
+async fn slash_prompt_from_the_drawer_opens_the_prompt_chip_menu(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+
+    run_from_drawer(&view, &mut visual, "prompt");
+
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Prompt));
+    assert_eq!(composer_text(&view, &visual), "");
 }
 
 #[gpui::test]

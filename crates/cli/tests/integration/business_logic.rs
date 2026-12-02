@@ -5,50 +5,10 @@ use std::sync::Arc;
 use adamantine_app::sessions::roll_back_provisional_group;
 use adamantine_app::{probes, prompt, sessions};
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
-use adamantine_core::session::{Message, MessageTree, Role, Session};
+use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::worldinfo::RuntimeWorldBook;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-fn empty_session() -> Session {
-    Session {
-        tree: MessageTree::new(),
-        model: None,
-        template: None,
-        system_prompt: None,
-        character: None,
-        worldbooks: vec![],
-        persona: None,
-        scenario: None,
-        characters: Vec::new(),
-        chat_mode: adamantine_core::group_chat::ChatMode::default(),
-        author_note: None,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// build_effective_system_prompt
-// ---------------------------------------------------------------------------
-
-#[test]
-fn build_effective_system_prompt_no_character() {
-    let session = empty_session();
-    // Without a db, there is no builtin prompt to load, so the result is None
-    // when there is no session-level system_prompt and no persona.
-    let result = prompt::build_effective_system_prompt(&session, None).unwrap();
-    assert!(result.is_none());
-}
-
-#[test]
-fn build_effective_system_prompt_custom_prompt_preserved_without_character() {
-    let session = Session {
-        system_prompt: Some("You are a helpful assistant.".to_owned()),
-        character: None,
-        ..empty_session()
-    };
-    let result = prompt::build_effective_system_prompt(&session, None).unwrap();
-    assert_eq!(result.as_deref(), Some("You are a helpful assistant."));
-}
 
 // ---------------------------------------------------------------------------
 // inject_loaded_worldbook_entries

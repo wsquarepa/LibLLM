@@ -3,10 +3,12 @@
 
 use adamantine_app::characters::LibraryEntry;
 use gpui::{
-    AppContext as _, Context, Div, Entity, Role, SharedString, Window, div, prelude::*, px,
+    AppContext as _, Context, Div, Entity, Role, SharedString, Stateful, Window, div, prelude::*,
+    px,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::text::TextViewState;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex};
 use gpui_kit_assets::IconName;
 
@@ -60,6 +62,29 @@ pub(super) fn marked(selector: &'static str, element: impl IntoElement) -> Div {
     div()
         .debug_selector(move || selector.to_owned())
         .child(element)
+}
+
+/// `button` marked with `selector`, showing `tooltip`, if any, while the pointer rests on it.
+/// The tooltip's text is its selector, because a button's own tooltip would leave tests nothing
+/// to find. The wrapper's element id is the same with or without a tooltip: the button keys its
+/// focus by that path, so a tooltip that comes and goes with the layout keeps the focus.
+pub(super) fn tooltipped(
+    selector: &'static str,
+    tooltip: Option<&'static str>,
+    button: Button,
+) -> Stateful<Div> {
+    marked(selector, button)
+        .id(SharedString::from(format!("{selector}-tooltip")))
+        .when_some(tooltip, |wrapper, tooltip| {
+            wrapper.tooltip(move |window, cx| {
+                Tooltip::element(move |_, _| {
+                    div()
+                        .debug_selector(move || tooltip.to_owned())
+                        .child(tooltip)
+                })
+                .build(window, cx)
+            })
+        })
 }
 
 impl Library {

@@ -310,7 +310,7 @@ fn read_branch(
         let head = session.tree.head();
         session.tree.push(head, message);
     }
-    Ok((load_turn_prompt(ctx, &db, &session)?, plan))
+    Ok((load_turn_prompt(ctx, &db, session_id, &session)?, plan))
 }
 
 #[expect(

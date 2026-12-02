@@ -7,13 +7,14 @@ use uuid::Uuid;
 
 use super::sampling_presets;
 use crate::error::{DbError, Result};
+use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::session::{Message, MessageTree, Node, NodeId, Role, Session, now_iso8601};
+use adamantine_core::system_prompt::{CharacterPresence, built_in_for};
 use adamantine_core::text::error_chain;
 
 type SessionRow = (
     Option<String>, // model
     Option<String>, // template
-    Option<String>, // system_prompt
     Option<String>, // character
     Option<String>, // persona
     Option<i64>,    // head_id
@@ -97,7 +98,7 @@ fn author_note_columns(session: &Session) -> (Option<&str>, i64, i64) {
             note.depth as i64,
             note.at_top as i64,
         ),
-        None => (None, adamantine_core::author_note::DEFAULT_DEPTH as i64, 0),
+        None => (None, i64::from(DEFAULT_DEPTH), 0),
     }
 }
 
@@ -108,14 +109,14 @@ fn insert_session_row(conn: &Connection, id: &str, session: &Session, name: &str
     let (note_text, note_depth, note_at_top) = author_note_columns(session);
 
     conn.execute(
-        "INSERT INTO sessions (id, display_name, model, template, system_prompt, character, persona, head_id, chat_mode, scenario, created_at, updated_at, author_note, author_note_depth, author_note_at_top)
+        "INSERT INTO sessions (id, display_name, model, template, system_prompt_id, character, persona, head_id, chat_mode, scenario, created_at, updated_at, author_note, author_note_depth, author_note_at_top)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             id,
             name,
             session.model,
             session.template,
-            session.system_prompt,
+            default_system_prompt(session).to_string(),
             legacy_mirror,
             session.persona,
             head_id,
@@ -135,6 +136,18 @@ fn insert_session_row(conn: &Connection, id: &str, session: &Session, name: &str
     Ok(())
 }
 
+/// An SQL condition on a `sessions` row: whether it has a character, one or a cast. A group has
+/// attachment rows and no legacy character mirror.
+pub(super) const HAS_CHARACTER: &str = "(character IS NOT NULL OR EXISTS (
+    SELECT 1 FROM session_characters WHERE session_id = sessions.id
+))";
+
+/// The system prompt a new row for `session` links: its type's built-in (ADR-0028). A stored
+/// session's link changes only through its own operations, never through a save.
+fn default_system_prompt(session: &Session) -> Uuid {
+    built_in_for(session.character_presence())
+}
+
 /// Upsert the `sessions` row without deleting it.
 /// Preserves the existing row id so `ON DELETE CASCADE` dependants
 /// (messages, session_worldbooks, file_summaries) are not wiped.
@@ -146,13 +159,12 @@ fn upsert_session_row(conn: &Connection, id: &str, session: &Session) -> Result<
     let (note_text, note_depth, note_at_top) = author_note_columns(session);
 
     conn.execute(
-        "INSERT INTO sessions (id, display_name, model, template, system_prompt, character, persona, head_id, chat_mode, scenario, created_at, updated_at, author_note, author_note_depth, author_note_at_top)
+        "INSERT INTO sessions (id, display_name, model, template, system_prompt_id, character, persona, head_id, chat_mode, scenario, created_at, updated_at, author_note, author_note_depth, author_note_at_top)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14)
          ON CONFLICT(id) DO UPDATE SET
             display_name = excluded.display_name,
             model = excluded.model,
             template = excluded.template,
-            system_prompt = excluded.system_prompt,
             character = excluded.character,
             persona = excluded.persona,
             head_id = excluded.head_id,
@@ -167,7 +179,7 @@ fn upsert_session_row(conn: &Connection, id: &str, session: &Session) -> Result<
             name,
             session.model,
             session.template,
-            session.system_prompt,
+            default_system_prompt(session).to_string(),
             legacy_mirror,
             session.persona,
             head_id,
@@ -487,8 +499,8 @@ pub fn fork_session(
             let now = now_iso8601();
             // A column added to `sessions` belongs here unless it describes the one session.
             tx.execute(
-                "INSERT INTO sessions (id, custom_name, head_id, created_at, updated_at, display_name, model, template, system_prompt, character, persona, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top)
-                 SELECT ?1, ?2, ?3, ?4, ?4, display_name, model, template, system_prompt, character, persona, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top
+                "INSERT INTO sessions (id, custom_name, head_id, created_at, updated_at, display_name, model, template, system_prompt_id, character, persona, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top)
+                 SELECT ?1, ?2, ?3, ?4, ?4, display_name, model, template, system_prompt_id, character, persona, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top
                  FROM sessions WHERE id = ?5",
                 params![fork_id, fork_name(&name), head as i64, now, source_id],
             )
@@ -731,7 +743,6 @@ pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
             let (
                 model,
                 template,
-                system_prompt,
                 character,
                 persona,
                 head_id,
@@ -742,7 +753,7 @@ pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
                 author_note_at_top,
             ): SessionRow = conn
                 .query_row(
-                    "SELECT model, template, system_prompt, character, persona, head_id,
+                    "SELECT model, template, character, persona, head_id,
                             chat_mode, scenario,
                             author_note, author_note_depth, author_note_at_top
                      FROM sessions WHERE id = ?1",
@@ -759,7 +770,6 @@ pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
                             row.get(7)?,
                             row.get(8)?,
                             row.get(9)?,
-                            row.get(10)?,
                         ))
                     },
                 )
@@ -777,18 +787,9 @@ pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
             let worldbooks = load_session_worldbooks(conn, id)?;
             let characters = load_session_characters(conn, id, character.as_deref())?;
 
-            let depth = u32::try_from(author_note_depth).unwrap_or_else(|_| {
-                tracing::warn!(
-                    session_id = id,
-                    raw = author_note_depth,
-                    "db.session.load: author_note_depth out of range, defaulting to {}",
-                    adamantine_core::author_note::DEFAULT_DEPTH
-                );
-                adamantine_core::author_note::DEFAULT_DEPTH
-            });
-            let author_note = adamantine_core::author_note::AuthorNote::from_row_parts(
+            let author_note = AuthorNote::from_row_parts(
                 author_note_text,
-                depth,
+                note_depth(id, author_note_depth),
                 author_note_at_top != 0,
             );
 
@@ -796,7 +797,6 @@ pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
                 tree,
                 model,
                 template,
-                system_prompt,
                 character,
                 worldbooks,
                 persona,
@@ -922,17 +922,75 @@ pub fn rename_session(conn: &Connection, id: &str, name: &str) -> Result<()> {
     })
 }
 
+/// The author's note depth stored as `raw` for the session `session_id`. A value no depth can
+/// have is logged and read as [`DEFAULT_DEPTH`].
+fn note_depth(session_id: &str, raw: i64) -> u32 {
+    u32::try_from(raw).unwrap_or_else(|_| {
+        tracing::warn!(
+            session_id,
+            raw,
+            default = DEFAULT_DEPTH,
+            "db.session.author_note_depth_out_of_range"
+        );
+        DEFAULT_DEPTH
+    })
+}
+
+/// The session's author's note as stored: its text, which is empty when there is no note, and the
+/// depth and pin that apply once there is one. Errors with [`DbError::SessionNotFound`] when no
+/// such session exists.
+pub fn session_author_note(conn: &Connection, id: &str) -> Result<AuthorNote> {
+    let (text, depth, at_top): (Option<String>, i64, i64) = conn
+        .query_row(
+            "SELECT author_note, author_note_depth, author_note_at_top FROM sessions WHERE id = ?1",
+            params![id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|source| DbError::Query {
+            context: format!("failed to load the author's note of session {id}"),
+            source,
+        })?
+        .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })?;
+    Ok(AuthorNote {
+        text: text.unwrap_or_default(),
+        depth: note_depth(id, depth),
+        at_top: at_top != 0,
+    })
+}
+
+/// Stores the session's author's note. Text that is empty or only whitespace stores no note, and
+/// the depth and pin are kept for when one is written. Errors with
+/// [`DbError::SessionNotFound`] when no such session exists.
+pub fn set_session_author_note(conn: &Connection, id: &str, note: &AuthorNote) -> Result<()> {
+    let text = (!note.is_blank()).then_some(note.text.as_str());
+    let affected = conn
+        .execute(
+            "UPDATE sessions SET author_note = ?1, author_note_depth = ?2, author_note_at_top = ?3
+             WHERE id = ?4",
+            params![text, note.depth, note.at_top, id],
+        )
+        .map_err(|source| DbError::Query {
+            context: format!("failed to store the author's note of session {id}"),
+            source,
+        })?;
+    if affected == 0 {
+        return Err(DbError::SessionNotFound { id: id.to_owned() });
+    }
+    Ok(())
+}
+
 /// The columns of a stored session that follow from its solo character.
 pub struct CharacterBinding {
     pub slug: String,
     /// Shown in session listings until the user names the session.
     pub name: String,
-    pub system_prompt: String,
 }
 
 /// Binds the session to one character, or to none with `None`, in one transaction. The
-/// messages are not touched, so it is safe while a reply is being stored. Errors with
-/// [`DbError::SessionNotFound`] when no such session exists.
+/// messages are not touched, so it is safe while a reply is being stored. A system prompt link
+/// equal to the old type's built-in moves to the new type's built-in in the same write, and any
+/// other link stays. Errors with [`DbError::SessionNotFound`] when no such session exists.
 pub fn set_session_character(
     conn: &mut Connection,
     id: &str,
@@ -940,18 +998,32 @@ pub fn set_session_character(
 ) -> Result<()> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.session.set_character", session_id = id ; {
         let tx = begin_write(conn)?;
-        let (slug, name, system_prompt) = match binding {
-            Some(binding) => (
-                Some(binding.slug.as_str()),
-                binding.name.as_str(),
-                Some(binding.system_prompt.as_str()),
-            ),
-            None => (None, BLANK_SESSION_NAME, None),
+        let (slug, name) = match binding {
+            Some(binding) => (Some(binding.slug.as_str()), binding.name.as_str()),
+            None => (None, BLANK_SESSION_NAME),
         };
         let affected = tx
             .execute(
-                "UPDATE sessions SET character = ?1, display_name = ?2, system_prompt = ?3 WHERE id = ?4",
-                params![slug, name, system_prompt, id],
+                &format!(
+                    "UPDATE sessions
+                     SET character = ?1, display_name = ?2,
+                         system_prompt_id = CASE
+                             WHEN system_prompt_id = CASE WHEN {HAS_CHARACTER} THEN ?4 ELSE ?5 END
+                             THEN ?6 ELSE system_prompt_id END
+                     WHERE id = ?3"
+                ),
+                params![
+                    slug,
+                    name,
+                    id,
+                    built_in_for(CharacterPresence::WithCharacter).to_string(),
+                    built_in_for(CharacterPresence::WithoutCharacter).to_string(),
+                    built_in_for(slug.map_or(
+                        CharacterPresence::WithoutCharacter,
+                        |_| CharacterPresence::WithCharacter,
+                    ))
+                    .to_string(),
+                ],
             )
             .map_err(|source| DbError::Query {
                 context: "failed to set the session character".to_owned(),
@@ -1322,7 +1394,6 @@ mod tests {
             tree,
             model: Some("test-model".to_owned()),
             template: Some("chatml".to_owned()),
-            system_prompt: Some("You are helpful.".to_owned()),
             character: Some("TestChar".to_owned()),
             worldbooks: vec!["book1".to_owned(), "book2".to_owned()],
             persona: Some("TestUser".to_owned()),
@@ -1728,7 +1799,6 @@ mod tests {
 
         assert_eq!(loaded.model, session.model);
         assert_eq!(loaded.template, session.template);
-        assert_eq!(loaded.system_prompt, session.system_prompt);
         assert_eq!(loaded.character, session.character);
         assert_eq!(loaded.persona, session.persona);
         assert_eq!(loaded.worldbooks, session.worldbooks);
@@ -1816,7 +1886,6 @@ mod tests {
             tree,
             model: None,
             template: None,
-            system_prompt: None,
             character: None,
             worldbooks: vec![],
             persona: None,
@@ -1855,7 +1924,6 @@ mod tests {
             tree: MessageTree::new(),
             model: None,
             template: None,
-            system_prompt: None,
             character: None,
             worldbooks: vec![],
             persona: None,
@@ -2031,7 +2099,6 @@ mod tests {
         CharacterBinding {
             slug: slug.to_owned(),
             name: name.to_owned(),
-            system_prompt: format!("You are {name}."),
         }
     }
 
@@ -2055,7 +2122,6 @@ mod tests {
         assert_eq!(loaded.character.as_deref(), Some("ada"));
         assert_eq!(loaded.characters.len(), 1);
         assert_eq!(loaded.characters[0].slug, "ada");
-        assert_eq!(loaded.system_prompt.as_deref(), Some("You are Ada."));
         assert_eq!(loaded.tree.node_count(), 2);
         assert_eq!(loaded.tree.node(1).unwrap().message.content, "Hi there!");
         assert_eq!(list_sessions(&conn).unwrap()[0].name, "Ada");
@@ -2086,7 +2152,6 @@ mod tests {
         let loaded = load_session(&conn, "sess").unwrap();
         assert_eq!(loaded.character, None);
         assert!(loaded.characters.is_empty());
-        assert_eq!(loaded.system_prompt, None);
         assert_eq!(list_sessions(&conn).unwrap()[0].name, "Assistant");
     }
 
@@ -2206,7 +2271,6 @@ mod tests {
             tree: MessageTree::new(),
             model: None,
             template: None,
-            system_prompt: None,
             character: None,
             characters: vec![
                 CharacterAttachment {
@@ -2450,6 +2514,71 @@ mod tests {
         let loaded = load_session(&conn, "sess-an").unwrap();
 
         assert_eq!(loaded.author_note, session.author_note);
+    }
+
+    #[test]
+    fn a_stored_note_keeps_its_depth_and_pin_without_text_and_blank_text_is_no_note() {
+        let mut conn = setup_db();
+        let session = make_session_with_messages();
+        insert_session(&mut conn, "sess-note", &session).unwrap();
+        let note = |text: &str, depth, at_top| AuthorNote {
+            text: text.to_owned(),
+            depth,
+            at_top,
+        };
+        assert_eq!(
+            session_author_note(&conn, "sess-note").unwrap(),
+            note("", DEFAULT_DEPTH, false)
+        );
+
+        set_session_author_note(&conn, "sess-note", &note("Steer.", 7, true)).unwrap();
+        assert_eq!(
+            session_author_note(&conn, "sess-note").unwrap(),
+            note("Steer.", 7, true)
+        );
+        assert_eq!(
+            load_session(&conn, "sess-note").unwrap().author_note,
+            Some(note("Steer.", 7, true))
+        );
+
+        set_session_author_note(&conn, "sess-note", &note(" \n\t", 999, false)).unwrap();
+        assert_eq!(
+            session_author_note(&conn, "sess-note").unwrap(),
+            note("", 999, false)
+        );
+        assert_eq!(load_session(&conn, "sess-note").unwrap().author_note, None);
+
+        assert!(matches!(
+            set_session_author_note(&conn, "nope", &note("x", 1, false)),
+            Err(DbError::SessionNotFound { .. })
+        ));
+        assert!(matches!(
+            session_author_note(&conn, "nope"),
+            Err(DbError::SessionNotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn a_note_depth_no_depth_can_have_reads_as_the_default_in_both_readers() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess-deep", &make_session_with_messages()).unwrap();
+        conn.execute(
+            "UPDATE sessions SET author_note = 'Steer.', author_note_depth = -1 WHERE id = 'sess-deep'",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(
+            session_author_note(&conn, "sess-deep").unwrap().depth,
+            DEFAULT_DEPTH
+        );
+        assert_eq!(
+            load_session(&conn, "sess-deep")
+                .unwrap()
+                .author_note
+                .map(|note| note.depth),
+            Some(DEFAULT_DEPTH)
+        );
     }
 
     #[test]

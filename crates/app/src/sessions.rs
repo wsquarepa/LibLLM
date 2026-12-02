@@ -4,8 +4,7 @@ use std::collections::HashMap;
 
 use adamantine_core::character::CharacterCard;
 use adamantine_core::persona::PersonaFile;
-use adamantine_core::session::{MessageTree, SaveMode, Session};
-use adamantine_core::text::error_chain;
+use adamantine_core::session::{MessageTree, Session};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::optional;
@@ -67,17 +66,4 @@ pub fn roll_back_provisional_group(session: &mut Session) {
     session.characters.clear();
     session.chat_mode = adamantine_core::group_chat::ChatMode::default();
     session.scenario = None;
-}
-
-pub fn ensure_builtin_prompts(save_mode: &SaveMode, db: Option<&adamantine_storage::db::Database>) {
-    match save_mode {
-        SaveMode::Database { .. } => {
-            if let Some(db) = db
-                && let Err(e) = db.ensure_builtin_prompts()
-            {
-                tracing::warn!(phase = "ensure_builtins", error = %error_chain(&e), "maintenance.warning");
-            }
-        }
-        SaveMode::None | SaveMode::PendingPasskey { .. } => {}
-    }
 }

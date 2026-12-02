@@ -13,13 +13,12 @@ use gpui_component::{ActiveTheme as _, Icon, IconName, StyledExt as _, h_flex};
 use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
-use super::menu::{ICON_SIZE, MenuRow, RowInfo};
+use super::menu::{ICON_SIZE, MenuRow, RowInfo, divider};
 use super::{ChipEvent, ComposerChips, NAME_LINE_HEIGHT, row_text};
 use crate::keyboard::{CHIP_ROW_ACTION_CONTEXT, SAMPLING_MENU_CONTEXT};
 
 pub const SAMPLING_NEW_SELECTOR: &str = "sampling-new";
 const ACTION_SIZE: Pixels = px(26.);
-const DIVIDER_HEIGHT: Pixels = px(1.);
 const NEW_ROW_HEIGHT: Pixels = px(35.);
 const NEW_ROW_PADDING: Pixels = px(8.);
 const NEW_ROW_GAP: Pixels = px(8.);
@@ -199,10 +198,7 @@ fn manage(chips: &WeakEntity<ComposerChips>, event: ChipEvent, window: &mut Wind
 /// The divider and the "New preset…" row under the presets.
 pub(super) fn below_rows(chips: &WeakEntity<ComposerChips>, cx: &App) -> Vec<AnyElement> {
     let chips = chips.clone();
-    let divider = div()
-        .h(DIVIDER_HEIGHT)
-        .flex_shrink_0()
-        .bg(cx.theme().border);
+    let divider = divider(cx);
     let new_preset = div()
         // As on a row's actions, Enter belongs to the focused button.
         .key_context(CHIP_ROW_ACTION_CONTEXT)
@@ -279,7 +275,12 @@ impl ComposerChips {
     }
 
     /// Closes the menu and reports an action that leads away from it.
-    fn leave_menu_for(&mut self, event: ChipEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn leave_menu_for(
+        &mut self,
+        event: ChipEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.close_menu(window, cx);
         cx.emit(event);
     }

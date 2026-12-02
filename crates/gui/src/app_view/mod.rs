@@ -25,6 +25,7 @@ mod row_operation;
 mod sampling_presets;
 mod sessions;
 mod settings;
+mod system_prompts;
 mod unlock;
 mod updates;
 mod verify;
@@ -57,7 +58,7 @@ use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 
 pub use self::backend::{BackendState, ModelStatus};
 pub(crate) use self::closing::CloseTarget;
-use self::closing::{CloseBackup, CloseRequest};
+use self::closing::{CloseProgress, CloseRequest};
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
     BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR,
@@ -247,6 +248,10 @@ pub struct AppView {
     library_presets_reading: Option<Task<()>>,
     /// The session whose preset the Sampling preset chip was last asked to show.
     sampling_chip_session: Option<String>,
+    /// The latest reading for the Prompt chip. Replacing it drops what it would still have shown.
+    prompt_chip_reading: Option<Task<()>>,
+    /// The session whose prompts the Prompt chip was last asked to show.
+    prompt_chip_session: Option<String>,
     /// The editor the Library opens once its presets are listed, by whichever listing lands.
     pending_preset_editor: Option<EditorStart>,
     /// `config.toml` as Settings last read it: what Settings shows, how messages are shown and
@@ -257,7 +262,7 @@ pub struct AppView {
     portraits: PortraitCache,
     chat: Entity<ChatView>,
     pending_geometry_save: Option<Task<()>>,
-    close_backup: CloseBackup,
+    close_progress: CloseProgress,
     /// A close requested while the database was lent, answered once it is back.
     held_close: Option<CloseRequest>,
     /// The one data operation that may run at a time.
@@ -416,12 +421,14 @@ impl AppView {
             sampling_chip_reading: None,
             library_presets_reading: None,
             sampling_chip_session: None,
+            prompt_chip_reading: None,
+            prompt_chip_session: None,
             pending_preset_editor: None,
             sidebar,
             portraits: PortraitCache::default(),
             chat,
             pending_geometry_save: None,
-            close_backup: CloseBackup::NotStarted,
+            close_progress: CloseProgress::NotStarted,
             held_close: None,
             data_operations: DataOperations::default(),
             backup_points_reading: None,
@@ -537,6 +544,15 @@ impl AppView {
                 self.chat.update(cx, |chat, cx| {
                     chat.open_chip_menu(ChipKind::Sampling, window, cx);
                 });
+            }
+            Some(Action::Prompt) => {
+                self.chat.update(cx, |chat, cx| {
+                    chat.open_chip_menu(ChipKind::Prompt, window, cx);
+                });
+            }
+            Some(Action::Note) => {
+                self.chat
+                    .update(cx, |chat, cx| chat.open_note_menu(window, cx));
             }
             Some(Action::Library) => self.open_library(window, cx),
             Some(Action::Config) => {

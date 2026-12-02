@@ -372,6 +372,46 @@ async fn import_in_personas_reads_a_text_file_as_a_persona(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn import_in_system_prompts_reads_a_text_file_as_a_system_prompt_and_offers_replace_on_a_collision(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_files, paths) = files_to_import(&[
+        (" Muse .txt", "Be poetic.\nBe brief."),
+        ("ASSISTANT.txt", "Be helpful."),
+    ]);
+    click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
+
+    import_through_the_dialog(&mut visual, &paths);
+    let rows = import_rows(&view, &mut visual);
+
+    assert_eq!(
+        row_summaries(&rows),
+        [
+            (
+                Some(ImportKind::SystemPrompt),
+                "Muse",
+                "Be poetic.",
+                &RowState::Ready
+            ),
+            (
+                Some(ImportKind::SystemPrompt),
+                "ASSISTANT (2)",
+                "Be helpful.",
+                &RowState::Ready
+            ),
+        ]
+    );
+    assert_eq!(
+        (rows[0].collision, rows[1].collision),
+        (None, Some(CollisionChoice::Rename))
+    );
+    assert!(offers_replace(&mut visual, 1, 0));
+}
+
+#[gpui::test]
 async fn the_kind_select_reads_a_file_as_the_kind_chosen(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
@@ -780,7 +820,6 @@ fn library_startup_with_ada_in_three_chats() -> Startup {
             persona: None,
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
-        &adamantine_core::preset::ContextPreset::default(),
     )
     .expect("a session is created");
     startup
@@ -954,7 +993,6 @@ fn startup_with_ada_and_charles() -> Startup {
             persona: Some(CHARLES_SLUG),
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
-        &adamantine_core::preset::ContextPreset::default(),
     )
     .expect("a session is created");
     drop(db);

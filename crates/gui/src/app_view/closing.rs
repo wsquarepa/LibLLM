@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::path::Path;
 
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
@@ -6,16 +7,21 @@ use adamantine_core::text::error_chain;
 use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
 use gpui_component::ActiveTheme as _;
 
+use super::worker::run_blocking;
 use super::{AppView, Screen, feedback};
 use crate::library::Leave;
 
-/// Where the backup taken when the window closes stands.
+/// How far closing the window has got: the backup taken on the way out, or the session writes a
+/// close without a backup waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CloseBackup {
+pub(super) enum CloseProgress {
     NotStarted,
-    Running,
-    /// It was written or it failed; either way the next close request closes.
-    Attempted,
+    BackingUp,
+    /// The backup was written or it failed; either way the next close request closes.
+    BackupAttempted,
+    /// No backup is taken and the close waits for the session writes asked for before it; the
+    /// next close request closes at once.
+    FinishingWrites,
 }
 
 /// What a close the user asked for ends: the window alone, or the app with it.
@@ -66,6 +72,10 @@ impl AppView {
     /// every further request is held instead, signals included, because closing mid-swap could
     /// leave no database behind: it is answered once the database is back.
     ///
+    /// A note typed in the open Prompt menu is stored before the window goes: before the backup
+    /// is taken, or, when none is, before the window closes, which then waits for the session
+    /// writes under way. A further request while it waits closes at once.
+    ///
     /// A Library draft that changed comes first: the request is refused and the unsaved-changes
     /// guard asks about the draft. Discarding it, or saving it successfully, makes the request
     /// again. A guard already open for another way out keeps its own destination, so the close
@@ -105,8 +115,8 @@ impl AppView {
         // A passkey change or a restore has the database on loan, so a running operation also
         // means the directory is unlocked.
         let unlocked = self.session.open.is_some() || self.data_operations.running().is_some();
-        match self.close_backup {
-            CloseBackup::NotStarted if unlocked => {
+        match self.close_progress {
+            CloseProgress::NotStarted if unlocked => {
                 self.start_close_backup(request, window, cx);
                 false
             }
@@ -116,11 +126,38 @@ impl AppView {
                     Some(self.held_close.map_or(request, |held| held.joined(request)));
                 false
             }
-            CloseBackup::Running => {
+            CloseProgress::BackingUp => {
                 tracing::warn!(result = "abandoned", "app_view.close_backup");
                 true
             }
-            CloseBackup::NotStarted | CloseBackup::Attempted => true,
+            CloseProgress::FinishingWrites => {
+                tracing::warn!(result = "abandoned", "app_view.close_session_writes");
+                true
+            }
+            CloseProgress::NotStarted | CloseProgress::BackupAttempted => {
+                self.hand_over_note(cx);
+                if self.session_writes == 0 {
+                    return true;
+                }
+                self.finish_after_session_writes(request, window, cx);
+                false
+            }
+        }
+    }
+
+    /// Stores the note typed in the open Prompt menu, which is otherwise stored on blur or when
+    /// the menu closes: none of the ways out of the app moves focus first. The write is queued
+    /// at once, so [`Self::session_writes_over`] called next waits for it. Without a database
+    /// to write to, the note is left in the menu.
+    fn hand_over_note(&mut self, cx: &mut Context<Self>) {
+        if self.database_location().is_none() {
+            return;
+        }
+        let unstored = self
+            .composer_chips(cx)
+            .update(cx, |chips, cx| chips.take_unstored_note(cx));
+        if let Some((session_id, note)) = unstored {
+            self.set_session_author_note(session_id, note, cx);
         }
     }
 
@@ -149,7 +186,7 @@ impl AppView {
     /// Answers a close request held while the database was lent, now that it is back. A close
     /// backup already waiting takes the held request with it when it begins.
     pub(super) fn release_held_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_backup == CloseBackup::Running {
+        if self.close_progress == CloseProgress::BackingUp {
             return;
         }
         if let Some(request) = self.held_close.take() {
@@ -157,8 +194,43 @@ impl AppView {
         }
     }
 
-    /// Waits for any running data operation to end, then takes the close backup as a backup
-    /// data operation of its own. A running Verify or Rebuild index is cancelled first, since
+    /// Resolves once every session write asked for so far is stored.
+    fn session_writes_over(&self, cx: &App) -> impl Future<Output = ()> + use<> {
+        let last = self.last_session_write.clone();
+        let waiting = last.map(|last| {
+            run_blocking(cx, move || {
+                last.wait();
+                Ok::<_, std::convert::Infallible>(())
+            })
+        });
+        async move {
+            if let Some(waiting) = waiting {
+                // A worker that did not return has nothing left to wait for.
+                waiting.await.ok();
+            }
+        }
+    }
+
+    /// Finishes `request` once the session writes under way are stored, so that quitting never
+    /// drops what the user just changed. A further request closes at once.
+    fn finish_after_session_writes(
+        &mut self,
+        request: CloseRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_progress = CloseProgress::FinishingWrites;
+        let writes = self.session_writes_over(cx);
+        cx.spawn_in(window, async move |_, cx| {
+            writes.await;
+            cx.update(|window, cx| request.finish(window, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Waits for any running data operation to end, stores the note typed in the open Prompt
+    /// menu and waits for the session writes, then takes the close backup as a backup data
+    /// operation of its own. A running Verify or Rebuild index is cancelled first, since
     /// either stops only where nothing partial is left (a rebuild already saving is waited
     /// for), and a long one would otherwise hold the close back. An open "Replace the backup
     /// index" is answered with Cancel, keeping the old index, for the same reason.
@@ -168,13 +240,22 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_backup = CloseBackup::Running;
+        self.close_progress = CloseProgress::BackingUp;
         self.cancel_row_operation();
         self.keep_old_index_on_close(window, cx);
         cx.notify();
         let operations = self.data_operations.clone();
         cx.spawn_in(window, async move |this, cx| {
             let operation = operations.begin_when_free(DataOperation::Backup).await;
+            // The database is back from any loan by now, so the note can be written, and the
+            // snapshot then holds it.
+            let writes = this.update(cx, |view, cx| {
+                view.hand_over_note(cx);
+                view.session_writes_over(cx)
+            });
+            if let Ok(writes) = writes {
+                writes.await;
+            }
             this.update_in(cx, |view, window, cx| {
                 view.take_close_backup(request, operation, window, cx);
             })
@@ -206,13 +287,13 @@ impl AppView {
                 reason = "backup_index_unavailable",
                 "app_view.close_backup"
             );
-            self.close_backup = CloseBackup::Attempted;
+            self.close_progress = CloseProgress::BackupAttempted;
             request.finish(window, cx);
             return;
         }
         let Some(open) = self.session.open.take() else {
             tracing::info!(result = "skipped", "app_view.close_backup");
-            self.close_backup = CloseBackup::Attempted;
+            self.close_progress = CloseProgress::BackupAttempted;
             request.finish(window, cx);
             return;
         };
@@ -231,7 +312,7 @@ impl AppView {
     }
 
     pub(super) fn close_backup_progress(&self, cx: &App) -> Option<Div> {
-        (self.close_backup == CloseBackup::Running).then(|| {
+        (self.close_progress == CloseProgress::BackingUp).then(|| {
             let progress = match self.data_operations.running() {
                 Some(running) if running != DataOperation::Backup => {
                     format!("Waiting for {running} to finish, then taking a backup before closing…")
@@ -255,7 +336,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_backup = CloseBackup::Attempted;
+        self.close_progress = CloseProgress::BackupAttempted;
         match outcome {
             Ok(backup) => {
                 tracing::info!(data_dir = %data_dir.display(), outcome = ?backup, "app_view.close_backup");

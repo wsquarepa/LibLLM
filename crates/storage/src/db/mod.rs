@@ -1,5 +1,6 @@
 //! SQLite/SQLCipher database layer with CRUD operations for all persistent entities.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -7,11 +8,11 @@ use rusqlite::{Connection, OpenFlags, Row, types::Type};
 use uuid::Uuid;
 
 use crate::error::{DbError, Result};
+use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::session::{Message, Node, NodeId, SaveMode, Session};
-use adamantine_core::system_prompt::SystemPromptFile;
 use adamantine_core::text::error_chain;
 use adamantine_core::worldinfo::WorldBook;
 
@@ -39,8 +40,6 @@ pub use library::LibraryEntry;
 pub use migrations::{
     CONTENT_TABLES, CURRENT_VERSION, ContentTable, MigrationInputs, PRESET_IMPORT_VERSION,
 };
-pub use prompts::PromptListEntry;
-pub use session_usage::CharacterPresence;
 pub use sessions::{CharacterBinding, LastMessage, SessionListEntry};
 
 static CIPHER_LOG_SUPPRESSED: OnceLock<()> = OnceLock::new();
@@ -95,6 +94,14 @@ fn query_slug_name_pairs(
         })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(DbError::Sqlite)
+}
+
+/// Whether `source` is SQLite refusing a write with the constraint `extended_code`, such as
+/// `SQLITE_CONSTRAINT_UNIQUE`.
+fn is_constraint(source: &rusqlite::Error, extended_code: i32) -> bool {
+    source
+        .sqlite_error()
+        .is_some_and(|error| error.extended_code == extended_code)
 }
 
 /// Reads the UUID stored as text in column `index` of `row`.
@@ -452,6 +459,18 @@ impl Database {
         sessions::load_session(&self.conn, id)
     }
 
+    /// The session's author's note as stored, with empty text when it has none. Errors with
+    /// [`DbError::SessionNotFound`] for an unknown session.
+    pub fn session_author_note(&self, id: &str) -> Result<AuthorNote> {
+        sessions::session_author_note(&self.conn, id)
+    }
+
+    /// Stores the session's author's note; text that is blank stores no note and keeps the depth
+    /// and pin. Errors with [`DbError::SessionNotFound`] for an unknown session.
+    pub fn set_session_author_note(&self, id: &str, note: &AuthorNote) -> Result<()> {
+        sessions::set_session_author_note(&self.conn, id, note)
+    }
+
     pub fn list_sessions(&self) -> Result<Vec<SessionListEntry>> {
         sessions::list_sessions(&self.conn)
     }
@@ -629,44 +648,6 @@ impl Database {
         worldbooks::delete_worldbook(&self.conn, slug)
     }
 
-    pub fn insert_prompt(
-        &self,
-        slug: &str,
-        prompt: &SystemPromptFile,
-        builtin: bool,
-    ) -> Result<()> {
-        prompts::insert_prompt(&self.conn, slug, prompt, builtin)
-    }
-
-    pub fn load_prompt(&self, slug: &str) -> Result<SystemPromptFile> {
-        prompts::load_prompt(&self.conn, slug)
-    }
-
-    pub fn list_prompts(&self) -> Result<Vec<PromptListEntry>> {
-        prompts::list_prompts(&self.conn)
-    }
-
-    pub fn update_prompt(&self, slug: &str, prompt: &SystemPromptFile) -> Result<()> {
-        prompts::update_prompt(&self.conn, slug, prompt)
-    }
-
-    pub fn rename_prompt(
-        &self,
-        old_slug: &str,
-        new_slug: &str,
-        prompt: &SystemPromptFile,
-    ) -> Result<()> {
-        prompts::rename_prompt(&self.conn, old_slug, new_slug, prompt)
-    }
-
-    pub fn delete_prompt(&self, slug: &str) -> Result<()> {
-        prompts::delete_prompt(&self.conn, slug)
-    }
-
-    pub fn ensure_builtin_prompts(&self) -> Result<()> {
-        prompts::ensure_builtins(&self.conn)
-    }
-
     pub fn insert_persona(&self, slug: &str, persona: &PersonaFile) -> Result<()> {
         personas::insert_persona(&self.conn, slug, persona)
     }
@@ -762,10 +743,15 @@ impl Database {
         session_usage::with_worldbook(&self.conn, slug)
     }
 
-    /// The sessions without a system prompt of their own, among those with or without a
-    /// character as `presence` says.
-    pub fn count_sessions_without_own_prompt(&self, presence: CharacterPresence) -> Result<usize> {
-        session_usage::without_own_prompt(&self.conn, presence)
+    /// The sessions that link the system prompt `id`.
+    pub fn count_sessions_with_system_prompt(&self, id: Uuid) -> Result<usize> {
+        session_usage::with_system_prompt(&self.conn, id)
+    }
+
+    /// The number of sessions linking each system prompt, in one query. A prompt no session
+    /// links has no entry.
+    pub fn count_sessions_by_system_prompt(&self) -> Result<HashMap<Uuid, usize>> {
+        session_usage::by_system_prompt(&self.conn)
     }
 
     pub fn session_ids_matching_name(&self, substring: &str) -> Result<Vec<String>> {

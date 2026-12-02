@@ -4,7 +4,7 @@ use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams, Samp
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, ffi, params, types::Type};
 use uuid::Uuid;
 
-use super::{Database, read_uuid};
+use super::{Database, is_constraint, read_uuid};
 use crate::error::{DbError, Result};
 
 const SELECT_PRESET: &str = "SELECT id, name, temperature, top_k, top_p, min_p,
@@ -46,12 +46,6 @@ fn validate_name(name: &str) -> Result<()> {
         return Err(DbError::BlankSamplingPresetName);
     }
     Ok(())
-}
-
-fn is_constraint(source: &rusqlite::Error, extended_code: i32) -> bool {
-    source
-        .sqlite_error()
-        .is_some_and(|error| error.extended_code == extended_code)
 }
 
 fn named_write_error(source: rusqlite::Error, id: Uuid, name: &str, operation: &str) -> DbError {

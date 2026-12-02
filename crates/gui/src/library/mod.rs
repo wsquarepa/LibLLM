@@ -13,7 +13,10 @@ mod importing;
 mod preset_detail;
 mod preset_list;
 mod rail;
+mod row_list;
 mod sampling_editor;
+mod system_prompt_editor;
+mod system_prompts;
 mod toolbar;
 
 use std::path::PathBuf;
@@ -51,6 +54,9 @@ pub use self::sampling_editor::{
     EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_RESET_SELECTOR,
     EDITOR_SAVE_SELECTOR, EDITOR_SELECTOR, SamplingEditor, parameter_selector, slider_selector,
 };
+pub use self::system_prompt_editor::{SystemPromptEditorStart, SystemPromptSaved};
+use self::system_prompts::SystemPromptList;
+pub(crate) use self::system_prompts::SystemPromptRequest;
 use crate::app_view::{CloseTarget, ReturnFocus};
 use crate::detail_panel;
 use crate::dialog_controls::{DIALOG_BORDER, close_button, inner_corner, tab_stop_focus};
@@ -115,6 +121,7 @@ pub enum Kind {
     Character,
     Persona,
     SamplingPreset,
+    SystemPrompt,
 }
 
 /// A kind shown as a grid of portrait cards.
@@ -130,6 +137,7 @@ impl Kind {
             Self::Character => "Characters",
             Self::Persona => "Personas",
             Self::SamplingPreset => "Sampling presets",
+            Self::SystemPrompt => "System prompts",
         }
     }
 
@@ -138,6 +146,7 @@ impl Kind {
             Self::Character => "character",
             Self::Persona => "persona",
             Self::SamplingPreset => "sampling-preset",
+            Self::SystemPrompt => "system-prompt",
         }
     }
 
@@ -146,6 +155,7 @@ impl Kind {
             Self::Character => "No characters",
             Self::Persona => "No personas",
             Self::SamplingPreset => "No sampling presets",
+            Self::SystemPrompt => "No system prompts",
         }
     }
 
@@ -154,6 +164,7 @@ impl Kind {
             Self::Character => "Filter characters",
             Self::Persona => "Filter personas",
             Self::SamplingPreset => "Filter sampling presets",
+            Self::SystemPrompt => "Filter system prompts",
         }
     }
 
@@ -161,7 +172,7 @@ impl Kind {
         match self {
             Self::Character => Some(CardKind::Character),
             Self::Persona => Some(CardKind::Persona),
-            Self::SamplingPreset => None,
+            Self::SamplingPreset | Self::SystemPrompt => None,
         }
     }
 }
@@ -206,6 +217,15 @@ pub fn rail_count_selector(kind: Kind) -> String {
     format!("library-rail-count-{}", kind.key())
 }
 
+/// How many sessions use a stored item, as a Library detail or a confirmation says it.
+pub(crate) fn usage_label(count: usize) -> String {
+    match count {
+        0 => "Used by no sessions".to_owned(),
+        1 => "Used by 1 session".to_owned(),
+        count => format!("Used by {count} sessions"),
+    }
+}
+
 fn chat_count_label(count: u32) -> String {
     match count {
         1 => "In 1 session".to_owned(),
@@ -238,6 +258,7 @@ pub(crate) enum LibraryEvent {
     /// [`Library::cancel_picture_change`].
     ChangePicture(PictureTarget),
     SamplingPreset(PresetRequest),
+    SystemPrompt(SystemPromptRequest),
     /// The user is done with what brought them into the Library.
     Close,
     /// A window close that was held back for a draft may go ahead.
@@ -284,6 +305,7 @@ pub struct Library {
     detail_focus: FocusHandle,
     back_focus: FocusHandle,
     presets: PresetList,
+    system_prompts: SystemPromptList,
     editor: Option<OpenEditor>,
     import: Option<OpenImport>,
     /// The import waiting while the unsaved-changes guard asks about the draft.
@@ -333,6 +355,7 @@ impl Library {
             detail_focus: cx.focus_handle(),
             back_focus: cx.focus_handle().tab_stop(true),
             presets: PresetList::new(cx),
+            system_prompts: SystemPromptList::new(cx),
             editor: None,
             import: None,
             held_import: None,
@@ -379,6 +402,7 @@ impl Library {
             Kind::Character => Some(entries()?.characters.len()),
             Kind::Persona => Some(entries()?.personas.len()),
             Kind::SamplingPreset => self.presets.count(),
+            Kind::SystemPrompt => self.system_prompts.count(),
         }
     }
 
@@ -477,6 +501,10 @@ impl Library {
 
     /// Lists what the filter keeps, with the cursor on the first of them.
     fn refilter(&mut self, cx: &mut Context<Self>) {
+        if self.kind == Kind::SystemPrompt {
+            self.refilter_system_prompts(None, cx);
+            return;
+        }
         if self.kind == Kind::SamplingPreset {
             let query = self.filter.read(cx).value().to_string();
             self.filter_presets(query, cx);
@@ -515,11 +543,12 @@ impl Library {
         cx.notify();
     }
 
-    /// The focus of what the kind's entries are shown in: the card grid, or the preset list.
+    /// The tab stop for the grid or row list of the current kind.
     fn items_focus(&self) -> &FocusHandle {
-        match self.kind.cards() {
-            Some(_) => self.grid.focus(),
-            None => &self.presets.focus,
+        match self.kind {
+            Kind::Character | Kind::Persona => self.grid.focus(),
+            Kind::SamplingPreset => &self.presets.focus,
+            Kind::SystemPrompt => &self.system_prompts.focus,
         }
     }
 
@@ -614,7 +643,7 @@ impl Library {
                     .h_full()
                     .p(PADDING)
                     .gap(GAP)
-                    .child(self.toolbar(cx))
+                    .child(self.toolbar(layout, cx))
                     .child(self.items(items_width, layout, cx)),
             )
             .when(layout == Layout::Wide, |body| {
@@ -642,6 +671,9 @@ impl Library {
                     layout,
                     cx,
                 )),
+                None if self.kind == Kind::SystemPrompt => {
+                    items.child(self.system_prompt_rows(width, layout, cx))
+                }
                 None => items.child(self.preset_list(width, layout, cx)),
             })
             .into_any_element()
@@ -653,6 +685,9 @@ impl Library {
             Some(_) => self
                 .card_detail(layout, window, cx)
                 .map(|details| vec![details.into_any_element()]),
+            None if self.kind == Kind::SystemPrompt => {
+                self.system_prompt_detail(layout, window, cx)
+            }
             None => self.preset_detail(layout, cx).map(Vec::from),
         };
         let panel = detail_panel::column(DETAIL_WIDTH, cx)
@@ -683,7 +718,7 @@ impl CardGridHost for Library {
             Ok(entries) => Ok(match self.kind {
                 Kind::Character => entries.characters.as_slice(),
                 Kind::Persona => entries.personas.as_slice(),
-                Kind::SamplingPreset => &[],
+                Kind::SamplingPreset | Kind::SystemPrompt => &[],
             }),
             Err(error) => Err(error.as_str()),
         })
@@ -793,6 +828,7 @@ impl Render for Library {
                 }
             }))
             .child(self.presets.row_menu.clone())
+            .child(self.system_prompts.row_menu.clone())
             .child(content)
             .children(overlay)
     }

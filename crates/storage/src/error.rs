@@ -68,9 +68,25 @@ pub enum DbError {
     #[error("persona not found: {slug}")]
     PersonaNotFound { slug: String },
 
-    /// The requested system prompt was not found.
-    #[error("system prompt not found: {slug}")]
-    PromptNotFound { slug: String },
+    /// No system prompt has this ID.
+    #[error("system prompt not found: {id}")]
+    SystemPromptNotFound { id: Uuid },
+
+    /// Another system prompt has this name, ignoring case.
+    #[error("a system prompt named {name:?} already exists")]
+    SystemPromptNameInUse { name: String },
+
+    /// The name is empty or holds only whitespace.
+    #[error("a system prompt needs a name")]
+    BlankSystemPromptName,
+
+    /// The built-ins Assistant and Roleplay keep their names.
+    #[error("the built-in system prompt {id} cannot be renamed")]
+    RenameBuiltinSystemPrompt { id: Uuid },
+
+    /// The built-ins Assistant and Roleplay are the prompts sessions fall back on.
+    #[error("the built-in system prompt {id} cannot be deleted")]
+    DeleteBuiltinSystemPrompt { id: Uuid },
 
     /// The requested worldbook was not found.
     #[error("worldbook not found: {slug}")]
@@ -137,7 +153,7 @@ pub fn optional<T>(loaded: Result<T>) -> Result<Option<T>> {
             DbError::SessionNotFound { .. }
             | DbError::CharacterNotFound { .. }
             | DbError::PersonaNotFound { .. }
-            | DbError::PromptNotFound { .. }
+            | DbError::SystemPromptNotFound { .. }
             | DbError::WorldbookNotFound { .. },
         ) => Ok(None),
         Err(error) => Err(error),

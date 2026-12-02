@@ -902,6 +902,17 @@ impl ChatView {
         }
     }
 
+    /// Opens the Prompt chip's menu with the keyboard focus in the author's note, or shows why it
+    /// cannot be opened.
+    pub fn open_note_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let opened = self
+            .chips
+            .update(cx, |chips, cx| chips.open_note(window, cx));
+        if let Err(reason) = opened {
+            self.show_note(reason, cx);
+        }
+    }
+
     /// Changes how messages are shown. A session already shown keeps its text until it is shown
     /// again.
     pub fn set_display(&mut self, display: Arc<DisplaySettings>, cx: &mut Context<Self>) {

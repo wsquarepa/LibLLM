@@ -17,7 +17,7 @@ use gpui_component::{
 
 use super::{CHECKED_CHOICE_SELECTOR, CHIP_MENU_SELECTOR, ComposerChips};
 use crate::keyboard::{ActivateItem, CHIP_MENU_CONTEXT, CursorDirection, NextItem, PreviousItem};
-use crate::theme::type_scale::CONTEXT_STRIP_SIZE;
+use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, SECONDARY_SIZE};
 
 const MENU_WIDTH: Pixels = px(320.);
 const MENU_PADDING: Pixels = px(4.);
@@ -32,16 +32,40 @@ const HEADING_PADDING_Y: Pixels = px(6.);
 const HEADING_LINE_HEIGHT: Pixels = px(15.);
 /// The size of the icons in a menu.
 pub(super) const ICON_SIZE: Pixels = px(14.);
+/// The inset of a section a menu puts below its rows, and the gap inside one.
+pub(super) const SECTION_PADDING: Pixels = px(8.);
+const DIVIDER_HEIGHT: Pixels = px(1.);
 const EMPTY_FILTER_RESULT: &str = "No results found.";
 const SHADOW_OFFSET_Y: Pixels = px(8.);
 /// GPUI takes a shadow's blur as the Gaussian's deviation, half of the design's 24 px radius.
 const SHADOW_BLUR: Pixels = px(12.);
 const SHADOW_ALPHA: f32 = 0.12;
 
+/// The line across a menu between its rows and a section below them.
+pub(super) fn divider(cx: &App) -> Div {
+    div()
+        .h(DIVIDER_HEIGHT)
+        .flex_shrink_0()
+        .bg(cx.theme().border)
+}
+
+/// A muted line of small text, named by its own text so headless tests can find it.
+pub(super) fn muted_line(text: SharedString, cx: &App) -> Div {
+    let selector = text.to_string();
+    div()
+        .debug_selector(move || selector)
+        .text_size(SECONDARY_SIZE)
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+}
+
 /// The keyboard and scroll state of one opening of a menu, so each opening starts afresh.
 pub(super) struct MenuState {
     focus: FocusHandle,
     filter: Option<Entity<InputState>>,
+    /// What takes the keyboard instead while the menu is open, when something other than the
+    /// filter should.
+    focus_override: Option<FocusHandle>,
     /// The row the keyboard or the pointer is on. `None` right after opening, so that Enter
     /// pressed then changes nothing.
     pub(super) highlighted: Option<usize>,
@@ -68,17 +92,26 @@ impl MenuState {
         Self {
             focus: cx.focus_handle(),
             filter,
+            focus_override: None,
             highlighted: None,
             scroll: ScrollHandle::new(),
             _filtering: filtering,
         }
     }
 
-    /// What takes the keyboard while the menu is open: its filter, or else the menu itself.
+    /// What takes the keyboard while the menu is open: what it was asked to, else its filter, else
+    /// the menu itself.
     pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.filter
-            .as_ref()
-            .map_or_else(|| self.focus.clone(), |filter| filter.focus_handle(cx))
+        self.focus_override.clone().unwrap_or_else(|| {
+            self.filter
+                .as_ref()
+                .map_or_else(|| self.focus.clone(), |filter| filter.focus_handle(cx))
+        })
+    }
+
+    /// Has the keyboard go to `handle` once the menu opens.
+    pub(super) fn focus_on(&mut self, handle: FocusHandle) {
+        self.focus_override = Some(handle);
     }
 
     fn query(&self, cx: &App) -> String {
@@ -211,30 +244,14 @@ impl MenuView {
     }
 }
 
-/// Draws an open menu. `below` follows the rows and does not scroll with them.
-pub(super) fn render(
+/// The surface of a menu and its heading, which take the arrows and Enter.
+pub(super) fn shell(
     heading: String,
-    view: MenuView,
-    rows: Vec<MenuRow>,
-    below: Vec<AnyElement>,
-    chips: WeakEntity<ComposerChips>,
+    view: &MenuView,
+    chips: &WeakEntity<ComposerChips>,
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
-    let query = view
-        .filter
-        .as_ref()
-        .map_or_else(String::new, |filter| filter.read(cx).value().to_string());
-    let infos: Vec<RowInfo> = rows.iter().map(|row| row.info.clone()).collect();
-    let shown = matching(&infos, &query);
-    let nothing_matches = shown.is_empty();
-    let mut rows: Vec<Option<MenuRow>> = rows.into_iter().map(Some).collect();
-    let rows: Vec<_> = shown
-        .into_iter()
-        .filter_map(|index| Some((index, rows[index].take()?)))
-        .map(|(index, row)| render_row(index, row, view.highlighted, &chips, cx))
-        .collect();
-
     let moving = |direction: CursorDirection| {
         let chips = chips.clone();
         move |cx: &mut App| {
@@ -248,7 +265,7 @@ pub(super) fn render(
     let choosing = chips.clone();
 
     let heading_selector = heading.clone();
-    let frame = v_flex()
+    v_flex()
         .key_context(CHIP_MENU_CONTEXT)
         .track_focus(&view.focus)
         .on_action(move |_: &PreviousItem, _, cx| previous(cx))
@@ -281,8 +298,34 @@ pub(super) fn render(
                 .font_semibold()
                 .text_color(theme.muted_foreground)
                 .child(heading),
-        );
-    frame
+        )
+}
+
+/// Draws an open menu. `below` follows the rows and does not scroll with them.
+pub(super) fn render(
+    heading: String,
+    view: MenuView,
+    rows: Vec<MenuRow>,
+    below: Vec<AnyElement>,
+    chips: WeakEntity<ComposerChips>,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let query = view
+        .filter
+        .as_ref()
+        .map_or_else(String::new, |filter| filter.read(cx).value().to_string());
+    let infos: Vec<RowInfo> = rows.iter().map(|row| row.info.clone()).collect();
+    let shown = matching(&infos, &query);
+    let nothing_matches = shown.is_empty();
+    let mut rows: Vec<Option<MenuRow>> = rows.into_iter().map(Some).collect();
+    let rows: Vec<_> = shown
+        .into_iter()
+        .filter_map(|index| Some((index, rows[index].take()?)))
+        .map(|(index, row)| render_row(index, row, view.highlighted, &chips, cx))
+        .collect();
+
+    shell(heading, &view, &chips, cx)
         .when_some(view.filter, |frame, filter| {
             frame.child(
                 Input::new(&filter).small().prefix(

@@ -14,10 +14,10 @@ Run `admc --help` for the exact help text for your installed version.
 | `--passkey <PASSKEY>` | Passkey for encrypted data, requires `-d`. The `ADAMANTINE_PASSKEY` environment variable is ignored without `-d`. |
 | `--no-encrypt` | Use plaintext local data; requires `-d` |
 | `-m`, `--message <TEXT>` | Send one message and exit; use `-` to read stdin |
-| `-r`, `--system-prompt <TEXT>` | Override the system prompt |
-| `-p`, `--persona <NAME>` | User persona; requires `-c` |
+| `-r`, `--system-prompt <TEXT>` | Override the system prompt for this run, including a card's system prompt |
+| `-p`, `--persona <NAME>` | User persona for a session with or without a character |
 | `-c`, `--character <NAME_OR_PATH>` | Character card name or file path; repeat for group chats |
-| `--note <TEXT>` | Override the session author's note |
+| `--note <TEXT>` | Override the session author's note for this run. Blank text clears it for the run |
 | `--note-depth <N>` | Place the author's note near the Nth message from the end; requires `--note` |
 | `--note-top` | Pin the author's note near the system prompt; requires `--note` |
 | `--api-url <URL>` | API base URL without `/completions`; also supports `ADAMANTINE_API_URL` |

@@ -84,10 +84,10 @@ async fn a_command_that_is_not_available_yet_says_so_and_sends_nothing(cx: &mut 
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
 
-    submit(&mut visual, "/system");
+    submit(&mut visual, "/chat");
     assert_eq!(
         chat_note(&view, &visual).as_deref(),
-        Some("/system is not available yet")
+        Some("/chat is not available yet")
     );
     assert!(rendered(&mut visual, COMMAND_NOTE_SELECTOR).is_some());
 

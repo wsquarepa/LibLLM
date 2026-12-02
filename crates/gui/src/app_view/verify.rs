@@ -15,7 +15,7 @@ use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 
-use super::closing::CloseBackup;
+use super::closing::CloseProgress;
 use super::{AppView, feedback};
 use crate::chain_passkey_dialog::{ChainPasskeyDialog, ChainPasskeyEvent};
 use crate::settings_modal::Row;
@@ -171,7 +171,7 @@ impl AppView {
         if self.chain_passkey_dialog.as_ref() != Some(form) {
             return;
         }
-        if self.close_backup == CloseBackup::Running {
+        if self.close_progress == CloseProgress::BackingUp {
             // A closing backup that fails keeps the window open, with the form usable again.
             form.update(cx, |form, cx| form.fail(CLOSING_NOTE, window, cx));
             return;

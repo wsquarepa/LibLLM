@@ -146,11 +146,44 @@ changes that are not saved asks whether to save, discard or keep editing, includ
 close the window. Deleting a preset moves the sessions that use it to Default, after a
 confirmation that says how many there are. Default cannot be deleted.
 
+## System Prompts
+
+Every session links one system prompt: the built-in Roleplay when it has a character and the
+built-in Assistant otherwise. Choose another in the Prompt chip's menu under the composer or with
+`/prompt` (also `/system`). The chip shows only its icon while the session links its type's
+built-in and has no author's note, and the prompt's name with the note's position otherwise, such
+as "Roleplay · note at depth 4". A change applies from the next turn. **Edit** opens the linked
+prompt in the Library, and **Duplicate** and **New prompt…** open an unsaved draft whose Save
+creates the prompt, links it to the session and returns to the chat, while Cancel links nothing.
+Adding or removing a character moves a session on the built-in to the other type's built-in and
+leaves any other prompt linked.
+
+A character's own system prompt replaces the linked prompt, or wraps it where it contains
+`{{original}}`. The menu then says "Overridden by" or "Extended by" that character's card, and a
+group chat says each speaker's card may override the prompt.
+
+## Author's Note
+
+The same menu holds the session's author's note, a steering instruction the model reads as a
+system message that many messages from the end of the chat. `/note` (also `/an` and
+`/authornote`) opens the menu with the cursor in the note. The note is stored when its field
+loses focus or the menu closes, with no draft to confirm, and text that is empty or only
+whitespace removes the note. **Expand** makes the field fill the menu until Esc or **Collapse**,
+and a count under it estimates the note's tokens.
+
+**Insert at depth** takes a whole number from 0 to 999, where 0 puts the note at the top, and
+shows an error for anything else. **Pin above history** puts the note at the top whatever the
+depth, and disables the depth field while on. Depth and pin are stored as soon as they change. In
+a chat with one character whose card has its own note, the menu shows that note read-only with
+where it lands, and **Edit character…** opens the Library. In a group chat it says each speaker's
+card note is added on their turn. Where the two notes share a position, the session's note comes
+after the card's.
+
 ## Importing
 
 Drop character cards, world books, personas or system prompts anywhere on the window outside the
 composer, and the Library opens at the **Import view**. A drop on the composer attaches the files
-instead. **Import…** on the Library's Characters and Personas lists opens the file dialog, and
+instead. **Import…** on the Library's Characters, Personas and System prompts lists opens the file dialog, and
 the files it picks are read as that kind.
 
 The Import view shows one row per item: its kind, its name and a preview line, such as a card's

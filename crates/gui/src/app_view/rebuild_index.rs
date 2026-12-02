@@ -17,7 +17,7 @@ use adamantine_core::text::error_chain;
 use gpui::{Context, Window};
 use gpui_component::WindowExt as _;
 
-use super::closing::CloseBackup;
+use super::closing::CloseProgress;
 use super::worker::run_blocking;
 use super::{AppView, feedback};
 use crate::confirm;
@@ -89,7 +89,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_backup == CloseBackup::Running {
+        if self.close_progress == CloseProgress::BackingUp {
             let report = rebuilt.keep_old();
             drop(operation);
             self.finish_rebuild(Ok(report), window, cx);

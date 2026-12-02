@@ -16,6 +16,8 @@ mod v14;
 mod v15;
 mod v16;
 mod v17;
+mod v18;
+mod v19;
 mod v2;
 mod v3;
 mod v4;
@@ -29,10 +31,34 @@ use adamantine_core::preset::PresetFiles;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::text::error_chain;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
+use uuid::{Uuid, uuid};
 
 use crate::error::{DbError, Result};
 
-pub const CURRENT_VERSION: i64 = v17::VERSION;
+pub const CURRENT_VERSION: i64 = v19::VERSION;
+
+/// The namespace of the UUIDs a migration mints for rows that existed before their kind was keyed
+/// by UUID (ADR-0018).
+const APPLICATION_NAMESPACE: Uuid = uuid!("340fecf1-477f-419a-81eb-26945ab16a16");
+
+/// Maps a SQLite failure to [`DbError::Query`] with `context`.
+fn query_error(context: &str) -> impl FnOnce(rusqlite::Error) -> DbError {
+    move |source| DbError::Query {
+        context: context.to_owned(),
+        source,
+    }
+}
+
+/// The UUID a migration gives the row of `kind` that was keyed by `slug`: UUIDv5 of the
+/// application namespace and `<kind>:<slug>`, so re-running the migration on a restored older
+/// backup gives the row the same UUID and references to it held outside the database still hold.
+fn migrated_id(kind: &str, slug: &str) -> Uuid {
+    Uuid::new_v5(&APPLICATION_NAMESPACE, format!("{kind}:{slug}").as_bytes())
+}
+
+/// The migrations that add a column referencing another table with a non-NULL default, which
+/// SQLite only allows with foreign keys off: see [`without_foreign_keys`].
+const REFERENCING_COLUMN_ADDED_IN: [i64; 2] = [v14::VERSION, v19::VERSION];
 
 /// The migration that creates the sampling preset table.
 pub const SAMPLING_PRESET_VERSION: i64 = v14::VERSION;
@@ -112,6 +138,8 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (v15::VERSION, |conn, _| v15::migrate(conn)),
     (v16::VERSION, v16::migrate),
     (v17::VERSION, |conn, _| v17::migrate(conn)),
+    (v18::VERSION, |conn, _| v18::migrate(conn)),
+    (v19::VERSION, |conn, _| v19::migrate(conn)),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {
@@ -148,7 +176,7 @@ pub(super) fn run_migrations_with_inputs(
         for &(target, migrate) in MIGRATIONS {
             if version < target {
                 let apply = || apply_migration(conn, target, |conn| migrate(conn, inputs));
-                if target == v14::VERSION {
+                if REFERENCING_COLUMN_ADDED_IN.contains(&target) {
                     without_foreign_keys(conn, apply)?;
                 } else {
                     apply()?;
@@ -957,7 +985,7 @@ mod tests {
     }
 
     /// Applies and stamps migrations 1 through `version`, as an older build would have left them.
-    fn run_migrations_through(conn: &Connection, version: i64) {
+    pub(super) fn run_migrations_through(conn: &Connection, version: i64) {
         conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
             .unwrap();
         for (target, migrate) in super::MIGRATIONS.iter().filter(|(v, _)| *v <= version) {

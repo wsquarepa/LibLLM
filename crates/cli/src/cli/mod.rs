@@ -282,15 +282,15 @@ pub struct Args {
     #[arg(short = 'm', long)]
     pub message: Option<String>,
 
-    /// System prompt (overrides all other system prompt sources)
+    /// System prompt for this run (overrides all other system prompt sources)
     #[arg(short = 'r', long)]
     pub system_prompt: Option<String>,
 
-    /// User persona to use (requires -c)
-    #[arg(short = 'p', long, requires = "character")]
+    /// User persona to use
+    #[arg(short = 'p', long)]
     pub persona: Option<String>,
 
-    /// Author's note text (overrides session-level note)
+    /// Author's note for this run (blank text clears the session note for this run)
     #[arg(long)]
     pub note: Option<String>,
 

@@ -1748,6 +1748,7 @@ pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
                     let view = view.read(cx);
                     Some(
                         view.sampling_presets_busy()
+                            || view.prompt_chip_busy()
                             || view.new_chat_is_storing()
                             || view.sessions_busy(),
                     )
@@ -2135,7 +2136,6 @@ pub(crate) fn library_startup() -> (Startup, String) {
     import_card(&db, ANNOTATED_ADA_CARD);
     import_card(&db, BOB_CARD);
     import_persona(&db, "Charles", "An inventor of engines.");
-    let template = adamantine_core::preset::ContextPreset::default();
     let id = sessions_store::create_chat(
         &mut db,
         &NewChat {
@@ -2143,7 +2143,6 @@ pub(crate) fn library_startup() -> (Startup, String) {
             persona: None,
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
-        &template,
     )
     .expect("a session is created");
     sessions_store::create_chat(
@@ -2153,7 +2152,6 @@ pub(crate) fn library_startup() -> (Startup, String) {
             persona: Some(CHARLES_SLUG),
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
-        &template,
     )
     .expect("a session is created");
     drop(db);
@@ -2433,12 +2431,12 @@ pub(crate) fn tab_past_the_chips(view: &Entity<AppView>, visual: &mut VisualTest
     focus_composer(visual);
     for _ in 0..4 {
         press(visual, "tab");
-        if chip_focused(view, visual, ChipKind::Sampling) {
+        if chip_focused(view, visual, ChipKind::Prompt) {
             press(visual, "tab");
             return;
         }
     }
-    panic!("Tab did not reach the sampling chip");
+    panic!("Tab did not reach the prompt chip");
 }
 
 pub(crate) const DROPPED_CARD: &str =

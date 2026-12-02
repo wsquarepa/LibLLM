@@ -13,7 +13,7 @@ use gpui::{Context, Entity, Image, Window};
 use super::AppView;
 use super::worker::read_database;
 use crate::composer_chips::{ChipEvent, ComposerChips, RolePictures};
-use crate::library::{EditorStart, PresetDraft};
+use crate::library::{EditorStart, PresetDraft, SystemPromptEditorStart};
 
 /// Whose stored picture is read: a character's or a persona's.
 #[derive(Clone, Copy)]
@@ -121,16 +121,20 @@ enum RoleChange {
 }
 
 impl AppView {
-    /// Stores what the user picked for the open session and shows the result, or opens the
-    /// Library at what they asked to manage.
+    /// Stores what the user picked for the open session, or an author's note for the session it
+    /// was written in, and shows the result, or opens the Library at what they asked to manage.
     pub(super) fn chip_event(
         &mut self,
         event: ChipEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = self.open_session_id().map(str::to_owned) else {
-            return;
+        let id = match &event {
+            ChipEvent::AuthorNote { session_id, .. } => session_id.clone(),
+            _ => match self.open_session_id() {
+                Some(id) => id.to_owned(),
+                None => return,
+            },
         };
         match event {
             ChipEvent::Character(character) => {
@@ -150,22 +154,36 @@ impl AppView {
                 let blank = EditorStart::Unsaved(PresetDraft::default());
                 self.open_preset_editor(blank, window, cx);
             }
+            ChipEvent::SystemPrompt(prompt) => self.set_session_system_prompt(&id, prompt, cx),
+            ChipEvent::EditSystemPrompt(prompt) => {
+                let start = SystemPromptEditorStart::Stored(prompt);
+                self.edit_session_prompt(&id, start, window, cx);
+            }
+            ChipEvent::DuplicateSystemPrompt(prompt) => {
+                let start = SystemPromptEditorStart::Duplicate(prompt);
+                self.edit_session_prompt(&id, start, window, cx);
+            }
+            ChipEvent::NewSystemPrompt => {
+                self.edit_session_prompt(&id, SystemPromptEditorStart::New, window, cx);
+            }
+            ChipEvent::AuthorNote { note, .. } => self.set_session_author_note(id, note, cx),
+            // A stand-in until the character editor exists: this opens the Library's Characters
+            // view, not the card's own editor. Once v4-character-editor lands, open the editor of
+            // the session's card instead.
+            ChipEvent::EditCharacter => self.open_library(window, cx),
         }
     }
 
-    /// Stores the open session's new character or persona off the foreground, with the context
-    /// preset of the saved config for a character's greeting, then shows the session again.
+    /// Stores the open session's new character or persona off the foreground, then shows the
+    /// session again.
     fn set_session_role(&mut self, id: &str, change: RoleChange, cx: &mut Context<Self>) {
         let id = id.to_owned();
-        let config_path = adamantine_config::config_path();
         self.write_sessions(
             "set_role",
             move |db| -> anyhow::Result<()> {
                 match change {
                     RoleChange::Character(slug) => {
-                        let saved = adamantine_config::load_at(&config_path)?;
-                        let template = characters::context_preset(db, &saved)?;
-                        characters::set_session_character(db, &id, slug.as_deref(), &template)?;
+                        characters::set_session_character(db, &id, slug.as_deref())?;
                     }
                     RoleChange::Persona(slug) => {
                         characters::set_session_persona(db, &id, slug.as_deref())?;

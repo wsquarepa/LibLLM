@@ -15,7 +15,7 @@ use adamantine_app::database_replace::{self, DatabaseReplaceError};
 use adamantine_core::text::error_chain;
 use gpui::{Context, PathPromptOptions, Window};
 
-use super::closing::CloseBackup;
+use super::closing::CloseProgress;
 use super::{AppView, feedback};
 use crate::confirm;
 use crate::tokio_bridge::{self, TokioBridgeError};
@@ -113,7 +113,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_backup == CloseBackup::Running {
+        if self.close_progress == CloseProgress::BackingUp {
             return;
         }
         let problem = match checked {

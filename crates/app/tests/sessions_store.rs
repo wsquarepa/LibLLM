@@ -6,11 +6,11 @@
 use std::collections::HashMap;
 
 use adamantine_app::display::DisplaySettings;
-use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{
     SessionStoreError, create_session, delete_session, fork_session, list_sessions, open_session,
     rename_session,
 };
+use adamantine_app::{sampling_presets, session_prompt, system_prompts};
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::crypto::DerivedKey;
@@ -311,7 +311,6 @@ fn store_configured_session(db: &mut Database) -> uuid::Uuid {
     let mut session = Session {
         model: Some("test-model".to_owned()),
         template: Some("chatml".to_owned()),
-        system_prompt: Some("You are two dragons.".to_owned()),
         persona: Some("charles".to_owned()),
         worldbooks: vec!["dragons".to_owned(), "maps".to_owned()],
         scenario: Some("A cave.".to_owned()),
@@ -338,6 +337,8 @@ fn store_configured_session(db: &mut Database) -> uuid::Uuid {
     rename_session(db, "configured", "Dragon plans").unwrap();
     let preset = sampling_presets::create(db, "Terse", &SamplingParams::default()).unwrap();
     sampling_presets::set_for_session(db, "configured", preset).unwrap();
+    let prompt = system_prompts::create(db, "Terse prompt", "Be terse.").unwrap();
+    session_prompt::set_for_session(db, "configured", prompt).unwrap();
     preset
 }
 
@@ -347,7 +348,6 @@ fn settings_of(session: &Session) -> String {
         tree: _,
         model,
         template,
-        system_prompt,
         character,
         worldbooks,
         persona,
@@ -361,7 +361,6 @@ fn settings_of(session: &Session) -> String {
         (
             model,
             template,
-            system_prompt,
             character,
             worldbooks,
             persona,
@@ -387,6 +386,10 @@ fn a_fork_keeps_the_originals_character_persona_presets_and_settings() {
     assert_eq!(
         sampling_presets::for_session(&db, &fork).unwrap().id,
         preset
+    );
+    assert_eq!(
+        db.session_system_prompt(&fork).unwrap().name,
+        "Terse prompt"
     );
 }
 
@@ -504,6 +507,13 @@ fn rewind_to_schema_v12(db_path: &std::path::Path, key: Option<&DerivedKey>) {
     connection
         .execute_batch(
             "DELETE FROM schema_version WHERE version > 12;
+             DROP INDEX idx_sessions_system_prompt;
+             ALTER TABLE sessions DROP COLUMN system_prompt_id;
+             ALTER TABLE sessions ADD COLUMN system_prompt TEXT;
+             DROP TABLE system_prompts;
+             CREATE TABLE system_prompts (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
+                 content TEXT NOT NULL, builtin INTEGER NOT NULL, created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL);
              DROP INDEX idx_sessions_sampling_preset;
              ALTER TABLE sessions DROP COLUMN sampling_preset_id;
              DROP TABLE sampling_presets;

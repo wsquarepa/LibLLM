@@ -97,11 +97,13 @@ impl AppView {
         let Some(library) = self.library_for_chip(window, cx) else {
             return;
         };
-        self.world_book_for_chat = Some(session_id.to_owned());
         let draft = WorldBookDraft::blank(names.iter().map(String::as_str));
-        library.update(cx, |library, cx| {
-            library.open_world_book_editor(draft, Arrival::FromOutside, None, window, cx);
+        let opened = library.update(cx, |library, cx| {
+            library.open_world_book_editor(draft, Arrival::FromOutside, None, window, cx)
         });
+        if opened {
+            self.world_book_for_chat = Some(session_id.to_owned());
+        }
     }
 
     /// The open Library, opened first when it is closed.

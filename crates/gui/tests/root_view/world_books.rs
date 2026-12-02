@@ -1119,6 +1119,41 @@ async fn a_number_that_is_not_one_refuses_the_save_and_keeps_the_last_valid_valu
 }
 
 #[gpui::test]
+async fn a_number_that_is_not_one_stays_with_its_entry_when_another_is_selected(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, atlas);
+    type_into(&mut visual, ENTRY_DEPTH_SELECTOR, "-1");
+
+    select_entry(&mut visual, 1);
+    assert!(rendered(&mut visual, ENTRY_DEPTH_ERROR_SELECTOR).is_none());
+    press(&mut visual, SAVE_DRAFT_KEYS);
+
+    assert!(editor_open(&view, &visual), "the save is refused");
+    assert_eq!(
+        editor_error(&view, &visual).as_deref(),
+        Some("Depth must be a whole number, 0 or more")
+    );
+    assert_eq!(
+        editor_value(&view, &visual, |editor, _| editor.selected_entry()),
+        Some(0),
+        "the entry holding the text is selected to show it"
+    );
+    assert!(rendered(&mut visual, ENTRY_DEPTH_ERROR_SELECTOR).is_some());
+    assert_eq!(editor_entries(&view, &visual)[0].depth, 4);
+
+    type_into(&mut visual, ENTRY_DEPTH_SELECTOR, "6");
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    wait_until(&mut visual, |visual| !editor_open(&view, visual));
+    assert_eq!(stored_book(atlas).entries[0].depth, 6);
+}
+
+#[gpui::test]
 async fn secondary_keys_hide_and_survive_while_selective_is_off(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = world_books_startup();
@@ -1252,12 +1287,12 @@ async fn expand_fills_the_editor_with_the_content_and_escape_returns_to_the_form
     show_world_books(&mut visual);
     edit_book(&mut visual, atlas);
     let expanded = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        editor_value(view, visual, |editor, _| editor.expanded())
+        editor_value(view, visual, |editor, cx| editor.expanded(cx))
     };
 
     assert_eq!(
         editor_value(&view, &visual, |editor, cx| editor.token_line(cx)),
-        "~4 tokens"
+        "≈4 tokens"
     );
     replace_text(
         &mut visual,
@@ -1266,7 +1301,7 @@ async fn expand_fills_the_editor_with_the_content_and_escape_returns_to_the_form
     );
     assert_ne!(
         editor_value(&view, &visual, |editor, cx| editor.token_line(cx)),
-        "~4 tokens",
+        "≈4 tokens",
         "the count follows the text"
     );
 
@@ -1304,6 +1339,9 @@ async fn the_expanded_content_field_fills_the_editor_body(cx: &mut TestAppContex
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     show_world_books(&mut visual);
     edit_book(&mut visual, long);
+    // The field grows to its text's rows on the frame after the text is shown, which moves
+    // Expand under it.
+    draw_again(&mut visual);
 
     click(&mut visual, ENTRY_EXPAND_SELECTOR);
 
@@ -2114,6 +2152,29 @@ async fn the_menu_filters_and_space_picks_unless_the_filter_needs_it_as_a_charac
         attached_books(&books.without),
         [books.alpha],
         "the highlight is still there after a pick"
+    );
+}
+
+#[gpui::test]
+async fn space_after_the_pointer_moved_the_highlight_types_into_a_filter_holding_text(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    click_row(&mut visual, &books.without);
+    open_world_books_menu(&mut visual);
+    type_into_focus(&mut visual, "a");
+    press(&mut visual, "down");
+
+    let row = rendered(&mut visual, option(books.coastline)).expect("the row renders");
+    visual.simulate_mouse_move(row.center(), None, Modifiers::none());
+    press(&mut visual, "space");
+
+    assert_eq!(
+        attached_books(&books.without),
+        Vec::<Uuid>::new(),
+        "Space typed into the filter"
     );
 }
 

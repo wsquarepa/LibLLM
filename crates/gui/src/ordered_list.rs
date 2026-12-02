@@ -42,6 +42,12 @@ pub fn row_selector(label: &str) -> String {
     format!("ordered-list-row: {label}")
 }
 
+/// Names the drag handle of the row at `position` among the rows shown, so headless tests can
+/// find it.
+pub fn handle_selector(position: usize) -> String {
+    format!("ordered-list-handle-{position}")
+}
+
 #[derive(Default)]
 pub(crate) struct OrderedList {
     status: SharedString,
@@ -70,6 +76,11 @@ impl OrderedList {
     /// focus carries the row's label and selected state, since a list item's name is not built
     /// from its content. Supply all rows in order unless the filter hides some. The host applies
     /// each emitted move by inserting the removed row at its final index.
+    ///
+    /// The rows are list items, unlike the Library's other lists, whose rows are list box
+    /// options: an ordered row holds controls of its own, such as the drag handle and a host's
+    /// switch, and a list box option's children are presentational, which hides those controls
+    /// from assistive technology.
     pub(crate) fn render<E: IntoElement, R: IntoIterator<Item = OrderedRow<E>>>(
         list: &Entity<Self>,
         rows: R,
@@ -101,6 +112,7 @@ impl OrderedList {
             let row = row.when(filtering == Filtering::ShowsAll, |row| {
                 let handle = grip()
                     .id("drag-handle")
+                    .debug_selector(move || handle_selector(index))
                     .role(Role::Image)
                     .aria_label("Reorder row")
                     .cursor(CursorStyle::OpenHand)
@@ -111,8 +123,6 @@ impl OrderedList {
                         },
                         |_, _, _, cx| cx.new(|_| DragPreview),
                     );
-                #[cfg(test)]
-                let handle = handle.debug_selector(|| format!("ordered-list-handle-{index}"));
                 let list = list.clone();
                 let ids = ids.clone();
                 let len = ids.len();

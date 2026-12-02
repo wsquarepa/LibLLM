@@ -10,7 +10,7 @@ use adamantine_core::context::{ContextManager, drop_oldest_non_summary, droppabl
 use adamantine_core::files::{is_snapshot, rewrite_user_message, snapshot_basename};
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
-use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile_rules};
+use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope};
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::system_block::{SystemBlockInputs, render_system_block};
 use adamantine_core::template::apply_template_vars;
@@ -163,18 +163,6 @@ pub fn global_worldbook_ids(entries: &[String], db: &Database) -> Result<Vec<Uui
         tracing::warn!(entry, "worldbook.unresolved_name");
     }
     Ok(ids)
-}
-
-/// The World books that apply to `session`: the `global` ones followed by the session's own,
-/// each once.
-fn applying_worldbook_ids(session: &Session, global: &[Uuid]) -> Vec<Uuid> {
-    let mut applying: Vec<Uuid> = Vec::with_capacity(global.len() + session.worldbooks.len());
-    for &id in global.iter().chain(&session.worldbooks) {
-        if !applying.contains(&id) {
-            applying.push(id);
-        }
-    }
-    applying
 }
 
 /// A World book that applies to a turn: its UUID and the book as stored, which name its Active
@@ -399,7 +387,7 @@ impl TurnPrompt {
             Some(names) => block_text.map(|text| names.fill(&text)),
             None => block_text,
         };
-        let applying = applying_worldbook_ids(session, global_worldbooks);
+        let applying = crate::worldbooks::applying_ids(global_worldbooks, &session.worldbooks);
         let worldbooks = load_runtime_worldbooks(&applying, db)?;
         Ok(Self {
             messages: context
@@ -413,7 +401,7 @@ impl TurnPrompt {
             missing_worldbooks: worldbooks.missing,
             card_note: load_active_card_author_note(session, db)?,
             session_note: session.author_note.clone(),
-            rules: compile_rules(regex),
+            rules: crate::regex_rules::compile(regex),
             instruct_preset: presets.instruct.clone(),
             reasoning_preset: presets.reasoning.cloned(),
             end: PromptEnd::NewReply,
@@ -1141,20 +1129,5 @@ mod tests {
         assert!(note < plan && plan < lore && lore < second, "{prompt}");
         assert!(prompt.contains("first [notes.md] @plan.md"), "{prompt}");
         assert!(prompt.contains("second @notes.md [plan.md]"), "{prompt}");
-    }
-
-    #[test]
-    fn global_books_apply_first_and_each_book_applies_once() {
-        let [shared, own, global] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
-        let session = Session {
-            worldbooks: vec![own, shared],
-            ..Session::default()
-        };
-
-        assert_eq!(
-            applying_worldbook_ids(&session, &[global, shared]),
-            [global, shared, own]
-        );
-        assert_eq!(applying_worldbook_ids(&session, &[]), [own, shared]);
     }
 }

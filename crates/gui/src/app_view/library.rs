@@ -12,7 +12,7 @@ use gpui::{Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
 use super::worker::{DatabaseLocation, read_database, run_blocking};
-use super::{AppView, feedback};
+use super::{AppView, feedback, system_prompts};
 use crate::dialog_controls::modal_frame;
 use crate::library::{
     Arrival, CardGridHost, CardKind, DIALOG_WIDTH, EditorStart, Library, LibraryEvent,
@@ -161,14 +161,8 @@ impl AppView {
                 let opened = library.update(cx, |library, cx| {
                     library.edit_system_prompt_from_outside(start, on_saved, window, cx)
                 });
-                if !opened {
-                    feedback::failure(
-                        "Could not open the system prompt editor",
-                        "The Library has an editor or an import open, or the system prompt is no \
-                         longer stored.",
-                        window,
-                        cx,
-                    );
+                if let Err(refused) = opened {
+                    system_prompts::prompt_editor_refused(refused, window, cx);
                 }
             }
             None => self.open_library_editing(LibraryStart::Prompt(start, on_saved), window, cx),

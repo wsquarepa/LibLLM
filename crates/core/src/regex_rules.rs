@@ -30,7 +30,20 @@ pub enum Target {
     Summary,
 }
 
+impl Scope {
+    /// Every scope, in pipeline order.
+    pub const ALL: [Self; 4] = [
+        Self::Display,
+        Self::PromptSend,
+        Self::PromptRecv,
+        Self::Export,
+    ];
+}
+
 impl Target {
+    /// Every target, in the order of a turn's roles.
+    pub const ALL: [Self; 4] = [Self::User, Self::Assistant, Self::System, Self::Summary];
+
     pub fn from_role(role: Role) -> Self {
         match role {
             Role::User => Self::User,
@@ -123,39 +136,51 @@ pub struct CompiledRule {
     pub re: Regex,
 }
 
+/// Why [`compile_rules`] left a rule out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    Disabled,
+    InvalidPattern,
+}
+
+/// A rule [`compile_rules`] left out, at its 0-based `position` in the rules it was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SkippedRule {
+    pub position: usize,
+    pub reason: SkipReason,
+}
+
+/// The rules [`compile_rules`] compiled, in order, and the ones it left out.
+#[derive(Debug, Default)]
+pub struct CompiledRules {
+    pub compiled: Vec<CompiledRule>,
+    pub skipped: Vec<SkippedRule>,
+}
+
 /// Compiles the enabled rules whose pattern compiles, in order. A disabled rule and a pattern
-/// that does not compile are each skipped and logged.
-///
-/// A rule's name, pattern and compile error (which quotes the pattern) are user content from the
-/// database, so each skip logs only the rule's place in the list.
-pub fn compile_rules(rules: &[RegexRule]) -> Vec<CompiledRule> {
-    let mut compiled = Vec::new();
+/// that does not compile are each left out and reported in [`CompiledRules::skipped`].
+pub fn compile_rules(rules: &[RegexRule]) -> CompiledRules {
+    let mut result = CompiledRules::default();
     for (position, rule) in rules.iter().enumerate() {
         if !rule.enabled {
-            tracing::debug!(
+            result.skipped.push(SkippedRule {
                 position,
-                result = "skipped",
-                reason = "disabled",
-                "regex.compile",
-            );
+                reason: SkipReason::Disabled,
+            });
             continue;
         }
         match Regex::new(&rule.pattern) {
-            Ok(re) => compiled.push(CompiledRule {
+            Ok(re) => result.compiled.push(CompiledRule {
                 rule: rule.clone(),
                 re,
             }),
-            Err(_) => {
-                tracing::warn!(
-                    position,
-                    result = "skipped",
-                    reason = "invalid_pattern",
-                    "regex.compile",
-                );
-            }
+            Err(_) => result.skipped.push(SkippedRule {
+                position,
+                reason: SkipReason::InvalidPattern,
+            }),
         }
     }
-    compiled
+    result
 }
 
 /// Yields compiled rules for `scope` and `role` in list order. The caller evaluates the patterns.
@@ -245,7 +270,8 @@ mod tests {
             ),
             rule("wrong role", "", &[Scope::Display], &[Target::User]),
             rule("a", "", &[Scope::Display], &[Target::Assistant]),
-        ]);
+        ])
+        .compiled;
 
         let patterns: Vec<_> = applicable_rules(&rules, Scope::Display, Role::Assistant, "hello")
             .map(|compiled| compiled.re.as_str())
@@ -262,7 +288,7 @@ mod tests {
             Scope::PromptRecv,
             Scope::Export,
         ];
-        let rules = compile_rules(&[rule("colour", "color", &scopes, &[Target::System])]);
+        let rules = compile_rules(&[rule("colour", "color", &scopes, &[Target::System])]).compiled;
         let snapshot = build_snapshot_body("notes.txt", "the colour chart");
 
         for scope in scopes {
@@ -330,7 +356,8 @@ mod tests {
 
     #[test]
     fn apply_returns_borrowed_on_no_match() {
-        let rules = compile_rules(&[rule("zzz", "yyy", &[Scope::Display], &[Target::Assistant])]);
+        let rules =
+            compile_rules(&[rule("zzz", "yyy", &[Scope::Display], &[Target::Assistant])]).compiled;
         let out = apply(&rules, Scope::Display, Role::Assistant, "hello");
         assert!(matches!(out, Cow::Borrowed("hello")));
     }
@@ -340,21 +367,23 @@ mod tests {
         let rules = compile_rules(&[
             rule("a", "b", &[Scope::Display], &[Target::Assistant]),
             rule("b", "c", &[Scope::Display], &[Target::Assistant]),
-        ]);
+        ])
+        .compiled;
         let out = apply(&rules, Scope::Display, Role::Assistant, "a");
         assert_eq!(out, "c");
     }
 
     #[test]
     fn apply_skips_non_matching_scope() {
-        let rules = compile_rules(&[rule("a", "b", &[Scope::PromptSend], &[Target::Assistant])]);
+        let rules =
+            compile_rules(&[rule("a", "b", &[Scope::PromptSend], &[Target::Assistant])]).compiled;
         let out = apply(&rules, Scope::Display, Role::Assistant, "a");
         assert_eq!(out, "a");
     }
 
     #[test]
     fn apply_skips_non_matching_target() {
-        let rules = compile_rules(&[rule("a", "b", &[Scope::Display], &[Target::User])]);
+        let rules = compile_rules(&[rule("a", "b", &[Scope::Display], &[Target::User])]).compiled;
         let out = apply(&rules, Scope::Display, Role::Assistant, "a");
         assert_eq!(out, "a");
     }
@@ -363,7 +392,7 @@ mod tests {
     fn apply_skips_disabled_rules() {
         let mut r = rule("a", "b", &[Scope::Display], &[Target::Assistant]);
         r.enabled = false;
-        let rules = compile_rules(&[r]);
+        let rules = compile_rules(&[r]).compiled;
         let out = apply(&rules, Scope::Display, Role::Assistant, "a");
         assert_eq!(out, "a");
     }
@@ -375,7 +404,8 @@ mod tests {
             "«$1»",
             &[Scope::Display],
             &[Target::User],
-        )]);
+        )])
+        .compiled;
         let out = apply(&rules, Scope::Display, Role::User, "hey [OOC: brb 5min]");
         assert_eq!(out, "hey «brb 5min»");
     }
@@ -387,7 +417,8 @@ mod tests {
             "b",
             &[Scope::Display, Scope::Export],
             &[Target::Assistant],
-        )]);
+        )])
+        .compiled;
         assert_eq!(apply(&rules, Scope::Display, Role::Assistant, "a"), "b");
         assert_eq!(apply(&rules, Scope::Export, Role::Assistant, "a"), "b");
         assert_eq!(apply(&rules, Scope::PromptSend, Role::Assistant, "a"), "a");
@@ -397,7 +428,14 @@ mod tests {
     fn compile_rules_skips_invalid_pattern() {
         let bad = rule("(unclosed", "x", &[Scope::Display], &[Target::Assistant]);
         let rules = compile_rules(&[bad]);
-        assert!(rules.is_empty());
+        assert!(rules.compiled.is_empty());
+        assert_eq!(
+            rules.skipped,
+            [SkippedRule {
+                position: 0,
+                reason: SkipReason::InvalidPattern,
+            }]
+        );
     }
 
     #[test]

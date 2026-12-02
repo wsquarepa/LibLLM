@@ -10,7 +10,7 @@ use gpui_component::IconName;
 use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
-use super::menu::{MenuRow, RowInfo, leave_for, new_row, row_action};
+use super::menu::{Check, MenuRow, RowInfo, leave_for, new_row, row_action};
 use super::{ChipEvent, ComposerChips, row_text};
 use crate::keyboard::SAMPLING_MENU_CONTEXT;
 
@@ -106,7 +106,7 @@ pub(super) fn rows(
         .iter()
         .map(|preset| MenuRow {
             info: info(preset),
-            checked: choices.active == Some(preset.id),
+            check: Check::when(choices.active == Some(preset.id)),
             boxed: false,
             selector: sampling_option_selector(preset.id),
             content: vec![

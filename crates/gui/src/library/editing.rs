@@ -7,7 +7,7 @@ use gpui::{
     SharedString, Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex};
 use uuid::Uuid;
 
 use super::regex_editor::{RegexDraft, RegexEditor};
@@ -50,7 +50,7 @@ pub(crate) enum Arrival {
 }
 
 impl Arrival {
-    /// Where Save, Cancel, Escape or Back lead.
+    /// Where Save, Cancel and Escape lead; Back always leads to the list.
     pub(super) fn finished(self) -> Leave {
         match self {
             Self::FromList => Leave::ToList,
@@ -66,6 +66,15 @@ pub(crate) enum EditorStart {
     Unsaved(PresetDraft),
 }
 
+/// Why an editor asked for from outside the Library did not open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EditorRefused {
+    /// The Library holds an editor, an import or a delete that the request must not replace.
+    Busy,
+    /// The object the request names is no longer stored.
+    NotStored,
+}
+
 /// What an editor's form asks of the Library.
 pub(super) enum EditorEvent {
     Save,
@@ -74,6 +83,71 @@ pub(super) enum EditorEvent {
     Preview(serde_json::Map<String, serde_json::Value>),
     /// Discard the theme draft and open the editor again on its file as the folder now holds it.
     Reload,
+}
+
+/// The names headless tests find an editor's Cancel and Save by.
+#[derive(Clone, Copy)]
+pub(super) struct FooterSelectors {
+    pub(super) cancel: &'static str,
+    pub(super) save: &'static str,
+}
+
+/// Whether a form waits for a save that answers later, which disables its Cancel and Save.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FormState {
+    Editing,
+    Saving,
+}
+
+/// Why the last save was refused, as an alert named `selector` above the editor's footer.
+pub(super) fn editor_error(
+    selector: &'static str,
+    error: Option<SharedString>,
+    cx: &App,
+) -> Option<impl IntoElement + use<>> {
+    let danger = cx.theme().danger;
+    error.map(|error| {
+        div()
+            .id(selector)
+            .debug_selector(move || selector.to_owned())
+            .role(Role::Alert)
+            .text_sm()
+            .text_color(danger)
+            .child(error)
+    })
+}
+
+/// An editor's footer: `leading`, when the form has a control of its own there, then Cancel and
+/// Save at the end, each asking the Library through [`EditorEvent`].
+pub(super) fn editor_footer<T: EventEmitter<EditorEvent>>(
+    selectors: FooterSelectors,
+    leading: Option<AnyElement>,
+    state: FormState,
+    cx: &Context<T>,
+) -> impl IntoElement + use<T> {
+    let wrapped = |selector: &'static str| div().debug_selector(move || selector.to_owned());
+    let saving = state == FormState::Saving;
+    h_flex()
+        .gap_2()
+        .justify_end()
+        .children(leading.map(|leading| div().mr_auto().child(leading)))
+        .child(
+            wrapped(selectors.cancel).child(
+                Button::new(selectors.cancel)
+                    .label("Cancel")
+                    .disabled(saving)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel))),
+            ),
+        )
+        .child(
+            wrapped(selectors.save).child(
+                Button::new(selectors.save)
+                    .primary()
+                    .label("Save")
+                    .disabled(saving)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Save))),
+            ),
+        )
 }
 
 /// The form of the editor that is open: the one of the kind the Library shows.
@@ -129,7 +203,7 @@ impl EditorForm {
     }
 
     /// Says inside the form why the draft was not stored.
-    fn fail(&self, message: String, cx: &mut App) {
+    pub(super) fn fail(&self, message: String, cx: &mut App) {
         match self {
             Self::Sampling(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::SystemPrompt(form) => form.update(cx, |form, cx| form.fail(message, cx)),
@@ -156,6 +230,10 @@ pub(super) struct OpenEditor {
     arrival: Arrival,
     /// Where to go once the save in progress succeeds.
     pub(super) after_save: Option<Leave>,
+    /// A way out asked for while a save that answers later was under way, taken once it ends:
+    /// in place of `after_save` when the save succeeds, through the unsaved-changes guard when
+    /// it fails.
+    held_leave: Option<Leave>,
     /// Whether the unsaved-changes guard is open.
     asking: bool,
     _subscription: Subscription,
@@ -263,13 +341,17 @@ impl Library {
     }
 
     /// Shows the Sampling presets and opens an editor on `start`, for a user who asked for it
-    /// from outside the Library. A preset that is not stored leaves the list showing.
+    /// from outside the Library. A preset that is not stored leaves the list showing, and an
+    /// editor or import the Library already holds stays as it is.
     pub(crate) fn edit_preset_from_outside(
         &mut self,
         start: EditorStart,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.holds_editor_or_import() {
+            return;
+        }
         self.switch_kind(Kind::SamplingPreset, window, cx);
         let draft = match start {
             EditorStart::Stored(id) => {
@@ -330,9 +412,9 @@ impl Library {
         on_saved: SystemPromptSaved,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Result<(), EditorRefused> {
         if self.holds_editor_or_import() {
-            return false;
+            return Err(EditorRefused::Busy);
         }
         self.switch_kind(Kind::SystemPrompt, window, cx);
         self.open_system_prompt_draft(start, Arrival::FromOutside, Some(on_saved), window, cx)
@@ -345,13 +427,14 @@ impl Library {
         on_prompt_saved: Option<SystemPromptSaved>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Result<(), EditorRefused> {
         if self.editor.is_some() || self.system_prompts.deleting {
-            return false;
+            return Err(EditorRefused::Busy);
         }
-        let Some(draft) = self.system_prompts.editor_draft(start) else {
-            return false;
-        };
+        let draft = self
+            .system_prompts
+            .editor_draft(start)
+            .ok_or(EditorRefused::NotStored)?;
         self.system_prompts.rows.close_menu(cx);
         let form = cx.new(|cx| SystemPromptEditor::new(draft, window, cx));
         let subscription = self.subscribe_to_form(&form, window, cx);
@@ -363,7 +446,7 @@ impl Library {
             window,
             cx,
         );
-        true
+        Ok(())
     }
 
     /// Carries out what a form asks for, as Save or Cancel.
@@ -407,6 +490,7 @@ impl Library {
             on_prompt_saved,
             arrival,
             after_save: None,
+            held_leave: None,
             asking: false,
             _subscription: subscription,
         });
@@ -453,7 +537,11 @@ impl Library {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
-        if editor.asking || editor.saving() {
+        if editor.saving() {
+            editor.held_leave = Some(leave);
+            return;
+        }
+        if editor.asking {
             return;
         }
         if !dirty {
@@ -550,12 +638,13 @@ impl Library {
         let Some(editor) = self.editor.as_mut().filter(|editor| editor.saving_prompt()) else {
             return;
         };
-        if let Some(then) = editor.after_save.take() {
-            let callback = editor.on_prompt_saved.take();
-            self.leave(then, window, cx);
-            if let Some(callback) = callback {
-                window.defer(cx, move |window, cx| callback(id, window, cx));
-            }
+        let callback = editor.on_prompt_saved.take();
+        let Some(then) = self.finish_save() else {
+            return;
+        };
+        self.leave(then, window, cx);
+        if let Some(callback) = callback {
+            window.defer(cx, move |window, cx| callback(id, window, cx));
         }
     }
 
@@ -588,27 +677,51 @@ impl Library {
         self.editor.take().map(|editor| editor.arrival)
     }
 
+    /// Whether the open editor waits for the answer to its save, which a draft left before the
+    /// answer came no longer does.
+    pub(super) fn awaits_save(&self) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|editor| editor.after_save.is_some())
+    }
+
+    /// Ends the save under way, and returns where to go now that it succeeded: the way out asked
+    /// for while it ran, else where the save was headed.
     pub(super) fn finish_save(&mut self) -> Option<Leave> {
-        self.editor.as_mut()?.after_save.take()
+        let editor = self.editor.as_mut()?;
+        let then = editor.after_save.take()?;
+        Some(editor.held_leave.take().unwrap_or(then))
     }
 
     /// Says inside the open editor why its draft was not stored, and keeps it open.
-    pub(crate) fn draft_save_failed(&mut self, message: String, cx: &mut Context<Self>) {
-        self.refuse_save(|form, cx| form.fail(message, cx), cx);
+    pub(crate) fn draft_save_failed(
+        &mut self,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.refuse_save(|form, _, cx| form.fail(message, cx), window, cx);
     }
 
     /// Keeps the editor open, lets `show` say why its save was refused, and drops the import
-    /// the save held back.
+    /// the save held back. A way out asked for while the save ran is asked for again.
     pub(super) fn refuse_save(
         &mut self,
-        show: impl FnOnce(&EditorForm, &mut Context<Self>),
+        show: impl FnOnce(&EditorForm, &mut Window, &mut Context<Self>),
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(editor) = self.editor.as_mut() {
+        let held = self.editor.as_mut().and_then(|editor| {
             editor.after_save = None;
-            show(&editor.form, cx);
+            show(&editor.form, window, cx);
+            editor.held_leave.take()
+        });
+        if held != Some(Leave::Import) {
+            self.forget_held_import();
         }
-        self.forget_held_import();
+        if let Some(leave) = held {
+            self.request_leave(leave, window, cx);
+        }
     }
 
     /// Drops the editor and its draft. Leaving the theme editor ends its preview.
@@ -658,16 +771,7 @@ impl Library {
                             .icon(IconName::ArrowLeft)
                             .label("Back")
                             .on_click(cx.listener(|library, _, window, cx| {
-                                if let Some(finished) =
-                                    library.editor.as_ref().map(OpenEditor::finished)
-                                {
-                                    let leave = if library.kind == Kind::SystemPrompt {
-                                        finished
-                                    } else {
-                                        Leave::ToList
-                                    };
-                                    library.request_leave(leave, window, cx);
-                                }
+                                library.request_leave(Leave::ToList, window, cx);
                             })),
                     ),
             )

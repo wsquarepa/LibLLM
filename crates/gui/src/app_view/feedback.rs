@@ -264,17 +264,13 @@ pub(super) fn regex_rules_skipped(count: usize, window: &mut Window, cx: &mut Co
     let noun = if count == 1 { "rule" } else { "rules" };
     let message = SharedString::from(format!("{count} regex {noun} skipped"));
     observe(cx, || FeedbackText::Toast(message.clone()));
-    let view = cx.weak_entity();
-    let notification = Notification::warning(message).action(move |_, _, _| {
-        let view = view.clone();
-        Button::new(REGEX_RULES_SKIPPED_SELECTOR)
-            .debug_selector(|| REGEX_RULES_SKIPPED_SELECTOR.to_owned())
-            .label("Open Regex rules")
-            .on_click(move |_, window, cx| {
-                view.update(cx, |view, cx| view.open_regex_rules(window, cx))
-                    .ok();
-            })
-    });
+    let notification = with_view_action(
+        Notification::warning(message),
+        REGEX_RULES_SKIPPED_SELECTOR,
+        "Open Regex rules",
+        AppView::open_regex_rules,
+        cx,
+    );
     window.push_notification(notification, cx);
 }
 
@@ -335,15 +331,34 @@ fn opens_themes(
     selector: &'static str,
     cx: &Context<AppView>,
 ) -> Notification {
+    with_view_action(
+        notification,
+        selector,
+        "Open Themes",
+        AppView::open_themes,
+        cx,
+    )
+}
+
+/// Gives `notification` an action button named `selector` and labelled `label`, which runs
+/// `act` on the view.
+fn with_view_action(
+    notification: Notification,
+    selector: &'static str,
+    label: &'static str,
+    act: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
+    cx: &Context<AppView>,
+) -> Notification {
     let view = cx.weak_entity();
+    let act = Rc::new(act);
     notification.action(move |_, _, _| {
         let view = view.clone();
+        let act = act.clone();
         Button::new(selector)
             .debug_selector(move || selector.to_owned())
-            .label("Open Themes")
+            .label(label)
             .on_click(move |_, window, cx| {
-                view.update(cx, |view, cx| view.open_themes(window, cx))
-                    .ok();
+                view.update(cx, |view, cx| act(view, window, cx)).ok();
             })
     })
 }
@@ -464,18 +479,14 @@ fn data_security_condition(
     cx: &mut Context<AppView>,
 ) {
     observe(cx, || FeedbackText::Toast(message));
-    let view = cx.weak_entity();
-    let notification = notification.action(move |_, _, _| {
-        let view = view.clone();
-        Button::new(selector)
-            .debug_selector(move || selector.to_owned())
-            .label("Open Settings")
-            .on_click(move |_, window, cx| {
-                view.update(cx, |view, cx| {
-                    view.open_settings(Section::DataSecurity, ReturnFocus::Gear, window, cx);
-                })
-                .ok();
-            })
-    });
+    let notification = with_view_action(
+        notification,
+        selector,
+        "Open Settings",
+        |view, window, cx| {
+            view.open_settings(Section::DataSecurity, ReturnFocus::Gear, window, cx);
+        },
+        cx,
+    );
     window.push_notification(notification, cx);
 }

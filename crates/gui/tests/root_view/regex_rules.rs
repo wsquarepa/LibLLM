@@ -14,16 +14,19 @@ use adamantine_gui::confirm::{
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
-    BACK_SELECTOR as LIBRARY_BACK_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
-    EDITOR_BACK_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, IMPORT_SELECTOR, Kind, NEW_SELECTOR,
-    REGEX_DELETE_SELECTOR, REGEX_DUPLICATE_SELECTOR, REGEX_EDIT_SELECTOR,
-    REGEX_EDITOR_CANCEL_SELECTOR, REGEX_EDITOR_ENABLED_SELECTOR, REGEX_EDITOR_NAME_SELECTOR,
-    REGEX_EDITOR_PATTERN_ERROR_SELECTOR, REGEX_EDITOR_PATTERN_SELECTOR,
-    REGEX_EDITOR_PREVIEW_SELECTOR, REGEX_EDITOR_REPLACEMENT_SELECTOR, REGEX_EDITOR_SAMPLE_SELECTOR,
-    REGEX_ERROR_SELECTOR, ordered_row_selector, rail_selector, regex_rule_row_selector,
+    BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
+    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EDITOR_BACK_SELECTOR, EMPTY_NEW_SELECTOR,
+    EMPTY_SELECTOR, IMPORT_SELECTOR, Kind, NEW_SELECTOR, REGEX_DELETE_SELECTOR,
+    REGEX_DUPLICATE_SELECTOR, REGEX_EDIT_SELECTOR, REGEX_EDITOR_CANCEL_SELECTOR,
+    REGEX_EDITOR_ENABLED_SELECTOR, REGEX_EDITOR_NAME_SELECTOR, REGEX_EDITOR_PATTERN_ERROR_SELECTOR,
+    REGEX_EDITOR_PATTERN_SELECTOR, REGEX_EDITOR_PREVIEW_SELECTOR,
+    REGEX_EDITOR_REPLACEMENT_SELECTOR, REGEX_EDITOR_SAMPLE_SELECTOR, REGEX_ERROR_SELECTOR,
+    ordered_handle_selector, ordered_row_selector, rail_selector, regex_rule_row_selector,
     regex_rule_switch_selector, regex_scope_selector, regex_target_selector,
 };
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{
+    Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
+};
 use uuid::Uuid;
 
 use crate::support::*;
@@ -447,6 +450,31 @@ async fn the_cursor_scrolls_into_view_in_a_list_longer_than_the_window(cx: &mut 
 }
 
 #[gpui::test]
+async fn the_rule_that_takes_a_deleted_ones_place_is_scrolled_into_view(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let rules: Vec<_> = (0..30)
+        .map(|index| rule(&format!("rule-{index}"), "a", "b", &[Scope::Display], true))
+        .collect();
+    let (_view, mut visual, ids) = open_regex_rules(cx, &rules);
+    click(&mut visual, rule_row(ids[0]));
+    press(&mut visual, "delete");
+    let list = rendered(&mut visual, rule_row(ids[5])).expect("the row is drawn");
+    visual.simulate_event(ScrollEvent {
+        position: list.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+        ..ScrollEvent::default()
+    });
+    visual.run_until_parked();
+    let first = rendered(&mut visual, rule_row(ids[1])).expect("the row is drawn");
+    assert!(first.bottom() < px(0.), "the list scrolled away: {first:?}");
+
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    let first = rendered(&mut visual, rule_row(ids[1])).expect("the row is drawn");
+    assert!(first.top() >= px(0.), "{first:?}");
+}
+
+#[gpui::test]
 async fn moves_made_while_one_is_stored_wait_their_turn(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, ids) = open_regex_rules(cx, &chained_rules());
@@ -544,6 +572,101 @@ async fn rules_cannot_be_moved_while_the_filter_hides_some(cx: &mut TestAppConte
 
     assert_eq!(stored_ids(), ids);
     assert_eq!(selected_rule(&view, &visual), Some(ids[0]));
+}
+
+#[gpui::test]
+async fn the_drag_handles_are_hidden_while_the_filter_hides_rules(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_regex_rules(cx, &chained_rules());
+    let handle = leak(ordered_handle_selector(0));
+    assert!(rendered(&mut visual, handle).is_some());
+
+    type_into_focus(&mut visual, "s");
+
+    assert_eq!(rendered(&mut visual, handle), None);
+}
+
+#[gpui::test]
+async fn a_click_on_a_grip_puts_the_cursor_on_its_rule_and_moves_nothing(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &chained_rules());
+    click(&mut visual, rule_row(ids[0]));
+
+    click(&mut visual, leak(ordered_handle_selector(2)));
+
+    assert_eq!(selected_rule(&view, &visual), Some(ids[2]));
+    assert_eq!(stored_ids(), ids);
+    press(&mut visual, "space");
+    assert!(
+        stored_rules()[2].2,
+        "the keys act on the rule whose grip was pressed"
+    );
+}
+
+#[gpui::test]
+async fn enter_on_a_rule_in_a_narrow_window_shows_its_details(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules_in(cx, &three_rules(), NARROW_WINDOW);
+    click(&mut visual, rule_row(ids[1]));
+    click(&mut visual, LIBRARY_BACK_SELECTOR);
+    assert_eq!(rendered(&mut visual, LIBRARY_BACK_SELECTOR), None);
+    assert_eq!(selected_rule(&view, &visual), Some(ids[1]));
+
+    press(&mut visual, "enter");
+
+    assert!(rendered(&mut visual, LIBRARY_BACK_SELECTOR).is_some());
+    assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn a_failed_duplicate_or_delete_says_why_above_the_list(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
+    click(&mut visual, rule_row(ids[0]));
+    regex_rules::delete(&stored_database(), ids[0]).expect("the rule is deleted behind the app");
+
+    press(&mut visual, DUPLICATE_ITEM_KEYS);
+
+    let error = list_error(&view, &visual).expect("the failure is shown");
+    assert!(
+        error.starts_with("Could not duplicate the rule: "),
+        "{error}"
+    );
+    assert_eq!(stored_names(), ["broken", "shout"]);
+
+    click(&mut visual, rule_row(ids[1]));
+    regex_rules::delete(&stored_database(), ids[1]).expect("the rule is deleted behind the app");
+    press(&mut visual, "delete");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    let error = list_error(&view, &visual).expect("the failure is shown");
+    assert!(error.starts_with("Could not delete the rule: "), "{error}");
+    assert_eq!(stored_names(), ["shout"]);
+}
+
+#[gpui::test]
+async fn a_change_that_fails_after_the_library_closed_is_raised_as_a_toast(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
+    let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
+    click(&mut visual, rule_row(ids[0]));
+    regex_rules::delete(&stored_database(), ids[0]).expect("the rule is deleted behind the app");
+    let (release, holder) = hold_write_lock();
+    visual.simulate_keystrokes("space");
+    visual.run_until_parked();
+
+    let close = rendered(&mut visual, LIBRARY_CLOSE_SELECTOR).expect("Close is drawn");
+    visual.simulate_click(close.center(), Modifiers::none());
+    visual.run_until_parked();
+    assert!(library_closed(&view, &visual));
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+
+    assert_toast_text(&feedback, "Could not change the regex rules");
 }
 
 /// Selects the field's text, which is then replaced by what is typed. Unlike `type_into`, ends
@@ -854,6 +977,84 @@ async fn saving_an_edit_rebuilds_the_chat_and_a_failed_write_keeps_the_editor_an
     assert_eq!(list_error(&view, &visual), None);
     assert_eq!(shown_texts(&view, &visual), ["Hi", "The COLOR is red"]);
     assert_eq!(stored_names(), ["broken", "shout"]);
+}
+
+#[gpui::test]
+async fn typing_a_sample_keeps_why_the_save_was_refused(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_regex_rules(cx, &three_rules());
+    click(&mut visual, NEW_SELECTOR);
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(
+        editor_error(&view, &visual).as_deref(),
+        Some("Name the rule")
+    );
+
+    type_in_field(&mut visual, REGEX_EDITOR_SAMPLE_SELECTOR, "A colour");
+    assert_eq!(
+        editor_error(&view, &visual).as_deref(),
+        Some("Name the rule")
+    );
+
+    type_in_field(&mut visual, REGEX_EDITOR_PATTERN_SELECTOR, "colour");
+    assert_eq!(editor_error(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_save_that_fails_after_its_editor_was_left_says_why_above_the_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
+    click(&mut visual, rule_row(ids[0]));
+    press(&mut visual, "f2");
+    type_in_field(&mut visual, REGEX_EDITOR_REPLACEMENT_SELECTOR, "hue");
+    regex_rules::delete(&stored_database(), ids[0]).expect("the rule is deleted behind the app");
+    let (release, holder) = hold_write_lock();
+
+    visual.simulate_keystrokes(&format!("{SAVE_DRAFT_KEYS} escape"));
+    visual.run_until_parked();
+    let discard = rendered(&mut visual, UNSAVED_DISCARD_SELECTOR).expect("the guard asks");
+    visual.simulate_click(discard.center(), Modifiers::none());
+    visual.run_until_parked();
+    assert!(!editor_open(&view, &visual));
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+
+    let error = list_error(&view, &visual).expect("the failure is shown");
+    assert!(error.starts_with("Could not save the rule: "), "{error}");
+}
+
+#[gpui::test]
+async fn a_second_duplicate_asked_for_while_the_first_is_stored_says_it_must_wait(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
+    click(&mut visual, rule_row(ids[0]));
+    let (release, holder) = hold_write_lock();
+
+    visual.simulate_keystrokes(&format!("{DUPLICATE_ITEM_KEYS} {DUPLICATE_ITEM_KEYS}"));
+    visual.run_until_parked();
+    let error = list_error(&view, &visual).expect("the second duplicate is refused");
+    assert!(
+        error.starts_with("Could not duplicate the rule: Another change"),
+        "{error}"
+    );
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+
+    assert_eq!(
+        stored_names(),
+        [
+            "american-spelling",
+            "american-spelling copy",
+            "broken",
+            "shout"
+        ]
+    );
 }
 
 #[gpui::test]

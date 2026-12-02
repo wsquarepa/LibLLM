@@ -22,6 +22,8 @@ const MAX_LINES: usize = 8;
 /// What a [`LongTextField`] reports to the view that holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LongTextEvent {
+    /// The text was edited.
+    Changed,
     Blurred,
     /// The field was expanded or collapsed.
     Resized,
@@ -62,7 +64,10 @@ impl LongTextField {
             input
         });
         let subscription = cx.subscribe(&text, |_, _, event: &InputEvent, cx| match event {
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => {
+                cx.emit(LongTextEvent::Changed);
+                cx.notify();
+            }
             InputEvent::Blur => cx.emit(LongTextEvent::Blurred),
             _ => {}
         });
@@ -94,6 +99,36 @@ impl LongTextField {
         cx.notify();
     }
 
+    /// The live token count shown under the text.
+    pub(crate) fn token_line(&self, cx: &App) -> String {
+        // A deliberate estimate: the heuristic counts without a server round trip per edit. The
+        // composer's probed `TokenCounter` gives exact counts when the server exposes a tokenizer,
+        // and is the upgrade path if every long-text field should match the composer.
+        let count = HeuristicTokenizer::standard().count(self.text.read(cx).value().as_str(), 0);
+        format!("≈{count} tokens")
+    }
+
+    /// Replaces the text, collapsed, for a field that now shows another object's text. Leaves
+    /// the keyboard focus where it is.
+    pub(crate) fn show(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.text
+            .update(cx, |text, cx| text.set_value(value.to_owned(), window, cx));
+        if self.expanded {
+            self.expanded = false;
+            cx.emit(LongTextEvent::Resized);
+        }
+        cx.notify();
+    }
+
+    /// Collapses the field, with the keyboard focus in it. Returns whether it was expanded.
+    pub(crate) fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let expanded = self.expanded;
+        if expanded {
+            self.toggle_expand(window, cx);
+        }
+        expanded
+    }
+
     pub(crate) fn toggle_expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.expanded = !self.expanded;
         window.focus(&self.text.read(cx).focus_handle(cx), cx);
@@ -104,10 +139,7 @@ impl LongTextField {
 
 impl Render for LongTextField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A deliberate estimate: the heuristic counts without a server round trip per edit. The
-        // composer's probed `TokenCounter` gives exact counts when the server exposes a tokenizer,
-        // and is the upgrade path if every long-text field should match the composer.
-        let count = HeuristicTokenizer::standard().count(self.text.read(cx).value().as_str(), 0);
+        let tokens = self.token_line(cx);
         let fills = self.expanded && self.expanded_height.is_none();
         let selectors = self.selectors;
         v_flex()
@@ -147,7 +179,7 @@ impl Render for LongTextField {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!("≈{count} tokens")),
+                            .child(tokens),
                     )
                     .child(
                         div().debug_selector(|| selectors.expand.to_owned()).child(

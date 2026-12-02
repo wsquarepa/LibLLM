@@ -19,7 +19,7 @@ use gpui::{AppContext as _, Context, Focusable as _, Task, Window};
 
 use super::AppView;
 use super::roles::{PictureOwner, StoredPicture};
-use super::worker::{read_database, run_blocking};
+use super::worker::{DATABASE_CLOSED, read_database, run_blocking};
 use crate::chat_view::{ChatMessage, PendingWrite, ShownSession, visible_messages};
 use crate::composer_chips::Chosen;
 use crate::new_chat::missing_default_persona;
@@ -369,7 +369,7 @@ impl AppView {
     /// asked for before it is over, so the writes land in the order they were asked for. Every
     /// request the chat starts from now on waits for it too, so it reads what the user changed.
     /// Then hands `done` what `write` returned, or `failed` the message of why it failed, which is
-    /// logged as `operation`.
+    /// logged as `operation`. With no database open, `failed` hears so at once.
     pub(super) fn write_sessions<T: Send + 'static, E: Into<anyhow::Error> + 'static>(
         &mut self,
         operation: &'static str,
@@ -379,6 +379,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let Some((path, key)) = self.database_location() else {
+            tracing::error!(operation, "app_view.sessions_without_database");
+            failed(self, DATABASE_CLOSED.to_owned(), cx);
             return;
         };
         let (write_done, written) = PendingWrite::new();

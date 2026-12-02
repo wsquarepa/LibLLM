@@ -6,12 +6,14 @@ use adamantine_core::author_note::AuthorNote;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::DbError;
-use gpui::{Context, Entity, Window};
+use gpui::{App, Context, Entity, Window};
 use uuid::Uuid;
 
 use super::worker::{read_database, run_blocking};
 use super::{AppView, feedback};
-use crate::library::{Library, SystemPromptEditorStart, SystemPromptRequest, SystemPromptSaved};
+use crate::library::{
+    EditorRefused, Library, SystemPromptEditorStart, SystemPromptRequest, SystemPromptSaved,
+};
 
 impl AppView {
     /// Gives the Prompt chip the stored prompts and the open session's link, read off the
@@ -166,7 +168,7 @@ impl AppView {
             match request {
                 SystemPromptRequest::Save { .. } => {
                     library.update(cx, |library, cx| {
-                        library.draft_save_failed(message.to_owned(), cx)
+                        library.draft_save_failed(message.to_owned(), window, cx)
                     });
                 }
                 SystemPromptRequest::Delete(_) => {
@@ -242,13 +244,35 @@ fn show_listed(
     let Some((start, on_saved)) = start else {
         return;
     };
-    if failed || !library.edit_system_prompt_from_outside(start, on_saved, window, cx) {
+    if failed {
         feedback::failure(
             "Could not open the system prompt editor",
-            "The requested system prompts could not be loaded.",
+            "The system prompts could not be listed.",
             window,
             cx,
         );
+    } else if let Err(refused) =
+        library.edit_system_prompt_from_outside(start, on_saved, window, cx)
+    {
+        prompt_editor_refused(refused, window, cx);
+    }
+}
+
+/// Says why a system prompt editor asked for from outside the Library did not open.
+pub(super) fn prompt_editor_refused(refused: EditorRefused, window: &mut Window, cx: &mut App) {
+    match refused {
+        EditorRefused::Busy => feedback::failure(
+            "Could not open the system prompt editor",
+            "The Library has an editor or an import open.",
+            window,
+            cx,
+        ),
+        EditorRefused::NotStored => feedback::failure(
+            "The system prompt no longer exists",
+            "It was deleted before its editor could open.",
+            window,
+            cx,
+        ),
     }
 }
 
@@ -269,7 +293,9 @@ fn show_written(
                 None => library.system_prompt_delete_finished(cx),
             }
         }
-        Err(error) if saving => library.draft_save_failed(error_chain(error.as_ref()), cx),
+        Err(error) if saving => {
+            library.draft_save_failed(error_chain(error.as_ref()), window, cx);
+        }
         Err(error) => {
             library.system_prompt_delete_finished(cx);
             let report = error_chain(error.as_ref());

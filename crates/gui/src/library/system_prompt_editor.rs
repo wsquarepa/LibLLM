@@ -2,22 +2,25 @@
 
 use adamantine_core::system_prompt::SystemPrompt;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Render, Role,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Render,
     SharedString, Subscription, Window, div, prelude::*,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, v_flex};
 use uuid::Uuid;
 
 use super::detail::marked;
-use super::editing::EditorEvent;
+use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
 use super::usage_label;
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
 const EDITOR: &str = "system-prompt-editor";
 const NAME: &str = "system-prompt-editor-name";
 const ERROR: &str = "system-prompt-editor-error";
+const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
+    cancel: "system-prompt-editor-cancel",
+    save: "system-prompt-editor-save",
+};
 const USAGE: &str = "system-prompt-editor-usage";
 const BODY_SELECTORS: LongTextSelectors = LongTextSelectors {
     field: "system-prompt-editor-body",
@@ -201,37 +204,15 @@ impl Render for SystemPromptEditor {
                         }),
                 )
             })
-            .when_some(self.error.clone(), |form, error| {
-                form.child(
-                    div()
-                        .id(ERROR)
-                        .debug_selector(|| ERROR.to_owned())
-                        .role(Role::Alert)
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
-            })
+            .children(editor_error(ERROR, self.error.clone(), cx))
             .child(self.body.clone())
             .when(!expanded, |form| {
-                form.child(
-                    h_flex()
-                        .gap_2()
-                        .justify_end()
-                        .child(
-                            Button::new("system-prompt-editor-cancel")
-                                .secondary()
-                                .disabled(self.saving)
-                                .label("Cancel")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel))),
-                        )
-                        .child(
-                            Button::new("system-prompt-editor-save")
-                                .primary()
-                                .disabled(self.saving)
-                                .label("Save")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Save))),
-                        ),
-                )
+                let state = if self.saving {
+                    FormState::Saving
+                } else {
+                    FormState::Editing
+                };
+                form.child(editor_footer(FOOTER_SELECTORS, None, state, cx))
             })
     }
 }

@@ -28,7 +28,7 @@ impl Library {
 
     /// Shows the World books and opens the editor on `draft` with the entry at `entry` selected,
     /// or the first. Finishing leads where `arrival` says: back to the list, or out of the
-    /// Library.
+    /// Library. Returns whether the editor opened, which it does not while another is open.
     pub(crate) fn open_world_book_editor(
         &mut self,
         draft: WorldBookDraft,
@@ -36,9 +36,9 @@ impl Library {
         entry: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.editor.is_some() {
-            return;
+            return false;
         }
         self.switch_kind(Kind::WorldBook, window, cx);
         self.world_books.settle(cx);
@@ -52,6 +52,7 @@ impl Library {
             window,
             cx,
         );
+        true
     }
 
     /// Records that the draft was stored under `id`, and leaves for where the save was headed.
@@ -68,7 +69,8 @@ impl Library {
         self.leave(then, window, cx);
     }
 
-    /// Keeps the editor open and says at its Name field why the name was refused.
+    /// Keeps the editor open and says at its Name field why the name was refused, or at the foot
+    /// of an editor that is not a World book's.
     pub(crate) fn world_book_name_refused(
         &mut self,
         message: String,
@@ -76,11 +78,13 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         self.refuse_save(
-            |form, cx| {
-                if let EditorForm::WorldBook(form) = form {
+            |form, window, cx| match form {
+                EditorForm::WorldBook(form) => {
                     form.update(cx, |form, cx| form.fail_name(message, window, cx));
                 }
+                other => other.fail(message, cx),
             },
+            window,
             cx,
         );
     }

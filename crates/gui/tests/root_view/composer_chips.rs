@@ -31,7 +31,7 @@ use adamantine_gui::composer_chips::{
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
-use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, answer_quit_signal};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
@@ -2090,6 +2090,46 @@ async fn the_prompt_chip_shows_its_icon_while_another_sessions_prompts_load(
 }
 
 #[gpui::test]
+async fn with_no_session_open_the_prompt_chip_says_there_is_no_prompt_not_that_one_loads(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_window, view, visual) = open_visual_app(cx, Config::default());
+
+    assert_eq!(chosen_roles(&view, &visual), None);
+    assert_eq!(
+        chip_label(&view, &visual, ChipKind::Prompt),
+        "No system prompt"
+    );
+}
+
+#[gpui::test]
+async fn a_prompt_menu_reopened_while_its_note_is_stored_starts_from_that_note(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_prompts();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    write_note(&mut visual, NOTE_TEXT);
+    let (release, holder) = hold_write_lock();
+
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert_eq!(open_menu(&view, &visual), None);
+    let chip = rendered(&mut visual, PROMPT_CHIP_SELECTOR).expect("the chip renders");
+    visual.simulate_click(chip.center(), Modifiers::none());
+    visual.run_until_parked();
+
+    let note = composer_chips(&view, &visual).read_with(&visual, |chips, cx| chips.note_text(cx));
+    assert_eq!(note.as_deref(), Some(NOTE_TEXT));
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+    assert_eq!(stored_note(&id).text, NOTE_TEXT);
+}
+
+#[gpui::test]
 async fn the_prompt_menu_stays_inside_a_short_window_and_scrolls(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _, _) = startup_with_prompts();
@@ -2118,6 +2158,25 @@ async fn a_note_typed_when_the_window_is_closed_is_stored_before_the_window_goes
     assert!(!visual.simulate_close(), "the window waits for the backup");
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 
+    assert_eq!(stored_note(&id).text, NOTE_TEXT);
+}
+
+#[gpui::test]
+async fn a_note_typed_when_a_quit_signal_arrives_is_stored_before_the_window_goes(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_prompts();
+    let (window, _view) = open_app_with(cx, Config::default(), startup);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    settle_stored_work(&mut visual);
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    write_note(&mut visual, NOTE_TEXT);
+
+    let answered = cx.update(|cx| answer_quit_signal(window, cx));
+
+    assert_eq!(answered, std::ops::ControlFlow::Continue(()));
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
     assert_eq!(stored_note(&id).text, NOTE_TEXT);
 }
 

@@ -1,5 +1,6 @@
 //! Database work behind the System prompts Library view.
 
+use adamantine_app::system_prompts::PromptEntry;
 use adamantine_app::{session_prompt, system_prompts};
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::text::error_chain;
@@ -141,27 +142,16 @@ impl AppView {
         let library = library.downgrade();
         cx.spawn_in(window, async move |_, cx| {
             let listed = listing.await;
-            if let Err(error) = &listed {
-                tracing::error!(error = %error_chain(error.as_ref()), "app_view.system_prompt_list");
-            }
             cx.update(|window, cx| {
-                library.update(cx, |library, cx| {
-                    let failed = listed.is_err();
-                    library.show_system_prompts(listed, None, cx);
-                    if let Some((start, on_saved)) = start {
-                        let opened = !failed && library.edit_system_prompt_from_outside(start, on_saved, window, cx);
-                        if !opened {
-                            feedback::failure(
-                                "Could not open the system prompt editor",
-                                "The requested system prompts could not be loaded.",
-                                window,
-                                cx,
-                            );
-                        }
-                    }
-                }).ok();
-            }).ok();
-        }).detach();
+                library
+                    .update(cx, |library, cx| {
+                        show_listed(library, listed, start, window, cx)
+                    })
+                    .ok();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(super) fn library_system_prompt_request(
@@ -215,29 +205,75 @@ impl AppView {
         });
         let library = library.downgrade();
         cx.spawn_in(window, async move |_, cx| {
-            let result = writing.await;
-            cx.update(|window, cx| match result {
-                Ok((saved, entries)) => {
-                    if let Err(error) = &entries {
-                        tracing::error!(error = %error_chain(error.as_ref()), "app_view.system_prompt_list");
-                    }
-                    library.update(cx, |library, cx| {
-                        library.show_system_prompts(entries, saved, cx);
-                        if let Some(id) = saved {
-                            library.system_prompt_saved(id, window, cx);
-                        } else {
-                            library.system_prompt_delete_finished(cx);
-                        }
-                    }).ok();
-                }
-                Err(error) if saving => {
-                    library.update(cx, |library, cx| library.draft_save_failed(error_chain(error.as_ref()), cx)).ok();
-                }
-                Err(error) => {
-                    library.update(cx, Library::system_prompt_delete_finished).ok();
-                    feedback::failure("Could not delete the system prompt", error_chain(error.as_ref()), window, cx);
-                }
-            }).ok();
-        }).detach();
+            let written = writing.await;
+            cx.update(|window, cx| {
+                library
+                    .update(cx, |library, cx| {
+                        show_written(library, written, saving, window, cx);
+                    })
+                    .ok();
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// The prompts listed and the prompt a save stored, `None` after a delete.
+type Written = anyhow::Result<(Option<Uuid>, anyhow::Result<Vec<PromptEntry>>)>;
+
+fn log_unlisted(listed: &anyhow::Result<Vec<PromptEntry>>) {
+    if let Err(error) = listed {
+        tracing::error!(error = %error_chain(error.as_ref()), "app_view.system_prompt_list");
+    }
+}
+
+/// Shows `listed` in the Library and opens the editor `start` asks for, or says why it could not.
+fn show_listed(
+    library: &mut Library,
+    listed: anyhow::Result<Vec<PromptEntry>>,
+    start: Option<(SystemPromptEditorStart, SystemPromptSaved)>,
+    window: &mut Window,
+    cx: &mut Context<Library>,
+) {
+    log_unlisted(&listed);
+    let failed = listed.is_err();
+    library.show_system_prompts(listed, None, cx);
+    let Some((start, on_saved)) = start else {
+        return;
+    };
+    if failed || !library.edit_system_prompt_from_outside(start, on_saved, window, cx) {
+        feedback::failure(
+            "Could not open the system prompt editor",
+            "The requested system prompts could not be loaded.",
+            window,
+            cx,
+        );
+    }
+}
+
+/// Shows the Library what a save or a delete left stored, or why it failed.
+fn show_written(
+    library: &mut Library,
+    written: Written,
+    saving: bool,
+    window: &mut Window,
+    cx: &mut Context<Library>,
+) {
+    match written {
+        Ok((saved, entries)) => {
+            log_unlisted(&entries);
+            library.show_system_prompts(entries, saved, cx);
+            match saved {
+                Some(id) => library.system_prompt_saved(id, window, cx),
+                None => library.system_prompt_delete_finished(cx),
+            }
+        }
+        Err(error) if saving => library.draft_save_failed(error_chain(error.as_ref()), cx),
+        Err(error) => {
+            library.system_prompt_delete_finished(cx);
+            let report = error_chain(error.as_ref());
+            feedback::failure("Could not delete the system prompt", report, window, cx);
+        }
     }
 }

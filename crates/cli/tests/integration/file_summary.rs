@@ -320,40 +320,94 @@ async fn a_continued_session_over_the_trigger_is_condensed_before_the_send() {
 
 #[tokio::test]
 async fn the_file_attached_to_the_message_counts_toward_the_trigger_and_is_kept_verbatim() {
+    const MESSAGE: &str = "read @notes.md";
     let history = [
         (Role::User, "one".to_owned()),
         (Role::Assistant, "two".to_owned()),
         (Role::User, "three".to_owned()),
         (Role::Assistant, "four".to_owned()),
     ];
-    let fixture = Fixture::new(&history, CONDENSING_CONFIG);
-    std::fs::write(fixture.files.path().join("notes.md"), "lemon ".repeat(100)).unwrap();
-    let server = server(SummaryAnswer::Text(SUMMARY_TEXT)).await;
+    let empty = Fixture::new(&history, CONDENSING_CONFIG);
+    std::fs::write(empty.files.path().join("notes.md"), "").unwrap();
+    let full = Fixture::new(&history, CONDENSING_CONFIG);
+    std::fs::write(full.files.path().join("notes.md"), "lemon ".repeat(100)).unwrap();
+    let (empty_server, full_server) = (
+        server(SummaryAnswer::Text(SUMMARY_TEXT)).await,
+        server(SummaryAnswer::Text(SUMMARY_TEXT)).await,
+    );
 
-    let without = fixture.send(&server, "again", &[]).await;
+    let (without, run) = tokio::join!(
+        empty.send(&empty_server, MESSAGE, &[]),
+        full.send(&full_server, MESSAGE, &[]),
+    );
+
+    assert_eq!(without.code, Some(0), "stderr: {}", without.stderr);
     assert!(!without.stderr.contains("Condensing"), "{}", without.stderr);
-    assert_eq!(summary_position(&fixture.stored_branch()), None);
-
-    let run = fixture.send(&server, "read @notes.md", &[]).await;
-
+    assert_eq!(summary_position(&empty.stored_branch()), None);
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
     assert!(
         run.stderr.contains("Condensing conversation\u{2026}"),
         "{}",
         run.stderr
     );
-    let sent = prompts(&server, true).await;
+    let sent = prompts(&full_server, true).await;
     assert!(
         sent.last().unwrap().contains("lemon"),
         "{}",
         sent.last().unwrap()
     );
-    let summary_prompts = prompts(&server, false).await;
+    let summary_prompts = prompts(&full_server, false).await;
     assert_eq!(summary_prompts.len(), 1);
     assert!(
         !summary_prompts[0].contains("lemon"),
         "{}",
         summary_prompts[0]
+    );
+}
+
+#[tokio::test]
+async fn a_stored_file_snapshot_in_the_condensed_range_is_summarized_and_stands_in_by_its_summary()
+{
+    let file_text = "NOTES-RAW-TEXT";
+    let mut history = vec![(Role::System, build_snapshot_body("notes.md", file_text))];
+    history.extend(long_history());
+    let fixture = Fixture::new(&history, CONDENSING_CONFIG);
+    let server = server(SummaryAnswer::Text(SUMMARY_TEXT)).await;
+
+    let run = fixture.send(&server, "and then?", &[]).await;
+
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let summary_prompts = prompts(&server, false).await;
+    assert_eq!(
+        summary_prompts.len(),
+        2,
+        "the file summary, then the summary: {summary_prompts:?}"
+    );
+    assert!(
+        summary_prompts[0].contains(file_text),
+        "{}",
+        summary_prompts[0]
+    );
+    let conversation = &summary_prompts[1];
+    assert!(
+        conversation.contains(&format!(
+            "The user attached a file \"notes.md\". Summary of its contents:\n{SUMMARY_TEXT}"
+        )),
+        "{conversation}"
+    );
+    assert!(!conversation.contains(file_text), "{conversation}");
+    assert!(
+        !prompts(&server, true).await[0].contains(file_text),
+        "the condensed file is not sent"
+    );
+    let db = Database::open_for_reading(&fixture.data.path().join("data.db"), None).unwrap();
+    let row = db
+        .file_summary(SESSION, &content_hash_hex(file_text.as_bytes()))
+        .unwrap()
+        .expect("the file summary is stored");
+    assert_eq!(
+        (row.status, row.summary),
+        (FileSummaryStatus::Done, SUMMARY_TEXT.to_owned())
     );
 }
 

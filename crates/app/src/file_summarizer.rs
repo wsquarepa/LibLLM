@@ -5,11 +5,12 @@
 //! `failed` with the reason in place of it.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use thiserror::Error;
+use tokio::sync::Mutex;
 
 use adamantine_core::files::{FileSummary, FileSummaryStatus, FileToSummarize};
 use adamantine_core::sampling::SamplingParams;
@@ -25,7 +26,7 @@ use adamantine_storage::db::{Database, FileSummaryRow};
 use crate::chat::ChatContext;
 
 /// The reason a file whose summary request would not fit the context is failed with.
-pub const TOO_LARGE_TO_SUMMARIZE: &str = "Too large to summarize";
+const TOO_LARGE_TO_SUMMARIZE: &str = "Too large to summarize";
 const EMPTY_SUMMARY: &str = "The summary came back empty";
 const SUMMARY_STOP_TOKENS: &[&str] = &["\nUser:", "\nAssistant:", "\nSystem:"];
 /// The most tokens a file summary may take: the request's `max_tokens`.
@@ -104,26 +105,23 @@ pub type Result<T> = std::result::Result<T, FileSummaryError>;
 /// run every query on the runtime's blocking pool. Its methods that await take `&mut self`, so
 /// one summarizer runs one of them at a time.
 pub struct FileSummarizer {
-    /// The connection, shared with the blocking task of each query, which holds the lock while
-    /// it runs. A query whose caller was dropped still finishes, and leaves the connection to the
-    /// next one.
-    db: Arc<Mutex<Database>>,
+    /// Locked by each query from before it is handed to the blocking pool until it finishes, so a
+    /// query whose caller was dropped still finishes before the next one starts.
+    connection: Arc<Mutex<Connection>>,
     client: ApiClient,
     prompt: String,
     context_limit: usize,
     token_counter: TokenCounter,
     per_file_timeout: Duration,
     poll_interval: Duration,
+}
+
+struct Connection {
+    db: Database,
     /// The rows this summarizer marked `pending` and has not resolved, as session id and content
     /// hash. Changed by the query that marks or resolves a row, so a caller dropped while it waits
     /// on that query never loses track of a row.
-    started: Arc<Mutex<Vec<(String, String)>>>,
-}
-
-/// Locks `mutex`. A query that panicked while it held the lock has already reported the panic to
-/// its caller, and SQLite rolled its statement back, so what the lock guards is still usable.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    started: Vec<(String, String)>,
 }
 
 impl FileSummarizer {
@@ -136,14 +134,16 @@ impl FileSummarizer {
         let db = Database::open_current(&ctx.database_path, ctx.database_key.as_ref())
             .map_err(FileSummaryError::Storage)?;
         Ok(Self {
-            db: Arc::new(Mutex::new(db)),
+            connection: Arc::new(Mutex::new(Connection {
+                db,
+                started: Vec::new(),
+            })),
             client: ctx.summarization_client(),
             prompt: ctx.files.summary_prompt.clone(),
             context_limit: ctx.context_limit,
             token_counter: ctx.token_counter.clone(),
             per_file_timeout: PER_FILE_TIMEOUT,
             poll_interval: PENDING_POLL_INTERVAL,
-            started: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -152,10 +152,10 @@ impl FileSummarizer {
     /// does not finish.
     async fn query<T: Send + 'static>(
         &self,
-        query: impl FnOnce(&Database) -> std::result::Result<T, DbError> + Send + 'static,
+        query: impl FnOnce(&mut Connection) -> std::result::Result<T, DbError> + Send + 'static,
     ) -> Result<T> {
-        let db = Arc::clone(&self.db);
-        tokio::task::spawn_blocking(move || query(&lock(&db)))
+        let mut connection = Arc::clone(&self.connection).lock_owned().await;
+        tokio::task::spawn_blocking(move || query(&mut connection))
             .await
             .map_err(FileSummaryError::Interrupted)?
             .map_err(FileSummaryError::Storage)
@@ -164,29 +164,15 @@ impl FileSummarizer {
     /// The stored row of `content_hash` in `session_id`, read on the blocking pool.
     async fn row(&self, session_id: &str, content_hash: &str) -> Result<Option<FileSummaryRow>> {
         let (session_id, content_hash) = (session_id.to_owned(), content_hash.to_owned());
-        self.query(move |db| db.file_summary(&session_id, &content_hash))
+        self.query(move |connection| connection.db.file_summary(&session_id, &content_hash))
             .await
     }
 
-    /// The stored summary of `content_hash` in `session_id`, in whatever state it is, or `None`
-    /// when it has none. Blocks on the database, so async code calls it on a blocking thread.
-    /// Errors with [`FileSummaryError::Storage`] when it cannot be read.
-    pub fn stored(&self, session_id: &str, content_hash: &str) -> Result<Option<FileSummary>> {
-        let row = lock(&self.db)
-            .file_summary(session_id, content_hash)
-            .map_err(FileSummaryError::Storage)?;
-        Ok(row.map(summary_of))
-    }
-
     /// How the summary of `content_hash` in `session_id` stands, as [`SummaryProgress`] says.
-    /// Blocks on the database, so async code calls it on a blocking thread. Errors with
-    /// [`FileSummaryError::Storage`] when it cannot be read, or [`FileSummaryError::Timestamp`]
-    /// when a `pending` row has no readable time.
-    pub fn progress(&self, session_id: &str, content_hash: &str) -> Result<SummaryProgress> {
-        let row = lock(&self.db)
-            .file_summary(session_id, content_hash)
-            .map_err(FileSummaryError::Storage)?;
-        Ok(match row {
+    /// Errors with [`FileSummaryError::Storage`] when it cannot be read, or
+    /// [`FileSummaryError::Timestamp`] when a `pending` row has no readable time.
+    pub async fn progress(&self, session_id: &str, content_hash: &str) -> Result<SummaryProgress> {
+        Ok(match self.row(session_id, content_hash).await? {
             None => SummaryProgress::Absent,
             Some(row) => match row.status {
                 FileSummaryStatus::Done => SummaryProgress::Done(row.summary),
@@ -215,26 +201,30 @@ impl FileSummarizer {
 
     /// Summarizes `file` in `session_id` when it has no stored summary yet, and stores the
     /// outcome: `done` with the summary, or `failed` with the reason when the request would not
-    /// fit the context limit less the reply cap and a safety pad ([`TOO_LARGE_TO_SUMMARIZE`]),
+    /// fit the context limit less the reply cap and a safety pad ("Too large to summarize"),
     /// failed after two retries, or returned only whitespace. A file that has a stored summary,
-    /// in any state, is left as it is. Read the outcome with [`Self::stored`].
+    /// in any state, is left as it is. Read the outcome with [`Self::progress`].
     ///
     /// The request and its retries together take at most 60 seconds, after which the row is
     /// failed, so a `pending` row is always settled by its maker within that limit. Dropped
     /// before it finishes, it leaves the row `pending` until [`Self::discard_started`] deletes
-    /// it. Errors with [`FileSummaryError::Storage`] when the row cannot be written.
+    /// it. Errors with [`FileSummaryError::Storage`] when the row cannot be written, or
+    /// [`FileSummaryError::Count`] when the server's tokenizer cannot count the request, which
+    /// also leaves the row `pending` for [`Self::discard_started`], so that the file is
+    /// summarized again next time.
     pub async fn summarize(&mut self, session_id: &str, file: &FileToSummarize) -> Result<()> {
-        let started = Arc::clone(&self.started);
         let (session, hash, basename) = (
             session_id.to_owned(),
             file.content_hash.clone(),
             file.basename.clone(),
         );
         let inserted = self
-            .query(move |db| {
-                let inserted = db.insert_pending_file_summary(&session, &hash, &basename)?;
+            .query(move |connection| {
+                let inserted = connection
+                    .db
+                    .insert_pending_file_summary(&session, &hash, &basename)?;
                 if inserted {
-                    lock(&started).push((session, hash));
+                    connection.started.push((session, hash));
                 }
                 Ok(inserted)
             })
@@ -248,20 +238,24 @@ impl FileSummarizer {
             body_bytes = file.body.len(),
             "files.summary.start"
         );
-        let outcome = self.outcome(file).await;
+        let outcome = self.outcome(file).await?;
         self.resolve(session_id, &file.content_hash, outcome).await
     }
 
     /// The summary of `file`, or the reason there is none, within the per-file limit for the
     /// request and its retries together. An empty reply, and running out of time, are reasons.
-    async fn outcome(&mut self, file: &FileToSummarize) -> std::result::Result<String, String> {
+    /// Errors as [`Self::request`] does.
+    async fn outcome(
+        &mut self,
+        file: &FileToSummarize,
+    ) -> Result<std::result::Result<String, String>> {
         let timeout = self.per_file_timeout;
         match tokio::time::timeout(timeout, self.request(file)).await {
-            Ok(Ok(summary)) if summary.is_empty() => Err(EMPTY_SUMMARY.to_owned()),
+            Ok(Ok(Ok(summary))) if summary.is_empty() => Ok(Err(EMPTY_SUMMARY.to_owned())),
             Ok(outcome) => outcome,
             Err(_) => {
                 tracing::warn!(basename = %file.basename, "files.summary.timeout");
-                Err(no_summary_after(timeout))
+                Ok(Err(no_summary_after(timeout)))
             }
         }
     }
@@ -276,7 +270,8 @@ impl FileSummarizer {
     /// per-file limit plus a two-second grace), holds nothing worth keeping and is replaced by
     /// [`Self::summarize`]'s outcome. A `pending` row still being made elsewhere is left as it is.
     ///
-    /// Errors with [`FileSummaryError::Storage`] when a row cannot be read, deleted or written.
+    /// Errors with [`FileSummaryError::Storage`] when a row cannot be read, deleted or written,
+    /// or [`FileSummaryError::Count`] as [`Self::summarize`] does, when a `done` summary is kept.
     pub async fn regenerate(
         &mut self,
         session_id: &str,
@@ -286,25 +281,31 @@ impl FileSummarizer {
         let (session, hash) = (session_id.to_owned(), file.content_hash.clone());
         match row.map(|row| (row.status, row)) {
             Some((FileSummaryStatus::Done, _)) => {
-                return match self.outcome(file).await {
+                return match self.outcome(file).await? {
                     Ok(summary) => {
-                        self.query(move |db| db.set_file_summary_done(&session, &hash, &summary))
-                            .await?;
+                        self.query(move |connection| {
+                            connection
+                                .db
+                                .set_file_summary_done(&session, &hash, &summary)
+                        })
+                        .await?;
                         Ok(Regeneration::Stored)
                     }
                     Err(reason) => Ok(Regeneration::KeptPrevious(reason)),
                 };
             }
             Some((FileSummaryStatus::Failed, _)) => {
-                self.query(move |db| db.delete_settled_file_summary(&session, &hash))
-                    .await?;
+                self.query(move |connection| {
+                    connection.db.delete_settled_file_summary(&session, &hash)
+                })
+                .await?;
             }
             Some((FileSummaryStatus::Pending, row)) => {
                 if !self.is_stale(&row)? {
                     return Ok(Regeneration::Stored);
                 }
                 return self
-                    .take_over(session_id, file)
+                    .take_over(session_id, file, &row)
                     .await
                     .map(|()| Regeneration::Stored);
             }
@@ -314,16 +315,32 @@ impl FileSummarizer {
         Ok(Regeneration::Stored)
     }
 
-    /// Deletes the abandoned `pending` row of `file` in `session_id` and summarizes the file as
-    /// [`Self::summarize`] does.
-    async fn take_over(&mut self, session_id: &str, file: &FileToSummarize) -> Result<()> {
-        let (session, hash) = (session_id.to_owned(), file.content_hash.clone());
-        self.query(move |db| db.delete_pending_file_summary(&session, &hash))
+    /// Deletes the `abandoned` row of `file` in `session_id`, as it was read, and summarizes the
+    /// file as [`Self::summarize`] does. When another summarizer took the row over first, the row
+    /// is theirs and is left to them.
+    async fn take_over(
+        &mut self,
+        session_id: &str,
+        file: &FileToSummarize,
+        abandoned: &FileSummaryRow,
+    ) -> Result<()> {
+        let (session, hash, updated_at) = (
+            session_id.to_owned(),
+            file.content_hash.clone(),
+            abandoned.updated_at.clone(),
+        );
+        let deleted = self
+            .query(move |connection| {
+                connection
+                    .db
+                    .delete_abandoned_file_summary(&session, &hash, &updated_at)
+            })
             .await?;
         tracing::info!(
             session_id,
             content_hash = %file.content_hash,
-            "files.summary.taken_over"
+            taken_over = deleted == 1,
+            "files.summary.take_over"
         );
         self.summarize(session_id, file).await
     }
@@ -335,8 +352,9 @@ impl FileSummarizer {
     /// and failed if it is still `pending` after 60 seconds. Files are taken one at a time, and
     /// identical content once.
     ///
-    /// Errors with [`FileSummaryError::Storage`] when a row cannot be read or written, or
-    /// [`FileSummaryError::Timestamp`] when a `pending` row has no readable time.
+    /// Errors with [`FileSummaryError::Storage`] when a row cannot be read or written,
+    /// [`FileSummaryError::Timestamp`] when a `pending` row has no readable time, or
+    /// [`FileSummaryError::Count`] as [`Self::summarize`] does.
     pub async fn ensure_ready(
         &mut self,
         session_id: &str,
@@ -349,11 +367,20 @@ impl FileSummarizer {
             }
             match self.row(session_id, &file.content_hash).await? {
                 None => self.summarize(session_id, file).await?,
-                Some(row) if row.status != FileSummaryStatus::Pending => {}
-                Some(row) if self.is_stale(&row)? => self.take_over(session_id, file).await?,
-                Some(_) => self.wait_or_fail(session_id, &file.content_hash).await?,
+                Some(row) if row.status == FileSummaryStatus::Pending && self.is_stale(&row)? => {
+                    self.take_over(session_id, file, &row).await?;
+                }
+                Some(_) => {}
             }
-            if let Some(row) = self.row(session_id, &file.content_hash).await? {
+            let mut row = self.row(session_id, &file.content_hash).await?;
+            if row
+                .as_ref()
+                .is_some_and(|row| row.status == FileSummaryStatus::Pending)
+            {
+                self.wait_or_fail(session_id, &file.content_hash).await?;
+                row = self.row(session_id, &file.content_hash).await?;
+            }
+            if let Some(row) = row {
                 ready.insert(file.content_hash.clone(), summary_of(row));
             }
         }
@@ -382,14 +409,15 @@ impl FileSummarizer {
     /// cancelled summary is retried next time rather than failed. Errors with
     /// [`FileSummaryError::Storage`] when a row cannot be deleted.
     pub async fn discard_started(&mut self) -> Result<()> {
-        let started = std::mem::take(&mut *lock(&self.started));
-        for (session_id, content_hash) in started {
-            let (session, hash) = (session_id.clone(), content_hash.clone());
-            self.query(move |db| db.delete_pending_file_summary(&session, &hash))
-                .await?;
-            tracing::info!(session_id, content_hash, "files.summary.discarded");
-        }
-        Ok(())
+        self.query(|Connection { db, started }| {
+            while let Some((session_id, content_hash)) = started.last() {
+                db.delete_pending_file_summary(session_id, content_hash)?;
+                tracing::info!(session_id, content_hash, "files.summary.discarded");
+                started.pop();
+            }
+            Ok(())
+        })
+        .await
     }
 
     async fn wait_while_pending(&self, session_id: &str, content_hash: &str) -> Result<()> {
@@ -402,18 +430,21 @@ impl FileSummarizer {
         }
     }
 
-    /// The summary of `file`, or the reason there is none.
-    async fn request(&mut self, file: &FileToSummarize) -> std::result::Result<String, String> {
+    /// The summary of `file`, or the reason there is none. Errors with
+    /// [`FileSummaryError::Count`] when the request cannot be counted: that says nothing about the
+    /// file, so it is no reason to fail its row.
+    async fn request(
+        &mut self,
+        file: &FileToSummarize,
+    ) -> Result<std::result::Result<String, String>> {
         let prompt = summary_prompt(&self.prompt, &file.body);
         let tokens = self
             .token_counter
             .count_authoritative(&prompt)
             .await
-            .map_err(|source| {
-                user_text(&FileSummaryError::Count {
-                    basename: file.basename.clone(),
-                    source,
-                })
+            .map_err(|source| FileSummaryError::Count {
+                basename: file.basename.clone(),
+                source,
             })?;
         let budget = self
             .context_limit
@@ -425,14 +456,16 @@ impl FileSummarizer {
                 budget,
                 "files.summary.too_large"
             );
-            return Err(TOO_LARGE_TO_SUMMARIZE.to_owned());
+            return Ok(Err(TOO_LARGE_TO_SUMMARIZE.to_owned()));
         }
-        run_summary_task(&self.client, &prompt, self.per_file_timeout)
-            .await
-            .map_err(|error| {
-                tracing::warn!(error = %error_chain(&error), "files.summary.api");
-                user_text(&error)
-            })
+        Ok(
+            run_summary_task(&self.client, &prompt, self.per_file_timeout)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(error = %error_chain(&error), "files.summary.api");
+                    user_text(&error)
+                }),
+        )
     }
 
     /// Fails the row with `reason` only while it is still `pending`: a waiter giving up on a
@@ -448,8 +481,12 @@ impl FileSummarizer {
             content_hash.to_owned(),
             reason.to_owned(),
         );
-        self.query(move |db| db.fail_pending_file_summary(&session, &hash, &reason))
-            .await?;
+        self.query(move |connection| {
+            connection
+                .db
+                .fail_pending_file_summary(&session, &hash, &reason)
+        })
+        .await?;
         Ok(())
     }
 
@@ -461,14 +498,13 @@ impl FileSummarizer {
         outcome: std::result::Result<String, String>,
     ) -> Result<()> {
         let done = outcome.is_ok();
-        let started = Arc::clone(&self.started);
         let (session, hash) = (session_id.to_owned(), content_hash.to_owned());
-        self.query(move |db| {
+        self.query(move |Connection { db, started }| {
             match &outcome {
                 Ok(summary) => db.set_file_summary_done(&session, &hash, summary),
                 Err(reason) => db.set_file_summary_failed(&session, &hash, reason),
             }?;
-            lock(&started).retain(|(started_session, started_hash)| {
+            started.retain(|(started_session, started_hash)| {
                 (started_session, started_hash) != (&session, &hash)
             });
             Ok(())
@@ -536,11 +572,15 @@ async fn run_summary_task(
 
 #[cfg(test)]
 mod tests {
+    use std::pin::{Pin, pin};
+    use std::task::Poll;
+
     use serde_json::json;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use adamantine_core::config::Auth;
+    use adamantine_protocol::tokenizer::{ServerTokenizeFlavor, ServerTokenizer, TokenizerBackend};
 
     use super::*;
     use crate::chat::tests::{Store, api_url, context, store};
@@ -702,6 +742,50 @@ mod tests {
             .expect("the row is deleted");
 
         assert_eq!(stored(&store), None);
+    }
+
+    /// Polls `future` once, and returns what that poll gave.
+    async fn poll_once<F: Future>(mut future: Pin<&mut F>) -> Poll<F::Output> {
+        std::future::poll_fn(move |cx| Poll::Ready(future.as_mut().poll(cx))).await
+    }
+
+    #[tokio::test]
+    async fn discarding_waits_for_the_insert_a_dropped_summary_left_running_and_deletes_its_row() {
+        let store = store();
+        let server = MockServer::start().await;
+        let mut summarizer = summarizer(&store, &server);
+        let file = notes();
+        store
+            .reader
+            .execute_batch("BEGIN IMMEDIATE")
+            .expect("the write lock is held");
+        {
+            let mut summarize = pin!(summarizer.summarize(&store.session_id, &file));
+            assert!(
+                poll_once(summarize.as_mut()).await.is_pending(),
+                "the insert waits on the write lock"
+            );
+        }
+
+        let mut discard = pin!(summarizer.discard_started());
+        assert!(
+            poll_once(discard.as_mut()).await.is_pending(),
+            "discarding waits for the insert still running"
+        );
+        store
+            .reader
+            .execute_batch("COMMIT")
+            .expect("the write lock is released");
+        discard.await.expect("the row is deleted");
+
+        assert_eq!(stored(&store), None);
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -892,7 +976,7 @@ mod tests {
         let hash = notes().content_hash;
 
         assert_eq!(
-            summarizer.progress(&store.session_id, &hash).unwrap(),
+            summarizer.progress(&store.session_id, &hash).await.unwrap(),
             SummaryProgress::Absent
         );
         summarizer
@@ -930,6 +1014,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_row_another_summarizer_took_over_first_is_left_to_it() {
+        let store = store();
+        let server = MockServer::start().await;
+        completing(&server, reply("duplicate")).await;
+        seed(&store, FileSummaryStatus::Pending, "");
+        backdate(&store);
+        let mut summarizer = summarizer(&store, &server);
+        summarizer.per_file_timeout = PER_FILE_TIMEOUT;
+        let hash = notes().content_hash;
+        let abandoned = store
+            .reader
+            .file_summary(&store.session_id, &hash)
+            .unwrap()
+            .expect("the abandoned row is read");
+        store
+            .reader
+            .delete_pending_file_summary(&store.session_id, &hash)
+            .unwrap();
+        seed(&store, FileSummaryStatus::Pending, "");
+
+        summarizer
+            .take_over(&store.session_id, &notes(), &abandoned)
+            .await
+            .expect("the row is left to the other summarizer");
+
+        assert_eq!(
+            stored(&store).map(|(status, _)| status),
+            Some(FileSummaryStatus::Pending)
+        );
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_the_tokenizer_cannot_count_is_an_error_and_its_row_is_discarded_not_failed()
+    {
+        let store = store();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("loading model"))
+            .mount(&server)
+            .await;
+        completing(&server, reply("unused")).await;
+        let mut summarizer = summarizer(&store, &server);
+        summarizer.token_counter =
+            TokenCounter::new_with_backend(TokenizerBackend::Server(ServerTokenizer::new(
+                ApiClient::new(&api_url(&server), false, Auth::None),
+                ServerTokenizeFlavor::LlamaCpp,
+            )));
+
+        let error = summarizer
+            .ensure_ready(&store.session_id, &[notes()])
+            .await
+            .expect_err("the request cannot be counted");
+        assert!(matches!(error, FileSummaryError::Count { .. }), "{error:?}");
+        summarizer
+            .discard_started()
+            .await
+            .expect("the row is deleted");
+
+        assert_eq!(stored(&store), None, "the file is summarized next time");
+        let completions = server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|request| request.url.path() == "/v1/completions")
+            .count();
+        assert_eq!(completions, 0);
+    }
+
+    #[tokio::test]
     async fn a_recent_pending_row_is_in_progress_and_progress_reads_the_other_states() {
         let store = store();
         let server = MockServer::start().await;
@@ -937,22 +1099,32 @@ mod tests {
         let mut summarizer = summarizer(&store, &server);
         summarizer.per_file_timeout = PER_FILE_TIMEOUT;
         let hash = notes().content_hash;
-        let progress =
-            |summarizer: &FileSummarizer| summarizer.progress(&store.session_id, &hash).unwrap();
+        let progress = async |summarizer: &FileSummarizer| {
+            summarizer.progress(&store.session_id, &hash).await.unwrap()
+        };
 
-        assert_eq!(progress(&summarizer), SummaryProgress::InProgress);
+        assert_eq!(progress(&summarizer).await, SummaryProgress::InProgress);
         store
             .reader
             .set_file_summary_failed(&store.session_id, &hash, "why")
             .unwrap();
-        assert_eq!(progress(&summarizer), SummaryProgress::Failed("why".into()));
+        assert_eq!(
+            progress(&summarizer).await,
+            SummaryProgress::Failed("why".into())
+        );
         store
             .reader
             .set_file_summary_done(&store.session_id, &hash, "text")
             .unwrap();
-        assert_eq!(progress(&summarizer), SummaryProgress::Done("text".into()));
         assert_eq!(
-            summarizer.progress(&store.session_id, "other").unwrap(),
+            progress(&summarizer).await,
+            SummaryProgress::Done("text".into())
+        );
+        assert_eq!(
+            summarizer
+                .progress(&store.session_id, "other")
+                .await
+                .unwrap(),
             SummaryProgress::Absent
         );
     }

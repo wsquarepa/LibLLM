@@ -1085,6 +1085,65 @@ mod tests {
     }
 
     #[test]
+    fn injected_entries_and_notes_never_shift_which_files_a_user_message_names() {
+        let (_dir, db) = database();
+        let lore = Entry {
+            depth: 1,
+            ..constant("Between", 1, true)
+        };
+        let book = db
+            .insert_worldbook(&WorldBook {
+                name: "Book".to_owned(),
+                entries: vec![lore],
+            })
+            .expect("book is stored");
+        let mut session = Session {
+            worldbooks: vec![book],
+            author_note: Some(AuthorNote {
+                text: "NOTE".to_owned(),
+                depth: 3,
+                at_top: false,
+            }),
+            ..Session::default()
+        };
+        for message in [
+            Message::new(Role::System, build_snapshot_body("notes.md", "the notes")),
+            Message::new(Role::User, "first @notes.md @plan.md".to_owned()),
+            Message::new(Role::Assistant, "Read them.".to_owned()),
+            Message::new(Role::System, build_snapshot_body("plan.md", "the plan")),
+            Message::new(Role::User, "second @notes.md @plan.md".to_owned()),
+        ] {
+            session.tree.push(session.tree.head(), message);
+        }
+
+        let prompt = TurnPrompt::load(
+            &session,
+            Some(&db),
+            &ContextManager::new(4096),
+            &[],
+            &[],
+            &TurnPresets {
+                instruct: &InstructPreset::default(),
+                reasoning: None,
+                context: &default_context(),
+            },
+            &SystemSources::default(),
+        )
+        .expect("prompt loads")
+        .with_files(&FilesConfig::default())
+        .render(0)
+        .text;
+
+        let note = prompt.find("NOTE").expect("the note is injected");
+        let lore = prompt.find("Between-LORE").expect("the entry is injected");
+        let plan = prompt.find("<<<FILE plan.md>>>").expect("the plan is sent");
+        let second = prompt.find("second").expect("the second message is sent");
+        assert!(note < plan && plan < lore && lore < second, "{prompt}");
+        assert!(prompt.contains("first [notes.md] @plan.md"), "{prompt}");
+        assert!(prompt.contains("second @notes.md [plan.md]"), "{prompt}");
+    }
+
+    #[test]
     fn global_books_apply_first_and_each_book_applies_once() {
         let [shared, own, global] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
         let session = Session {

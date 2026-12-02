@@ -177,6 +177,35 @@ pub fn delete_pending(conn: &Connection, session_id: &str, content_hash: &str) -
     Ok(n)
 }
 
+/// Deletes the row when it is still `pending` and last changed at `updated_at`, as the summarizer
+/// taking over an abandoned row read it, so that of two summarizers taking over the same row only
+/// the first deletes it. Returns the number of rows deleted.
+pub fn delete_abandoned(
+    conn: &Connection,
+    session_id: &str,
+    content_hash: &str,
+    updated_at: &str,
+) -> Result<usize> {
+    let n = conn
+        .execute(
+            "DELETE FROM file_summaries
+             WHERE session_id = ?1 AND content_hash = ?2 AND status = 'pending'
+               AND updated_at = ?3",
+            params![session_id, content_hash, updated_at],
+        )
+        .map_err(|source| DbError::Query {
+            context: "failed to delete abandoned file_summaries row".to_owned(),
+            source,
+        })?;
+    tracing::debug!(
+        session_id = %session_id,
+        content_hash = %content_hash,
+        deleted = n,
+        "db.file_summaries.delete_abandoned"
+    );
+    Ok(n)
+}
+
 /// Deletes the row when it is `done` or `failed`, so that a new summary can be asked for. A
 /// `pending` row is left to whoever is making it. Returns the number of rows deleted.
 pub fn delete_settled(conn: &Connection, session_id: &str, content_hash: &str) -> Result<usize> {
@@ -379,6 +408,28 @@ mod tests {
 
         assert!(lookup(&conn, "s1", "pending").unwrap().is_none());
         assert!(lookup(&conn, "s1", "done").unwrap().is_some());
+    }
+
+    #[test]
+    fn delete_abandoned_deletes_only_the_pending_row_as_it_was_read() {
+        let conn = setup();
+        insert_pending(&conn, "s1", "hash1", "a.md").unwrap();
+        conn.execute(
+            "UPDATE file_summaries SET updated_at = '2000-01-01T00:00:00Z'",
+            [],
+        )
+        .unwrap();
+        let seen = lookup(&conn, "s1", "hash1").unwrap().unwrap().updated_at;
+        assert_eq!(delete_abandoned(&conn, "s1", "hash1", &seen).unwrap(), 1);
+
+        insert_pending(&conn, "s1", "hash1", "a.md").unwrap();
+        assert_eq!(delete_abandoned(&conn, "s1", "hash1", &seen).unwrap(), 0);
+        assert!(lookup(&conn, "s1", "hash1").unwrap().is_some());
+
+        insert_pending(&conn, "s1", "hash2", "b.md").unwrap();
+        set_done(&conn, "s1", "hash2", "text").unwrap();
+        let done = lookup(&conn, "s1", "hash2").unwrap().unwrap().updated_at;
+        assert_eq!(delete_abandoned(&conn, "s1", "hash2", &done).unwrap(), 0);
     }
 
     #[test]

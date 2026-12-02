@@ -1,13 +1,14 @@
 //! Condensing (ADR-0031): replacing the older part of a branch path with a Summary once the next
 //! turn prompt nears the context limit, keeping the newest messages verbatim.
 //!
-//! [`condense`] runs [`plan`] and [`CondensePlan::run`] to splice in a Summary when due;
+//! [`plan`] decides whether a Summary is due, and [`CondensePlan::run`] splices it in;
 //! [`plan_edit`] plans the same for the edit of a user message.
 //! [`plan_regeneration`] supplies the existing Summary's range to the same runner.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
-use adamantine_core::files::{files_to_summarize_from_messages, is_snapshot};
+use adamantine_core::files::{FileToSummarize, files_to_summarize_from_messages, is_snapshot};
 use adamantine_core::session::{Message, Node, NodeId, Role, Session};
 use adamantine_core::text::error_chain;
 use adamantine_protocol::ApiError;
@@ -119,24 +120,6 @@ fn store_summary_text(
     node.message.content = text.to_owned();
     db.upsert_message(session_id, &node)
         .map_err(CondenseError::Storage)
-}
-
-/// Condenses the branch the next request of `session_id` is answered from when it is due, as
-/// [`plan`] decides, and stores the Summary, as [`CondensePlan::run`] does. `replaced` and
-/// `sent` are as [`plan`] takes them.
-///
-/// Errors as [`plan`] and [`CondensePlan::run`] do.
-pub async fn condense(
-    ctx: &ChatContext,
-    session_id: &str,
-    replaced: Option<NodeId>,
-    sent: Vec<Message>,
-    stop: &StopHandle,
-) -> Result<Condensed, CondenseError> {
-    match plan(ctx, session_id, replaced, sent).await? {
-        Some(plan) => plan.run(ctx, stop).await,
-        None => Ok(Condensed::NotNeeded),
-    }
 }
 
 #[derive(Debug)]
@@ -398,11 +381,6 @@ pub(crate) fn is_file_snapshot(message: &Message) -> bool {
 }
 
 impl CondensePlan {
-    /// How many messages the Summary stands in for, the previous Summary not counted.
-    pub fn condensed(&self) -> usize {
-        self.condensed
-    }
-
     /// Asks for the Summary and stores it above the oldest kept message for a new Summary
     /// or replaces the existing node's text for a regeneration.
     /// The request goes to `[summarization] api_url`, or the main URL when it
@@ -426,6 +404,10 @@ impl CondensePlan {
         ctx: &ChatContext,
         stop: &StopHandle,
     ) -> Result<Condensed, CondenseError> {
+        let files = files_to_summarize_from_messages(&self.request);
+        if files.is_empty() {
+            return self.summarize_and_store(ctx, stop, None).await;
+        }
         let open_ctx = ctx.clone();
         let mut file_summarizer =
             tokio::task::spawn_blocking(move || FileSummarizer::open(&open_ctx))
@@ -433,7 +415,7 @@ impl CondensePlan {
                 .map_err(CondenseError::Interrupted)?
                 .map_err(CondenseError::FileSummaries)?;
         let outcome = self
-            .summarize_and_store(ctx, stop, &mut file_summarizer)
+            .summarize_and_store(ctx, stop, Some((&mut file_summarizer, files)))
             .await;
         if matches!(outcome, Ok(Condensed::Stored { .. })) {
             return outcome;
@@ -449,18 +431,17 @@ impl CondensePlan {
         outcome
     }
 
-    /// [`Self::run`] once `file_summarizer` is open, without deleting the file summaries it
-    /// started when it does not store the Summary.
+    /// [`Self::run`] with the file summarizer open on the request's `files`, when it has any,
+    /// without deleting the file summaries it started when it does not store the Summary.
     async fn summarize_and_store(
         self,
         ctx: &ChatContext,
         stop: &StopHandle,
-        file_summarizer: &mut FileSummarizer,
+        files: Option<(&mut FileSummarizer, Vec<FileToSummarize>)>,
     ) -> Result<Condensed, CondenseError> {
         let client = ctx.summarization_client();
         let url = client.completions_url();
         let summarizer = Summarizer::new(client, ctx.summarization.prompt.clone());
-        let files = files_to_summarize_from_messages(&self.request);
         let request: Vec<&Message> = self.request.iter().collect();
         let budget = ctx
             .context_limit
@@ -469,7 +450,12 @@ impl CondensePlan {
             biased;
             () = stop.stopped() => None,
             summarized = async {
-                let file_summaries = file_summarizer.ensure_ready(&self.session_id, &files).await?;
+                let file_summaries = match files {
+                    Some((file_summarizer, files)) => {
+                        file_summarizer.ensure_ready(&self.session_id, &files).await?
+                    }
+                    None => HashMap::new(),
+                };
                 Ok::<_, FileSummaryError>(
                     summarizer
                         .summarize(
@@ -546,6 +532,21 @@ mod tests {
 
     use super::*;
     use crate::chat::tests::{Store, all_events, api_url, context, sse_body, store, stored};
+
+    /// Condenses the branch the next request of `session_id` is answered from when it is due,
+    /// as a front end does: [`plan`], then [`CondensePlan::run`].
+    async fn condense(
+        ctx: &ChatContext,
+        session_id: &str,
+        replaced: Option<NodeId>,
+        sent: Vec<Message>,
+        stop: &StopHandle,
+    ) -> Result<Condensed, CondenseError> {
+        match plan(ctx, session_id, replaced, sent).await? {
+            Some(plan) => plan.run(ctx, stop).await,
+            None => Ok(Condensed::NotNeeded),
+        }
+    }
 
     /// A message long enough that a handful of them cross the trigger of [`condensing_context`].
     fn long(role: Role, word: &str) -> Message {
@@ -967,6 +968,74 @@ mod tests {
             left.is_none(),
             "the summary it started is retried next time, not left pending: {:?}",
             left.map(|row| row.status)
+        );
+    }
+
+    /// A context for the edits and plans that ask no server anything.
+    fn offline_context(store: &Store) -> ChatContext {
+        context(store, "http://127.0.0.1:9/v1")
+    }
+
+    #[test]
+    fn an_edit_of_a_summary_is_refused_when_blank_not_a_summary_or_changed_meanwhile() {
+        let mut store = store();
+        let ids = store_branch(
+            &mut store,
+            vec![
+                long(Role::User, "apple"),
+                Message::new(Role::Summary, "They met.".to_owned()),
+            ],
+        );
+        let ctx = offline_context(&store);
+        let edit = |node_id, original: &str, text: &str| {
+            edit_summary(&ctx, &store.session_id, node_id, original, text)
+        };
+
+        let blank = edit(ids[1], "They met.", " \n ");
+        let not_summary = edit(ids[0], &"apple ".repeat(60), "They met.");
+        let changed = edit(ids[1], "They parted.", "They met twice.");
+
+        assert!(matches!(blank, Err(CondenseError::BlankEdit)), "{blank:?}");
+        assert!(
+            matches!(not_summary, Err(CondenseError::NotSummary { node_id, .. }) if node_id == ids[0]),
+            "{not_summary:?}"
+        );
+        assert!(
+            matches!(changed, Err(CondenseError::BranchChanged { node_id, .. }) if node_id == ids[1]),
+            "{changed:?}"
+        );
+        let session = stored(&store);
+        assert_eq!(
+            session
+                .tree
+                .node(ids[1])
+                .map(|node| node.message.content.as_str()),
+            Some("They met.")
+        );
+    }
+
+    #[tokio::test]
+    async fn regenerating_is_refused_for_a_message_not_a_summary_or_a_summary_with_nothing_above() {
+        let mut store = store();
+        let ids = store_branch(
+            &mut store,
+            vec![
+                Message::new(Role::Summary, "Nothing came before.".to_owned()),
+                long(Role::User, "apple"),
+            ],
+        );
+        let ctx = offline_context(&store);
+
+        let not_summary = plan_regeneration(&ctx, &store.session_id, ids[1]).await;
+        let no_range = plan_regeneration(&ctx, &store.session_id, ids[0]).await;
+
+        assert!(
+            matches!(not_summary, Err(CondenseError::NotSummary { node_id, .. }) if node_id == ids[1]),
+            "{not_summary:?}"
+        );
+        assert!(
+            matches!(no_range, Err(CondenseError::NoSummaryRange { node_id, .. }) if node_id == ids[0]),
+            "{no_range:?}"
         );
     }
 

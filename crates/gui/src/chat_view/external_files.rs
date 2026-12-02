@@ -17,6 +17,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Escape;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
+use tokio::sync::oneshot;
 use url::Url;
 
 use super::attach::basename;
@@ -38,6 +39,7 @@ const LOOKUP_LIMIT: Duration = Duration::from_secs(1);
 /// hung mount would park one more; beyond it a pasted path is not offered.
 const MAX_RUNNING_LOOKUPS: usize = 4;
 static RUNNING_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+const LOOKUP_THREAD_NAME: &str = "adamantine-paste-lookup";
 /// The share of the theme's primary colour that tints the composer card during a drag.
 const DROP_TINT_ALPHA: f32 = 0.1;
 const ROW_PADDING_X: Pixels = px(12.);
@@ -76,6 +78,63 @@ impl Drop for LookupSlot {
     fn drop(&mut self) {
         RUNNING_LOOKUPS.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// Why a lookup of a pasted path found nothing.
+#[derive(Debug, thiserror::Error)]
+enum LookupError {
+    #[error("the lookup took longer than its limit")]
+    TimedOut,
+    #[error("could not start the lookup's thread")]
+    Spawn(#[source] std::io::Error),
+    #[error("the lookup's thread ended without an answer")]
+    Abandoned,
+}
+
+/// Runs `stat` on a thread of its own, which holds `slot` until `stat` returns, and waits at
+/// most `limit` for its answer. Runs inside a tokio runtime, for the timer.
+///
+/// The thread is deliberately not one of the runtime's blocking threads: dropping a tokio
+/// runtime waits for every blocking task without limit, and GPUI drops its globals, the GUI's
+/// runtime among them, while the app quits. A stat stuck on a hung mount would then keep the app
+/// from quitting. A thread of its own is left behind instead and ends with the process.
+async fn look_up_within(
+    slot: LookupSlot,
+    limit: Duration,
+    stat: impl FnOnce() -> Option<u64> + Send + 'static,
+) -> Result<Option<u64>, LookupError> {
+    let (answer, answered) = oneshot::channel();
+    std::thread::Builder::new()
+        .name(LOOKUP_THREAD_NAME.to_owned())
+        .spawn(move || {
+            let _slot = slot;
+            // The receiver is gone once the lookup has timed out, and nobody waits any more.
+            answer.send(stat()).ok();
+        })
+        .map_err(LookupError::Spawn)?;
+    match tokio::time::timeout(limit, answered).await {
+        Ok(Ok(size)) => Ok(size),
+        Ok(Err(_)) => Err(LookupError::Abandoned),
+        Err(_) => Err(LookupError::TimedOut),
+    }
+}
+
+/// The bytes of `after` that a paste of `text` over `selection` of `before` inserted, when
+/// `after` is exactly `before` with that one paste made, which a paste at several cursors is
+/// not.
+fn pasted_range(
+    before: &str,
+    selection: Range<usize>,
+    text: &str,
+    after: &str,
+) -> Option<Range<usize>> {
+    let kept_before = before.get(..selection.start)?;
+    let kept_after = before.get(selection.end..)?;
+    let one_paste = after.len() == kept_before.len() + text.len() + kept_after.len()
+        && after.starts_with(kept_before)
+        && after.ends_with(kept_after)
+        && after.get(selection.start..selection.start + text.len()) == Some(text);
+    one_paste.then(|| selection.start..selection.start + text.len())
 }
 
 /// Whether `path` is absolute and on a local drive or filesystem. A UNC or device path names a
@@ -187,33 +246,34 @@ impl ChatView {
         if let Some(text) = item.text()
             && let Some(path) = pasted_file_path(&text)
         {
-            let start = self.composer.read(cx).selected_range().start;
+            let composer = self.composer.read(cx);
+            let before = composer.value();
+            let selection = composer.selected_range();
             // Runs once the field's own paste, which comes after this hook, has edited the draft.
             cx.defer_in(window, move |view, window, cx| {
-                view.look_up_pasted(path, &text, start, window, cx);
+                view.look_up_pasted(path, &text, &before, selection, window, cx);
             });
         }
         false
     }
 
-    /// Starts looking up `path`, which the field has just pasted as `text` at byte `start`, unless
-    /// the draft does not hold it there, as when the field took no paste or pasted it at
-    /// several cursors. Supersedes any earlier offer.
+    /// Starts looking up `path`, which the field has just pasted as `text` over `selection` of
+    /// the draft `before`, unless the draft is not exactly that one paste, as when the field took
+    /// no paste or pasted at several cursors. Supersedes any earlier offer.
     fn look_up_pasted(
         &mut self,
         path: PathBuf,
         text: &str,
-        start: usize,
+        before: &str,
+        selection: Range<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.end_paste_offer(window, cx);
-        let composer = self.composer.read(cx);
-        let range = start..start + text.len();
-        let draft = composer.value();
-        if composer.cursor() != range.end || draft.get(range.clone()) != Some(text) {
+        let draft = self.composer.read(cx).value();
+        let Some(range) = pasted_range(before, selection, text, &draft) else {
             return;
-        }
+        };
         let Some(slot) = LookupSlot::take() else {
             tracing::warn!(
                 running = MAX_RUNNING_LOOKUPS,
@@ -231,22 +291,19 @@ impl ChatView {
             path: path.clone(),
             found: None,
         });
-        let size = tokio_bridge::spawn(cx, async move {
-            let stat = tokio::task::spawn_blocking(move || {
-                let _slot = slot;
-                file_size(&path)
-            });
-            tokio::time::timeout(LOOKUP_LIMIT, stat).await
-        });
+        let size = tokio_bridge::spawn(
+            cx,
+            look_up_within(slot, LOOKUP_LIMIT, move || file_size(&path)),
+        );
         cx.spawn_in(window, async move |this, cx| {
             let size = match size.await {
-                Ok(Ok(Ok(size))) => size,
-                Ok(Ok(Err(error))) => {
-                    tracing::warn!(error = %error, "chat_view.paste_lookup");
+                Ok(Ok(size)) => size,
+                Ok(Err(LookupError::TimedOut)) => {
+                    tracing::info!(result = "timed_out", "chat_view.paste_lookup");
                     None
                 }
-                Ok(Err(_)) => {
-                    tracing::info!(result = "timed_out", "chat_view.paste_lookup");
+                Ok(Err(error)) => {
+                    tracing::warn!(error = %error_chain(&error), "chat_view.paste_lookup");
                     None
                 }
                 Err(error) => {
@@ -417,8 +474,101 @@ impl ChatView {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
+    use std::thread;
+    use std::time::{Duration, Instant};
 
-    use super::pasted_file_path;
+    use super::{
+        LookupError, LookupSlot, MAX_RUNNING_LOOKUPS, RUNNING_LOOKUPS, look_up_within,
+        pasted_file_path, pasted_range,
+    };
+
+    /// The tests that take lookup slots share the process-wide count, so they take turns.
+    static SLOTS: Mutex<()> = Mutex::new(());
+
+    fn slots() -> MutexGuard<'static, ()> {
+        SLOTS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    const PATIENCE: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn a_paste_at_the_selection_is_found_and_any_other_edit_is_not() {
+        assert_eq!(pasted_range("See ", 4..4, "/a", "See /a"), Some(4..6));
+        assert_eq!(pasted_range("replace me", 0..10, "/a", "/a"), Some(0..2));
+        assert_eq!(pasted_range("é and", 2..2, "/a", "é/a and"), Some(2..4));
+        assert_eq!(pasted_range("See ", 4..4, "/a", "See "), None, "no paste");
+        assert_eq!(
+            pasted_range("x\ny", 0..0, "/a", "/ax\n/ay"),
+            None,
+            "a paste at two cursors, the active one first"
+        );
+        assert_eq!(
+            pasted_range("x\ny", 2..2, "/a", "/ax\n/ay"),
+            None,
+            "a paste at two cursors, the active one last"
+        );
+    }
+
+    #[test]
+    fn no_more_than_the_cap_of_lookups_hold_a_slot_at_once() {
+        let _turn = slots();
+        let mut taken: Vec<LookupSlot> = (0..MAX_RUNNING_LOOKUPS)
+            .map(|_| LookupSlot::take().expect("a slot is free"))
+            .collect();
+        assert!(LookupSlot::take().is_none(), "the cap is reached");
+        taken.pop();
+        assert!(LookupSlot::take().is_some(), "a freed slot is taken again");
+    }
+
+    #[test]
+    fn a_stuck_lookup_times_out_keeps_its_slot_and_never_holds_up_its_runtime() {
+        let _turn = slots();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("the runtime starts");
+        let (release, released) = mpsc::channel::<()>();
+        let slot = LookupSlot::take().expect("a slot is free");
+
+        let answer = runtime.block_on(look_up_within(slot, Duration::from_millis(10), move || {
+            released.recv().ok();
+            Some(1)
+        }));
+
+        assert!(matches!(answer, Err(LookupError::TimedOut)), "{answer:?}");
+        assert_eq!(RUNNING_LOOKUPS.load(Ordering::Acquire), 1);
+        let (dropped, runtime_dropped) = mpsc::channel();
+        thread::spawn(move || {
+            drop(runtime);
+            dropped.send(()).ok();
+        });
+        assert!(
+            runtime_dropped.recv_timeout(PATIENCE).is_ok(),
+            "dropping the runtime, as quitting does, waits for the stuck lookup"
+        );
+        release.send(()).expect("the lookup still waits");
+        let deadline = Instant::now() + PATIENCE;
+        while RUNNING_LOOKUPS.load(Ordering::Acquire) != 0 {
+            assert!(Instant::now() < deadline, "the slot is never given back");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_lookup_within_its_limit_answers() {
+        let _turn = slots();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("the runtime starts");
+        let slot = LookupSlot::take().expect("a slot is free");
+
+        let answer = runtime.block_on(look_up_within(slot, PATIENCE, || Some(7)));
+
+        assert!(matches!(answer, Ok(Some(7))), "{answer:?}");
+    }
 
     #[cfg(unix)]
     #[test]

@@ -38,8 +38,10 @@ enum TextAgentError {
     Spawn(#[source] io::Error),
     #[error("cannot read the readiness notification of {PROGRAM}")]
     Notify(#[source] io::Error),
-    #[error("{PROGRAM} exited before it was ready ({status})")]
-    Exited { status: ExitStatus },
+    #[error("cannot read what {PROGRAM} wrote on stderr")]
+    Stderr(#[source] io::Error),
+    #[error("{PROGRAM} exited before it was ready ({status}): {stderr}")]
+    Exited { status: ExitStatus, stderr: String },
 }
 
 /// The platform's check with pkttyagent running for its duration.
@@ -90,17 +92,34 @@ impl TextAgent {
             .args(arguments(process::id(), start_time))
             .stdin(Stdio::inherit())
             .stdout(notifier)
-            .stderr(Stdio::inherit())
+            // pkttyagent writes to stderr only when it fails to start, and prompts on the
+            // controlling terminal, so capturing it keeps that failure out of the user's terminal
+            // and in the log, beside admc's own line for the outcome.
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(TextAgentError::Spawn)?;
         let mut agent = Self { child };
         notifications
             .read_to_end(&mut Vec::new())
             .map_err(TextAgentError::Notify)?;
-        match agent.child.try_wait().map_err(TextAgentError::Notify)? {
-            Some(status) => Err(TextAgentError::Exited { status }),
-            None => Ok(agent),
+        let Some(status) = agent.child.try_wait().map_err(TextAgentError::Notify)? else {
+            return Ok(agent);
+        };
+        let mut stderr = Vec::new();
+        if let Some(mut pipe) = agent.child.stderr.take() {
+            pipe.read_to_end(&mut stderr)
+                .map_err(TextAgentError::Stderr)?;
         }
+        Err(exited(status, &stderr))
+    }
+}
+
+/// The error of a pkttyagent that exited with `status` before it was ready, keeping what it wrote
+/// on stderr so the reason reaches the log instead of the user's terminal.
+fn exited(status: ExitStatus, stderr: &[u8]) -> TextAgentError {
+    TextAgentError::Exited {
+        status,
+        stderr: String::from_utf8_lossy(stderr).trim().to_owned(),
     }
 }
 
@@ -165,6 +184,22 @@ mod tests {
         assert_eq!(start_time("2090047 (cat) R 2090045"), None);
         assert_eq!(start_time("2090047 cat R"), None);
         assert_eq!(start_time(&STAT.replace("538274", "soon")), None);
+    }
+
+    #[test]
+    fn an_agent_that_exits_early_is_reported_with_what_it_wrote_on_stderr() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let error = exited(
+            ExitStatus::from_raw(1 << 8),
+            b"Authorization not available. Check if polkit service is running.\n",
+        );
+
+        assert_eq!(
+            error.to_string(),
+            "pkttyagent exited before it was ready (exit status: 1): \
+             Authorization not available. Check if polkit service is running."
+        );
     }
 
     #[test]

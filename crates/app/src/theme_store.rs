@@ -173,11 +173,11 @@ pub enum ThemeFileError {
         theme: Box<StoredTheme>,
         with: PathBuf,
     },
-    #[error("the theme in {path} has `{MODE_KEY}` {}, not \"light\" or \"dark\"", shown(.value.as_ref()))]
+    #[error("the theme in {path} has `{MODE_KEY}` {}, not \"light\" or \"dark\"", shown(.value.as_deref()))]
     Mode {
         path: PathBuf,
         name: String,
-        value: Option<Value>,
+        value: Option<Box<Value>>,
     },
     #[error("the theme in {path} sets the unknown app colour `{key}` to {value}")]
     UnknownAppColour {
@@ -775,7 +775,7 @@ fn check_theme(
         Some(Value::String(mode)) if mode == "light" => Mode::Light,
         Some(Value::String(mode)) if mode == "dark" => Mode::Dark,
         value => {
-            let value = value.cloned();
+            let value = value.cloned().map(Box::new);
             return Err(ThemeFileError::Mode { path, name, value });
         }
     };

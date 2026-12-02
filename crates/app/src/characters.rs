@@ -25,7 +25,7 @@ pub enum CharacterImportError {
     Storage {
         path: PathBuf,
         #[source]
-        source: DbError,
+        source: Box<DbError>,
     },
 }
 
@@ -59,7 +59,7 @@ pub fn import_character(
     db.insert_character_with_picture(&slug, &card, picture.as_deref())
         .map_err(|source| CharacterImportError::Storage {
             path: path.to_owned(),
-            source,
+            source: Box::new(source),
         })?;
     Ok((slug, card))
 }

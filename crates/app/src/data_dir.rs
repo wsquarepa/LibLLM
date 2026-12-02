@@ -100,13 +100,13 @@ pub enum DataDirError {
     PlaintextUnreadable {
         path: PathBuf,
         #[source]
-        source: DbError,
+        source: Box<DbError>,
     },
     #[error("failed to open the database in {}", .path.display())]
     Storage {
         path: PathBuf,
         #[source]
-        source: DbError,
+        source: Box<DbError>,
     },
 }
 
@@ -123,7 +123,7 @@ pub enum UnlockError {
     Storage {
         path: PathBuf,
         #[source]
-        source: DbError,
+        source: Box<DbError>,
     },
 }
 
@@ -443,12 +443,12 @@ fn database_open_error(path: &Path, key: Option<&DerivedKey>, source: DbError) -
     if key.is_none() && is_not_a_database(&source) {
         DataDirError::PlaintextUnreadable {
             path: path.to_path_buf(),
-            source,
+            source: Box::new(source),
         }
     } else {
         DataDirError::Storage {
             path: path.to_path_buf(),
-            source,
+            source: Box::new(source),
         }
     }
 }

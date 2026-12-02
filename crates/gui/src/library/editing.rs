@@ -50,7 +50,7 @@ pub(crate) enum Arrival {
 }
 
 impl Arrival {
-    /// Where Save, Cancel, Escape or Back lead.
+    /// Where Save, Cancel and Escape lead; Back always leads to the list.
     pub(super) fn finished(self) -> Leave {
         match self {
             Self::FromList => Leave::ToList,
@@ -771,16 +771,7 @@ impl Library {
                             .icon(IconName::ArrowLeft)
                             .label("Back")
                             .on_click(cx.listener(|library, _, window, cx| {
-                                if let Some(finished) =
-                                    library.editor.as_ref().map(OpenEditor::finished)
-                                {
-                                    let leave = if library.kind == Kind::SystemPrompt {
-                                        finished
-                                    } else {
-                                        Leave::ToList
-                                    };
-                                    library.request_leave(leave, window, cx);
-                                }
+                                library.request_leave(Leave::ToList, window, cx);
                             })),
                     ),
             )

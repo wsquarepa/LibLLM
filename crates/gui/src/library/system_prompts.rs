@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::detail::marked;
 use super::row_list::{Row, RowList, RowListView, menu_item, row_frame};
 use super::system_prompt_editor::{Draft, EditorDraft, SystemPromptEditorStart};
-use super::{Arrival, DuplicateItem, Kind, Layout, Library, LibraryEvent, NewItem, usage_label};
+use super::{Arrival, Kind, Layout, Library, LibraryEvent, usage_label};
 use crate::confirm;
 use crate::detail_panel;
 use crate::dialog_controls::labelled_button;
@@ -202,7 +202,12 @@ impl Library {
         }
     }
 
-    fn duplicate_system_prompt(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn duplicate_system_prompt(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_system_prompt_draft(
             SystemPromptEditorStart::Duplicate(id),
             Arrival::FromList,
@@ -322,14 +327,6 @@ impl Library {
             state: |library| &library.system_prompts.rows,
         }
         .render(self, width, layout, cx)
-        .on_action(cx.listener(|library, _: &NewItem, window, cx| {
-            library.new_system_prompt(window, cx);
-        }))
-        .on_action(cx.listener(|library, _: &DuplicateItem, window, cx| {
-            if let Some(entry) = library.system_prompts.rows.selected() {
-                library.duplicate_system_prompt(entry.prompt.id, window, cx);
-            }
-        }))
     }
 
     fn system_prompt_row(

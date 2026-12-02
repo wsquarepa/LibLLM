@@ -650,6 +650,10 @@ impl Library {
         self.editor.is_none() && self.kind == Kind::SamplingPreset
     }
 
+    fn browsing_system_prompts(&self) -> bool {
+        self.editor.is_none() && self.kind == Kind::SystemPrompt
+    }
+
     fn browsing_regex_rules(&self) -> bool {
         self.editor.is_none() && self.kind == Kind::RegexRule
     }

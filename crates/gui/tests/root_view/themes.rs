@@ -1125,9 +1125,12 @@ async fn opening_themes_from_a_toast_preserves_an_outside_editors_return_path(
 
     click(&mut visual, "theme-fallback-open-themes");
     assert!(rendered(&mut visual, "system-prompt-editor").is_some());
-    click(&mut visual, EDITOR_BACK_SELECTOR);
+    press(&mut visual, "escape");
 
-    assert!(library_closed(&view, &visual), "Back returns to the caller");
+    assert!(
+        library_closed(&view, &visual),
+        "Escape returns to the caller"
+    );
     assert_toast_text(&shown, "Could not open Themes");
 }
 

@@ -20,7 +20,7 @@ use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR,
     CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR,
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
-    EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
+    EDITOR_BACK_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
     FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
     IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR,
@@ -1286,6 +1286,36 @@ async fn system_prompt_keyboard_drafts_and_expanded_body_preserve_the_unsaved_gu
     assert!(!guard_open(&mut visual));
     keys(&mut visual, "escape");
     assert!(guard_open(&mut visual));
+}
+
+#[gpui::test]
+async fn system_prompt_shortcuts_work_from_the_filter_and_back_returns_to_the_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
+    let assistant = system_prompt_row(ASSISTANT_SYSTEM_PROMPT_ID);
+    wait_until(&mut visual, |visual| rendered(visual, assistant).is_some());
+    click(&mut visual, assistant);
+    click(&mut visual, LIBRARY_FILTER_SELECTOR);
+
+    keys(&mut visual, DUPLICATE_ITEM_KEYS);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / System prompts / Assistant copy")
+    );
+    click(&mut visual, EDITOR_BACK_SELECTOR);
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert!(!library_closed(&view, &visual));
+
+    click(&mut visual, LIBRARY_FILTER_SELECTOR);
+    keys(&mut visual, NEW_ITEM_KEYS);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / System prompts / New system prompt")
+    );
 }
 
 #[gpui::test]

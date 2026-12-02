@@ -68,22 +68,39 @@ impl SummaryState {
     }
 }
 
-/// The file of a stored message, whose summary is kept under its Session. A file that is still
-/// only a pending attachment has no target: it is in no Session yet, so nothing can be stored
-/// for it.
+/// Where a viewed file is held in its Session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Holding {
+    /// A stored message's file, whose summary can be asked for.
+    Stored,
+    /// A pending attachment of the Session's draft. Its summary is read, because a file with the
+    /// same text may already be summarized in the Session, but never asked for: nothing is
+    /// stored for a file that is not sent.
+    Pending,
+}
+
+/// A file as its Session's summaries are kept: under the Session, by the hash of its text.
 #[derive(Clone)]
 pub(super) struct SummaryTarget {
     session_id: String,
     file: FileToSummarize,
+    holding: Holding,
 }
 
 impl SummaryTarget {
-    /// The target of `file` in session `session_id`, or `None` for a file with no text.
-    pub(super) fn of(session_id: &str, file: &AttachedFile) -> Option<Self> {
+    /// The target of `file`, held as `holding` in session `session_id`, or `None` for a file
+    /// with no text.
+    pub(super) fn of(session_id: &str, file: &AttachedFile, holding: Holding) -> Option<Self> {
         (!file.text.is_empty()).then(|| Self {
             session_id: session_id.to_owned(),
             file: FileToSummarize::new(file.name.clone(), file.text.to_string()),
+            holding,
         })
+    }
+
+    /// Whether a summary of the file can be asked for.
+    pub(super) fn is_stored(&self) -> bool {
+        self.holding == Holding::Stored
     }
 }
 
@@ -102,7 +119,7 @@ fn open_reader(connection: &ChatConnection) -> Result<Option<FileSummarizer>, St
         .map_err(|error| user_text(&error))
 }
 
-/// The state of `target`. A file that is in no Session has none.
+/// The state of `target`. A file of a draft with no Session has none.
 fn read_state(reader: &FileSummarizer, target: Option<&SummaryTarget>) -> SummaryState {
     let Some(target) = target else {
         return SummaryState::NotYet;

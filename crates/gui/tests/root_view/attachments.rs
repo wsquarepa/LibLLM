@@ -1574,3 +1574,28 @@ async fn summarize_now_after_condensing_was_turned_off_asks_for_nothing_and_drop
     assert!(rendered(&mut visual, ATTACHMENT_VIEWER_SUMMARY_SELECTOR).is_none());
     assert_eq!(file_summary_requests(&runtime, &server), 0);
 }
+
+#[gpui::test]
+async fn a_pending_thumbnail_shows_the_sessions_summary_of_the_same_text_and_offers_no_action(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id, server) =
+        open_chat_over_stored_file(cx, &runtime, Config::default());
+    seed_file_summary(&id, FileSummaryStatus::Done, FIRST_SUMMARY);
+    let (_files, paths) = files_on_disk(&[("again.md", STORED_TEXT)]);
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual)
+            .iter()
+            .all(|label| label.ends_with("tokens"))
+            && !thumbnails(&view, visual).is_empty()
+    });
+
+    click(&mut visual, leak(thumbnail_selector(0)));
+    wait_for_summary(&view, &mut visual, FIRST_SUMMARY);
+
+    assert_eq!(summary_shown(&view, &visual).1, None);
+    assert_eq!(file_summary_requests(&runtime, &server), 0);
+}

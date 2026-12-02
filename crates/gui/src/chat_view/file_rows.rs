@@ -18,6 +18,7 @@ use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_fle
 use gpui_kit_assets::IconName;
 
 use super::composer::thousands_separated;
+use super::viewer_summary::Holding;
 use super::{ChatMessage, ChatView};
 use crate::theme;
 use crate::theme::type_scale::SECONDARY_SIZE;
@@ -259,8 +260,7 @@ impl ChatView {
         else {
             return;
         };
-        let session_id = self.shown.as_ref().map(|shown| shown.id.clone());
-        self.open_attachment_viewer(file, session_id.as_deref(), &focus, window, cx);
+        self.open_attachment_viewer(file, Holding::Stored, &focus, window, cx);
     }
 
     /// Opens the viewer on file `chip` of row `index` from the row's context menu, and gives
@@ -283,7 +283,6 @@ impl ChatView {
         let Some(focus) = self.message_focus.get(index).cloned() else {
             return;
         };
-        let session_id = self.shown.as_ref().map(|shown| shown.id.clone());
-        self.open_attachment_viewer(file, session_id.as_deref(), &focus, window, cx);
+        self.open_attachment_viewer(file, Holding::Stored, &focus, window, cx);
     }
 }

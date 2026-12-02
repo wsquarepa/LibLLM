@@ -25,7 +25,7 @@ use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, v
 use super::ChatView;
 use super::attach::{NOT_CONNECTED, read_context};
 use super::file_rows::{AttachedFile, sized, token_count};
-use super::viewer_summary::{self, Requested, SummaryState, SummaryTarget};
+use super::viewer_summary::{self, Holding, Requested, SummaryState, SummaryTarget};
 use crate::theme::type_scale::SECONDARY_SIZE;
 use crate::tokio_bridge;
 
@@ -83,8 +83,8 @@ pub(super) struct AttachmentViewer {
     /// The count of a stored chip's tokens. Dropping the task forgets the count.
     counting: Option<Task<()>>,
     connection: Option<ChatConnection>,
-    /// The file as its Session holds it, `None` for a pending attachment, which has no summary
-    /// to ask for.
+    /// The file as its Session holds it, `None` for a pending attachment of a draft with no
+    /// Session.
     target: Option<SummaryTarget>,
     summary: SummaryState,
     /// Why the last Regenerate failed, while the summary it left in place is shown.
@@ -135,9 +135,9 @@ impl AttachmentViewer {
         matches!(self.summary, SummaryState::Done(_)).then(|| viewer_summary::failure_text(reason))
     }
 
-    /// The action offered for the summary: none for a file that is in no Session.
+    /// The action offered for the summary: none for a file that is not stored in a Session.
     fn summary_action(&self) -> Option<&'static str> {
-        self.target.as_ref()?;
+        self.target.as_ref().filter(|target| target.is_stored())?;
         if self.regenerating {
             return None;
         }
@@ -372,21 +372,23 @@ impl ChatView {
         Some(viewer.read(cx).shown(cx))
     }
 
-    /// Opens the viewer on `file`. Closing it gives the focus to `return_focus`. A file whose
-    /// tokens were not counted yet is counted with the connection's tokenizer, not read from
-    /// disk again. `session_id` is the Session that holds the file, or `None` for a file not
-    /// yet attached to a message, which has no summary to ask for.
+    /// Opens the viewer on `file`, held as `holding` in the shown Session. Closing it gives the
+    /// focus to `return_focus`. A file whose tokens were not counted yet is counted with the
+    /// connection's tokenizer, not read from disk again.
     pub(super) fn open_attachment_viewer(
         &mut self,
         file: AttachedFile,
-        session_id: Option<&str>,
+        holding: Holding,
         return_focus: &FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let count_needed = file.tokens.is_none();
         let text = file.text.clone();
-        let target = session_id.and_then(|id| SummaryTarget::of(id, &file));
+        let target = self
+            .shown
+            .as_ref()
+            .and_then(|shown| SummaryTarget::of(&shown.id, &file, holding));
         let connection = self.connection.clone();
         let viewer = cx.new(|cx| AttachmentViewer::new(file, connection, target, window, cx));
         viewer.update(cx, |viewer, cx| viewer.follow_summary(cx));

@@ -19,6 +19,7 @@ use gpui_kit_assets::IconName;
 
 use super::file_rows::AttachedFile;
 use super::pending_attachments::{EntryId, PendingEntry, ReadOutcome};
+use super::viewer_summary::Holding;
 use super::{ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENTS_SELECTOR, ChatView};
 use crate::keyboard::{ATTACHMENT_CONTEXT, RemoveChip};
 use crate::theme;
@@ -291,7 +292,7 @@ impl ChatView {
         else {
             return;
         };
-        self.open_attachment_viewer(file, None, &focus, window, cx);
+        self.open_attachment_viewer(file, Holding::Pending, &focus, window, cx);
     }
 
     /// The paperclip at the start of the composer footer, while attachments are turned on.

@@ -51,6 +51,7 @@ interprocess = "2"
 lru = "0.18"
 markdown = "1"
 minijinja = { version = "2", default-features = false, features = ["builtins", "serde", "fuel"] }
+notify = "8.2"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
 objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "LAContext", "block2"] }

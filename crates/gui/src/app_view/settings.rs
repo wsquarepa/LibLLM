@@ -151,19 +151,32 @@ impl AppView {
         };
         let mode = self.settings.theme_mode();
         let config = &self.saved_config;
+        modal.update(cx, |modal, cx| {
+            modal.show(effective, mode, config, window, cx)
+        });
+        self.publish_theme_slots(&modal, window, cx);
+        self.publish_presets(&modal, window, cx);
+        self.publish_security(cx);
+    }
+
+    /// Offers the valid themes of each mode in the Appearance selects of `modal`, showing the
+    /// configured ones.
+    pub(super) fn publish_theme_slots(
+        &self,
+        modal: &Entity<SettingsModal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let themes = [Mode::Light, Mode::Dark].map(|mode| ThemeSlot {
             mode,
             names: self.themes.names(mode, cx),
             configured: self.settings.theme(mode).to_owned(),
         });
         modal.update(cx, |modal, cx| {
-            modal.show(effective, mode, config, window, cx);
             for slot in themes {
                 modal.show_themes(slot, window, cx);
             }
         });
-        self.publish_presets(&modal, window, cx);
-        self.publish_security(cx);
     }
 
     pub(super) fn publish_presets(
@@ -253,7 +266,6 @@ impl AppView {
         if self.effective.is_none() {
             return;
         }
-        self.reload_themes(window, cx);
         // A Library draft that changed comes first, as when the window closes: the
         // unsaved-changes guard asks about it and then asks for Settings again.
         if let Some(library) = self.library.clone()

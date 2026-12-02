@@ -261,7 +261,6 @@ impl AppView {
         self.show_library_system_prompts(&library, prompt, window, cx);
         self.show_library_regex_rules(&library, window, cx);
         self.show_library_world_books(&library, window, cx);
-        self.reload_themes(window, cx);
         self.show_library_themes(&library, cx);
         self.reload_library_entries(&library, cx);
         self.library = Some(library);

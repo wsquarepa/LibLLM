@@ -189,8 +189,13 @@ pub struct AppView {
     backend: BackendState,
     settings: Settings,
     theme_store: ThemeStore,
-    /// The custom themes, as read at startup and whenever Settings or the Library opens.
+    /// The custom themes, as read at startup and again on each change to the themes folder.
     themes: CustomThemes,
+    /// Reads the themes folder again on each change the store reports, while it is watched.
+    theme_watch: Option<Task<()>>,
+    /// Counts the synchronous re-reads of the themes folder, so the watcher can tell that one
+    /// overtook the listing it was reading.
+    theme_generation: u64,
     /// The configured theme the window shows a built-in in place of, as its toast says.
     theme_fallback: Option<Fallback>,
     update_check: UpdateCheck,
@@ -377,7 +382,9 @@ impl AppView {
         // they are few and small.
         let theme_store =
             ThemeStore::new(&adamantine_config::data_dir(), &theme::built_in_names(cx));
-        let themes = theme::load_custom(&theme_store, cx);
+        // Watching before the first read leaves no moment in which a change goes unseen.
+        let theme_changes = theme_store.watch();
+        let themes = theme::load_custom(theme_store.list(), cx);
         let theme_fallback = theme::apply(&config.appearance, &themes, window, cx);
         // Toasts need the window's root, which holds this view once it is made.
         cx.defer_in(window, |view: &mut Self, window, cx| {
@@ -433,6 +440,8 @@ impl AppView {
             settings: Settings::new(config),
             theme_store,
             themes,
+            theme_watch: None,
+            theme_generation: 0,
             theme_fallback,
             update_check,
             update_status: UpdateStatus::NotStarted,
@@ -513,6 +522,7 @@ impl AppView {
             focus_availability: None,
             focus_requests: None,
         };
+        view.watch_themes(theme_changes, window, cx);
         view.start(startup, window, cx);
         view
     }

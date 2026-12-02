@@ -3,7 +3,10 @@
 use std::fs;
 use std::path::Path;
 
-use adamantine_app::theme_store::{DeleteThemeError, Mode, same_theme_name};
+use adamantine_app::theme_store::{
+    DeleteThemeError, Mode, ThemeChanges, ThemeListing, ThemeStoreError, ThemeWatchError,
+    same_theme_name,
+};
 use adamantine_config::ConfigError;
 use adamantine_core::character::slugify;
 use adamantine_core::crypto::write_atomic_shared;
@@ -16,6 +19,7 @@ use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{Library, ThemeRequest};
 use crate::theme::{self, ThemeSource, mode_label};
+use crate::tokio_bridge;
 
 #[derive(Debug, thiserror::Error)]
 enum ThemeDeletionError {
@@ -46,16 +50,99 @@ impl AppView {
         }
     }
 
+    /// Reads the themes folder again off the foreground and shows it each time `changes`
+    /// reports a change, so a theme file added, edited or removed outside the app shows without
+    /// a restart. A listing that a [`Self::reload_themes`] overtook while it was read is
+    /// dropped, since the reload read the folder later. A folder that cannot be watched is
+    /// logged, and is then read again only after the app's own deletions and imports.
+    pub(super) fn watch_themes(
+        &mut self,
+        changes: Result<ThemeChanges, ThemeWatchError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changes = match changes {
+            Ok(changes) => changes,
+            Err(error) => {
+                tracing::warn!(error = %error_chain(&error), "theme.watch");
+                return;
+            }
+        };
+        self.theme_watch = Some(cx.spawn_in(window, async move |view, cx| {
+            while changes.changed().await {
+                let Ok((generation, listing)) = view.update(cx, |view, cx| {
+                    let store = view.theme_store.clone();
+                    let listing = tokio_bridge::spawn_blocking(cx, move || store.list());
+                    (view.theme_generation, listing)
+                }) else {
+                    return;
+                };
+                let listing = match listing.await {
+                    Ok(listing) => listing,
+                    Err(error) => {
+                        tracing::error!(error = %error_chain(&error), "theme.list");
+                        continue;
+                    }
+                };
+                let shown = view.update_in(cx, |view, window, cx| {
+                    if view.theme_generation == generation {
+                        view.show_listed_themes(listing, window, cx);
+                    }
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Reads the themes folder again at once, on the foreground, and shows it through
+    /// [`Self::show_listed_themes`]. Only for a change the app has just made itself whose next
+    /// step depends on the new list, such as a deletion that returns to a list which must not
+    /// offer the deleted theme, or an import whose new themes the Library lists at once; every
+    /// other change arrives through [`Self::watch_themes`], which also reports this one again a
+    /// moment later. It moves the refresh generation on, so a watcher listing read before it
+    /// cannot land after it and bring back what it replaced.
     pub(super) fn reload_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = self.themes.invalid().len();
-        self.themes = theme::load_custom(&self.theme_store, cx);
+        self.theme_generation += 1;
+        let listing = self.theme_store.list();
+        self.show_listed_themes(listing, window, cx);
+    }
+
+    /// Shows `listing`, the themes folder as just read, wherever themes appear:
+    ///
+    /// - It applies the configured theme again. When the shown theme's file has turned invalid,
+    ///   its last valid version stays on screen; when the file is gone, the window falls back
+    ///   as at startup, with the toast [`Self::apply_theme`] raises.
+    /// - It updates the Appearance selects and the Library's list of themes, if they are open.
+    /// - It raises the "could not be loaded" toast again whenever the number of invalid files
+    ///   changes, so the toast shows the new count, and withdraws it once none is left. An
+    ///   unchanged count leaves the toast as it is, so a dismissed one stays dismissed.
+    fn show_listed_themes(
+        &mut self,
+        listing: Result<ThemeListing, ThemeStoreError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = std::mem::take(&mut self.themes);
+        let previous_invalid = previous.invalid().len();
+        self.themes = theme::load_custom(listing, cx);
+        self.themes
+            .keep_last_valid(previous, self.settings.appearance(), window);
         let invalid = self.themes.invalid();
-        if invalid.len() != previous {
+        if invalid.len() != previous_invalid {
             if invalid.is_empty() {
                 feedback::withdraw_themes_not_loaded(window, cx);
             } else {
                 feedback::themes_not_loaded(invalid, window, cx);
             }
+        }
+        self.apply_theme(window, cx);
+        if let Some(modal) = self.settings_modal.clone() {
+            self.publish_theme_slots(&modal, window, cx);
+        }
+        if let Some(library) = self.library.clone() {
+            self.show_library_themes(&library, cx);
         }
     }
 
@@ -155,15 +242,9 @@ impl AppView {
             }
         }
         self.reload_themes(window, cx);
-        if !resets.is_empty() {
-            self.apply_theme(window, cx);
-        }
         if result.is_ok() {
             reported.finish(window, cx);
-        }
-        if let Some(library) = self.library.clone() {
-            self.show_library_themes(&library, cx);
-            if result.is_ok() {
+            if let Some(library) = self.library.clone() {
                 library.update(cx, |library, cx| {
                     library.return_to_themes_after_delete(window, cx)
                 });

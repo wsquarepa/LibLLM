@@ -5,7 +5,9 @@ mod install;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use adamantine_app::theme_store::{self, Mode, ThemeFileError, ThemeStore, same_theme_name};
+use adamantine_app::theme_store::{
+    self, Mode, ThemeFileError, ThemeListing, ThemeStoreError, same_theme_name,
+};
 use adamantine_core::config::{AppearanceConfig, ThemeMode};
 use adamantine_core::text::error_chain;
 use gpui::{App, Global, Pixels, Styled, Window, WindowAppearance, px};
@@ -103,6 +105,9 @@ pub(crate) struct CustomThemes {
     themes: Vec<CustomTheme>,
     /// The files that are not offered, each with why.
     invalid: Vec<Rc<InvalidTheme>>,
+    /// The last valid version of the shown theme, whose file has turned invalid since; see
+    /// [`CustomThemes::keep_last_valid`].
+    kept: Option<CustomTheme>,
 }
 
 /// The name, mode and resolved base colours shown in the Library.
@@ -181,10 +186,31 @@ impl CustomThemes {
             .collect()
     }
 
+    /// Keeps the last valid version of the theme that `appearance` shows in `window`, from
+    /// `previous`, the themes read before these, when its file is now invalid: a mistake saved
+    /// into the applied theme's file leaves the theme on screen, and the file is counted among
+    /// those that could not be loaded. A theme whose file is gone, or that is no longer
+    /// configured, is not kept.
+    pub(crate) fn keep_last_valid(
+        &mut self,
+        previous: CustomThemes,
+        appearance: &AppearanceConfig,
+        window: &Window,
+    ) {
+        let mode = shown_mode(appearance, window);
+        let name = configured_theme(appearance, mode);
+        self.kept = previous
+            .themes
+            .into_iter()
+            .chain(previous.kept)
+            .find(|theme| theme.mode == mode && same_theme_name(&theme.name, name))
+            .filter(|theme| self.invalid.iter().any(|error| error.path() == theme.path));
+    }
+
     /// The theme to show in `mode` when the config names `name` for it: the custom theme of
-    /// `mode` called `name`, or the built-in of `mode`. The built-in stands in for `name`, with
-    /// the [`Fallback`] that says so, when `name` is neither that built-in's name nor a valid
-    /// custom theme of `mode`.
+    /// `mode` called `name`, its kept last valid version, or the built-in of `mode`. The built-in
+    /// stands in for `name`, with the [`Fallback`] that says so, when `name` is neither that
+    /// built-in's name nor a valid or kept custom theme of `mode`.
     fn resolve(&self, mode: Mode, name: &str, cx: &App) -> (BuiltTheme, Option<Fallback>) {
         let built_in = cx.global::<BuiltInThemes>().get(mode);
         if same_theme_name(&built_in.name, name) {
@@ -194,6 +220,13 @@ impl CustomThemes {
             .themes
             .iter()
             .find(|theme| same_theme_name(&theme.name, name));
+        if custom.is_none()
+            && let Some(kept) = &self.kept
+            && kept.mode == mode
+            && same_theme_name(&kept.name, name)
+        {
+            return (kept.built.clone(), None);
+        }
         let other_mode = match mode {
             Mode::Light => Mode::Dark,
             Mode::Dark => Mode::Light,
@@ -336,12 +369,15 @@ fn built_in(bundled: &BundledTheme, cx: &App) -> Result<BuiltIn, BuiltInThemeErr
     Ok(BuiltIn { name, theme, built })
 }
 
-/// Reads the themes folder of `store` and builds each custom theme over what it inherits from
-/// the built-in of its mode. A file that is not a theme, or whose theme does not build, is
-/// listed in [`CustomThemes::invalid`]. A folder that cannot be listed is logged and holds no
-/// themes.
-pub(crate) fn load_custom(store: &ThemeStore, cx: &App) -> CustomThemes {
-    let listing = match store.list() {
+/// Builds each custom theme of `listing`, the themes folder as the store just listed it, over
+/// what it inherits from the built-in of its mode. A file that is not a theme, or whose theme
+/// does not build, is listed in [`CustomThemes::invalid`]. A folder that could not be listed is
+/// logged and holds no themes.
+pub(crate) fn load_custom(
+    listing: Result<ThemeListing, ThemeStoreError>,
+    cx: &App,
+) -> CustomThemes {
+    let listing = match listing {
         Ok(listing) => listing,
         Err(error) => {
             tracing::warn!(path = %error.path.display(), error = %error_chain(&error), "theme.list");
@@ -386,7 +422,11 @@ pub(crate) fn load_custom(store: &ThemeStore, cx: &App) -> CustomThemes {
     for error in &invalid {
         tracing::warn!(path = %error.path().display(), error = %error_chain(error.as_ref()), "theme.invalid");
     }
-    CustomThemes { themes, invalid }
+    CustomThemes {
+        themes,
+        invalid,
+        kept: None,
+    }
 }
 
 /// Checks `theme`, a theme object read from the file at `path` to be imported, as a file of the
@@ -435,6 +475,23 @@ fn resolve(mode: ThemeMode, system: WindowAppearance) -> ToolkitThemeMode {
     }
 }
 
+/// The mode whose theme `appearance` shows in `window`, reading the system appearance from
+/// `window` under System.
+fn shown_mode(appearance: &AppearanceConfig, window: &Window) -> Mode {
+    match resolve(appearance.theme_mode, window.appearance()) {
+        ToolkitThemeMode::Light => Mode::Light,
+        ToolkitThemeMode::Dark => Mode::Dark,
+    }
+}
+
+/// The name `appearance` configures for `mode`.
+fn configured_theme(appearance: &AppearanceConfig, mode: Mode) -> &str {
+    match mode {
+        Mode::Light => &appearance.light_theme,
+        Mode::Dark => &appearance.dark_theme,
+    }
+}
+
 /// Installs the theme `appearance` names for the mode it applies, reading the system appearance
 /// from `window` under System. A name that is no valid theme of that mode in `custom` shows the
 /// built-in of the mode, and the returned [`Fallback`] says so; the config is left as it is.
@@ -445,10 +502,8 @@ pub(crate) fn apply(
     window: &Window,
     cx: &mut App,
 ) -> Option<Fallback> {
-    let (theme, fallback) = match resolve(appearance.theme_mode, window.appearance()) {
-        ToolkitThemeMode::Light => custom.resolve(Mode::Light, &appearance.light_theme, cx),
-        ToolkitThemeMode::Dark => custom.resolve(Mode::Dark, &appearance.dark_theme, cx),
-    };
+    let mode = shown_mode(appearance, window);
+    let (theme, fallback) = custom.resolve(mode, configured_theme(appearance, mode), cx);
     install(&theme, cx);
     fallback
 }

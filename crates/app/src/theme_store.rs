@@ -7,9 +7,16 @@
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::thread;
+use std::time::Duration;
 
 use adamantine_core::character::slugify;
+use adamantine_core::text::error_chain;
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use serde_json::{Map, Value};
+use tokio::sync::mpsc::error::TrySendError;
 
 /// The folder of custom themes inside a data directory.
 const THEMES_DIR: &str = "themes";
@@ -632,5 +639,197 @@ fn theme_file_name(slug: &str, number: u64) -> String {
     match number {
         1 => format!("{slug}.{THEME_FILE_EXTENSION}"),
         number => format!("{slug}-{number}.{THEME_FILE_EXTENSION}"),
+    }
+}
+
+/// How long the themes folder must stay quiet before [`ThemeChanges`] reports a change. An editor
+/// saves a file in steps a few milliseconds apart (truncating it and writing it, or writing a
+/// temporary file and renaming it over the old one), so this long a pause reports one save as one
+/// change and never reads a file half written, while a hand edit still shows within a tenth of a
+/// second.
+const SETTLE: Duration = Duration::from_millis(100);
+
+/// Why the themes folder cannot be watched.
+#[derive(Debug, thiserror::Error)]
+pub enum ThemeWatchError {
+    #[error("cannot resolve the data directory {path} to watch its themes folder")]
+    DataDir {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("cannot watch {path} for changes to the themes folder")]
+    Watch {
+        path: PathBuf,
+        #[source]
+        source: notify::Error,
+    },
+    #[error("cannot start the thread that settles changes to the themes folder")]
+    Thread(#[source] io::Error),
+}
+
+/// The change stream of a [`ThemeStore`]'s themes folder, fed by a filesystem watcher. Dropping
+/// it stops the watch.
+pub struct ThemeChanges {
+    settled: tokio::sync::mpsc::Receiver<()>,
+    /// Held only to keep the watch alive. The thread that settles events holds it weakly, to
+    /// watch the folder again when the folder itself is created, removed or renamed.
+    _watcher: Arc<Mutex<RecommendedWatcher>>,
+}
+
+impl ThemeChanges {
+    /// Waits until the themes folder has changed and then stayed quiet for `SETTLE`:
+    /// a file in it was added, written, removed or renamed, or the folder itself was created,
+    /// removed or renamed. Any number of changes made before the call are reported as one, so a
+    /// caller that reads the folder after each return never misses one. Returns `true` for a
+    /// change and `false` once the watch has stopped. Works on any executor.
+    pub async fn changed(&mut self) -> bool {
+        self.settled.recv().await.is_some()
+    }
+}
+
+impl ThemeStore {
+    /// Starts watching the themes folder, whether or not it exists yet: the data directory is
+    /// watched for the folder itself, and the folder, while it exists, for its files. The app's
+    /// own writes are reported like any other change. Returns an error when the data directory
+    /// cannot be resolved or watched, or the folder exists and cannot be watched.
+    pub fn watch(&self) -> Result<ThemeChanges, ThemeWatchError> {
+        #[expect(
+            clippy::expect_used,
+            reason = "the themes folder is always a child of the data directory"
+        )]
+        let data_dir = self.dir.parent().expect("the themes folder has a parent");
+        // Watchers such as FSEvents report resolved paths, which the events are matched against.
+        let data_dir = fs::canonicalize(data_dir).map_err(|source| ThemeWatchError::DataDir {
+            path: data_dir.to_owned(),
+            source,
+        })?;
+        let folder = data_dir.join(THEMES_DIR);
+        let (touch, touches) = mpsc::channel();
+        let watched = folder.clone();
+        let mut watcher = notify::recommended_watcher(move |event| {
+            if let Some(touched) = touched(event, &watched) {
+                // The settling thread stops only once no one listens, so there is no one to tell.
+                touch.send(touched).ok();
+            }
+        })
+        .map_err(|source| ThemeWatchError::Watch {
+            path: data_dir.clone(),
+            source,
+        })?;
+        let folder_exists = folder.is_dir();
+        for path in std::iter::once(&data_dir).chain(folder_exists.then_some(&folder)) {
+            watcher
+                .watch(path, RecursiveMode::NonRecursive)
+                .map_err(|source| ThemeWatchError::Watch {
+                    path: path.clone(),
+                    source,
+                })?;
+        }
+        let watcher = Arc::new(Mutex::new(watcher));
+        let (settle, settled) = tokio::sync::mpsc::channel(1);
+        let held = Arc::downgrade(&watcher);
+        thread::Builder::new()
+            .name("theme-watch".to_owned())
+            .spawn(move || settle_changes(&touches, &settle, &held, &folder))
+            .map_err(ThemeWatchError::Thread)?;
+        Ok(ThemeChanges {
+            settled,
+            _watcher: watcher,
+        })
+    }
+}
+
+/// What a filesystem event touched of the themes folder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Touched {
+    /// A file in the folder.
+    File,
+    /// The folder itself, or possibly anything: its watch may have to move.
+    Folder,
+}
+
+/// What `event` touched of the themes folder at `folder`, if anything. Reading a file raises
+/// access events, so those are left out, or reading the folder after a change would report
+/// another.
+fn touched(event: notify::Result<Event>, folder: &Path) -> Option<Touched> {
+    let event = match event {
+        Ok(event) => event,
+        Err(error) => {
+            // Events may have been lost, so the folder is read and watched again from scratch.
+            tracing::warn!(path = %folder.display(), error = %error_chain(&error), "theme_store.watch");
+            return Some(Touched::Folder);
+        }
+    };
+    if event.need_rescan() {
+        return Some(Touched::Folder);
+    }
+    if matches!(event.kind, EventKind::Access(_)) {
+        return None;
+    }
+    if event.paths.iter().any(|path| path == folder) {
+        return Some(Touched::Folder);
+    }
+    event
+        .paths
+        .iter()
+        .any(|path| path.parent() == Some(folder))
+        .then_some(Touched::File)
+}
+
+/// Reports each burst of `touches` to `settled` once it has been quiet for [`SETTLE`], first
+/// moving the watch of `watcher` to whatever is now at `folder` when the burst touched the folder
+/// itself. A report made while the last one is still unread is dropped, since reading the folder
+/// for the last one covers it. Returns once the watcher or the stream is dropped.
+fn settle_changes(
+    touches: &mpsc::Receiver<Touched>,
+    settled: &tokio::sync::mpsc::Sender<()>,
+    watcher: &Weak<Mutex<RecommendedWatcher>>,
+    folder: &Path,
+) {
+    while let Ok(first) = touches.recv() {
+        let mut folder_touched = first == Touched::Folder;
+        loop {
+            match touches.recv_timeout(SETTLE) {
+                Ok(touched) => folder_touched |= touched == Touched::Folder,
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+        if folder_touched {
+            let Some(watcher) = watcher.upgrade() else {
+                return;
+            };
+            let mut watcher = watcher.lock().unwrap_or_else(PoisonError::into_inner);
+            rewatch(&mut watcher, folder);
+        }
+        if let Err(TrySendError::Closed(())) = settled.try_send(()) {
+            return;
+        }
+    }
+}
+
+/// Watches whatever is at `folder` now, and nothing once it is gone, after the folder was
+/// created, removed or renamed. A failure is logged: the files stay unwatched until the folder
+/// changes again.
+fn rewatch(watcher: &mut RecommendedWatcher, folder: &Path) {
+    match watcher.unwatch(folder) {
+        Ok(()) => {}
+        // The folder was not watched, or its watch ended with it.
+        Err(error) if matches!(error.kind, notify::ErrorKind::WatchNotFound) => {}
+        Err(error) => {
+            tracing::warn!(path = %folder.display(), error = %error_chain(&error), "theme_store.unwatch");
+        }
+    }
+    if !folder.is_dir() {
+        return;
+    }
+    match watcher.watch(folder, RecursiveMode::NonRecursive) {
+        Ok(()) => {}
+        // The folder went again before it could be watched, which is a change of its own.
+        Err(error) if matches!(error.kind, notify::ErrorKind::PathNotFound) => {}
+        Err(error) => {
+            tracing::warn!(path = %folder.display(), error = %error_chain(&error), "theme_store.watch");
+        }
     }
 }

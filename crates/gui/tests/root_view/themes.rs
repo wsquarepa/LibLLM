@@ -1263,3 +1263,188 @@ async fn the_themes_rail_entry_scrolls_into_view_at_the_minimum_window_size(
     );
     assert!(rendered(&mut visual, "library-theme-row-Dark").is_some());
 }
+
+/// Saves `contents` as the file `file` of the data directory's themes folder, as an editor
+/// does: written beside it, then renamed over it, so the folder never holds it half written.
+fn save_theme_file(file: &str, contents: Vec<u8>) {
+    let folder = adamantine_config::data_dir().join("themes");
+    fs::create_dir_all(&folder).expect("the themes folder is created");
+    let draft = folder.join(format!("{file}.swp"));
+    fs::write(&draft, contents).expect("the draft is written");
+    fs::rename(&draft, folder.join(file)).expect("the draft replaces the theme file");
+}
+
+/// Waits on the real filesystem events of the themes folder until `done` holds after a redraw.
+fn wait_for_reload(
+    visual: &mut VisualTestContext,
+    mut done: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    wait_until(visual, |visual| {
+        draw_again(visual);
+        done(visual)
+    });
+}
+
+#[gpui::test]
+async fn a_theme_file_added_while_running_appears_in_the_library_list(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let Opened { mut visual, .. } = open_with_theme_files(cx, Config::default(), &[]);
+    show_themes(&mut visual);
+    assert!(rendered(&mut visual, "library-theme-row-Paper").is_none());
+
+    save_theme_file(
+        "paper.json",
+        theme_file(json!({ "name": "Paper", "mode": "light" })),
+    );
+
+    wait_for_reload(&mut visual, |visual| {
+        rendered(visual, "library-theme-row-Paper").is_some()
+    });
+}
+
+#[gpui::test]
+async fn a_themes_folder_created_after_launch_is_watched_by_the_open_appearance_selects(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    let (view, mut visual) = open_visual_app_with_config(cx, Config::default(), startup);
+    assert!(!adamantine_config::data_dir().join("themes").exists());
+    open_settings_at(&mut visual, Section::Appearance);
+
+    save_theme_file(
+        "night.json",
+        theme_file(json!({ "name": "Night", "mode": "dark" })),
+    );
+
+    wait_for_reload(&mut visual, |visual| {
+        settings_modal(&view, visual).read_with(visual, |settings, _| {
+            settings.theme_names(Mode::Dark) == ["Dark", "Night"]
+        })
+    });
+
+    save_theme_file(
+        "dusk.json",
+        theme_file(json!({ "name": "Dusk", "mode": "light" })),
+    );
+
+    wait_for_reload(&mut visual, |visual| {
+        settings_modal(&view, visual).read_with(visual, |settings, _| {
+            settings.theme_names(Mode::Light) == ["Light", "Dusk"]
+        })
+    });
+}
+
+/// A light theme called Paper with `background` as its background.
+fn paper(background: &str) -> Vec<u8> {
+    theme_file(json!({
+        "name": "Paper",
+        "mode": "light",
+        "colors": { "background": background }
+    }))
+}
+
+/// Opens the window showing Paper, light with the background #123456, from `paper.json`.
+fn open_showing_paper(cx: &mut TestAppContext) -> Opened {
+    let mut config = Config::default();
+    config.appearance.theme_mode = ThemeMode::Light;
+    config.appearance.light_theme = "Paper".to_owned();
+    let mut opened = open_with_theme_files(cx, config, &[("paper.json", paper("#123456"))]);
+    assert_eq!(shown_theme(&mut opened.visual), "Paper");
+    assert_eq!(
+        active_look(&mut opened.visual).colors.background,
+        rgb(0x123456).into()
+    );
+    opened
+}
+
+#[gpui::test]
+async fn editing_the_applied_themes_file_applies_its_new_values_at_once(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        mut visual, shown, ..
+    } = open_showing_paper(cx);
+
+    save_theme_file("paper.json", paper("#abcdef"));
+
+    wait_for_reload(&mut visual, |visual| {
+        active_look(visual).colors.background == rgb(0xabcdef).into()
+    });
+    assert_eq!(shown_theme(&mut visual), "Paper");
+    assert_eq!(toasts(&shown), Vec::<String>::new());
+}
+
+#[gpui::test]
+async fn removing_the_applied_themes_file_falls_back_with_a_toast_and_keeps_the_config(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        mut visual,
+        shown,
+        config_text: written,
+        ..
+    } = open_showing_paper(cx);
+
+    fs::remove_file(adamantine_config::data_dir().join("themes/paper.json"))
+        .expect("the theme file is removed");
+
+    wait_for_reload(&mut visual, |visual| shown_theme(visual) == "Light");
+    assert_eq!(
+        toasts(&shown),
+        [r#"The theme "Paper" is missing, so Light is shown"#]
+    );
+    assert_eq!(
+        config_text(),
+        written,
+        "a fallback never rewrites the config"
+    );
+}
+
+#[gpui::test]
+async fn an_invalid_edit_to_the_applied_theme_keeps_its_last_valid_version_and_reports_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view,
+        mut visual,
+        shown,
+        config_text: written,
+    } = open_showing_paper(cx);
+    let applied = active_look(&mut visual);
+    show_themes(&mut visual);
+    let rows = |visual: &mut VisualTestContext| {
+        library(&view, visual).read_with(visual, |library, _| library.theme_row_labels())
+    };
+
+    save_theme_file("paper.json", paper("not a colour"));
+
+    wait_for_reload(&mut visual, |_| !toasts(&shown).is_empty());
+    assert_eq!(toasts(&shown), ["1 theme could not be loaded"]);
+    assert_eq!(active_look(&mut visual), applied);
+    assert_eq!(config_text(), written);
+
+    save_theme_file("paper.json", b"{ \"themes\": [".to_vec());
+    wait_for_reload(&mut visual, |visual| {
+        rows(visual)
+            .iter()
+            .any(|row| row.contains("paper.json") && row.contains("JSON"))
+    });
+    assert_eq!(
+        active_look(&mut visual),
+        applied,
+        "a file that no longer parses keeps it too"
+    );
+
+    save_theme_file("paper.json", paper("#abcdef"));
+    wait_for_reload(&mut visual, |visual| {
+        active_look(visual).colors.background == rgb(0xabcdef).into()
+    });
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    assert_eq!(
+        toast_count(&mut visual),
+        0,
+        "a fixed file withdraws the toast"
+    );
+}

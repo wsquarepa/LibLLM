@@ -31,10 +31,9 @@ use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use thiserror::Error;
 use tokio::sync::{Notify, mpsc};
-use uuid::Uuid;
 
 use crate::presets::PresetLibrary;
-use crate::prompt::TurnPrompt;
+use crate::prompt::{TurnPrompt, global_worldbook_ids};
 use crate::sampling_presets;
 
 const EVENT_BUFFER: usize = 64;
@@ -64,8 +63,11 @@ pub struct ChatContext {
     pub instruct_preset: InstructPreset,
     pub reasoning_preset: Option<ReasoningPreset>,
     pub sampling_overrides: SamplingOverrides,
-    /// The global World books, which apply to every session ahead of a session's own.
-    pub worldbooks: Vec<Uuid>,
+    /// The config's `worldbooks` entries, naming the global World books, which apply to every
+    /// session ahead of a session's own. They are UUIDs once the config rewrite after the World
+    /// book migration has succeeded; until then a 3.x name can only be resolved against the
+    /// stored books, so they are resolved when the turn's prompt is loaded.
+    pub worldbooks: Vec<String>,
     /// The config's regex rules. Those of the prompt-send scope rewrite the text sent.
     pub regex: Vec<RegexRule>,
     /// The most tokens a prompt may take. The oldest messages are left out until it fits.
@@ -120,7 +122,7 @@ impl ChatConnection {
             instruct_preset: self.presets.instruct(config).preset.clone(),
             reasoning_preset: Some(self.presets.reasoning(config).preset.clone()),
             sampling_overrides: self.sampling_overrides.clone(),
-            worldbooks: config.global_worldbooks(),
+            worldbooks: config.worldbooks.clone(),
             regex: config.regex.clone(),
             context_limit: context_limit(
                 config.summarization.context_size,
@@ -467,7 +469,7 @@ fn load_turn_prompt(
         session,
         Some(db),
         &ContextManager::new(ctx.context_limit),
-        &ctx.worldbooks,
+        &global_worldbook_ids(&ctx.worldbooks, db)?,
         &ctx.regex,
         &ctx.instruct_preset,
         ctx.reasoning_preset.as_ref(),
@@ -1345,7 +1347,7 @@ pub(crate) mod tests {
             .expect("world book is stored");
 
         let prompt = prompt_sent(&store, &session_id, "Tell me about the dragon", |ctx| {
-            ctx.worldbooks = vec![lore];
+            ctx.worldbooks = vec![lore.to_string()];
         })
         .await;
 

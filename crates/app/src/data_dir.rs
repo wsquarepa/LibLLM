@@ -496,8 +496,9 @@ fn rewrite_preset_config(path: &Path, database: &Database) {
 }
 
 /// The `config.toml` `worldbooks` entries with each 3.x name replaced by the UUID of the book in
-/// `stored` it names, and the names that name none dropped with one warning counting them.
-/// `None` when every entry is already a UUID, so a rewritten list is never changed again.
+/// `stored` it names, resolved by [`configured_worldbook_id`], and the names that name none
+/// dropped with one warning counting them. `None` when every entry is already a UUID, so a
+/// rewritten list is never changed again.
 fn global_worldbook_ids(entries: &[&str], stored: &HashSet<Uuid>) -> Option<Vec<String>> {
     if entries.iter().all(|entry| Uuid::parse_str(entry).is_ok()) {
         return None;
@@ -505,11 +506,10 @@ fn global_worldbook_ids(entries: &[&str], stored: &HashSet<Uuid>) -> Option<Vec<
     let mut ids = Vec::new();
     let mut dropped = 0usize;
     for entry in entries {
-        let id = configured_worldbook_id(entry);
-        if Uuid::parse_str(entry).is_err() && !stored.contains(&id) {
-            dropped += 1;
-        } else if !ids.contains(&id) {
-            ids.push(id);
+        match configured_worldbook_id(entry, stored) {
+            None => dropped += 1,
+            Some(id) if !ids.contains(&id) => ids.push(id),
+            Some(_) => {}
         }
     }
     if dropped > 0 {

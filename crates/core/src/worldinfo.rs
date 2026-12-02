@@ -1,6 +1,6 @@
 //! World info / lorebook types with keyword-triggered entry activation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -11,22 +11,37 @@ use crate::redact::JsonError;
 /// ADR-0018's namespace for the UUIDs a migration derives for rows that had none.
 const MIGRATED_ID_NAMESPACE: Uuid = uuid::uuid!("340fecf1-477f-419a-81eb-26945ab16a16");
 
-/// The UUID the migration to UUID keys gave the 3.x World book that `legacy_name` named: UUIDv5
-/// from ADR-0018's namespace and `worldbook:<slug>`, where the slug is the 3.x storage key of the
-/// name. A stored slug is its own slug, so the book's slug and every name 3.x stored for it yield
-/// the same UUID, and re-running the migration on restored 3.x data yields it again.
-pub fn migrated_worldbook_id(legacy_name: &str) -> Uuid {
+/// The UUID the migration to UUID keys gave the 3.x World book stored under `stored_slug`: UUIDv5
+/// from ADR-0018's namespace and `worldbook:<stored slug>`, the slug taken verbatim. Stored slugs
+/// were the 3.x primary key, so the UUIDs are distinct, and re-running the migration on restored
+/// 3.x data yields the same ones.
+pub fn migrated_worldbook_id(stored_slug: &str) -> Uuid {
     Uuid::new_v5(
         &MIGRATED_ID_NAMESPACE,
-        format!("worldbook:{}", slugify(legacy_name)).as_bytes(),
+        format!("worldbook:{stored_slug}").as_bytes(),
     )
+}
+
+/// The migrated World book among `stored` that the 3.x name `legacy_name` names: the book whose
+/// stored slug is the name itself, else the one whose stored slug is the name's 3.x slug. 3.x
+/// stored a book's slug or its name wherever it referred to it, and its file-to-database tool
+/// stored raw file stems as slugs, so the exact match is tried first.
+pub fn legacy_worldbook_id(legacy_name: &str, stored: &HashSet<Uuid>) -> Option<Uuid> {
+    [legacy_name.to_owned(), slugify(legacy_name)]
+        .iter()
+        .map(|slug| migrated_worldbook_id(slug))
+        .find(|id| stored.contains(id))
 }
 
 /// The World book one entry of the `config.toml` `worldbooks` list names: the entry itself when
 /// it is a UUID, otherwise a 3.x name the config rewrite after the migration has not replaced
-/// yet, which names the book [`migrated_worldbook_id`] derives.
-pub fn configured_worldbook_id(entry: &str) -> Uuid {
-    Uuid::parse_str(entry).unwrap_or_else(|_| migrated_worldbook_id(entry))
+/// yet, resolved among the `stored` books by [`legacy_worldbook_id`]. `None` for a name that
+/// names none of them.
+pub fn configured_worldbook_id(entry: &str, stored: &HashSet<Uuid>) -> Option<Uuid> {
+    match Uuid::parse_str(entry) {
+        Ok(id) => Some(id),
+        Err(_) => legacy_worldbook_id(entry, stored),
+    }
 }
 
 /// A named collection of lorebook entries with keyword-activated content injection.
@@ -337,15 +352,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_3x_name_and_its_slug_name_the_book_its_migration_derived() {
-        let middle_earth = Uuid::parse_str("317b8b02-4bc4-5788-86d5-a0acff4a2bc3").unwrap();
+    fn a_3x_name_names_the_book_stored_under_it_before_the_book_stored_under_its_slug() {
+        // UUIDv5 of `worldbook:<slug>` in ADR-0018's namespace, computed outside this codebase.
+        let my_lore_exact = Uuid::parse_str("1bd04abd-6c33-5bd5-ad6d-505863e2c91b").unwrap();
+        let my_lore_slug = Uuid::parse_str("fd7dae52-4fb3-539a-b7fa-9b366a903f04").unwrap();
+        assert_eq!(migrated_worldbook_id("My Lore"), my_lore_exact);
+        assert_eq!(migrated_worldbook_id("my-lore"), my_lore_slug);
 
-        assert_eq!(migrated_worldbook_id("middle-earth"), middle_earth);
-        assert_eq!(migrated_worldbook_id("Middle Earth"), middle_earth);
-        assert_eq!(configured_worldbook_id("Middle Earth"), middle_earth);
+        let both = HashSet::from([my_lore_exact, my_lore_slug]);
+        let slug_only = HashSet::from([my_lore_slug]);
+        assert_eq!(legacy_worldbook_id("My Lore", &both), Some(my_lore_exact));
         assert_eq!(
-            configured_worldbook_id("317b8b02-4bc4-5788-86d5-a0acff4a2bc3"),
-            middle_earth
+            legacy_worldbook_id("My Lore", &slug_only),
+            Some(my_lore_slug)
+        );
+        assert_eq!(legacy_worldbook_id("Other", &both), None);
+        assert_eq!(
+            configured_worldbook_id("fd7dae52-4fb3-539a-b7fa-9b366a903f04", &HashSet::new()),
+            Some(my_lore_slug)
+        );
+        assert_eq!(
+            configured_worldbook_id("my lore", &slug_only),
+            Some(my_lore_slug)
         );
     }
 

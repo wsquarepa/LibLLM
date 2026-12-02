@@ -50,7 +50,7 @@ pub struct Config {
     pub sampling: SamplingOverrides,
     /// The UUIDs of the global World books, which apply to every session. A 3.x name stays here
     /// only until the config rewrite after the World book migration succeeds; each entry is
-    /// resolved by [`crate::worldinfo::configured_worldbook_id`].
+    /// resolved among the stored books by [`crate::worldinfo::configured_worldbook_id`].
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub worldbooks: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -88,15 +88,6 @@ const DEFAULT_API_URL: &str = "http://localhost:5001/v1";
 impl Config {
     pub fn api_url(&self) -> &str {
         self.api_url.as_deref().unwrap_or(DEFAULT_API_URL)
-    }
-
-    /// The UUIDs of the global World books, in the order [`Self::worldbooks`] lists them.
-    pub fn global_worldbooks(&self) -> Vec<uuid::Uuid> {
-        self.worldbooks
-            .iter()
-            .map(String::as_str)
-            .map(crate::worldinfo::configured_worldbook_id)
-            .collect()
     }
 }
 

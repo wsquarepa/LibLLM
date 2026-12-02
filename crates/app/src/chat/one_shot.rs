@@ -27,7 +27,7 @@ use thiserror::Error;
 
 use crate::characters::{CharacterImportError, import_character, read_character_card};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
-use crate::prompt::TurnPrompt;
+use crate::prompt::{TurnPrompt, global_worldbook_ids};
 use crate::sampling_presets;
 use crate::settings::{Environment, effective_settings};
 
@@ -163,11 +163,15 @@ pub async fn send_one_shot(
     if let Some(prompt) = overrides.system_prompt {
         session.system_prompt = Some(prompt);
     }
+    let global_worldbooks = match db.as_deref() {
+        Some(db) => global_worldbook_ids(&config.worldbooks, db)?,
+        None => Vec::new(),
+    };
     let prompt = TurnPrompt::load(
         &session,
         db.as_deref(),
         &ContextManager::new(context_limit),
-        &config.global_worldbooks(),
+        &global_worldbooks,
         &config.regex,
         instruct,
         Some(reasoning),

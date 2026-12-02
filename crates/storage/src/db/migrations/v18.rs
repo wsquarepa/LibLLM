@@ -1,15 +1,20 @@
 //! v18 keys World books by UUID (ADR-0018) and rebuilds the session attachments on those keys.
 //!
-//! Each book's UUID is derived from its 3.x slug, so a restored backup from before this migration
-//! migrates to the same UUIDs and the `config.toml` global list still resolves. 3.x stored either
-//! a book's slug or its name as an attachment; both resolve through the 3.x slug rule. An
-//! attachment that names no book never injected, so it is dropped, and the drops are counted in
-//! one warning.
+//! Each book's UUID is derived from its stored 3.x slug verbatim, so a restored backup from
+//! before this migration migrates to the same UUIDs and the `config.toml` global list still
+//! resolves. 3.x stored either a book's slug or its name as an attachment; each resolves as
+//! [`legacy_worldbook_id`] says. An attachment that names no book never injected, so it is
+//! dropped, and the drops are counted in one warning.
+//!
+//! ADR-0018 holds that equal names always gave equal slugs, but the 3.x file-to-database tool keyed
+//! books by raw file stem, so two rows can share a folded name, and a name can be blank. A blank
+//! name becomes the book's old slug, and a name whose folded form an earlier row already has
+//! gets the first free " (2)", " (3)" suffix; the renames are counted in one warning.
 
 use std::collections::HashSet;
 
 use adamantine_core::text::folded_name;
-use adamantine_core::worldinfo::migrated_worldbook_id;
+use adamantine_core::worldinfo::{legacy_worldbook_id, migrated_worldbook_id};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
@@ -69,10 +74,10 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
         source,
     })?;
 
+    let (names, renamed) = distinct_names(&books);
     let mut ids = HashSet::new();
-    for book in &books {
+    for (book, name) in books.iter().zip(&names) {
         let id = migrated_worldbook_id(&book.slug);
-        let name = book.name.trim();
         conn.execute(
             "INSERT INTO worldbooks (id, name, name_key, entries, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -91,12 +96,43 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
         })?;
         ids.insert(id);
     }
+    if renamed > 0 {
+        tracing::warn!(renamed, "worldbook_migration.names_suffixed");
+    }
 
     let dropped = attach(conn, &attachments, &ids)?;
     if dropped > 0 {
         tracing::warn!(dropped, "worldbook_migration.attachments_dropped");
     }
     Ok(())
+}
+
+/// The name each of `books` is stored under, in row order: its name trimmed, or its old slug when
+/// that leaves nothing, with the first " (2)", " (3)" suffix whose folded form no earlier book has
+/// when its own folded form is taken. Returns the names and how many were suffixed.
+fn distinct_names(books: &[LegacyBook]) -> (Vec<String>, usize) {
+    let mut taken = HashSet::new();
+    let mut renamed = 0;
+    let names = books
+        .iter()
+        .map(|book| {
+            let base = match book.name.trim() {
+                "" => book.slug.as_str(),
+                trimmed => trimmed,
+            };
+            let mut name = base.to_owned();
+            let mut suffix = 2;
+            while !taken.insert(folded_name(&name)) {
+                name = format!("{base} ({suffix})");
+                suffix += 1;
+            }
+            if suffix > 2 {
+                renamed += 1;
+            }
+            name
+        })
+        .collect();
+    (names, renamed)
 }
 
 /// Stores each `(session, 3.x name)` attachment under the UUID of the book in `ids` it names,
@@ -109,11 +145,10 @@ fn attach(
     let mut dropped = 0;
     let mut written = HashSet::new();
     for (session_id, legacy_name) in attachments {
-        let id = migrated_worldbook_id(legacy_name);
-        if !ids.contains(&id) {
+        let Some(id) = legacy_worldbook_id(legacy_name, ids) else {
             dropped += 1;
             continue;
-        }
+        };
         if !written.insert((session_id.as_str(), id)) {
             continue;
         }

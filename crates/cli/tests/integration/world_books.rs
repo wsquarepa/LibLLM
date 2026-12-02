@@ -68,23 +68,24 @@ fn middle_earth() -> WorldBook {
     )
 }
 
-/// Seeds `data` as a 3.x directory would be: a session led by a character, the World book
-/// "Middle Earth" stored under the slug `middle-earth`, and the session attachments `attached`
-/// as 3.x stored them.
-fn seed_3x_directory(data: &Path, attached: &[&str]) {
+/// Seeds `data` as a 3.x directory would be: a session led by a character, the World books
+/// `books` as `(stored slug, name, entries)` rows in that order, and the session attachments
+/// `attached` as 3.x stored them.
+fn seed_3x_books(data: &Path, books: &[(&str, &str, &WorldBook)], attached: &[&str]) {
     let db_path = data.join("data.db");
     seed_session(&mut Database::open(&db_path, None).unwrap(), Vec::new());
 
-    let entries = serde_json::to_string(&middle_earth().entries).unwrap();
     let connection = rusqlite::Connection::open(&db_path).unwrap();
     connection.execute_batch(SCHEMA_3X_WORLD_BOOKS).unwrap();
-    connection
-        .execute(
-            "INSERT INTO worldbooks (slug, name, entries, created_at, updated_at)
-             VALUES ('middle-earth', 'Middle Earth', ?1, 'then', 'then')",
-            [entries],
-        )
-        .unwrap();
+    for (slug, name, book) in books {
+        connection
+            .execute(
+                "INSERT INTO worldbooks (slug, name, entries, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 'then', 'then')",
+                [*slug, *name, &serde_json::to_string(&book.entries).unwrap()],
+            )
+            .unwrap();
+    }
     for name in attached {
         connection
             .execute(
@@ -93,6 +94,16 @@ fn seed_3x_directory(data: &Path, attached: &[&str]) {
             )
             .unwrap();
     }
+}
+
+/// Seeds `data` as [`seed_3x_books`] does, with the one World book "Middle Earth" stored under
+/// the slug `middle-earth`.
+fn seed_3x_directory(data: &Path, attached: &[&str]) {
+    seed_3x_books(
+        data,
+        &[("middle-earth", "Middle Earth", &middle_earth())],
+        attached,
+    );
 }
 
 fn plaintext_run(data: &Path) -> Command {
@@ -384,4 +395,78 @@ fn importing_a_book_whose_name_is_taken_in_another_case_fails() {
     let json = edited_json(&data, "lore");
     assert_eq!(json["name"], "Lore");
     assert_eq!(json["entries"][0]["content"], "first");
+}
+
+/// A book whose one entry is constant, so it is injected whenever the book applies.
+fn constant_book(content: &str) -> WorldBook {
+    let mut entry = common::worldbook_entry(Vec::new(), content);
+    entry.constant = true;
+    common::worldbook("unused", vec![entry])
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn books_the_3x_migrate_tool_keyed_by_file_stem_migrate_to_distinct_uuids_and_names() {
+    let dir = common::temp_dir();
+    // Stored slug, name and content of each row. The 3.x `migrate` tool keyed books by their
+    // file stem, so two rows can share a name, or slugify to the same slug, and a name can be
+    // blank.
+    let rows = [
+        ("lore", "Lore", "Lore from lore.json."),
+        ("lore-old", "Lore", "Lore from lore-old.json."),
+        ("My Lore", "My Lore", "Lore from My Lore.json."),
+        ("my-lore", "my lore", "Lore from my-lore.json."),
+        ("blank-book", "  ", "Lore from blank-book.json."),
+    ];
+    let books: Vec<WorldBook> = rows
+        .iter()
+        .map(|(_, _, content)| constant_book(content))
+        .collect();
+    let seeded: Vec<(&str, &str, &WorldBook)> = rows
+        .iter()
+        .zip(&books)
+        .map(|((slug, name, _), book)| (*slug, *name, book))
+        .collect();
+    let slugs = rows.map(|(slug, _, _)| slug);
+    seed_3x_books(dir.path(), &seeded, &slugs);
+    let log = dir.path().join("debug.log");
+
+    let (_, prompt) = continue_session(dir.path(), &log).await;
+
+    for (_, _, content) in rows {
+        assert!(
+            prompt.contains(content),
+            "{content:?} missing from {prompt}"
+        );
+    }
+    let suffixed = log_lines(&log, "worldbook_migration.names_suffixed");
+    assert_eq!(suffixed.len(), 1, "{suffixed:?}");
+    assert!(
+        suffixed[0].contains("WARN") && suffixed[0].contains("renamed=2"),
+        "{suffixed:?}"
+    );
+    for (name, content) in [
+        ("Lore", "Lore from lore.json."),
+        ("Lore (2)", "Lore from lore-old.json."),
+        ("My Lore", "Lore from My Lore.json."),
+        ("my lore (2)", "Lore from my-lore.json."),
+        ("blank-book", "Lore from blank-book.json."),
+    ] {
+        let json = edited_json(dir.path(), name);
+        assert_eq!(json["name"], name);
+        assert_eq!(json["entries"][0]["content"], content, "{name}");
+    }
+
+    let config = dir.path().join("config.toml");
+    let quoted: Vec<String> = slugs.iter().map(|slug| format!("{slug:?}")).collect();
+    std::fs::write(&config, format!("worldbooks = [{}]\n", quoted.join(", "))).unwrap();
+    continue_session(dir.path(), &log).await;
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        "worldbooks = [\"f89ea658-7155-536f-898b-b34b9a304b4a\", \
+         \"790cd001-6f49-553f-93ab-50f96bf336b5\", \
+         \"1bd04abd-6c33-5bd5-ad6d-505863e2c91b\", \
+         \"fd7dae52-4fb3-539a-b7fa-9b366a903f04\", \
+         \"c720fe48-f8ac-536c-8586-5c419a443cda\"]\n"
+    );
 }

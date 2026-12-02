@@ -205,11 +205,11 @@ impl WorldBookEditor {
             .overflow_y_scroll()
             .gap_3();
         let Some(entry) = self.selected_data() else {
-            return column.child(
+            return column.children(self.form_placeholder().map(|text| {
                 div()
                     .text_color(cx.theme().muted_foreground)
-                    .child("No entries. Add one with + New entry."),
-            );
+                    .child(text)
+            }));
         };
         let hint = never_activates_hint(entry);
         column

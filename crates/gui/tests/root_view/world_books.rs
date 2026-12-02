@@ -1350,8 +1350,15 @@ async fn the_list_keys_act_on_the_focused_row_when_the_filter_hides_the_selected
         None,
         "with nothing left shown, no hidden entry is selected"
     );
+    assert_eq!(editor_part(&view, &mut visual), Some(EditorPart::Filter));
+    assert_eq!(form_placeholder(&view, &visual), Some(NO_ENTRY_SELECTED));
+    press(&mut visual, "ctrl-a backspace");
+    assert_eq!(
+        form_placeholder(&view, &visual),
+        Some(NO_ENTRY_SELECTED),
+        "the cleared filter shows entries, none of them selected"
+    );
 
-    press(&mut visual, "ctrl-a");
     type_into_focus(&mut visual, "O");
     click(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR);
     press(&mut visual, "tab");
@@ -1363,6 +1370,42 @@ async fn the_list_keys_act_on_the_focused_row_when_the_filter_hides_the_selected
         None,
         "the hidden neighbour is not selected after a delete"
     );
+    assert_eq!(editor_part(&view, &mut visual), Some(EditorPart::Filter));
+    assert_eq!(form_placeholder(&view, &visual), Some(NO_ENTRY_SELECTED));
+}
+
+const NO_ENTRY_SELECTED: &str = "No entry selected.";
+
+fn form_placeholder(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<&'static str> {
+    editor_value(view, visual, |editor, _| editor.form_placeholder())
+}
+
+#[gpui::test]
+async fn deleting_under_a_filter_selects_the_next_shown_entry(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, books.coastline);
+    assert_eq!(
+        form_placeholder(&view, &visual),
+        Some("No entries. Add one with + New entry."),
+        "a book without entries says so"
+    );
+    click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+    edit_book(&mut visual, atlas);
+    activate_window(&mut visual);
+
+    press(&mut visual, filter_shortcut());
+    type_into_focus(&mut visual, "O");
+    click(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR);
+    press(&mut visual, "tab");
+    assert_focused_row(&view, &mut visual, 0, "Harbour, entry 1 of 3");
+    press(&mut visual, "delete");
+
+    assert_focused_row(&view, &mut visual, 0, "lighthouse, entry 1 of 2");
+    assert_eq!(form_placeholder(&view, &visual), None);
 }
 
 /// A legacy SillyTavern lorebook of two entries, named "Lore".

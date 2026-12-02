@@ -263,6 +263,16 @@ impl WorldBookEditor {
         never_activates_hint(self.selected_data()?)
     }
 
+    /// What stands in place of the form while no entry is selected. A book with entries can have
+    /// none selected once a delete under the filter leaves no shown entry to move to.
+    pub fn form_placeholder(&self) -> Option<&'static str> {
+        match (self.selected, self.entries.is_empty()) {
+            (Some(_), _) => None,
+            (None, true) => Some("No entries. Add one with + New entry."),
+            (None, false) => Some("No entry selected."),
+        }
+    }
+
     /// Whether the content field fills the editor.
     pub fn expanded(&self) -> bool {
         self.expanded

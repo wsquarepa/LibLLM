@@ -971,6 +971,74 @@ mod tests {
         );
     }
 
+    /// A context for the edits and plans that ask no server anything.
+    fn offline_context(store: &Store) -> ChatContext {
+        context(store, "http://127.0.0.1:9/v1")
+    }
+
+    #[test]
+    fn an_edit_of_a_summary_is_refused_when_blank_not_a_summary_or_changed_meanwhile() {
+        let mut store = store();
+        let ids = store_branch(
+            &mut store,
+            vec![
+                long(Role::User, "apple"),
+                Message::new(Role::Summary, "They met.".to_owned()),
+            ],
+        );
+        let ctx = offline_context(&store);
+        let edit = |node_id, original: &str, text: &str| {
+            edit_summary(&ctx, &store.session_id, node_id, original, text)
+        };
+
+        let blank = edit(ids[1], "They met.", " \n ");
+        let not_summary = edit(ids[0], &"apple ".repeat(60), "They met.");
+        let changed = edit(ids[1], "They parted.", "They met twice.");
+
+        assert!(matches!(blank, Err(CondenseError::BlankEdit)), "{blank:?}");
+        assert!(
+            matches!(not_summary, Err(CondenseError::NotSummary { node_id, .. }) if node_id == ids[0]),
+            "{not_summary:?}"
+        );
+        assert!(
+            matches!(changed, Err(CondenseError::BranchChanged { node_id, .. }) if node_id == ids[1]),
+            "{changed:?}"
+        );
+        let session = stored(&store);
+        assert_eq!(
+            session
+                .tree
+                .node(ids[1])
+                .map(|node| node.message.content.as_str()),
+            Some("They met.")
+        );
+    }
+
+    #[tokio::test]
+    async fn regenerating_is_refused_for_a_message_not_a_summary_or_a_summary_with_nothing_above() {
+        let mut store = store();
+        let ids = store_branch(
+            &mut store,
+            vec![
+                Message::new(Role::Summary, "Nothing came before.".to_owned()),
+                long(Role::User, "apple"),
+            ],
+        );
+        let ctx = offline_context(&store);
+
+        let not_summary = plan_regeneration(&ctx, &store.session_id, ids[1]).await;
+        let no_range = plan_regeneration(&ctx, &store.session_id, ids[0]).await;
+
+        assert!(
+            matches!(not_summary, Err(CondenseError::NotSummary { node_id, .. }) if node_id == ids[1]),
+            "{not_summary:?}"
+        );
+        assert!(
+            matches!(no_range, Err(CondenseError::NoSummaryRange { node_id, .. }) if node_id == ids[0]),
+            "{no_range:?}"
+        );
+    }
+
     #[tokio::test]
     async fn the_summary_is_asked_of_the_summarization_url_when_one_is_set() {
         let mut store = store();

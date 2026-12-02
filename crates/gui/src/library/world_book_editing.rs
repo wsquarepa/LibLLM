@@ -17,7 +17,7 @@ impl Library {
     /// Opens an editor on an unsaved empty book, which only a save stores.
     pub(super) fn new_world_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft =
-            WorldBookDraft::blank(self.world_books.shown_all().map(|book| book.name.as_str()));
+            WorldBookDraft::blank(self.world_books.all().iter().map(|book| book.name.as_str()));
         self.open_world_book_editor(draft, Arrival::FromList, None, window, cx);
     }
 

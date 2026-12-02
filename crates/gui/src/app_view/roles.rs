@@ -184,12 +184,13 @@ impl AppView {
                 Ok(())
             },
             |view, (), cx| view.refresh_open_session(cx),
-            Self::report_role_failure,
+            Self::report_chip_failure,
             cx,
         );
     }
 
-    pub(super) fn report_role_failure(&mut self, message: String, cx: &mut Context<Self>) {
+    /// Shows under the composer chips why a change asked for from one of them failed.
+    pub(super) fn report_chip_failure(&mut self, message: String, cx: &mut Context<Self>) {
         self.composer_chips(cx)
             .update(cx, |chips, cx| chips.fail(message, cx));
     }

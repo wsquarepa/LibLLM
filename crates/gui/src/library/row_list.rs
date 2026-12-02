@@ -72,7 +72,8 @@ impl<T: ListedRow> RowList<T> {
         }
     }
 
-    fn all(&self) -> &[T] {
+    /// Every stored object, whatever the filter keeps.
+    pub(super) fn all(&self) -> &[T] {
         match &self.listed {
             Some(Ok(rows)) => rows,
             _ => &[],
@@ -100,11 +101,6 @@ impl<T: ListedRow> RowList<T> {
 
     pub(super) fn selected(&self) -> Option<&T> {
         self.at(self.cursor?)
-    }
-
-    /// Every stored object, whatever the filter keeps.
-    pub(super) fn shown_all(&self) -> impl Iterator<Item = &T> {
-        self.all().iter()
     }
 
     /// The objects the filter keeps, in order.

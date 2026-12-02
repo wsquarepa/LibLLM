@@ -100,7 +100,7 @@ impl AppView {
             "set_sampling_preset",
             move |db| sampling_presets::set_for_session(db, &session_id, preset_id),
             |view, (), cx| view.refresh_open_session(cx),
-            Self::report_role_failure,
+            Self::report_chip_failure,
             cx,
         );
     }

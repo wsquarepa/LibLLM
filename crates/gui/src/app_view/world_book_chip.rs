@@ -58,7 +58,7 @@ impl AppView {
             "set_world_book",
             move |db| worldbooks::set_attached(db, &session_id, book, attached),
             |view, (), cx| view.publish_world_book_chip(cx),
-            Self::report_role_failure,
+            Self::report_chip_failure,
             cx,
         );
     }

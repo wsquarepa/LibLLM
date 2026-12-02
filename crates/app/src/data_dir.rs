@@ -451,7 +451,7 @@ fn database_open_error(path: &Path, key: Option<&DerivedKey>, source: DbError) -
 /// the preset folders that leaves empty.
 fn finish_preset_migration(path: &Path, opening: Opening) -> MainDatabase {
     let Opening { database, import } = opening;
-    rewrite_preset_config(path, &database);
+    rewrite_migrated_config(path, &database);
     let rejected_presets = import.map_or_else(Vec::new, |scan| {
         delete_imported_files(&scan.imported);
         remove_empty_preset_folders(&path.join(PRESET_FILES_DIR));
@@ -467,7 +467,7 @@ fn finish_preset_migration(path: &Path, opening: Opening) -> MainDatabase {
 /// names into identities. Each step changes nothing once it has been done. The database has
 /// already committed by now, so a file that cannot be read, parsed or replaced is logged and left
 /// for the next open to retry. Settings loading reports an unreadable file on its own.
-fn rewrite_preset_config(path: &Path, database: &Database) {
+fn rewrite_migrated_config(path: &Path, database: &Database) {
     let library = PresetLibrary::load(database)
         .inspect_err(|error| tracing::warn!(error = %error_chain(&error), "preset_migration.library_unreadable"))
         .ok();

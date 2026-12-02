@@ -7,18 +7,26 @@ use std::path::Path;
 use adamantine_app::os_reauth::Availability;
 use adamantine_app::os_reauth::policy_install::PolicyInstallError;
 use adamantine_app::remembered_device::{self, Gate, RememberedDeviceError};
+use adamantine_core::text::error_chain;
 use gpui::Context;
 
 use super::AppView;
 use super::remembered_device::NO_STORE;
 use super::worker::run_blocking;
-use crate::settings_modal::{OsSignIn, PolkitInstall};
+use crate::settings_modal::{OsSignIn, OsSignInActivity, OsSignInLock, PolkitInstall};
+use crate::tokio_bridge;
 
 const NOTHING_REMEMBERED: &str = "There is no remembered entry for this directory.";
+/// polkitd reloads its actions when it sees the new file, which can come after the install
+/// returns, so the action can still be missing when it is asked again at once.
+pub const POLKIT_NOT_RELOADED: &str = "The polkit action is installed, but polkit has not loaded it yet. Reopen Settings in a moment.";
 
 fn locked(reason: impl Into<String>) -> OsSignIn {
     OsSignIn {
-        locked: Some(reason.into()),
+        lock: Some(OsSignInLock {
+            reason: reason.into(),
+            install: PolkitInstall::NotOffered,
+        }),
         ..OsSignIn::default()
     }
 }
@@ -42,21 +50,29 @@ fn manual_steps_reason(reason: &str) -> String {
     )
 }
 
-/// The row for a switch at `required` once the check's availability is known. A missing polkit
+/// The row for a switch at `gate` once the check's availability is known. A missing polkit
 /// action gets `offer`, with the reason pointing to the manual steps when that is all it offers.
-fn available_row(required: bool, availability: Availability, offer: PolkitInstall) -> OsSignIn {
-    let (locked, install) = match availability {
-        Availability::Available => (None, PolkitInstall::NotOffered),
-        Availability::Unavailable { reason } => (Some(reason), PolkitInstall::NotOffered),
+fn available_row(gate: Gate, availability: Availability, offer: PolkitInstall) -> OsSignIn {
+    let lock = match availability {
+        Availability::Available => None,
+        Availability::Unavailable { reason } => Some(OsSignInLock {
+            reason,
+            install: PolkitInstall::NotOffered,
+        }),
         Availability::PolkitActionMissing { reason } if offer == PolkitInstall::ManualSteps => {
-            (Some(manual_steps_reason(&reason)), offer)
+            Some(OsSignInLock {
+                reason: manual_steps_reason(&reason),
+                install: offer,
+            })
         }
-        Availability::PolkitActionMissing { reason } => (Some(reason), offer),
+        Availability::PolkitActionMissing { reason } => Some(OsSignInLock {
+            reason,
+            install: offer,
+        }),
     };
     OsSignIn {
-        required,
-        locked,
-        install,
+        gate,
+        lock,
         ..OsSignIn::default()
     }
 }
@@ -65,41 +81,45 @@ fn available_row(required: bool, availability: Availability, offer: PolkitInstal
 /// the installer can run (`None` without one) are read, or why they could not be.
 fn read_row(read: anyhow::Result<(Option<Gate>, Availability, Option<bool>)>) -> OsSignIn {
     match read {
-        Ok((Some(gate), availability, installer_runs)) => available_row(
-            gate == Gate::Gated,
-            availability,
-            missing_action_offer(installer_runs),
-        ),
+        Ok((Some(gate), availability, installer_runs)) => {
+            available_row(gate, availability, missing_action_offer(installer_runs))
+        }
         Ok((None, _, _)) => locked(NOTHING_REMEMBERED),
         Err(error) => locked(format!("{error:#}")),
     }
 }
 
-/// What the row shows after an install started from `shown`: on success, what polkit now says;
-/// without `pkexec`, a lock pointing to the manual steps; on any other failure, the failure,
-/// with the install offered again.
-fn installed_row(shown: OsSignIn, installed: anyhow::Result<Availability>) -> OsSignIn {
-    let error = match installed {
-        Ok(availability) => {
-            return available_row(shown.required, availability, PolkitInstall::Offered);
+/// What the row shows after an install started from `shown`: on success, what polkit now says,
+/// with a note when it has not loaded the action yet; without `pkexec`, a lock pointing to the
+/// manual steps; on any other failure, the failure, with the install offered again.
+fn installed_row(shown: OsSignIn, installed: Result<Availability, PolicyInstallError>) -> OsSignIn {
+    match installed {
+        Ok(availability @ Availability::PolkitActionMissing { .. }) => OsSignIn {
+            problem: Some(POLKIT_NOT_RELOADED.to_owned()),
+            ..available_row(shown.gate, availability, PolkitInstall::Offered)
+        },
+        Ok(availability) => available_row(shown.gate, availability, PolkitInstall::Offered),
+        Err(PolicyInstallError::NoPkexec) => {
+            let reason = shown.lock.map(|lock| lock.reason).unwrap_or_default();
+            OsSignIn {
+                lock: Some(OsSignInLock {
+                    reason: manual_steps_reason(&reason),
+                    install: PolkitInstall::ManualSteps,
+                }),
+                problem: None,
+                activity: OsSignInActivity::Idle,
+                ..shown
+            }
         }
-        Err(error) => error,
-    };
-    if let Some(PolicyInstallError::NoPkexec) = error.downcast_ref::<PolicyInstallError>() {
-        return OsSignIn {
-            locked: Some(manual_steps_reason(
-                shown.locked.as_deref().unwrap_or_default(),
-            )),
-            install: PolkitInstall::ManualSteps,
-            busy: false,
-            problem: None,
-            ..shown
-        };
+        Err(error) => failed(shown, error_chain(&error)),
     }
+}
+
+/// `shown` with nothing running and `problem` said in the row.
+fn failed(shown: OsSignIn, problem: String) -> OsSignIn {
     OsSignIn {
-        problem: Some(format!("{error:#}")),
-        install: PolkitInstall::Offered,
-        busy: false,
+        problem: Some(problem),
+        activity: OsSignInActivity::Idle,
         ..shown
     }
 }
@@ -113,7 +133,7 @@ impl AppView {
         if !self.remember_device || self.settings_modal.is_none() {
             return;
         }
-        if self.os_sign_in.busy {
+        if self.os_sign_in.busy() {
             self.show_os_sign_in(self.os_sign_in.clone(), cx);
             return;
         }
@@ -128,7 +148,7 @@ impl AppView {
         let installer = self.process.policy_installer.clone();
         self.show_os_sign_in(
             OsSignIn {
-                busy: true,
+                activity: OsSignInActivity::Working,
                 ..OsSignIn::default()
             },
             cx,
@@ -149,12 +169,12 @@ impl AppView {
     /// re-authentication or not; requiring it runs the check once first. Turning it off works
     /// even while the check cannot run here. On failure the switch stays as it was and the row
     /// says why.
-    pub(super) fn require_os_sign_in(&mut self, required: bool, cx: &mut Context<Self>) {
+    pub(super) fn require_os_sign_in(&mut self, gate: Gate, cx: &mut Context<Self>) {
         let Some(modal) = &self.settings_modal else {
             return;
         };
         let shown = modal.read(cx).os_sign_in().clone();
-        if !shown.can_turn(required) {
+        if !shown.can_turn(gate) {
             return;
         }
         let (Some(store), Some(path), Some(keys)) = (
@@ -165,10 +185,9 @@ impl AppView {
             return;
         };
         let authenticator = self.process.authenticator.clone();
-        let gate = if required { Gate::Gated } else { Gate::Ungated };
         self.show_os_sign_in(
             OsSignIn {
-                busy: true,
+                activity: OsSignInActivity::Working,
                 problem: None,
                 ..shown.clone()
             },
@@ -180,14 +199,11 @@ impl AppView {
         self.os_sign_in_work = Some(cx.spawn(async move |this, cx| {
             let row = match work.await {
                 Ok(()) => OsSignIn {
-                    required,
+                    gate,
                     problem: None,
                     ..shown
                 },
-                Err(error) => OsSignIn {
-                    problem: Some(format!("{error:#}")),
-                    ..shown
-                },
+                Err(error) => failed(shown, format!("{error:#}")),
             };
             this.update(cx, |view, cx| view.show_os_sign_in(row, cx))
                 .ok();
@@ -211,19 +227,21 @@ impl AppView {
         let authenticator = self.process.authenticator.clone();
         self.show_os_sign_in(
             OsSignIn {
-                busy: true,
-                install: PolkitInstall::Running,
+                activity: OsSignInActivity::Installing,
                 problem: None,
                 ..shown.clone()
             },
             cx,
         );
-        let work = run_blocking(cx, move || {
+        let work = tokio_bridge::spawn_blocking(cx, move || {
             installer.install()?;
-            Ok::<_, PolicyInstallError>(authenticator.availability())
+            Ok(authenticator.availability())
         });
         self.os_sign_in_work = Some(cx.spawn(async move |this, cx| {
-            let row = installed_row(shown, work.await);
+            let row = match work.await {
+                Ok(installed) => installed_row(shown, installed),
+                Err(error) => failed(shown, error_chain(&error)),
+            };
             this.update(cx, |view, cx| view.show_os_sign_in(row, cx))
                 .ok();
         }));

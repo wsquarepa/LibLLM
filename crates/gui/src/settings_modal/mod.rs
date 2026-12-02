@@ -28,11 +28,12 @@ use adamantine_app::backup_verify::VerifyScope;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::presets::{PresetKind, PresetLibrary};
 use adamantine_app::probes::ConnectionReport;
+use adamantine_app::remembered_device::Gate;
 use adamantine_app::settings::{
     EffectiveSettings, LimitNumber, PromptKind, RetentionNumber, SettingChange,
 };
 use adamantine_app::theme_store::{Mode, same_theme_name};
-use adamantine_core::config::{AuthKind, BackupConfig, Config, ThemeMode};
+use adamantine_core::config::{AuthKind, Config, ThemeMode};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Role, ScrollHandle,
     SharedString, Styled, Subscription, Window, actions, div, prelude::*, px,
@@ -301,8 +302,8 @@ pub enum SettingsEvent {
     TestConnection,
     ChangePasskey,
     ForgetThisDevice,
-    /// The "Require OS sign-in to unlock" switch, turned to this.
-    RequireOsSignIn(bool),
+    /// The "Require OS sign-in to unlock" switch, turned to this gate.
+    RequireOsSignIn(Gate),
     /// Install polkit action… on the locked OS sign-in row.
     InstallPolkitAction,
     BackUpNow,
@@ -424,45 +425,82 @@ impl RetentionInputs {
 }
 
 /// What the "Require OS sign-in to unlock" row shows.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OsSignIn {
     /// Whether the remembered entry requires OS re-authentication: the switch is on.
-    pub required: bool,
-    /// Why the switch cannot be used: the check cannot run here, or the entry cannot be read.
-    pub locked: Option<String>,
+    pub gate: Gate,
+    /// Why the switch cannot be turned on, or `None` when it can.
+    pub lock: Option<OsSignInLock>,
     /// Why the last change or install was not made, shown inline in the row.
     pub problem: Option<String>,
-    /// Whether the entry is being read or rewritten, the check is running, or the polkit action
-    /// is being installed.
-    pub busy: bool,
-    /// What the row offers while the check is locked because the polkit action is missing.
-    pub install: PolkitInstall,
+    /// What runs for the row.
+    pub activity: OsSignInActivity,
+}
+
+impl Default for OsSignIn {
+    fn default() -> Self {
+        Self {
+            gate: Gate::Ungated,
+            lock: None,
+            problem: None,
+            activity: OsSignInActivity::Idle,
+        }
+    }
 }
 
 impl OsSignIn {
-    /// Whether the switch can be turned to `required`. A lock stops turning it on, which needs
-    /// the check, but never turning it off, which needs none: that would trap a gated entry.
-    pub(crate) fn can_turn(&self, required: bool) -> bool {
-        !self.busy && (self.locked.is_none() || !required)
+    /// Whether anything runs for the row, so that nothing else can start.
+    pub fn busy(&self) -> bool {
+        self.activity != OsSignInActivity::Idle
+    }
+
+    /// Whether the switch can be turned to `gate`. A lock stops turning it on, which needs the
+    /// check, but never turning it off, which needs none: that would trap a gated entry.
+    pub(crate) fn can_turn(&self, gate: Gate) -> bool {
+        !self.busy() && (self.lock.is_none() || gate == Gate::Ungated)
+    }
+
+    /// What the lock offers about a missing polkit action.
+    pub(crate) fn install(&self) -> PolkitInstall {
+        self.lock
+            .as_ref()
+            .map_or(PolkitInstall::NotOffered, |lock| lock.install)
     }
 
     /// Whether Install polkit action… can start: it is offered and nothing else runs, so two
     /// installs never run at once.
     pub(crate) fn can_install(&self) -> bool {
-        !self.busy && self.install == PolkitInstall::Offered
+        !self.busy() && self.install() == PolkitInstall::Offered
     }
 }
 
-/// The install of a missing polkit action from the OS sign-in row.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Why the OS sign-in switch cannot be turned on: the check cannot run here, or the entry
+/// cannot be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OsSignInLock {
+    /// The reason, shown in the row.
+    pub reason: String,
+    /// What the row offers when the reason is a missing polkit action.
+    pub install: PolkitInstall,
+}
+
+/// What runs for the OS sign-in row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OsSignInActivity {
+    Idle,
+    /// The entry is being read or rewritten, or the check is running.
+    Working,
+    /// The polkit action is being installed, and the row shows its progress.
+    Installing,
+}
+
+/// What the OS sign-in row offers about a missing polkit action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolkitInstall {
     /// Nothing to install, or this build has no way to install it.
-    #[default]
     NotOffered,
     /// The action is missing: the row offers Install polkit action….
     Offered,
-    /// The install runs, and the row shows its progress.
-    Running,
     /// There is no `pkexec` to install it, so the row links to the manual steps.
     ManualSteps,
 }
@@ -538,8 +576,6 @@ pub struct SettingsModal {
     auth_select: ChoiceSelect<AuthKind>,
     presets: PresetSelects,
     effective: Option<EffectiveSettings>,
-    send_with_enter: bool,
-    show_thinking: bool,
     about: About,
     error: Option<SharedString>,
     test: ConnectionTest,
@@ -556,11 +592,9 @@ pub struct SettingsModal {
     rebuild: RebuildRow,
     /// The long data operation that runs, shown in the row that started it.
     operation: Option<RowOperation>,
-    /// The `[backup]` settings as saved.
-    backup: BackupConfig,
     retention: RetentionInputs,
-    /// The `[files]` and `[summarization]` settings as saved, which the limits, the summary URL
-    /// and the prompts are compared with.
+    /// The settings as saved: the switches show them, and the retention, limit, summary URL and
+    /// prompt text is compared with them.
     saved: Config,
     limits: LimitInputs,
     summary_url: CommitInput,
@@ -670,8 +704,6 @@ impl SettingsModal {
             auth_select,
             presets,
             effective: None,
-            send_with_enter: true,
-            show_thinking: false,
             about,
             error: None,
             test: ConnectionTest::Idle,
@@ -685,7 +717,6 @@ impl SettingsModal {
             verify: VerifyRow::default(),
             rebuild: RebuildRow::default(),
             operation: None,
-            backup: BackupConfig::default(),
             retention,
             saved: Config::default(),
             limits,
@@ -774,12 +805,12 @@ impl SettingsModal {
 
     /// Whether the "Send with Enter" switch is on.
     pub fn sends_with_enter(&self) -> bool {
-        self.send_with_enter
+        self.saved.composer.send_with_enter
     }
 
     /// Whether the "Show thinking by default" switch is on.
     pub fn shows_thinking(&self) -> bool {
-        self.show_thinking
+        self.saved.messages.show_thinking
     }
 
     pub fn about(&self) -> &About {
@@ -897,7 +928,13 @@ impl SettingsModal {
             Row::BackUpNow | Row::Verify | Row::RebuildIndex | Row::ReplaceDatabase => {
                 return self.backups.index_unavailable_note();
             }
-            Row::OsSignIn => return self.os_sign_in.locked.clone(),
+            Row::OsSignIn => {
+                return self
+                    .os_sign_in
+                    .lock
+                    .as_ref()
+                    .map(|lock| lock.reason.clone());
+            }
             _ => {}
         }
         let settings = self.effective.as_ref()?;
@@ -921,16 +958,14 @@ impl SettingsModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let backup = &config.backup;
         for field in Field::ALL {
             let value = &field.setting(&settings).value;
             self.inputs.get(field).set_text(value, window, cx);
         }
         for number in RetentionNumber::ALL {
-            let value = number.value(backup).to_string();
+            let value = number.value(&config.backup).to_string();
             self.retention_input(number).set_text(&value, window, cx);
         }
-        self.backup = backup.clone();
         for number in LimitNumber::ALL {
             let value = number.value(config).to_string();
             self.limit_input(number).set_text(&value, window, cx);
@@ -945,8 +980,6 @@ impl SettingsModal {
         show_choice(&self.theme_select, &theme_mode, window, cx);
         show_choice(&self.auth_select, &settings.auth.kind.value, window, cx);
         self.effective = Some(settings);
-        self.send_with_enter = config.composer.send_with_enter;
-        self.show_thinking = config.messages.show_thinking;
         cx.notify();
     }
 
@@ -1150,7 +1183,7 @@ impl SettingsModal {
 
     /// The change that saves `text` as `number`, or `None` if it reads as the saved value.
     fn retention_edit(&self, number: RetentionNumber, text: String) -> Option<SettingChange> {
-        let saved = number.value(&self.backup).to_string();
+        let saved = number.value(&self.saved.backup).to_string();
         (text.trim() != saved).then_some(SettingChange::Retention(number, text))
     }
 

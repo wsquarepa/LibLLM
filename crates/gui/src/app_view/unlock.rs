@@ -33,7 +33,7 @@ struct Unlocked {
 /// Why a remembered device was not used, to say in a sticky notice after unlocking.
 pub(super) enum RememberedProblem {
     /// The entry or the store could not be used. Remembering the device again replaces the
-    /// entry, so then there is nothing left to say.
+    /// entry, so once that succeeds there is nothing left to say.
     Entry(String),
     /// The gated entry's OS check cannot run here. Remembering again keeps the gate, so the
     /// next launch meets the same problem and the notice is still due.
@@ -466,6 +466,9 @@ impl AppView {
                     window,
                     cx,
                 );
+                if let Some(problem) = remembered_problem {
+                    feedback::remembered_device_problem(problem.into_message(), window, cx);
+                }
             }
             Remembering::Stored => match remembered_device::set_enabled(true) {
                 Ok(()) => {

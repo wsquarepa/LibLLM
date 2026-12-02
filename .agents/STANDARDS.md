@@ -134,7 +134,12 @@ Crate roles:
 - `adamantine-app` (`crates/app`): headless application layer called by the CLI
   and the desktop app. Owns prompt assembly, runtime configuration, backend probes,
   session operations, and `FileSummarizer` orchestration. No UI or terminal
-  dependencies. Depends on core, config, storage, protocol, and backup.
+  dependencies, with one recorded exception: `os_reauth::PromptOwner::Terminal`
+  has the Windows Hello shell look up `admc`'s console or foreground window to
+  own its prompt. That lookup is an `unsafe fn`, and unsafe code is confined to
+  the OS re-authentication shells (see Unsafe Code), so it cannot move to the
+  CLI; the app crate learns only that its caller runs in a terminal. Depends on
+  core, config, storage, protocol, and backup.
 - `adamantine-cli` (`crates/cli`): argument parsing, command dispatch, subcommands,
   startup orchestration, exit-code mapping. Produces the `admc` binary via an
   explicit `[[bin]]` target (the binary name differs from the package name).

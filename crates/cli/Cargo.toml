@@ -37,6 +37,9 @@ zeroize.workspace = true
 semver.workspace = true
 regex.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["event"] }
+
 [dev-dependencies]
 adamantine-core = { workspace = true, features = ["test-support"] }
 adamantine-config = { workspace = true, features = ["test-support"] }

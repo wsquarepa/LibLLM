@@ -14,7 +14,10 @@ use adamantine_app::os_reauth::{
 use adamantine_app::remembered_device::{
     self, CredentialStore, CredentialStoreError, Gate, InMemoryCredentialStore,
 };
-use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
+use adamantine_gui::app_view::{
+    AppView, FeedbackText, POLKIT_NOT_RELOADED, REMEMBERED_DEVICE_SETTINGS_SELECTOR,
+};
+use adamantine_gui::launch::{self, Target};
 use adamantine_gui::screens::UNLOCK_SELECTOR;
 use adamantine_gui::settings_modal::{
     CLOSE_SELECTOR, FORGET_DEVICE_SELECTOR, OS_SIGN_IN_INSTALL_SELECTOR,
@@ -75,12 +78,12 @@ fn locked_reason(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<S
 /// Opens Settings at Data & security and waits for the row to have read the entry.
 fn open_data_and_security(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     open_settings_at(visual, Section::DataSecurity);
-    wait_until(visual, |visual| !row(view, visual).busy);
+    wait_until(visual, |visual| !row(view, visual).busy());
 }
 
 fn toggle(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     click_in_settings(visual, OS_SIGN_IN_SELECTOR);
-    wait_until(visual, |visual| !row(view, visual).busy);
+    wait_until(visual, |visual| !row(view, visual).busy());
 }
 
 #[gpui::test]
@@ -132,6 +135,43 @@ async fn a_denied_os_sign_in_shows_the_passkey_field_and_no_toast(cx: &mut TestA
     let toasts = unlock_after_failed_check(cx, OsReauthError::Denied);
 
     assert_eq!(toasts, 0);
+}
+
+/// Relaunches with a check that fails with `outcome` and an askpass program that prints the
+/// passkey, and checks that askpass opens the directory with no toast and the gate kept.
+#[cfg(unix)]
+fn askpass_after_failed_check(cx: &mut TestAppContext, outcome: OsReauthError) {
+    let store = in_memory_store();
+    remembered_with_gate(cx, &store, Gate::Gated);
+    let failing = Arc::new(ScriptedAuthenticator::failing(outcome));
+    let tools = tempfile::tempdir().expect("askpass dir");
+    let askpass = askpass_script(tools.path(), &format!("echo '{PASSKEY}'"));
+
+    let (_window, view, mut visual) =
+        relaunch_authenticating(cx, &store, shared(&failing), Some(askpass));
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    advance_feedback_clock(&visual, Duration::from_secs(60));
+
+    assert_eq!(failing.checks(), 1);
+    assert_eq!(rendered(&mut visual, UNLOCK_SELECTOR), None);
+    assert_eq!(toast_count(&mut visual), 0);
+    assert_eq!(stored_gate(&store), Some(Gate::Gated), "the gate stays");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_cancelled_os_sign_in_falls_to_a_configured_askpass(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+
+    askpass_after_failed_check(cx, OsReauthError::Cancelled);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_denied_os_sign_in_falls_to_a_configured_askpass(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+
+    askpass_after_failed_check(cx, OsReauthError::Denied);
 }
 
 #[gpui::test]
@@ -221,7 +261,7 @@ async fn the_os_sign_in_row_sits_below_the_remembered_device_with_what_it_stops(
         );
     }
     assert_eq!(locked_reason(&view, &visual), None);
-    assert!(!row(&view, &visual).required);
+    assert_eq!(row(&view, &visual).gate, Gate::Ungated);
     assert_eq!(passing.checks(), 0, "showing the row runs no check");
 }
 
@@ -243,8 +283,12 @@ async fn the_os_sign_in_row_is_locked_with_its_reason_when_the_check_cannot_run(
 
     assert!(row_shown(&mut visual, Row::OsSignIn));
     assert_eq!(locked_reason(&view, &visual).as_deref(), Some(NO_AGENT));
+    assert!(
+        rendered(&mut visual, leak(format!("settings-note-{NO_AGENT}"))).is_some(),
+        "the reason is drawn in the row"
+    );
     assert_eq!(unavailable.checks(), 0, "a locked switch runs no check");
-    assert!(!row(&view, &visual).required);
+    assert_eq!(row(&view, &visual).gate, Gate::Ungated);
     assert_eq!(stored_gate(&store), Some(Gate::Ungated));
 }
 
@@ -265,7 +309,7 @@ async fn turning_os_sign_in_on_runs_the_check_and_a_failure_leaves_it_off_with_t
 
     assert_eq!(cancelled.checks(), 1);
     let shown = row(&view, &visual);
-    assert!(!shown.required, "the switch stays off");
+    assert_eq!(shown.gate, Gate::Ungated, "the switch stays off");
     assert_eq!(
         shown.problem.as_deref(),
         Some("OS re-authentication was cancelled")
@@ -294,13 +338,13 @@ async fn turning_os_sign_in_on_checks_once_and_off_rewrites_the_entry_without_a_
 
     toggle(&view, &mut visual);
     assert_eq!(passing.checks(), 1);
-    assert!(row(&view, &visual).required);
+    assert_eq!(row(&view, &visual).gate, Gate::Gated);
     assert_eq!(row(&view, &visual).problem, None);
     assert_eq!(stored_gate(&store), Some(Gate::Gated));
 
     toggle(&view, &mut visual);
     assert_eq!(passing.checks(), 1, "turning it off asks nothing");
-    assert!(!row(&view, &visual).required);
+    assert_eq!(row(&view, &visual).gate, Gate::Ungated);
     assert_eq!(stored_gate(&store), Some(Gate::Ungated));
     close_app(window, view, visual, cx);
 
@@ -343,13 +387,13 @@ async fn a_store_that_refuses_the_rewrite_shows_why_inline_and_leaves_the_switch
     let store = Arc::new(RefusingWrites::default());
     let dyn_store: Arc<dyn CredentialStore> = store.clone();
     let passing = Arc::new(ScriptedAuthenticator::passing());
-    let inputs = (
-        None,
-        Default::default(),
-        Some(dyn_store),
-        shared(&passing),
-        None,
-    );
+    let inputs = TestInputs {
+        askpass: None,
+        environment: Default::default(),
+        store: Some(dyn_store),
+        authenticator: shared(&passing),
+        policy_installer: None,
+    };
     let (_window, view, mut visual) =
         open_visual_authenticating(cx, Default::default(), encrypted_dir_startup(), inputs);
     wait_until(&mut visual, |visual| is_idle(&view, visual));
@@ -360,13 +404,50 @@ async fn a_store_that_refuses_the_rewrite_shows_why_inline_and_leaves_the_switch
     toggle(&view, &mut visual);
 
     let shown = row(&view, &visual);
-    assert!(!shown.required);
+    assert_eq!(shown.gate, Gate::Ungated);
     let problem = shown.problem.expect("the failure is shown inline");
     assert!(problem.contains("keychain locked"), "{problem}");
     assert_eq!(
         remembered_device::remembered_gate(store.as_ref(), &adamantine_config::data_dir())
             .expect("the entry reads"),
         Some(Gate::Ungated)
+    );
+}
+
+#[gpui::test]
+async fn a_store_that_refuses_turning_it_off_shows_why_inline_and_keeps_it_required(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let store = Arc::new(RefusingWrites::default());
+    let dyn_store: Arc<dyn CredentialStore> = store.clone();
+    let passing = Arc::new(ScriptedAuthenticator::passing());
+    let inputs = TestInputs {
+        askpass: None,
+        environment: Default::default(),
+        store: Some(dyn_store),
+        authenticator: shared(&passing),
+        policy_installer: None,
+    };
+    let (_window, view, mut visual) =
+        open_visual_authenticating(cx, Default::default(), encrypted_dir_startup(), inputs);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_remembering(&view, &mut visual);
+    open_data_and_security(&view, &mut visual);
+    toggle(&view, &mut visual);
+    assert_eq!(row(&view, &visual).gate, Gate::Gated);
+    store.refusing.store(true, Ordering::SeqCst);
+
+    toggle(&view, &mut visual);
+
+    let shown = row(&view, &visual);
+    assert_eq!(shown.gate, Gate::Gated, "the switch stays on");
+    let problem = shown.problem.expect("the failure is shown inline");
+    assert!(problem.contains("keychain locked"), "{problem}");
+    assert_eq!(
+        remembered_device::remembered_gate(store.as_ref(), &adamantine_config::data_dir())
+            .expect("the entry reads"),
+        Some(Gate::Gated)
     );
 }
 
@@ -379,7 +460,7 @@ async fn forgetting_the_device_removes_the_os_sign_in_row(cx: &mut TestAppContex
     let (_window, view, mut visual) = relaunch_authenticating(cx, &store, shared(&passing), None);
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
     open_data_and_security(&view, &mut visual);
-    assert!(row(&view, &visual).required);
+    assert_eq!(row(&view, &visual).gate, Gate::Gated);
 
     click_in_settings(&mut visual, FORGET_DEVICE_SELECTOR);
     wait_until(&mut visual, |visual| toast_count(visual) == 1);
@@ -413,6 +494,76 @@ async fn an_unavailable_os_sign_in_still_shows_its_toast_after_remembering_again
 }
 
 #[gpui::test]
+async fn an_unavailable_os_sign_in_still_shows_its_toast_when_remembering_again_fails(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let store = Arc::new(RefusingWrites::default());
+    let dyn_store: Arc<dyn CredentialStore> = store.clone();
+    let passing = Arc::new(ScriptedAuthenticator::passing());
+    let (window, view, mut visual) = open_visual_authenticating(
+        cx,
+        Default::default(),
+        encrypted_dir_startup(),
+        TestInputs {
+            askpass: None,
+            environment: Default::default(),
+            store: Some(dyn_store.clone()),
+            authenticator: shared(&passing),
+            policy_installer: None,
+        },
+    );
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_remembering(&view, &mut visual);
+    let keys = view
+        .read_with(&visual, |view, _| view.keys().cloned())
+        .expect("the directory is unlocked");
+    remembered_device::remember_directory(
+        store.as_ref(),
+        &adamantine_config::data_dir(),
+        &keys,
+        Gate::Gated,
+    )
+    .expect("the entry is rewritten");
+    close_app(window, view, visual, cx);
+    store.refusing.store(true, Ordering::SeqCst);
+    let startup = launch::acquire(&Target::explicit(adamantine_config::data_dir()));
+    let (_window, view, mut visual) = open_visual_authenticating(
+        cx,
+        saved_config(),
+        startup,
+        TestInputs {
+            askpass: None,
+            environment: Default::default(),
+            store: Some(dyn_store),
+            authenticator: shared(&unavailable()),
+            policy_installer: None,
+        },
+    );
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+
+    unlock_remembering(&view, &mut visual);
+    advance_feedback_clock(&visual, Duration::from_secs(60));
+
+    let shown = feedback.borrow();
+    assert!(
+        shown.contains(&FeedbackText::Toast(
+            "Could not remember this device".into()
+        )),
+        "{shown:?}"
+    );
+    assert_eq!(
+        shown.last(),
+        Some(&FeedbackText::Toast(
+            "OS re-authentication unavailable: no polkit agent".into()
+        ))
+    );
+    drop(shown);
+    assert_eq!(toast_count(&mut visual), 2, "both toasts stay");
+}
+
+#[gpui::test]
 async fn a_gated_entry_can_be_switched_off_while_the_check_is_unavailable(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let store = in_memory_store();
@@ -424,19 +575,23 @@ async fn a_gated_entry_can_be_switched_off_while_the_check_is_unavailable(cx: &m
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     open_data_and_security(&view, &mut visual);
     assert_eq!(locked_reason(&view, &visual).as_deref(), Some(NO_AGENT));
-    assert!(row(&view, &visual).required);
+    assert_eq!(row(&view, &visual).gate, Gate::Gated);
     let checks_at_launch = unavailable.checks();
 
     toggle(&view, &mut visual);
 
-    assert!(!row(&view, &visual).required);
+    assert_eq!(row(&view, &visual).gate, Gate::Ungated);
     assert_eq!(row(&view, &visual).problem, None);
     assert_eq!(stored_gate(&store), Some(Gate::Ungated));
     assert_eq!(locked_reason(&view, &visual).as_deref(), Some(NO_AGENT));
 
     toggle(&view, &mut visual);
 
-    assert!(!row(&view, &visual).required, "turning it on stays locked");
+    assert_eq!(
+        row(&view, &visual).gate,
+        Gate::Ungated,
+        "turning it on stays locked"
+    );
     assert_eq!(stored_gate(&store), Some(Gate::Ungated));
     assert_eq!(unavailable.checks(), checks_at_launch, "no check ran");
 }
@@ -476,10 +631,12 @@ impl OsAuthenticator for UnregisteredAction {
 }
 
 /// An installer that stands in for `pkexec`: it can run while `pkexec_on_path` is set, each
-/// install waits for the test's answer, and a successful one registers the action.
+/// install waits for the test's answer, and a successful one registers the action unless
+/// `polkit_lags` is set, as when polkitd has not reloaded its actions yet.
 #[derive(Debug)]
 struct ScriptedInstaller {
     pkexec_on_path: bool,
+    polkit_lags: AtomicBool,
     action: Arc<UnregisteredAction>,
     answers: Mutex<Receiver<Result<(), PolicyInstallError>>>,
     installs: AtomicUsize,
@@ -504,7 +661,7 @@ impl PolicyInstaller for ScriptedInstaller {
             .expect("no install panicked")
             .recv()
             .expect("the test answers every install");
-        if answer.is_ok() {
+        if answer.is_ok() && !self.polkit_lags.load(Ordering::SeqCst) {
             self.action.registered.store(true, Ordering::SeqCst);
         }
         answer
@@ -534,6 +691,7 @@ fn install_setup(
     let (answer, answers) = mpsc::channel();
     let installer = Arc::new(ScriptedInstaller {
         pkexec_on_path,
+        polkit_lags: AtomicBool::new(false),
         action: action.clone(),
         answers: Mutex::new(answers),
         installs: AtomicUsize::new(0),
@@ -573,7 +731,7 @@ fn start_install(setup: &mut InstallSetup) {
 fn finish_install(setup: &mut InstallSetup, answer: Result<(), PolicyInstallError>) {
     setup.answer.send(answer).expect("the install waits");
     let view = setup.view.clone();
-    wait_until(&mut setup.visual, |visual| !row(&view, visual).busy);
+    wait_until(&mut setup.visual, |visual| !row(&view, visual).busy());
 }
 
 #[gpui::test]
@@ -617,7 +775,7 @@ async fn installing_the_polkit_action_shows_progress_then_unlocks_the_row(cx: &m
 
     start_install(&mut setup);
 
-    assert!(row(&setup.view, &setup.visual).busy);
+    assert!(row(&setup.view, &setup.visual).busy());
     assert!(rendered(&mut setup.visual, OS_SIGN_IN_PROGRESS_SELECTOR).is_some());
     click_in_settings(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);
     setup.visual.run_until_parked();
@@ -640,8 +798,39 @@ async fn installing_the_polkit_action_shows_progress_then_unlocks_the_row(cx: &m
         None
     );
     toggle(&setup.view, &mut setup.visual);
-    assert!(row(&setup.view, &setup.visual).required);
+    assert_eq!(row(&setup.view, &setup.visual).gate, Gate::Gated);
     assert_eq!(stored_gate(&setup.store), Some(Gate::Gated));
+}
+
+#[gpui::test]
+async fn an_install_polkit_has_not_loaded_yet_says_to_reopen_settings(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut setup = install_setup(cx, unregistered, true);
+    setup.installer.polkit_lags.store(true, Ordering::SeqCst);
+    start_install(&mut setup);
+
+    finish_install(&mut setup, Ok(()));
+
+    assert_eq!(
+        row(&setup.view, &setup.visual).problem.as_deref(),
+        Some(POLKIT_NOT_RELOADED)
+    );
+    assert!(rendered(&mut setup.visual, OS_SIGN_IN_PROBLEM_SELECTOR).is_some());
+    assert_eq!(
+        locked_reason(&setup.view, &setup.visual).as_deref(),
+        Some(ACTION_MISSING)
+    );
+
+    setup
+        .installer
+        .action
+        .registered
+        .store(true, Ordering::SeqCst);
+    click(&mut setup.visual, CLOSE_SELECTOR);
+    open_data_and_security(&setup.view, &mut setup.visual);
+
+    assert_eq!(locked_reason(&setup.view, &setup.visual), None);
+    assert_eq!(row(&setup.view, &setup.visual).problem, None);
 }
 
 #[gpui::test]
@@ -742,7 +931,7 @@ async fn settings_reopened_during_the_install_still_show_it_running(cx: &mut Tes
     click(&mut setup.visual, CLOSE_SELECTOR);
     open_settings_at(&mut setup.visual, Section::DataSecurity);
 
-    assert!(row(&setup.view, &setup.visual).busy);
+    assert!(row(&setup.view, &setup.visual).busy());
     assert!(rendered(&mut setup.visual, OS_SIGN_IN_PROGRESS_SELECTOR).is_some());
     click_in_settings(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);
     setup.visual.run_until_parked();

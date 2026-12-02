@@ -34,17 +34,24 @@ use std::sync::{Arc, OnceLock};
 
 use thiserror::Error;
 
+/// The message of [`OsReauthError::Cancelled`], which errors that wrap an outcome repeat.
+pub(crate) const CANCELLED: &str = "OS re-authentication was cancelled";
+/// The message of [`OsReauthError::Denied`].
+pub(crate) const DENIED: &str = "OS re-authentication was denied";
+/// The message of [`OsReauthError::Unavailable`], before its reason.
+pub(crate) const UNAVAILABLE: &str = "OS re-authentication is unavailable";
+
 /// Why the check did not let the user through. The message is shown to the user.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum OsReauthError {
     /// The user dismissed the prompt.
-    #[error("OS re-authentication was cancelled")]
+    #[error("{CANCELLED}")]
     Cancelled,
     /// The operating system refused the user's identity.
-    #[error("OS re-authentication was denied")]
+    #[error("{DENIED}")]
     Denied,
     /// The check cannot run here, for example with no polkit agent or no Windows Hello set up.
-    #[error("OS re-authentication is unavailable: {reason}")]
+    #[error("{UNAVAILABLE}: {reason}")]
     Unavailable { reason: String },
 }
 

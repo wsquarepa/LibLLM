@@ -4,11 +4,12 @@
 
 use std::fs;
 use std::io::{self, Read};
-use std::process::{self, Child, Command, ExitStatus, Stdio};
+use std::process::{self, Child, ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 
 use adamantine_app::os_reauth::{Availability, OsAuthenticator, OsReauthError};
 use adamantine_core::text::error_chain;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use thiserror::Error;
 
 const PROGRAM: &str = "pkttyagent";
@@ -38,10 +39,31 @@ enum TextAgentError {
     Spawn(#[source] io::Error),
     #[error("cannot read the readiness notification of {PROGRAM}")]
     Notify(#[source] io::Error),
-    #[error("cannot read what {PROGRAM} wrote on stderr")]
-    Stderr(#[source] io::Error),
-    #[error("{PROGRAM} exited before it was ready ({status}): {stderr}")]
+    #[error("cannot tell whether {PROGRAM} is still running")]
+    Poll(#[source] io::Error),
+    #[error("cannot wait for {PROGRAM} to exit")]
+    Wait(#[source] io::Error),
+    #[error("{PROGRAM} exited before it was ready ({status}); cannot read what it wrote on stderr")]
+    Stderr {
+        status: ExitStatus,
+        #[source]
+        source: io::Error,
+    },
+    #[error(
+        "{PROGRAM} exited before it was ready ({status}){}",
+        stderr_suffix(stderr)
+    )]
     Exited { status: ExitStatus, stderr: String },
+}
+
+/// What a pkttyagent that exited wrote on stderr, as a suffix to its error, or nothing when it
+/// wrote nothing.
+fn stderr_suffix(stderr: &str) -> String {
+    if stderr.is_empty() {
+        String::new()
+    } else {
+        format!(": {stderr}")
+    }
 }
 
 /// The platform's check with pkttyagent running for its duration.
@@ -58,7 +80,8 @@ impl OsAuthenticator for WithTextAgent {
     }
 
     fn authenticate(&self) -> Result<(), OsReauthError> {
-        let agent = TextAgent::start()
+        let agent = text_agent_command()
+            .and_then(TextAgent::start)
             .inspect_err(|error| {
                 tracing::warn!(
                     program = PROGRAM,
@@ -78,21 +101,29 @@ struct TextAgent {
     child: Child,
 }
 
+/// The pkttyagent command that registers an agent for this process.
+fn text_agent_command() -> Result<Command, TextAgentError> {
+    let stat = fs::read_to_string(STAT_PATH).map_err(TextAgentError::ReadStat)?;
+    let start_time = start_time(&stat).ok_or(TextAgentError::MalformedStat { stat })?;
+    let mut command = Command::new(PROGRAM);
+    command.args(arguments(process::id(), start_time));
+    Ok(command)
+}
+
 impl TextAgent {
-    /// Starts pkttyagent for this process and waits until its agent is registered, which is when
+    /// Starts `command`, pkttyagent for this process, and waits until its agent is registered, which is when
     /// it closes [`NOTIFY_FD`]. The wait ends too if it exits, as it does without a controlling
-    /// terminal or polkit authority, and is bounded by its single D-Bus registration call. An
-    /// agent that is dying closes the pipe before it can be reaped, so `try_wait` may not see it
-    /// exit yet and it is taken as ready; that loses only its log entry, because the check then
-    /// runs without it as it would after a failed start.
-    fn start() -> Result<Self, TextAgentError> {
-        let stat = fs::read_to_string(STAT_PATH).map_err(TextAgentError::ReadStat)?;
-        let start_time = start_time(&stat).ok_or(TextAgentError::MalformedStat { stat })?;
+    /// terminal or polkit authority, and is bounded by its single D-Bus registration call.
+    ///
+    /// A registered agent keeps running with its stderr open, while an exiting one closes every
+    /// descriptor, so a hung-up stderr tells the two apart even before the exiting agent can be
+    /// reaped. Its exit is then waited for. An exit closes the notify pipe and stderr one after
+    /// the other, so a check landing between the two still takes the agent as ready; that loses
+    /// only its log entry, because the check then runs without it as it would after a failed
+    /// start.
+    fn start(mut command: Command) -> Result<Self, TextAgentError> {
         let (mut notifications, notifier) = io::pipe().map_err(TextAgentError::Pipe)?;
-        // The `Command` holding the write end is a temporary, dropped at the end of this
-        // statement, so the read below sees end-of-file once pkttyagent's copy is closed too.
-        let child = Command::new(PROGRAM)
-            .args(arguments(process::id(), start_time))
+        let child = command
             .stdin(Stdio::inherit())
             .stdout(notifier)
             // pkttyagent prompts on the controlling terminal and writes to stderr when it fails
@@ -104,20 +135,35 @@ impl TextAgent {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(TextAgentError::Spawn)?;
+        // The command holds the write end, so the read below sees end-of-file only once both
+        // its copy and pkttyagent's are closed.
+        drop(command);
         let mut agent = Self { child };
         notifications
             .read_to_end(&mut Vec::new())
             .map_err(TextAgentError::Notify)?;
-        let Some(status) = agent.child.try_wait().map_err(TextAgentError::Notify)? else {
+        let Some(stderr) = agent.child.stderr.as_ref() else {
             return Ok(agent);
         };
-        let mut stderr = Vec::new();
-        if let Some(mut pipe) = agent.child.stderr.take() {
-            pipe.read_to_end(&mut stderr)
-                .map_err(TextAgentError::Stderr)?;
+        if !hung_up(stderr).map_err(TextAgentError::Poll)? {
+            return Ok(agent);
         }
-        Err(exited(status, &stderr))
+        let status = agent.child.wait().map_err(TextAgentError::Wait)?;
+        let mut written = Vec::new();
+        if let Some(mut stderr) = agent.child.stderr.take() {
+            stderr
+                .read_to_end(&mut written)
+                .map_err(|source| TextAgentError::Stderr { status, source })?;
+        }
+        Err(exited(status, &written))
     }
+}
+
+/// Whether every writer of `stderr` has closed it, found without waiting.
+fn hung_up(stderr: &ChildStderr) -> io::Result<bool> {
+    let mut polled = [PollFd::new(stderr, PollFlags::IN)];
+    poll(&mut polled, Some(&Timespec::default()))?;
+    Ok(polled[0].revents().contains(PollFlags::HUP))
 }
 
 /// The error of a pkttyagent that exited with `status` before it was ready, keeping what it wrote
@@ -205,6 +251,76 @@ mod tests {
             error.to_string(),
             "pkttyagent exited before it was ready (exit status: 1): \
              Authorization not available. Check if polkit service is running."
+        );
+    }
+
+    #[test]
+    fn an_agent_that_exits_early_without_a_word_on_stderr_is_reported_by_its_status_alone() {
+        let error = exited(ExitStatus::from_raw(1 << 8), b"\n");
+
+        assert_eq!(
+            error.to_string(),
+            "pkttyagent exited before it was ready (exit status: 1)"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_stderr_still_reports_the_exit_status() {
+        let error = TextAgentError::Stderr {
+            status: ExitStatus::from_raw(1 << 8),
+            source: io::Error::other("broken pipe"),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "pkttyagent exited before it was ready (exit status: 1); cannot read what it wrote \
+             on stderr"
+        );
+    }
+
+    /// A shell running `script` in place of pkttyagent.
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    fn is_running(pid: u32) -> bool {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+
+    #[test]
+    fn an_agent_that_closes_its_notify_pipe_and_runs_on_is_ready_until_dropped() {
+        let agent = TextAgent::start(shell("exec >&-; exec sleep 60")).expect("the agent is ready");
+        let pid = agent.child.id();
+        assert!(is_running(pid));
+
+        drop(agent);
+
+        assert!(!is_running(pid), "the agent is killed and reaped");
+    }
+
+    #[test]
+    fn an_agent_that_exits_without_a_word_is_reported_by_its_status() {
+        let error = TextAgent::start(Command::new("/bin/false"))
+            .err()
+            .expect("the agent exits before it is ready");
+
+        assert!(
+            matches!(&error, TextAgentError::Exited { status, stderr } if status.code() == Some(1) && stderr.is_empty()),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn an_agent_that_exits_early_is_reported_with_its_status_and_stderr() {
+        let error = TextAgent::start(shell("echo 'no polkit authority' >&2; exit 3"))
+            .err()
+            .expect("the agent exits before it is ready");
+
+        assert_eq!(
+            error.to_string(),
+            "pkttyagent exited before it was ready (exit status: 3): no polkit authority"
         );
     }
 

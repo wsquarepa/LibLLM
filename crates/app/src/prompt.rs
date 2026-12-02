@@ -179,7 +179,7 @@ fn applying_worldbook_ids(session: &Session, global: &[Uuid]) -> Vec<Uuid> {
 
 /// A World book that applies to a turn: its UUID, its scan-ready form, and the name and entry
 /// labels that name its Active entries in the app.
-pub struct LoadedWorldBook {
+struct LoadedWorldBook {
     id: Uuid,
     name: String,
     /// Each entry's title and keys, in the book's list order.
@@ -273,7 +273,7 @@ fn load_runtime_worldbooks(
 /// stored: the turn prompt's name pass fills their `{{char}}` and `{{user}}` with every other
 /// message's. Returns the messages with the entries injected, and the entries as Active entries
 /// in injection order: by order, ties in book order and then each book's list order.
-pub fn inject_loaded_worldbook_entries(
+fn inject_loaded_worldbook_entries(
     messages: &[&Message],
     worldbooks: &[LoadedWorldBook],
 ) -> (Vec<Message>, Vec<Activation>) {

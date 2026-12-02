@@ -996,8 +996,14 @@ async fn reordering_two_entries_with_equal_order_swaps_them_in_the_next_request(
 
     let prompts = completion_prompts(&runtime, &server);
     assert_eq!(prompts.len(), 2);
-    let first_leads = |prompt: &str| prompt.find("FIRST-LORE") < prompt.find("SECOND-LORE");
-    assert!(prompts[0].contains("SECOND-LORE"), "{}", prompts[0]);
+    let first_leads = |prompt: &str| {
+        let position = |lore| {
+            prompt
+                .find(lore)
+                .unwrap_or_else(|| panic!("{lore} is missing from {prompt}"))
+        };
+        position("FIRST-LORE") < position("SECOND-LORE")
+    };
     assert_ne!(
         first_leads(&prompts[0]),
         first_leads(&prompts[1]),
@@ -1013,13 +1019,13 @@ async fn the_filter_hides_rows_and_the_reorder_keys_while_it_is_not_empty(cx: &m
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     show_world_books(&mut visual);
     edit_book(&mut visual, atlas);
-    let titles = |view: &Entity<AppView>, visual: &VisualTestContext| -> Vec<String> {
+    let contents = |view: &Entity<AppView>, visual: &VisualTestContext| -> Vec<String> {
         editor_entries(view, visual)
             .iter()
             .map(|entry| entry.content.clone())
             .collect()
     };
-    let original = titles(&view, &visual);
+    let original = contents(&view, &visual);
 
     click(&mut visual, ENTRY_TITLE_SELECTOR);
     press(&mut visual, filter_shortcut());
@@ -1029,7 +1035,7 @@ async fn the_filter_hides_rows_and_the_reorder_keys_while_it_is_not_empty(cx: &m
     assert_eq!(entry_labels(&view, &visual), ["lighthouse, entry 2 of 3"]);
     select_entry(&mut visual, 1);
     press(&mut visual, "alt-up alt-down");
-    assert_eq!(titles(&view, &visual), original, "no move while filtered");
+    assert_eq!(contents(&view, &visual), original, "no move while filtered");
 
     press(&mut visual, filter_shortcut());
     press(&mut visual, "ctrl-a backspace");
@@ -1949,6 +1955,18 @@ async fn a_global_book_is_checked_disabled_captioned_and_still_offers_edit(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / World books / Alpha")
     );
+    click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+    assert!(back_in_the_chat(&view, &mut visual));
+
+    open_world_books_menu(&mut visual);
+    press(&mut visual, "down");
+    press(&mut visual, "enter");
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / World books / Alpha"),
+        "Enter on the global book's row opens its editor"
+    );
+    assert_eq!(attached_books(&books.without), Vec::<Uuid>::new());
 }
 
 #[gpui::test]
@@ -2368,6 +2386,20 @@ async fn open_on_an_active_entry_opens_the_editor_at_that_entry(cx: &mut TestApp
     assert_eq!(
         editor_value(&view, &visual, |editor, _| editor.selected_entry()),
         Some(0)
+    );
+    click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+    assert!(back_in_the_chat(&view, &mut visual));
+
+    // With no entry left, the editor opens with none selected.
+    shortened.entries.clear();
+    stored_database()
+        .save_worldbook(atlas, &shortened)
+        .expect("the book is saved");
+    open_world_books_menu(&mut visual);
+    open_active_entry(&mut visual, 0);
+    assert_eq!(
+        editor_value(&view, &visual, |editor, _| editor.selected_entry()),
+        None
     );
 }
 

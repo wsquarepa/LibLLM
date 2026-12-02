@@ -3,28 +3,11 @@ use crate::common;
 use std::sync::Arc;
 
 use adamantine_app::sessions::roll_back_provisional_group;
-use adamantine_app::{probes, prompt, sessions};
+use adamantine_app::{probes, sessions};
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::session::{Message, Role, Session};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-// ---------------------------------------------------------------------------
-// inject_loaded_worldbook_entries
-// ---------------------------------------------------------------------------
-
-#[test]
-fn inject_worldbook_entries_empty_worldbooks_unchanged() {
-    let messages = [
-        Message::new(Role::User, "trigger_keyword".to_owned()),
-        Message::new(Role::Assistant, "response".to_owned()),
-    ];
-    let refs: Vec<&Message> = messages.iter().collect();
-
-    let (result, activations) = prompt::inject_loaded_worldbook_entries(&refs, &[]);
-    assert_eq!(result.len(), messages.len());
-    assert!(activations.is_empty());
-}
 
 // ---------------------------------------------------------------------------
 // Group chat creation rollback

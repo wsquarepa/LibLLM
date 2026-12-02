@@ -353,6 +353,8 @@ pub fn delete(db: &Database, config_path: &Path, id: Uuid) -> Result<(), DeleteE
 
 #[cfg(test)]
 mod tests {
+    use adamantine_core::text::error_chain;
+
     use super::*;
 
     #[test]
@@ -365,7 +367,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "later");
 
         let missing = dir.path().join("missing").join("atlas.json");
-        assert!(write_export(&missing, "x").is_err());
+        let error = write_export(&missing, "x").expect_err("a missing directory fails the write");
+        let reported = error_chain(&error);
+        assert!(
+            reported.starts_with(&format!("could not write the file {}: ", missing.display())),
+            "{reported}"
+        );
         assert!(!missing.exists());
         std::fs::create_dir(dir.path().join("taken")).unwrap();
         assert!(write_export(&dir.path().join("taken"), "x").is_err());

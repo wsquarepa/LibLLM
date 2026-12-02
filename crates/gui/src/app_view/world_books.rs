@@ -501,7 +501,7 @@ impl AppView {
                 };
                 match failure {
                     None => {
-                        tracing::info!(worldbook = %id, "app_view.world_book_delete");
+                        tracing::info!(%id, "app_view.world_book_delete");
                         reported.finish(window, cx);
                     }
                     Some(error) => {

@@ -1288,6 +1288,11 @@ async fn cancelling_a_regeneration_leaves_no_pending_file_summary_and_the_next_r
     wait_until(&mut visual, |visual| {
         status(&view, visual).as_deref() == Some(CONDENSING_STATUS)
     });
+    assert_eq!(
+        stored_file_summary(&id, "NOTES TEXT").map(|(status, _)| status),
+        Some(FileSummaryStatus::Pending),
+        "the file summary is pending while it is asked for"
+    );
 
     click(&mut visual, STATUS_STOP_SELECTOR);
     wait_for_idle_chat(&view, &mut visual);

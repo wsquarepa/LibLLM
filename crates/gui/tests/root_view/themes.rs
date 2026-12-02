@@ -201,6 +201,66 @@ async fn a_highlight_block_overrides_only_the_keys_it_names(cx: &mut TestAppCont
     assert_eq!(active_look(cx).highlight, expected);
 }
 
+#[gpui::test]
+async fn a_null_highlight_block_installs_the_default_highlight(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_window, _view) = open_app(cx, Config::default());
+    install_theme(
+        cx,
+        json!({
+            "name": "Brighter Keywords",
+            "mode": "light",
+            "highlight": { "syntax": { "keyword": { "color": "#abcdef" } } }
+        }),
+    );
+
+    install_theme(
+        cx,
+        json!({ "name": "Null Highlight", "mode": "light", "highlight": null }),
+    );
+
+    assert_eq!(
+        active_look(cx).highlight,
+        toolkit_default_highlight(ToolkitThemeMode::Light)
+    );
+}
+
+#[gpui::test]
+async fn a_null_highlight_key_keeps_its_default(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_window, _view) = open_app(cx, Config::default());
+
+    install_theme(
+        cx,
+        json!({
+            "name": "Null Link Colour",
+            "mode": "dark",
+            "highlight": { "syntax": { "link_text": { "color": null }, "keyword": null } }
+        }),
+    );
+
+    assert_eq!(
+        active_look(cx).highlight,
+        toolkit_default_highlight(ToolkitThemeMode::Dark)
+    );
+}
+
+#[test]
+fn a_highlight_that_is_not_an_object_is_refused() {
+    for highlight in [json!("bright"), json!(7), json!([])] {
+        let built = build(&theme_object(json!({
+            "name": "Scalar Highlight",
+            "mode": "light",
+            "highlight": highlight
+        })));
+
+        assert!(
+            matches!(built, Err(ThemeError::NotAnObject { key: "highlight" })),
+            "{built:?}"
+        );
+    }
+}
+
 #[test]
 fn a_theme_without_a_mode_is_refused() {
     let built = build(&theme_object(json!({ "name": "No Mode" })));

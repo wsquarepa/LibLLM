@@ -24,6 +24,8 @@ pub enum ThemeError {
     MissingMode,
     #[error("the theme does not match the toolkit theme schema")]
     Schema(#[source] serde_json::Error),
+    #[error("the theme's `{key}` is not an object")]
+    NotAnObject { key: &'static str },
     #[error("the toolkit's default highlight style does not serialize")]
     DefaultHighlight(#[source] serde_json::Error),
 }
@@ -35,15 +37,20 @@ pub struct BuiltTheme(Rc<ThemeConfig>);
 /// Builds the theme `theme` describes. `theme` is one entry of a toolkit theme set's `themes`
 /// array. Its `highlight` block is merged key by key, down to each field of a syntax entry, over
 /// the toolkit default highlight style for its mode, so a partial block overrides only the keys
-/// it names. Colours it omits stay unset, so the toolkit derives them.
+/// it names. A `null` block, or a `null` at any key inside it, counts as absent. Colours it omits
+/// stay unset, so the toolkit derives them.
 ///
-/// Returns [`ThemeError::MissingMode`] when `theme` has no `mode`, and [`ThemeError::Schema`]
-/// when a value, an unknown mode among them, does not fit the toolkit theme schema.
+/// Returns [`ThemeError::MissingMode`] when `theme` has no `mode`,
+/// [`ThemeError::NotAnObject`] when `highlight` is neither an object nor `null`, and
+/// [`ThemeError::Schema`] when a value, an unknown mode among them, does not fit the toolkit theme
+/// schema.
 pub fn build(theme: &Map<String, Value>) -> Result<BuiltTheme, ThemeError> {
     let mut highlight = serde_json::to_value(&toolkit_highlight(mode_of(theme)?).style)
         .map_err(ThemeError::DefaultHighlight)?;
-    if let Some(block) = theme.get(HIGHLIGHT_KEY) {
-        merge(&mut highlight, block.clone());
+    match theme.get(HIGHLIGHT_KEY) {
+        None | Some(Value::Null) => {}
+        Some(block @ Value::Object(_)) => merge(&mut highlight, block.clone()),
+        Some(_) => return Err(ThemeError::NotAnObject { key: HIGHLIGHT_KEY }),
     }
     let mut resolved = theme.clone();
     resolved.insert(HIGHLIGHT_KEY.to_owned(), highlight);
@@ -83,10 +90,11 @@ fn toolkit_highlight(mode: ThemeMode) -> Arc<HighlightTheme> {
     }
 }
 
-/// Lays `overrides` over `base`: objects merge key by key at every depth, and any other value
-/// replaces what `base` holds there.
+/// Lays `overrides` over `base`: objects merge key by key at every depth, a `null` leaves `base`
+/// as it is there, and any other value replaces what `base` holds there.
 pub(super) fn merge(base: &mut Value, overrides: Value) {
     match (base, overrides) {
+        (_, Value::Null) => {}
         (Value::Object(base), Value::Object(overrides)) => {
             for (key, value) in overrides {
                 merge(base.entry(key).or_insert(Value::Null), value);

@@ -1,19 +1,21 @@
 //! The Prompt chip's menu: the session's system prompt as a select, the Edit, Duplicate and New
 //! actions on it, the line that says when the character's card changes what the model reads,
-//! and the note that a change applies from the next turn.
+//! the author's note, and the note that a change applies from the next turn.
 
 use adamantine_app::session_prompt::{CardSlot, PromptChoices};
 use adamantine_core::system_prompt::SystemPrompt;
 use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels,
-    SharedString, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
+use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
 use super::menu::{ICON_SIZE, MenuRow, RowInfo};
+use super::note::NoteSection;
 use super::{ChipEvent, ComposerChips, row_text};
 use crate::keyboard::CHIP_ROW_ACTION_CONTEXT;
 use crate::theme::type_scale::SECONDARY_SIZE;
@@ -32,6 +34,7 @@ const EACH_SPEAKER_NOTE: &str = "Each speaker's card may override this";
 const DIVIDER_HEIGHT: Pixels = px(1.);
 const SECTION_PADDING: Pixels = px(8.);
 const ACTIONS_GAP: Pixels = px(4.);
+const SECTION_GAP: Pixels = px(6.);
 
 /// Names a system prompt's menu entry so headless tests can click it.
 pub fn prompt_option_selector(id: Uuid) -> String {
@@ -76,7 +79,7 @@ fn manage(chips: &WeakEntity<ComposerChips>, event: ChipEvent, window: &mut Wind
         .ok();
 }
 
-fn action(
+pub(super) fn action(
     selector: &'static str,
     label: &'static str,
     icon: Option<Icon>,
@@ -109,12 +112,23 @@ fn action(
 }
 
 /// What follows the prompt rows, top to bottom: a divider, the actions on the linked prompt, the
-/// card line when the card changes the slot, and the next-turn note.
+/// card line when the card changes the slot, the author's note, and the next-turn note. A menu
+/// taller than the room it has scrolls this part, while a menu with the note expanded shows the
+/// note's field alone.
 pub(super) fn below_rows(
     choices: &PromptChoices,
+    note: Option<&NoteSection>,
     chips: &WeakEntity<ComposerChips>,
     cx: &App,
 ) -> Vec<AnyElement> {
+    if let Some(note) = note.filter(|note| note.expanded) {
+        return vec![
+            div()
+                .px(SECTION_PADDING)
+                .child(note.text_field().clone())
+                .into_any_element(),
+        ];
+    }
     let theme = cx.theme();
     let divider = div()
         .h(DIVIDER_HEIGHT)
@@ -187,10 +201,27 @@ pub(super) fn below_rows(
         .px(SECTION_PADDING)
         .pb(SECTION_PADDING)
         .into_any_element();
-    [Some(divider), Some(actions), card, Some(footer)]
-        .into_iter()
-        .flatten()
-        .collect()
+    let mut body = vec![divider, actions];
+    body.extend(card);
+    if let Some(note) = note {
+        body.push(
+            div()
+                .h(DIVIDER_HEIGHT)
+                .flex_shrink_0()
+                .bg(theme.border)
+                .into_any_element(),
+        );
+        body.extend(note.drawn(chips, cx));
+    }
+    body.push(footer);
+    vec![
+        v_flex()
+            .id("prompt-menu-body")
+            .gap(SECTION_GAP)
+            .overflow_y_scroll()
+            .children(body)
+            .into_any_element(),
+    ]
 }
 
 impl ComposerChips {

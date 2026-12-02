@@ -6,6 +6,7 @@
 //! with what is now on record, so a refused change snaps back.
 
 mod menu;
+mod note;
 mod prompt;
 mod sampling;
 
@@ -15,7 +16,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use adamantine_app::characters::{CharacterEntry, PersonaEntry};
-use adamantine_app::session_prompt::PromptChoices;
+use adamantine_app::session_prompt::{CardNote, PromptChoices};
+use adamantine_core::author_note::AuthorNote;
 use gpui::{
     Anchor, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Image,
     InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString, Styled,
@@ -29,6 +31,12 @@ use gpui_kit_assets::IconName;
 use uuid::Uuid;
 
 use self::menu::{MenuRow, MenuState, MenuView, RowInfo};
+use self::note::{NoteEditor, NoteSection};
+pub use self::note::{
+    PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR, PROMPT_CARD_NOTE_SELECTOR,
+    PROMPT_DEPTH_ERROR_SELECTOR, PROMPT_DEPTH_SELECTOR, PROMPT_EACH_SPEAKER_NOTE,
+    PROMPT_NOTE_EXPAND_SELECTOR, PROMPT_NOTE_SELECTOR, PROMPT_PIN_SELECTOR,
+};
 pub use self::prompt::{
     PROMPT_CARD_LINE_SELECTOR, PROMPT_DUPLICATE_SELECTOR, PROMPT_EDIT_CHARACTER_SELECTOR,
     PROMPT_EDIT_SELECTOR, PROMPT_FOOTER_SELECTOR, PROMPT_NEW_SELECTOR, prompt_option_selector,
@@ -200,6 +208,8 @@ pub enum ChipEvent {
     EditSystemPrompt(Uuid),
     DuplicateSystemPrompt(Uuid),
     NewSystemPrompt,
+    /// The session's author's note, whose text is empty for none, to store.
+    AuthorNote(AuthorNote),
     EditCharacter,
 }
 
@@ -254,6 +264,8 @@ impl Choice {
 struct OpenMenu {
     kind: ChipKind,
     state: MenuState,
+    /// What the user is editing in a Prompt menu.
+    note: Option<NoteEditor>,
 }
 
 pub struct ComposerChips {
@@ -354,7 +366,14 @@ impl ComposerChips {
             if kind == ChipKind::Prompt {
                 return self.linked_prompt().map_or_else(
                     || kind.nothing_chosen().into(),
-                    |prompt| prompt.name.clone().into(),
+                    |prompt| {
+                        let note = self.prompt.as_ref().map(|choices| &choices.note);
+                        note.map_or_else(
+                            || prompt.name.clone(),
+                            |note| note::chip_label(&prompt.name, note),
+                        )
+                        .into()
+                    },
                 );
             }
             return self
@@ -438,13 +457,13 @@ impl ComposerChips {
     }
 
     /// Whether the chip shows its icon alone: the Prompt chip does while the session links its
-    /// type's built-in, and shows the prompt's name otherwise.
+    /// type's built-in and has no author's note, and shows the prompt's name and the note's
+    /// position otherwise.
     pub fn icon_only(&self, kind: ChipKind) -> bool {
         kind == ChipKind::Prompt
-            && self
-                .prompt
-                .as_ref()
-                .is_some_and(|choices| choices.linked == choices.built_in)
+            && self.prompt.as_ref().is_some_and(|choices| {
+                choices.linked == choices.built_in && choices.note.text.trim().is_empty()
+            })
     }
 
     /// Replaces the choices on offer and what is chosen for the open session.
@@ -504,16 +523,48 @@ impl ComposerChips {
         if let Some(reason) = self.disabled_reason(kind) {
             return Err(reason);
         }
-        self.menu = Some(OpenMenu {
-            kind,
-            state: MenuState::new(kind.filter_placeholder(), window, cx),
-        });
+        self.menu = Some(self.new_menu(kind, window, cx));
         cx.notify();
         Ok(())
     }
 
-    /// Closes the open menu without moving the keyboard focus.
+    /// Opens the Prompt chip's menu with the keyboard focus in the author's note.
+    pub fn open_note(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        self.open_menu(ChipKind::Prompt, window, cx)?;
+        if let Some(menu) = self.menu.as_mut()
+            && let Some(editor) = menu.note.as_ref()
+        {
+            menu.state.focus_on(editor.text_focus(cx));
+        }
+        Ok(())
+    }
+
+    fn new_menu(&self, kind: ChipKind, window: &mut Window, cx: &mut Context<Self>) -> OpenMenu {
+        let note = match (kind, self.prompt.as_ref()) {
+            (ChipKind::Prompt, Some(choices)) => Some(NoteEditor::new(&choices.note, window, cx)),
+            _ => None,
+        };
+        OpenMenu {
+            kind,
+            state: MenuState::new(kind.filter_placeholder(), window, cx),
+            note,
+        }
+    }
+
+    /// Closes the open menu without moving the keyboard focus, storing the author's note it was
+    /// editing.
     pub fn dismiss_menu(&mut self, cx: &mut Context<Self>) {
+        self.store_note(cx);
+        self.abandon_menu(cx);
+    }
+
+    /// Closes the open menu without moving the keyboard focus and without storing anything,
+    /// for when the session it belonged to is no longer the open one.
+    pub fn abandon_menu(&mut self, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
             cx.notify();
         }
@@ -521,6 +572,7 @@ impl ComposerChips {
 
     /// Closes the open menu and returns the keyboard focus to its chip.
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.store_note(cx);
         if let Some(menu) = self.menu.take() {
             window.focus(self.focus(menu.kind), cx);
             cx.notify();
@@ -537,10 +589,11 @@ impl ComposerChips {
         cx: &mut Context<Self>,
     ) {
         if open {
-            let state = MenuState::new(kind.filter_placeholder(), window, cx);
-            window.focus(&state.focus_handle(cx), cx);
-            self.menu = Some(OpenMenu { kind, state });
+            let menu = self.new_menu(kind, window, cx);
+            window.focus(&menu.state.focus_handle(cx), cx);
+            self.menu = Some(menu);
         } else if self.open_menu_kind() == Some(kind) {
+            self.store_note(cx);
             self.menu = None;
         }
         cx.notify();
@@ -659,7 +712,7 @@ impl ComposerChips {
         }
     }
 
-    fn menu_rows(&self, kind: ChipKind) -> MenuRows {
+    fn menu_rows(&self, kind: ChipKind, cx: &App) -> MenuRows {
         match kind.role() {
             Some(role) => MenuRows::Role {
                 kind: role,
@@ -671,7 +724,13 @@ impl ComposerChips {
                     .map(str::to_owned),
             },
             None if kind == ChipKind::Prompt => {
-                MenuRows::Prompt(self.prompt.clone().unwrap_or_else(empty_prompt_choices))
+                let choices = self.prompt.clone().unwrap_or_else(empty_prompt_choices);
+                let note = self
+                    .menu
+                    .as_ref()
+                    .and_then(|menu| menu.note.as_ref())
+                    .map(|editor| editor.section(&choices.card_note, cx));
+                MenuRows::Prompt(Box::new(choices), note)
             }
             None => MenuRows::Sampling(self.sampling.clone().unwrap_or_default()),
         }
@@ -727,7 +786,7 @@ impl ComposerChips {
         };
         let focus = menu.state.focus_handle(cx);
         let view = MenuView::of(&menu.state);
-        let rows = self.menu_rows(kind);
+        let rows = self.menu_rows(kind, cx);
         let top = self.chip_tops[kind as usize].clone();
         chip.child(popover.track_focus(&focus).content(move |_, _, cx| {
             let room = top
@@ -799,7 +858,7 @@ enum MenuRows {
         selected: Option<String>,
     },
     Sampling(SamplingChoices),
-    Prompt(PromptChoices),
+    Prompt(Box<PromptChoices>, Option<NoteSection>),
 }
 
 fn empty_prompt_choices() -> PromptChoices {
@@ -808,6 +867,12 @@ fn empty_prompt_choices() -> PromptChoices {
         linked: Uuid::nil(),
         built_in: Uuid::nil(),
         card: adamantine_app::session_prompt::CardSlot::Linked,
+        note: AuthorNote {
+            text: String::new(),
+            depth: adamantine_core::author_note::DEFAULT_DEPTH,
+            at_top: false,
+        },
+        card_note: CardNote::None,
     }
 }
 
@@ -823,7 +888,7 @@ impl MenuRows {
                 .map(|choice| role_row(*kind, choice, choice.slug == *selected, cx))
                 .collect(),
             Self::Sampling(choices) => sampling::rows(choices, chips, cx),
-            Self::Prompt(choices) => prompt::rows(choices, cx),
+            Self::Prompt(choices, _) => prompt::rows(choices, cx),
         }
     }
 }
@@ -839,29 +904,42 @@ fn menu_content(
     let below = match rows {
         MenuRows::Role { .. } => Vec::new(),
         MenuRows::Sampling(_) => sampling::below_rows(&chips, cx),
-        MenuRows::Prompt(choices) => prompt::below_rows(choices, &chips, cx),
+        MenuRows::Prompt(choices, note) => prompt::below_rows(choices, note.as_ref(), &chips, cx),
     };
-    let frame = menu::render(
-        kind.title().to_uppercase(),
-        view,
-        rows.drawn(&chips, cx),
-        below,
-        chips.clone(),
-        cx,
-    )
+    let expanded_note = match rows {
+        MenuRows::Prompt(_, Some(note)) if note.expanded => Some(note.text_field().clone()),
+        _ => None,
+    };
+    let frame = if expanded_note.is_some() {
+        menu::shell(kind.title().to_uppercase(), &view, &chips, cx).children(below)
+    } else {
+        menu::render(
+            kind.title().to_uppercase(),
+            view,
+            rows.drawn(&chips, cx),
+            below,
+            chips.clone(),
+            cx,
+        )
+    }
     .when_some(room, |frame, room| frame.max_h(room));
     let menu = match rows {
-        MenuRows::Role { .. } | MenuRows::Prompt(_) => frame.into_any_element(),
+        MenuRows::Role { .. } | MenuRows::Prompt(..) => frame.into_any_element(),
         MenuRows::Sampling(_) => sampling::with_actions(frame, &chips).into_any_element(),
     };
     div()
         // The filter field and the chat would otherwise take Escape: the first to clear its
-        // text, the second to stop the reply.
+        // text, the second to stop the reply. An expanded note takes it to collapse first.
         .capture_action(move |_: &Escape, window, cx| {
             cx.stop_propagation();
-            chips
-                .update(cx, |chips, cx| chips.close_menu(window, cx))
-                .ok();
+            match &expanded_note {
+                Some(note) => note.update(cx, |note, cx| note.toggle_expand(window, cx)),
+                None => {
+                    chips
+                        .update(cx, |chips, cx| chips.close_menu(window, cx))
+                        .ok();
+                }
+            }
         })
         .child(menu)
 }

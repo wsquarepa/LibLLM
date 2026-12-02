@@ -42,6 +42,9 @@ const SHADOW_ALPHA: f32 = 0.12;
 pub(super) struct MenuState {
     focus: FocusHandle,
     filter: Option<Entity<InputState>>,
+    /// What takes the keyboard instead while the menu is open, when something other than the
+    /// filter should.
+    focus_override: Option<FocusHandle>,
     /// The row the keyboard or the pointer is on. `None` right after opening, so that Enter
     /// pressed then changes nothing.
     pub(super) highlighted: Option<usize>,
@@ -68,17 +71,26 @@ impl MenuState {
         Self {
             focus: cx.focus_handle(),
             filter,
+            focus_override: None,
             highlighted: None,
             scroll: ScrollHandle::new(),
             _filtering: filtering,
         }
     }
 
-    /// What takes the keyboard while the menu is open: its filter, or else the menu itself.
+    /// What takes the keyboard while the menu is open: what it was asked to, else its filter, else
+    /// the menu itself.
     pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.filter
-            .as_ref()
-            .map_or_else(|| self.focus.clone(), |filter| filter.focus_handle(cx))
+        self.focus_override.clone().unwrap_or_else(|| {
+            self.filter
+                .as_ref()
+                .map_or_else(|| self.focus.clone(), |filter| filter.focus_handle(cx))
+        })
+    }
+
+    /// Has the keyboard go to `handle` once the menu opens.
+    pub(super) fn focus_on(&mut self, handle: FocusHandle) {
+        self.focus_override = Some(handle);
     }
 
     fn query(&self, cx: &App) -> String {
@@ -211,30 +223,14 @@ impl MenuView {
     }
 }
 
-/// Draws an open menu. `below` follows the rows and does not scroll with them.
-pub(super) fn render(
+/// The surface of a menu and its heading, which take the arrows and Enter.
+pub(super) fn shell(
     heading: String,
-    view: MenuView,
-    rows: Vec<MenuRow>,
-    below: Vec<AnyElement>,
-    chips: WeakEntity<ComposerChips>,
+    view: &MenuView,
+    chips: &WeakEntity<ComposerChips>,
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
-    let query = view
-        .filter
-        .as_ref()
-        .map_or_else(String::new, |filter| filter.read(cx).value().to_string());
-    let infos: Vec<RowInfo> = rows.iter().map(|row| row.info.clone()).collect();
-    let shown = matching(&infos, &query);
-    let nothing_matches = shown.is_empty();
-    let mut rows: Vec<Option<MenuRow>> = rows.into_iter().map(Some).collect();
-    let rows: Vec<_> = shown
-        .into_iter()
-        .filter_map(|index| Some((index, rows[index].take()?)))
-        .map(|(index, row)| render_row(index, row, view.highlighted, &chips, cx))
-        .collect();
-
     let moving = |direction: CursorDirection| {
         let chips = chips.clone();
         move |cx: &mut App| {
@@ -248,7 +244,7 @@ pub(super) fn render(
     let choosing = chips.clone();
 
     let heading_selector = heading.clone();
-    let frame = v_flex()
+    v_flex()
         .key_context(CHIP_MENU_CONTEXT)
         .track_focus(&view.focus)
         .on_action(move |_: &PreviousItem, _, cx| previous(cx))
@@ -281,8 +277,34 @@ pub(super) fn render(
                 .font_semibold()
                 .text_color(theme.muted_foreground)
                 .child(heading),
-        );
-    frame
+        )
+}
+
+/// Draws an open menu. `below` follows the rows and does not scroll with them.
+pub(super) fn render(
+    heading: String,
+    view: MenuView,
+    rows: Vec<MenuRow>,
+    below: Vec<AnyElement>,
+    chips: WeakEntity<ComposerChips>,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let query = view
+        .filter
+        .as_ref()
+        .map_or_else(String::new, |filter| filter.read(cx).value().to_string());
+    let infos: Vec<RowInfo> = rows.iter().map(|row| row.info.clone()).collect();
+    let shown = matching(&infos, &query);
+    let nothing_matches = shown.is_empty();
+    let mut rows: Vec<Option<MenuRow>> = rows.into_iter().map(Some).collect();
+    let rows: Vec<_> = shown
+        .into_iter()
+        .filter_map(|index| Some((index, rows[index].take()?)))
+        .map(|(index, row)| render_row(index, row, view.highlighted, &chips, cx))
+        .collect();
+
+    shell(heading, &view, &chips, cx)
         .when_some(view.filter, |frame, filter| {
             frame.child(
                 Input::new(&filter).small().prefix(

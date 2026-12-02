@@ -1,6 +1,7 @@
 //! Database work behind the System prompts Library view.
 
 use adamantine_app::session_prompt;
+use adamantine_core::author_note::AuthorNote;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::DbError;
@@ -79,6 +80,26 @@ impl AppView {
             move |db| session_prompt::set_for_session(db, &session_id, prompt_id),
             |view, (), cx| view.refresh_open_session(cx),
             Self::report_role_failure,
+            cx,
+        );
+    }
+
+    /// Stores the session's author's note off the foreground, then shows the chip what is stored.
+    /// A note that cannot be stored is reported on the chips.
+    pub(super) fn set_session_author_note(
+        &mut self,
+        session_id: &str,
+        note: AuthorNote,
+        cx: &mut Context<Self>,
+    ) {
+        let session_id = session_id.to_owned();
+        self.write_sessions(
+            "set_author_note",
+            move |db| session_prompt::set_note_for_session(db, &session_id, &note),
+            |view, (), cx| view.publish_prompt_chip(cx),
+            |view, message, cx| {
+                view.report_role_failure(format!("The author's note was not saved: {message}"), cx);
+            },
             cx,
         );
     }

@@ -532,6 +532,10 @@ impl AppView {
                     chat.open_chip_menu(ChipKind::Prompt, window, cx);
                 });
             }
+            Some(Action::Note) => {
+                self.chat
+                    .update(cx, |chat, cx| chat.open_note_menu(window, cx));
+            }
             Some(Action::Library) => self.open_library(window, cx),
             Some(Action::Config) => {
                 self.open_settings(Section::General, ReturnFocus::Current, window, cx);

@@ -15,13 +15,14 @@
 //! | `/persona` | opens the Persona chip's menu |
 //! | `/preset` | opens the Sampling preset chip's menu |
 //! | `/prompt` (`/system`) | opens the Prompt chip's menu |
+//! | `/note` (`/an`, `/authornote`) | opens the Prompt chip's menu with the keyboard in the author's note |
 //! | `/library` | opens the Library |
 //! | `/config` | opens the settings |
 //! | `/sidebar` | shows or hides the sidebar |
 //! | `/composer` | focuses the composer |
 //! | `/passkey` | opens the change-passkey dialog |
 //! | `/quit` | closes the window |
-//! | everything else (`/chat`, `/note`, `/worldbook`, `/export`, `/macro`, `/next`, `/regex`, `/report`) | says it is not available yet |
+//! | everything else (`/chat`, `/worldbook`, `/export`, `/macro`, `/next`, `/regex`, `/report`) | says it is not available yet |
 
 use adamantine_core::commands::CommandInfo;
 use gpui_kit_assets::IconName;
@@ -37,6 +38,7 @@ pub enum Action {
     Persona,
     SamplingPreset,
     Prompt,
+    Note,
     Config,
     Library,
     Sidebar,
@@ -57,6 +59,7 @@ pub fn action_for(command: &CommandInfo) -> Option<Action> {
         "/persona" => Some(Action::Persona),
         "/preset" => Some(Action::SamplingPreset),
         "/prompt" => Some(Action::Prompt),
+        "/note" => Some(Action::Note),
         "/library" => Some(Action::Library),
         "/config" => Some(Action::Config),
         "/sidebar" => Some(Action::Sidebar),
@@ -161,7 +164,6 @@ mod tests {
     fn goal_spec_commands_have_no_operation() {
         for name in [
             "/chat",
-            "/note",
             "/worldbook",
             "/export",
             "/macro",

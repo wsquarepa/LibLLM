@@ -714,6 +714,14 @@ async fn the_library_filter_keeps_its_room_in_the_smallest_window(cx: &mut TestA
     assert_eq!(import.left() - filter.right(), px(8.));
     assert_eq!(new.left() - import.right(), px(8.));
     assert!(modal.contains(&new.bottom_right()), "{modal:?} {new:?}");
+    assert_eq!(rendered(&mut visual, "New"), None);
+    hover(&mut visual, LIBRARY_NEW_SELECTOR);
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(
+        rendered(&mut visual, "New").is_some(),
+        "the icon names itself"
+    );
 
     click(&mut visual, leak(rail_selector(Kind::Character)));
     click(&mut visual, LIBRARY_FILTER_SELECTOR);

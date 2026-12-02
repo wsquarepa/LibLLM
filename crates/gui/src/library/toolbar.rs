@@ -2,12 +2,12 @@
 //! nothing shows in their place. In the narrow layout the buttons keep only their icons, so the
 //! filter keeps its room beside both.
 
-use gpui::{Context, Div, Pixels, div, prelude::*, px};
+use gpui::{Context, Div, Pixels, Stateful, div, prelude::*, px};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
-use super::detail::marked;
+use super::detail::tooltipped;
 use super::{
     EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Kind, Layout, Library,
     LibraryEvent, NEW_SELECTOR,
@@ -17,18 +17,21 @@ use crate::dialog_controls::{icon_button, labelled_button, search_field};
 const GAP: Pixels = px(8.);
 const EMPTY_GAP: Pixels = px(12.);
 
-/// A toolbar button: its icon and `label`, or only the icon, named by its tooltip, when
-/// `icon_only`.
+/// A toolbar button marked `selector`: its icon and `label`, or only the icon, named by its
+/// tooltip, when `icon_only`. `finish` styles the button and gives it its action.
 fn toolbar_button(
     selector: &'static str,
     icon: IconName,
     label: &'static str,
     icon_only: bool,
-) -> Button {
+    finish: impl FnOnce(Button) -> Button,
+) -> Stateful<Div> {
     if icon_only {
-        icon_button(selector, Icon::new(icon), label).tooltip(label)
+        let button = finish(icon_button(selector, Icon::new(icon), label));
+        tooltipped(selector, Some(label), button)
     } else {
-        labelled_button(selector, Some(icon), label, None)
+        let button = finish(labelled_button(selector, Some(icon), label, None));
+        tooltipped(selector, None, button)
     }
 }
 
@@ -40,34 +43,45 @@ impl Library {
         selector: &'static str,
         icon_only: bool,
         cx: &Context<Self>,
-    ) -> Option<Div> {
+    ) -> Option<Stateful<Div>> {
         match self.kind {
-            Kind::SamplingPreset | Kind::SystemPrompt => Some(marked(
+            Kind::SamplingPreset | Kind::SystemPrompt => Some(toolbar_button(
                 selector,
-                toolbar_button(selector, IconName::Plus, "New", icon_only)
-                    .primary()
-                    .on_click(cx.listener(|library, _, window, cx| {
-                        if library.kind == Kind::SystemPrompt {
-                            library.new_system_prompt(window, cx);
-                        } else {
-                            library.new_preset(window, cx);
-                        }
-                    })),
+                IconName::Plus,
+                "New",
+                icon_only,
+                |button| {
+                    button
+                        .primary()
+                        .on_click(cx.listener(|library, _, window, cx| {
+                            if library.kind == Kind::SystemPrompt {
+                                library.new_system_prompt(window, cx);
+                            } else {
+                                library.new_preset(window, cx);
+                            }
+                        }))
+                },
             )),
             Kind::Character | Kind::Persona => None,
         }
     }
 
     /// Import…, for a kind that has it, which asks for files and imports them as that kind.
-    fn import_button(&self, icon_only: bool, cx: &Context<Self>) -> Option<Div> {
+    fn import_button(&self, icon_only: bool, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let kind = self.kind.import_kind()?;
-        Some(marked(
+        let busy = self.data_operations.running().is_some();
+        Some(toolbar_button(
             IMPORT_SELECTOR,
-            toolbar_button(IMPORT_SELECTOR, IconName::Download, "Import…", icon_only)
-                .disabled(self.data_operations.running().is_some())
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(LibraryEvent::ChooseImportFiles(kind));
-                })),
+            IconName::Download,
+            "Import…",
+            icon_only,
+            |button| {
+                button
+                    .disabled(busy)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(LibraryEvent::ChooseImportFiles(kind));
+                    }))
+            },
         ))
     }
 

@@ -2,13 +2,12 @@
 
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
-use gpui::{AnyElement, Context, Div, SharedString, Stateful, div, prelude::*};
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::tooltip::Tooltip;
+use gpui::{AnyElement, Context, SharedString, div, prelude::*};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, h_flex};
 use gpui_kit_assets::IconName;
 
-use super::detail::marked;
+use super::detail::{marked, tooltipped};
 use super::preset_list::DEFAULT_PRESET_KEPT;
 use super::{Layout, Library};
 use crate::detail_panel::{self, section_label};
@@ -88,17 +87,17 @@ impl Library {
             .child(marked(PRESET_EDIT_SELECTOR, edit))
             .child(tooltipped(
                 PRESET_DUPLICATE_SELECTOR,
-                "Duplicate",
+                Some("Duplicate"),
                 duplicate,
             ))
             .child(div().flex_1())
             .child(tooltipped(
                 PRESET_DELETE_SELECTOR,
-                if is_default {
+                Some(if is_default {
                     DEFAULT_PRESET_KEPT
                 } else {
                     "Delete"
-                },
+                }),
                 delete,
             ));
         let scroll = SharedString::from(format!("library-preset-scroll-{id}"));
@@ -107,20 +106,4 @@ impl Library {
             actions.into_any_element(),
         ])
     }
-}
-
-/// `button` marked with `selector`, showing `tooltip` while the pointer rests on it. The
-/// tooltip's text is its selector, because a button's own tooltip would leave tests nothing to
-/// find.
-fn tooltipped(selector: &'static str, tooltip: &'static str, button: Button) -> Stateful<Div> {
-    marked(selector, button)
-        .id(SharedString::from(format!("{selector}-tooltip")))
-        .tooltip(move |window, cx| {
-            Tooltip::element(move |_, _| {
-                div()
-                    .debug_selector(move || tooltip.to_owned())
-                    .child(tooltip)
-            })
-            .build(window, cx)
-        })
 }

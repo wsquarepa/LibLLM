@@ -181,13 +181,16 @@ after the card's.
 
 ## Importing
 
-Drop character cards, world books, personas or system prompts anywhere on the window outside the
-composer, and the Library opens at the **Import view**. A drop on the composer attaches the files
+Drop character cards, world books, personas, system prompts or theme files anywhere on the window
+outside the composer, and the Library opens at the **Import view**. A drop on the composer attaches the files
 instead. **Import…** on the Library's Characters, Personas and System prompts lists opens the file dialog, and
 the files it picks are read as that kind.
 
 The Import view shows one row per item: its kind, its name and a preview line, such as a card's
-greeting count or a world book's entry count. A PNG is a character card. A JSON file is
+greeting count, a world book's entry count, or "Theme · Light" or "Theme · Dark". A theme file
+holding several themes shows one row per theme, and each is stored as a theme file of its own in
+the `themes/` folder. A theme that does not pass the checks of that folder shows why on its row
+and is left out. Themes are imported only here, never by `admc import`. A PNG is a character card. A JSON file is
 recognised by what it holds, so a file that only has a `name` is not taken for a card. A `.txt`
 file, or a file no kind recognises ("Not a recognised file; choose its kind"), offers a choice of
 the kinds that read its extension. A `.txt` item is named by its file name as written, without
@@ -196,8 +199,11 @@ not parse shows why on its row and is left out.
 
 A name that is already taken, by a stored item or an earlier row, offers **Rename**, which is
 the default and adds " (2)", " (3)" and so on, **Replace** or **Skip**. Replace asks first and
-says how many sessions use the item. **Import N** stores the rows, each on its own, and shows
-how each went. When any row replaces an item, a backup point is taken first, and if that backup
+says how many sessions use the item. A theme named after the built-in Light or Dark offers only
+Rename or Skip; replacing a custom theme keeps its name, so a theme in use shows its new colours
+at once. **Import N** stores the rows, each on its own, and shows
+how each went. When any row replaces an item other than a theme, which backups do not cover, a
+backup point is taken first, and if that backup
 fails nothing is imported and the view says why. Closing the Library while the import runs
 leaves it running; a notification says how it ended and its **Details** reopens the result.
 
@@ -205,7 +211,8 @@ leaves it running; a notification says how it ended and its **Details** reopens 
 
 Settings › Data & security has a **Backups** group and a **Retention** group. The app takes a
 backup point when the window closes, every hour while the database changed since the last one,
-and before a passkey change, a database replace or an import that replaces an item. Those last
+and before a passkey change, a database replace or an import that replaces an item other than a
+theme. Those last
 three stop if the backup fails. **Enabled** under Retention switches the automatic backups off;
 the others are always taken.
 

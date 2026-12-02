@@ -378,9 +378,9 @@ impl AppView {
 
     /// Shows what the commit stored: the Library's lists, the composer's choices and the theme
     /// selects take the new items, a replaced theme that is applied shows at once, and the open
-    /// chat's prompt is counted again. When the Library no longer shows the
-    /// Import view, because it was closed during the commit, a toast reports the result, or why
-    /// the commit was aborted, and reopens it.
+    /// chat's prompt is counted again. When the Library no longer shows the Import view, because
+    /// it was closed during the commit, a toast reports the result, or why the commit was
+    /// aborted, and reopens it.
     fn finish_import_commit(
         &mut self,
         import: Entity<ImportView>,

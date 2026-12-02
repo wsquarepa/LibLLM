@@ -916,7 +916,7 @@ async fn startup_skips_enabled_invalid_rules_with_a_toast_that_opens_the_rules(
     );
     assert!(view.read_with(&visual, |view, _| view.library().is_none()));
 
-    advance_feedback_clock(&visual, Duration::from_secs(1));
+    advance_feedback_clock(&visual, Duration::from_secs(6));
     click(&mut visual, REGEX_RULES_SKIPPED_SELECTOR);
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, _| view.library().is_some())

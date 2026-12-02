@@ -48,19 +48,17 @@ impl SystemSlot {
     }
 }
 
-/// A rendered system block.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SystemBlock {
-    /// The story string rendered, `None` when it renders empty and no system block is sent.
-    /// `{{char}}` and `{{user}}` are left for the turn prompt's single substitution pass.
-    pub text: Option<String>,
-    pub slot: SystemSlot,
-}
-
-/// Renders `context`'s story string for one turn. The card fills `description` (prefixed
-/// `You are <name>.` when it has one), `personality`, `scenario` and `mesExamples`; the Persona
-/// fills `persona`; `wiBefore`, `wiAfter` and the group-only variables are empty.
-pub fn render_system_block(context: &ContextPreset, inputs: &SystemBlockInputs<'_>) -> SystemBlock {
+/// Renders `context`'s story string for one turn, [`SystemSlot::of`] deciding what fills its
+/// `system` slot. The card fills `description` (prefixed `You are <name>.` when it has one),
+/// `personality`, `scenario` and `mesExamples`; the Persona fills `persona`; `wiBefore`,
+/// `wiAfter` and the group-only variables are empty.
+///
+/// Returns `None` when the story string renders empty and no system block is sent. `{{char}}`
+/// and `{{user}}` are left for the turn prompt's single substitution pass.
+pub fn render_system_block(
+    context: &ContextPreset,
+    inputs: &SystemBlockInputs<'_>,
+) -> Option<String> {
     let slot = SystemSlot::of(inputs.card, inputs.run_override);
     let card = inputs.card;
     let card_prompt = card.map_or("", |card| card.system_prompt.as_str());
@@ -89,10 +87,7 @@ pub fn render_system_block(context: &ContextPreset, inputs: &SystemBlockInputs<'
         other_speakers: String::new(),
     };
     let rendered = context.render_story_string(&vars);
-    SystemBlock {
-        text: (!rendered.is_empty()).then_some(rendered),
-        slot,
-    }
+    (!rendered.is_empty()).then_some(rendered)
 }
 
 #[cfg(test)]
@@ -123,7 +118,10 @@ mod tests {
                     run_override,
                 },
             );
-            (block.text.unwrap_or_default(), block.slot)
+            (
+                block.unwrap_or_default(),
+                SystemSlot::of(card, run_override),
+            )
         };
         let blank = card_with_system_prompt(" \n");
         let extends = card_with_system_prompt("{{original}} Stay Ada.");
@@ -165,7 +163,6 @@ mod tests {
                     ..SystemBlockInputs::default()
                 },
             )
-            .text
         };
 
         assert_eq!(

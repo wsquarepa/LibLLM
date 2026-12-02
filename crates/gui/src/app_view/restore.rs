@@ -16,7 +16,7 @@ use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 
-use super::closing::CloseBackup;
+use super::closing::CloseProgress;
 use super::{AppView, feedback};
 use crate::confirm;
 use crate::restore_dialog::{RESTORE_TITLE, RestoreDialog, RestoreEvent};
@@ -279,7 +279,7 @@ impl AppView {
             }
         };
         tracing::info!(point_id = %point_id, result = "would_discard", "app_view.restore");
-        if self.close_backup == CloseBackup::Running {
+        if self.close_progress == CloseProgress::BackingUp {
             // The window is closing; the archived keys drop with the outcome.
             return;
         }

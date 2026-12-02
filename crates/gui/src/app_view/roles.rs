@@ -157,14 +157,14 @@ impl AppView {
             ChipEvent::SystemPrompt(prompt) => self.set_session_system_prompt(&id, prompt, cx),
             ChipEvent::EditSystemPrompt(prompt) => {
                 let start = SystemPromptEditorStart::Stored(prompt);
-                self.edit_session_prompt(&id, start, false, window, cx);
+                self.edit_session_prompt(&id, start, window, cx);
             }
             ChipEvent::DuplicateSystemPrompt(prompt) => {
                 let start = SystemPromptEditorStart::Duplicate(prompt);
-                self.edit_session_prompt(&id, start, true, window, cx);
+                self.edit_session_prompt(&id, start, window, cx);
             }
             ChipEvent::NewSystemPrompt => {
-                self.edit_session_prompt(&id, SystemPromptEditorStart::New, true, window, cx);
+                self.edit_session_prompt(&id, SystemPromptEditorStart::New, window, cx);
             }
             // A stand-in until the character editor exists: this opens the Library's Characters
             // view, not the card's own editor. Once v4-character-editor lands, open the editor of

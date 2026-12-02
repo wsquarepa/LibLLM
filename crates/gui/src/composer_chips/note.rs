@@ -98,7 +98,6 @@ impl NoteEditor {
         let text_events = cx.subscribe(&text, |chips, _, event: &LongTextEvent, cx| match event {
             LongTextEvent::Blurred => chips.store_note(cx),
             LongTextEvent::Resized => cx.notify(),
-            LongTextEvent::Edited => {}
         });
         let depth_events = cx.subscribe(&depth, |chips, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {

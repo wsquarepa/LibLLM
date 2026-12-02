@@ -278,7 +278,7 @@ impl TurnPrompt {
             None => session.characters.first().map(|c| c.slug.clone()),
         };
         let persona = load_active_persona(session, db)?;
-        let block = render_system_block(
+        let block_text = render_system_block(
             presets.context,
             &SystemBlockInputs {
                 linked_prompt: system.linked_prompt,
@@ -288,8 +288,8 @@ impl TurnPrompt {
             },
         );
         let system_prompt = match &names {
-            Some(names) => block.text.map(|text| names.fill(&text)),
-            None => block.text,
+            Some(names) => block_text.map(|text| names.fill(&text)),
+            None => block_text,
         };
         let enabled = enabled_worldbook_names(session, configured_worldbooks);
         Ok(Self {

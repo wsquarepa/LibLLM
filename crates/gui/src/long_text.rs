@@ -22,7 +22,6 @@ const MAX_LINES: usize = 8;
 /// What a [`LongTextField`] reports to the view that holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LongTextEvent {
-    Edited,
     Blurred,
     /// The field was expanded or collapsed.
     Resized,
@@ -63,10 +62,7 @@ impl LongTextField {
             input
         });
         let subscription = cx.subscribe(&text, |_, _, event: &InputEvent, cx| match event {
-            InputEvent::Change => {
-                cx.emit(LongTextEvent::Edited);
-                cx.notify();
-            }
+            InputEvent::Change => cx.notify(),
             InputEvent::Blur => cx.emit(LongTextEvent::Blurred),
             _ => {}
         });

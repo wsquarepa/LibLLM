@@ -57,7 +57,7 @@ use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 
 pub use self::backend::{BackendState, ModelStatus};
 pub(crate) use self::closing::CloseTarget;
-use self::closing::{CloseBackup, CloseRequest};
+use self::closing::{CloseProgress, CloseRequest};
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
     BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR,
@@ -247,7 +247,7 @@ pub struct AppView {
     portraits: PortraitCache,
     chat: Entity<ChatView>,
     pending_geometry_save: Option<Task<()>>,
-    close_backup: CloseBackup,
+    close_progress: CloseProgress,
     /// A close requested while the database was lent, answered once it is back.
     held_close: Option<CloseRequest>,
     /// The one data operation that may run at a time.
@@ -410,7 +410,7 @@ impl AppView {
             portraits: PortraitCache::default(),
             chat,
             pending_geometry_save: None,
-            close_backup: CloseBackup::NotStarted,
+            close_progress: CloseProgress::NotStarted,
             held_close: None,
             data_operations: DataOperations::default(),
             backup_points_reading: None,

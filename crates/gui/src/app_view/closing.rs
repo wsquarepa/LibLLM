@@ -11,13 +11,14 @@ use super::worker::run_blocking;
 use super::{AppView, Screen, feedback};
 use crate::library::Leave;
 
-/// Where the backup taken when the window closes stands.
+/// How far closing the window has got: the backup taken on the way out, or the session writes a
+/// close without a backup waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CloseBackup {
+pub(super) enum CloseProgress {
     NotStarted,
-    Running,
-    /// It was written or it failed; either way the next close request closes.
-    Attempted,
+    BackingUp,
+    /// The backup was written or it failed; either way the next close request closes.
+    BackupAttempted,
     /// No backup is taken and the close waits for the session writes asked for before it; the
     /// next close request closes at once.
     FinishingWrites,
@@ -114,8 +115,8 @@ impl AppView {
         // A passkey change or a restore has the database on loan, so a running operation also
         // means the directory is unlocked.
         let unlocked = self.session.open.is_some() || self.data_operations.running().is_some();
-        match self.close_backup {
-            CloseBackup::NotStarted if unlocked => {
+        match self.close_progress {
+            CloseProgress::NotStarted if unlocked => {
                 self.start_close_backup(request, window, cx);
                 false
             }
@@ -125,15 +126,15 @@ impl AppView {
                     Some(self.held_close.map_or(request, |held| held.joined(request)));
                 false
             }
-            CloseBackup::Running => {
+            CloseProgress::BackingUp => {
                 tracing::warn!(result = "abandoned", "app_view.close_backup");
                 true
             }
-            CloseBackup::FinishingWrites => {
+            CloseProgress::FinishingWrites => {
                 tracing::warn!(result = "abandoned", "app_view.close_session_writes");
                 true
             }
-            CloseBackup::NotStarted | CloseBackup::Attempted => {
+            CloseProgress::NotStarted | CloseProgress::BackupAttempted => {
                 self.hand_over_note(cx);
                 if self.session_writes == 0 {
                     return true;
@@ -185,7 +186,7 @@ impl AppView {
     /// Answers a close request held while the database was lent, now that it is back. A close
     /// backup already waiting takes the held request with it when it begins.
     pub(super) fn release_held_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_backup == CloseBackup::Running {
+        if self.close_progress == CloseProgress::BackingUp {
             return;
         }
         if let Some(request) = self.held_close.take() {
@@ -218,7 +219,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_backup = CloseBackup::FinishingWrites;
+        self.close_progress = CloseProgress::FinishingWrites;
         let writes = self.session_writes_over(cx);
         cx.spawn_in(window, async move |_, cx| {
             writes.await;
@@ -239,7 +240,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_backup = CloseBackup::Running;
+        self.close_progress = CloseProgress::BackingUp;
         self.cancel_row_operation();
         self.keep_old_index_on_close(window, cx);
         cx.notify();
@@ -286,13 +287,13 @@ impl AppView {
                 reason = "backup_index_unavailable",
                 "app_view.close_backup"
             );
-            self.close_backup = CloseBackup::Attempted;
+            self.close_progress = CloseProgress::BackupAttempted;
             request.finish(window, cx);
             return;
         }
         let Some(open) = self.session.open.take() else {
             tracing::info!(result = "skipped", "app_view.close_backup");
-            self.close_backup = CloseBackup::Attempted;
+            self.close_progress = CloseProgress::BackupAttempted;
             request.finish(window, cx);
             return;
         };
@@ -311,7 +312,7 @@ impl AppView {
     }
 
     pub(super) fn close_backup_progress(&self, cx: &App) -> Option<Div> {
-        (self.close_backup == CloseBackup::Running).then(|| {
+        (self.close_progress == CloseProgress::BackingUp).then(|| {
             let progress = match self.data_operations.running() {
                 Some(running) if running != DataOperation::Backup => {
                     format!("Waiting for {running} to finish, then taking a backup before closing…")
@@ -335,7 +336,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_backup = CloseBackup::Attempted;
+        self.close_progress = CloseProgress::BackupAttempted;
         match outcome {
             Ok(backup) => {
                 tracing::info!(data_dir = %data_dir.display(), outcome = ?backup, "app_view.close_backup");

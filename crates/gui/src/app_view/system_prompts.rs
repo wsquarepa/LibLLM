@@ -98,17 +98,17 @@ impl AppView {
         );
     }
 
-    /// Opens the Library at a system prompt editor for the session `session_id`. A prompt the
-    /// editor saves becomes the session's when `link` holds, and the chip shows what was saved
-    /// either way.
+    /// Opens the Library at a system prompt editor for the session `session_id`. A new prompt
+    /// the editor saves, from New or Duplicate, becomes the session's, and the chip shows what
+    /// was saved either way.
     pub(super) fn edit_session_prompt(
         &mut self,
         session_id: &str,
         start: SystemPromptEditorStart,
-        link: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let link = !matches!(start, SystemPromptEditorStart::Stored(_));
         let this = cx.weak_entity();
         let session_id = session_id.to_owned();
         self.open_system_prompt_editor(

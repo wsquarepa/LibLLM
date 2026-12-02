@@ -129,6 +129,7 @@ impl WorldBookEditor {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter entries"));
         let list = cx.new(|_| OrderedList::default());
         let form = EntryForm::new(window, cx);
+        let list_focus = cx.focus_handle();
         let entries: Vec<EditorEntry> = original
             .entries
             .iter()
@@ -141,6 +142,9 @@ impl WorldBookEditor {
             .filter(|index| *index < entries.len())
             .or_else(|| (!entries.is_empty()).then_some(0));
         let subscriptions = vec![
+            // Tab, Shift+Tab or a click into the list lands on a row; moves between rows are the
+            // editor's own and select as they go.
+            cx.on_focus_in(&list_focus, window, Self::select_focused_row),
             cx.subscribe(&name, |editor, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     editor.clear_error(cx);
@@ -186,7 +190,7 @@ impl WorldBookEditor {
             name,
             filter,
             list,
-            list_focus: cx.focus_handle(),
+            list_focus,
             entries,
             selected,
             form,

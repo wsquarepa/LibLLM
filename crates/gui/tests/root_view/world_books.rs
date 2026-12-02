@@ -23,7 +23,7 @@ use adamantine_gui::library::{
     WORLD_BOOK_EDITOR_ERROR_SELECTOR, WORLD_BOOK_EDITOR_NAME_SELECTOR,
     WORLD_BOOK_EDITOR_SAVE_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR,
     WORLD_BOOK_RENAME_ERROR_SELECTOR, WorldBookEditor, entry_row_selector, key_chip_selector,
-    rail_selector, world_book_row_selector,
+    ordered_row_selector, rail_selector, world_book_row_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -1227,5 +1227,87 @@ async fn expand_fills_the_editor_with_the_content_and_escape_returns_to_the_form
     assert_eq!(
         editor_entries(&view, &visual)[0].content,
         "Ships come and go through the harbour."
+    );
+}
+
+/// Asserts that the focused row is the one announced as `label`: the element that carries the
+/// label wraps the entry's row, and the entry is the one selected.
+fn assert_focused_row(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    index: usize,
+    label: &str,
+) {
+    assert_eq!(editor_part(view, visual), Some(EditorPart::EntryList));
+    let labelled = rendered(visual, leak(ordered_row_selector(label)))
+        .unwrap_or_else(|| panic!("no row is announced as {label:?}"));
+    let content = rendered(visual, leak(entry_row_selector(index))).expect("the row is drawn");
+    assert!(
+        labelled.contains(&content.center()),
+        "{label:?} names entry {index}"
+    );
+    assert_eq!(
+        editor_value(view, visual, |editor, _| editor.selected_entry()),
+        Some(index),
+        "the focused row is the selected entry"
+    );
+}
+
+#[gpui::test]
+async fn the_list_keys_act_on_the_focused_row_when_the_filter_hides_the_selected_entry(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, atlas);
+    // Focus listeners, which select the row Tab lands on, only hear an active window.
+    activate_window(&mut visual);
+    let contents = |view: &Entity<AppView>, visual: &VisualTestContext| -> Vec<String> {
+        editor_entries(view, visual)
+            .into_iter()
+            .map(|entry| entry.content)
+            .collect()
+    };
+
+    select_entry(&mut visual, 2);
+    press(&mut visual, filter_shortcut());
+    type_into_focus(&mut visual, "O");
+    assert_eq!(
+        entry_labels(&view, &visual),
+        ["Harbour, entry 1 of 3", "lighthouse, entry 2 of 3"],
+        "the selected entry is hidden"
+    );
+    click(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR);
+    press(&mut visual, "tab");
+    assert_focused_row(&view, &mut visual, 0, "Harbour, entry 1 of 3");
+
+    press(&mut visual, "down");
+    assert_focused_row(&view, &mut visual, 1, "lighthouse, entry 2 of 3");
+    press(&mut visual, "enter");
+    assert_eq!(editor_part(&view, &mut visual), Some(EditorPart::Form));
+    assert_eq!(
+        editor_value(&view, &visual, |editor, _| editor.selected_entry()),
+        Some(1),
+        "Enter opens the focused entry's form"
+    );
+
+    press(&mut visual, filter_shortcut());
+    press(&mut visual, "ctrl-a backspace");
+    select_entry(&mut visual, 0);
+    press(&mut visual, filter_shortcut());
+    type_into_focus(&mut visual, "LIGHT");
+    click(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR);
+    press(&mut visual, "tab");
+    assert_focused_row(&view, &mut visual, 1, "lighthouse, entry 2 of 3");
+
+    press(&mut visual, "delete");
+
+    assert_eq!(
+        contents(&view, &visual),
+        ["HARBOUR-LORE", "KEYLESS-LORE"],
+        "the focused entry, not the hidden one, is removed"
     );
 }

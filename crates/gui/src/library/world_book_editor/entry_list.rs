@@ -1,6 +1,6 @@
 //! The entry column: the Name field, the filter, the ordered list of entries and "+ New entry".
 
-use gpui::{ElementId, Pixels, Role, Window, div, prelude::*, px};
+use gpui::{ElementId, Pixels, Window, div, prelude::*, px};
 use gpui_component::button::Button;
 use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
@@ -12,9 +12,9 @@ use super::{
 use crate::keyboard::{
     CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
 };
-use crate::library::world_book_draft::entry_name;
+use crate::library::world_book_draft::{entry_label, entry_name};
 use crate::library::{DeleteItem, OpenCard};
-use crate::ordered_list::{Filtering, OrderedList};
+use crate::ordered_list::{Filtering, OrderedList, OrderedRow};
 use crate::theme;
 
 const COLUMN_WIDTH: Pixels = px(320.);
@@ -23,6 +23,18 @@ const COLUMN_WIDTH: Pixels = px(320.);
 const AFTER_FORM: isize = 1;
 
 impl WorldBookEditor {
+    /// Selects the entry whose row has the focus, so that the row the keyboard is on is always
+    /// the entry the form shows and the list's keys act on.
+    pub(super) fn select_focused_row(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.focus.is_focused(window))
+        {
+            self.select(Some(index), window, cx);
+        }
+    }
+
     /// Moves the selection, and the focus with it, to the neighbouring entry the filter shows.
     fn step_selection(
         &mut self,
@@ -55,8 +67,6 @@ impl WorldBookEditor {
         h_flex()
             .id(ElementId::from(("entry", index)))
             .debug_selector(move || selector)
-            .role(Role::Group)
-            .aria_label(super::entry_label(entry, index, self.entries.len()))
             .flex_1()
             .min_w_0()
             .gap_2()
@@ -95,16 +105,17 @@ impl WorldBookEditor {
             .selected
             .filter(|selected| shown.contains(selected))
             .or_else(|| shown.first().copied());
+        let total = self.entries.len();
         let rows: Vec<_> = shown
             .iter()
             .map(|&index| {
-                (
-                    self.entries[index]
-                        .focus
-                        .clone()
-                        .tab_stop(stop == Some(index)),
-                    self.entry_row(index, cx),
-                )
+                let entry = &self.entries[index];
+                OrderedRow {
+                    focus: entry.focus.clone().tab_stop(stop == Some(index)),
+                    label: entry_label(&entry.data, index, total).into(),
+                    selected: self.selected == Some(index),
+                    content: self.entry_row(index, cx),
+                }
             })
             .collect();
         let list = div()
@@ -112,15 +123,19 @@ impl WorldBookEditor {
             .key_context(LIBRARY_LIST_CONTEXT)
             .track_focus(&self.list_focus)
             .on_action(cx.listener(|editor, _: &PreviousItem, window, cx| {
+                editor.select_focused_row(window, cx);
                 editor.step_selection(CursorDirection::Previous, window, cx);
             }))
             .on_action(cx.listener(|editor, _: &NextItem, window, cx| {
+                editor.select_focused_row(window, cx);
                 editor.step_selection(CursorDirection::Next, window, cx);
             }))
             .on_action(cx.listener(|editor, _: &DeleteItem, window, cx| {
+                editor.select_focused_row(window, cx);
                 editor.delete_selected(window, cx);
             }))
             .on_action(cx.listener(|editor, _: &OpenCard, window, cx| {
+                editor.select_focused_row(window, cx);
                 editor
                     .form
                     .title

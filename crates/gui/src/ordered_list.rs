@@ -27,6 +27,21 @@ pub(crate) enum Filtering {
     HidesRows,
 }
 
+/// One row a host supplies: the focus handle that follows it through moves, the name the row is
+/// announced by when it has the focus, whether it is the host's selected row, and its content.
+pub(crate) struct OrderedRow<E> {
+    pub(crate) focus: FocusHandle,
+    pub(crate) label: SharedString,
+    pub(crate) selected: bool,
+    pub(crate) content: E,
+}
+
+/// Names the row announced as `label` so headless tests can find the element that takes its
+/// focus and carries its name.
+pub fn row_selector(label: &str) -> String {
+    format!("ordered-list-row: {label}")
+}
+
 #[derive(Default)]
 pub(crate) struct OrderedList {
     status: SharedString,
@@ -49,83 +64,87 @@ impl Render for DragPreview {
 
 impl OrderedList {
     /// Wraps the host's row content and renders the move announcement. Each row needs a distinct
-    /// focus handle that follows it through moves; the host decides which of them is a tab stop. Supply all rows in order unless the filter
-    /// hides some. The host applies each emitted move by inserting the removed row at its final
-    /// index.
-    pub(crate) fn render<E: IntoElement, R: IntoIterator<Item = (FocusHandle, E)>>(
+    /// focus handle that follows it through moves; the host decides which of them is a tab stop.
+    /// The row element that takes the focus carries the row's label and selected state, since a
+    /// list item's name is not built from its content. Supply all rows in order unless the
+    /// filter hides some. The host applies each emitted move by inserting the removed row at its
+    /// final index.
+    pub(crate) fn render<E: IntoElement, R: IntoIterator<Item = OrderedRow<E>>>(
         list: &Entity<Self>,
         rows: R,
         filtering: Filtering,
         cx: &App,
     ) -> impl IntoElement + use<E, R> {
         let rows: Vec<_> = rows.into_iter().collect();
-        let ids: Rc<[_]> = rows
-            .iter()
-            .map(|(focus, _)| ElementId::from(focus))
-            .collect();
+        let ids: Rc<[_]> = rows.iter().map(|row| ElementId::from(&row.focus)).collect();
         let list_id = list.entity_id();
-        let items = rows
-            .into_iter()
-            .enumerate()
-            .map(|(index, (focus, content))| {
-                let row_id = ElementId::from(&focus);
-                let row = h_flex()
-                    .id(row_id.clone())
-                    .track_focus(&focus)
-                    .role(Role::ListItem)
-                    .map(|row| theme::focus_ring(row, false, cx))
-                    .focus_visible(|style| theme::focus_ring(style, true, cx));
-                let row = row.when(filtering == Filtering::ShowsAll, |row| {
-                    let handle = grip()
-                        .id("drag-handle")
-                        .role(Role::Image)
-                        .aria_label("Reorder row")
-                        .cursor(CursorStyle::OpenHand)
-                        .on_drag(
-                            DraggedRow {
-                                list: list_id,
-                                row: row_id,
-                            },
-                            |_, _, _, cx| cx.new(|_| DragPreview),
-                        );
-                    #[cfg(test)]
-                    let handle = handle.debug_selector(|| format!("ordered-list-handle-{index}"));
-                    let list = list.clone();
-                    let ids = ids.clone();
-                    let len = ids.len();
-                    row.key_context(ORDERED_LIST_ROW_CONTEXT)
-                        .aria_keyshortcuts("Alt+ArrowUp Alt+ArrowDown")
-                        .child(handle)
-                        .on_action({
-                            let list = list.clone();
-                            move |_: &MoveRowUp, _, cx| {
-                                if let Some(to) =
-                                    adjacent_target(len, index, CursorDirection::Previous)
-                                {
-                                    report_move(&list, len, index, to, cx);
-                                }
-                            }
-                        })
-                        .on_action({
-                            let list = list.clone();
-                            move |_: &MoveRowDown, _, cx| {
-                                if let Some(to) = adjacent_target(len, index, CursorDirection::Next)
-                                {
-                                    report_move(&list, len, index, to, cx);
-                                }
-                            }
-                        })
-                        .on_drop(move |drag: &DraggedRow, _, cx| {
-                            if drag.list == list_id
-                                && let Some(from) = ids.iter().position(|id| *id == drag.row)
-                                && let Some(to) = drop_target(len, from, index)
+        let items = rows.into_iter().enumerate().map(|(index, row)| {
+            let OrderedRow {
+                focus,
+                label,
+                selected,
+                content,
+            } = row;
+            let row_id = ElementId::from(&focus);
+            let selector = row_selector(&label);
+            let row = h_flex()
+                .id(row_id.clone())
+                .debug_selector(move || selector)
+                .track_focus(&focus)
+                .role(Role::ListItem)
+                .aria_label(label)
+                .aria_selected(selected)
+                .map(|row| theme::focus_ring(row, false, cx))
+                .focus_visible(|style| theme::focus_ring(style, true, cx));
+            let row = row.when(filtering == Filtering::ShowsAll, |row| {
+                let handle = grip()
+                    .id("drag-handle")
+                    .role(Role::Image)
+                    .aria_label("Reorder row")
+                    .cursor(CursorStyle::OpenHand)
+                    .on_drag(
+                        DraggedRow {
+                            list: list_id,
+                            row: row_id,
+                        },
+                        |_, _, _, cx| cx.new(|_| DragPreview),
+                    );
+                #[cfg(test)]
+                let handle = handle.debug_selector(|| format!("ordered-list-handle-{index}"));
+                let list = list.clone();
+                let ids = ids.clone();
+                let len = ids.len();
+                row.key_context(ORDERED_LIST_ROW_CONTEXT)
+                    .aria_keyshortcuts("Alt+ArrowUp Alt+ArrowDown")
+                    .child(handle)
+                    .on_action({
+                        let list = list.clone();
+                        move |_: &MoveRowUp, _, cx| {
+                            if let Some(to) = adjacent_target(len, index, CursorDirection::Previous)
                             {
-                                report_move(&list, len, from, to, cx);
+                                report_move(&list, len, index, to, cx);
                             }
-                        })
-                });
-                row.child(content)
+                        }
+                    })
+                    .on_action({
+                        let list = list.clone();
+                        move |_: &MoveRowDown, _, cx| {
+                            if let Some(to) = adjacent_target(len, index, CursorDirection::Next) {
+                                report_move(&list, len, index, to, cx);
+                            }
+                        }
+                    })
+                    .on_drop(move |drag: &DraggedRow, _, cx| {
+                        if drag.list == list_id
+                            && let Some(from) = ids.iter().position(|id| *id == drag.row)
+                            && let Some(to) = drop_target(len, from, index)
+                        {
+                            report_move(&list, len, from, to, cx);
+                        }
+                    })
             });
+            row.child(content)
+        });
         let text = list.read(cx).status.clone();
         let status = div().id("status").role(Role::Status);
         #[cfg(test)]
@@ -229,11 +248,11 @@ mod tests {
                 .rows
                 .iter()
                 .filter(|(_, name)| self.filtering == Filtering::ShowsAll || *name != "Second")
-                .map(|(focus, name)| {
-                    (
-                        focus.clone(),
-                        div().debug_selector(|| name.to_string()).child(*name),
-                    )
+                .map(|(focus, name)| OrderedRow {
+                    focus: focus.clone(),
+                    label: format!("{name} row").into(),
+                    selected: false,
+                    content: div().debug_selector(|| name.to_string()).child(*name),
                 });
             OrderedList::render(&self.list, rows, self.filtering, cx)
         }
@@ -268,6 +287,32 @@ mod tests {
             host.read_with(visual, |host, _| host.moves.clone()),
             [RowMoved(0, 1), RowMoved(1, 0)]
         );
+    }
+
+    #[gpui::test]
+    fn the_element_that_takes_a_rows_focus_carries_its_label(cx: &mut TestAppContext) {
+        init(cx);
+        let (host, visual) =
+            cx.add_window_view(|window, cx| Host::new(Filtering::ShowsAll, window, cx));
+        let labelled = visual
+            .debug_bounds(leak(row_selector("Third row")))
+            .expect("the labelled row is rendered");
+        let content = visual
+            .debug_bounds("Third")
+            .expect("the content is rendered");
+        assert!(
+            labelled.contains(&content.origin),
+            "the label wraps the row"
+        );
+
+        visual.simulate_click(labelled.center(), Modifiers::none());
+
+        let third = host.read_with(visual, |host, _| host.rows[2].0.clone());
+        assert!(visual.update(|window, _| third.is_focused(window)));
+    }
+
+    fn leak(text: String) -> &'static str {
+        Box::leak(text.into_boxed_str())
     }
 
     #[gpui::test]

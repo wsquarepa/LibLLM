@@ -7,6 +7,7 @@ use rusqlite::{Connection, OpenFlags, Row, types::Type};
 use uuid::Uuid;
 
 use crate::error::{DbError, Result};
+use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::persona::PersonaFile;
@@ -381,6 +382,18 @@ impl Database {
 
     pub fn load_session(&self, id: &str) -> Result<Session> {
         sessions::load_session(&self.conn, id)
+    }
+
+    /// The session's author's note as stored, with empty text when it has none. Errors with
+    /// [`DbError::SessionNotFound`] for an unknown session.
+    pub fn session_author_note(&self, id: &str) -> Result<AuthorNote> {
+        sessions::session_author_note(&self.conn, id)
+    }
+
+    /// Stores the session's author's note; text that is blank stores no note and keeps the depth
+    /// and pin. Errors with [`DbError::SessionNotFound`] for an unknown session.
+    pub fn set_session_author_note(&self, id: &str, note: &AuthorNote) -> Result<()> {
+        sessions::set_session_author_note(&self.conn, id, note)
     }
 
     pub fn list_sessions(&self) -> Result<Vec<SessionListEntry>> {

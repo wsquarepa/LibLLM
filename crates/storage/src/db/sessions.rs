@@ -923,6 +923,59 @@ pub fn rename_session(conn: &Connection, id: &str, name: &str) -> Result<()> {
     })
 }
 
+/// The session's author's note as stored: its text, which is empty when there is no note, and the
+/// depth and pin that apply once there is one. Errors with [`DbError::SessionNotFound`] when no
+/// such session exists.
+pub fn session_author_note(
+    conn: &Connection,
+    id: &str,
+) -> Result<adamantine_core::author_note::AuthorNote> {
+    use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
+
+    let (text, depth, at_top): (Option<String>, i64, i64) = conn
+        .query_row(
+            "SELECT author_note, author_note_depth, author_note_at_top FROM sessions WHERE id = ?1",
+            params![id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|source| DbError::Query {
+            context: format!("failed to load the author's note of session {id}"),
+            source,
+        })?
+        .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })?;
+    Ok(AuthorNote {
+        text: text.unwrap_or_default(),
+        depth: u32::try_from(depth).unwrap_or(DEFAULT_DEPTH),
+        at_top: at_top != 0,
+    })
+}
+
+/// Stores the session's author's note. Text that is empty or only whitespace stores no note, and
+/// the depth and pin are kept for when one is written. Errors with
+/// [`DbError::SessionNotFound`] when no such session exists.
+pub fn set_session_author_note(
+    conn: &Connection,
+    id: &str,
+    note: &adamantine_core::author_note::AuthorNote,
+) -> Result<()> {
+    let text = Some(note.text.as_str()).filter(|text| !text.trim().is_empty());
+    let affected = conn
+        .execute(
+            "UPDATE sessions SET author_note = ?1, author_note_depth = ?2, author_note_at_top = ?3
+             WHERE id = ?4",
+            params![text, note.depth, note.at_top, id],
+        )
+        .map_err(|source| DbError::Query {
+            context: format!("failed to store the author's note of session {id}"),
+            source,
+        })?;
+    if affected == 0 {
+        return Err(DbError::SessionNotFound { id: id.to_owned() });
+    }
+    Ok(())
+}
+
 /// The columns of a stored session that follow from its solo character.
 pub struct CharacterBinding {
     pub slug: String,
@@ -2209,6 +2262,50 @@ mod tests {
         let loaded = load_session(&conn, "sess-an").unwrap();
 
         assert_eq!(loaded.author_note, session.author_note);
+    }
+
+    #[test]
+    fn a_stored_note_keeps_its_depth_and_pin_without_text_and_blank_text_is_no_note() {
+        use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
+
+        let mut conn = setup_db();
+        let session = make_session_with_messages();
+        insert_session(&mut conn, "sess-note", &session).unwrap();
+        let note = |text: &str, depth, at_top| AuthorNote {
+            text: text.to_owned(),
+            depth,
+            at_top,
+        };
+        assert_eq!(
+            session_author_note(&conn, "sess-note").unwrap(),
+            note("", DEFAULT_DEPTH, false)
+        );
+
+        set_session_author_note(&conn, "sess-note", &note("Steer.", 7, true)).unwrap();
+        assert_eq!(
+            session_author_note(&conn, "sess-note").unwrap(),
+            note("Steer.", 7, true)
+        );
+        assert_eq!(
+            load_session(&conn, "sess-note").unwrap().author_note,
+            Some(note("Steer.", 7, true))
+        );
+
+        set_session_author_note(&conn, "sess-note", &note(" \n\t", 999, false)).unwrap();
+        assert_eq!(
+            session_author_note(&conn, "sess-note").unwrap(),
+            note("", 999, false)
+        );
+        assert_eq!(load_session(&conn, "sess-note").unwrap().author_note, None);
+
+        assert!(matches!(
+            set_session_author_note(&conn, "nope", &note("x", 1, false)),
+            Err(DbError::SessionNotFound { .. })
+        ));
+        assert!(matches!(
+            session_author_note(&conn, "nope"),
+            Err(DbError::SessionNotFound { .. })
+        ));
     }
 
     #[test]

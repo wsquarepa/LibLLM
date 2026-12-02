@@ -5,7 +5,6 @@ use std::path::Path;
 use adamantine_app::worldbooks::{self, WorldBookError, WorldBookExport, WorldBookSummary};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use anyhow::Context as _;
 use gpui::{App, Context, Entity, Window};
 use uuid::Uuid;
 
@@ -58,11 +57,6 @@ fn deletion_consequence(book: &WorldBookSummary) -> String {
         "Delete the world book \"{}\"?{reach} This cannot be undone.",
         book.name
     )
-}
-
-fn write_export(path: &Path, json: &str) -> anyhow::Result<()> {
-    std::fs::write(path, json)
-        .with_context(|| format!("Could not write the file {}", path.display()))
 }
 
 fn report_export_failure(error: &anyhow::Error, window: &mut Window, cx: &mut App) {
@@ -281,7 +275,7 @@ impl AppView {
             let WorldBookExport { name, json, .. } = export;
             let target = path.clone();
             let Ok(writing) = this.update(cx, |_, cx| {
-                run_blocking(cx, move || write_export(&target, &json))
+                run_blocking(cx, move || worldbooks::write_export(&target, &json))
             }) else {
                 return;
             };

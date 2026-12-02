@@ -6,9 +6,10 @@
 //! migration succeeds, so an entry counts as naming a book by [`configured_worldbook_id`].
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use adamantine_config::ConfigError;
+use adamantine_core::crypto::{CryptoError, write_atomic};
 use adamantine_core::text::folded_name;
 use adamantine_core::worldinfo::{WorldBook, configured_worldbook_id, serialize_worldbook_json};
 use adamantine_storage::DbError;
@@ -135,6 +136,50 @@ pub fn save(db: &Database, id: Option<Uuid>, book: &WorldBook) -> Result<Uuid, D
         Some(id) => db.save_worldbook(id, book).map(|()| id),
         None => db.insert_worldbook(book),
     }
+}
+
+/// Why [`write_export`] could not write the file.
+#[derive(Debug, Error)]
+pub enum WriteExportError {
+    #[error("could not write the file {}", path.display())]
+    Write {
+        path: PathBuf,
+        #[source]
+        source: CryptoError,
+    },
+    #[cfg(unix)]
+    #[error("could not set the permissions of the file {}", path.display())]
+    Permissions {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// The mode of an exported file on Unix: readable by others, because an export is meant to be
+/// shared, unlike the files the application keeps for itself.
+#[cfg(unix)]
+const EXPORT_FILE_MODE: u32 = 0o644;
+
+/// Writes `json` to `path`, replacing any file there all at once, so a failed write leaves the
+/// earlier file as it was. On Unix the file is readable by others ([`EXPORT_FILE_MODE`]), where
+/// the atomic write alone would leave it private to the user.
+pub fn write_export(path: &Path, json: &str) -> Result<(), WriteExportError> {
+    write_atomic(path, json.as_bytes()).map_err(|source| WriteExportError::Write {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(EXPORT_FILE_MODE)).map_err(
+            |source| WriteExportError::Permissions {
+                path: path.to_path_buf(),
+                source,
+            },
+        )?;
+    }
+    Ok(())
 }
 
 const EXPORT_EXTENSION: &str = ".json";
@@ -277,6 +322,40 @@ pub fn delete(db: &Database, config_path: &Path, id: Uuid) -> Result<(), DeleteE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_good_export_write_replaces_the_earlier_file_and_a_failed_one_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().expect("a directory is made");
+        let file = dir.path().join("atlas.json");
+        std::fs::write(&file, "earlier").expect("the earlier file is written");
+
+        write_export(&file, "later").expect("the file is replaced");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "later");
+
+        let missing = dir.path().join("missing").join("atlas.json");
+        assert!(write_export(&missing, "x").is_err());
+        assert!(!missing.exists());
+        std::fs::create_dir(dir.path().join("taken")).unwrap();
+        assert!(write_export(&dir.path().join("taken"), "x").is_err());
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            2,
+            "no temporary file stays behind"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_exported_file_is_readable_by_others_on_unix() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("a directory is made");
+        let file = dir.path().join("atlas.json");
+
+        write_export(&file, "{}").expect("the file is written");
+
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
+    }
 
     #[test]
     fn an_export_file_name_is_the_book_name_made_safe_with_a_json_extension() {

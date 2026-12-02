@@ -1343,7 +1343,7 @@ async fn the_list_keys_act_on_the_focused_row_when_the_filter_hides_the_selected
 }
 
 /// A legacy SillyTavern lorebook of two entries, named "Lore".
-const LORE_FILE: &str = r#"{"name": "Lore", "entries": {"0": {"key": ["k"], "content": "c", "comment": "First", "order": 1}, "1": {"key": ["l"], "content": "d", "order": 2}}}"#;
+const LORE_FILE: &str = r#"{"name": "Lore", "entries": {"1": {"key": ["l"], "content": "d"}, "0": {"key": ["k"], "content": "c", "comment": "First"}}}"#;
 
 fn import_row_summaries(
     view: &Entity<AppView>,
@@ -1389,7 +1389,7 @@ async fn import_in_world_books_reads_the_files_as_world_books_and_lists_the_new_
     });
     assert_eq!(
         stored_book_named("lore").map(|book| contents(&book)),
-        Some(vec!["c".to_owned(), "d".to_owned()])
+        Some(vec!["d".to_owned(), "c".to_owned()])
     );
 }
 
@@ -1437,7 +1437,7 @@ async fn a_name_collision_defaults_to_rename_and_skip_stores_nothing(cx: &mut Te
     commit_import(&view, &mut visual);
     assert_eq!(
         stored_book_named("alpha (2)").map(|book| contents(&book)),
-        Some(vec!["c".to_owned(), "d".to_owned()])
+        Some(vec!["d".to_owned(), "c".to_owned()])
     );
     assert_eq!(contents(&stored_book(books.alpha))[0], ALPHA_LORE);
 
@@ -1477,7 +1477,7 @@ async fn replace_overwrites_the_book_in_place_and_keeps_its_attachments(cx: &mut
 
     let replaced = stored_book(books.alpha);
     assert_eq!(replaced.name, "ALPHA");
-    assert_eq!(contents(&replaced), ["c", "d"]);
+    assert_eq!(contents(&replaced), ["d", "c"]);
     assert_eq!(chats_with(books.alpha), 1);
     assert_eq!(attached_books(&books.with_alpha), [books.alpha]);
     assert_eq!(global_entries(), [books.alpha.to_string()]);
@@ -1558,6 +1558,15 @@ async fn export_in_the_detail_panel_writes_the_normalized_json_and_toasts_the_pa
     assert_eq!(entries[1]["title"], "Hidden");
     assert_eq!(entries[1]["enabled"], false);
     assert_toast_mentions(&shown, &[&file.display().to_string()]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&file)
+            .expect("the file exists")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o644, "an export is meant to be shared");
+    }
 
     assert!(revealed.borrow().is_empty());
     advance_feedback_clock(&visual, Duration::from_secs(1));

@@ -1,6 +1,6 @@
 //! World info / lorebook types with keyword-triggered entry activation.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -100,7 +100,38 @@ struct RawWorldBook {
     name: Option<String>,
     #[serde(default)]
     scan_depth: Option<usize>,
-    entries: HashMap<String, RawEntry>,
+    #[serde(deserialize_with = "entries_in_file_order")]
+    entries: Vec<RawEntry>,
+}
+
+/// Reads the legacy `entries` object as its values in the order the file lists them. A hash map
+/// would list them in an order that differs on every run, and that order breaks ties between
+/// entries of equal `order`.
+fn entries_in_file_order<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<RawEntry>, D::Error> {
+    struct InFileOrder;
+
+    impl<'de> serde::de::Visitor<'de> for InFileOrder {
+        type Value = Vec<RawEntry>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an object of entries")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut entries = Vec::new();
+            while let Some((_, entry)) = map.next_entry::<serde::de::IgnoredAny, RawEntry>()? {
+                entries.push(entry);
+            }
+            Ok(entries)
+        }
+    }
+
+    deserializer.deserialize_map(InFileOrder)
 }
 
 #[derive(Deserialize)]
@@ -180,7 +211,7 @@ pub fn parse_worldbook_json(
 
         let mut entries: Vec<Entry> = raw
             .entries
-            .into_values()
+            .into_iter()
             .map(|raw_entry| {
                 let keys = raw_entry.keys.or(raw_entry.key).unwrap_or_default();
                 let secondary_keys = raw_entry
@@ -390,6 +421,24 @@ fn build_window(messages: &[&str], depth: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_entries_of_equal_order_keep_the_order_of_the_file() {
+        let entries: Vec<String> = (0..40)
+            .rev()
+            .map(|n| format!(r#""{n}": {{"key": ["k"], "content": "c{n}"}}"#))
+            .collect();
+        let json = format!(
+            r#"{{"name": "Lore", "entries": {{{}}}}}"#,
+            entries.join(",")
+        );
+
+        let book = parse_worldbook_json(&json, "fallback").unwrap();
+
+        let contents: Vec<&str> = book.entries.iter().map(|e| e.content.as_str()).collect();
+        let expected: Vec<String> = (0..40).rev().map(|n| format!("c{n}")).collect();
+        assert_eq!(contents, expected);
+    }
 
     #[test]
     fn serialized_json_parses_back_with_every_field() {

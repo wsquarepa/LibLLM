@@ -1,8 +1,8 @@
 //! OS re-authentication through polkit: `CheckAuthorization` of the action [`ACTION_ID`] on the
 //! system bus, with this process's own bus name as the subject and user interaction allowed, so
 //! the desktop's polkit agent prompts and the user's PAM modules (a fingerprint reader, a face
-//! scan) apply. The action is declared by `packaging/linux/dev.wsquarepa.Adamantine.policy`,
-//! which has to be installed in the system polkit actions directory.
+//! scan) apply. The action is declared by [`POLICY`], which has to be installed in the system
+//! polkit actions directory.
 
 use std::collections::HashMap;
 
@@ -13,6 +13,11 @@ use super::{Availability, OsAuthenticator, OsReauthError};
 
 /// The polkit action the check asks about.
 pub const ACTION_ID: &str = "dev.wsquarepa.Adamantine.unlock";
+
+/// The policy file that declares [`ACTION_ID`], embedded from the one the packages install so
+/// that the in-app install writes the same bytes.
+pub(super) const POLICY: &str =
+    include_str!("../../../../packaging/linux/dev.wsquarepa.Adamantine.policy");
 
 const AUTHORITY_NAME: &str = "org.freedesktop.PolicyKit1";
 const AUTHORITY_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
@@ -62,13 +67,52 @@ fn outcome((authorized, challenge, details): &AuthorizationResult) -> Result<(),
     }
 }
 
+/// Why the check cannot run. Only a missing action can be fixed from the app, by installing
+/// [`POLICY`].
+#[derive(Debug)]
+enum Unreachable {
+    ActionMissing,
+    Other(String),
+}
+
+impl Unreachable {
+    fn reason(self) -> String {
+        match self {
+            Self::ActionMissing => format!("the polkit action {ACTION_ID} is not installed"),
+            Self::Other(reason) => reason,
+        }
+    }
+}
+
+impl From<Unreachable> for Availability {
+    fn from(unreachable: Unreachable) -> Self {
+        match unreachable {
+            Unreachable::ActionMissing => Self::PolkitActionMissing {
+                reason: unreachable.reason(),
+            },
+            Unreachable::Other(reason) => Self::Unavailable { reason },
+        }
+    }
+}
+
+/// Whether polkit's enumeration of its registered actions includes [`ACTION_ID`].
+fn registration(actions: &[ActionDescription]) -> Result<(), Unreachable> {
+    if actions.iter().any(|action| action.0 == ACTION_ID) {
+        Ok(())
+    } else {
+        Err(Unreachable::ActionMissing)
+    }
+}
+
 /// The polkit authority on a new system bus connection, once it has said that [`ACTION_ID`] is
-/// registered. Errors with the reason the check cannot run: no system bus, no polkit authority,
-/// or the action not installed.
-fn authority_with_action() -> Result<(Connection, Proxy<'static>), String> {
-    let connection = Connection::system()
-        .map_err(|error| format!("the system bus cannot be reached ({error})"))?;
-    let no_authority = |error: zbus::Error| format!("no polkit authority answered ({error})");
+/// registered. Errors with why the check cannot run: no system bus, no polkit authority, or the
+/// action not installed.
+fn authority_with_action() -> Result<(Connection, Proxy<'static>), Unreachable> {
+    let connection = Connection::system().map_err(|error| {
+        Unreachable::Other(format!("the system bus cannot be reached ({error})"))
+    })?;
+    let no_authority =
+        |error: zbus::Error| Unreachable::Other(format!("no polkit authority answered ({error})"));
     let authority = Proxy::new(
         &connection,
         AUTHORITY_NAME,
@@ -79,9 +123,7 @@ fn authority_with_action() -> Result<(Connection, Proxy<'static>), String> {
     let actions: Vec<ActionDescription> = authority
         .call("EnumerateActions", &("",))
         .map_err(no_authority)?;
-    if !actions.iter().any(|action| action.0 == ACTION_ID) {
-        return Err(format!("the polkit action {ACTION_ID} is not installed"));
-    }
+    registration(&actions)?;
     Ok((connection, authority))
 }
 
@@ -120,12 +162,13 @@ impl OsAuthenticator for PolkitAuthenticator {
     fn availability(&self) -> Availability {
         match authority_with_action() {
             Ok(_) => Availability::Available,
-            Err(reason) => Availability::Unavailable { reason },
+            Err(unreachable) => unreachable.into(),
         }
     }
 
     fn authenticate(&self) -> Result<(), OsReauthError> {
         let answer = authority_with_action()
+            .map_err(Unreachable::reason)
             .and_then(|(connection, authority)| check_authorization(&connection, &authority))
             .map_err(|reason| OsReauthError::Unavailable { reason })?;
         outcome(&answer)
@@ -136,10 +179,10 @@ impl OsAuthenticator for PolkitAuthenticator {
 mod tests {
     use std::collections::HashMap;
 
-    use super::{ACTION_ID, AuthorizationResult, OsReauthError, outcome};
-
-    const PACKAGED_POLICY: &str =
-        include_str!("../../../../packaging/linux/dev.wsquarepa.Adamantine.policy");
+    use super::{
+        ACTION_ID, ActionDescription, AuthorizationResult, Availability, OsReauthError, POLICY,
+        Unreachable, outcome, registration,
+    };
 
     fn answer(authorized: bool, challenge: bool, details: &[(&str, &str)]) -> AuthorizationResult {
         let details: HashMap<String, String> = details
@@ -191,7 +234,55 @@ mod tests {
         ];
 
         for declaration in declarations {
-            assert!(PACKAGED_POLICY.contains(&declaration), "{declaration}");
+            assert!(POLICY.contains(&declaration), "{declaration}");
         }
+    }
+
+    fn action(id: &str) -> ActionDescription {
+        (
+            id.to_owned(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            0,
+            0,
+            0,
+            HashMap::new(),
+        )
+    }
+
+    #[test]
+    fn an_enumeration_without_the_action_reports_it_missing_so_it_can_be_installed() {
+        let missing = registration(&[action("org.freedesktop.policykit.exec")])
+            .expect_err("the action is not registered");
+
+        assert_eq!(
+            Availability::from(missing),
+            Availability::PolkitActionMissing {
+                reason: "the polkit action dev.wsquarepa.Adamantine.unlock is not installed"
+                    .to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn an_enumeration_with_the_action_lets_the_check_run() {
+        assert!(
+            registration(&[action("org.freedesktop.policykit.exec"), action(ACTION_ID)]).is_ok()
+        );
+    }
+
+    #[test]
+    fn a_missing_authority_is_unavailable_and_offers_no_install() {
+        assert_eq!(
+            Availability::from(Unreachable::Other(
+                "no polkit authority answered".to_owned()
+            )),
+            Availability::Unavailable {
+                reason: "no polkit authority answered".to_owned()
+            }
+        );
     }
 }

@@ -5,6 +5,9 @@
 //! with no check for its platform and, for tests, [`ScriptedAuthenticator`].
 
 #[cfg(target_os = "linux")]
+mod pkexec;
+pub mod policy_install;
+#[cfg(target_os = "linux")]
 mod polkit;
 
 use std::fmt;
@@ -27,11 +30,19 @@ pub enum OsReauthError {
     Unavailable { reason: String },
 }
 
-/// Whether the check can run on this system. `Unavailable` carries the reason to show the user.
+/// Whether the check can run on this system. Each unavailable case carries the reason to show
+/// the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Availability {
     Available,
-    Unavailable { reason: String },
+    Unavailable {
+        reason: String,
+    },
+    /// polkit answers but has not registered the action the check asks about, so installing the
+    /// policy file through [`policy_install`] makes the check available. Only polkit reports it.
+    PolkitActionMissing {
+        reason: String,
+    },
 }
 
 /// The operating system's identity check.

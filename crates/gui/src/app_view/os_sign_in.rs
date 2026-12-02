@@ -29,7 +29,8 @@ fn read_row(read: anyhow::Result<(Option<Gate>, Availability)>) -> OsSignIn {
             required: gate == Gate::Gated,
             locked: match availability {
                 Availability::Available => None,
-                Availability::Unavailable { reason } => Some(reason),
+                Availability::Unavailable { reason }
+                | Availability::PolkitActionMissing { reason } => Some(reason),
             },
             ..OsSignIn::default()
         },

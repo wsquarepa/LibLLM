@@ -1110,15 +1110,10 @@ fn paste_as_text_focused(view: &Entity<AppView>, visual: &mut VisualTestContext)
     visual.update(|window, cx| chat.read(cx).paste_as_text_focused(window))
 }
 
-/// Pastes `text` into the focused composer as the platform's paste key does.
-fn paste_text(visual: &mut VisualTestContext, text: &str) {
-    paste_into_composer(visual, text);
-}
-
 /// Pastes `text`, a path to an existing file, and waits for the row that asks about it, which
 /// is shown once the file is found to exist.
 fn paste_path(view: &Entity<AppView>, visual: &mut VisualTestContext, text: &str) {
-    paste_text(visual, text);
+    paste_into_composer(visual, text);
     wait_until(visual, |visual| paste_confirm(view, visual).is_some());
 }
 
@@ -1211,7 +1206,7 @@ async fn with_attachments_turned_off_a_drop_and_a_paste_never_attach(cx: &mut Te
     paste_files(&mut visual, &paths);
     select_all_and_clear(&mut visual);
     let text = paths[0].display().to_string();
-    paste_text(&mut visual, &text);
+    paste_into_composer(&mut visual, &text);
 
     assert_eq!(thumbnails(&view, &visual), Vec::<String>::new());
     assert_eq!(paste_confirm(&view, &visual), None);
@@ -1372,7 +1367,7 @@ async fn any_other_paste_is_plain_text_with_no_prompt(cx: &mut TestAppContext) {
     ];
 
     for pasted in cases {
-        paste_text(&mut visual, &pasted);
+        paste_into_composer(&mut visual, &pasted);
         assert_eq!(composer_text(&view, &visual), pasted, "pasted at once");
         let_lookups_end(&mut visual);
         assert_eq!(paste_confirm(&view, &visual), None, "{pasted:?}");
@@ -1415,7 +1410,7 @@ async fn a_second_paste_closes_the_open_question_and_keeps_both_texts(cx: &mut T
 
     paste_path(&view, &mut visual, &first);
     focus_composer(&mut visual);
-    paste_text(&mut visual, &second);
+    paste_into_composer(&mut visual, &second);
     wait_until(&mut visual, |visual| {
         paste_confirm(&view, visual).as_deref() == Some("Attach two.md (2 B)?")
     });

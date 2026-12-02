@@ -1093,14 +1093,7 @@ async fn system_prompt_drafts_create_validate_and_rename_in_place(cx: &mut TestA
         rendered(visual, "system-prompt-editor-error").is_some()
     });
 
-    keys(
-        &mut visual,
-        if cfg!(target_os = "macos") {
-            "cmd-a"
-        } else {
-            "ctrl-a"
-        },
-    );
+    keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, "Directions");
     click(&mut visual, "system-prompt-editor-body");
     type_text(&mut visual, "**Speak plainly.**");
@@ -1124,14 +1117,7 @@ async fn system_prompt_drafts_create_validate_and_rename_in_place(cx: &mut TestA
     keys(&mut visual, "f2");
     assert!(rendered(&mut visual, PROMPT_USAGE).is_some());
     click(&mut visual, "system-prompt-editor-name");
-    keys(
-        &mut visual,
-        if cfg!(target_os = "macos") {
-            "cmd-a"
-        } else {
-            "ctrl-a"
-        },
-    );
+    keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, "Directions revised");
     keys(&mut visual, SAVE_DRAFT_KEYS);
     wait_until(&mut visual, |visual| {

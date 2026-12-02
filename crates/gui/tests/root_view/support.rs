@@ -915,7 +915,7 @@ pub(crate) fn settings_has_focus(view: &Entity<AppView>, visual: &mut VisualTest
 
 pub(crate) fn type_into(visual: &mut VisualTestContext, selector: &'static str, text: &str) {
     click(visual, selector);
-    visual.simulate_keystrokes("ctrl-a");
+    visual.simulate_keystrokes(SELECT_ALL_KEYS);
     visual.simulate_input(text);
     visual.simulate_keystrokes("enter");
     visual.run_until_parked();
@@ -1152,7 +1152,7 @@ pub(crate) fn type_without_leaving(
 ) {
     activate_window(visual);
     click_in_settings(visual, selector);
-    keys(visual, "ctrl-a");
+    keys(visual, SELECT_ALL_KEYS);
     type_text(visual, text);
 }
 
@@ -2008,8 +2008,6 @@ pub(crate) fn highlighted_command(
     chat_value(view, visual, |chat, _| chat.highlighted_command())
 }
 
-/// Pastes `text` into the composer and presses Enter. Typing a leading slash a letter at a time
-/// would complete the command name on Enter rather than run it.
 pub(crate) const SELECT_ALL_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-a"
 } else {
@@ -2023,6 +2021,8 @@ pub(crate) fn select_all_and_clear(visual: &mut VisualTestContext) {
     press(visual, "backspace");
 }
 
+/// Pastes `text` into the composer and presses Enter. Typing a leading slash a letter at a time
+/// would complete the command name on Enter rather than run it.
 pub(crate) fn submit(visual: &mut VisualTestContext, text: &str) {
     paste_into_composer(visual, text);
     press_enter(visual);

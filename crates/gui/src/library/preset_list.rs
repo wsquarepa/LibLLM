@@ -156,8 +156,10 @@ impl Library {
             cx.propagate();
             return;
         }
-        if self.presets.rows.step(direction) {
-            self.presets.note = None;
+        if let Some(moved) = self.presets.rows.step(direction) {
+            if moved {
+                self.presets.note = None;
+            }
             cx.notify();
         }
     }

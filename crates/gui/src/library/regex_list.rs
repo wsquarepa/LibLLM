@@ -205,7 +205,7 @@ impl Library {
     }
 
     fn move_regex_cursor(&mut self, direction: CursorDirection, cx: &mut Context<Self>) {
-        if self.regex.rows.step(direction) {
+        if self.regex.rows.step(direction).is_some() {
             cx.notify();
         }
     }

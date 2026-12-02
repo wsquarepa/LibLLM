@@ -157,12 +157,12 @@ impl<T: Row> RowList<T> {
         self.select(position)
     }
 
-    /// Moves the cursor one row in `direction`, staying at the ends. Returns whether it moved.
-    pub(super) fn step(&mut self, direction: CursorDirection) -> bool {
-        match cursor_index(self.cursor, self.filtered.len(), direction) {
-            Some(position) => self.select(Some(position)),
-            None => false,
-        }
+    /// Moves the cursor one row in `direction`, staying at the ends, and scrolls it into view.
+    /// Returns `None` when there is no row to step to, else whether the cursor moved; the scroll
+    /// needs a redraw either way.
+    pub(super) fn step(&mut self, direction: CursorDirection) -> Option<bool> {
+        cursor_index(self.cursor, self.filtered.len(), direction)
+            .map(|position| self.select(Some(position)))
     }
 
     /// The object whose row menu is open.

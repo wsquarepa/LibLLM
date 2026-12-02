@@ -6,7 +6,7 @@
 
 use adamantine_app::attachments::Attachment;
 use adamantine_app::chat::StopHandle;
-use adamantine_app::condensing::{self, Condensed};
+use adamantine_app::condensing::{self, CondenseError, Condensed};
 use adamantine_core::session::{Message, NodeId};
 use adamantine_core::text::error_chain;
 use adamantine_protocol::error::user_text;
@@ -189,6 +189,10 @@ impl ChatView {
             }
             Ok(Condensed::NotNeeded | Condensed::Cancelled) => {}
             Err(error) => {
+                let uncounted = matches!(
+                    error.downcast_ref::<CondenseError>(),
+                    Some(CondenseError::Count(_))
+                );
                 let error: &(dyn std::error::Error + 'static) = error.as_ref();
                 tracing::warn!(summary = ?regenerating, error = %error_chain(error), "chat.condense");
                 if let Some(node_id) = regenerating {
@@ -196,6 +200,10 @@ impl ChatView {
                         node_id,
                         format!("Couldn't regenerate the summary. {}", user_text(error)).into(),
                     );
+                } else if uncounted {
+                    // A prompt the server could not count asked for no summary, so the banner
+                    // has nothing to report: the next request counts again, and goes out with
+                    // the oldest messages left out meanwhile.
                 } else {
                     self.condense_failure = Some(user_text(error).into());
                 }

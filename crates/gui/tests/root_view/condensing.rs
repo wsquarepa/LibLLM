@@ -284,6 +284,53 @@ async fn a_failed_condensing_lets_the_send_through_and_offers_retry_and_details(
 }
 
 #[gpui::test]
+async fn a_prompt_that_cannot_be_counted_after_a_reply_shows_no_condensing_failure(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let reply = long("story");
+    let server = streaming_backend(&runtime, &reply);
+    summaries(&runtime, &server, summary_reply(), None);
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(|request: &wiremock::Request| {
+                let body: serde_json::Value = request.body_json().expect("the request is JSON");
+                let content = body["content"].as_str().expect("the content is text");
+                if content.contains("story story") {
+                    ResponseTemplate::new(500).set_body_string("tokenizer down")
+                } else {
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({ "tokens": vec![0; content.len() / 4] }))
+                }
+            })
+            .mount(&server),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
+    );
+
+    send(&mut visual, "Tell me a story");
+    wait_until(&mut visual, |_| prompts(&runtime, &server, true).len() == 1);
+    // A send waits for the condensing that the reply started, so once it has gone out that
+    // condensing has ended.
+    send(&mut visual, "Another");
+    wait_until(&mut visual, |_| prompts(&runtime, &server, true).len() == 2);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(condense_failure(&view, &visual), None);
+    assert!(
+        prompts(&runtime, &server, false).is_empty(),
+        "no summary was asked for"
+    );
+}
+
+#[gpui::test]
 async fn an_unsaved_reply_waits_for_a_retried_condensing_before_it_is_saved(
     cx: &mut TestAppContext,
 ) {

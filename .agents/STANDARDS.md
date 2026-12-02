@@ -365,7 +365,8 @@ Use structured diagnostics via `tracing`. Pick levels by this rubric:
 
 - `TRACE`: per-frame or per-keystroke events (render, input, layout).
 - `DEBUG`: state transitions, config reads, background task lifecycle, and
-  individual repository operations (`db.session.list`, `db.prompt.update`).
+  individual repository operations (`db.session.list`,
+  `db.dismissed_template.lookup`).
 - `INFO`: one line per user-visible event: migrations, API request summaries,
   startup and shutdown. `admc`'s default filter is `info`, so anything emitted
   per row or per query belongs at `DEBUG`.

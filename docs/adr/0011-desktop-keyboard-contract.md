@@ -29,3 +29,4 @@ The terminal contract's Up/Down field navigation was not carried over, because p
 ## Exceptions
 
 - Session list: `Ctrl/Cmd+D` does nothing, because sessions have no duplicate. Forking from a message is the copy operation.
+- World book editor entry list: `Delete` removes the focused entry without confirming. An entry is part of the open draft, so Cancel or the unsaved-changes guard's Discard brings it back, and a confirmation per entry would slow pruning a large book.

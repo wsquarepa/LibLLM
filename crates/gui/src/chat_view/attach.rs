@@ -4,9 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use adamantine_app::attachments::{
-    AttachmentLimits, kept_attachment, read_attachment, stored_attachment,
-};
+use adamantine_app::attachments::{AttachmentLimits, read_attachment, stored_attachment};
 use adamantine_app::chat::{ChatConnection, ChatContext};
 use adamantine_core::config::FilesConfig;
 use adamantine_core::text::error_chain;
@@ -195,22 +193,14 @@ impl ChatView {
     }
 
     /// Adds a thumbnail for each of `files`, kept from a stored message with its stored text,
-    /// which is never read from disk. Keeping a file is not attaching one, so neither `[files]
-    /// enabled` nor the connection refuses it: with a connection its text is counted again,
-    /// and without one it keeps the count it had, if any.
-    pub(super) fn keep_stored_files(&mut self, files: Vec<AttachedFile>, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
-            let kept = files
-                .into_iter()
-                .map(|file| kept_attachment(file.name, file.text.to_string(), file.tokens))
-                .collect();
-            self.attachments.restore(
-                kept,
-                || cx.focus_handle().tab_stop(true),
-                self.files.per_message_bytes,
-            );
-            return;
-        };
+    /// which is never read from disk but counted again with `connection`'s tokenizer. Keeping a
+    /// file is not attaching one, so `[files] enabled` does not refuse it.
+    pub(super) fn keep_stored_files(
+        &mut self,
+        files: Vec<AttachedFile>,
+        connection: &ChatConnection,
+        cx: &mut Context<Self>,
+    ) {
         for file in files {
             let name = file.name.clone();
             self.start_read(

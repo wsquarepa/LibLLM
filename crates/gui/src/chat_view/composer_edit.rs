@@ -5,6 +5,7 @@
 //! Replies and Summaries are still edited in their rows.
 
 use adamantine_app::attachments::Attachment;
+use adamantine_app::chat::ChatConnection;
 use adamantine_core::session::NodeId;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels,
@@ -78,10 +79,11 @@ impl ChatView {
     }
 
     /// Opens user message row `index` in the composer with its stored text and its files, whose
-    /// stored text is counted again but no file read.
+    /// stored text is counted again with `connection`'s tokenizer but no file read.
     pub(super) fn open_composer_edit(
         &mut self,
         index: usize,
+        connection: &ChatConnection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -93,7 +95,7 @@ impl ChatView {
         };
         let (text, files) = (message.stored_text.clone(), message.attachments.clone());
         self.begin_composer_edit(node_id, text, window, cx);
-        self.keep_stored_files(files, cx);
+        self.keep_stored_files(files, connection, cx);
     }
 
     /// Opens again an edit that was refused, with the text and the files it was sent with.

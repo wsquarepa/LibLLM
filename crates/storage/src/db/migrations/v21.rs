@@ -8,7 +8,7 @@
 //!
 //! The 3.x file-to-database tool keyed books by raw file stem, so, as ADR-0018 records for World
 //! books, two rows can share a folded name, and a name can be blank. A blank name becomes the
-//! book's old slug, and a name whose folded form an earlier row already has gets the first free
+//! book's old slug, trimmed, and a name whose folded form an earlier row already has gets the first free
 //! " (2)", " (3)" suffix; the renames are counted in one warning.
 
 use std::collections::HashSet;
@@ -108,8 +108,8 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The name each of `books` is stored under, in row order: its name trimmed, or its old slug when
-/// that leaves nothing, with the first " (2)", " (3)" suffix whose folded form no earlier book has
+/// The name each of `books` is stored under, in row order: its name trimmed, or its old slug
+/// trimmed when that leaves nothing, with the first " (2)", " (3)" suffix whose folded form no earlier book has
 /// when its own folded form is taken. Returns the names and how many were suffixed.
 fn distinct_names(books: &[LegacyBook]) -> (Vec<String>, usize) {
     let mut taken = HashSet::new();
@@ -118,7 +118,7 @@ fn distinct_names(books: &[LegacyBook]) -> (Vec<String>, usize) {
         .iter()
         .map(|book| {
             let base = match book.name.trim() {
-                "" => book.slug.as_str(),
+                "" => book.slug.trim(),
                 trimmed => trimmed,
             };
             let mut name = base.to_owned();

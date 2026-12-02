@@ -426,6 +426,7 @@ async fn books_the_3x_migrate_tool_keyed_by_file_stem_migrate_to_distinct_uuids_
         ("My Lore", "My Lore", "Lore from My Lore.json."),
         ("my-lore", "my lore", "Lore from my-lore.json."),
         ("blank-book", "  ", "Lore from blank-book.json."),
+        (" padded stem ", "", "Lore from  padded stem .json."),
     ];
     let books: Vec<WorldBook> = rows
         .iter()
@@ -460,6 +461,7 @@ async fn books_the_3x_migrate_tool_keyed_by_file_stem_migrate_to_distinct_uuids_
         ("My Lore", "Lore from My Lore.json."),
         ("my lore (2)", "Lore from my-lore.json."),
         ("blank-book", "Lore from blank-book.json."),
+        ("padded stem", "Lore from  padded stem .json."),
     ] {
         let json = edited_json(dir.path(), name);
         assert_eq!(json["name"], name);
@@ -476,7 +478,8 @@ async fn books_the_3x_migrate_tool_keyed_by_file_stem_migrate_to_distinct_uuids_
          \"790cd001-6f49-553f-93ab-50f96bf336b5\", \
          \"1bd04abd-6c33-5bd5-ad6d-505863e2c91b\", \
          \"fd7dae52-4fb3-539a-b7fa-9b366a903f04\", \
-         \"c720fe48-f8ac-536c-8586-5c419a443cda\"]\n"
+         \"c720fe48-f8ac-536c-8586-5c419a443cda\", \
+         \"b61d1097-4bfb-52a9-bd58-047e6a8926c5\"]\n"
     );
 }
 

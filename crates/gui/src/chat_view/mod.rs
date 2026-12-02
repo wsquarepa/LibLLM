@@ -1670,67 +1670,109 @@ impl ChatView {
         if let (Some(shown), Some(generation)) = (self.shown.as_mut(), self.generation.as_mut()) {
             shown.messages = std::mem::take(&mut generation.before);
         }
-        if let (Request::Send { text, attachments }, Some(edit)) =
-            (request, self.composer_edit.as_mut())
-        {
-            // The draft is set aside, so the send goes back there.
-            edit.take_back_send(
+        match request {
+            Request::Send { text, attachments } => {
+                self.return_refused_send(text, attachments, window, cx);
+            }
+            Request::EditUser {
+                node_id,
                 text,
-                attachments.clone(),
-                || cx.focus_handle().tab_stop(true),
-                self.files.per_message_bytes,
-            );
-        } else if let Request::Send { text, attachments } = request {
-            if self.composer.read(cx).value().is_empty() {
-                self.composer.update(cx, |composer, cx| {
-                    composer.set_value(text.clone(), window, cx)
-                });
-                self.draft_changed(cx);
+                attachments,
+            } => {
+                let held = HeldComposerEdit {
+                    node_id: *node_id,
+                    text: text.clone(),
+                    attachments: attachments.clone(),
+                };
+                self.return_refused_composer_edit(held, window, cx);
             }
-            // Nothing was stored, so the files go back ahead of those attached meanwhile.
-            self.attachments.restore(
-                attachments.clone(),
-                || cx.focus_handle().tab_stop(true),
-                self.files.per_message_bytes,
-            );
-        }
-        if let Request::EditUser {
-            node_id,
-            text,
-            attachments,
-        } = request
-        {
-            let held = HeldComposerEdit {
-                node_id: *node_id,
-                text: text.clone(),
-                attachments: attachments.clone(),
-            };
-            if self.composer_edit.is_none() {
-                self.reopen_composer_edit(held, window, cx);
-            } else {
-                self.held_composer_edit = Some(held);
-            }
-        }
-        if let Request::Edit {
-            node_id,
-            role,
-            original,
-            text,
-        } = request
-        {
-            if self.editing.is_none() {
-                self.show_editor(*node_id, *role, original.clone(), text.clone(), window, cx);
-            } else {
-                self.held_edit = Some(HeldEdit {
+            Request::Edit {
+                node_id,
+                role,
+                original,
+                text,
+            } => {
+                let held = HeldEdit {
                     node_id: *node_id,
                     role: *role,
                     original: original.clone(),
                     text: text.clone(),
-                });
+                };
+                self.return_refused_row_edit(held, window, cx);
             }
+            Request::Retry | Request::Continue | Request::RetryReply(_) => {}
         }
         self.error = Some(message.into());
         self.finish_generation(cx);
+    }
+
+    /// Puts a refused message back in the composer with its files, ahead of those attached
+    /// meanwhile, or in the draft an open edit set aside. Its text goes back only where the
+    /// draft is empty, so nothing typed meanwhile is lost.
+    fn return_refused_send(
+        &mut self,
+        text: &str,
+        attachments: &[Attachment],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let per_message_bytes = self.files.per_message_bytes;
+        if let Some(edit) = self.composer_edit.as_mut() {
+            edit.take_back_send(
+                text,
+                attachments.to_vec(),
+                || cx.focus_handle().tab_stop(true),
+                per_message_bytes,
+            );
+            return;
+        }
+        if self.composer.read(cx).value().is_empty() {
+            self.composer
+                .update(cx, |composer, cx| composer.set_value(text, window, cx));
+            self.draft_changed(cx);
+        }
+        self.attachments.restore(
+            attachments.to_vec(),
+            || cx.focus_handle().tab_stop(true),
+            per_message_bytes,
+        );
+    }
+
+    /// Opens a refused user-message edit in the composer again, or holds it until the edit open
+    /// there ends.
+    fn return_refused_composer_edit(
+        &mut self,
+        held: HeldComposerEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.composer_edit.is_none() {
+            self.reopen_composer_edit(held, window, cx);
+        } else {
+            self.held_composer_edit = Some(held);
+        }
+    }
+
+    /// Opens a refused reply or Summary edit in its row's editor again, or holds it until the
+    /// message open there is closed.
+    fn return_refused_row_edit(
+        &mut self,
+        held: HeldEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing.is_none() {
+            self.show_editor(
+                held.node_id,
+                held.role,
+                held.original,
+                held.text,
+                window,
+                cx,
+            );
+        } else {
+            self.held_edit = Some(held);
+        }
     }
 
     /// What answers again the message of the generation in progress, for when it fails.

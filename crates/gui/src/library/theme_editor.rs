@@ -15,9 +15,9 @@ use gpui_component::radio::{Radio, RadioGroup};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use serde_json::{Map, Value};
 
-use super::colour_field::{ColourChanged, ColourKey};
+use super::colour_field::ColourKey;
 use super::editing::EditorEvent;
-use super::theme_colours::ThemeColours;
+use super::theme_colours::{ColourChanged, ThemeColours};
 use crate::confirm;
 use crate::theme::mode_label;
 use crate::theme::type_scale::SUPPORTING_SIZE;
@@ -391,13 +391,12 @@ impl ThemeEditor {
         let name = self.typed_name(cx);
         let name = if name.is_empty() { self.title() } else { &name };
         let editor = cx.entity().downgrade();
-        confirm::typed_destructive(
+        confirm::destructive(
             RESET_COLOURS,
             format!(
                 "Clear all colour overrides in {name:?}? The draft will show derived colours. The theme file changes when you save."
             ),
             RESET_COLOURS,
-            "RESET",
             window,
             cx,
             move |window, cx| {

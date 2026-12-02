@@ -4,17 +4,15 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Render, Role, SharedString, Subscription,
-    Window, div, prelude::*, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Render, Role, SharedString, Window, div,
+    prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_component::input::{Input, InputState};
 use gpui_component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::app_view::feedback;
 use crate::keyboard::CONFIRMATION_CONTEXT;
 
-pub const CONFIRM_PHRASE_SELECTOR: &str = "confirm-phrase";
 pub const CONFIRM_BODY_SELECTOR: &str = "confirm-body";
 pub const CONFIRM_ACCEPT_SELECTOR: &str = "confirm-accept";
 pub const CONFIRM_CANCEL_SELECTOR: &str = "confirm-cancel";
@@ -96,7 +94,6 @@ pub fn unsaved_changes(
                 choosing(UnsavedChoice::Save),
             ),
         ],
-        None,
         window,
         cx,
     );
@@ -141,38 +138,6 @@ pub fn destructive_or_cancelled(
             ButtonVariant::Danger,
             confirmed,
         )],
-        None,
-        window,
-        cx,
-    );
-}
-
-/// Asks for `phrase` exactly before running `confirmed`. Cancel has initial focus.
-pub(crate) fn typed_destructive(
-    title: &'static str,
-    consequence: impl Into<SharedString>,
-    verb: &'static str,
-    phrase: &'static str,
-    window: &mut Window,
-    cx: &mut App,
-    confirmed: impl Fn(&mut Window, &mut App) + 'static,
-) {
-    ask(
-        title,
-        consequence.into(),
-        Answer::new(
-            "Cancel",
-            CONFIRM_CANCEL_SELECTOR,
-            ButtonVariant::Secondary,
-            |_, _| {},
-        ),
-        vec![Answer::new(
-            verb,
-            CONFIRM_ACCEPT_SELECTOR,
-            ButtonVariant::Danger,
-            confirmed,
-        )],
-        Some(phrase),
         window,
         cx,
     );
@@ -347,44 +312,23 @@ pub fn destructive_reported(
     window.focus(&cancel_focus, cx);
 }
 
-struct Question {
-    body: SharedString,
-    answers: Vec<(Answer, FocusHandle)>,
-    phrase: Option<(&'static str, Entity<InputState>)>,
-    _phrase_changes: Option<Subscription>,
-}
-
 fn ask(
     title: &'static str,
     body: SharedString,
     cancel: Answer,
     others: Vec<Answer>,
-    phrase: Option<&'static str>,
     window: &mut Window,
     cx: &mut App,
 ) {
     feedback::asked(cx, title, &body);
     let escaped = cancel.chosen.clone();
-    let cancel_focus = cx.focus_handle().tab_stop(true);
-    let question = cx.new(|cx| {
-        let answers = std::iter::once((cancel, cancel_focus.clone()))
-            .chain(
-                others
-                    .into_iter()
-                    .map(|answer| (answer, cx.focus_handle().tab_stop(true))),
-            )
-            .collect();
-        let phrase = phrase.map(|expected| (expected, cx.new(|cx| InputState::new(window, cx))));
-        let phrase_changes = phrase
-            .as_ref()
-            .map(|(_, input)| cx.observe(input, |_, _, cx| cx.notify()));
-        Question {
-            body,
-            answers,
-            phrase,
-            _phrase_changes: phrase_changes,
-        }
-    });
+    let answers: Rc<Vec<(Answer, FocusHandle)>> = Rc::new(
+        std::iter::once(cancel)
+            .chain(others)
+            .map(|answer| (answer, cx.focus_handle().tab_stop(true)))
+            .collect(),
+    );
+    let cancel_focus = answers[0].1.clone();
     window.open_dialog(cx, move |dialog, _, _| {
         let escaped = escaped.clone();
         dialog
@@ -397,57 +341,37 @@ fn ask(
                 escaped(window, cx);
                 true
             })
-            .child(question.clone())
+            .child(question(&body, &answers))
     });
     window.focus(&cancel_focus, cx);
 }
 
-impl Render for Question {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let phrase_matches = self
-            .phrase
-            .as_ref()
-            .is_none_or(|(expected, input)| input.read(cx).value().as_str() == *expected);
-        let buttons = self.answers.iter().map(|(answer, focus)| {
-            let Answer {
-                label,
-                selector,
-                variant,
-                chosen,
-            } = answer.clone();
-            div().debug_selector(move || selector.to_owned()).child(
-                Button::new(selector)
-                    .with_variant(variant)
-                    .label(label)
-                    .track_focus(focus)
-                    .disabled(selector == CONFIRM_ACCEPT_SELECTOR && !phrase_matches)
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        chosen(window, cx);
-                    }),
-            )
-        });
-        v_flex()
-            .key_context(CONFIRMATION_CONTEXT)
-            .gap_4()
-            .child(
-                div()
-                    .debug_selector(|| CONFIRM_BODY_SELECTOR.to_owned())
-                    .child(self.body.clone()),
-            )
-            .when_some(self.phrase.as_ref(), |question, (phrase, input)| {
-                let label = format!("Type {phrase} to confirm");
-                question.child(
-                    v_flex()
-                        .gap_1()
-                        .child(div().text_sm().child(label.clone()))
-                        .child(
-                            div()
-                                .debug_selector(|| CONFIRM_PHRASE_SELECTOR.to_owned())
-                                .child(Input::new(input).aria_label(label)),
-                        ),
-                )
-            })
-            .child(h_flex().gap_2().justify_end().children(buttons))
-    }
+fn question(body: &SharedString, answers: &[(Answer, FocusHandle)]) -> impl IntoElement + use<> {
+    let buttons = answers.iter().map(|(answer, focus)| {
+        let Answer {
+            label,
+            selector,
+            variant,
+            chosen,
+        } = answer.clone();
+        div().debug_selector(move || selector.to_owned()).child(
+            Button::new(selector)
+                .with_variant(variant)
+                .label(label)
+                .track_focus(focus)
+                .on_click(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    chosen(window, cx);
+                }),
+        )
+    });
+    v_flex()
+        .key_context(CONFIRMATION_CONTEXT)
+        .gap_4()
+        .child(
+            div()
+                .debug_selector(|| CONFIRM_BODY_SELECTOR.to_owned())
+                .child(body.clone()),
+        )
+        .child(h_flex().gap_2().justify_end().children(buttons))
 }

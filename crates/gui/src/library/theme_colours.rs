@@ -5,15 +5,15 @@ use std::sync::LazyLock;
 
 use adamantine_app::theme_store::APP_COLOURS;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Role, SharedString, Subscription, Window,
-    div, prelude::*,
+    App, AppContext as _, Context, Entity, EventEmitter, Hsla, Role, SharedString, Subscription,
+    Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, IconName, Sizable as _, v_flex};
+use gpui_component::{ActiveTheme as _, IconName, Sizable as _, ThemeColor, v_flex};
 use serde_json::{Map, Value};
 
-use super::colour_field::{ColourChanged, ColourField, ColourKey};
+use super::colour_field::{ColourField, ColourFieldEvent, ColourKey};
 use super::toolkit_colour::resolved_colour;
 use crate::theme::install::toolkit_colour_keys;
 
@@ -60,6 +60,9 @@ pub(super) struct ThemeColours {
     _subscriptions: Vec<Subscription>,
 }
 
+/// A draft colour changed through its text input or picker.
+pub(super) struct ColourChanged;
+
 impl EventEmitter<ColourChanged> for ThemeColours {}
 
 impl ThemeColours {
@@ -94,9 +97,7 @@ impl ThemeColours {
                 field(&ColourKey {
                     key,
                     label,
-                    // App colours currently have no consumers. Use the theme foreground as
-                    // the swatch until a feature defines its colour and supplies its resolver.
-                    resolved: |colours| colours.foreground,
+                    resolved: resolved_app_colour(key),
                 })
             })
             .collect();
@@ -119,7 +120,14 @@ impl ThemeColours {
         };
         let field_changes: Vec<_> = colours
             .fields()
-            .map(|field| cx.subscribe(field, |_, _, _: &ColourChanged, cx| cx.emit(ColourChanged)))
+            .map(|field| {
+                cx.subscribe(field, |_, _, event: &ColourFieldEvent, cx| {
+                    if matches!(event, ColourFieldEvent::Changed) {
+                        cx.emit(ColourChanged);
+                    }
+                    cx.notify();
+                })
+            })
             .collect();
         colours._subscriptions.extend(field_changes);
         colours
@@ -156,6 +164,7 @@ impl ThemeColours {
         for field in self.fields() {
             field.update(cx, |field, cx| field.clear(window, cx));
         }
+        cx.notify();
     }
 
     pub(super) fn is_valid(&self, cx: &App) -> bool {
@@ -170,7 +179,7 @@ impl ThemeColours {
 }
 
 impl Render for ThemeColours {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.filter.read(cx).value().trim().to_lowercase();
         let filtering = !query.is_empty();
         let visible = |fields: &[Entity<ColourField>]| -> Vec<_> {
@@ -181,6 +190,8 @@ impl Render for ThemeColours {
                     !filtering
                         || field.key().to_lowercase().contains(&query)
                         || field.label().to_lowercase().contains(&query)
+                        || !field.is_valid(cx)
+                        || field.is_focused(window, cx)
                 })
                 .cloned()
                 .collect()
@@ -197,9 +208,16 @@ impl Render for ThemeColours {
                     return None;
                 }
                 let label = display_label(group.name);
-                let expanded = group.expanded || filtering;
+                let forced_open =
+                    filtering || fields.iter().any(|field| !field.read(cx).is_valid(cx));
+                // Keep a repaired input mounted until the user finishes typing.
+                let expanded = group.expanded
+                    || forced_open
+                    || fields
+                        .iter()
+                        .any(|field| field.read(cx).is_focused(window, cx));
                 let mut panel = v_flex().gap_2();
-                if filtering {
+                if forced_open {
                     panel = panel.child(div().text_sm().child(label));
                 } else {
                     let selector = format!("theme-colour-group-{}", group.name);
@@ -274,4 +292,9 @@ fn display_label(key: &str) -> String {
 
 fn stored_colour<'a>(theme: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     theme.get(COLORS_KEY).and_then(|colors| colors.get(key))
+}
+
+/// Every registered app colour needs an accessor for its resolved value.
+fn resolved_app_colour(key: &str) -> fn(&ThemeColor) -> Hsla {
+    panic!("App colour {key:?} has no resolved colour accessor");
 }

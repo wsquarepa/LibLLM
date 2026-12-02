@@ -5,8 +5,8 @@
 //! theme file, and says why it cannot be read once the user leaves it.
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Hsla, Pixels, Role, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, Hsla, Pixels, Role,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -46,8 +46,10 @@ pub(super) struct ColourKey {
     pub(super) resolved: fn(&ThemeColor) -> Hsla,
 }
 
-/// The user changed what the input holds, by typing or with the picker.
-pub(super) struct ColourChanged;
+pub(super) enum ColourFieldEvent {
+    Changed,
+    Blurred,
+}
 
 pub(super) struct ColourField {
     colour: ColourKey,
@@ -58,7 +60,7 @@ pub(super) struct ColourField {
     _subscriptions: [Subscription; 3],
 }
 
-impl EventEmitter<ColourChanged> for ColourField {}
+impl EventEmitter<ColourFieldEvent> for ColourField {}
 
 impl ColourField {
     /// A field for `colour` holding `value`, empty for a derived colour.
@@ -83,6 +85,7 @@ impl ColourField {
                 InputEvent::Change => field.typed(window, cx),
                 InputEvent::Blur => {
                     field.check(cx);
+                    cx.emit(ColourFieldEvent::Blurred);
                 }
                 InputEvent::PressEnter { .. } | InputEvent::Focus => {}
             },
@@ -138,6 +141,10 @@ impl ColourField {
         cx.notify();
     }
 
+    pub(super) fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
     /// Whether the toolkit reads what the input holds. An empty input is a derived colour.
     pub(super) fn is_valid(&self, cx: &App) -> bool {
         let value = self.value(cx);
@@ -170,7 +177,7 @@ impl ColourField {
             self.check(cx);
         }
         self.show_in_picker(window, cx);
-        cx.emit(ColourChanged);
+        cx.emit(ColourFieldEvent::Changed);
         cx.notify();
     }
 

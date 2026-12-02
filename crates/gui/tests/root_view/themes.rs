@@ -12,8 +12,8 @@ use adamantine_core::config::{Config, ThemeMode};
 use adamantine_core::system_prompt::ASSISTANT_SYSTEM_PROMPT_ID;
 use adamantine_gui::app_view::{AppView, FeedbackText, observe_path_reveals};
 use adamantine_gui::confirm::{
-    CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR, CONFIRM_PHRASE_SELECTOR,
-    UNSAVED_CANCEL_SELECTOR, UNSAVED_DISCARD_SELECTOR,
+    CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR, UNSAVED_CANCEL_SELECTOR,
+    UNSAVED_DISCARD_SELECTOR,
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
@@ -2034,28 +2034,28 @@ async fn reset_all_colours_requires_confirmation_and_discard_restores_the_config
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let Opened { mut visual, .. } = open_showing_paper(cx);
+    let Opened {
+        mut visual, shown, ..
+    } = open_showing_paper(cx);
     let original = active_look(&mut visual);
     edit_theme(&mut visual, "Paper");
 
     click(&mut visual, THEME_EDITOR_RESET_COLOURS_SELECTOR);
+    assert_eq!(
+        shown.borrow().last(),
+        Some(&FeedbackText::Question {
+            title: "Reset all colours",
+            body: "Clear all colour overrides in \"Paper\"? The draft will show derived colours. The theme file changes when you save.".into(),
+        }),
+    );
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
     activate_focused(&mut visual);
     assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_none());
     assert_eq!(active_look(&mut visual), original);
 
     click(&mut visual, THEME_EDITOR_RESET_COLOURS_SELECTOR);
-    click(&mut visual, CONFIRM_PHRASE_SELECTOR);
-    type_text(&mut visual, "reset");
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    assert!(rendered(&mut visual, CONFIRM_PHRASE_SELECTOR).is_some());
-    assert_eq!(active_look(&mut visual), original);
-
-    click(&mut visual, CONFIRM_PHRASE_SELECTOR);
-    keys(&mut visual, SELECT_ALL_KEYS);
-    type_text(&mut visual, "RESET");
-    activate_focused(&mut visual);
-    assert!(rendered(&mut visual, CONFIRM_PHRASE_SELECTOR).is_some());
-    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_none());
 
     let derived = active_look(&mut visual);
     assert_ne!(derived.colors.background, original.colors.background);
@@ -2107,8 +2107,6 @@ async fn saving_a_reset_removes_base_and_other_colours_and_keeps_non_colour_keys
     );
 
     click(&mut visual, THEME_EDITOR_RESET_COLOURS_SELECTOR);
-    click(&mut visual, CONFIRM_PHRASE_SELECTOR);
-    type_text(&mut visual, "RESET");
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     assert_eq!(stored_theme("paper.json"), paper, "reset writes nothing");
@@ -2130,4 +2128,63 @@ async fn saving_a_reset_removes_base_and_other_colours_and_keeps_non_colour_keys
     let mut expected = paper;
     expected["colors"] = json!({ "future.key": { "value": "unknown" } });
     assert_eq!(stored_theme("paper.json"), expected);
+}
+
+#[gpui::test]
+async fn an_invalid_colour_remains_reachable_across_filters_and_after_a_refused_save(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened { mut visual, .. } = open_showing_paper(cx);
+    activate_window(&mut visual);
+    edit_theme(&mut visual, "Paper");
+    let filter = THEME_COLOUR_FILTER_SELECTOR;
+    let key = "button.background";
+    let button = colour_field(key);
+    let inline_error = leak(colour_error_selector(key));
+    assert!(rendered(&mut visual, button).is_none());
+
+    click(&mut visual, filter);
+    type_text(&mut visual, "button");
+    set_colour(&mut visual, key, "#zz");
+    click(&mut visual, filter);
+    keys(&mut visual, SELECT_ALL_KEYS);
+    keys(&mut visual, "backspace");
+    save_draft(&mut visual);
+
+    assert!(rendered(&mut visual, THEME_EDITOR_ERROR_SELECTOR).is_some());
+    assert!(
+        rendered(&mut visual, button).is_some(),
+        "the invalid group stays expanded"
+    );
+    assert!(rendered(&mut visual, inline_error).is_some());
+    assert_eq!(
+        stored_theme("paper.json")["colors"]["background"],
+        "#123456"
+    );
+    assert!(stored_theme("paper.json")["colors"].get(key).is_none());
+
+    click(&mut visual, filter);
+    type_text(&mut visual, "Focus ring");
+    assert!(
+        rendered(&mut visual, button).is_some(),
+        "the filter keeps invalid fields"
+    );
+    assert!(rendered(&mut visual, inline_error).is_some());
+    assert!(rendered(&mut visual, colour_field("ring")).is_some());
+    assert!(rendered(&mut visual, colour_field("button.foreground")).is_none());
+
+    set_colour(&mut visual, key, "#2468ac");
+    assert_eq!(active_look(&mut visual).colors.button, rgb(0x2468ac).into());
+    assert!(rendered(&mut visual, inline_error).is_none());
+    click(&mut visual, filter);
+    assert!(rendered(&mut visual, button).is_none());
+    keys(&mut visual, SELECT_ALL_KEYS);
+    keys(&mut visual, "backspace");
+    assert!(
+        rendered(&mut visual, button).is_none(),
+        "the group's default collapse returns"
+    );
+    save_draft(&mut visual);
+    assert_eq!(stored_theme("paper.json")["colors"][key], "#2468ac");
 }
